@@ -329,6 +329,11 @@ test("real TLS certificate pinning rejects mismatches before pairing and accepts
   const { createHash } = require("node:crypto");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "anydive-openless-test-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const configFile = path.join(dir, "openssl.cnf");
+  fs.writeFileSync(
+    configFile,
+    "[req]\ndistinguished_name=dn\nx509_extensions=extensions\nprompt=no\n[dn]\nCN=localhost\n[extensions]\nsubjectAltName=IP:127.0.0.1,DNS:localhost\nbasicConstraints=critical,CA:TRUE\n",
+  );
   try {
     execFileSync(
       "openssl",
@@ -344,12 +349,8 @@ test("real TLS certificate pinning rejects mismatches before pairing and accepts
         path.join(dir, "test.pem"),
         "-days",
         "1",
-        "-subj",
-        "/CN=localhost",
-        "-addext",
-        "subjectAltName=IP:127.0.0.1,DNS:localhost",
-        "-addext",
-        "basicConstraints=critical,CA:TRUE",
+        "-config",
+        configFile,
       ],
       { stdio: "ignore" },
     );
@@ -359,7 +360,14 @@ test("real TLS certificate pinning rejects mismatches before pairing and accepts
     throw error;
   }
   const pem = fs.readFileSync(path.join(dir, "test.pem"));
-  const der = new (require("node:crypto").X509Certificate)(pem).raw;
+  const cert = new (require("node:crypto").X509Certificate)(pem);
+  assert.equal(cert.ca, true, "TLS test fixture must be a CA on this platform");
+  assert.ok(
+    Date.now() >= Date.parse(cert.validFrom) &&
+      Date.now() < Date.parse(cert.validTo),
+    `TLS test fixture validity: ${cert.validFrom} to ${cert.validTo}; now ${new Date().toISOString()}`,
+  );
+  const der = cert.raw;
   const server = require("node:https").createServer(
     { cert: pem, key: fs.readFileSync(path.join(dir, "test.key")) },
     (_, res) => res.end(der),

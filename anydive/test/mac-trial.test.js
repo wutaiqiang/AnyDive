@@ -11,6 +11,10 @@ const { prepareArchive } = require(
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 test("trial archive preserves assets and unpacked native libraries without modifying the installed app", async (t) => {
+  if (process.platform === "win32")
+    return t.skip(
+      "The macOS trial updater is only supported on macOS; ASAR unpack globs differ on Windows.",
+    );
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "anydive-trial-test-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const source = path.join(root, "source");

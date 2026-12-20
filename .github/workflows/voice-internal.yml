@@ -5,6 +5,11 @@ on:
     tags:
       - 'internal-voice-*'
   workflow_dispatch:
+    inputs:
+      package:
+        description: Build desktop installers after validation
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -41,7 +46,7 @@ jobs:
       - run: npm ci
       - run: npm run check
       - name: Package macOS
-        if: matrix.platform == 'mac'
+        if: matrix.platform == 'mac' && (github.event_name == 'push' || inputs.package)
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
           EXPECTED_ARCH: ${{ matrix.arch }}
@@ -51,13 +56,14 @@ jobs:
           cd dist
           shasum -a 256 "AnyDive-mac-$EXPECTED_ARCH.dmg" "AnyDive-mac-$EXPECTED_ARCH.zip" > "SHA256-mac-$EXPECTED_ARCH.txt"
       - name: Package Windows
-        if: matrix.platform == 'win'
+        if: matrix.platform == 'win' && (github.event_name == 'push' || inputs.package)
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: |
           npm run dist -- --win --x64
           node -e 'const fs=require("fs"),c=require("crypto");fs.writeFileSync("dist/SHA256-win-x64.txt",fs.readdirSync("dist").filter(n=>/\.(exe|zip)$/.test(n)).map(n=>c.createHash("sha256").update(fs.readFileSync("dist/"+n)).digest("hex")+"  "+n).join("\n")+"\n")'
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: github.event_name == 'push' || inputs.package
         with:
           name: desktop-${{ matrix.platform }}-${{ matrix.arch }}
           path: |
