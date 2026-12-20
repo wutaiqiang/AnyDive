@@ -198,10 +198,6 @@ const linux = process.platform === "linux";
 const driver = linux ? require("./linux").linux() : require("./native");
 if (driver.hypr) app.commandLine.appendSwitch("ozone-platform", "x11");
 const mac = process.platform === "darwin";
-const runningApplication = () => {
-  const executable = app.getPath?.("exe") || process.execPath || "";
-  return executable.match(/^(.+\.app)\/Contents\//)?.[1] || executable;
-};
 const windows = process.platform === "win32";
 const supportsPilot = mac || windows;
 const {
@@ -380,10 +376,8 @@ function openGuide(name) {
   const root = app.isPackaged ? process.resourcesPath : app.getAppPath();
   return shell.openPath(path.join(root, "docs", name));
 }
-const permissionState = () => ({
-  ...permissions(process.platform, systemPreferences, driver.hypr),
-  ...(mac ? { applicationPath: runningApplication() } : {}),
-});
+const permissionState = () =>
+  permissions(process.platform, systemPreferences, driver.hypr);
 ipcMain.handle("pointerMode", (_, mode) => {
   if (mode !== pointerMode(mode)) throw Error("Unknown pointer tolerance.");
   const next = { ...config, pointerMode: mode };
@@ -518,8 +512,6 @@ ipcMain.handle("permissions", async (event, action) => {
       (url) => shell.openExternal(url),
     );
   }
-  if (mac && action === "show-app")
-    shell.showItemInFolder(runningApplication());
   if (action === "mic" && mac)
     await requestMicrophone(systemPreferences, openMicrophone);
   if (action === "mic" && process.platform === "win32")

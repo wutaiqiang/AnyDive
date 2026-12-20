@@ -313,6 +313,11 @@ const simplifiedChinese = {
     "请在 GitHub 授权页输入下方一次性授权码，完成授权。",
   "GitHub sign-in could not start. No authorization was completed. Try connecting again.":
     "GitHub 登录流程未能启动，尚未完成授权，请重新连接。",
+  "GitHub did not issue a one-time code within 45 seconds. Check the network or system proxy, then try connecting again.":
+    "45 秒内未能获取 GitHub 一次性授权码，请检查网络或系统代理后重新连接。",
+  "Getting a one-time code. Your browser will open when it is ready…":
+    "正在获取一次性授权码，成功后会自动打开浏览器…",
+  "Getting code…": "正在获取授权码…",
   "GitHub sign-in ended before completion. Connect again and finish authorization in the browser.":
     "GitHub 登录在完成前中断，请重新连接并在浏览器完成授权。",
   "The GitHub one-time code expired. Connect again to get a new code.":
@@ -325,16 +330,11 @@ const simplifiedChinese = {
     "GitHub 登录无法使用当前系统代理，请使用 HTTP、HTTPS 或 SOCKS5 代理后重试。",
   "Could not reach GitHub. Check the network or system proxy, then connect again. Already connected uploads retry automatically.":
     "无法连接 GitHub，请检查网络或系统代理后重新连接；已连接的上传任务会自动重试。",
-  "The browser could not be opened. Copy the address below into your browser; the one-time code will appear here when ready.":
-    "未能打开浏览器，请复制下方地址到浏览器；一次性授权码生成后会显示在这里。",
-  "Waiting for GitHub to issue a one-time code. Keep this window open.":
-    "正在等待 GitHub 生成一次性授权码，请保留此窗口。",
-  "Open GitHub authorization": "打开 GitHub 授权页",
+  "The browser could not be opened. Copy the address below into your browser and enter the one-time code above.":
+    "未能打开浏览器，请复制下方地址到浏览器，并输入上方的一次性授权码。",
   "GitHub authorization address": "GitHub 授权地址",
-  "Show running app in Finder": "在 Finder 显示当前应用",
-  "Running application: {path}": "当前运行的应用：{path}",
-  "If screen recording is already enabled after an update, remove the old AnyDive entry from System Settings, add the running app shown below, then quit and reopen it.":
-    "如果更新后屏幕录制开关已经打开、应用仍提示未授权，请在系统设置移除旧 AnyDive 条目，重新添加下方所示应用，再退出重开。",
+  "If screen recording is already enabled after an update, remove the old AnyDive entry from System Settings, add AnyDive from Applications again, then quit and reopen it.":
+    "如果更新后屏幕录制开关已经打开、应用仍提示未授权，请在系统设置移除旧 AnyDive 条目，从「应用程序」重新添加 AnyDive，再退出重开。",
   "Could not return to the target app. Try answering again.":
     "无法回到目标应用，请重新回答。",
   "Reading aloud": "朗读中",

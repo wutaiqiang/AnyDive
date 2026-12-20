@@ -419,6 +419,16 @@ test("only a one-time device code and bounded HTTP status are parsed from helper
     "ABCD-1234",
   );
   assert.equal(deviceCode("token: ghp_SECRET https://evil.test/ABCD-1234"), "");
+  assert.equal(
+    deviceCode(
+      "! First copy your one-time code: \u001b[1mABCD-1234\u001b[0m\r\n",
+    ),
+    "ABCD-1234",
+  );
+  assert.equal(
+    deviceCode("! One-time code (ABCD-1234) copied to clipboard\n"),
+    "ABCD-1234",
+  );
   assert.deepEqual(
     apiResponse(
       'HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n{"private":true}',
@@ -515,7 +525,7 @@ test("login startup, network, expiry and helper failures are not mislabeled as m
     assert.equal(loginFailure(stderr, shown, exitCode), expected);
 });
 
-test("connection opens the browser before a device code arrives and survives code-request failure", async (t) => {
+test("code-request failure never opens a browser that requires an unavailable code", async (t) => {
   const opened = [],
     events = [];
   const f = fixture(t, {
@@ -528,11 +538,29 @@ test("connection opens the browser before a device code arrives and survives cod
     throw new DiagnosticFailure("network");
   };
   await f.connect();
-  assert.deepEqual(opened, [""]);
-  assert.equal(f.uploader.status().browser, "opened");
+  await f.uploader.openAuthorization();
+  assert.deepEqual(opened, []);
+  assert.equal(f.uploader.status().browser, "");
   assert.equal(f.uploader.status().problem, "network");
   assert.equal(f.uploader.status().connected, false);
   assert.ok(events.some((e) => e.reason === "network"));
+});
+
+test("connection publishes and copies the code before opening the browser", async (t) => {
+  const order = [];
+  const f = fixture(t, {
+    onChange: (state) => {
+      if (state.code) order.push("visible");
+    },
+    onCode: () => order.push("copied"),
+    openBrowser: async (code) => {
+      assert.equal(code, "ABCD-1234");
+      order.push("opened");
+    },
+  });
+  await f.connect();
+  assert.ok(order.indexOf("visible") < order.indexOf("copied"));
+  assert.ok(order.indexOf("copied") < order.indexOf("opened"));
 });
 
 test("browser failure keeps the device code available for manual authorization", async (t) => {
@@ -633,5 +661,50 @@ test("official helper login parses chunked codes, uses pipes, and refuses plaint
       assert.equal(client.ready(), true);
     }
     assert.deepEqual(codes, ["ABCD-1234"]);
+  }
+});
+
+test("device-code deadline fails promptly, but stops once a code arrives", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const stream of [null, "stderr", "stdout"]) {
+    const f = fixture(t);
+    const controller = new AbortController();
+    let child,
+      killed = false;
+    const codes = [];
+    const client = createGitHubClient({
+      executable: "/bundle/gh",
+      directory: path.join(f.directory, "helper"),
+      spawnProcess() {
+        child = new EventEmitter();
+        child.stdout = new PassThrough();
+        child.stderr = new PassThrough();
+        child.stdin = new PassThrough();
+        child.kill = () => {
+          killed = true;
+          child.emit("close", null);
+        };
+        return child;
+      },
+    });
+    const login = client.login({
+      signal: controller.signal,
+      onCode: (code) => codes.push(code),
+    });
+    const rejected = assert.rejects(
+      login,
+      (error) => error.code === (stream ? "cancelled" : "auth-code-timeout"),
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    if (stream) {
+      child[stream].write("! First copy your one-time code: \u001b[1mABCD-");
+      child[stream].write("1234\u001b[0m\n");
+      assert.deepEqual(codes, ["ABCD-1234"]);
+    }
+    t.mock.timers.tick(45001);
+    assert.equal(killed, !stream);
+    if (stream) controller.abort();
+    await rejected;
+    assert.equal(client.ready(), false);
   }
 });

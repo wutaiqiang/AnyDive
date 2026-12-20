@@ -59,6 +59,7 @@ class DiagnosticUploader {
     this.queue = [];
     this.dirty = true;
     this.generation = 0;
+    this.revision = 0;
     if (!this.enabled) return;
     try {
       fs.mkdirSync(this.queueDirectory, { recursive: true, mode: 0o700 });
@@ -138,9 +139,11 @@ class DiagnosticUploader {
       problem: this.problem,
       code: this.code,
       browser: this.browser,
+      revision: this.revision,
     };
   }
   emit() {
+    this.revision++;
     this.onChange(this.status());
   }
   schedule(ms) {
@@ -210,14 +213,12 @@ class DiagnosticUploader {
       return this.status();
     this.problem = "";
     this.code = "";
+    this.browser = "";
     this.phase = "authorizing";
     this.onAuth({ state: "started" });
     this.state.consent = false;
     this.state.paused = false;
     const generation = ++this.generation;
-    // Open the fixed device-login page immediately. A failed code request
-    // must not leave the user waiting for a browser that will never open.
-    void this.openAuthorization();
     this.controller = new AbortController();
     const signal = this.controller.signal;
     this.auth = (async () => {
@@ -235,6 +236,8 @@ class DiagnosticUploader {
             this.onAuth({ state: "ready" });
             this.emit();
             this.onCode(code);
+            // Publish and copy the code before opening a page that requires it.
+            void this.openAuthorization();
           },
         });
         if (signal.aborted) return;
@@ -267,7 +270,13 @@ class DiagnosticUploader {
     return this.status();
   }
   async openAuthorization() {
-    if (!this.enabled || this.disposed) return this.status();
+    if (
+      !this.enabled ||
+      this.disposed ||
+      this.phase !== "authorizing" ||
+      !this.code
+    )
+      return this.status();
     const generation = this.generation;
     this.browser = "opening";
     this.emit();

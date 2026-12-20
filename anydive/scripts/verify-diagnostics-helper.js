@@ -1,6 +1,6 @@
 // Run the actual bundled CLI against a local proxy that rejects CONNECT.
-// This checks noninteractive startup, proxy propagation and error reporting
-// without visiting GitHub, creating a device code or reading user credentials.
+// Then request a real device code from GitHub and immediately cancel. No user
+// signs in, no token is obtained, and the one-time code is never printed.
 const assert = require("node:assert/strict");
 const http = require("node:http");
 const fs = require("node:fs");
@@ -40,6 +40,28 @@ async function verify(executable) {
     );
     assert.ok(destinations.includes("github.com:443"));
     assert.equal(client.ready(), false);
+    const live = createGitHubClient({
+      executable,
+      directory: path.join(directory, "device-code"),
+    });
+    const controller = new AbortController();
+    let received = false;
+    await assert.rejects(
+      live.login({
+        signal: AbortSignal.any([
+          controller.signal,
+          AbortSignal.timeout(60000),
+        ]),
+        onCode(code) {
+          assert.match(code, /^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+          received = true;
+          controller.abort();
+        },
+      }),
+      (error) => error.code === "cancelled" && received,
+    );
+    assert.equal(received, true);
+    assert.equal(live.ready(), false);
     console.log(
       JSON.stringify({
         result: "passed",
@@ -47,6 +69,8 @@ async function verify(executable) {
         noninteractiveStartup: true,
         systemProxy: true,
         networkFailureClassified: true,
+        realDeviceCodeReceived: true,
+        cancelledBeforeAuthorization: true,
       }),
     );
   } finally {

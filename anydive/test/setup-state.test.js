@@ -761,18 +761,16 @@ test("diagnostic upload controls follow authorization, pause and expired credent
   });
   assert.equal(f.$("connectDiagnostics").hidden, true);
   assert.equal(f.$("browserDiagnostics").hidden, false);
-  assert.equal(
-    f.$("diagnosticsAuthCode").textContent.includes("ABCD-1234"),
-    true,
-  );
+  assert.equal(f.$("diagnosticsAuthCodePanel").hidden, false);
+  assert.equal(f.$("diagnosticsAuthCode").value, "ABCD-1234");
   f.harness.renderDiagnosticUpload({
     ...state,
     phase: "ready",
     connected: true,
     lastUpload: Date.now(),
   });
-  assert.equal(f.$("diagnosticsAuthCode").hidden, true);
-  assert.equal(f.$("diagnosticsAuthCode").textContent, "");
+  assert.equal(f.$("diagnosticsAuthCodePanel").hidden, true);
+  assert.equal(f.$("diagnosticsAuthCode").value, "");
   assert.equal(f.$("connectDiagnostics").hidden, true);
   assert.equal(f.$("pauseDiagnostics").hidden, false);
   f.harness.renderDiagnosticUpload({
@@ -798,6 +796,40 @@ test("diagnostic upload controls follow authorization, pause and expired credent
     f.$("diagnosticsUploadStatus").textContent.includes("SECRET"),
     false,
   );
+});
+
+test("device code stays visible when a stale IPC reply follows its notification", () => {
+  const f = setup({ page: "Options" });
+  const pending = {
+    enabled: true,
+    phase: "authorizing",
+    code: "",
+    revision: 1,
+  };
+  f.harness.renderDiagnosticUpload(pending);
+  assert.equal(f.$("diagnosticsAuthCodePanel").hidden, false);
+  assert.equal(f.$("diagnosticsAuthCode").value, "");
+  assert.equal(f.$("diagnosticsAuthCode").placeholder, "Getting code…");
+  assert.equal(f.$("browserDiagnostics").hidden, true);
+  f.harness.renderDiagnosticUpload({
+    ...pending,
+    code: "ABCD-1234",
+    revision: 2,
+  });
+  f.harness.renderDiagnosticUpload(pending);
+  assert.equal(f.$("diagnosticsAuthCode").value, "ABCD-1234");
+  assert.equal(f.$("browserDiagnostics").hidden, false);
+  f.harness.renderDiagnosticUpload({
+    ...pending,
+    phase: "disconnected",
+    problem: "auth-code-timeout",
+    revision: 3,
+  });
+  assert.equal(f.$("diagnosticsAuthCodePanel").hidden, true);
+  assert.equal(f.$("diagnosticsAuthCode").value, "");
+  assert.equal(f.$("browserDiagnostics").hidden, true);
+  assert.equal(f.$("connectDiagnostics").hidden, false);
+  assert.match(f.$("diagnosticsUploadStatus").textContent, /45 seconds/);
 });
 
 test("shortcut recorder captures Option chords, cancels cleanly and saves without a model", async () => {

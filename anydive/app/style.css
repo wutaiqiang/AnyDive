@@ -689,6 +689,21 @@ footer button {
   display: none;
 }
 
+#diagnosticsAuthCode {
+  color: var(--blue);
+  font-family: ui-monospace, monospace;
+  font-size: 24px;
+  letter-spacing: 0.12em;
+  text-align: center;
+  user-select: text;
+}
+#diagnosticsAuthCode::placeholder {
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 14px;
+  letter-spacing: normal;
+}
+
 #questionChoices {
   display: flex;
   flex-wrap: wrap;

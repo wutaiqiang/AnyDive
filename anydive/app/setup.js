@@ -1144,10 +1144,6 @@ async function refreshPermissions() {
       checking ||
       (p.input === "ready" && ["ready", "restricted"].includes(p.screen));
     $("refreshAccess").disabled = checking;
-    $("showRunningApplication").disabled = checking;
-    $("runningApplication").textContent = tr("Running application: {path}", {
-      path: p.applicationPath || "",
-    });
   }
   $("inputName").textContent =
     prefs.platform === "darwin" ? tr("Accessibility") : tr("Desktop control");
@@ -1259,12 +1255,13 @@ for (const name of ["input", "screen", "mic"])
   $(name + "Perm").onclick = () => checkAccess([name]);
 $("desktopPerm").onclick = () => checkAccess(["desktop"]);
 $("refreshAccess").onclick = () => checkAccess([]);
-$("showRunningApplication").onclick = () => checkAccess(["show-app"]);
 $("checkAll").onclick = () =>
   checkAccess(
     systemSpeech() ? ["input", "screen"] : ["input", "screen", "mic"],
   );
 window.addEventListener("focus", () => {
+  if (page === "Options" && !$("settings").hidden)
+    void refreshDiagnosticUpload();
   if (page === "Permissions" && !$("settings").hidden && !checking) {
     tested.clear();
     refreshPermissions();
@@ -1768,6 +1765,14 @@ $("openDiagnostics").onclick = () => diagnosticAction("open");
 
 let diagnosticUploadState = { enabled: false };
 function renderDiagnosticUpload(state) {
+  // IPC replies and pushed events can arrive out of order, especially while
+  // macOS is opening the browser. An older snapshot must not erase the code.
+  if (
+    Number.isSafeInteger(state.revision) &&
+    state.revision < (diagnosticUploadState.revision || 0)
+  )
+    return;
+  const previousCode = diagnosticUploadState.code;
   diagnosticUploadState = state;
   if (prefs.diagnostics) prefs.diagnostics.upload = state;
   $("diagnosticsUploadPanel").hidden = !state.enabled;
@@ -1794,6 +1799,8 @@ function renderDiagnosticUpload(state) {
       "GitHub authorization is missing or expired. Connect again.",
     "auth-start":
       "GitHub sign-in could not start. No authorization was completed. Try connecting again.",
+    "auth-code-timeout":
+      "GitHub did not issue a one-time code within 45 seconds. Check the network or system proxy, then try connecting again.",
     "auth-incomplete":
       "GitHub sign-in ended before completion. Connect again and finish authorization in the browser.",
     "auth-expired":
@@ -1818,7 +1825,7 @@ function renderDiagnosticUpload(state) {
   $("diagnosticsUploadStatus").textContent = tr(
     problems[state.problem] ||
       (state.phase === "authorizing" && !state.code
-        ? "Starting GitHub authorization…"
+        ? "Getting a one-time code. Your browser will open when it is ready…"
         : phases[state.phase]) ||
       phases.disconnected,
   );
@@ -1833,34 +1840,23 @@ function renderDiagnosticUpload(state) {
       ? new Date(state.lastUpload).toLocaleString()
       : tr("Not yet uploaded"));
   const authorizing = ["authorizing", "checking"].includes(state.phase);
-  const needsAuthorization =
-    authorizing ||
-    (!!state.problem &&
-      (!state.connected ||
-        ["auth-required", "secure-storage"].includes(state.problem)));
+  const needsAuthorization = state.phase === "authorizing" && !!state.code;
   $("diagnosticsAuthLink").hidden = !needsAuthorization;
   $("diagnosticsBrowserStatus").textContent =
     state.browser === "failed" && needsAuthorization
       ? tr(
-          "The browser could not be opened. Copy the address below into your browser; the one-time code will appear here when ready.",
+          "The browser could not be opened. Copy the address below into your browser and enter the one-time code above.",
         )
-      : state.phase === "authorizing" && !state.code
-        ? tr(
-            "Waiting for GitHub to issue a one-time code. Keep this window open.",
-          )
-        : "";
-  $("diagnosticsAuthCode").hidden = !state.code;
-  $("diagnosticsAuthCode").textContent = state.code
-    ? tr("One-time code") + ": " + state.code
-    : "";
+      : "";
+  $("diagnosticsAuthCodePanel").hidden = state.phase !== "authorizing";
+  $("diagnosticsAuthCode").value = state.code || "";
+  $("diagnosticsAuthCode").placeholder = tr("Getting code…");
   $("connectDiagnostics").hidden =
     authorizing ||
     (state.connected === true &&
       !["auth-required", "secure-storage"].includes(state.problem));
   $("browserDiagnostics").hidden = !needsAuthorization;
-  $("browserDiagnostics").textContent = tr(
-    state.code ? "Copy code and open GitHub" : "Open GitHub authorization",
-  );
+  $("browserDiagnostics").textContent = tr("Copy code and open GitHub");
   $("pauseDiagnostics").hidden = !state.connected;
   $("pauseDiagnostics").textContent = tr(
     state.paused ? "Resume uploads" : "Pause uploads",
@@ -1871,6 +1867,21 @@ function renderDiagnosticUpload(state) {
     authorizing ? "Cancel" : "Disconnect",
   );
   if (!$("settings").hidden) resizeBar();
+  if (
+    state.code &&
+    state.code !== previousCode &&
+    page === "Options" &&
+    !$("settings").hidden
+  )
+    $("diagnosticsAuthCodePanel").scrollIntoView({ block: "nearest" });
+}
+async function refreshDiagnosticUpload() {
+  if (!diagnosticUploadState.enabled) return;
+  try {
+    renderDiagnosticUpload(
+      await anydive.invoke("diagnostics", "upload-status"),
+    );
+  } catch {}
 }
 async function uploadDiagnosticAction(action) {
   const buttons = [
@@ -1893,6 +1904,7 @@ async function uploadDiagnosticAction(action) {
   }
 }
 $("connectDiagnostics").onclick = () => uploadDiagnosticAction("connect");
+$("diagnosticsAuthCode").onclick = () => $("diagnosticsAuthCode").select();
 $("browserDiagnostics").onclick = () => uploadDiagnosticAction("browser");
 $("pauseDiagnostics").onclick = () =>
   uploadDiagnosticAction(diagnosticUploadState.paused ? "resume" : "pause");

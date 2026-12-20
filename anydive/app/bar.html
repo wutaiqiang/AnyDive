@@ -509,10 +509,6 @@
             <button type="button" id="micPerm"></button>
           </div>
           <div id="macAccess" hidden>
-            <p id="runningApplication"></p>
-            <button type="button" id="showRunningApplication">
-              Show running app in Finder
-            </button>
             <button type="button" id="desktopPerm">
               Request desktop permissions
             </button>
@@ -540,7 +536,17 @@
               <p id="diagnosticsRepository"></p>
               <p id="diagnosticsUploadStatus" role="status"></p>
               <p id="diagnosticsUploadDetail"></p>
-              <p id="diagnosticsAuthCode" hidden></p>
+              <div id="diagnosticsAuthCodePanel" hidden>
+                <label for="diagnosticsAuthCode">One-time code</label>
+                <input
+                  id="diagnosticsAuthCode"
+                  readonly
+                  autocomplete="off"
+                  spellcheck="false"
+                  translate="no"
+                  aria-describedby="diagnosticsUploadStatus"
+                />
+              </div>
               <p id="diagnosticsBrowserStatus" role="status"></p>
               <div id="diagnosticsAuthLink" hidden>
                 <label for="diagnosticsAuthUrl"

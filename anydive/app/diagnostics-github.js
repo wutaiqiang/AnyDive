@@ -31,10 +31,15 @@ function helperEnvironment(directory, source = process.env) {
 }
 
 function deviceCode(output) {
+  const plain = output.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
   return (
-    output.match(
-      /First copy your one-time code: ([A-Z0-9]{4}-[A-Z0-9]{4})\b/,
-    )?.[1] || ""
+    plain.match(
+      /First copy your one-time code:\s*([A-Z0-9]{4}-[A-Z0-9]{4})\b/,
+    )?.[1] ||
+    plain.match(
+      /One-time code \(([A-Z0-9]{4}-[A-Z0-9]{4})\) copied to clipboard/,
+    )?.[1] ||
+    ""
   );
 }
 
@@ -168,6 +173,7 @@ function createGitHubClient({
       input = "",
       signal,
       onOutput,
+      initialTimeout = 0,
       timeout = 120000,
       proxyURL = "https://github.com",
     } = {},
@@ -205,6 +211,10 @@ function createGitHubClient({
       const abort = () => cancel();
       const timer = setTimeout(() => cancel("timeout"), timeout);
       timer.unref?.();
+      const initialTimer = initialTimeout
+        ? setTimeout(() => cancel("auth-code-timeout"), initialTimeout)
+        : undefined;
+      initialTimer?.unref?.();
       signal?.addEventListener("abort", abort, { once: true });
       const output = (kind, chunk) => {
         if (kind === "stdout") stdout += chunk;
@@ -212,7 +222,8 @@ function createGitHubClient({
         if (stdout.length + stderr.length > 2 * 1024 * 1024)
           return cancel("response");
         try {
-          onOutput?.(stderr.slice(-16384));
+          if (onOutput?.(stderr.slice(-16384) + "\n" + stdout.slice(-16384)))
+            clearTimeout(initialTimer);
         } catch {
           cancel("response");
         }
@@ -225,6 +236,7 @@ function createGitHubClient({
       });
       child.on("close", (exitCode) => {
         clearTimeout(timer);
+        clearTimeout(initialTimer);
         clearTimeout(killTimer);
         signal?.removeEventListener("abort", abort);
         if (failure) reject(new DiagnosticFailure(failure));
@@ -238,7 +250,7 @@ function createGitHubClient({
   return {
     ready,
     forget,
-    async login({ onCode, signal }) {
+    async login({ onCode, signal, codeTimeout = 45000 }) {
       let shown = "";
       try {
         const result = await run(
@@ -254,12 +266,14 @@ function createGitHubClient({
           {
             signal,
             timeout: 10 * 60 * 1000,
+            initialTimeout: codeTimeout,
             onOutput(output) {
               const code = deviceCode(output);
               if (code && !shown) {
                 shown = code;
                 onCode(code);
               }
+              return !!shown;
             },
           },
         );

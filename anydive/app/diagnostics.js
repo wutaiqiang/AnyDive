@@ -138,6 +138,7 @@ const enums = {
     "invalid-plan",
     "browser-open",
     "auth-start",
+    "auth-code-timeout",
     "auth-incomplete",
     "auth-expired",
     "auth-denied",
@@ -188,7 +189,6 @@ const enums = {
     "help",
   ],
   action: [
-    "show-app",
     "input",
     "screen",
     "desktop",
