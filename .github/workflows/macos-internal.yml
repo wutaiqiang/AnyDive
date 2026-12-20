@@ -40,8 +40,7 @@ jobs:
           EXPECTED_ARCH: ${{ matrix.arch }}
         run: |
           node -e 'if (process.arch !== process.env.EXPECTED_ARCH) process.exit(1)'
-          npm run dmg:mac
-          ditto -c -k --sequesterRsrc --keepParent "dist/live/mac-$EXPECTED_ARCH/AnyDive.app" "dist/AnyDive-mac-$EXPECTED_ARCH.zip"
+          npm run dmg:mac -- --zip
           cd dist
           shasum -a 256 "AnyDive-mac-$EXPECTED_ARCH.dmg" "AnyDive-mac-$EXPECTED_ARCH.zip" > "SHA256-$EXPECTED_ARCH.txt"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

@@ -3,7 +3,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 if (process.platform !== "darwin") throw Error("Requires macOS");
 const folder = "dist/live",
-  bundle = path.resolve(folder, "mac-" + process.arch, "AnyDive.app");
+  outputName = process.arch === "x64" ? "mac" : "mac-" + process.arch,
+  bundle = path.resolve(folder, outputName, "AnyDive.app");
 const pin = "dist/.anydive-identity";
 fs.mkdirSync("dist", { recursive: true });
 const { signingIdentity } = require("../app/compatibility");
@@ -29,7 +30,7 @@ if (requested && !identity)
   throw Error("Configured code-signing identity unavailable.");
 if (!identity && matches.length)
   throw Error("Select the stable identity with ANYDIVE_SIGN_IDENTITY.");
-const old = path.resolve("dist/mac-" + process.arch, "AnyDive.app");
+const old = path.resolve("dist", outputName, "AnyDive.app");
 const signing = (app) =>
   require("node:child_process").spawnSync(
     "codesign",
@@ -72,6 +73,15 @@ for (const file of [
     throw Error("Unexpected signing identity.");
 }
 if (identity) fs.writeFileSync(pin, identity.sha + "\n");
+if (process.argv.includes("--zip"))
+  execFileSync("ditto", [
+    "-c",
+    "-k",
+    "--sequesterRsrc",
+    "--keepParent",
+    bundle,
+    path.resolve("dist", "AnyDive-mac-" + process.arch + ".zip"),
+  ]);
 if (process.argv.includes("--dmg")) {
   const staging = fs.mkdtempSync(path.join(folder, "image-"));
   const dmg = path.resolve("dist", "AnyDive-mac-" + process.arch + ".dmg");
