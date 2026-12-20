@@ -69,6 +69,7 @@ class NativeDictation {
     if (probability !== undefined) {
       this.on = probability >= 0.6 ? this.on + 1 : 0;
       this.quiet = probability < 0.35 ? this.quiet + 1 : 0;
+      if (this.on === 1) this.candidate = performance.now();
       this.cb.level?.(probability);
     }
     if (this.suppress) {
@@ -84,7 +85,14 @@ class NativeDictation {
       if (this.on < 2) return;
       clearTimeout(this.mergeTimer);
       const first = !this.group;
-      this.group ??= { start: performance.now(), frames: 0 };
+      this.group ??= {
+        start: performance.now(),
+        frames: 0,
+        onsetMs: Math.max(
+          0,
+          performance.now() - (this.candidate ?? performance.now()),
+        ),
+      };
       this.active = true;
       const generation = this.generation;
       this.cb.begin({ first, time: performance.now() });
@@ -107,6 +115,7 @@ class NativeDictation {
       part.ended = true;
       this.active = false;
       this.group.end = performance.now();
+      this.group.endpointMs = this.quiet * 32;
     }
     this.pump();
   }
@@ -125,9 +134,13 @@ class NativeDictation {
         55000,
       );
     }
-    for (const chunk of part.pcm) this.speech.audio(part.id, chunk);
-    part.pcm = [];
-    if (part.ended && !part.sentEnd) {
+    let sent = 0;
+    for (const chunk of part.pcm) {
+      if (this.speech.audio(part.id, chunk) === false) break;
+      sent++;
+    }
+    part.pcm.splice(0, sent);
+    if (part.ended && !part.sentEnd && !part.pcm.length) {
       part.sentEnd = true;
       this.speech.end(part.id);
       clearTimeout(part.timer);
@@ -161,10 +174,17 @@ class NativeDictation {
     if (event.type === "final") {
       clearTimeout(part.timer);
       part.done = true;
+      if (part.pcm.length) {
+        const following = this.parts[this.parts.indexOf(part) + 1];
+        if (following) following.pcm.unshift(...part.pcm);
+        else this.roll.unshift(...part.pcm);
+        part.pcm = [];
+      }
       if (!part.ended) {
         part.ended = true;
         this.active = false;
         this.group.end = performance.now();
+        this.group.endpointMs = this.quiet * 32;
       }
       this.group.final = performance.now();
       try {
@@ -203,6 +223,8 @@ class NativeDictation {
       end: g.end,
       segments: this.parts.length,
       speechMs: g.end - g.start,
+      endpointMs: g.endpointMs ?? 0,
+      onsetMs: g.onsetMs,
       firstCaptionMs: (g.firstCaption ?? g.final) - g.start,
       finalMs: Math.max(0, g.final - g.end),
       totalMs: performance.now() - g.start,

@@ -26,6 +26,8 @@ module.exports = async ({
           "-target",
           (cpu === "x64" ? "x86_64" : cpu) + "-apple-macosx13.0",
           "-emit-library",
+          "-module-name",
+          "AnyDive" + name,
           "-Xlinker",
           "-install_name",
           "-Xlinker",

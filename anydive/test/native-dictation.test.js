@@ -65,6 +65,7 @@ test("native partial captions replace revisions; only the final sentence submits
   assert.equal(f.finals.length, 1);
   assert.equal(f.finals[0].text, "打开百度。");
   assert.equal(f.finals[0].metrics.source, "macos");
+  assert.ok(Number.isFinite(f.finals[0].metrics.endpointMs));
   assert.deepEqual(f.errors, []);
   await f.feed(3, 0.9);
   assert.equal(f.begins.length, 2);
@@ -233,4 +234,25 @@ test("a separate stop segment overrides earlier unsubmitted speech", async (t) =
     f.finals.map((x) => x.text),
     ["取消。"],
   );
+});
+
+test("PCM racing an early native final is retried on the next recognition part", async (t) => {
+  const f = fixture(t, 1000);
+  await f.feed(4, 0.9);
+  const first = f.adapter.parts[0].id;
+  const accepted = f.speech.audio;
+  f.speech.audio = () => false;
+  await f.feed(2, 0.9);
+  const pending = f.adapter.parts[0].pcm.slice();
+  assert.equal(pending.length, 2);
+  f.emit("final", "打开浏览器", first);
+  assert.equal(f.adapter.closed, undefined);
+  assert.equal(f.finals.length, 0);
+  f.speech.audio = accepted;
+  await f.feed(1, 0.9);
+  const sent = f.sent.filter(([type, id]) => type === "audio" && id !== first);
+  assert.equal(sent.length, 3);
+  assert.equal(sent[0][2], pending[0]);
+  assert.equal(sent[1][2], pending[1]);
+  assert.deepEqual(f.errors, []);
 });

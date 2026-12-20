@@ -102,8 +102,9 @@ class MacSpeech {
       throw Error(this.tr(errors.recognition));
   }
   audio(id, bytes) {
-    if (!this.native.audio(this.id, id, bytes, bytes.length / 2))
-      throw Error(this.tr(errors.recognition));
+    // Speech can finish on its worker queue before the final event is polled.
+    // Keep unaccepted PCM in the adapter until that event advances the task.
+    return this.native.audio(this.id, id, bytes, bytes.length / 2);
   }
   end(id) {
     this.native.end(this.id, id);

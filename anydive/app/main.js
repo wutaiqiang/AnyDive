@@ -1606,7 +1606,7 @@ ipcMain.handle("dictation", (event, action, token, text) => {
       return false;
     listeningDictation = undefined;
     ui("caption", { text: text.trim(), final: true });
-    void submit(text.trim(), { source: "input-method" });
+    void submit(text.trim());
     return true;
   }
   if (action === "prepare") {
