@@ -23,12 +23,31 @@ const imeListener = new InputMethodListener(input, {
     }
     refresh();
   },
-  stopped() {
+  review() {
+    cancelInputMethod();
+    status(tr("Text received. Review it and press Send."));
+    refresh();
+  },
+  stopped(reason) {
+    cancelInputMethod();
     externalInput = false;
-    status(tr("Dictation paused. Review the text or start voice input again."));
+    status(
+      tr(
+        reason === "activation"
+          ? "Voice activation timed out. Return to the command field and start again."
+          : "Dictation paused. Review the text or start voice input again.",
+      ),
+    );
     refresh();
   },
 });
+function cancelInputMethod() {
+  const token = dictationToken;
+  dictationToken = undefined;
+  externalInput = false;
+  if (token !== undefined)
+    void anydive.invoke("dictation", "cancel", token).catch(() => {});
+}
 const externalVoice = () =>
   voiceInput(prefs?.voiceInput, prefs?.platform) !== "provider";
 const defaultPrompt = input.placeholder;
@@ -246,14 +265,17 @@ async function beginDictation() {
     // Chromium must publish the editable first responder before AppKit starts.
     await new Promise(requestAnimationFrame);
     if (requested !== version || !$("settings").hidden) return;
-    imeListener.start();
+    const review = ["typeless", "openless"].includes(prefs.inputMethod);
+    imeListener.start({ review, activationGraceMs: 15000 });
     const started = await anydive.invoke("dictation", "start", prepared.token);
     if (requested !== version || !externalInput) return;
     status(
       tr(
-        started
-          ? "Listening to {method}. Captions update here; committed text sends after a 1.2-second pause. Start voice again for the next instruction."
-          : "Use {method}’s voice shortcut here. Captions update as text arrives; committed text sends after a 1.2-second pause.",
+        review
+          ? "Start {method} here. Received text appears in captions for review; press Send when it is ready."
+          : started
+            ? "Listening to {method}. Captions update here; committed text sends after a 1.2-second pause. Start voice again for the next instruction."
+            : "Use {method}’s voice shortcut here. Captions update as text arrives; committed text sends after a 1.2-second pause.",
         { method: tr(inputMethodName(prefs.inputMethod)) },
       ),
     );
@@ -301,7 +323,8 @@ document.onkeydown = (e) => {
   if (e.isComposing) return;
   if (e.key === "Escape") {
     if (externalInput) {
-      externalInput = false;
+      imeListener.stop();
+      cancelInputMethod();
       e.preventDefault();
       status(tr("Review the text, then send. Press Esc again to close."));
       return;

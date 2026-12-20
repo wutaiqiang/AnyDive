@@ -10,6 +10,13 @@ class NativeDictation {
     this.serial = Promise.resolve();
     this.reset();
     speech.onEvent = (event) => this.receive(event);
+    speech.onWritable = () => {
+      try {
+        this.pump();
+      } catch (error) {
+        this.fail(error.message);
+      }
+    };
   }
   reset() {
     clearTimeout(this.mergeTimer);
@@ -129,7 +136,8 @@ class NativeDictation {
       part.timer = setTimeout(
         () =>
           this.fail(
-            "Apple speech recognition timed out. Please restart voice input.",
+            this.speech.timeoutMessage ||
+              "Apple speech recognition timed out. Please restart voice input.",
           ),
         55000,
       );
@@ -147,9 +155,10 @@ class NativeDictation {
       part.timer = setTimeout(
         () =>
           this.fail(
-            "Apple speech recognition timed out. Please restart voice input.",
+            this.speech.timeoutMessage ||
+              "Apple speech recognition timed out. Please restart voice input.",
           ),
-        8000,
+        this.speech.finalTimeout || 8000,
       );
     }
   }
@@ -228,7 +237,7 @@ class NativeDictation {
       firstCaptionMs: (g.firstCaption ?? g.final) - g.start,
       finalMs: Math.max(0, g.final - g.end),
       totalMs: performance.now() - g.start,
-      source: "macos",
+      source: this.speech.source || "macos",
     };
     const { roll, on, quiet } = this;
     this.reset();

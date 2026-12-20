@@ -30,6 +30,8 @@
                 android:text="开启悬浮输入框  ›" android:textColor="#3453DA" android:gravity="start|center_vertical" android:minHeight="42dp"/>
             <Switch style="@style/Toggle" android:id="@+id/voice" android:text="实时语音"/>
             <TextView style="@style/Hint" android:text="说话可以打断任务。开启后将持续采集麦克风。"/>
+            <Switch style="@style/Toggle" android:id="@+id/inputMethodVoice" android:text="改用输入法语音（搜狗、微信、OpenLess 等）"/>
+            <TextView style="@style/Hint" android:text="悬浮框麦克风打开当前键盘，再点输入法的语音按钮。写入的预选文字显示字幕，上屏后 1.2 秒自动发送；任务执行时结束本轮，下一条再点麦克风。音频由输入法处理，可能使用其云服务。普通打字请直接点指令框。"/>
             <Switch style="@style/Toggle" android:id="@+id/duplex" android:text="近似双工"/>
             <TextView style="@style/Hint" android:text="提前规划下一步，可能增加 API 费用。"/>
             <Switch style="@style/Toggle" android:id="@+id/control" android:text="允许自动操作手机" android:saveEnabled="false"/>

@@ -399,6 +399,7 @@ function settings() {
     ...speech,
     voiceInput: voiceInput(config.voiceInput, process.platform),
     macSpeechOnline: config.macSpeechOnline === true,
+    ...require("./openless-settings").openlessSettings(config),
     inputMethod: inputMethod(config.inputMethod),
     voiceShortcuts: voiceShortcuts(config.voiceShortcuts?.[process.platform]),
     voiceHotkey: config.voiceHotkey ?? "ctrl+alt+space",
@@ -1590,6 +1591,12 @@ ipcMain.handle("dictation", (event, action, token, text) => {
     throw Error("Unavailable");
   const mode = voiceInput(config.voiceInput, process.platform);
   if (mode === "provider") throw Error("Choose a system voice input first.");
+  if (action === "cancel") {
+    if (token !== epoch) return false;
+    if (listeningDictation === token) listeningDictation = undefined;
+    if (preparedDictation === token) preparedDictation = undefined;
+    return true;
+  }
   if (action === "commit") {
     if (
       mode !== "input-method" ||
@@ -1656,14 +1663,19 @@ ipcMain.handle("dictation", (event, action, token, text) => {
     );
   return Promise.resolve(driver.press(shortcut)).then(() => true);
 });
-async function startMacVoice(automatic) {
+async function startStreamingVoice(automatic, source = "macos") {
   if (automatic || voice || busy || dictation) return;
   const requested = epoch;
-  await requestMicrophone(systemPreferences, openMicrophone);
+  if (mac) await requestMicrophone(systemPreferences, openMicrophone);
   if (requested !== epoch) return;
-  status(tr("Preparing macOS streaming voice…"));
+  status(
+    tr(
+      source === "openless"
+        ? "Connecting to OpenLess…"
+        : "Preparing macOS streaming voice…",
+    ),
+  );
   const { Silero } = require("./silero");
-  const { MacSpeech } = require("./mac-speech");
   const { NativeDictation } = require("./native-dictation");
   const vad = await Silero.create();
   if (requested !== epoch) {
@@ -1672,11 +1684,20 @@ async function startMacVoice(automatic) {
   }
   let speech;
   try {
-    speech = new MacSpeech(
-      config.language,
-      config.macSpeechOnline === true,
-      tr,
-    );
+    speech =
+      source === "openless"
+        ? new (require("./openless-speech").OpenlessSpeech)(
+            require("./openless-settings").openlessCredentials(
+              config,
+              safeStorage,
+            ),
+            tr,
+          )
+        : new (require("./mac-speech").MacSpeech)(
+            config.language,
+            config.macSpeechOnline === true,
+            tr,
+          );
   } catch (error) {
     await vad.close();
     throw error;
@@ -1747,9 +1768,11 @@ async function startMacVoice(automatic) {
     watchEscape();
     status(
       tr(
-        capability.onDevice
-          ? "Listening on this Mac…"
-          : "Listening with Apple online recognition…",
+        source === "openless"
+          ? "Listening through OpenLess…"
+          : capability.onDevice
+            ? "Listening on this Mac…"
+            : "Listening with Apple online recognition…",
       ),
     );
     return { capture: false, rate: 24000 };
@@ -1769,9 +1792,9 @@ ipcMain.handle("voice", async (event, automatic = false) => {
   )
     return;
   const input = voiceInput(config.voiceInput, process.platform);
-  if (input === "macos") {
+  if (input === "macos" || input === "openless") {
     if (nativeVoiceStart) return;
-    const pending = (nativeVoiceStart = startMacVoice(automatic));
+    const pending = (nativeVoiceStart = startStreamingVoice(automatic, input));
     try {
       return await pending;
     } finally {

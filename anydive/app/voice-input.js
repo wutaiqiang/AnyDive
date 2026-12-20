@@ -1,4 +1,5 @@
 function voiceInput(value, platform) {
+  if (value === "openless") return value;
   if (value === "macos")
     return platform && platform !== "darwin" ? "input-method" : "macos";
   return value === "input-method" ? value : "provider";
@@ -9,6 +10,8 @@ const inputMethodNames = {
   sogou: "Sogou Input",
   iflytek: "iFlytek Input",
   baidu: "Baidu Input",
+  typeless: "Typeless",
+  openless: "OpenLess (text input)",
 };
 function inputMethod(value) {
   return Object.hasOwn(inputMethodNames, value) ? value : "system";
@@ -107,6 +110,8 @@ class InputMethodListener {
     this.generation = 0;
     input.addEventListener("compositionstart", () => {
       if (!this.active) return;
+      clearTimeout(this.activationTimer);
+      this.received = true;
       this.composing = true;
       this.prefix = input.value.slice(
         0,
@@ -129,7 +134,10 @@ class InputMethodListener {
     });
     input.addEventListener("input", () => this.changed());
     input.addEventListener("beforeinput", (event) => {
-      if (/Paste|Drop|history/.test(event.inputType || ""))
+      if (
+        /Drop|history/.test(event.inputType || "") ||
+        (!this.review && /Paste/.test(event.inputType || ""))
+      )
         this.stop("editing");
     });
     input.addEventListener("keydown", (event) => {
@@ -146,12 +154,29 @@ class InputMethodListener {
       )
         this.stop("editing");
     });
-    input.addEventListener("blur", () => this.stop("focus"));
+    input.addEventListener("blur", () => {
+      if (!this.active) return;
+      // Opening an IME's menu before its first text must not disarm the field.
+      // This grace is bounded; once text arrives, focus loss cancels normally.
+      if (!this.received && this.activationGraceMs) {
+        clearTimeout(this.activationTimer);
+        this.activationTimer = setTimeout(
+          () => this.stop("activation"),
+          this.activationGraceMs,
+        );
+      } else this.stop("focus");
+    });
+    input.addEventListener("focus", () => {
+      if (this.active && !this.received) clearTimeout(this.activationTimer);
+    });
   }
-  start() {
+  start({ review = false, activationGraceMs = 0 } = {}) {
     this.stop();
     this.active = true;
     this.composing = false;
+    this.received = false;
+    this.review = review;
+    this.activationGraceMs = activationGraceMs;
     this.prefix = this.suffix = this.snapshot = "";
   }
   preview(text) {
@@ -161,6 +186,10 @@ class InputMethodListener {
   }
   changed() {
     if (!this.active) return;
+    if (this.input.ownerDocument.activeElement !== this.input)
+      return this.stop("focus");
+    clearTimeout(this.activationTimer);
+    if (this.input.value) this.received = true;
     clearTimeout(this.timer);
     this.preview(this.input.value);
     if (this.composing || !this.snapshot.trim()) return;
@@ -176,7 +205,8 @@ class InputMethodListener {
       )
         return;
       this.stop();
-      this.cb.final(text.trim());
+      if (this.review) this.cb.review?.(text.trim());
+      else this.cb.final(text.trim());
     }, this.settleMs);
   }
   stop(reason) {
@@ -185,6 +215,7 @@ class InputMethodListener {
     this.generation++;
     clearTimeout(this.timer);
     clearTimeout(this.commitTimer);
+    clearTimeout(this.activationTimer);
     if (wasActive && reason) this.cb.stopped?.(reason);
   }
 }

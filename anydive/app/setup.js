@@ -355,24 +355,30 @@ $("inputMethod").onchange = () => {
 function refreshVoice() {
   const external = systemSpeech();
   const native = $("voiceInput").value === "macos";
-  $("voiceShortcutRow").hidden = !external || native;
+  const openless = $("voiceInput").value === "openless";
+  $("voiceShortcutRow").hidden = !external || native || openless;
   $("macSpeechRow").hidden = !native;
+  $("openlessRow").hidden = !openless;
   $("inputMethodRow").hidden = $("voiceInput").value !== "input-method";
   $("inputMethodDetail").textContent = tr(
-    "Switch to {method} and configure its voice shortcut below. AnyDive shows captions as the input method writes text, then sends committed text after a 1.2-second pause. Partial captions depend on the input method. Listening ends when focus leaves the command field; start voice again for another instruction.",
+    ["typeless", "openless"].includes($("inputMethod").value)
+      ? "Use {method} to insert text into the command field. Pasted results appear in captions for review; press Send to run. For OpenLess streaming captions and continuous listening, choose OpenLess streaming speech above."
+      : "Switch to {method} and configure its voice shortcut below. AnyDive shows captions as the input method writes text, then sends committed text after a 1.2-second pause. Partial captions depend on the input method. Listening ends when focus leaves the command field; start voice again for another instruction.",
     { method: tr(inputMethodName($("inputMethod").value)) },
   );
   $("voiceInputDetail").textContent = tr(
-    native
-      ? "Live captions, automatic sentence submission and interruption while tasks run. Uses Apple Speech with microphone and speech recognition permissions; no separate voice API key."
-      : external
-        ? "The mic button pauses the task and listens to input method text. Composing text appears as captions; committed text sends automatically. Editing or changing focus pauses submission. Audio is handled by your input method."
-        : "Use the voice service configured for this connection.",
+    openless
+      ? "Live captions and continuous listening through OpenLess on this computer. AnyDive detects sentence endings, submits completed results and keeps listening while tasks run."
+      : native
+        ? "Live captions, automatic sentence submission and interruption while tasks run. Uses Apple Speech with microphone and speech recognition permissions; no separate voice API key."
+        : external
+          ? "The mic button pauses the task and listens to input method text. Composing text appears as captions; committed text sends automatically. Editing or changing focus pauses submission. Audio is handled by your input method."
+          : "Use the voice service configured for this connection.",
   );
   $("chatVoice").hidden = external || selected() !== "chatgpt";
   if (selected() === "chatgpt") $("localPanel").hidden = !chatWhisper();
   if (selected() === "vercel") $("localPanel").hidden = external;
-  $("micRow").hidden = external && !native;
+  $("micRow").hidden = external && !native && !openless;
   $("cloudVoice").hidden = !cloudAvailable();
   $("speechModelRow").hidden = !realtimeSpeech();
   if (realtimeSpeech()) speechHint();
@@ -911,6 +917,16 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
     prefs.platform !== "darwin";
   $("voiceInput").value = voiceInput(prefs.voiceInput, prefs.platform);
   $("macSpeechOnline").checked = prefs.macSpeechOnline === true;
+  $("openlessAddress").value =
+    prefs.openlessAddress || "https://127.0.0.1:8443";
+  $("openlessFingerprint").value = prefs.openlessFingerprint || "";
+  $("openlessPin").value = "";
+  $("openlessForget").checked = false;
+  $("openlessPairState").textContent = tr(
+    prefs.openlessPaired
+      ? "Pairing code saved securely. Leave blank to keep it."
+      : "Enter the pairing code shown in OpenLess.",
+  );
   $("inputMethod").value = inputMethod(prefs.inputMethod);
   voiceShortcutDrafts = { ...prefs.voiceShortcuts };
   loadVoiceShortcut();
@@ -1122,6 +1138,10 @@ async function save(listen, permissionsOnly = false) {
       localVoice: $("localVoice").checked,
       voiceInput: $("voiceInput").value,
       macSpeechOnline: $("macSpeechOnline").checked,
+      openlessAddress: $("openlessAddress").value,
+      openlessFingerprint: $("openlessFingerprint").value,
+      openlessPin: $("openlessPin").value,
+      openlessForget: $("openlessForget").checked,
       inputMethod: $("inputMethod").value,
       voiceShortcuts: voiceShortcutDrafts,
       voiceHotkey: $("voiceHotkey").value.trim(),
@@ -1155,6 +1175,13 @@ async function save(listen, permissionsOnly = false) {
     $("key").value = "";
     remove = false;
     voiceShortcutDrafts = { ...prefs.voiceShortcuts };
+    $("openlessPin").value = "";
+    $("openlessForget").checked = false;
+    $("openlessPairState").textContent = tr(
+      prefs.openlessPaired
+        ? "Pairing code saved securely. Leave blank to keep it."
+        : "Enter the pairing code shown in OpenLess.",
+    );
     loadVoiceShortcut();
     loadKeyProfiles();
     values.keyId = prefs.credentials[id]?.active;

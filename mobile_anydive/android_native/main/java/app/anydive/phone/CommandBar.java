@@ -18,6 +18,10 @@ import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputConnectionWrapper;
+import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.TextAttribute;
 import android.widget.EditText;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
@@ -35,6 +39,10 @@ final class CommandBar {
     private final int wide;
     private boolean compact, folded;
     private boolean removed;
+    private ImeCapture ime;
+    private boolean composing;
+    private long compositionEnded;
+    private long editorEpoch;
 
     static boolean permitted(Context context) {
         try {
@@ -128,6 +136,68 @@ final class CommandBar {
         input =
                 new EditText(session) {
                     @Override
+                    public InputConnection onCreateInputConnection(EditorInfo info) {
+                        InputConnection original = super.onCreateInputConnection(info);
+                        if (original == null) return null;
+                        final long editor = editorEpoch;
+                        return new InputConnectionWrapper(original, false) {
+                            @Override
+                            public boolean setComposingText(CharSequence text, int cursor) {
+                                if (removed || editor != editorEpoch) return false;
+                                if (ime != null) ime.hold();
+                                boolean ok = super.setComposingText(text, cursor);
+                                imeChanged();
+                                return ok;
+                            }
+                            @Override
+                            public boolean commitText(CharSequence text, int cursor) {
+                                if (removed || editor != editorEpoch) return false;
+                                if (ime != null) ime.hold();
+                                boolean ok = super.commitText(text, cursor);
+                                imeChanged();
+                                return ok;
+                            }
+                            @Override
+                            public boolean finishComposingText() {
+                                if (removed || editor != editorEpoch) return false;
+                                if (ime != null) ime.hold();
+                                boolean ok = super.finishComposingText();
+                                imeChanged();
+                                return ok;
+                            }
+                            @Override
+                            public boolean setComposingText(CharSequence text, int cursor, TextAttribute attributes) {
+                                return setComposingText(text, cursor);
+                            }
+                            @Override
+                            public boolean commitText(CharSequence text, int cursor, TextAttribute attributes) {
+                                return commitText(text, cursor);
+                            }
+                            @Override
+                            public boolean setComposingRegion(int start, int end) {
+                                if (removed || editor != editorEpoch) return false;
+                                if (ime != null) ime.hold();
+                                boolean ok = super.setComposingRegion(start, end);
+                                imeChanged();
+                                return ok;
+                            }
+                            @Override
+                            public boolean setComposingRegion(int start, int end, TextAttribute attributes) {
+                                return setComposingRegion(start, end);
+                            }
+                        };
+                    }
+                    @Override
+                    public boolean onTextContextMenuItem(int id) {
+                        if (ime != null) ime.stop();
+                        return super.onTextContextMenuItem(id);
+                    }
+                    @Override
+                    public void onWindowFocusChanged(boolean focused) {
+                        super.onWindowFocusChanged(focused);
+                        if (!focused && ime != null) ime.stop();
+                    }
+                    @Override
                     public boolean onKeyPreIme(int code, KeyEvent event) {
                         if (code == KeyEvent.KEYCODE_BACK
                                 && event.getAction() == KeyEvent.ACTION_UP) {
@@ -156,6 +226,11 @@ final class CommandBar {
                             || (e != null
                                     && e.getKeyCode() == KeyEvent.KEYCODE_ENTER
                                     && e.getAction() == KeyEvent.ACTION_DOWN)) {
+                        // A candidate-confirmation Enter may also be delivered
+                        // as SEND. Let the acknowledged text settle first.
+                        if (hasComposition() || composing ||
+                                android.os.SystemClock.uptimeMillis() - compositionEnded < 100 ||
+                                (ime != null && ime.active())) return true;
                         finish(true);
                         return true;
                     }
@@ -168,7 +243,8 @@ final class CommandBar {
                     if (input.length() > 0) finish(true);
                     else {
                         if (session.editing) finish(false);
-                        session.microphone(!session.voice, false);
+                        if (session.inputMethodVoice) startInputMethod();
+                        else session.microphone(!session.voice, false);
                     }
                 });
         input.addTextChangedListener(
@@ -178,6 +254,7 @@ final class CommandBar {
                     public void onTextChanged(CharSequence s, int a, int b, int c) {}
 
                     public void afterTextChanged(Editable e) {
+                        imeChanged();
                         refresh();
                     }
                 });
@@ -192,6 +269,18 @@ final class CommandBar {
         reply.setPadding(dp(14), dp(10), dp(14), dp(10));
         reply.setOnClickListener(v -> hideReply());
         reply.setVisibility(View.GONE);
+        ime = new ImeCapture(new ImeCapture.Host() {
+            public void later(Runnable task, long delay) { input.postDelayed(task, delay); }
+            public void remove(Runnable task) { input.removeCallbacks(task); }
+            public boolean focused() { return !removed && session.editing && input.hasFocus() && input.hasWindowFocus(); }
+            public void caption(String text) {
+                reply.setText(text.isEmpty() ? "请点输入法自己的语音按钮" : "语音字幕 · " + text);
+                reply.setVisibility(View.VISIBLE);
+            }
+            public void submit(String text) {
+                if (!hasComposition() && text.equals(input.getText().toString().trim())) finish(true);
+            }
+        });
         LinearLayout.LayoutParams box = new LinearLayout.LayoutParams(-1, -2);
         box.setMargins(dp(4), dp(6), dp(4), 0);
         root.addView(reply, box);
@@ -209,6 +298,35 @@ final class CommandBar {
         }
     }
 
+    private boolean hasComposition() {
+        return BaseInputConnection.getComposingSpanStart(input.getText()) >= 0;
+    }
+
+    private void imeChanged() {
+        if (ime == null) return;
+        ime.hold();
+        final long current = ime.generation();
+        input.post(() -> {
+            if (removed || current != ime.generation()) return;
+            boolean next = hasComposition();
+            if (composing && !next) compositionEnded = android.os.SystemClock.uptimeMillis();
+            composing = next;
+            ime.update(input.getText().toString(), next);
+        });
+    }
+
+    private void startInputMethod() {
+        if (!draft.isEmpty()) {
+            edit();
+            return;
+        }
+        edit();
+        if (!session.editing) return;
+        ime.start();
+        reply.setText("请点输入法的语音按钮 · 预选文字显示字幕，上屏后 1.2 秒发送");
+        reply.setVisibility(View.VISIBLE);
+    }
+
     void refresh() {
         boolean send = input.length() > 0;
         input.setHint(
@@ -218,7 +336,7 @@ final class CommandBar {
                         : !session.watchLabel().isEmpty() ? session.watchLabel()
                         : session.voice ? "正在听 · 也可打字" : "控制手机…");
         action.setImageResource(send ? R.drawable.ic_send : R.drawable.ic_mic);
-        action.setContentDescription(send ? "发送指令" : session.voice ? "关闭实时语音" : "开启实时语音");
+        action.setContentDescription(send ? "发送指令" : session.inputMethodVoice ? "输入法语音" : session.voice ? "关闭实时语音" : "开启实时语音");
         action.setColorFilter(send || session.voice ? 0xffffffff : 0xff766574);
         action.setBackground(
                 send || session.voice ? round(send ? 0xff3855e8 : 0xff087e76, 0, 24) : null);
@@ -249,6 +367,9 @@ final class CommandBar {
 
     private void edit() {
         if (session.editing || !session.ready) return;
+        ime.stop();
+        editorEpoch++;
+        composing = false;
         session.beginEdit();
         hideReply();
         params.flags = flags | WindowManager.LayoutParams.FLAG_SECURE;
@@ -271,8 +392,11 @@ final class CommandBar {
     }
 
     private void finish(boolean send) {
+        if (send && hasComposition()) return;
         String text = input.getText().toString().trim();
         if (send && text.isEmpty()) return;
+        ime.stop();
+        editorEpoch++;
         session.getSystemService(InputMethodManager.class)
                 .hideSoftInputFromWindow(input.getWindowToken(), 0);
         input.clearFocus();
@@ -284,6 +408,7 @@ final class CommandBar {
         update();
         refresh();
         session.finishEdit();
+        hideReply();
         if (send) session.submit(text);
     }
 
@@ -322,6 +447,7 @@ final class CommandBar {
     }
 
     void close() {
+        ime.stop();
         root.removeCallbacks(dismiss);
         if (removed) return;
         removed = true;

@@ -85,6 +85,10 @@ function desktop(
       },
     },
   };
+  stubs["./openless-speech"] = {
+    OpenlessSpeech: stubs["./mac-speech"].MacSpeech,
+  };
+  stubs["./openless-settings"] = { openlessCredentials: () => ({}) };
   const context = vm.createContext({
     require: (id) => (Object.hasOwn(stubs, id) ? stubs[id] : mainRequire(id)),
     process: { platform: "darwin", argv: [], env: {} },
@@ -359,4 +363,29 @@ test("native startup failure remains visible after renderer reset", async () => 
   assert.equal(await f.providerVoice(), undefined);
   assert.deepEqual(f.events.at(-1), ["status", "Speech permission denied"]);
   assert.equal(f.harness.state().voice, false);
+});
+
+test("OpenLess uses the continuous PCM lifecycle without a model connection or text-field focus", async () => {
+  const f = desktop("openless");
+  f.harness.nativeIdle();
+  const session = await f.providerVoice();
+  assert.equal(session.rate, 24000);
+  assert.equal(session.capture, false);
+  assert.equal(f.harness.state().voice, true);
+  assert.ok(f.calls.includes("blur"));
+  f.audio(Buffer.alloc(960));
+  f.audio(Buffer.alloc(960));
+  await f.harness.drain();
+  assert.ok(f.calls.includes("speech:audio"));
+  assert.equal(f.calls.includes("native"), false);
+  f.harness.stop();
+  assert.equal(f.harness.state().voice, false);
+});
+
+test("an explicitly disarmed IME token cannot execute after focus returns", () => {
+  const f = desktop("input-method");
+  const prepared = f.request("prepare");
+  f.request("start", prepared.token);
+  assert.equal(f.request("cancel", prepared.token), true);
+  assert.equal(f.commit(prepared.token, "迟到指令"), false);
 });

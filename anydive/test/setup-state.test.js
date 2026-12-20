@@ -9,6 +9,7 @@ const {
   inputMethodName,
 } = require("../app/voice-input");
 const { translate } = require("../app/i18n");
+const { openlessSettings } = require("../app/openless-settings");
 
 function setup({
   page = "Connection",
@@ -52,6 +53,7 @@ function setup({
     liveModels: {},
     voiceInput: config.voiceInput || voice,
     macSpeechOnline: config.macSpeechOnline === true,
+    ...openlessSettings(config),
     voiceShortcuts: config.voiceShortcuts?.darwin,
     voiceHotkey: config.voiceHotkey,
     customBaseUrl: config.customBaseUrl || "https://api.example.com/v1",
@@ -156,6 +158,29 @@ test("Continue persists an encrypted connection before showing OS permissions", 
   await f.harness.save(true);
   assert.equal(f.config().onboarded, true);
   assert.equal(f.key(), "test-secret");
+});
+
+test("OpenLess settings select streaming input, save pairing securely, keep it on blank and forget it", async () => {
+  const f = setup({ voice: "openless" });
+  f.$("voiceInput").value = "openless";
+  f.$("voiceInput").onchange();
+  assert.equal(f.$("openlessRow").hidden, false);
+  assert.equal(f.$("micRow").hidden, false);
+  assert.equal(f.$("voiceShortcutRow").hidden, true);
+  f.$("openlessAddress").value = "https://127.0.0.1:8443";
+  f.$("openlessFingerprint").value = "ab".repeat(32);
+  f.$("openlessPin").value = "123456";
+  await f.harness.save(true);
+  assert.equal(f.config().voiceInput, "openless");
+  assert.equal(f.$("openlessPin").value, "");
+  assert.ok(f.config().openlessSecret);
+  const secret = f.config().openlessSecret;
+  assert.equal(JSON.stringify(f.config()).includes("123456"), false);
+  await f.harness.save(true);
+  assert.equal(f.config().openlessSecret, secret);
+  f.$("openlessForget").checked = true;
+  await f.harness.save(true);
+  assert.equal(f.config().openlessSecret, "");
 });
 
 test("the Permissions tab also saves a newly entered key", async () => {

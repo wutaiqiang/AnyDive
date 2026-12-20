@@ -309,6 +309,61 @@ const korean = {
 };
 
 const simplifiedChinese = {
+  "OpenLess streaming speech": "OpenLess 流式语音",
+  "OpenLess (text input)": "OpenLess（文字输入）",
+  "Enable Remote Input in OpenLess on this computer. Copy its port, root certificate SHA-256 and pairing code below. AnyDive uses its configured speech engine; no separate speech API key is needed.":
+    "先在本机 OpenLess 中开启“远程输入”，在下方填写对应端口、根证书 SHA-256 和配对码。AnyDive 复用它已配置的识别引擎，无需再填写语音 API Key。",
+  "OpenLess local address": "OpenLess 本机地址",
+  "OpenLess root certificate SHA-256": "OpenLess 根证书 SHA-256",
+  "OpenLess pairing code": "OpenLess 配对码",
+  "Forget OpenLess pairing when saving": "保存时删除 OpenLess 配对码",
+  "Audio goes to OpenLess. Local engines can work offline; cloud engines send it to their provider. Disable text polishing in OpenLess if you want verbatim commands. Live captions require a streaming engine.":
+    "音频发送给 OpenLess；本地引擎可离线运行，云引擎会发送给相应服务商。需要保留原话时，请在 OpenLess 中关闭文字润色。实时字幕需要支持流式输出的引擎。",
+  "Live captions and continuous listening through OpenLess on this computer. AnyDive detects sentence endings, submits completed results and keeps listening while tasks run.":
+    "通过本机 OpenLess 提供实时字幕和连续听写。AnyDive 检测断句、提交最终结果，任务运行时继续监听。",
+  "Pairing code saved securely. Leave blank to keep it.":
+    "配对码已加密保存，留空可保留。",
+  "Enter the pairing code shown in OpenLess.":
+    "请填写 OpenLess 中显示的配对码。",
+  "Connecting to OpenLess…": "正在连接 OpenLess…",
+  "Listening through OpenLess…": "正在通过 OpenLess 听写…",
+  "Use OpenLess on this computer, for example https://127.0.0.1:8443.":
+    "请使用本机 OpenLess 地址，例如 https://127.0.0.1:8443。",
+  "Copy the complete 64-character root certificate SHA-256 from OpenLess settings.":
+    "请从 OpenLess 设置中复制完整的 64 位根证书 SHA-256。",
+  "Enter the six-digit OpenLess pairing code.":
+    "请输入六位数字的 OpenLess 配对码。",
+  "Unlock the system key store before saving the OpenLess pairing code.":
+    "请先解锁系统密钥存储，再保存 OpenLess 配对码。",
+  "Configure the OpenLess address, certificate fingerprint and pairing code in Settings first.":
+    "请先在设置中填写 OpenLess 地址、证书指纹和配对码。",
+  "OpenLess certificate download failed.":
+    "无法获取 OpenLess 证书，请检查远程输入设置。",
+  "OpenLess certificate is too large.": "OpenLess 返回的证书大小异常。",
+  "OpenLess certificate fingerprint does not match. Check it in OpenLess settings.":
+    "OpenLess 证书指纹不匹配，请在 OpenLess 设置中核对。",
+  "OpenLess certificate is invalid or expired.": "OpenLess 证书无效或已过期。",
+  "OpenLess recognition timed out. Check its speech engine and restart voice input.":
+    "OpenLess 识别超时，请检查所选引擎，再重新开启听写。",
+  "OpenLess connection timed out. Enable Remote Input in OpenLess.":
+    "连接 OpenLess 超时，请确认已开启“远程输入”。",
+  "Could not connect to OpenLess. Enable Remote Input on this computer.":
+    "无法连接 OpenLess，请确认本机已运行 OpenLess 并开启“远程输入”。",
+  "OpenLess returned an invalid speech response.":
+    "OpenLess 返回的语音数据格式不兼容，听写已停止。",
+  "OpenLess disconnected. Speech stopped; start voice input again.":
+    "OpenLess 连接已断开，听写已停止；请重新开启。",
+  "OpenLess pairing failed. Check or regenerate its pairing code.":
+    "OpenLess 配对失败，请核对或重新生成配对码。",
+  "OpenLess could not recognize speech. Check its engine and whether another recording is active.":
+    "OpenLess 暂时无法识别，请检查引擎配置及是否有其他录音占用。",
+  "Text received. Review it and press Send.": "已收到文字，请检查后点击发送。",
+  "Voice activation timed out. Return to the command field and start again.":
+    "等待启动语音超时，请回到指令框后重新开启。",
+  "Start {method} here. Received text appears in captions for review; press Send when it is ready.":
+    "请在此启动{method}，收到的文字会显示在字幕中，检查后点击发送。",
+  "Use {method} to insert text into the command field. Pasted results appear in captions for review; press Send to run. For OpenLess streaming captions and continuous listening, choose OpenLess streaming speech above.":
+    "使用{method}把文字输入指令框。粘贴结果会显示在字幕中，检查后点击发送。若需要 OpenLess 流式字幕和连续监听，请在上方选择“OpenLess 流式语音”。",
   "macOS streaming speech": "macOS 流式语音",
   "Streaming speech + live captions": "流式语音 + 实时字幕",
   "Input method + live captions": "输入法监听 + 实时字幕",

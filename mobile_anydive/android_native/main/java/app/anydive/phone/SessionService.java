@@ -68,6 +68,7 @@ public final class SessionService extends Service {
     private volatile boolean closed;
     volatile boolean ready;
     volatile boolean voice;
+    boolean inputMethodVoice;
     int width, height, frameWidth = 432, frameHeight;
     private long lastId;
 
@@ -113,7 +114,8 @@ public final class SessionService extends Service {
         running = this;
         notificationOnly = intent.getBooleanExtra("notificationOnly", false);
         continuous = intent.getBooleanExtra("continuous", false);
-        voice = intent.getBooleanExtra("voice", false);
+        inputMethodVoice = intent.getBooleanExtra("inputMethodVoice", false);
+        voice = !inputMethodVoice && intent.getBooleanExtra("voice", false);
         microphonePrepared = voice;
         control = intent.getBooleanExtra("control", false);
         duplex = intent.getBooleanExtra("duplex", false);
@@ -544,6 +546,7 @@ public final class SessionService extends Service {
     }
 
     void microphone(boolean on, boolean foreground) {
+        if (on && inputMethodVoice) return;
         if (closed || !continuous || !ready || voice == on) return;
         if (on
                 && (checkSelfPermission(Manifest.permission.RECORD_AUDIO)

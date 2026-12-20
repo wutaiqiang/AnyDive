@@ -26,7 +26,7 @@ public final class MainActivity extends Activity {
     private static final int PERMISSIONS = 20, SHARE = 21;
     private static Pairing paired;
     private EditText pair, task;
-    private Switch voice, control, duplex, continuous;
+    private Switch voice, control, duplex, continuous, inputMethodVoice;
     private SharedPreferences prefs;
     private boolean syncing;
     private static final int ADD_MIC = 22;
@@ -74,11 +74,20 @@ public final class MainActivity extends Activity {
         pair = findViewById(R.id.pair);
         task = findViewById(R.id.task);
         voice = findViewById(R.id.voice);
+        inputMethodVoice = findViewById(R.id.inputMethodVoice);
         duplex = findViewById(R.id.duplex);
         control = findViewById(R.id.control);
         continuous = findViewById(R.id.continuous);
         prefs = getSharedPreferences("options", MODE_PRIVATE);
         voice.setChecked(prefs.getBoolean("voice", false));
+        inputMethodVoice.setChecked(prefs.getBoolean("inputMethodVoice", false));
+        if (inputMethodVoice.isChecked()) voice.setChecked(false);
+        inputMethodVoice.setOnCheckedChangeListener((v, on) -> {
+            if (syncing) return;
+            prefs.edit().putBoolean("inputMethodVoice", on).apply();
+            if (on) voice.setChecked(false);
+            refresh();
+        });
         duplex.setChecked(prefs.getBoolean("duplex", false));
         continuous.setChecked(prefs.getBoolean("continuous", true));
         duplex.setOnCheckedChangeListener((v, on) -> prefs.edit().putBoolean("duplex", on).apply());
@@ -177,11 +186,13 @@ public final class MainActivity extends Activity {
         syncing = true;
         if (active) {
             voice.setChecked(live.voice);
+            inputMethodVoice.setChecked(live.inputMethodVoice);
             control.setChecked(live.control);
-        } else voice.setChecked(prefs.getBoolean("voice", false));
+        } else voice.setChecked(!inputMethodVoice.isChecked() && prefs.getBoolean("voice", false));
         syncing = false;
         continuous.setEnabled(!active && !starting);
-        voice.setEnabled(!starting && (!active || live.continuous));
+        voice.setEnabled(!inputMethodVoice.isChecked() && !starting && (!active || live.continuous));
+        inputMethodVoice.setEnabled(!active && !starting);
         control.setEnabled(!active && !starting);
         duplex.setEnabled(!active && !starting);
         task.setEnabled(!starting);
@@ -347,6 +358,7 @@ public final class MainActivity extends Activity {
                         .putExtra("capture", data)
                         .putExtra("control", control.isChecked())
                         .putExtra("voice", voice.isChecked())
+                        .putExtra("inputMethodVoice", inputMethodVoice.isChecked())
                         .putExtra("continuous", continuous.isChecked())
                         .putExtra("notificationOnly", notificationOnly)
                         .putExtra("duplex", duplex.isChecked())

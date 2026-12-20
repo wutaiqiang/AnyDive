@@ -200,9 +200,52 @@
           <select id="voiceInput" aria-describedby="voiceInputDetail">
             <option value="provider">Connection's voice service</option>
             <option value="macos">macOS streaming speech</option>
+            <option value="openless">OpenLess streaming speech</option>
             <option value="input-method">System or input method</option>
           </select>
           <p id="voiceInputDetail"></p>
+          <div id="openlessRow" hidden>
+            <p>
+              Enable Remote Input in OpenLess on this computer. Copy its port,
+              root certificate SHA-256 and pairing code below. AnyDive uses its
+              configured speech engine; no separate speech API key is needed.
+            </p>
+            <label for="openlessAddress">OpenLess local address</label>
+            <input
+              id="openlessAddress"
+              type="url"
+              placeholder="https://127.0.0.1:8443"
+              autocomplete="off"
+            />
+            <label for="openlessFingerprint"
+              >OpenLess root certificate SHA-256</label
+            >
+            <input
+              id="openlessFingerprint"
+              maxlength="100"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <label for="openlessPin">OpenLess pairing code</label>
+            <input
+              id="openlessPin"
+              type="password"
+              inputmode="numeric"
+              maxlength="6"
+              autocomplete="off"
+            />
+            <p id="openlessPairState"></p>
+            <label class="row"
+              ><input id="openlessForget" type="checkbox" />Forget OpenLess
+              pairing when saving</label
+            >
+            <p>
+              Audio goes to OpenLess. Local engines can work offline; cloud
+              engines send it to their provider. Disable text polishing in
+              OpenLess if you want verbatim commands. Live captions require a
+              streaming engine.
+            </p>
+          </div>
           <div id="macSpeechRow" hidden>
             <label class="row"
               ><input id="macSpeechOnline" type="checkbox" />Allow Apple online
@@ -237,6 +280,8 @@
               <option value="sogou">Sogou Input</option>
               <option value="iflytek">iFlytek Input</option>
               <option value="baidu">Baidu Input</option>
+              <option value="typeless">Typeless</option>
+              <option value="openless">OpenLess (text input)</option>
             </select>
             <p id="inputMethodDetail"></p>
           </div>

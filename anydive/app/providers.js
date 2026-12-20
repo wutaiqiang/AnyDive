@@ -1,5 +1,6 @@
 const { languageCode } = require("./languages");
 const { randomUUID } = require("node:crypto");
+const { saveOpenless } = require("./openless-settings");
 const {
   voiceInput,
   inputMethod,
@@ -247,6 +248,7 @@ function saveConfig(
       [platform]: voiceShortcuts(prefs.voiceShortcuts),
     };
   }
+  Object.assign(next, saveOpenless(config, prefs, storage));
   if (
     next.voiceHotkey &&
     Object.values(next.voiceShortcuts?.[platform] || {}).some(

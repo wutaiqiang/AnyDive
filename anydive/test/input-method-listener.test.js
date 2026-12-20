@@ -8,6 +8,7 @@ function fixture(t) {
     captions = [],
     finals = [],
     stopped = [];
+  const review = [];
   const input = {
     value: "",
     ownerDocument: {},
@@ -20,6 +21,7 @@ function fixture(t) {
     caption: (text) => captions.push(text),
     final: (text) => finals.push(text),
     stopped: (why) => stopped.push(why),
+    review: (text) => review.push(text),
   });
   listener.start();
   return {
@@ -28,6 +30,7 @@ function fixture(t) {
     captions,
     finals,
     stopped,
+    review,
     emit: (name, event = {}) => handlers[name]?.(event),
     text(value) {
       input.value = value;
@@ -55,6 +58,59 @@ test("IME marked text produces live replacement captions but never submits befor
   f.text("迟到的输入");
   f.tick(2000);
   assert.equal(f.finals.length, 1);
+});
+
+test("opening an IME menu before the first text has bounded focus grace", (t) => {
+  const f = fixture(t);
+  f.listener.start({ activationGraceMs: 15000 });
+  f.input.ownerDocument.activeElement = null;
+  f.emit("blur");
+  f.tick(3000);
+  assert.equal(f.listener.active, true);
+  f.input.ownerDocument.activeElement = f.input;
+  f.emit("focus");
+  f.emit("compositionstart");
+  f.text("搜狗听写");
+  f.emit("compositionend");
+  f.tick(0);
+  f.tick(1200);
+  assert.deepEqual(f.finals, ["搜狗听写"]);
+  f.listener.start({ activationGraceMs: 15000 });
+  f.input.ownerDocument.activeElement = null;
+  f.emit("blur");
+  f.tick(15000);
+  assert.equal(f.listener.active, false);
+  assert.deepEqual(f.stopped, ["activation"]);
+});
+
+test("focus grace never survives a composition or receives text in another field", (t) => {
+  const f = fixture(t);
+  f.listener.start({ activationGraceMs: 15000 });
+  f.emit("compositionstart");
+  f.emit("blur");
+  assert.equal(f.listener.active, false);
+  f.listener.start({ activationGraceMs: 15000 });
+  f.input.ownerDocument.activeElement = null;
+  f.text("后台插入");
+  f.tick(2000);
+  assert.deepEqual(f.finals, []);
+  assert.equal(f.listener.active, false);
+});
+
+test("text-tool review accepts insertion and paste for captions without automatic execution", (t) => {
+  const f = fixture(t);
+  f.listener.start({ review: true });
+  f.emit("beforeinput", { inputType: "insertFromPaste" });
+  f.text("OpenLess 已润色的指令");
+  f.tick(1200);
+  assert.deepEqual(f.captions, ["OpenLess 已润色的指令"]);
+  assert.deepEqual(f.review, ["OpenLess 已润色的指令"]);
+  assert.deepEqual(f.finals, []);
+  f.listener.start({ review: true });
+  f.emit("beforeinput", { inputType: "insertFromDrop" });
+  f.text("拖动不应自动接收");
+  f.tick(1200);
+  assert.equal(f.review.length, 1);
 });
 
 test("IME revisions reset the endpoint and final-only IMEs still submit once", (t) => {
