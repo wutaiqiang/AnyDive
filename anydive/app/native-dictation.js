@@ -7,6 +7,7 @@ class NativeDictation {
     this.cb = callbacks;
     this.tr = callbacks.translate || ((s) => s);
     this.sequence = this.generation = this.depth = 0;
+    this.audioFrames = this.vadFrames = 0;
     this.serial = Promise.resolve();
     this.reset();
     speech.onEvent = (event) => this.receive(event);
@@ -33,8 +34,35 @@ class NativeDictation {
   get pending() {
     return !!this.group;
   }
+  snapshot() {
+    return {
+      speechPhase: this.active
+        ? "recording"
+        : this.parts.some((p) => !p.done)
+          ? "awaiting-final"
+          : this.group
+            ? "settling"
+            : "idle",
+      audioFrames: this.audioFrames,
+      vadFrames: this.vadFrames,
+      quietMs: this.quiet * 32,
+      count: this.parts.length,
+      completedCount: this.parts.filter((p) => p.done).length,
+      hasCaption: this.parts.some((p) => !!p.text),
+    };
+  }
+  trace(stage, state, reason, part) {
+    this.cb.diagnostic?.({
+      ...this.snapshot(),
+      stage,
+      state,
+      reason,
+      segment: part?.id,
+    });
+  }
   invalidate(clearCaption = true) {
     if (this.closed) return;
+    if (this.group) this.trace("voice", "cancelled");
     this.generation++;
     if (this.active || this.on) this.suppress = true;
     this.speech.cancel();
@@ -51,6 +79,7 @@ class NativeDictation {
   }
   fail(message) {
     if (this.closed) return;
+    this.trace("recognizer", "failed");
     this.close();
     this.cb.error(this.tr(message));
   }
@@ -76,7 +105,9 @@ class NativeDictation {
       });
   }
   process(chunk, probability) {
+    this.audioFrames++;
     if (probability !== undefined) {
+      this.vadFrames++;
       this.on = probability >= 0.6 ? this.on + 1 : 0;
       this.quiet = probability < 0.35 ? this.quiet + 1 : 0;
       if (this.on === 1) this.candidate = performance.now();
@@ -127,6 +158,12 @@ class NativeDictation {
       this.active = false;
       this.group.end = performance.now();
       this.group.endpointMs = this.quiet * 32;
+      this.trace(
+        "vad",
+        "ended",
+        this.quiet >= 18 ? "silence" : "segment-limit",
+        part,
+      );
     }
     this.pump();
   }
@@ -137,6 +174,7 @@ class NativeDictation {
     if (!part.started) {
       this.speech.begin(part.id);
       part.started = true;
+      this.trace("recognizer", "started", undefined, part);
       part.timer = setTimeout(
         () =>
           this.fail(
@@ -155,6 +193,7 @@ class NativeDictation {
     if (part.ended && !part.sentEnd && !part.pcm.length) {
       part.sentEnd = true;
       this.speech.end(part.id);
+      this.trace("recognizer", "waiting", undefined, part);
       clearTimeout(part.timer);
       part.timer = setTimeout(
         () =>
@@ -200,6 +239,7 @@ class NativeDictation {
         this.group.endpointMs = this.quiet * 32;
       }
       this.group.final = performance.now();
+      this.trace("recognizer", "completed", undefined, part);
       try {
         this.pump();
       } catch (error) {
@@ -221,6 +261,10 @@ class NativeDictation {
       this.group.settleMs - this.quiet * 32,
     );
     if (remaining > 0 || this.on === 1) {
+      if (!this.group.settlingRecorded) {
+        this.group.settlingRecorded = true;
+        this.trace("voice", "waiting");
+      }
       this.mergeTimer = setTimeout(() => this.flush(), Math.max(35, remaining));
       return;
     }

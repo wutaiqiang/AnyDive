@@ -253,7 +253,7 @@ async function startVoice(automatic, testing = false) {
   }
   stream = mic;
   stream.getAudioTracks()[0].onended = () => {
-    if (stream === mic) anydive.send("stop");
+    if (stream === mic) anydive.send("stop", "microphone-ended");
   };
   context = new AudioContext({ sampleRate: session.rate || 24000 });
   await context.audioWorklet.addModule("audio.js");
@@ -279,7 +279,7 @@ $("command").onsubmit = async (e) => {
     anydive.send("command", input.value);
     input.value = "";
     refresh();
-  } else if (voice || externalInput) anydive.send("stop");
+  } else if (voice || externalInput) anydive.send("stop", "command-submit");
   else if (externalVoice() || prefs?.provider !== "deepseek")
     await beginVoice();
 };
@@ -343,7 +343,7 @@ async function beginVoice(automatic = false) {
     await startVoice(automatic);
   } catch (e) {
     if (requested !== version) return;
-    anydive.send("stop");
+    anydive.send("stop", "renderer-error");
     setTimeout(() => fail(e), 60);
   }
 }
@@ -359,7 +359,7 @@ $("vision").onclick = async () => {
     input.focus();
   }
 };
-$("stop").onclick = () => anydive.send("stop");
+$("stop").onclick = () => anydive.send("stop", "stop-button");
 document.onkeydown = (e) => {
   if (e.isComposing) return;
   if (e.key === "Escape") {
@@ -388,7 +388,7 @@ function capture() {
     }
     display = s;
     s.getVideoTracks()[0].onended = () => {
-      if (s === display) anydive.send("stop");
+      if (s === display) anydive.send("stop", "display-ended");
     };
     video.srcObject = s;
     await video.play();
@@ -447,7 +447,7 @@ anydive.on("ui", async (name, data) => {
       break;
     case "dictate":
       if (!$("settings").hidden) return;
-      if (voice || externalInput) anydive.send("stop");
+      if (voice || externalInput) anydive.send("stop", "shortcut");
       else await beginVoice();
       break;
     case "desktopPermissions":

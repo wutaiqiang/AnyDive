@@ -58,6 +58,15 @@ title or arbitrary error message/stack is sent. Bundles are sanitized again when
 loaded from the persistent outbox. Neither CLI output nor device codes enter the
 diagnostic log.
 
+For Apple streaming speech, `voice-segment` records recognizer start, local VAD
+endpoint, `endAudio` dispatch, native final receipt and the correction settling
+period separately. `voice-stop` captures the pending speech phase, processed
+audio/VAD frame counts, silence duration, completed segment count and whether a
+caption exists. Button, shortcut, settings and media-track stops have distinct
+fixed reasons. These counters contain no audio or text. Older reports with only
+`voice-caption` followed by `voice-stop` cannot distinguish a missed endpoint from
+a delayed native final or identify which control stopped capture.
+
 ## Delivery and debugging
 
 Ordinary changes coalesce for five minutes; error events coalesce for twenty

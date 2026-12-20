@@ -4,7 +4,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const { gunzipSync } = require("node:zlib");
-const { createDiagnostics, errorFields } = require("../app/diagnostics");
+const {
+  createDiagnostics,
+  errorFields,
+  sanitizeBundle,
+} = require("../app/diagnostics");
 const { normalizeBuild } = require("../app/build-info");
 const { buildInfo } = require("../scripts/build-info");
 function fixture(t, options = {}) {
@@ -21,6 +25,47 @@ function fixture(t, options = {}) {
   });
 }
 const unpack = (d) => JSON.parse(gunzipSync(d.bundle()).toString());
+
+test("speech stage and stop diagnostics survive upload sanitization without content", (t) => {
+  const d = fixture(t);
+  d.record("voice-segment", {
+    stage: "vad",
+    state: "ended",
+    reason: "silence",
+    speechPhase: "awaiting-final",
+    segment: 1,
+    audioFrames: 80,
+    vadFrames: 50,
+    quietMs: 576,
+    count: 1,
+    completedCount: 0,
+    hasCaption: true,
+    text: "private speech",
+    pcm: "private audio",
+  });
+  d.record("voice-stop", {
+    state: "cancelled",
+    reason: "stop-button",
+    speechPhase: "awaiting-final",
+    hasCaption: true,
+  });
+  d.record("voice-stop", {
+    reason: "private renderer input",
+    speechPhase: "private input",
+    audioFrames: "private audio",
+  });
+  d.record("voice-stop", { reason: "preview", state: "preview" });
+  const uploaded = JSON.parse(gunzipSync(sanitizeBundle(d.bundle())));
+  assert.deepEqual(uploaded.records, unpack(d).records);
+  assert.equal(uploaded.records[0].quietMs, 576);
+  assert.equal(uploaded.records[0].segment, 1);
+  assert.equal(uploaded.records[0].hasCaption, true);
+  assert.equal(uploaded.records[1].reason, "stop-button");
+  assert.equal(uploaded.records[2].reason, undefined);
+  assert.equal(uploaded.records[3].state, "preview");
+  assert.equal(uploaded.records[3].reason, "preview");
+  assert.doesNotMatch(JSON.stringify(uploaded), /private/);
+});
 
 test("voice diagnostics retain playback mode and interruption but never audio or transcript", (t) => {
   const d = fixture(t);

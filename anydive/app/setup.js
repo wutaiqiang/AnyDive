@@ -622,7 +622,7 @@ function stopSpeechTest() {
   if (speechTestToken !== undefined)
     void anydive.invoke("dictation", "cancel", speechTestToken).catch(() => {});
   speechTestToken = undefined;
-  if (testingSpeech || preparingSpeechTest) anydive.send("stop");
+  if (testingSpeech || preparingSpeechTest) anydive.send("stop", "settings");
   testingSpeech = preparingSpeechTest = false;
   $("testVoice").textContent = tr("Test speech");
   $("voiceTestInput").hidden = true;
@@ -1286,7 +1286,7 @@ async function desktopPermissions(request = false, saved) {
   if (request) await checkAccess(["desktop"]);
 }
 async function openSettings(saved, reconnect = false, permissionsOnly = false) {
-  anydive.send("stop");
+  anydive.send("stop", "settings");
   prefs = saved || (await anydive.invoke("settings"));
   tested.clear();
   first = !prefs.onboarded;

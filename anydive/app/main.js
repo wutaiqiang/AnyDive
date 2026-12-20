@@ -600,14 +600,14 @@ function watchEscape() {
     globalShortcut.register("Escape", () => {
       const now = Date.now();
       if (now - escapeTime < 1000) {
-        stop();
+        stop("", "escape");
         bar.hide();
       } else {
         if (live?.pilot || dictation) {
           dictation?.invalidate();
           live?.interrupt();
           finish(tr("Paused · Esc again to close"));
-        } else stop();
+        } else stop("", "escape");
         watchEscape();
         clearTimeout(escapeTimer);
         escapeTimer = setTimeout(() => {
@@ -674,11 +674,14 @@ function cancel() {
     overlay.webContents.send("clear");
   }
 }
-function stop(message = "") {
+function stop(message = "", reason) {
   if (voice || dictation || nativeVoiceStart)
     diagnose("voice-stop", {
       source: voiceInput(config.voiceInput, process.platform),
-      state: message ? "failed" : "cancelled",
+      state:
+        reason === "preview" ? "preview" : message ? "failed" : "cancelled",
+      reason,
+      ...dictation?.snapshot?.(),
     });
   dictation?.close();
   dictation = null;
@@ -712,7 +715,7 @@ function updateTrayMenu() {
             },
           ]
         : []),
-      { label: tr("Stop"), click: () => stop() },
+      { label: tr("Stop"), click: () => stop("", "tray") },
       { type: "separator" },
       { label: tr("Quit AnyDive"), click: () => app.quit() },
     ]),
@@ -972,7 +975,7 @@ async function act(
     });
     if (batch.marks) {
       diagnose("task", { ...context, stage: "action", state: "preview" });
-      if (fromProvider) stop(batch.message);
+      if (fromProvider) stop(batch.message, "preview");
       for (const marker of batch.marks) mark(marker);
       return batch.message;
     }
@@ -1965,9 +1968,12 @@ ipcMain.on("narrationState", (event, value) => {
       echoControlled: value.echoControlled,
     });
 });
-ipcMain.on("stop", () => stop());
+ipcMain.on("stop", (event, reason) => {
+  if (event.sender !== bar?.webContents) return;
+  stop("", reason);
+});
 ipcMain.on("hide", () => {
-  stop();
+  stop("", "hide");
   if (!bar.isDestroyed()) bar.hide();
 });
 ipcMain.on("audio", (event, bytes) => {
@@ -2183,8 +2189,13 @@ async function startStreamingVoice(
     translate: tr,
     settleMs: () => (questions.pending ? 1200 : 800),
     onsetFrames: () => (narrator.speaking ? 4 : 2),
+    diagnostic(event) {
+      if (dictation === adapter)
+        diagnose("voice-segment", { ...event, source, testOnly });
+    },
     begin({ first }) {
       if (dictation !== adapter) return;
+      if (first) captionRecorded = false;
       diagnose("voice-activity", {
         source,
         testOnly,
@@ -2913,7 +2924,7 @@ else
       });
     const toggle = () => {
       if (bar.isFocused()) {
-        stop();
+        stop("", "shortcut");
         bar.hide();
       } else show();
     };

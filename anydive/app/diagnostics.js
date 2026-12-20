@@ -5,6 +5,7 @@ const { gzipSync, gunzipSync } = require("node:zlib");
 const { normalizeBuild } = require("./build-info");
 
 const enums = {
+  speechPhase: ["idle", "recording", "awaiting-final", "settling"],
   networkCode: [
     "ENOTFOUND",
     "ECONNREFUSED",
@@ -124,6 +125,19 @@ const enums = {
     "OperationError",
   ],
   reason: [
+    "preview",
+    "silence",
+    "segment-limit",
+    "microphone-ended",
+    "display-ended",
+    "stop-button",
+    "command-submit",
+    "renderer-error",
+    "shortcut",
+    "settings",
+    "hide",
+    "escape",
+    "tray",
     "clean-exit",
     "abnormal-exit",
     "killed",
@@ -240,6 +254,7 @@ const events = new Set([
   "voice-stop",
   "voice-caption",
   "voice-final",
+  "voice-segment",
   "voice-playback",
   "question",
   "ime",
@@ -279,6 +294,7 @@ function fields(value = {}) {
     "interrupted",
     "preview",
     "visual",
+    "hasCaption",
   ])
     if (typeof value[key] === "boolean") out[key] = value[key];
   for (const key of [
@@ -288,6 +304,11 @@ function fields(value = {}) {
     "count",
     "line",
     "column",
+    "segment",
+    "audioFrames",
+    "vadFrames",
+    "quietMs",
+    "completedCount",
   ])
     if (Number.isSafeInteger(value[key]) && Math.abs(value[key]) <= 1e9)
       out[key] = value[key];

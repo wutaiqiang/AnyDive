@@ -76,6 +76,48 @@ test("native partial captions replace revisions; only the final sentence submits
   assert.equal(f.begins.length, 2);
 });
 
+test("diagnostics distinguish continued speech, final wait and answer settling without transcript", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  const stages = [];
+  f.adapter.cb.diagnostic = (event) => stages.push(event);
+  f.adapter.cb.settleMs = () => 1200;
+  await f.feed(4, 0.9);
+  f.emit("partial", "private spoken words");
+  const recording = f.adapter.snapshot();
+  assert.equal(recording.speechPhase, "recording");
+  assert.equal(recording.hasCaption, true);
+  await f.feed(18, 0);
+  assert.equal(f.adapter.snapshot().speechPhase, "awaiting-final");
+  assert.deepEqual(
+    stages.map(({ stage, state, reason }) => [stage, state, reason]),
+    [
+      ["recognizer", "started", undefined],
+      ["vad", "ended", "silence"],
+      ["recognizer", "waiting", undefined],
+    ],
+  );
+  assert.equal(stages.at(-1).quietMs, 576);
+  assert.equal(stages.at(-1).audioFrames, 22);
+  f.emit("final", "private final words");
+  assert.equal(f.adapter.snapshot().speechPhase, "settling");
+  assert.deepEqual(
+    stages.slice(-2).map(({ stage, state }) => [stage, state]),
+    [
+      ["recognizer", "completed"],
+      ["voice", "waiting"],
+    ],
+  );
+  t.mock.timers.tick(1300);
+  assert.equal(stages.length, 5);
+  assert.equal(f.finals.length, 0);
+  await f.feed(22, 0);
+  t.mock.timers.tick(1300);
+  assert.equal(f.finals.length, 1);
+  assert.equal(f.adapter.snapshot().speechPhase, "idle");
+  assert.doesNotMatch(JSON.stringify([recording, ...stages]), /private/);
+});
+
 test("a resumed utterance waits for both final segments and serializes Apple requests", async (t) => {
   const f = fixture(t);
   await f.feed(4, 0.9);
