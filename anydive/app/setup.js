@@ -155,6 +155,7 @@ function displayModel(provider, id) {
 }
 const combinedSettings = () =>
   prefs?.platform === "darwin" && ["Connection", "Voice"].includes(page);
+const speechSettingsPage = () => page === "Voice" || combinedSettings();
 function buttons() {
   const combined = combinedSettings();
   $("save").hidden = combined;
@@ -189,8 +190,9 @@ function buttons() {
 }
 
 function tabs(name) {
-  if (page === "Voice" && name !== "Voice") stopSpeechTest();
+  const wasSpeechPage = speechSettingsPage();
   page = name;
+  if (wasSpeechPage && !speechSettingsPage()) stopSpeechTest();
   $("guidePage").hidden = name !== "Guide";
   $("settingsTabs").hidden = $("settingsActions").hidden = name === "Guide";
   for (const [tab, element] of Object.entries(settingsPages)) {
@@ -206,7 +208,7 @@ function tabs(name) {
   $("setupStatus").textContent = "";
   buttons();
   if (page === "Permissions") refreshPermissions();
-  if (page === "Voice" || combinedSettings()) {
+  if (speechSettingsPage()) {
     syncVoiceSource();
     refreshVoice();
     if ($("voiceInput").value === "macos") void refreshMacSpeech();
@@ -638,7 +640,7 @@ function resetSpeechTest() {
 }
 function speechTestEvent(event) {
   if (!testingSpeech && event.type !== "error") return;
-  if (page !== "Voice" || $("settings").hidden) return;
+  if (!speechSettingsPage() || $("settings").hidden) return;
   if (event.type === "error") {
     stopSpeechTest();
     $("voiceTestStatus").textContent = event.message;
@@ -657,19 +659,26 @@ $("testVoice").onclick = async () => {
     return;
   }
   const source = $("voiceSource").value;
-  if (
-    !(await save()) ||
-    page !== "Voice" ||
-    $("settings").hidden ||
-    source !== $("voiceSource").value
-  )
-    return;
+  // Saving voice settings stops an earlier test. Track this attempt after
+  // starting that save so navigation can cancel even while it is pending.
+  const saved = save("Voice");
   const attempt = ++speechTestGeneration;
-  preparingSpeechTest = testingSpeech = true;
+  preparingSpeechTest = true;
   $("testVoice").textContent = tr("Stop test");
   $("voiceTestCaption").textContent = "";
   $("voiceTestStatus").textContent = tr("Starting speech test…");
   try {
+    if (
+      !(await saved) ||
+      attempt !== speechTestGeneration ||
+      !speechSettingsPage() ||
+      $("settings").hidden ||
+      source !== $("voiceSource").value
+    ) {
+      if (attempt === speechTestGeneration) stopSpeechTest();
+      return;
+    }
+    testingSpeech = true;
     if ($("voiceInput").value === "input-method") {
       const field = $("voiceTestInput");
       field.hidden = false;
@@ -1591,7 +1600,7 @@ async function save(target) {
   }
   const section = ["Connection", "Voice"].includes(target) ? target : page,
     id = selected();
-  if (section === "Voice") stopSpeechTest();
+  if (["Connection", "Voice"].includes(section)) stopSpeechTest();
   if (section === "Options" && !(await stopHotkeyRecording())) return false;
   warning();
   $("setupStatus").textContent = "";

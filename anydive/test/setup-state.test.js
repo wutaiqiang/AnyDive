@@ -27,6 +27,8 @@ function setup({
   failKeySave = false,
   initialConfig = {},
   checkResult,
+  voiceSavePending,
+  startSpeech = async () => true,
 } = {}) {
   const elements = new Map();
   const $ = (id) => {
@@ -113,12 +115,20 @@ function setup({
     showMode() {},
     refresh() {},
     beginVoice() {},
+    async startVoice(automatic, testing) {
+      assert.equal(automatic, false);
+      assert.equal(testing, true);
+      calls.push("testVoice");
+      return startSpeech();
+    },
     fail: assert.fail,
     openAIBase: "https://api.openai.com/v1",
     realtimeCredential: () => null,
     normalizeBaseUrl: (value) => value,
     anydive: {
-      send() {},
+      send(name) {
+        calls.push("send:" + name);
+      },
       async invoke(name, value) {
         if (name === "settings") return new Promise(() => {});
         calls.push(name + (typeof value === "string" ? ":" + value : ""));
@@ -137,6 +147,7 @@ function setup({
           return snapshot();
         }
         if (name === "saveVoice") {
+          if (voiceSavePending) await voiceSavePending;
           config = JSON.parse(
             JSON.stringify(saveVoiceSettings(config, value, storage, "darwin")),
           );
@@ -183,7 +194,8 @@ function setup({
         choices = [{id: "vision-model"}]; customRoot = value.customBaseUrl; loadKeyProfiles();
       },
       save, desktopPermissions, renderDiagnosticUpload, loadProvider,
-      state: () => ({page, first, locale: prefs.locale}),
+      speechTestEvent, stopSpeechTest,
+      state: () => ({page, first, locale: prefs.locale, testingSpeech, preparingSpeechTest}),
     };
   `,
     context,
@@ -192,6 +204,7 @@ function setup({
     provider: "custom",
     model: "vision-model",
     voiceInput: voice,
+    voiceSource: voice,
     baseUrl: "https://api.example.com/v1",
     language: "en",
     interfaceLanguage: "en",
@@ -509,6 +522,93 @@ test("model saves preserve unsaved voice language and shortcut drafts", async ()
   f.$("tabVoice").onclick();
   assert.equal(f.$("voiceShortcut").value, "F2");
   assert.equal(f.config().macSpeechLanguage, undefined);
+});
+
+test("the combined Mac page tests speech without saving model drafts and stops on navigation", async (t) => {
+  const f = setup();
+  t.after(() => f.harness.stopSpeechTest());
+  f.$("model").value = "";
+  f.$("key").value = "unfinished-model-key";
+  await f.$("testVoice").onclick();
+  assert.equal(f.harness.state().page, "Connection");
+  assert.equal(f.harness.state().testingSpeech, true);
+  assert.ok(f.calls.includes("saveVoice"));
+  assert.ok(f.calls.includes("testVoice"));
+  assert.equal(f.calls.includes("save"), false);
+  assert.equal(f.calls.includes("saveKey"), false);
+  assert.equal(f.$("key").value, "unfinished-model-key");
+  assert.equal(f.config().onboarded, undefined);
+  f.harness.speechTestEvent({ type: "caption", text: "partial" });
+  assert.equal(f.$("voiceTestCaption").textContent, "partial");
+  f.harness.speechTestEvent({ type: "caption", text: "final", final: true });
+  assert.match(f.$("voiceTestStatus").textContent, /does not run commands/);
+  f.$("tabOptions").onclick();
+  assert.ok(f.calls.includes("send:stop"));
+  assert.equal(f.harness.state().testingSpeech, false);
+  assert.equal(f.$("testVoice").textContent, "Test speech");
+  f.harness.speechTestEvent({ type: "caption", text: "late" });
+  f.$("tabConnection").onclick();
+  f.harness.speechTestEvent({ type: "caption", text: "still late" });
+  assert.equal(f.$("voiceTestCaption").textContent, "final");
+});
+
+test("leaving and returning during the voice save cannot start an abandoned speech test", async (t) => {
+  let finishSave;
+  const f = setup({
+    voiceSavePending: new Promise((resolve) => {
+      finishSave = resolve;
+    }),
+  });
+  t.after(() => f.harness.stopSpeechTest());
+  const pending = f.$("testVoice").onclick();
+  assert.equal(f.harness.state().preparingSpeechTest, true);
+  f.$("tabOptions").onclick();
+  f.$("tabConnection").onclick();
+  finishSave();
+  await pending;
+  assert.equal(f.calls.includes("testVoice"), false);
+  assert.equal(f.harness.state().testingSpeech, false);
+  assert.equal(f.harness.state().preparingSpeechTest, false);
+  assert.equal(f.$("testVoice").textContent, "Test speech");
+});
+
+test("leaving during microphone startup ignores the late start result", async (t) => {
+  let finishStart;
+  const f = setup({
+    startSpeech: () =>
+      new Promise((resolve) => {
+        finishStart = resolve;
+      }),
+  });
+  t.after(() => f.harness.stopSpeechTest());
+  const pending = f.$("testVoice").onclick();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(f.calls.includes("testVoice"));
+  f.$("tabOptions").onclick();
+  const status = f.$("voiceTestStatus").textContent;
+  finishStart(true);
+  await pending;
+  assert.equal(f.harness.state().testingSpeech, false);
+  assert.equal(f.harness.state().preparingSpeechTest, false);
+  assert.equal(f.$("voiceTestStatus").textContent, status);
+  assert.equal(f.$("testVoice").textContent, "Test speech");
+});
+
+test("speech test startup errors remain visible on the combined Mac page", async (t) => {
+  const f = setup({
+    startSpeech: async () => {
+      throw Error("Microphone permission denied");
+    },
+  });
+  t.after(() => f.harness.stopSpeechTest());
+  await f.$("testVoice").onclick();
+  assert.equal(
+    f.$("voiceTestStatus").textContent,
+    "Microphone permission denied",
+  );
+  assert.equal(f.harness.state().testingSpeech, false);
+  assert.equal(f.harness.state().preparingSpeechTest, false);
+  assert.equal(f.$("testVoice").textContent, "Test speech");
 });
 
 test("voice options use the saved model service despite an unsaved provider draft", () => {
