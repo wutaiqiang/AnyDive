@@ -1,0 +1,26 @@
+name: Inspect WeType integration points
+
+on:
+  push:
+    branches: ['research/wetype-3.0.4']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    if: github.repository == 'wutaiqiang/AnyDive'
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Inspect official package without installing or launching it
+        run: python3 anydive/scripts/inspect-wetype.py
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: wetype-3.0.4-integration-report
+          path: wetype-report/
+          retention-days: 7
+          if-no-files-found: error
