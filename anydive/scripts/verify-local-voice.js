@@ -79,7 +79,10 @@ async function verify(
     }
     const roundtrip = await recognize(audio.samples, audio.sampleRate, 1);
     assert.match(roundtrip.text, /保存到桌面还是下载文件夹/);
-    const human = sherpa.readWave(path.join(root, "asr/test_wavs/0.wav"));
+    const human = sherpa.readWave(
+      path.join(root, "asr/test_wavs/0.wav"),
+      false,
+    );
     const fixture = await recognize(human.samples, human.sampleRate, 2);
     console.log(
       JSON.stringify({

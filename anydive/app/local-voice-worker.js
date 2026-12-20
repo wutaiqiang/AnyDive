@@ -69,7 +69,13 @@ try {
           event.text.length > 400
         )
           throw Error("Invalid request");
-        const audio = tts.generate({ text: event.text, sid: 3, speed: 1 });
+        const audio = tts.generate({
+          text: event.text,
+          sid: 3,
+          speed: 1,
+          // Electron's V8 sandbox requires buffers owned by the JS engine.
+          enableExternalBuffer: false,
+        });
         // Copy native memory before transferring ownership to the caller.
         const samples = new Float32Array(audio.samples);
         if (!samples.length || !Number.isFinite(audio.sampleRate))
