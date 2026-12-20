@@ -38,6 +38,66 @@ function deviceCode(output) {
   );
 }
 
+function loginFailure(stderr, codeShown, exitCode) {
+  if (/Authentication credentials saved in plain text/.test(stderr))
+    return "secure-storage";
+  if (/(expired_token|device code.*expired)/i.test(stderr))
+    return "auth-expired";
+  if (/(access_denied|authorization.*declined)/i.test(stderr))
+    return "auth-denied";
+  if (/(deadline exceeded|timed? out|timeout)/i.test(stderr)) return "timeout";
+  if (
+    /(dial tcp|no such host|network is unreachable|connection (?:refused|reset)|proxyconnect|proxy error|unexpected EOF|TLS|x509|certificate|HTTP [45]\d\d|Bad Gateway|Service Unavailable)/i.test(
+      stderr,
+    )
+  )
+    return "network";
+  if (
+    exitCode === null ||
+    /(dyld|bad CPU type|permission denied|exec format)/i.test(stderr)
+  )
+    return "helper-start";
+  return codeShown ? "auth-incomplete" : "auth-start";
+}
+
+async function helperProxyEnvironment(directory, source, resolveProxy, url) {
+  const env = helperEnvironment(directory, source);
+  if (!resolveProxy || env.HTTPS_PROXY || env.https_proxy) return env;
+  let route;
+  let timer;
+  try {
+    route = (
+      await Promise.race([
+        Promise.resolve().then(() => resolveProxy(url)),
+        new Promise((_, reject) => {
+          timer = setTimeout(
+            () => reject(new DiagnosticFailure("timeout")),
+            10000,
+          );
+        }),
+      ])
+    )
+      .split(";")[0]
+      .trim();
+  } catch (error) {
+    throw error instanceof DiagnosticFailure
+      ? error
+      : new DiagnosticFailure("network");
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!route || route === "DIRECT") return env;
+  const match = route.match(
+    /^(PROXY|HTTPS|SOCKS5) ([a-zA-Z0-9.\-\[\]:]+:\d+)$/,
+  );
+  if (!match) throw new DiagnosticFailure("proxy-unsupported");
+  const protocol = { PROXY: "http", HTTPS: "https", SOCKS5: "socks5" }[
+    match[1]
+  ];
+  env.HTTPS_PROXY = `${protocol}://${match[2]}`;
+  return env;
+}
+
 function apiResponse(stdout, stderr, exitCode) {
   const match = stdout.match(/^HTTP\/[\d.]+ (\d{3})[^\n]*\r?\n/);
   const status =
@@ -56,7 +116,13 @@ function apiResponse(stdout, stderr, exitCode) {
   return { status, data };
 }
 
-function createGitHubClient({ executable, directory, spawnProcess = spawn }) {
+function createGitHubClient({
+  executable,
+  directory,
+  spawnProcess = spawn,
+  resolveProxy,
+  environment = process.env,
+}) {
   const hosts = path.join(directory, "hosts.yml");
   function prepare() {
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -96,8 +162,23 @@ function createGitHubClient({ executable, directory, spawnProcess = spawn }) {
     // shared GitHub CLI keychain or revoke a user's other CLI sessions.
     fs.rmSync(directory, { recursive: true, force: true });
   }
-  function run(args, { input = "", signal, onOutput, timeout = 120000 } = {}) {
+  async function run(
+    args,
+    {
+      input = "",
+      signal,
+      onOutput,
+      timeout = 120000,
+      proxyURL = "https://github.com",
+    } = {},
+  ) {
     prepare();
+    const env = await helperProxyEnvironment(
+      directory,
+      environment,
+      resolveProxy,
+      proxyURL,
+    );
     return new Promise((resolve, reject) => {
       if (signal?.aborted) return reject(new DiagnosticFailure("cancelled"));
       let child,
@@ -107,7 +188,7 @@ function createGitHubClient({ executable, directory, spawnProcess = spawn }) {
       try {
         child = spawnProcess(executable, args, {
           cwd: directory,
-          env: helperEnvironment(directory),
+          env,
           stdio: ["pipe", "pipe", "pipe"],
           windowsHide: true,
         });
@@ -169,7 +250,6 @@ function createGitHubClient({ executable, directory, spawnProcess = spawn }) {
             "--web",
             "--git-protocol",
             "https",
-            "--skip-ssh-key",
           ],
           {
             signal,
@@ -187,7 +267,9 @@ function createGitHubClient({ executable, directory, spawnProcess = spawn }) {
           result.exitCode !== 0 &&
           !/Authentication credentials saved in plain text/.test(result.stderr)
         )
-          throw new DiagnosticFailure("auth-required");
+          throw new DiagnosticFailure(
+            loginFailure(result.stderr, !!shown, result.exitCode),
+          );
         if (
           /Authentication credentials saved in plain text/.test(
             result.stderr,
@@ -200,7 +282,7 @@ function createGitHubClient({ executable, directory, spawnProcess = spawn }) {
         forget();
         throw error instanceof DiagnosticFailure
           ? error
-          : new DiagnosticFailure("auth-required");
+          : new DiagnosticFailure("auth-start");
       }
     },
     async request(method, endpoint, body, signal) {
@@ -229,6 +311,7 @@ function createGitHubClient({ executable, directory, spawnProcess = spawn }) {
       const result = await run(args, {
         input: body ? JSON.stringify(body) : "",
         signal,
+        proxyURL: "https://api.github.com",
       });
       if (!ready()) throw new DiagnosticFailure("secure-storage");
       return apiResponse(result.stdout, result.stderr, result.exitCode);
@@ -240,6 +323,8 @@ module.exports = {
   createGitHubClient,
   DiagnosticFailure,
   helperEnvironment,
+  helperProxyEnvironment,
+  loginFailure,
   deviceCode,
   apiResponse,
 };

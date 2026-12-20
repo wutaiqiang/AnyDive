@@ -16,6 +16,8 @@ const {
 const {
   DiagnosticFailure,
   helperEnvironment,
+  helperProxyEnvironment,
+  loginFailure,
   deviceCode,
   apiResponse,
   createGitHubClient,
@@ -433,6 +435,127 @@ test("only a one-time device code and bounded HTTP status are parsed from helper
     () => apiResponse("secret", "private error", 1),
     (error) => error.code === "network" && !error.message.includes("private"),
   );
+});
+
+test("Mac system proxies reach the helper without overriding explicit proxy settings", async () => {
+  const seen = [];
+  const resolve = async (url) => {
+    seen.push(url);
+    return "PROXY 127.0.0.1:7890; DIRECT";
+  };
+  const env = await helperProxyEnvironment(
+    "/isolated",
+    {},
+    resolve,
+    "https://github.com",
+  );
+  assert.equal(env.HTTPS_PROXY, "http://127.0.0.1:7890");
+  assert.deepEqual(seen, ["https://github.com"]);
+  assert.equal(
+    (
+      await helperProxyEnvironment(
+        "/isolated",
+        { HTTPS_PROXY: "http://explicit:80" },
+        assert.fail,
+        "https://github.com",
+      )
+    ).HTTPS_PROXY,
+    "http://explicit:80",
+  );
+  assert.equal(
+    (
+      await helperProxyEnvironment(
+        "/isolated",
+        {},
+        async () => "DIRECT",
+        "https://github.com",
+      )
+    ).HTTPS_PROXY,
+    undefined,
+  );
+  assert.equal(
+    (
+      await helperProxyEnvironment(
+        "/isolated",
+        {},
+        async () => "SOCKS5 [::1]:1080",
+        "https://github.com",
+      )
+    ).HTTPS_PROXY,
+    "socks5://[::1]:1080",
+  );
+  await assert.rejects(
+    helperProxyEnvironment(
+      "/isolated",
+      {},
+      async () => "PROXY user:SECRET@evil:80",
+      "https://github.com",
+    ),
+    (error) =>
+      error.code === "proxy-unsupported" && !error.message.includes("SECRET"),
+  );
+});
+
+test("login startup, network, expiry and helper failures are not mislabeled as missing authorization", () => {
+  for (const [stderr, shown, exitCode, expected] of [
+    [
+      'failed to authenticate via web browser: Post "https://github.com/login/device/code": dial tcp PRIVATE-IP: connection refused',
+      false,
+      1,
+      "network",
+    ],
+    ["proxyconnect tcp: Bad Gateway", false, 1, "network"],
+    ["context deadline exceeded", false, 1, "timeout"],
+    ["expired_token", true, 1, "auth-expired"],
+    ["access_denied", true, 1, "auth-denied"],
+    ["", false, null, "helper-start"],
+    ["PRIVATE-ERROR", false, 1, "auth-start"],
+    ["PRIVATE-ERROR", true, 1, "auth-incomplete"],
+  ])
+    assert.equal(loginFailure(stderr, shown, exitCode), expected);
+});
+
+test("connection opens the browser before a device code arrives and survives code-request failure", async (t) => {
+  const opened = [],
+    events = [];
+  const f = fixture(t, {
+    openBrowser: async (code) => {
+      opened.push(code);
+    },
+    onAuth: (event) => events.push(event),
+  });
+  f.client.login = async () => {
+    throw new DiagnosticFailure("network");
+  };
+  await f.connect();
+  assert.deepEqual(opened, [""]);
+  assert.equal(f.uploader.status().browser, "opened");
+  assert.equal(f.uploader.status().problem, "network");
+  assert.equal(f.uploader.status().connected, false);
+  assert.ok(events.some((e) => e.reason === "network"));
+});
+
+test("browser failure keeps the device code available for manual authorization", async (t) => {
+  let finish;
+  const f = fixture(t, {
+    openBrowser: async () => {
+      throw Error("PRIVATE-OS-ERROR");
+    },
+  });
+  f.client.login = async ({ onCode }) => {
+    onCode("ABCD-1234");
+    await new Promise((resolve) => {
+      finish = resolve;
+    });
+  };
+  f.uploader.connect();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.uploader.status().browser, "failed");
+  assert.equal(f.uploader.status().code, "ABCD-1234");
+  assert.equal(f.uploader.status().phase, "authorizing");
+  assert.equal(JSON.stringify(f.uploader.status()).includes("PRIVATE"), false);
+  finish();
+  await f.uploader.auth;
 });
 
 test("plaintext fallback credentials are deleted and unrelated CLI configuration is preserved", (t) => {

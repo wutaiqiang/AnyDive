@@ -40,6 +40,10 @@ function permissions(
               ? "restricted"
               : "allow",
       detail: "Allow Accessibility to click and type.",
+      screenDetail:
+        screen === "granted"
+          ? undefined
+          : "If screen recording is already enabled after an update, remove the old AnyDive entry from System Settings, add the running app shown below, then quit and reopen it.",
     };
   }
   if (platform === "win32")

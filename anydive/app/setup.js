@@ -1144,6 +1144,10 @@ async function refreshPermissions() {
       checking ||
       (p.input === "ready" && ["ready", "restricted"].includes(p.screen));
     $("refreshAccess").disabled = checking;
+    $("showRunningApplication").disabled = checking;
+    $("runningApplication").textContent = tr("Running application: {path}", {
+      path: p.applicationPath || "",
+    });
   }
   $("inputName").textContent =
     prefs.platform === "darwin" ? tr("Accessibility") : tr("Desktop control");
@@ -1255,6 +1259,7 @@ for (const name of ["input", "screen", "mic"])
   $(name + "Perm").onclick = () => checkAccess([name]);
 $("desktopPerm").onclick = () => checkAccess(["desktop"]);
 $("refreshAccess").onclick = () => checkAccess([]);
+$("showRunningApplication").onclick = () => checkAccess(["show-app"]);
 $("checkAll").onclick = () =>
   checkAccess(
     systemSpeech() ? ["input", "screen"] : ["input", "screen", "mic"],
@@ -1771,7 +1776,7 @@ function renderDiagnosticUpload(state) {
   const phases = {
     disconnected: "Automatic upload is off. Connect GitHub to enable it.",
     authorizing:
-      "The one-time code has been copied. Complete authorization in your browser.",
+      "Enter the one-time code below on GitHub to complete authorization.",
     checking: "Checking access to the private log repository…",
     ready: "Automatic upload is on. New logs sync in the background.",
     uploading: "Uploading sanitized logs…",
@@ -1787,6 +1792,18 @@ function renderDiagnosticUpload(state) {
       "This GitHub account cannot write to the private log repository. Ask the repository owner for access.",
     "auth-required":
       "GitHub authorization is missing or expired. Connect again.",
+    "auth-start":
+      "GitHub sign-in could not start. No authorization was completed. Try connecting again.",
+    "auth-incomplete":
+      "GitHub sign-in ended before completion. Connect again and finish authorization in the browser.",
+    "auth-expired":
+      "The GitHub one-time code expired. Connect again to get a new code.",
+    "auth-denied":
+      "GitHub authorization was declined. Connect again when you want to enable uploads.",
+    "helper-start":
+      "macOS could not start the GitHub authorization helper. Reinstall the internal test build in Applications.",
+    "proxy-unsupported":
+      "The system proxy could not be used for GitHub sign-in. Use an HTTP, HTTPS or SOCKS5 proxy and try again.",
     "secure-storage":
       "GitHub could not store authorization in Keychain. Plaintext credentials were removed; connect again after unlocking Keychain.",
     "helper-missing":
@@ -1794,7 +1811,7 @@ function renderDiagnosticUpload(state) {
     "storage-error":
       "Could not save upload state. Check the log folder permissions.",
     network:
-      "GitHub is unreachable or temporarily rejected the upload. Logs will retry automatically.",
+      "Could not reach GitHub. Check the network or system proxy, then connect again. Already connected uploads retry automatically.",
     timeout: "GitHub did not respond in time. Try connecting again.",
     response: "GitHub returned an unexpected response. Try connecting again.",
   };
@@ -1816,6 +1833,22 @@ function renderDiagnosticUpload(state) {
       ? new Date(state.lastUpload).toLocaleString()
       : tr("Not yet uploaded"));
   const authorizing = ["authorizing", "checking"].includes(state.phase);
+  const needsAuthorization =
+    authorizing ||
+    (!!state.problem &&
+      (!state.connected ||
+        ["auth-required", "secure-storage"].includes(state.problem)));
+  $("diagnosticsAuthLink").hidden = !needsAuthorization;
+  $("diagnosticsBrowserStatus").textContent =
+    state.browser === "failed" && needsAuthorization
+      ? tr(
+          "The browser could not be opened. Copy the address below into your browser; the one-time code will appear here when ready.",
+        )
+      : state.phase === "authorizing" && !state.code
+        ? tr(
+            "Waiting for GitHub to issue a one-time code. Keep this window open.",
+          )
+        : "";
   $("diagnosticsAuthCode").hidden = !state.code;
   $("diagnosticsAuthCode").textContent = state.code
     ? tr("One-time code") + ": " + state.code
@@ -1824,7 +1857,10 @@ function renderDiagnosticUpload(state) {
     authorizing ||
     (state.connected === true &&
       !["auth-required", "secure-storage"].includes(state.problem));
-  $("browserDiagnostics").hidden = !state.code;
+  $("browserDiagnostics").hidden = !needsAuthorization;
+  $("browserDiagnostics").textContent = tr(
+    state.code ? "Copy code and open GitHub" : "Open GitHub authorization",
+  );
   $("pauseDiagnostics").hidden = !state.connected;
   $("pauseDiagnostics").textContent = tr(
     state.paused ? "Resume uploads" : "Pause uploads",

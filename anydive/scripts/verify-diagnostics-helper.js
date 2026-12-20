@@ -1,0 +1,61 @@
+// Run the actual bundled CLI against a local proxy that rejects CONNECT.
+// This checks noninteractive startup, proxy propagation and error reporting
+// without visiting GitHub, creating a device code or reading user credentials.
+const assert = require("node:assert/strict");
+const http = require("node:http");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { createGitHubClient } = require("../app/diagnostics-github");
+
+async function verify(executable) {
+  const directory = fs.mkdtempSync(
+    path.join(os.tmpdir(), "anydive-helper-check-"),
+  );
+  const destinations = [];
+  const server = http.createServer((request, response) =>
+    response.writeHead(502).end(),
+  );
+  server.on("connect", (request, socket) => {
+    destinations.push(request.url);
+    socket.end(
+      "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    );
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const client = createGitHubClient({
+    executable,
+    directory,
+    environment: {
+      PATH: process.env.PATH,
+      HOME: process.env.HOME,
+      TMPDIR: os.tmpdir(),
+    },
+    resolveProxy: async () => `PROXY 127.0.0.1:${server.address().port}`,
+  });
+  try {
+    await assert.rejects(
+      client.login({ onCode: assert.fail, signal: AbortSignal.timeout(15000) }),
+      (error) => error.code === "network",
+    );
+    assert.ok(destinations.includes("github.com:443"));
+    assert.equal(client.ready(), false);
+    console.log(
+      JSON.stringify({
+        result: "passed",
+        diagnosticHelper: true,
+        noninteractiveStartup: true,
+        systemProxy: true,
+        networkFailureClassified: true,
+      }),
+    );
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+verify(process.argv[2]).catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

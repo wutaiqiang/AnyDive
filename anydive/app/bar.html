@@ -509,6 +509,10 @@
             <button type="button" id="micPerm"></button>
           </div>
           <div id="macAccess" hidden>
+            <p id="runningApplication"></p>
+            <button type="button" id="showRunningApplication">
+              Show running app in Finder
+            </button>
             <button type="button" id="desktopPerm">
               Request desktop permissions
             </button>
@@ -537,6 +541,17 @@
               <p id="diagnosticsUploadStatus" role="status"></p>
               <p id="diagnosticsUploadDetail"></p>
               <p id="diagnosticsAuthCode" hidden></p>
+              <p id="diagnosticsBrowserStatus" role="status"></p>
+              <div id="diagnosticsAuthLink" hidden>
+                <label for="diagnosticsAuthUrl"
+                  >GitHub authorization address</label
+                >
+                <input
+                  id="diagnosticsAuthUrl"
+                  value="https://github.com/login/device"
+                  readonly
+                />
+              </div>
               <div class="row">
                 <button type="button" id="connectDiagnostics">
                   Connect GitHub and enable upload

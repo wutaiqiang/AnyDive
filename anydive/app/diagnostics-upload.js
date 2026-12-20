@@ -22,6 +22,8 @@ class DiagnosticUploader {
     client,
     onChange = () => {},
     onCode = () => {},
+    openBrowser = async () => {},
+    onAuth = () => {},
     now = Date.now,
     setTimer = setTimeout,
     clearTimer = clearTimeout,
@@ -33,6 +35,9 @@ class DiagnosticUploader {
     this.client = client;
     this.onChange = onChange;
     this.onCode = onCode;
+    this.openBrowser = openBrowser;
+    this.onAuth = onAuth;
+    this.browser = "";
     this.now = now;
     this.setTimer = setTimer;
     this.clearTimer = clearTimer;
@@ -132,6 +137,7 @@ class DiagnosticUploader {
       lastUpload: this.state.lastUpload,
       problem: this.problem,
       code: this.code,
+      browser: this.browser,
     };
   }
   emit() {
@@ -205,9 +211,13 @@ class DiagnosticUploader {
     this.problem = "";
     this.code = "";
     this.phase = "authorizing";
+    this.onAuth({ state: "started" });
     this.state.consent = false;
     this.state.paused = false;
     const generation = ++this.generation;
+    // Open the fixed device-login page immediately. A failed code request
+    // must not leave the user waiting for a browser that will never open.
+    void this.openAuthorization();
     this.controller = new AbortController();
     const signal = this.controller.signal;
     this.auth = (async () => {
@@ -222,6 +232,7 @@ class DiagnosticUploader {
             )
               return;
             this.code = code;
+            this.onAuth({ state: "ready" });
             this.emit();
             this.onCode(code);
           },
@@ -243,6 +254,7 @@ class DiagnosticUploader {
         if (generation === this.generation) {
           this.problem =
             error instanceof DiagnosticFailure ? error.code : "storage-error";
+          this.onAuth({ state: "failed", reason: this.problem });
           this.phase = "disconnected";
         }
       } finally {
@@ -251,6 +263,23 @@ class DiagnosticUploader {
         this.emit();
       }
     })();
+    this.emit();
+    return this.status();
+  }
+  async openAuthorization() {
+    if (!this.enabled || this.disposed) return this.status();
+    const generation = this.generation;
+    this.browser = "opening";
+    this.emit();
+    try {
+      await this.openBrowser(this.code);
+      if (generation === this.generation) this.browser = "opened";
+    } catch {
+      if (generation === this.generation) {
+        this.browser = "failed";
+        this.onAuth({ state: "failed", reason: "browser-open" });
+      }
+    }
     this.emit();
     return this.status();
   }
@@ -281,6 +310,7 @@ class DiagnosticUploader {
     this.clearTimer(this.timer);
     this.timer = undefined;
     this.code = "";
+    this.browser = "";
     this.phase = "disconnected";
     this.problem = "";
     this.save();

@@ -137,6 +137,19 @@ const enums = {
     "cancelled",
     "invalid-plan",
     "browser-open",
+    "auth-start",
+    "auth-incomplete",
+    "auth-expired",
+    "auth-denied",
+    "auth-required",
+    "secure-storage",
+    "helper-start",
+    "helper-missing",
+    "proxy-unsupported",
+    "response",
+    "storage-error",
+    "access-denied",
+    "private-required",
   ],
   input: [
     "ready",
@@ -175,6 +188,7 @@ const enums = {
     "help",
   ],
   action: [
+    "show-app",
     "input",
     "screen",
     "desktop",
@@ -234,6 +248,7 @@ const events = new Set([
   "export",
   "task",
   "action",
+  "diagnostic-auth",
 ]);
 const domains = [
   "kAFAssistantErrorDomain",

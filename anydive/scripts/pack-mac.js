@@ -77,6 +77,15 @@ for (const file of [
     throw Error("Unexpected signing identity.");
 }
 const playbackEnv = { ...process.env };
+if (require("./build-info").buildInfo().upload)
+  execFileSync(
+    process.execPath,
+    [
+      "scripts/verify-diagnostics-helper.js",
+      path.join(bundle, "Contents/Resources/gh"),
+    ],
+    { stdio: "inherit" },
+  );
 delete playbackEnv.ELECTRON_RUN_AS_NODE;
 execFileSync(
   require("electron"),
