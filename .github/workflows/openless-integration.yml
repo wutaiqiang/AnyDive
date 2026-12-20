@@ -1,0 +1,43 @@
+name: Verify official OpenLess application
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    if: github.repository == 'wutaiqiang/AnyDive'
+    runs-on: macos-15
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: anydive
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: anydive/package-lock.json
+      - run: npm ci
+      - name: Download and verify official OpenLess 2.0.4
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/openless-official"
+          gh release download v2.0.4-tauri --repo Open-Less/openless --pattern OpenLess_aarch64.app.tar.gz --dir "$RUNNER_TEMP/openless-official"
+          cd "$RUNNER_TEMP/openless-official"
+          echo '224a3e44a78e52d6611b08118a95d5030da7f9e6833ea0a869775f81670670c9  OpenLess_aarch64.app.tar.gz' | shasum -a 256 --check
+          tar -xzf OpenLess_aarch64.app.tar.gz
+      - name: Exercise real application with local ASR fixture
+        env:
+          OPENLESS_TEST_APP: ${{ runner.temp }}/openless-official/OpenLess.app
+        run: node scripts/verify-openless-app.js
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: failure()
+        with:
+          name: openless-application-diagnostics
+          path: ${{ runner.temp }}/openless-app.log
+          retention-days: 3

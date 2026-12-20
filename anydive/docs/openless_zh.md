@@ -5,11 +5,11 @@
 ## 已核对的上游
 
 - 项目：[Open-Less/openless](https://github.com/Open-Less/openless)。
-- 已发布版本：`v2.0.4-tauri`，提交 `24f74dafdd9109b5ce65dcde4fc6abb912e4b615`；协议测试依据此版本。
+- 已发布版本：`v2.0.4-tauri`，提交 `6b7871a75ebdfa65a76c4d81b5d1c0a1cf5d893f`；协议测试依据此版本。
 - 另检查 `2.0.5-Beta.2` 源码 `2e3f7ab2791b89f88b2e1cab17378dda4a5368e2`。不要求用户安装 beta。
-- [远程输入使用说明](https://github.com/Open-Less/openless/blob/24f74dafdd9109b5ce65dcde4fc6abb912e4b615/docs/guides/remote-input.md)。
-- [WebSocket 协议入口](https://github.com/Open-Less/openless/blob/24f74dafdd9109b5ce65dcde4fc6abb912e4b615/openless-all/app/src-tauri/src/remote_server/mod.rs)。
-- [二进制音频封装](https://github.com/Open-Less/openless/blob/24f74dafdd9109b5ce65dcde4fc6abb912e4b615/openless-all/app/crates/openless-core/src/remote_input_service.rs)。
+- [远程输入使用说明](https://github.com/Open-Less/openless/blob/6b7871a75ebdfa65a76c4d81b5d1c0a1cf5d893f/docs/guides/remote-input.md)。
+- [WebSocket 协议入口](https://github.com/Open-Less/openless/blob/6b7871a75ebdfa65a76c4d81b5d1c0a1cf5d893f/openless-all/app/src-tauri/src/remote_server/mod.rs)。
+- [二进制音频封装](https://github.com/Open-Less/openless/blob/6b7871a75ebdfa65a76c4d81b5d1c0a1cf5d893f/openless-all/app/crates/openless-core/src/remote_input_service.rs)。
 
 这是上游现有功能的客户端适配，不是上游对第三方 SDK 稳定性的承诺。升级 OpenLess 后需要回归。OpenLess 当前 2.x 使用 AGPL-3.0-only，历史 1.x 保留原 MIT 许可；AnyDive 没有复制、静态链接或打包其源码/二进制。后续若修改或分发 OpenLess，应针对对应版本履行许可证义务。
 
