@@ -32,6 +32,45 @@ def download(url, dest):
             out.write(chunk)
 
 
+def integration_details(binary):
+    """Limit disassembly to entry dispatch and transcript presentation methods."""
+    raw_symbols = command('nm', '-j', '-arch', 'arm64', str(binary)).splitlines()
+    symbols = [s for s in raw_symbols if s.startswith('_$s6WeType') and re.search(
+        r'AppDelegate|InputController|VoiceRecorder(URLEntrance|TranscriptBuffer|TranscriptTextView|SessionStore|Window)|ShortcutKeyMonitor', s)]
+    demangled = subprocess.run(
+        ['xcrun', 'swift-demangle', '--compact'], input='\n'.join(symbols),
+        capture_output=True, text=True, timeout=60).stdout.splitlines()
+    pairs = list(zip(symbols, demangled))
+    (REPORT / 'integration-symbols.json').write_text(json.dumps(pairs, ensure_ascii=False, indent=2))
+    targets = []
+    for symbol, desc in pairs:
+        if re.search(r'thunk|closure|descriptor|offset|metadata|destroy|copy|witness|getter|setter|modify|deinit|subscript', desc):
+            continue
+        if re.search(r'VoiceRecorderURLEntrance.*init|AppDelegate\.(handle.*[Uu][Rr][Ll]|.*[Aa]rgument|application.*open:)|InputController\.openVoice|VoiceRecorderSessionStore\.(saveLocalSessionToDisk|directoryURL)|VoiceRecorderTranscriptBuffer\.(update|snapshot)|VoiceRecorderTranscriptTextView\.init', desc):
+            targets.append((symbol, desc))
+    excerpts = {}
+    for symbol, desc in targets[:24]:
+        print('Inspecting entry method:', desc, flush=True)
+        proc = subprocess.Popen(['otool', '-arch', 'arm64', '-tvV', '-p', symbol, str(binary)],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        lines, started = [], False
+        try:
+            for line in proc.stdout:
+                if line.strip() == symbol + ':':
+                    started = True
+                elif started and line.rstrip().endswith(':') and not re.match(r'^[0-9a-f]{16}\s', line):
+                    break
+                if started:
+                    lines.append(line.rstrip())
+                    if len(lines) >= 1100:
+                        break
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+        excerpts[desc] = lines
+    (REPORT / 'entry-dispatch.json').write_text(json.dumps(excerpts, ensure_ascii=False, indent=2))
+
+
 try:
     with tempfile.TemporaryDirectory(prefix='wetype-inspect-') as tmp:
         tmp = Path(tmp)
@@ -93,6 +132,13 @@ try:
                     'relevantStrings': sorted(strings),
                     'relevantSymbols': [line for line in command('nm', '-j', str(p)).splitlines() if MATCH.search(line)],
                 }
+                if name == 'WeType.app/Contents/MacOS/WeType':
+                    integration_details(p)
+                    all_strings = command('strings', '-a', str(p)).splitlines()
+                    entries = [s for s in all_strings if not s.startswith(('_', '$', '/Volumes'))
+                               and re.search(r'^--|^wetype|[Nn]otification|[Rr]ecorder|[Uu][Rr][Ll]|[Ff]n[ _+]', s)
+                               and len(s) < 1000]
+                    (REPORT / 'entry-strings.txt').write_text('\n'.join(sorted(set(entries))))
         (REPORT / 'bundles.json').write_text(json.dumps(apps, ensure_ascii=False, indent=2, default=str))
         (REPORT / 'resources.json').write_text(json.dumps(resources, ensure_ascii=False, indent=2, default=str))
         (REPORT / 'binaries.json').write_text(json.dumps(binaries, ensure_ascii=False, indent=2))
@@ -100,6 +146,7 @@ try:
             download('https://z.weixin.qq.com/web/api/app_info', tmp / 'app-info.json')
             info = json.loads((tmp / 'app-info.json').read_text())
             (REPORT / 'official-mac-info.json').write_text(json.dumps(info.get('data', {}).get('mac', info), ensure_ascii=False, indent=2))
+            (REPORT / 'official-platforms.json').write_text(json.dumps(info, ensure_ascii=False, indent=2))
         except Exception as error:
             (REPORT / 'website-error.txt').write_text(str(error))
         print('Static inspection complete; package is not included in the report artifact.', flush=True)
