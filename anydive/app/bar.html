@@ -119,9 +119,10 @@
           <button type="button" id="back" aria-label="Close settings">×</button>
         </header>
         <nav id="settingsTabs">
-          <button type="button" id="tabConnection">Connection</button
+          <button type="button" id="tabConnection">Model service</button
+          ><button type="button" id="tabVoice">Voice input</button
           ><button type="button" id="tabPermissions">Permissions</button
-          ><button type="button" id="tabOptions">Preferences</button>
+          ><button type="button" id="tabOptions">General</button>
         </nav>
         <div id="permissionReminder" role="status" hidden>
           <p>
@@ -173,6 +174,10 @@
           </div>
         </section>
         <section id="connectionPage">
+          <p class="sectionIntro">
+            Choose the model that understands and carries out commands.
+            Configure speech separately in Voice input.
+          </p>
           <div class="row providerHeading">
             <label for="provider">Provider</label>
             <button type="button" id="chooseSetup">Help me choose</button>
@@ -195,161 +200,6 @@
           <div id="plan" class="row">
             <span id="account" role="status"></span
             ><button id="login" type="button" hidden>Sign in ↗</button>
-          </div>
-          <label for="voiceInput">Voice input</label>
-          <select id="voiceInput" aria-describedby="voiceInputDetail">
-            <option value="provider">Connection's voice service</option>
-            <option value="macos">macOS streaming speech</option>
-            <option value="openless">OpenLess streaming speech</option>
-            <option value="input-method">System or input method</option>
-          </select>
-          <p id="voiceInputDetail"></p>
-          <div id="openlessRow" hidden>
-            <p>
-              Enable Remote Input in OpenLess on this computer. Copy its port,
-              root certificate SHA-256 and pairing code below. AnyDive uses its
-              configured speech engine; no separate speech API key is needed.
-            </p>
-            <label for="openlessAddress">OpenLess local address</label>
-            <input
-              id="openlessAddress"
-              type="url"
-              placeholder="https://127.0.0.1:8443"
-              autocomplete="off"
-            />
-            <label for="openlessFingerprint"
-              >OpenLess root certificate SHA-256</label
-            >
-            <input
-              id="openlessFingerprint"
-              maxlength="100"
-              autocomplete="off"
-              spellcheck="false"
-            />
-            <label for="openlessPin">OpenLess pairing code</label>
-            <input
-              id="openlessPin"
-              type="password"
-              inputmode="numeric"
-              maxlength="6"
-              autocomplete="off"
-            />
-            <p id="openlessPairState"></p>
-            <label class="row"
-              ><input id="openlessForget" type="checkbox" />Forget OpenLess
-              pairing when saving</label
-            >
-            <p>
-              Audio goes to OpenLess. Local engines can work offline; cloud
-              engines send it to their provider. Disable text polishing in
-              OpenLess if you want verbatim commands. Live captions require a
-              streaming engine.
-            </p>
-          </div>
-          <div id="macSpeechRow" hidden>
-            <label class="row"
-              ><input id="macSpeechOnline" type="checkbox" />Allow Apple online
-              recognition when on-device recognition is unavailable</label
-            >
-            <p>
-              Online recognition sends audio to Apple. By default, voice
-              recognition stays on this Mac. Recognized commands still use your
-              selected model connection. Automatic language uses the Mac's
-              locale; select Chinese explicitly for Chinese dictation.
-            </p>
-          </div>
-          <label for="voiceHotkey">AnyDive voice shortcut</label>
-          <input
-            id="voiceHotkey"
-            autocomplete="off"
-            spellcheck="false"
-            maxlength="50"
-            placeholder="Ctrl+Alt+Space"
-          />
-          <p>
-            Open the command field and start the selected voice input from any
-            app. Save to apply; leave blank to disable. Use a different shortcut
-            from the input method.
-          </p>
-          <p id="voiceHotkeyState" role="status"></p>
-          <div id="inputMethodRow" hidden>
-            <label for="inputMethod">Input method</label>
-            <select id="inputMethod">
-              <option value="system">System or other input method</option>
-              <option value="wechat">WeChat Input</option>
-              <option value="sogou">Sogou Input</option>
-              <option value="iflytek">iFlytek Input</option>
-              <option value="baidu">Baidu Input</option>
-              <option value="windows">Windows voice typing</option>
-              <option value="typeless">Typeless</option>
-              <option value="openless">OpenLess (text input)</option>
-            </select>
-            <p id="inputMethodDetail"></p>
-            <label class="row" id="inputMethodSwitchRow">
-              Switch to this input method automatically on macOS
-              <input type="checkbox" id="inputMethodSwitch" checked />
-            </label>
-            <label class="row">
-              Review text before sending
-              <input type="checkbox" id="inputMethodReview" />
-            </label>
-            <p>
-              Saved separately for each input method. Pasted or manually edited
-              text always waits for Send. Captions depend on what the input
-              method writes into this field.
-            </p>
-          </div>
-          <div id="voiceShortcutRow" hidden>
-            <label for="voiceShortcut">Voice shortcut (optional)</label>
-            <input
-              id="voiceShortcut"
-              autocomplete="off"
-              spellcheck="false"
-              maxlength="50"
-              placeholder="Ctrl+Shift+S or F2"
-            />
-            <p>
-              Enter the shortcut configured in your system or input method. The
-              mic button sends it after focusing this field. For a double
-              Fn/Globe press, use your keyboard. Leave blank for manual
-              activation.
-            </p>
-          </div>
-          <div id="chatVoice" hidden>
-            <label class="row"
-              >Use local Whisper for voice<input
-                type="checkbox"
-                id="localVoice"
-                aria-describedby="chatVoiceDetail"
-            /></label>
-            <p id="chatVoiceDetail">
-              Run simple commands like “scroll down” on this computer. Other
-              requests send text and a screenshot to ChatGPT. Requires a local
-              Whisper server.
-            </p>
-          </div>
-          <div id="cloudVoice" hidden>
-            <label class="row"
-              ><span id="cloudLabel">OpenAI realtime voice</span
-              ><input
-                type="checkbox"
-                id="realtimeSpeech"
-                aria-describedby="cloudDetail"
-            /></label>
-            <p id="cloudDetail"></p>
-            <div id="speechModelRow" hidden>
-              <label for="speechModel">Speech input model</label>
-              <select
-                id="speechModel"
-                aria-describedby="speechModelDetail"
-              ></select>
-              <p id="speechModelDetail"></p>
-              <label class="row"
-                ><span>Read replies aloud on this device</span
-                ><input type="checkbox" id="speakReplies"
-              /></label>
-              <p>Speak to interrupt. Headphones help prevent feedback.</p>
-            </div>
           </div>
           <div id="localPanel" hidden>
             <div class="row">
@@ -397,6 +247,8 @@
                 placeholder="sk-…"
               /><button type="button" id="remove">Remove this key</button>
             </div>
+            <button type="button" id="saveKey">Save key changes</button>
+            <p id="keyStatus" role="status"></p>
           </div>
           <div class="row modelLabel">
             <label id="modelLabel" for="modelList">Model</label
@@ -427,7 +279,188 @@
           <p id="notice"></p>
           <p id="fallback" hidden></p>
         </section>
+        <section id="voicePage" hidden>
+          <label for="voiceSource">Speech source</label>
+          <select id="voiceSource">
+            <option value="macos">Mac built-in speech</option>
+            <option value="system">Current system input method</option>
+            <option value="wechat">WeChat Input</option>
+            <option value="sogou">Sogou Input</option>
+            <option value="openless">OpenLess streaming speech</option>
+            <option value="provider">Model service voice</option>
+            <optgroup label="More input methods">
+              <option value="windows">Windows voice typing</option>
+              <option value="iflytek">iFlytek Input</option>
+              <option value="baidu">Baidu Input</option>
+              <option value="typeless">Typeless</option>
+              <option value="openless-text">OpenLess (text input)</option>
+            </optgroup>
+          </select>
+          <input type="hidden" id="voiceInput" />
+          <input type="hidden" id="inputMethod" />
+          <p id="voiceInputDetail"></p>
+          <div id="openlessRow" hidden>
+            <p>
+              Open OpenLess on this computer and enable Remote Input. Enter its
+              six-digit pairing code once.
+            </p>
+            <p id="openlessPairState" role="status"></p>
+            <label for="openlessPin">OpenLess pairing code</label>
+            <input
+              id="openlessPin"
+              type="password"
+              inputmode="numeric"
+              maxlength="6"
+              autocomplete="off"
+              placeholder="123456"
+            />
+            <details class="advancedSettings">
+              <summary>Advanced connection settings</summary>
+              <label for="openlessAddress">OpenLess local address</label>
+              <input
+                id="openlessAddress"
+                type="url"
+                placeholder="https://127.0.0.1:8443"
+                autocomplete="off"
+              />
+              <button type="button" id="openlessDetect">
+                Detect local OpenLess
+              </button>
+              <label for="openlessFingerprint"
+                >OpenLess root certificate SHA-256</label
+              >
+              <input
+                id="openlessFingerprint"
+                maxlength="100"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <label class="row"
+                ><input id="openlessForget" type="checkbox" />Forget OpenLess
+                pairing when saving</label
+              >
+            </details>
+            <p>
+              Local engines keep audio on this computer. Cloud engines use the
+              service configured in OpenLess.
+            </p>
+          </div>
+          <div id="macSpeechRow" hidden>
+            <label for="macSpeechLanguage">Recognition language</label>
+            <select id="macSpeechLanguage">
+              <option value="zh-CN">中文（普通话）</option>
+              <option value="zh-TW">中文（繁體）</option>
+              <option value="zh-HK">粤语</option>
+              <option value="en-US">English</option>
+              <option value="auto">Use Mac system language</option>
+            </select>
+            <p id="macSpeechState" role="status"></p>
+            <label class="row"
+              ><span>Allow Apple online recognition</span
+              ><input id="macSpeechOnline" type="checkbox"
+            /></label>
+            <p>
+              Off: recognize on this Mac only. On: Apple may use its online
+              service. Chinese is selected by default in the Chinese interface.
+            </p>
+          </div>
+          <div id="inputMethodRow" hidden>
+            <p id="inputMethodDetail"></p>
+            <details class="advancedSettings">
+              <summary>Input method options</summary>
+              <label class="row" id="inputMethodSwitchRow">
+                Switch to this input method automatically on macOS
+                <input type="checkbox" id="inputMethodSwitch" checked />
+              </label>
+              <label class="row">
+                Review text before sending
+                <input type="checkbox" id="inputMethodReview" />
+              </label>
+              <p>
+                Saved separately for each input method. Pasted or manually
+                edited text always waits for Send. Captions depend on what the
+                input method writes into this field.
+              </p>
+            </details>
+          </div>
+          <details id="voiceShortcutRow" class="advancedSettings" hidden>
+            <summary>Input method voice shortcut (optional)</summary>
+            <label for="voiceShortcut">Voice shortcut (optional)</label>
+            <input
+              id="voiceShortcut"
+              autocomplete="off"
+              spellcheck="false"
+              maxlength="50"
+              placeholder="Ctrl+Shift+S or F2"
+            />
+            <p>
+              Enter the shortcut configured in your system or input method. The
+              mic button sends it after focusing this field. For a double
+              Fn/Globe press, use your keyboard. Leave blank for manual
+              activation.
+            </p>
+          </details>
+          <div id="chatVoice" hidden>
+            <label class="row"
+              >Use local Whisper for voice<input
+                type="checkbox"
+                id="localVoice"
+                aria-describedby="chatVoiceDetail"
+            /></label>
+            <p id="chatVoiceDetail">
+              Run simple commands like “scroll down” on this computer. Other
+              requests send text and a screenshot to ChatGPT. Requires a local
+              Whisper server.
+            </p>
+          </div>
+          <div id="cloudVoice" hidden>
+            <label class="row"
+              ><span id="cloudLabel">OpenAI realtime voice</span
+              ><input
+                type="checkbox"
+                id="realtimeSpeech"
+                aria-describedby="cloudDetail"
+            /></label>
+            <p id="cloudDetail"></p>
+            <div id="speechModelRow" hidden>
+              <label for="speechModel">Speech input model</label>
+              <select
+                id="speechModel"
+                aria-describedby="speechModelDetail"
+              ></select>
+              <p id="speechModelDetail"></p>
+              <label class="row"
+                ><span>Read replies aloud on this device</span
+                ><input type="checkbox" id="speakReplies"
+              /></label>
+              <p>Speak to interrupt. Headphones help prevent feedback.</p>
+            </div>
+          </div>
+          <div id="voiceOptions">
+            <label class="row"
+              >Listen automatically on launch<input
+                type="checkbox"
+                id="autoListen"
+            /></label>
+            <p id="voiceNote"></p>
+          </div>
+          <div id="voiceTestPanel" class="voiceTestPanel">
+            <button type="button" id="testVoice">Test speech</button>
+            <p id="voiceTestStatus" role="status">
+              Try speaking here. This test shows captions and never runs
+              commands.
+            </p>
+            <input
+              id="voiceTestInput"
+              hidden
+              placeholder="Speak after starting your input method"
+              autocomplete="off"
+            />
+            <p id="voiceTestCaption" dir="auto" aria-live="polite"></p>
+          </div>
+        </section>
         <section id="permissionPage" hidden>
+          <p id="permissionKeyStatus" role="status" hidden></p>
           <p id="connectionSaved" role="status" hidden>
             Connection saved. You can restart and finish permissions later.
           </p>
@@ -463,16 +496,23 @@
             <button type="button" id="refreshAccess">Recheck</button>
           </div>
           <button type="button" id="checkAll">Check all permissions</button>
-          <div id="voiceOptions">
-            <label class="row"
-              >Listen automatically on launch<input
-                type="checkbox"
-                id="autoListen"
-            /></label>
-            <p id="voiceNote"></p>
-          </div>
         </section>
         <section id="optionsPage" hidden>
+          <label for="voiceHotkey">AnyDive voice shortcut</label>
+          <input
+            id="voiceHotkey"
+            autocomplete="off"
+            spellcheck="false"
+            maxlength="50"
+            placeholder="Ctrl+Alt+Space"
+          />
+          <p>
+            Open the command field and start the selected voice input from any
+            app. Save to apply; leave blank to disable. Use a different shortcut
+            from the input method.
+          </p>
+          <p id="voiceHotkeyState" role="status"></p>
+
           <label class="row" for="interfaceLanguage"
             >Interface language<select id="interfaceLanguage">
               <option value="en" lang="en">English</option>
@@ -596,6 +636,7 @@
           </details>
         </section>
         <p role="alert" hidden id="setupError"></p>
+        <p role="status" id="setupStatus"></p>
         <footer id="settingsActions">
           <button type="button" id="secondary">Skip for now</button
           ><button class="primary" id="save">Continue</button>

@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   saveConfig,
+  savePermissionKey,
   readKey,
   credentials,
   visionKeys,
@@ -19,6 +20,74 @@ const save = (config, changes = {}, env = {}) =>
   saveConfig(config, { ...form, ...changes }, storage, env);
 const active = (config, id = "api") => credentials(config, {})[id].active;
 const key = (config, id = "api") => readKey(id, config, storage, {});
+
+test("permission key checkpoints encrypt credentials without requiring or replacing model settings", () => {
+  const original = {
+    provider: "chatgpt",
+    models: { chatgpt: "model" },
+    autoListen: true,
+  };
+  const saved = savePermissionKey(
+    original,
+    { provider: "api", key: "draft-secret", keyId: "" },
+    storage,
+    {},
+  );
+  const restarted = JSON.parse(JSON.stringify(saved.config));
+  assert.equal(key(restarted), "draft-secret");
+  assert.equal(restarted.provider, "chatgpt");
+  assert.deepEqual(restarted.models, original.models);
+  assert.equal(restarted.autoListen, false);
+  assert.equal(restarted.onboarded, undefined);
+  assert.equal(JSON.stringify(saved).includes("draft-secret"), false);
+  assert.deepEqual(original, {
+    provider: "chatgpt",
+    models: { chatgpt: "model" },
+    autoListen: true,
+  });
+});
+
+test("saving a key for another URL before permissions preserves the active connection", () => {
+  const a = save(
+    {},
+    { provider: "custom", baseUrl: "https://one.example/v1", key: "one" },
+  );
+  const saved = savePermissionKey(
+    a,
+    {
+      provider: "custom",
+      baseUrl: "https://two.example/v1",
+      key: "two",
+      keyId: "",
+    },
+    storage,
+    {},
+  );
+  assert.equal(saved.config.customBaseUrl, a.customBaseUrl);
+  assert.equal(key(saved.config, "custom"), "one");
+  assert.notEqual(saved.keyId, active(saved.config, "custom"));
+  const selected = save(saved.config, {
+    provider: "custom",
+    baseUrl: "https://two.example/v1",
+    keyId: saved.keyId,
+  });
+  assert.equal(key(selected, "custom"), "two");
+  assert.equal(credentials(a, {}).custom.profiles.length, 1);
+  assert.throws(
+    () =>
+      savePermissionKey(
+        a,
+        {
+          provider: "custom",
+          baseUrl: "https://two.example/v1",
+          keyId: active(a, "custom"),
+        },
+        storage,
+        {},
+      ),
+    /unavailable/,
+  );
+});
 
 test("two named keys for one model survive restart and switching without exposing secrets", () => {
   const a = save({}, { key: "first-secret", keyName: "Personal", keyId: "" });
@@ -156,4 +225,29 @@ test("vision key cache follows profile switches and fails closed after removal",
   } finally {
     cache.clear();
   }
+});
+
+test("legacy key can be renamed and removed without any model or decrypting its secret", () => {
+  const original = {
+    secret: storage.encryptString("old-secret").toString("base64"),
+  };
+  const profile = credentials(original, {}).api.profiles[0];
+  assert.ok(profile, "legacy key must appear in saved profiles");
+  const renamed = savePermissionKey(
+    original,
+    { provider: "api", keyId: profile.id, keyName: "Old work key" },
+    {},
+    {},
+  ).config;
+  assert.equal(credentials(renamed, {}).api.profiles[0].name, "Old work key");
+  assert.equal(key(renamed), "old-secret");
+  const deleted = savePermissionKey(
+    renamed,
+    { provider: "api", keyId: profile.id, remove: true },
+    {},
+    {},
+  ).config;
+  assert.equal(credentials(deleted, {}).api.profiles.length, 0);
+  assert.equal(key(deleted), "");
+  assert.equal(deleted.models, undefined);
 });

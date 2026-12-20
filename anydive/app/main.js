@@ -29,9 +29,11 @@ const {
   inputMethodReview,
   inputMethodReviews,
   voiceShortcuts,
+  voiceShortcut,
   dictationShortcut,
 } = require("./voice-input");
 const { VoiceHotkey } = require("./voice-hotkey");
+const { saveVoiceSettings, macSpeechLanguage } = require("./voice-settings");
 const path = require("node:path");
 const { applyEnvironment, useExistingStorage } = require("./compatibility");
 applyEnvironment(process.env);
@@ -75,6 +77,7 @@ const {
   encryptedKey,
   visionKeys,
   saveConfig,
+  savePermissionKey,
   codexModels,
   liveModels,
   defaults,
@@ -402,6 +405,7 @@ function settings() {
     ...speech,
     voiceInput: voiceInput(config.voiceInput, process.platform),
     macSpeechOnline: config.macSpeechOnline === true,
+    macSpeechLanguage: macSpeechLanguage(config),
     ...require("./openless-settings").openlessSettings(config),
     inputMethod: inputMethod(config.inputMethod),
     inputMethodSwitch: config.inputMethodSwitch !== false,
@@ -1485,6 +1489,109 @@ ipcMain.handle("permissionReminderSeen", (event) => {
   fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
   config = next;
 });
+function persistKey(event, draft) {
+  checkBar(event);
+  const saved = savePermissionKey(config, draft, safeStorage);
+  fs.writeFileSync(configPath, JSON.stringify(saved.config), { mode: 0o600 });
+  config = saved.config;
+  keys.clear();
+  return { credentials: credentials(config), keyId: saved.keyId };
+}
+ipcMain.handle("savePermissionKey", persistKey);
+ipcMain.handle("saveKey", persistKey);
+ipcMain.handle("saveVoice", (event, prefs) => {
+  checkBar(event);
+  const next = saveVoiceSettings(config, prefs, safeStorage, process.platform);
+  fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
+  config = next;
+  if (voice || busy || dictation || live || nativeVoiceStart) stop();
+  return settings();
+});
+ipcMain.handle("macSpeechInfo", (event, language) => {
+  checkBar(event);
+  if (!mac) throw Error("Apple Speech requires macOS.");
+  return require("./mac-speech").macSpeechInfo(language);
+});
+ipcMain.handle("detectOpenless", async (event, draft) => {
+  checkBar(event);
+  const {
+    openlessAddress,
+    openlessFingerprint,
+  } = require("./openless-settings");
+  const address = openlessAddress(draft.address);
+  const expected = openlessFingerprint(
+    draft.fingerprint ||
+      (!draft.forget && address === openlessAddress(config.openlessAddress)
+        ? config.openlessFingerprint
+        : ""),
+  );
+  const found = await require("./openless-speech").inspectOpenless(address);
+  if (expected && expected !== found.fingerprint)
+    throw Error(
+      "OpenLess certificate changed. Check OpenLess and choose to pair again in Advanced connection settings.",
+    );
+  return found;
+});
+ipcMain.handle("pairOpenless", async (event, draft) => {
+  checkBar(event);
+  const { OpenlessSpeech } = require("./openless-speech");
+  const { saveOpenless, openlessSettings } = require("./openless-settings");
+  const next = { ...config, ...saveOpenless(config, draft, safeStorage) };
+  const connection = require("./openless-settings").openlessCredentials(
+    next,
+    safeStorage,
+  );
+  const speech = new OpenlessSpeech(connection, tr);
+  try {
+    await speech.ready;
+  } finally {
+    speech.close();
+  }
+  checkBar(event);
+  const updated = {
+    ...config,
+    ...openlessSettings(next),
+    openlessSecret: next.openlessSecret,
+  };
+  delete updated.openlessPaired;
+  fs.writeFileSync(configPath, JSON.stringify(updated), { mode: 0o600 });
+  config = updated;
+  return openlessSettings(config);
+});
+ipcMain.handle("saveGeneral", (event, prefs) => {
+  checkBar(event);
+  const next = {
+    ...config,
+    preferences: String(prefs.preferences ?? config.preferences ?? "").slice(
+      0,
+      3000,
+    ),
+    slow: prefs.slow === true,
+    shareControls: prefs.shareControls === true,
+    pilot: pilotOptions(prefs.pilot ?? config.pilot),
+    voiceHotkey: voiceShortcut(prefs.voiceHotkey ?? config.voiceHotkey),
+  };
+  if (
+    next.voiceHotkey &&
+    Object.values(next.voiceShortcuts?.[process.platform] || {}).includes(
+      next.voiceHotkey,
+    )
+  )
+    throw Error(
+      "Use different shortcuts for AnyDive and the input method to avoid triggering a loop.",
+    );
+  const previous = voiceHotkey.value;
+  voiceHotkey.set(next.voiceHotkey);
+  try {
+    fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
+  } catch (error) {
+    voiceHotkey.set(previous);
+    throw error;
+  }
+  config = next;
+  voiceHotkeyError = "";
+  return settings();
+});
 ipcMain.handle("localModels", (_, id) => discover(id));
 ipcMain.handle("localSetup", () => localSetup());
 ipcMain.handle("localGuide", () => openGuide("local.md"));
@@ -1706,7 +1813,11 @@ ipcMain.handle("dictation", (event, action, token, text) => {
   }
   return trigger();
 });
-async function startStreamingVoice(automatic, source = "macos") {
+async function startStreamingVoice(
+  automatic,
+  source = "macos",
+  testOnly = false,
+) {
   if (automatic || voice || busy || dictation) return;
   const requested = epoch;
   if (mac) await requestMicrophone(systemPreferences, openMicrophone);
@@ -1737,7 +1848,7 @@ async function startStreamingVoice(automatic, source = "macos") {
             tr,
           )
         : new (require("./mac-speech").MacSpeech)(
-            config.language,
+            macSpeechLanguage(config),
             config.macSpeechOnline === true,
             tr,
           );
@@ -1771,10 +1882,19 @@ async function startStreamingVoice(automatic, source = "macos") {
       ui("level", p);
     },
     caption(text) {
-      if (dictation === adapter) ui("caption", { text, final: false });
+      if (dictation === adapter)
+        ui(testOnly ? "voiceTest" : "caption", {
+          ...(testOnly ? { type: "caption" } : {}),
+          text,
+          final: false,
+        });
     },
     final(text, metrics) {
       if (dictation !== adapter || !voice) return;
+      if (testOnly) {
+        ui("voiceTest", { type: "caption", text, final: true });
+        return;
+      }
       if (reviewing()) {
         adapter.invalidate();
         return;
@@ -1783,10 +1903,16 @@ async function startStreamingVoice(automatic, source = "macos") {
       void submit(text, metrics);
     },
     status(message) {
-      if (dictation === adapter && !busy) status(message);
+      if (dictation === adapter && !busy) {
+        if (testOnly) ui("voiceTest", { type: "status", message });
+        else status(message);
+      }
     },
     error(message) {
-      if (dictation === adapter) stop(message);
+      if (dictation === adapter) {
+        stop(message);
+        if (testOnly) ui("voiceTest", { type: "error", message });
+      }
     },
   });
   dictation = adapter;
@@ -1800,7 +1926,7 @@ async function startStreamingVoice(automatic, source = "macos") {
       discard();
       return;
     }
-    await release();
+    if (!testOnly) await release();
     if (requested !== epoch || dictation !== adapter) {
       discard();
       return;
@@ -1815,17 +1941,35 @@ async function startStreamingVoice(automatic, source = "macos") {
           ? "Listening through OpenLess…"
           : capability.onDevice
             ? "Listening on this Mac…"
-            : "Listening with Apple online recognition…",
+            : "Listening with Apple Speech (online allowed)…",
       ),
     );
     return { capture: false, rate: 24000 };
   } catch (error) {
+    const active = requested === epoch && dictation === adapter;
     if (dictation === adapter) {
-      if (requested === epoch) stop(error.message);
+      if (active) stop(error.message);
       else discard();
     }
+    if (testOnly && active)
+      ui("voiceTest", { type: "error", message: error.message });
   }
 }
+ipcMain.handle("testVoice", async (event) => {
+  checkBar(event);
+  const source = voiceInput(config.voiceInput, process.platform);
+  if (!["macos", "openless"].includes(source))
+    throw Error(
+      "Select Mac built-in speech or OpenLess to test microphone recognition here.",
+    );
+  if (nativeVoiceStart) return;
+  const pending = (nativeVoiceStart = startStreamingVoice(false, source, true));
+  try {
+    return await pending;
+  } finally {
+    if (nativeVoiceStart === pending) nativeVoiceStart = null;
+  }
+});
 ipcMain.handle("voice", async (event, automatic = false) => {
   if (
     !bar ||

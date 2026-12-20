@@ -6,6 +6,9 @@ function nativeSpeech() {
   const ffi = require("koffi");
   const lib = ffi.load(path.join(process.resourcesPath, "Speech.dylib"));
   binding = {
+    info: lib.func(
+      "int32_t anydive_speech_info(const char *, _Out_ void *, int32_t)",
+    ),
     open: lib.func("void anydive_speech_open(uint32_t, const char *, bool)"),
     begin: lib.func("bool anydive_speech_begin(uint32_t, uint32_t)"),
     audio: lib.func(
@@ -34,6 +37,13 @@ function speechLocale(language) {
     ""
   );
 }
+function macSpeechInfo(language, native = nativeSpeech()) {
+  const buffer = Buffer.alloc(65536);
+  const size = native.info(speechLocale(language), buffer, buffer.length);
+  if (size <= 0 || size > buffer.length)
+    throw Error("Could not check Apple Speech on this Mac.");
+  return JSON.parse(buffer.toString("utf8", 0, size));
+}
 const errors = {
   permission:
     "Allow Speech Recognition for AnyDive in System Settings → Privacy & Security, then try again.",
@@ -46,6 +56,37 @@ const errors = {
   overflow: "Audio processing fell behind. Microphone stopped.",
   recognition: "Apple speech recognition failed. Please restart voice input.",
 };
+function recognitionError(event, translate = (s) => s) {
+  const detail = (Array.isArray(event.details) ? event.details : []).slice(
+    0,
+    4,
+  );
+  const has = (domain, codes) =>
+    detail.some((e) => e.domain === domain && codes.includes(e.code));
+  let message = errors[event.code] || errors.recognition;
+  if (has("kLSRErrorDomain", [102])) message = errors["on-device"];
+  else if (has("kLSRErrorDomain", [201]))
+    message =
+      "Turn on Dictation in System Settings → Keyboard, then download the selected dictation language.";
+  else if (has("kAFAssistantErrorDomain", [1700])) message = errors.permission;
+  else if (has("kAFAssistantErrorDomain", [1101, 1107]))
+    message =
+      "The Apple speech service disconnected. Check Dictation and its language in System Settings, then restart voice input. If local recognition remains unavailable, you can allow Apple online recognition in Voice input settings.";
+  else if (has("kAFAssistantErrorDomain", [1100]))
+    message =
+      "Apple Speech is still finishing the previous recording. Stop voice input, wait a moment and try again.";
+  const codes = detail
+    .filter((e) => typeof e.domain === "string" && Number.isSafeInteger(e.code))
+    .map((e) => e.domain.replace(/[\p{Cc}]/gu, "").slice(0, 160) + " " + e.code)
+    .join(" → ");
+  const locale =
+    typeof event.locale === "string" ? event.locale.slice(0, 80) : "";
+  return (
+    translate(message) +
+    (codes ? " (" + [locale, codes].filter(Boolean).join(" · ") + ")" : "")
+  );
+}
+
 class MacSpeech {
   constructor(
     language,
@@ -83,7 +124,7 @@ class MacSpeech {
           this.resolved = true;
           this.resolve(event);
         } else if (event.type === "error") {
-          this.fail(errors[event.code] || errors.recognition);
+          this.fail(recognitionError(event, this.tr));
         } else this.onEvent?.(event);
       }
     } catch {
@@ -122,4 +163,4 @@ class MacSpeech {
     if (!this.resolved) this.reject(Error("Cancelled"));
   }
 }
-module.exports = { MacSpeech, speechLocale };
+module.exports = { MacSpeech, speechLocale, recognitionError, macSpeechInfo };

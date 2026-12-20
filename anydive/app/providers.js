@@ -199,7 +199,7 @@ function saveConfig(
   env = process.env,
   platform = process.platform,
 ) {
-  const { provider: id, model, key, remove } = prefs;
+  const { provider: id, model } = prefs;
   if (!Object.hasOwn(defaults, id)) throw Error("Unknown connection.");
   if (!validModel(id, model)) throw Error("Choose a model first.");
   if (id === "ollama" && !localModel(model))
@@ -210,9 +210,12 @@ function saveConfig(
     ...config,
     provider: id,
     models: { ...config.models, [id]: model },
-    slow: !!prefs.slow,
+    slow: (prefs.slow ?? config.slow) === true,
     shareControls:
-      id !== "deepseek" && id !== "minicpm" && prefs.shareControls === true,
+      id !== "deepseek" &&
+      id !== "minicpm" &&
+      (prefs.shareControls ??
+        (id === config.provider && config.shareControls)) === true,
     localVoice:
       id === "chatgpt" && typeof prefs.localVoice === "boolean"
         ? prefs.localVoice
@@ -237,13 +240,14 @@ function saveConfig(
         ? "zh-Hans"
         : "en",
     language: languageCode(prefs.language ?? config.language),
-    preferences: prefs.preferences.slice(0, 3000),
+    preferences: (prefs.preferences ?? config.preferences ?? "").slice(0, 3000),
     onboarded: prefs.pendingSetup === true ? !!config.onboarded : true,
     autoListen:
       prefs.pendingSetup !== true &&
       voiceInput(prefs.voiceInput ?? config.voiceInput) === "provider" &&
       id !== "deepseek" &&
-      !!prefs.autoListen,
+      (prefs.autoListen ?? (id === config.provider && config.autoListen)) ===
+        true,
   };
   if (prefs.voiceShortcuts !== undefined) {
     next.voiceShortcuts = {
@@ -276,6 +280,11 @@ function saveConfig(
       if (config.customBaseUrl) next.autoListen = false;
     }
   }
+  saveKeys(config, next, prefs, storage, env);
+  return next;
+}
+function saveKeys(config, next, prefs, storage, env) {
+  const { provider: id, key, remove } = prefs;
   if (slots[id]) {
     const slot = slots[id];
     const group = keyGroup(id);
@@ -352,8 +361,29 @@ function saveConfig(
       throw Error("Enter your " + names[id] + " API key.");
     if (remove && !key) next.autoListen = false;
   }
-  return next;
 }
+
+// Permission setup must not depend on a model or unrelated voice settings.
+// Persist only the edited credential; a different custom URL keeps its own
+// profile and does not replace the connection that is already configured.
+function savePermissionKey(config, prefs, storage, env = process.env) {
+  const id = prefs.provider;
+  if (!Object.hasOwn(slots, id)) throw Error("Unknown connection.");
+  const next = { ...config, autoListen: false };
+  if (id === "custom") next.customBaseUrl = normalizeBaseUrl(prefs.baseUrl);
+  saveKeys(config, next, prefs, storage, env);
+  const keyId = next.activeKeys[keyGroup(id)];
+  if (
+    id === "custom" &&
+    config.customBaseUrl &&
+    config.customBaseUrl !== next.customBaseUrl
+  ) {
+    next.customBaseUrl = config.customBaseUrl;
+    next.activeKeys.custom = selectedKey("custom", config)?.id || "";
+  }
+  return { config: next, keyId };
+}
+
 function codexModels(data) {
   return data
     .filter((m) => m.inputModalities?.includes("image") && !m.hidden)
@@ -395,6 +425,7 @@ module.exports = {
   encryptedKey,
   visionKeys,
   saveConfig,
+  savePermissionKey,
   codexModels,
   routerModels,
   liveModels,

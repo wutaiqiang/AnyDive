@@ -1,7 +1,12 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { NativeDictation } = require("../app/native-dictation");
-const { MacSpeech, speechLocale } = require("../app/mac-speech");
+const {
+  MacSpeech,
+  speechLocale,
+  macSpeechInfo,
+  recognitionError,
+} = require("../app/mac-speech");
 
 function fixture(t, mergeMs = 0) {
   const captions = [],
@@ -255,4 +260,48 @@ test("PCM racing an early native final is retried on the next recognition part",
   assert.equal(sent[0][2], pending[0]);
   assert.equal(sent[1][2], pending[1]);
   assert.deepEqual(f.errors, []);
+});
+
+test("Apple errors report the native cause and useful recovery steps in Chinese", () => {
+  const tr = (s) => require("../app/i18n").translate("zh-Hans", s);
+  for (const [domain, code, expected] of [
+    ["kLSRErrorDomain", 102, /本地|离线|设备|下载/],
+    ["kLSRErrorDomain", 201, /听写/],
+    ["kAFAssistantErrorDomain", 1700, /语音识别/],
+    ["kAFAssistantErrorDomain", 1101, /断开/],
+    ["kAFAssistantErrorDomain", 1107, /断开/],
+    ["kAFAssistantErrorDomain", 1100, /上一段/],
+  ]) {
+    const message = recognitionError(
+      {
+        code: "recognition",
+        locale: "zh-CN",
+        details: [
+          { domain: "wrapper", code: 1 },
+          { domain, code },
+        ],
+      },
+      tr,
+    );
+    assert.match(message, expected);
+    assert.ok(message.includes(domain + " " + code));
+    assert.ok(message.includes("zh-CN"));
+  }
+});
+
+test("speech capability lookup maps the language without opening a recognition session", () => {
+  const info = macSpeechInfo("zh", {
+    info(locale, buffer) {
+      assert.equal(locale, "zh-CN");
+      return buffer.write(
+        JSON.stringify({
+          supported: true,
+          onDeviceSupported: false,
+          languages: ["zh-CN"],
+        }),
+      );
+    },
+  });
+  assert.equal(info.onDeviceSupported, false);
+  assert.deepEqual(info.languages, ["zh-CN"]);
 });

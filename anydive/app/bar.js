@@ -204,9 +204,12 @@ function reset() {
   voice = busy = false;
   refresh();
 }
-async function startVoice(automatic) {
+async function startVoice(automatic, testing = false) {
   const v = version;
-  const session = await anydive.invoke("voice", automatic);
+  const session = await anydive.invoke(
+    testing ? "testVoice" : "voice",
+    automatic,
+  );
   if (v !== version || !session) return;
   voice = true;
   refresh();
@@ -234,6 +237,7 @@ async function startVoice(automatic) {
     .connect(context.destination);
   await context.resume();
   if (v === version && session.capture) await capture();
+  return v === version && voice;
 }
 $("command").onsubmit = async (e) => {
   e.preventDefault();
@@ -401,6 +405,9 @@ async function media(kind, arg) {
 }
 anydive.on("ui", async (name, data) => {
   switch (name) {
+    case "voiceTest":
+      speechTestEvent(data);
+      break;
     case "dictate":
       if (!$("settings").hidden) return;
       if (voice || externalInput) anydive.send("stop");
@@ -449,6 +456,7 @@ anydive.on("ui", async (name, data) => {
       break;
     case "reset":
       reset();
+      if (typeof resetSpeechTest === "function") resetSpeechTest();
       break;
     case "release":
       release();

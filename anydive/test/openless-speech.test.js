@@ -5,6 +5,7 @@ const {
   OpenlessSpeech,
   audioFrame,
   certificate,
+  inspectOpenless,
 } = require("../app/openless-speech");
 const {
   openlessAddress,
@@ -368,9 +369,13 @@ test("real TLS certificate pinning rejects mismatches before pairing and accepts
     `TLS test fixture validity: ${cert.validFrom} to ${cert.validTo}; now ${new Date().toISOString()}`,
   );
   const der = cert.raw;
+  const requests = [];
   const server = require("node:https").createServer(
     { cert: pem, key: fs.readFileSync(path.join(dir, "test.key")) },
-    (_, res) => res.end(der),
+    (req, res) => {
+      requests.push({ url: req.url, authorization: req.headers.authorization });
+      res.end(der);
+    },
   );
   const sockets = [];
   const wss = new (require("ws").WebSocketServer)({ server });
@@ -391,6 +396,13 @@ test("real TLS certificate pinning rejects mismatches before pairing and accepts
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = `https://127.0.0.1:${server.address().port}`;
+  const found = await inspectOpenless(address);
+  assert.deepEqual(found, {
+    address,
+    fingerprint: createHash("sha256").update(der).digest("hex"),
+  });
+  assert.deepEqual(requests, [{ url: "/cert.cer", authorization: undefined }]);
+  assert.equal(sockets.length, 0, "discovery sends no PIN or audio");
   await assert.rejects(
     certificate(address, options.fingerprint),
     /fingerprint does not match/,

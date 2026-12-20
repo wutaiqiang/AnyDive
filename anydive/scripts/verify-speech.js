@@ -14,6 +14,16 @@ const end = lib.func("void anydive_speech_end(uint32_t, uint32_t)");
 const cancel = lib.func("void anydive_speech_cancel(uint32_t)");
 const close = lib.func("void anydive_speech_close(uint32_t)");
 lib.func("void anydive_speech_open(uint32_t, const char *, bool)");
+const info = lib.func(
+  "int32_t anydive_speech_info(const char *, _Out_ void *, int32_t)",
+);
+const infoBuffer = Buffer.alloc(65536);
+const size = info("zh-CN", infoBuffer, infoBuffer.length);
+assert.ok(size > 0 && size < infoBuffer.length);
+const capability = JSON.parse(infoBuffer.toString("utf8", 0, size));
+assert.equal(typeof capability.supported, "boolean");
+assert.equal(typeof capability.onDeviceSupported, "boolean");
+assert.ok(Array.isArray(capability.languages));
 assert.equal(begin(1, 1), false);
 assert.equal(audio(1, 1, Buffer.alloc(960), 480), false);
 assert.equal(audio(1, 1, Buffer.alloc(960), 0), false);

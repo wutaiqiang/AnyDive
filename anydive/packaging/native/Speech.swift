@@ -6,6 +6,25 @@ import AVFoundation
 // cross into V8 from Speech's worker threads.
 private let queue = DispatchQueue(label: "app.anydive.speech")
 private var current: Listener?
+
+@_cdecl("anydive_speech_info")
+public func speechInfo(_ language: UnsafePointer<CChar>, _ out: UnsafeMutablePointer<UInt8>, _ capacity: Int32) -> Int32 {
+    let name = String(cString: language)
+    let locale = name.isEmpty ? Locale.current : Locale(identifier: name)
+    let recognizer = SFSpeechRecognizer(locale: locale)
+    let info: [String: Any] = [
+        "locale": locale.identifier,
+        "supported": recognizer != nil,
+        "onDeviceSupported": recognizer?.supportsOnDeviceRecognition ?? false,
+        "available": recognizer?.isAvailable ?? false,
+        "authorization": SFSpeechRecognizer.authorizationStatus().rawValue,
+        "languages": SFSpeechRecognizer.supportedLocales().map { $0.identifier.replacingOccurrences(of: "_", with: "-") }.sorted(),
+    ]
+    guard let data = try? JSONSerialization.data(withJSONObject: info), data.count <= Int(capacity) else { return -1 }
+    data.copyBytes(to: out, count: data.count)
+    return Int32(data.count)
+}
+
 private final class Listener {
     let id: UInt32
     let locale: Locale
@@ -61,7 +80,7 @@ public func speechOpen(_ id: UInt32, _ language: UnsafePointer<CChar>, _ localOn
                 }
                 next.recognizer = recognizer
                 next.emit(["type": "ready", "locale": recognizer.locale.identifier,
-                           "onDevice": recognizer.supportsOnDeviceRecognition])
+                           "onDevice": localOnly, "supportsOnDevice": recognizer.supportsOnDeviceRecognition])
             }
         }
     }
@@ -74,7 +93,7 @@ public func speechBegin(_ session: UInt32, _ id: UInt32) -> Bool {
               c.task == nil else { return false }
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
-        request.requiresOnDeviceRecognition = c.localOnly || recognizer.supportsOnDeviceRecognition
+        request.requiresOnDeviceRecognition = c.localOnly
         request.taskHint = .dictation
         c.part = id; c.request = request
         c.task = recognizer.recognitionTask(with: request) { [weak c] result, error in
@@ -89,9 +108,26 @@ public func speechBegin(_ session: UInt32, _ id: UInt32) -> Bool {
                     }
                 }
                 if let error = error {
+                    let failure = error as NSError
+                    // A VAD segment can contain only a breath or background noise.
+                    // Apple documents 1110 as no speech, not a broken session.
+                    if failure.domain == "kAFAssistantErrorDomain" && failure.code == 1110 {
+                        c.part = 0; c.request = nil; c.task = nil
+                        c.emit(["type": "final", "id": id, "text": ""])
+                        return
+                    }
+                    var details: [[String: Any]] = []
+                    var cause: NSError? = failure
+                    for _ in 0..<4 {
+                        guard let e = cause else { break }
+                        details.append(["domain": String(e.domain.prefix(160)), "code": e.code,
+                                        "message": String(e.localizedDescription.prefix(500))])
+                        cause = e.userInfo[NSUnderlyingErrorKey] as? NSError
+                    }
                     c.cancel()
                     c.emit(["type": "error", "id": id, "code": "recognition",
-                            "detail": String(error.localizedDescription.prefix(500))])
+                            "locale": c.locale.identifier, "localOnly": c.localOnly,
+                            "details": details])
                 }
             }
         }

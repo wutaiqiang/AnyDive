@@ -5,9 +5,9 @@ const { X509Certificate, createHash } = require("node:crypto");
 const WebSocket = require("ws");
 const { openlessAddress, openlessFingerprint } = require("./openless-settings");
 
-async function certificate(address, fingerprint, signal) {
-  // This request carries no credentials. Authenticate the downloaded public CA
-  // against the user's fingerprint before using it to verify any TLS session.
+async function downloadCertificate(address, signal) {
+  // Public certificate only: no pairing code or audio is sent during discovery.
+  address = openlessAddress(address);
   const der = await new Promise((resolve, reject) => {
     const request = https.get(
       new URL("/cert.cer", address),
@@ -35,10 +35,6 @@ async function certificate(address, fingerprint, signal) {
     );
     request.on("error", reject);
   });
-  if (createHash("sha256").update(der).digest("hex") !== fingerprint)
-    throw Error(
-      "OpenLess certificate fingerprint does not match. Check it in OpenLess settings.",
-    );
   const cert = new X509Certificate(der);
   if (
     !cert.ca ||
@@ -46,7 +42,24 @@ async function certificate(address, fingerprint, signal) {
     Date.now() >= Date.parse(cert.validTo)
   )
     throw Error("OpenLess certificate is invalid or expired.");
+  return cert;
+}
+
+async function certificate(address, fingerprint, signal) {
+  const cert = await downloadCertificate(address, signal);
+  if (createHash("sha256").update(cert.raw).digest("hex") !== fingerprint)
+    throw Error(
+      "OpenLess certificate fingerprint does not match. Check it in OpenLess settings.",
+    );
   return cert.toString();
+}
+
+async function inspectOpenless(address, signal = AbortSignal.timeout(4000)) {
+  const cert = await downloadCertificate(address, signal);
+  return {
+    address: openlessAddress(address),
+    fingerprint: createHash("sha256").update(cert.raw).digest("hex"),
+  };
 }
 
 function audioFrame(sessionId, sequence, pcm) {
@@ -293,4 +306,4 @@ class OpenlessSpeech {
   }
 }
 
-module.exports = { OpenlessSpeech, audioFrame, certificate };
+module.exports = { OpenlessSpeech, audioFrame, certificate, inspectOpenless };

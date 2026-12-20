@@ -45,6 +45,12 @@ let prefs,
   checking = false,
   saving = false;
 const tested = new Set();
+const settingsPages = {
+  Connection: "connectionPage",
+  Voice: "voicePage",
+  Permissions: "permissionPage",
+  Options: "optionsPage",
+};
 const selected = () => $("provider").value;
 const modelId = () =>
   $("model").hidden ? $("modelList").value : $("model").value.trim();
@@ -145,49 +151,45 @@ function displayModel(provider, id) {
     (id || tr("Automatic model"));
 }
 function buttons() {
-  const next = first && page !== "Permissions";
-  $("save").textContent = next
-    ? tr("Continue")
-    : first && canSpeak()
-      ? tr("Start listening")
-      : tr("Save changes");
-  $("secondary").textContent = next
-    ? tr("Skip for now")
-    : first && canSpeak()
-      ? tr("Use text only")
-      : tr("Cancel");
-  $("save").disabled =
-    checking ||
-    saving ||
-    (!choices.length &&
-      ["chatgpt", "openrouter", "vercel", "studio", "minicpm"].includes(
-        selected(),
-      ));
+  $("save").textContent = tr(
+    {
+      Connection: "Save model settings",
+      Voice: "Save voice settings",
+      Options: "Save general settings",
+      Permissions: "Done",
+    }[page] || "Save changes",
+  );
+  $("secondary").textContent = tr("Close");
+  $("save").disabled = checking || saving;
   $("secondary").disabled = checking || saving;
+  $("saveKey").disabled =
+    checking || saving || !!prefs?.credentials[selected()]?.env;
 }
+
 function tabs(name) {
+  if (page === "Voice" && name !== "Voice") stopSpeechTest();
   page = name;
   $("guidePage").hidden = name !== "Guide";
   $("settingsTabs").hidden = $("settingsActions").hidden = name === "Guide";
-  for (const tab of ["Connection", "Permissions", "Options"]) {
-    $(
-      tab === "Connection"
-        ? "connectionPage"
-        : tab === "Permissions"
-          ? "permissionPage"
-          : "optionsPage",
-    ).hidden = name !== tab;
+  for (const [tab, element] of Object.entries(settingsPages)) {
+    $(element).hidden = name !== tab;
     $("tab" + tab).setAttribute("aria-pressed", String(name === tab));
   }
   $("settings").scrollTop = 0;
   warning();
+  $("setupStatus").textContent = "";
   buttons();
   if (page === "Permissions") refreshPermissions();
+  if (page === "Voice") {
+    syncVoiceSource();
+    refreshVoice();
+    if ($("voiceInput").value === "macos") void refreshMacSpeech();
+    if ($("voiceInput").value === "openless") void detectOpenless();
+  }
 }
-for (const tab of ["Connection", "Permissions", "Options"])
+for (const tab of Object.keys(settingsPages))
   $("tab" + tab).onclick = () => {
-    if (tab === "Permissions" && (first || keyDraftChanged()))
-      return save(false, true);
+    if (tab === "Permissions") return openPermissions();
     tabs(tab);
   };
 function capabilities() {
@@ -209,25 +211,92 @@ function chosenKey() {
 }
 function keyDraftChanged() {
   const cred = prefs.credentials[selected()];
+  const entry = chosenKey();
   return (
     !!cred &&
+    !cred.env &&
     (!!$("key").value.trim() ||
       remove ||
-      $("keyProfile").value !== cred.active ||
-      $("keyName").value.trim() !== (chosenKey()?.name || ""))
+      (!!entry &&
+        (entry.id !== cred.active || $("keyName").value.trim() !== entry.name)))
   );
 }
+let permissionSave;
+function openPermissions() {
+  tabs("Permissions");
+  return saveKeyDraft(true);
+}
+function saveKeyDraft(forPermissions = false) {
+  if (permissionSave) return permissionSave;
+  if (saving || (forPermissions && !keyDraftChanged())) return;
+  const id = selected(),
+    ticket = generation;
+  saving = true;
+  buttons();
+  permissionSave = anydive
+    .invoke(forPermissions ? "savePermissionKey" : "saveKey", {
+      provider: id,
+      baseUrl: id === "custom" ? $("baseUrl").value : undefined,
+      key: $("key").value.trim(),
+      keyId: $("keyProfile").value,
+      keyName: $("keyName").value,
+      remove,
+    })
+    .then((saved) => {
+      prefs.credentials = saved.credentials;
+      prefs.autoListen = false;
+      if (ticket === generation && selected() === id) {
+        $("key").value = "";
+        remove = false;
+        loadKeyProfiles(saved.keyId);
+      }
+      const status = $(forPermissions ? "permissionKeyStatus" : "keyStatus");
+      status.textContent = tr(
+        "Key changes saved securely. You can finish model setup later.",
+      );
+      status.hidden = false;
+    })
+    .catch((error) => {
+      const status = $(forPermissions ? "permissionKeyStatus" : "keyStatus");
+      status.textContent = tr(
+        "Key changes could not be saved. They remain in Model service; save them before restarting. {error}",
+        { error: tr(message(error)) },
+      );
+      status.hidden = false;
+    })
+    .finally(() => {
+      permissionSave = undefined;
+      saving = false;
+      buttons();
+    });
+  return permissionSave;
+}
+$("saveKey").onclick = () => saveKeyDraft();
 function loadKeyProfiles(preferred) {
   const cred = prefs.credentials[selected()];
-  const profiles = (cred?.profiles || []).filter(
-    (entry) => selected() !== "custom" || entry.baseUrl === customRoot,
-  );
+  const profiles = cred?.profiles || [];
   $("keyProfile").replaceChildren(
-    ...profiles.map((entry) => new Option(tr(entry.name), entry.id)),
+    ...profiles.map(
+      (entry) =>
+        new Option(
+          tr(entry.name) +
+            (entry.id === cred.active ? " · " + tr("In use") : "") +
+            (entry.baseUrl ? " · " + entry.baseUrl : ""),
+          entry.id,
+        ),
+    ),
     new Option(tr("Add a new key…"), ""),
   );
   const id = preferred ?? cred?.active;
-  $("keyProfile").value = profiles.some((entry) => entry.id === id) ? id : "";
+  $("keyProfile").value = profiles.some(
+    (entry) =>
+      entry.id === id &&
+      (preferred !== undefined ||
+        selected() !== "custom" ||
+        entry.baseUrl === customRoot),
+  )
+    ? id
+    : "";
   $("keyName").value = chosenKey()?.name || "";
   refreshKeyFields();
 }
@@ -251,16 +320,29 @@ function refreshKeyFields() {
         : id === "custom"
           ? tr("Leave blank if no key is required")
           : tr("Paste an API key");
-  $("remove").hidden = !chosenKey() || remove || !!fromEnv;
+  $("remove").hidden = !chosenKey() || !!fromEnv;
+  $("remove").textContent = tr(remove ? "Keep this key" : "Remove this key");
+  $("saveKey").disabled = saving || !!fromEnv;
   $("keyProfileHint").textContent = fromEnv
     ? tr(
         "The environment key is active. Relaunch without that variable to switch saved keys.",
       )
     : tr(
-        "Choose a key or add another for this model. Changes apply when saved.",
+        "Select, rename or remove a saved key, then save key changes. Older keys are included.",
       );
 }
 $("keyProfile").onchange = () => {
+  const entry = chosenKey();
+  if (
+    selected() === "custom" &&
+    entry?.baseUrl &&
+    entry.baseUrl !== customRoot
+  ) {
+    $("baseUrl").value = entry.baseUrl;
+    updateCustomRoot();
+    loadKeyProfiles(entry.id);
+  }
+  $("keyStatus").textContent = "";
   remove = false;
   $("key").value = "";
   $("keyName").value = chosenKey()?.name || "";
@@ -304,8 +386,6 @@ function updateCustomRoot() {
   }
   $("baseHint").textContent = hint;
   refreshKeyFields();
-  $("autoListen").disabled = changed;
-  if (changed) $("autoListen").checked = false;
 }
 $("baseUrl").oninput = () => {
   warning();
@@ -314,8 +394,6 @@ $("baseUrl").oninput = () => {
 };
 $("realtimeSpeech").onchange = () => {
   if (realtimeSpeech()) $("autoListen").checked = false;
-  else if (prefs.platform === "win32" && cloudAvailable())
-    return loadProvider(false, false, true);
   refreshVoice();
 };
 function speechHint() {
@@ -332,6 +410,261 @@ function speechHint() {
 $("speechModel").onchange = speechHint;
 let voiceShortcutDrafts = {};
 let inputMethodReviewDrafts = {};
+let macSpeechCheck = 0;
+async function refreshMacSpeech() {
+  if (prefs?.platform !== "darwin" || $("voiceInput").value !== "macos") return;
+  const ticket = ++macSpeechCheck,
+    locale = $("macSpeechLanguage").value;
+  $("macSpeechState").textContent = tr("Checking speech support on this Mac…");
+  try {
+    const info = await anydive.invoke("macSpeechInfo", locale);
+    if (ticket !== macSpeechCheck || locale !== $("macSpeechLanguage").value)
+      return;
+    const localeNames = new Intl.DisplayNames(uiLanguage, { type: "language" });
+    $("macSpeechState").textContent = tr(
+      !info.supported
+        ? "This Mac does not support this recognition language. Choose another language."
+        : !info.onDeviceSupported && !$("macSpeechOnline").checked
+          ? "This language needs Apple online recognition on this Mac. Enable it below, or choose another speech source."
+          : "Recognition language: {language}. Use Test speech to check the microphone and captions.",
+      {
+        language:
+          localeNames.of(info.locale.replaceAll("_", "-")) || info.locale,
+      },
+    );
+    if (Array.isArray(info.languages)) {
+      const names = new Intl.DisplayNames(uiLanguage, { type: "language" });
+      const items = [
+        ...new Set(["zh-CN", "zh-TW", "zh-HK", "en-US", ...info.languages]),
+      ];
+      $("macSpeechLanguage").replaceChildren(
+        ...items.map((id) => new Option(names.of(id) || id, id)),
+        new Option(tr("Use Mac system language"), "auto"),
+      );
+      $("macSpeechLanguage").value = locale;
+    }
+  } catch (error) {
+    if (ticket === macSpeechCheck)
+      $("macSpeechState").textContent = tr(message(error));
+  }
+}
+$("macSpeechLanguage").onchange = refreshMacSpeech;
+$("macSpeechOnline").onchange = refreshMacSpeech;
+let testingSpeech = false,
+  preparingSpeechTest = false,
+  speechTestToken,
+  speechTestTimer,
+  speechTestGeneration = 0,
+  testIme;
+function stopSpeechTest() {
+  speechTestGeneration++;
+  clearTimeout(speechTestTimer);
+  testIme?.stop();
+  if (speechTestToken !== undefined)
+    void anydive.invoke("dictation", "cancel", speechTestToken).catch(() => {});
+  speechTestToken = undefined;
+  if (testingSpeech || preparingSpeechTest) anydive.send("stop");
+  testingSpeech = preparingSpeechTest = false;
+  $("testVoice").textContent = tr("Test speech");
+  $("voiceTestInput").hidden = true;
+}
+function resetSpeechTest() {
+  if (!preparingSpeechTest) {
+    speechTestGeneration++;
+    testingSpeech = false;
+    testIme?.stop();
+    speechTestToken = undefined;
+    clearTimeout(speechTestTimer);
+    $("testVoice").textContent = tr("Test speech");
+    $("voiceTestInput").hidden = true;
+  }
+}
+function speechTestEvent(event) {
+  if (!testingSpeech && event.type !== "error") return;
+  if (page !== "Voice" || $("settings").hidden) return;
+  if (event.type === "error") {
+    stopSpeechTest();
+    $("voiceTestStatus").textContent = event.message;
+  } else if (event.type === "caption") {
+    $("voiceTestCaption").textContent = event.text;
+    $("voiceTestStatus").textContent = tr(
+      event.final
+        ? "Speech recognized. This test does not run commands."
+        : "Receiving speech…",
+    );
+  } else if (event.message) $("voiceTestStatus").textContent = event.message;
+}
+$("testVoice").onclick = async () => {
+  if (testingSpeech || preparingSpeechTest) {
+    stopSpeechTest();
+    return;
+  }
+  const source = $("voiceSource").value;
+  if (
+    !(await save()) ||
+    page !== "Voice" ||
+    $("settings").hidden ||
+    source !== $("voiceSource").value
+  )
+    return;
+  const attempt = ++speechTestGeneration;
+  preparingSpeechTest = testingSpeech = true;
+  $("testVoice").textContent = tr("Stop test");
+  $("voiceTestCaption").textContent = "";
+  $("voiceTestStatus").textContent = tr("Starting speech test…");
+  try {
+    if ($("voiceInput").value === "input-method") {
+      const field = $("voiceTestInput");
+      field.hidden = false;
+      field.value = "";
+      const prepared = await anydive.invoke("dictation", "prepare");
+      if (attempt !== speechTestGeneration) {
+        await anydive.invoke("dictation", "cancel", prepared.token);
+        return;
+      }
+      speechTestToken = prepared.token;
+      field.focus();
+      testIme ||= new InputMethodListener(field, {
+        caption: (text) => speechTestEvent({ type: "caption", text }),
+        review: (text) => {
+          speechTestEvent({ type: "caption", text, final: true });
+        },
+        final: (text) => {
+          speechTestEvent({ type: "caption", text, final: true });
+        },
+        stopped: () => {},
+      });
+      testIme.start({ review: true, activationGraceMs: 15000 });
+      const started = await anydive.invoke(
+        "dictation",
+        "start",
+        prepared.token,
+      );
+      if (attempt !== speechTestGeneration) return;
+      $("voiceTestStatus").textContent = tr(
+        started
+          ? "Speak into the test field. Confirm candidates with Enter; no command will run."
+          : "Start voice input from your input method, then return to the test field before speaking. Confirm candidates with Enter; no command will run.",
+      );
+    } else {
+      $("voiceTestInput").hidden = true;
+      const started = await startVoice(false, true);
+      if (attempt !== speechTestGeneration) return;
+      if (!started) {
+        stopSpeechTest();
+        return;
+      }
+      $("voiceTestStatus").textContent = tr(
+        "Microphone started. Say a sentence and check the captions below.",
+      );
+    }
+    speechTestTimer = setTimeout(() => {
+      stopSpeechTest();
+      $("voiceTestStatus").textContent = tr(
+        $("voiceTestCaption").textContent.trim()
+          ? "Speech test finished. No commands were run."
+          : "No transcript received. Check microphone access and the selected speech source.",
+      );
+    }, 30000);
+  } catch (error) {
+    if (attempt === speechTestGeneration)
+      speechTestEvent({ type: "error", message: tr(message(error)) });
+  } finally {
+    if (attempt === speechTestGeneration) preparingSpeechTest = false;
+  }
+};
+let openlessDetection = 0;
+function refreshOpenlessState() {
+  $("openlessPairState").textContent = tr(
+    prefs.openlessPaired
+      ? "OpenLess paired. No need to enter the code again."
+      : "Enter the six-digit code shown in OpenLess, then save voice settings.",
+  );
+}
+async function detectOpenless() {
+  const ticket = ++openlessDetection,
+    address = $("openlessAddress").value;
+  $("openlessPairState").textContent = tr(
+    "Looking for OpenLess on this computer…",
+  );
+  try {
+    const found = await anydive.invoke("detectOpenless", {
+      address,
+      fingerprint: $("openlessFingerprint").value,
+      forget: $("openlessForget").checked,
+    });
+    if (ticket !== openlessDetection || address !== $("openlessAddress").value)
+      return false;
+    $("openlessAddress").value = found.address;
+    $("openlessFingerprint").value = found.fingerprint;
+    refreshOpenlessState();
+    return true;
+  } catch (error) {
+    if (ticket === openlessDetection)
+      $("openlessPairState").textContent = tr(
+        message(error).startsWith("OpenLess certificate")
+          ? message(error)
+          : "OpenLess was not found. Open it and enable Remote Input; use Advanced connection settings if you changed its port.",
+      );
+    return false;
+  }
+}
+$("openlessDetect").onclick = detectOpenless;
+$("openlessAddress").oninput = () => {
+  openlessDetection++;
+};
+$("openlessForget").onchange = () => {
+  if ($("openlessForget").checked) $("openlessFingerprint").value = "";
+};
+async function prepareOpenless() {
+  if ($("voiceInput").value !== "openless") return;
+  if ($("openlessForget").checked && !$("openlessPin").value.trim()) return;
+  if (!$("openlessFingerprint").value && !(await detectOpenless()))
+    throw Error($("openlessPairState").textContent);
+  if (
+    $("openlessPin").value.trim() ||
+    !prefs.openlessPaired ||
+    $("openlessFingerprint").value !== prefs.openlessFingerprint ||
+    $("openlessAddress").value !== prefs.openlessAddress
+  ) {
+    const paired = await anydive.invoke("pairOpenless", {
+      ...voiceValues(),
+      openlessForget: false,
+    });
+    Object.assign(prefs, paired);
+    $("openlessPin").value = "";
+    $("openlessForget").checked = false;
+    refreshOpenlessState();
+  }
+}
+function syncVoiceSource() {
+  const mode = $("voiceInput").value,
+    method = inputMethod($("inputMethod").value);
+  $("voiceSource").value =
+    mode === "input-method"
+      ? method === "openless"
+        ? "openless-text"
+        : method
+      : mode;
+}
+$("voiceSource").onchange = () => {
+  stopSpeechTest();
+  $("voiceTestCaption").textContent = "";
+  $("voiceTestStatus").textContent = tr(
+    "Try speaking here. This test shows captions and never runs commands.",
+  );
+  const source = $("voiceSource").value;
+  if (["macos", "provider", "openless"].includes(source))
+    $("voiceInput").value = source;
+  else {
+    $("voiceInput").value = "input-method";
+    $("inputMethod").value = source === "openless-text" ? "openless" : source;
+  }
+  loadVoiceShortcut();
+  refreshVoice();
+  if (source === "openless") void detectOpenless();
+  if (source === "macos") void refreshMacSpeech();
+};
 const voiceShortcutId = () =>
   $("voiceInput").value === "macos"
     ? "macos"
@@ -365,139 +698,82 @@ $("inputMethod").onchange = () => {
   refreshVoice();
 };
 function refreshVoice() {
-  const external = systemSpeech();
-  const native = $("voiceInput").value === "macos";
-  const openless = $("voiceInput").value === "openless";
-  $("voiceShortcutRow").hidden = !external || native || openless;
+  const mode = $("voiceInput").value;
+  const native = mode === "macos",
+    openless = mode === "openless";
+  const ime = mode === "input-method",
+    external = mode !== "provider";
+  const service = prefs.provider;
+  const cloud =
+    !external &&
+    service === "custom" &&
+    !!realtimeCredential(
+      prefs.platform,
+      prefs.customBaseUrl,
+      prefs.credentials.api,
+    );
+  $("voiceTestPanel").hidden = !external;
+  $("voiceTestInput").hidden = !ime || !testingSpeech;
+  $("voiceShortcutRow").hidden = !ime;
   $("macSpeechRow").hidden = !native;
   $("openlessRow").hidden = !openless;
-  $("inputMethodRow").hidden = $("voiceInput").value !== "input-method";
+  $("inputMethodRow").hidden = !ime;
   $("inputMethodSwitchRow").hidden =
-    prefs?.platform !== "darwin" ||
+    prefs.platform !== "darwin" ||
     !["wechat", "sogou", "iflytek", "baidu"].includes($("inputMethod").value);
   $("inputMethodDetail").textContent = tr(
-    ["typeless", "openless"].includes($("inputMethod").value)
-      ? "Use {method} to insert text into the command field. Pasted results appear in captions for review; press Send to run. For OpenLess streaming captions and continuous listening, choose OpenLess streaming speech above."
-      : $("inputMethodReview").checked
-        ? "Start {method} voice input in the command field. Captions follow its text; press Send after reviewing. Start voice again for another instruction."
-        : "Choose {method} and configure its voice shortcut below. On macOS, automatic switching uses enabled keyboard input sources. Captions follow the input method; committed text sends after a 1.2-second pause. Start voice again for another instruction.",
-    { method: tr(inputMethodName($("inputMethod").value)) },
+    "Start voice input from your input method. AnyDive shows the text it provides; audio is handled by that input method.",
   );
   $("voiceInputDetail").textContent = tr(
-    openless
-      ? "Live captions and continuous listening through OpenLess on this computer. AnyDive detects sentence endings, submits completed results and keeps listening while tasks run."
-      : native
-        ? "Live captions, automatic sentence submission and interruption while tasks run. Uses Apple Speech with microphone and speech recognition permissions; no separate voice API key."
-        : external
-          ? "The mic button pauses the task and listens to input method text. Composing text appears as captions; committed text sends automatically. Editing or changing focus pauses submission. Audio is handled by your input method."
-          : "Use the voice service configured for this connection.",
+    native
+      ? "Start with the microphone. Live captions appear as you speak; pauses submit the sentence. No voice API key needed."
+      : openless
+        ? "Live captions and continuous listening through OpenLess on this computer. AnyDive detects sentence endings, submits completed results and keeps listening while tasks run."
+        : ime
+          ? $("inputMethodReview").checked
+            ? "Review the transcript, then press Send. Start voice again for another instruction."
+            : "Confirmed speech is sent after a 1.2-second pause. Editing or leaving the field pauses submission. Start voice again for another instruction."
+          : service === "deepseek"
+            ? "This model service has no voice input. Choose Mac built-in speech, an input method or OpenLess."
+            : "Uses the saved model service: {provider}. Save voice settings, then use the microphone in the command bar.",
+    { provider: tr(names[service]) },
   );
-  $("chatVoice").hidden = external || selected() !== "chatgpt";
-  if (selected() === "chatgpt") $("localPanel").hidden = !chatWhisper();
-  if (selected() === "vercel") $("localPanel").hidden = external;
-  $("micRow").hidden = external && !native && !openless;
-  $("cloudVoice").hidden = !cloudAvailable();
-  $("speechModelRow").hidden = !realtimeSpeech();
-  if (realtimeSpeech()) speechHint();
-  if (cloudAvailable()) {
-    const zh = uiLanguage.startsWith("zh");
-    $("cloudLabel").textContent = zh
-      ? "OpenAI 实时语音"
-      : "OpenAI realtime voice";
-    $("cloudDetail").textContent = zh
-      ? "点麦克风后，开口即可暂停动作。语音片段发送至 OpenAI 转写，单独计费。"
-      : "Start with the mic. Speaking pauses actions. Speech goes to OpenAI for separately billed transcription.";
-  }
-  updateLanguage();
+  $("chatVoice").hidden = external || service !== "chatgpt";
+  $("cloudVoice").hidden = !cloud;
+  $("speechModelRow").hidden = !cloud || !$("realtimeSpeech").checked;
+  if (!$("speechModelRow").hidden) speechHint();
+  $("cloudDetail").textContent = tr(
+    "Start with the mic. Speaking pauses actions. Speech goes to OpenAI for separately billed transcription.",
+  );
+  $("voiceOptions").hidden =
+    external ||
+    service === "deepseek" ||
+    !prefs.onboarded ||
+    (cloud && $("realtimeSpeech").checked);
+  $("autoListen").disabled = !prefs.onboarded;
+  $("voiceNote").textContent = tr(
+    "Starts the selected model service voice session when AnyDive opens. Audio and screen sharing follow that service's settings.",
+  );
+  $("micRow").hidden = ime;
+  $("micDetail").textContent = tr("Allow voice commands. Optional for typing.");
+  // Model-service drafts never select or reset the independent voice source.
+  $("notice").textContent = tr(descriptions[selected()]);
+  $("capability").textContent = tr(
+    prefs.liveModels[selected()] || selected() === "minicpm"
+      ? "Live audio + video"
+      : "Text + screen",
+  );
   if (selected() === "custom") {
     const official = customRoot === openAIBase;
-    $("localPanel").hidden = external || realtimeSpeech();
-    $("notice").textContent = realtimeSpeech()
-      ? uiLanguage.startsWith("zh")
-        ? "边说边显示字幕，整句识别后再执行。文字和按需获取的截图发送至 OpenAI。"
-        : "Captions are provisional. Only final speech triggers a command. Text and on-demand screenshots go to OpenAI."
-      : tr(descriptions.custom);
-    if (prefs.platform === "win32")
-      $("notice").textContent = tr(
-        !official && realtimeSpeech()
-          ? "OpenAI transcribes speech. Your gateway receives the transcript and screenshots."
-          : "Tasks send screenshots to the selected provider, including previews.",
-      );
     $("model").placeholder = official ? "gpt-6.1-sol" : "";
     $("keyLabel").textContent = official
       ? tr("{provider} API key", { provider: "OpenAI" })
       : tr("API key (optional)");
-    $("controlOptions").hidden =
-      official || prefs.hypr || prefs.platform === "win32";
-    if (!localSpeech)
-      $("localState").textContent = tr(
-        official
-          ? "Voice optional · Type without Whisper"
-          : "Text only · Start Whisper to use voice",
-      );
   }
-  const live = prefs.liveModels[selected()] || selected() === "minicpm";
-  $("capability").textContent =
-    prefs.platform !== "win32" &&
-    (selected() === "deepseek" ||
-      (selected() === "custom" && customRoot === openAIBase))
-      ? tr("Text + optional vision")
-      : live
-        ? tr("Live audio + video")
-        : canSpeak()
-          ? tr("Voice + screen")
-          : tr("Text + screen");
-  if (external) {
-    if (["chatgpt", "custom", "vercel"].includes(selected()))
-      $("localPanel").hidden = true;
-    $("notice").textContent = tr(
-      "Dictated text is sent like a typed command. Tasks may send screenshots to the selected provider. System or input method speech may use its own online service.",
-    );
-    $("capability").textContent = tr(
-      native
-        ? "Streaming speech + live captions"
-        : "Input method + live captions",
-    );
-  }
-  $("voiceOptions").hidden = external || realtimeSpeech() || !canSpeak();
-  $("micDetail").textContent =
-    canSpeak() || native
-      ? tr("Allow voice commands. Optional for typing.")
-      : tr(
-          "You can check access now. Choose a voice model or enable local speech to listen.",
-        );
-  $("voiceNote").textContent = $("autoListen").disabled
-    ? tr(
-        "Save the new API URL first. You can then turn on automatic listening here.",
-      )
-    : selected() === "minicpm"
-      ? tr(
-          "Starts streaming mic audio and screen images to the local MiniCPM server when AnyDive opens.",
-        )
-      : usesWhisper()
-        ? tr(
-            "Starts the microphone on launch. Whisper transcribes speech locally. Your selected vision model gets text and screen images as needed.",
-          )
-        : live
-          ? tr(
-              "Opening AnyDive will stream your mic and primary screen to {provider} until you stop. API charges may apply.",
-              {
-                provider:
-                  selected() === "gemini"
-                    ? "Google"
-                    : tr("OpenRouter and Google"),
-              },
-            )
-          : selected() === "api"
-            ? tr(
-                "Starts streaming microphone audio to OpenAI when AnyDive opens.",
-              )
-            : tr(
-                "Starts the microphone when AnyDive opens. Spoken commands and screen images go to {provider}.",
-                { provider: names[selected()] },
-              );
+  updateLanguage();
   buttons();
 }
+
 function populate(list, custom = false, saved = prefs.models[selected()]) {
   choices = list;
   const menu = $("modelList");
@@ -566,22 +842,15 @@ async function checkChatSpeech() {
 }
 $("localVoice").onchange = () => {
   $("autoListen").checked = false;
-  return checkChatSpeech();
+  refreshVoice();
 };
 async function loadProvider(login = false, detect = false, refresh = false) {
   const ticket = ++generation;
   $("chooseSetup").disabled = login;
   const id = selected();
   const cred = prefs.credentials[id];
-  if (!refresh)
-    $("autoListen").checked =
-      prefs.provider === id &&
-      prefs.autoListen &&
-      (id !== "chatgpt" || chatWhisper() === !!prefs.localVoice);
   $("controlOptions").hidden =
     id === "deepseek" || id === "minicpm" || prefs.hypr;
-  if (!refresh)
-    $("shareControls").checked = prefs.provider === id && !!prefs.shareControls;
   $("getKey").hidden = !cred || !!cred.env || id === "custom";
   if (!refresh) {
     remove = false;
@@ -747,7 +1016,7 @@ $("getKey").onclick = () =>
   anydive.invoke("getKey", selected()).catch((e) => warning(message(e)));
 $("provider").onchange = () => loadProvider();
 $("remove").onclick = () => {
-  remove = true;
+  remove = !remove;
   $("key").value = "";
   refreshKeyFields();
 };
@@ -831,13 +1100,13 @@ async function checkPermission(name) {
   }
 }
 async function checkAccess(names) {
+  if (permissionSave) await permissionSave;
   if (checking) return;
   checking = true;
   buttons();
   warning();
   $("checkAll").disabled = true;
-  for (const tab of ["Connection", "Permissions", "Options"])
-    $("tab" + tab).disabled = true;
+  for (const tab of Object.keys(settingsPages)) $("tab" + tab).disabled = true;
   const errors = [];
   try {
     await refreshPermissions();
@@ -868,7 +1137,7 @@ async function checkAccess(names) {
   } finally {
     checking = false;
     $("checkAll").disabled = false;
-    for (const tab of ["Connection", "Permissions", "Options"])
+    for (const tab of Object.keys(settingsPages))
       $("tab" + tab).disabled = false;
     buttons();
     await refreshPermissions();
@@ -890,6 +1159,7 @@ window.addEventListener("focus", () => {
   }
 });
 function closeSettings() {
+  stopSpeechTest();
   generation++;
   $("settings").hidden = true;
   $("permissionReminder").hidden = true;
@@ -902,10 +1172,7 @@ function closeSettings() {
 async function desktopPermissions(request = false, saved) {
   if (checking) return;
   if ($("settings").hidden) await openSettings(saved, false, true);
-  else if (keyDraftChanged() || (first && modelId())) {
-    await save(false, true);
-    if (page !== "Permissions" || !$("setupError").hidden) return;
-  } else if (page !== "Permissions") tabs("Permissions");
+  else await openPermissions();
   if (request) await checkAccess(["desktop"]);
 }
 async function openSettings(saved, reconnect = false, permissionsOnly = false) {
@@ -913,6 +1180,8 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
   prefs = saved || (await anydive.invoke("settings"));
   tested.clear();
   first = !prefs.onboarded;
+  $("permissionKeyStatus").hidden = true;
+  $("keyStatus").textContent = "";
   $("connectionSaved").hidden = !(
     first && prefs.credentials[prefs.provider]?.saved
   );
@@ -920,8 +1189,10 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
     ? tr("Welcome to AnyDive")
     : tr("AnyDive settings");
   $("subtitle").textContent = first
-    ? tr("Choose a connection, then check access.")
-    : tr("Manage your connection and desktop access.");
+    ? tr(
+        "Set up each section separately. You can test speech before adding a model key.",
+      )
+    : tr("Model service, voice input and permissions have separate settings.");
   $("command").hidden = $("identity").hidden = true;
   $("settings").hidden = false;
   $("shortcut").textContent = prefs.shortcut;
@@ -930,8 +1201,6 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
   $("pointerMode").value = prefs.pointerMode;
   $("appVersion").textContent = "AnyDive " + prefs.version;
   $("provider").value = prefs.provider;
-  $("voiceInput").querySelector('[value="macos"]').hidden =
-    prefs.platform !== "darwin";
   $("voiceInput").value = voiceInput(prefs.voiceInput, prefs.platform);
   $("macSpeechOnline").checked = prefs.macSpeechOnline === true;
   $("openlessAddress").value =
@@ -945,10 +1214,15 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
       : "Enter the pairing code shown in OpenLess.",
   );
   $("inputMethod").value = inputMethod(prefs.inputMethod);
-  $("inputMethod").querySelector('[value="windows"]').hidden =
+  $("voiceSource").querySelector('[value="windows"]').hidden =
     prefs.platform !== "win32";
+  $("voiceSource").querySelector('[value="macos"]').hidden =
+    prefs.platform !== "darwin";
+  $("macSpeechLanguage").value =
+    prefs.macSpeechLanguage || (prefs.locale === "en" ? "auto" : "zh-CN");
   if (prefs.platform !== "win32" && $("inputMethod").value === "windows")
     $("inputMethod").value = "system";
+  syncVoiceSource();
   $("inputMethodSwitch").checked = prefs.inputMethodSwitch !== false;
   inputMethodReviewDrafts = { ...prefs.inputMethodReviews };
   voiceShortcutDrafts = { ...prefs.voiceShortcuts };
@@ -975,6 +1249,7 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
   loadLanguages();
   $("preferences").value = prefs.preferences;
   $("slow").checked = prefs.slow;
+  $("shareControls").checked = prefs.shareControls === true;
   $("pilotPanel").hidden =
     !["darwin", "win32"].includes(prefs.platform) ||
     !["OpenAI", "Custom gateway"].includes(prefs.visionProvider);
@@ -1099,155 +1374,126 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
 }
 $("back").onclick = closeSettings;
 $("gear").onclick = () => openSettings();
-async function save(listen, permissionsOnly = false) {
-  if (
-    page === "Guide" ||
-    $("settingsActions").hidden ||
-    checking ||
-    saving ||
-    $("save").disabled
-  )
-    return;
-  const id = selected();
-  const cred = prefs.credentials[id];
-  if (
-    id !== "custom" &&
-    cred &&
-    !cred.env &&
-    !chosenKey() &&
-    !remove &&
-    !$("key").value.trim()
-  ) {
-    tabs("Connection");
-    warning(
-      tr("Enter your {provider} API key or choose another connection.", {
-        provider: names[id],
-      }),
-    );
-    $("key").focus();
-    return;
+function voiceValues() {
+  return {
+    voiceInput: $("voiceInput").value,
+    macSpeechOnline: $("macSpeechOnline").checked,
+    macSpeechLanguage: $("macSpeechLanguage").value,
+    openlessAddress: $("openlessAddress").value,
+    openlessFingerprint: $("openlessFingerprint").value,
+    openlessPin: $("openlessPin").value,
+    openlessForget: $("openlessForget").checked,
+    inputMethod: $("inputMethod").value,
+    inputMethodSwitch: $("inputMethodSwitch").checked,
+    inputMethodReviews: inputMethodReviewDrafts,
+    voiceShortcuts: voiceShortcutDrafts,
+    localVoice: $("localVoice").checked,
+    realtimeSpeech: $("realtimeSpeech").checked,
+    speechModel: $("speechModel").value,
+    speakReplies: $("speakReplies").checked,
+    autoListen: $("autoListen").checked,
+  };
+}
+async function save() {
+  if (page === "Guide" || checking || saving) return false;
+  if (page === "Permissions") {
+    closeSettings();
+    return true;
   }
-  if (id === "custom") {
-    updateCustomRoot();
-    if (!customRoot) {
-      tabs("Connection");
-      $("baseUrl").focus();
-      warning(
-        $("baseUrl").value.trim()
-          ? $("baseHint").textContent
-          : tr("Enter the API base URL."),
-      );
-      return;
-    }
-  }
-  if (!modelId()) {
-    tabs("Connection");
-    warning(tr("Choose a model first."));
-    return;
-  }
-  const checkpoint = permissionsOnly || (first && page !== "Permissions");
-  const start =
-    !checkpoint && listen && canSpeak() && (!remove || !!$("key").value.trim());
+  const section = page,
+    id = selected();
+  if (section === "Voice") stopSpeechTest();
+  warning();
+  $("setupStatus").textContent = "";
   try {
     saving = true;
-    $("save").disabled = true;
-    const values = {
-      provider: id,
-      model: modelId(),
-      baseUrl: id === "custom" ? customRoot : undefined,
-      interfaceLanguage: $("interfaceLanguage").value,
-      language: $("language").value,
-      speed: $("speed").value,
-      localVoice: $("localVoice").checked,
-      voiceInput: $("voiceInput").value,
-      macSpeechOnline: $("macSpeechOnline").checked,
-      openlessAddress: $("openlessAddress").value,
-      openlessFingerprint: $("openlessFingerprint").value,
-      openlessPin: $("openlessPin").value,
-      openlessForget: $("openlessForget").checked,
-      inputMethod: $("inputMethod").value,
-      inputMethodSwitch: $("inputMethodSwitch").checked,
-      inputMethodReviews: inputMethodReviewDrafts,
-      voiceShortcuts: voiceShortcutDrafts,
-      voiceHotkey: $("voiceHotkey").value.trim(),
-      realtimeSpeech: $("realtimeSpeech").checked,
-      speechModel: $("speechModel").value,
-      speakReplies: $("speakReplies").checked,
-      key: cred ? $("key").value.trim() : "",
-      keyId: cred ? $("keyProfile").value : undefined,
-      keyName: cred ? $("keyName").value : undefined,
-      remove,
-      preferences: $("preferences").value,
-      pilot: {
-        effort: $("pilotEffort").value,
-        tier: $("pilotTier").value,
-        speed: $("pilotSpeed").value,
-        minutes: Number($("pilotMinutes").value),
-        tokens: Number($("pilotTokens").value),
-      },
-      slow: $("slow").checked,
-      shareControls: !$("controlOptions").hidden && $("shareControls").checked,
-      autoListen: canSpeak() && $("autoListen").checked && (!first || start),
-    };
-    // Save the encrypted connection before any OS prompt can require a restart.
-    // Keep onboarding incomplete and auto-listening off until permission checks
-    // finish; a restart then reopens setup with the connection already saved.
-    prefs = await anydive.invoke("save", {
-      ...values,
-      pendingSetup: checkpoint || start,
-    });
-    values.key = "";
-    $("key").value = "";
-    remove = false;
-    voiceShortcutDrafts = { ...prefs.voiceShortcuts };
-    $("openlessPin").value = "";
-    $("openlessForget").checked = false;
-    $("openlessPairState").textContent = tr(
-      prefs.openlessPaired
-        ? "Pairing code saved securely. Leave blank to keep it."
-        : "Enter the pairing code shown in OpenLess.",
-    );
-    loadVoiceShortcut();
-    loadKeyProfiles();
-    values.keyId = prefs.credentials[id]?.active;
-    values.keyName = prefs.credentials[id]?.profiles.find(
-      (entry) => entry.id === values.keyId,
-    )?.name;
-    if (checkpoint) {
-      $("connectionSaved").hidden = false;
-      tabs("Permissions");
-      return;
-    }
-    if (start) {
-      await checkAccess(["input", "screen", "mic"]);
-      if ($("settings").hidden || !$("setupError").hidden) return;
-      prefs = await anydive.invoke("save", {
-        ...values,
-        key: "",
-        remove: false,
-        pendingSetup: false,
+    buttons();
+    let saved;
+    if (section === "Voice") {
+      await prepareOpenless();
+      saved = await anydive.invoke("saveVoice", voiceValues());
+      voiceShortcutDrafts = { ...saved.voiceShortcuts };
+      $("openlessPin").value = "";
+      $("openlessForget").checked = false;
+    } else if (section === "Options") {
+      saved = await anydive.invoke("saveGeneral", {
+        voiceHotkey: $("voiceHotkey").value.trim(),
+        preferences: $("preferences").value,
+        slow: $("slow").checked,
+        shareControls:
+          !$("controlOptions").hidden && $("shareControls").checked,
+        pilot: {
+          effort: $("pilotEffort").value,
+          tier: $("pilotTier").value,
+          speed: $("pilotSpeed").value,
+          minutes: Number($("pilotMinutes").value),
+          tokens: Number($("pilotTokens").value),
+        },
       });
+    } else {
+      const cred = prefs.credentials[id];
+      if (
+        id !== "custom" &&
+        cred &&
+        !cred.env &&
+        !chosenKey() &&
+        !remove &&
+        !$("key").value.trim()
+      )
+        throw Error(
+          tr("Enter your {provider} API key or choose another connection.", {
+            provider: names[id],
+          }),
+        );
+      if (!modelId()) throw Error(tr("Choose a model first."));
+      saved = await anydive.invoke("save", {
+        provider: id,
+        model: modelId(),
+        baseUrl: id === "custom" ? $("baseUrl").value : undefined,
+        key: cred ? $("key").value.trim() : "",
+        keyId: cred ? $("keyProfile").value : undefined,
+        keyName: cred ? $("keyName").value : undefined,
+        remove,
+        language: $("language").value,
+        speed: $("speed").value,
+      });
+      $("key").value = "";
+      remove = false;
+      $("permissionKeyStatus").hidden = true;
     }
-    if (uiLanguage !== prefs.locale) setUiLanguage(prefs.locale);
+    prefs = saved;
+    first = !prefs.onboarded;
+    if (section === "Connection") loadKeyProfiles();
+    if (section === "Voice") {
+      loadVoiceShortcut();
+      refreshOpenlessState();
+    }
     applyLanguage(prefs);
-    closeSettings();
-    displayModel(id, prefs.models[id]);
-    if (start) await beginVoice();
-    else if (id === "chatgpt") anydive.send("warm");
-  } catch (e) {
-    tabs("Connection");
-    warning(tr(message(e)));
+    displayModel(prefs.provider, prefs.models[prefs.provider]);
+    if (page === section)
+      $("setupStatus").textContent = tr(
+        {
+          Connection: "Model settings saved.",
+          Voice: "Voice settings saved.",
+          Options: "General settings saved.",
+        }[section],
+      );
+    return true;
+  } catch (error) {
+    if (page === section) warning(tr(message(error)));
+    return false;
   } finally {
     saving = false;
     buttons();
   }
 }
-$("settings").onsubmit = (e) => {
-  e.preventDefault();
-  save(first);
+$("settings").onsubmit = (event) => {
+  event.preventDefault();
+  if (testingSpeech && document.activeElement === $("voiceTestInput")) return;
+  return save();
 };
-$("secondary").onclick = () =>
-  first && page === "Permissions" && canSpeak() ? save(false) : closeSettings();
+$("secondary").onclick = closeSettings;
+
 async function showPermissionReminder() {
   $("permissionReminder").hidden = false;
   resizeBar();
@@ -1260,10 +1506,7 @@ $("permissionReminderDismiss").onclick = () => {
 };
 $("permissionReminderOpen").onclick = async () => {
   try {
-    if (keyDraftChanged()) {
-      await save(false, true);
-      if (page !== "Permissions" || !$("setupError").hidden) return;
-    } else tabs("Permissions");
+    await openPermissions();
     $("permissionReminder").hidden = true;
     await checkAccess(["desktop"]);
   } catch (e) {

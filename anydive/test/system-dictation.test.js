@@ -36,6 +36,10 @@ function desktop(
     },
     electron: {
       ipcMain,
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        encryptString: (s) => Buffer.from(s).reverse(),
+      },
       app: { requestSingleInstanceLock: () => false, quit() {}, on() {} },
       globalShortcut: {
         unregister: (key) => calls.push("release:" + key),
@@ -95,8 +99,15 @@ function desktop(
   };
   stubs["./openless-speech"] = {
     OpenlessSpeech: stubs["./mac-speech"].MacSpeech,
+    inspectOpenless: async (address) => ({
+      address,
+      fingerprint: "ab".repeat(32),
+    }),
   };
-  stubs["./openless-settings"] = { openlessCredentials: () => ({}) };
+  stubs["./openless-settings"] = {
+    ...mainRequire("./openless-settings"),
+    openlessCredentials: () => ({}),
+  };
   const context = vm.createContext({
     require: (id) => (Object.hasOwn(stubs, id) ? stubs[id] : mainRequire(id)),
     process: { platform: "darwin", argv: [], env: {} },
@@ -175,6 +186,8 @@ function desktop(
     speech,
     writes,
     sender,
+    invoke: (name, draft, event = sender) => handlers.get(name)(event, draft),
+    testVoice: (event = sender) => handlers.get("testVoice")(event),
     permissionSeen: (event = sender) =>
       handlers.get("permissionReminderSeen")(event),
     harness: context.harness,
@@ -449,4 +462,117 @@ test("an input method configured for review cannot auto-commit through IPC", () 
   const prepared = f.request("prepare");
   f.request("start", prepared.token);
   assert.equal(f.commit(prepared.token, "等待用户发送"), false);
+});
+
+test("speech test captures PCM and captions without transferring focus or executing commands", async () => {
+  for (const source of ["macos", "openless"]) {
+    const f = desktop(source);
+    f.harness.nativeIdle();
+    const session = await f.testVoice();
+    assert.equal(session.rate, 24000);
+    assert.equal(f.calls.includes("blur"), false);
+    f.audio(Buffer.alloc(960));
+    f.audio(Buffer.alloc(960));
+    await f.harness.drain();
+    assert.ok(f.calls.includes("speech:audio"));
+    f.speech[0].onEvent({ type: "partial", id: 1, text: "打开" });
+    f.harness.callbacks().final("打开计算器", {});
+    await new Promise(setImmediate);
+    assert.deepEqual(f.transcripts, []);
+    assert.equal(
+      f.events.some(([name]) => name === "caption"),
+      false,
+    );
+    assert.deepEqual(
+      f.events
+        .filter(([name]) => name === "voiceTest")
+        .map(([, v]) => v.text)
+        .filter(Boolean),
+      ["打开", "打开计算器"],
+    );
+    f.harness.stop();
+    assert.equal(f.harness.state().voice, false);
+    await new Promise(setImmediate);
+    assert.equal(f.calls.filter((c) => c === "vad:close").length, 1);
+  }
+});
+
+test("speech test rejects other frames and cannot race another native startup", async () => {
+  let resolve;
+  const f = desktop("macos", true, "", new Promise((done) => (resolve = done)));
+  f.harness.nativeIdle();
+  await assert.rejects(
+    f.testVoice({ ...f.sender, senderFrame: {} }),
+    /Unavailable/,
+  );
+  const pending = f.testVoice();
+  assert.equal(await f.testVoice(), undefined);
+  assert.equal(await f.providerVoice(), undefined);
+  await new Promise(setImmediate);
+  f.harness.stop();
+  resolve({ onDevice: true });
+  await pending;
+  assert.equal(f.harness.state().voice, false);
+  assert.equal(
+    f.events.some(([name]) => name === "voiceTest"),
+    false,
+  );
+});
+
+test("OpenLess discovery refuses to rotate a saved certificate without an explicit reset", async () => {
+  const f = desktop("openless");
+  f.harness.nativeIdle();
+  const address = "https://127.0.0.1:8443";
+  f.harness.setConfig({
+    openlessAddress: address,
+    openlessFingerprint: "cd".repeat(32),
+  });
+  await assert.rejects(
+    f.invoke("detectOpenless", { address }),
+    /certificate changed/,
+  );
+  const found = await f.invoke("detectOpenless", { address, forget: true });
+  assert.equal(found.fingerprint, "ab".repeat(32));
+  assert.equal(f.writes.length, 0);
+  assert.equal(f.speech.length, 0);
+});
+
+test("OpenLess pairing persists only after authentication and never starts recording", async () => {
+  let resolve;
+  const f = desktop(
+    "openless",
+    true,
+    "",
+    new Promise((done) => (resolve = done)),
+  );
+  const draft = {
+    openlessAddress: "https://127.0.0.1:8443",
+    openlessFingerprint: "ab".repeat(32),
+    openlessPin: "123456",
+  };
+  f.harness.nativeIdle();
+  const pairing = f.invoke("pairOpenless", draft);
+  assert.equal(f.writes.length, 0);
+  f.harness.setConfig({ models: { custom: "changed-while-pairing" } });
+  resolve({});
+  const result = await pairing;
+  assert.equal(result.openlessPaired, true);
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.writes[0].models.custom, "changed-while-pairing");
+  assert.equal(JSON.stringify(f.writes).includes("123456"), false);
+  assert.equal(
+    f.calls.some((c) => c.startsWith("speech:begin") || c === "speech:audio"),
+    false,
+  );
+  assert.ok(f.calls.includes("speech:close"));
+  const rejected = desktop(
+    "openless",
+    true,
+    "",
+    Promise.reject(Error("Wrong code")),
+  );
+  rejected.harness.nativeIdle();
+  await assert.rejects(rejected.invoke("pairOpenless", draft), /Wrong code/);
+  assert.equal(rejected.writes.length, 0);
+  assert.ok(rejected.calls.includes("speech:close"));
 });

@@ -309,6 +309,113 @@ const korean = {
 };
 
 const simplifiedChinese = {
+  "Choose the model that understands and carries out your commands. Configure speech separately in Voice input.":
+    "在这里配置理解和执行指令的模型，语音来源在“语音输入”中单独设置。",
+  Close: "关闭",
+  "Allow Apple online recognition": "允许 Apple 在线识别",
+  "Start with the microphone. Live captions appear as you speak; pauses submit the sentence. No voice API key needed.":
+    "点击麦克风开始，显示实时字幕，停顿后自动提交整句。无需语音 API Key。",
+  "Save key changes": "保存 Key 变更",
+  "Keep this key": "撤销删除",
+  "In use": "使用中",
+  "Select, rename or remove a saved key, then save key changes. Older keys are included.":
+    "选择、改名或删除后，点击“保存 Key 变更”。旧版保存的 Key 也在这里。",
+  "Model service": "模型服务",
+  General: "通用",
+  "Save model settings": "保存模型设置",
+  "Save voice settings": "保存语音设置",
+  "Save general settings": "保存通用设置",
+  "Model settings saved.": "模型设置已保存。",
+  "Voice settings saved.": "语音设置已保存。",
+  "General settings saved.": "通用设置已保存。",
+  "Choose how speech becomes text. Your model service is configured separately.":
+    "选择语音转文字的方式，模型服务单独配置。",
+  "Speech source": "语音来源",
+  "Mac built-in speech": "Mac 内置语音识别",
+  "Current system input method": "当前系统输入法",
+  "Model service voice": "模型服务语音",
+  "More input methods": "更多输入法",
+  "Recognition language": "识别语言",
+  "Use Mac system language": "使用 Mac 系统语言",
+  "Off: recognize on this Mac only. On: Apple may use its online service. Chinese is selected by default in the Chinese interface.":
+    "关闭时仅在本机识别；开启后 Apple 可以使用在线服务。中文界面默认识别普通话。",
+  "Input method options": "输入法选项",
+  "Input method voice shortcut (optional)": "输入法语音快捷键（可选）",
+  "Start voice input from your input method. AnyDive shows the text it provides; audio is handled by that input method.":
+    "从输入法开启语音输入，AnyDive 会显示它输出的文字。声音由输入法处理。",
+  "Review the transcript, then press Send. Start voice again for another instruction.":
+    "确认文字后点发送。下一条指令需要再次开启输入法语音。",
+  "Confirmed speech is sent after a 1.2-second pause. Editing or leaving the field pauses submission. Start voice again for another instruction.":
+    "确认后的语音文字会在停顿 1.2 秒后发送；手动编辑或离开输入框会暂停发送。下一条指令需要再次开启输入法语音。",
+  "This model service has no voice input. Choose Mac built-in speech, an input method or OpenLess.":
+    "这个模型服务不提供语音输入。可以选择 Mac 内置语音、输入法或 OpenLess。",
+  "Uses the saved model service: {provider}. Save voice settings, then use the microphone in the command bar.":
+    "使用已保存的模型服务：{provider}。保存语音设置后，点击指令栏的麦克风开始。",
+  "Starts the selected model service voice session when AnyDive opens. Audio and screen sharing follow that service's settings.":
+    "启动 AnyDive 时开启模型服务的语音会话。声音和屏幕共享按该服务的设置处理。",
+  "Start with the mic. Speaking pauses actions. Speech goes to OpenAI for separately billed transcription.":
+    "点击麦克风开始，说话可以暂停操作。语音发送至 OpenAI 转写，单独计费。",
+  "Set up each section separately. You can test speech before adding a model key.":
+    "各项分别设置。还没配置模型 Key，也可以先试说。",
+  "Model service, voice input and permissions have separate settings.":
+    "模型服务、语音输入和权限分别设置。",
+  "Key changes saved securely. You can finish model setup later.":
+    "Key 已加密保存，模型可以稍后继续配置。",
+  "Key changes could not be saved. They remain in Model service; save them before restarting. {error}":
+    "Key 保存失败，输入内容仍保留在“模型服务”中，请保存成功后再重启。{error}",
+  "Test speech": "试说",
+  "Stop test": "停止试说",
+  "Try speaking here. This test shows captions and never runs commands.":
+    "试说只显示识别文字，不会执行指令。",
+  "Speak after starting your input method": "开启输入法语音后，在此试说",
+  "Starting speech test…": "正在启动试说…",
+  "Speech recognized. This test does not run commands.":
+    "已识别到文字，试说不会执行指令。",
+  "Receiving speech…": "正在接收识别文字…",
+  "Microphone started. Say a sentence and check the captions below.":
+    "麦克风已启动，说一句话，看看下方是否出现文字。",
+  "Speech test finished. No commands were run.": "试说结束，没有执行指令。",
+  "No transcript received. Check microphone access and the selected speech source.":
+    "没有收到识别文字，请检查麦克风权限和所选语音来源。",
+  "Speak into the test field. Confirm candidates with Enter; no command will run.":
+    "请对着试说输入框说话，按回车确认候选文字，不会执行指令。",
+  "Start voice input from your input method, then return to the test field before speaking. Confirm candidates with Enter; no command will run.":
+    "请从输入法开启语音，回到试说输入框后再说话。按回车确认候选文字，不会执行指令。",
+  "Select Mac built-in speech or OpenLess to test microphone recognition here.":
+    "请选择 Mac 内置语音或 OpenLess，再试说。",
+  "Checking speech support on this Mac…": "正在检查这台 Mac 的语音支持…",
+  "This Mac does not support this recognition language. Choose another language.":
+    "这台 Mac 不支持所选识别语言，请更换语言。",
+  "This language needs Apple online recognition on this Mac. Enable it below, or choose another speech source.":
+    "这台 Mac 无法离线识别所选语言，可以允许 Apple 在线识别，或更换语音来源。",
+  "Recognition language: {language}. Use Test speech to check the microphone and captions.":
+    "识别语言：{language}。点击“试说”，检查收音和识别文字。",
+  "Could not check Apple Speech on this Mac.":
+    "无法读取这台 Mac 的 Apple 语音支持信息。",
+  "Choose a recognition language.": "请选择识别语言。",
+  "Listening with Apple Speech (online allowed)…":
+    "Apple 语音识别中（已允许在线识别）…",
+  "Turn on Dictation in System Settings → Keyboard, then download the selected dictation language.":
+    "请在系统设置 → 键盘中开启听写，并下载所选听写语言。",
+  "The Apple speech service disconnected. Check Dictation and its language in System Settings, then restart voice input. If local recognition remains unavailable, you can allow Apple online recognition in Voice input settings.":
+    "Apple 语音服务已断开。请检查系统设置中的听写及语言，然后重新开启语音。若本地识别仍不可用，可在“语音输入”中允许 Apple 在线识别。",
+  "Apple Speech is still finishing the previous recording. Stop voice input, wait a moment and try again.":
+    "Apple 仍在处理上一段录音，请停止语音，稍候重试。",
+  "Open OpenLess on this computer and enable Remote Input. Enter its six-digit pairing code once.":
+    "打开本机 OpenLess 并开启远程输入，首次填一次它显示的六位配对码。",
+  "Advanced connection settings": "高级连接设置",
+  "Detect local OpenLess": "检测本机 OpenLess",
+  "OpenLess paired. No need to enter the code again.":
+    "OpenLess 已配对，无需再次输入配对码。",
+  "Enter the six-digit code shown in OpenLess, then save voice settings.":
+    "填写 OpenLess 显示的六位配对码，然后保存语音设置。",
+  "Looking for OpenLess on this computer…": "正在检测本机 OpenLess…",
+  "OpenLess was not found. Open it and enable Remote Input; use Advanced connection settings if you changed its port.":
+    "未找到 OpenLess，请先打开它并开启远程输入。如果改过端口，可以展开高级连接设置。",
+  "OpenLess certificate changed. Check OpenLess and choose to pair again in Advanced connection settings.":
+    "OpenLess 证书已变化，请检查 OpenLess，并在高级连接设置中选择忘记旧配对后重新配对。",
+  "Local engines keep audio on this computer. Cloud engines use the service configured in OpenLess.":
+    "本地引擎在本机处理声音；云端引擎使用 OpenLess 中配置的服务。",
   "OpenLess streaming speech": "OpenLess 流式语音",
   "OpenLess (text input)": "OpenLess（文字输入）",
   "Enable Remote Input in OpenLess on this computer. Copy its port, root certificate SHA-256 and pairing code below. AnyDive uses its configured speech engine; no separate speech API key is needed.":
@@ -479,7 +586,7 @@ const simplifiedChinese = {
   "Enter a DeepSeek key in Settings.": "请在设置中输入 DeepSeek Key。",
   "Connection saved. You can restart and finish permissions later.":
     "连接配置已保存。可以重启应用后继续完成权限设置。",
-  "Voice input": "语音输入来源",
+  "Voice input": "语音输入",
   "Connection's voice service": "当前连接的语音服务",
   "macOS Dictation": "macOS 系统听写",
   "System or input method": "系统或输入法语音输入",
