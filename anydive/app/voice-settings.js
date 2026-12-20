@@ -43,6 +43,11 @@ function saveVoiceSettings(
     realtimeSpeech: (prefs.realtimeSpeech ?? config.realtimeSpeech) === true,
     speechModel: speechModel(prefs.speechModel ?? config.speechModel),
     speakReplies: (prefs.speakReplies ?? config.speakReplies) === true,
+    voiceOutput: ["system", "sherpa"].includes(
+      prefs.voiceOutput ?? config.voiceOutput,
+    )
+      ? (prefs.voiceOutput ?? config.voiceOutput)
+      : "auto",
     autoListen:
       config.onboarded === true &&
       (prefs.autoListen ?? config.autoListen) === true,

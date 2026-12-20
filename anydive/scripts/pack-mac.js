@@ -76,6 +76,15 @@ for (const file of [
   if (identity && !signing(file).includes("Authority=" + identity.name))
     throw Error("Unexpected signing identity.");
 }
+execFileSync(
+  path.join(bundle, "Contents/MacOS/AnyDive"),
+  [
+    path.resolve("scripts/verify-local-voice.js"),
+    path.join(bundle, "Contents/Resources/app.asar/app"),
+    path.join(bundle, "Contents/Resources/local-voice"),
+  ],
+  { stdio: "inherit", env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" } },
+);
 if (identity) fs.writeFileSync(pin, identity.sha + "\n");
 if (require("./build-info").buildInfo().upload) {
   const helperVersion = execFileSync(

@@ -6,9 +6,16 @@ contextBridge.exposeInMainWorld("anydive", {
   },
   send: (name, ...args) => {
     if (
-      ["resize", "stop", "hide", "result", "audio", "command", "warm"].includes(
-        name,
-      )
+      [
+        "resize",
+        "stop",
+        "stopNarration",
+        "hide",
+        "result",
+        "audio",
+        "command",
+        "warm",
+      ].includes(name)
     )
       ipc.send(name, ...args);
   },

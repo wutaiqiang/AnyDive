@@ -1,4 +1,5 @@
 function voiceInput(value, platform) {
+  if (value === "sherpa" && (!platform || platform === "darwin")) return value;
   if (value === "openless") return value;
   if (value === "macos")
     return platform && platform !== "darwin" ? "input-method" : "macos";

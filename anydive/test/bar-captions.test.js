@@ -28,6 +28,13 @@ function bar(t, mode) {
           dataset: {},
           style: {},
           classList: { toggle() {} },
+          children: [],
+          replaceChildren() {
+            this.children = [];
+          },
+          append(child) {
+            this.children.push(child);
+          },
           setAttribute() {},
           focus() {
             doc.activeElement = this;
@@ -159,4 +166,24 @@ test("renderer stop/reset removes pending input-method submissions and captions"
   );
   assert.equal(f.node("draft").textContent, "");
   assert.equal(f.node("captions").hidden, true);
+});
+
+test("question card offers choices without sending or selecting a default answer", async (t) => {
+  const f = bar(t, "macos");
+  const before = f.calls.length;
+  await f.ui("question", {
+    question: "保存到哪里？",
+    options: ["桌面", "下载"],
+  });
+  assert.equal(f.node("questionPanel").hidden, false);
+  assert.equal(f.node("questionText").textContent, "保存到哪里？");
+  assert.equal(f.node("stop").hidden, false);
+  assert.equal(f.calls.length, before);
+  const options = f.node("questionChoices").children;
+  assert.equal(options.length, 2);
+  options[1].onclick();
+  assert.deepEqual(f.calls.at(-1), ["command", "下载"]);
+  assert(options.every((option) => option.disabled));
+  await f.ui("question", null);
+  assert.equal(f.node("questionPanel").hidden, true);
 });

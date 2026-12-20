@@ -746,7 +746,7 @@ $("voiceSource").onchange = () => {
     "Try speaking here. This test shows captions and never runs commands.",
   );
   const source = $("voiceSource").value;
-  if (["macos", "provider", "openless"].includes(source))
+  if (["macos", "provider", "openless", "sherpa"].includes(source))
     $("voiceInput").value = source;
   else {
     $("voiceInput").value = "input-method";
@@ -789,7 +789,10 @@ $("inputMethod").onchange = () => {
   loadVoiceShortcut();
   refreshVoice();
 };
+$("speakReplies").onchange = () => refreshVoice();
 function refreshVoice() {
+  $("voiceOutputOptions").hidden =
+    !$("speakReplies").checked || prefs.platform !== "darwin";
   const mode = $("voiceInput").value;
   const native = mode === "macos",
     openless = mode === "openless";
@@ -817,17 +820,19 @@ function refreshVoice() {
     "Start voice input from your input method. AnyDive shows the text it provides; audio is handled by that input method.",
   );
   $("voiceInputDetail").textContent = tr(
-    native
-      ? "Start with the microphone. Live captions appear as you speak; pauses submit the sentence. No voice API key needed."
-      : openless
-        ? "Live captions and continuous listening through OpenLess on this computer. AnyDive detects sentence endings, submits completed results and keeps listening while tasks run."
-        : ime
-          ? $("inputMethodReview").checked
-            ? "Review the transcript, then press Send. Start voice again for another instruction."
-            : "Confirmed speech is sent after a 1.2-second pause. Editing or leaving the field pauses submission. Start voice again for another instruction."
-          : service === "deepseek"
-            ? "This model service has no voice input. Choose Mac built-in speech, an input method or OpenLess."
-            : "Uses the saved model service: {provider}. Save voice settings, then use the microphone in the command bar.",
+    mode === "sherpa"
+      ? "Built-in offline speech engine. Mandarin live captions and local voice output, with no speech account or server. Recognized instructions still go to your selected model service."
+      : native
+        ? "Start with the microphone. Live captions appear as you speak; pauses submit the sentence. No voice API key needed."
+        : openless
+          ? "Live captions and continuous listening through OpenLess on this computer. AnyDive detects sentence endings, submits completed results and keeps listening while tasks run."
+          : ime
+            ? $("inputMethodReview").checked
+              ? "Review the transcript, then press Send. Start voice again for another instruction."
+              : "Confirmed speech is sent after a 1.2-second pause. Editing or leaving the field pauses submission. Start voice again for another instruction."
+            : service === "deepseek"
+              ? "This model service has no voice input. Choose Mac built-in speech, an input method or OpenLess."
+              : "Uses the saved model service: {provider}. Save voice settings, then use the microphone in the command bar.",
     { provider: tr(names[service]) },
   );
   $("chatVoice").hidden = external || service !== "chatgpt";
@@ -1352,6 +1357,10 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
   }
   $("speechModel").value = prefs.speechModel;
   $("speakReplies").checked = prefs.speakReplies === true;
+  $("voiceOutput").value = prefs.voiceOutput || "auto";
+  $("voiceOutput").hidden = prefs.platform !== "darwin";
+  $("voiceSource").querySelector('option[value="sherpa"]').hidden =
+    prefs.platform !== "darwin";
   loadLanguages();
   $("preferences").value = prefs.preferences;
   $("slow").checked = prefs.slow;
@@ -1497,6 +1506,7 @@ function voiceValues() {
     realtimeSpeech: $("realtimeSpeech").checked,
     speechModel: $("speechModel").value,
     speakReplies: $("speakReplies").checked,
+    voiceOutput: $("voiceOutput").value,
     autoListen: $("autoListen").checked,
   };
 }

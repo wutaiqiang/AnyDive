@@ -130,7 +130,8 @@ function desktop(
         bar = window; live = client; config = {voiceInput: selected, inputMethod: "wechat", voiceShortcuts: {darwin: {wechat: shortcut, macos: shortcut}}};
         busy = true;
       },
-      stop,
+      stop, askUser, submit,
+      questions, narrator,
       nativeIdle() { busy = false; live = null; },
       callbacks() { return dictation?.cb; },
       setBusy() { busy = true; },
@@ -630,4 +631,50 @@ test("OpenLess pairing persists only after authentication and never starts recor
   await assert.rejects(rejected.invoke("pairOpenless", draft), /Wrong code/);
   assert.equal(rejected.writes.length, 0);
   assert.ok(rejected.calls.includes("speech:close"));
+});
+
+test("a spoken answer resumes the pending question without restarting the model or executing a shortcut", async () => {
+  const f = desktop("macos");
+  f.harness.nativeIdle();
+  await f.providerVoice();
+  const waiting = f.harness.askUser({
+    question: "保存到哪里？",
+    options: ["桌面", "下载"],
+  });
+  assert.equal(f.harness.state().busy, false);
+  assert(f.harness.questions.pending);
+  const before = f.calls.filter((v) => v === "interrupt").length;
+  f.harness.callbacks().begin({ first: true });
+  assert.equal(f.calls.filter((v) => v === "interrupt").length, before);
+  f.harness.callbacks().final("下载", {});
+  assert.equal(await waiting, "下载");
+  assert.equal(f.harness.questions.pending, null);
+  assert.equal(f.harness.state().busy, true);
+  assert.deepEqual(f.transcripts, []);
+  f.harness.stop();
+});
+test("starting IME input preserves a pending question and cancelling rejects it", async () => {
+  const f = desktop("input-method");
+  const waiting = f.harness.askUser({ question: "选哪个？", options: [] });
+  const before = f.calls.filter((v) => v === "interrupt").length;
+  f.request("prepare");
+  assert(f.harness.questions.pending);
+  assert.equal(f.calls.filter((v) => v === "interrupt").length, before);
+  f.harness.stop();
+  await assert.rejects(waiting, { name: "AbortError" });
+});
+
+test("Mac microphone audio is not sent to recognition while the reply is playing", async () => {
+  const f = desktop("macos");
+  f.harness.nativeIdle();
+  await f.providerVoice();
+  f.harness.narrator.child = { exitCode: null, kill() {} };
+  for (let i = 0; i < 10; i++) f.audio(Buffer.alloc(960));
+  await f.harness.drain();
+  assert.equal(f.calls.filter((v) => v === "speech:audio").length, 0);
+  f.harness.narrator.child = null;
+  for (let i = 0; i < 10; i++) f.audio(Buffer.alloc(960));
+  await f.harness.drain();
+  assert(f.calls.includes("speech:audio"));
+  f.harness.stop();
 });

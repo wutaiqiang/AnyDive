@@ -309,6 +309,35 @@ const korean = {
 };
 
 const simplifiedChinese = {
+  "Could not return to the target app. Try answering again.":
+    "无法回到目标应用，请重新回答。",
+  "Reading aloud": "朗读中",
+  "Type your answer above. This voice source does not support spoken answers during a task.":
+    "请在上方输入回答。当前语音来源暂不支持任务中的语音追问。",
+  "Waiting for your answer": "等待你回答",
+  "Reply by voice or type above. The task will continue after your answer.":
+    "可以语音回答，或在上方输入文字。回答后继续原任务。",
+  "Stop reading aloud": "停止朗读",
+  "Voice output": "语音输出",
+  "Read replies and questions aloud": "朗读回复和追问",
+  "Reading voice": "朗读声音",
+  "Mac system voice": "Mac 系统声音",
+  "Built-in offline voice (Chinese)": "内置离线语音（普通话）",
+  "Use selected voice engine": "跟随语音输入引擎",
+  "The microphone pauses during playback and resumes automatically. Use Stop reading aloud to answer sooner.":
+    "朗读时暂停收音，读完自动恢复。想提前回答，可点击“停止朗读”。",
+  "Built-in offline speech engine. Mandarin live captions and local voice output, with no speech account or server. Recognized instructions still go to your selected model service.":
+    "内置离线语音引擎，支持普通话实时字幕和本地朗读，无需语音账号或服务地址。识别出的指令仍会发送到你选择的模型服务。",
+  "Preparing offline voice…": "正在准备离线语音…",
+  "Offline speech recognition timed out. Restart voice input.":
+    "离线语音识别超时，请重新开启语音输入。",
+  "Offline voice engine failed. Restart voice input.":
+    "离线语音引擎启动失败，请重新开启语音输入。",
+  "Could not read the reply aloud. You can read it on screen.":
+    "朗读失败，可以在屏幕上查看回复。",
+  "The offline voice pack is missing. Install the latest Mac build, or run npm run voice:prepare from source.":
+    "离线语音包缺失，请安装新版 Mac 内测包；源码版请运行 npm run voice:prepare。",
+
   "Save and check": "保存并检查",
   "Recheck saved key": "重新检查已存 Key",
   "Select, rename or remove a saved key, then Save and check. Older keys are included.":

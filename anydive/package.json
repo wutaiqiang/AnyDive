@@ -18,14 +18,17 @@
     "smoke:windows": "node scripts/start.js scripts/smoke-windows.js",
     "check": "prettier --check app scripts test package.json && node --test",
     "assets": "node scripts/assets.js",
-    "demo": "node scripts/demo.js"
+    "demo": "node scripts/demo.js",
+    "voice:prepare": "node scripts/prepare-local-voice.js",
+    "voice:verify": "node scripts/verify-local-voice.js"
   },
   "build": {
     "appId": "app.anydive.desktop",
     "files": [
       "app/**",
       "assets/**",
-      "!node_modules/@tesseract.js-data/eng/4.0.0/**"
+      "!node_modules/@tesseract.js-data/eng/4.0.0/**",
+      "!assets/local-voice/**"
     ],
     "npmRebuild": false,
     "mac": {
@@ -48,7 +51,19 @@
         "assets/**",
         "!node_modules/@tesseract.js-data/eng/4.0.0/**",
         "!node_modules/@koromix/koffi-win32-*/**",
-        "!node_modules/@koromix/koffi-linux-*/**"
+        "!node_modules/@koromix/koffi-linux-*/**",
+        "!assets/local-voice/**",
+        "!node_modules/sherpa-onnx-linux-*/**",
+        "!node_modules/sherpa-onnx-win-*/**"
+      ],
+      "asarUnpack": [
+        "node_modules/sherpa-onnx-darwin-*/**"
+      ],
+      "extraResources": [
+        {
+          "from": "assets/local-voice",
+          "to": "local-voice"
+        }
       ]
     },
     "win": {
@@ -61,7 +76,9 @@
         "assets/**",
         "!node_modules/@tesseract.js-data/eng/4.0.0/**",
         "!node_modules/@koromix/koffi-darwin-*/**",
-        "!node_modules/@koromix/koffi-linux-*/**"
+        "!node_modules/@koromix/koffi-linux-*/**",
+        "!assets/local-voice/**",
+        "!node_modules/sherpa-onnx-*/**"
       ]
     },
     "icon": "assets/icon.png",
@@ -79,7 +96,9 @@
         "assets/**",
         "!node_modules/@tesseract.js-data/eng/4.0.0/**",
         "!node_modules/koffi/**",
-        "!node_modules/@koromix/**"
+        "!node_modules/@koromix/**",
+        "!assets/local-voice/**",
+        "!node_modules/sherpa-onnx-*/**"
       ],
       "extraResources": [
         "packaging/omarchy/anydive.lua",
@@ -119,6 +138,7 @@
     "@tesseract.js-data/eng": "1.0.0",
     "koffi": "^3.5.0",
     "onnxruntime-web": "1.22.0",
+    "sherpa-onnx-node": "2.0.4",
     "tesseract-wasm": "0.11.0",
     "ws": "^8.23.2"
   },

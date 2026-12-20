@@ -1,0 +1,43 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { Questions, validate } = require("../app/questions");
+const question = { question: "保存到哪个文件夹？", options: ["桌面", "下载"] };
+
+test("a clarification has no default answer and resolves only once", async () => {
+  const changes = [];
+  const questions = new Questions((value) => changes.push(value));
+  let resolved = false;
+  const waiting = questions.ask(question).then((text) => {
+    resolved = true;
+    return text;
+  });
+  await Promise.resolve();
+  assert.equal(resolved, false);
+  assert.equal(questions.answer("  "), false);
+  assert.equal(questions.pending.question, question.question);
+  await assert.rejects(questions.ask(question), /already pending/);
+  assert.equal(questions.answer("下载"), true);
+  assert.equal(questions.answer("桌面"), false);
+  assert.equal(await waiting, "下载");
+  assert.equal(changes.at(-1), null);
+});
+
+test("cancel and an aborted task cannot resume from a late answer", async () => {
+  const questions = new Questions(() => {});
+  const controller = new AbortController();
+  const waiting = questions.ask(question, controller.signal);
+  controller.abort();
+  await assert.rejects(waiting, { name: "AbortError" });
+  assert.equal(questions.answer("下载"), false);
+  await assert.rejects(questions.ask(question, controller.signal), {
+    name: "AbortError",
+  });
+  for (const value of [
+    null,
+    {},
+    { question: "", options: [] },
+    { question: "x", options: [4] },
+    { question: "x", options: Array(5).fill("x") },
+  ])
+    assert.throws(() => validate(value), /Invalid question/);
+});

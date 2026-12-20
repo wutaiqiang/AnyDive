@@ -67,6 +67,8 @@ function applyLanguage(settings) {
       : tr(defaultPrompt);
   refresh();
 }
+let awaitingAnswer = false,
+  readingAloud = false;
 let voice = false,
   busy = false,
   stream,
@@ -127,15 +129,19 @@ function refresh() {
         ? tr("End voice")
         : tr(externalVoice() ? "Dictate a command" : "Start voice");
   $("go").setAttribute("aria-label", $("go").title);
-  $("stop").hidden = !busy && !listening;
-  $("state").textContent = listening
-    ? !externalVoice() &&
-      (prefs?.liveModels?.[prefs.provider] || prefs?.provider === "minicpm")
-      ? tr("Sharing mic + screen")
-      : tr("Listening")
-    : busy
-      ? tr("Working")
-      : "";
+  $("stop").hidden = !busy && !listening && !awaitingAnswer;
+  $("state").textContent = readingAloud
+    ? tr("Reading aloud")
+    : awaitingAnswer
+      ? tr("Waiting for your answer")
+      : listening
+        ? !externalVoice() &&
+          (prefs?.liveModels?.[prefs.provider] || prefs?.provider === "minicpm")
+          ? tr("Sharing mic + screen")
+          : tr("Listening")
+        : busy
+          ? tr("Working")
+          : "";
   $("identity").classList.toggle("listening", listening);
   if (prefs?.platform === "win32") windowsBar.update();
   syncResponse();
@@ -184,6 +190,7 @@ input.oninput = (event) => {
   )
     anydive.send("warm");
 };
+$("stopNarration").onclick = () => anydive.send("stopNarration");
 $("dismiss").onclick = () => {
   status("");
   if (prefs?.platform === "win32") traceView.clear();
@@ -457,6 +464,34 @@ anydive.on("ui", async (name, data) => {
           tr("Listening") +
           " " +
           "▮".repeat(Math.min(5, Math.max(1, Math.round(data * 5))));
+      break;
+    case "question":
+      awaitingAnswer = !!data;
+      refresh();
+      $("questionPanel").hidden = !data;
+      $("questionText").textContent = data?.question || "";
+      $("questionHint").textContent = tr(
+        data?.voiceReply === false
+          ? "Type your answer above. This voice source does not support spoken answers during a task."
+          : "Reply by voice or type above. The task will continue after your answer.",
+      );
+      $("questionChoices").replaceChildren();
+      for (const option of data?.options || []) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = option;
+        button.onclick = () => {
+          for (const child of $("questionChoices").children)
+            child.disabled = true;
+          anydive.send("command", option);
+        };
+        $("questionChoices").append(button);
+      }
+      break;
+    case "narrating":
+      readingAloud = !!data;
+      refresh();
+      $("stopNarration").hidden = !data;
       break;
     case "caption":
       caption(data);

@@ -750,3 +750,44 @@ test("Freefall change filtering applies to scheduled samples only, never a tool 
   assert.equal(await bot.screen.update(true), "cmVk");
   assert.equal(bot.screen.previous, red);
 });
+
+test("Gemini question tools pause actions and return an answer with a refreshed screen", async (t) => {
+  let answer, notified;
+  const requested = new Promise((resolve) => {
+    notified = resolve;
+  });
+  const { bot, actions } = setup(t, "gemini", {
+    askUser: async () => {
+      notified();
+      return new Promise((resolve) => {
+        answer = resolve;
+      });
+    },
+  });
+  const asking = bot.ask("保存文件");
+  const ws = bot.ws;
+  ws.open();
+  ws.message({ setupComplete: {} });
+  await asking;
+  const work = bot.execute(bot.turn, [
+    {
+      id: "q",
+      name: "ask_user",
+      args: { question: "保存到哪里？", options: [] },
+    },
+  ]);
+  await requested;
+  assert.deepEqual(actions, []);
+  assert(bot.turn.pending.has("q"));
+  answer("下载");
+  await work;
+  assert.equal(bot.turn.pending, null);
+  const result = ws.sent.find(
+    (item) => item.toolResponse?.functionResponses?.[0]?.name === "ask_user",
+  );
+  assert.match(
+    result.toolResponse.functionResponses[0].response.output,
+    /下载/,
+  );
+  assert(result.toolResponse.functionResponses[0].parts[0].inlineData);
+});

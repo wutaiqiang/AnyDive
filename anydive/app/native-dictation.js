@@ -30,13 +30,13 @@ class NativeDictation {
   get committed() {
     return this.parts.some((p) => p.ended && !p.done);
   }
-  invalidate() {
+  invalidate(clearCaption = true) {
     if (this.closed) return;
     this.generation++;
     if (this.active || this.on) this.suppress = true;
     this.speech.cancel();
     this.reset();
-    this.cb.clear?.();
+    if (clearCaption) this.cb.clear?.();
   }
   close() {
     if (this.closed) return;

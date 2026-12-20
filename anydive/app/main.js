@@ -441,6 +441,9 @@ function settings() {
     voiceHotkey: config.voiceHotkey ?? "ctrl+alt+space",
     voiceHotkeyError,
     speakReplies: config.speakReplies === true,
+    voiceOutput: ["sherpa", "system"].includes(config.voiceOutput)
+      ? config.voiceOutput
+      : "auto",
     customBaseUrl: config.customBaseUrl || "",
     language: languageCode(config.language),
     languages: languageCatalog(),
@@ -592,7 +595,54 @@ function watchEscape() {
       escapeTime = now;
     });
 }
+const questions = new (require("./questions").Questions)((value, state) => {
+  diagnose("question", { state });
+  ui(
+    "question",
+    value ? { ...value, voiceReply: !(voice && !dictation) } : null,
+  );
+});
+async function askUser(value, signal) {
+  guard.reset();
+  const answer = questions.ask(value, signal);
+  finish("");
+  clearTimeout(idleTimer);
+  watchEscape();
+  if (config.speakReplies === true) readReply(value.question);
+  return answer;
+}
+let speechQuietUntil = 0,
+  readingSequence = 0;
+function readReply(message) {
+  if (dictation?.active || dictation?.committed) return;
+  dictation?.invalidate(false);
+  const reading = ++readingSequence;
+  narrator.engine =
+    mac &&
+    (config.voiceOutput === "sherpa" ||
+      (config.voiceOutput !== "system" && config.voiceInput === "sherpa"))
+      ? "sherpa"
+      : "system";
+  ui("narrating", true);
+  void Promise.resolve()
+    .then(() =>
+      reading === readingSequence ? narrator.say(message) : undefined,
+    )
+    .catch(() => {
+      if (reading !== readingSequence) return;
+      diagnose("error", { stage: "narrator", state: "failed" });
+      status(tr("Could not read the reply aloud. You can read it on screen."));
+    })
+    .finally(() => {
+      if (reading !== readingSequence) return;
+      speechQuietUntil = performance.now() + 350;
+      ui("narrating", false);
+    });
+}
 function cancel() {
+  readingSequence++;
+  questions.cancel();
+  ui("narrating", false);
   preparedDictation = undefined;
   listeningDictation = undefined;
   narrator.stop();
@@ -1402,6 +1452,7 @@ function connect(preparedKey) {
         }
       : {}),
     translate: tr,
+    ...(mac ? { askUser } : {}),
     autonomous,
     changeGate: () => new ChangeGate(sample),
     prepare,
@@ -1448,13 +1499,14 @@ function connect(preparedKey) {
       if (client !== live) return;
       finish(message);
       if (
-        voice &&
-        dictation &&
         config.speakReplies === true &&
-        !dictation.active &&
-        !dictation.committed
-      )
-        narrator.say(message);
+        (mac || (voice && dictation)) &&
+        !dictation?.active &&
+        !dictation?.committed
+      ) {
+        if (mac) readReply(message);
+        else narrator.say(message);
+      }
     },
     preview: () => visibility?.restore(),
     error: (message) => {
@@ -1827,6 +1879,12 @@ ipcMain.on("resize", (event, height, settings, mode) => {
   if (Object.keys(next).some((key) => next[key] !== bounds[key]))
     bar.setBounds(next);
 });
+ipcMain.on("stopNarration", (event) => {
+  if (event.sender === bar?.webContents) {
+    narrator.stop();
+    speechQuietUntil = performance.now() + 350;
+  }
+});
 ipcMain.on("stop", () => stop());
 ipcMain.on("hide", () => {
   stop();
@@ -1834,6 +1892,13 @@ ipcMain.on("hide", () => {
 });
 ipcMain.on("audio", (event, bytes) => {
   if (event.sender !== bar?.webContents) return;
+  if (
+    mac &&
+    (narrator.speaking ||
+      performance.now() < speechQuietUntil ||
+      (questions.pending && !dictation))
+  )
+    return;
   if (reviewing()) {
     dictation?.invalidate();
     return;
@@ -1902,11 +1967,14 @@ ipcMain.handle("dictation", (event, action, token, text) => {
   if (action === "prepare") {
     dictation?.close();
     dictation = null;
-    live?.interrupt();
-    cancel();
+    if (!questions.pending) {
+      live?.interrupt();
+      cancel();
+    } else narrator.stop();
     voice = false;
     ui("reset");
     finish("");
+    if (questions.pending) clearTimeout(idleTimer);
     clearTimeout(escapeTimer);
     globalShortcut.unregister("Escape");
     show();
@@ -2002,9 +2070,11 @@ async function startStreamingVoice(
   if (requested !== epoch) return;
   status(
     tr(
-      source === "openless"
-        ? "Connecting to OpenLess…"
-        : "Preparing macOS streaming voice…",
+      source === "sherpa"
+        ? "Preparing offline voice…"
+        : source === "openless"
+          ? "Connecting to OpenLess…"
+          : "Preparing macOS streaming voice…",
     ),
   );
   const { Silero } = require("./silero");
@@ -2020,19 +2090,21 @@ async function startStreamingVoice(
   let speech;
   try {
     speech =
-      source === "openless"
-        ? new (require("./openless-speech").OpenlessSpeech)(
-            require("./openless-settings").openlessCredentials(
-              config,
-              safeStorage,
-            ),
-            tr,
-          )
-        : new (require("./mac-speech").MacSpeech)(
-            macSpeechLanguage(config),
-            config.macSpeechOnline === true,
-            tr,
-          );
+      source === "sherpa"
+        ? new (require("./local-voice").LocalSpeech)()
+        : source === "openless"
+          ? new (require("./openless-speech").OpenlessSpeech)(
+              require("./openless-settings").openlessCredentials(
+                config,
+                safeStorage,
+              ),
+              tr,
+            )
+          : new (require("./mac-speech").MacSpeech)(
+              macSpeechLanguage(config),
+              config.macSpeechOnline === true,
+              tr,
+            );
   } catch (error) {
     diagnosticError("recognizer", error);
     await vad.close();
@@ -2059,7 +2131,7 @@ async function startStreamingVoice(
         return;
       }
       narrator.stop();
-      if (busy || live?.pilot?.run) {
+      if (!questions.pending && (busy || live?.pilot?.run)) {
         if (live) live.interrupt();
         else cancel();
       }
@@ -2173,7 +2245,7 @@ async function startStreamingVoice(
 ipcMain.handle("testVoice", async (event) => {
   checkBar(event);
   const source = voiceInput(config.voiceInput, process.platform);
-  if (!["macos", "openless"].includes(source))
+  if (!["macos", "openless", "sherpa"].includes(source))
     throw Error(
       "Select Mac built-in speech or OpenLess to test microphone recognition here.",
     );
@@ -2194,7 +2266,7 @@ ipcMain.handle("voice", async (event, automatic = false) => {
   )
     return;
   const input = voiceInput(config.voiceInput, process.platform);
-  if (input === "macos" || input === "openless") {
+  if (["macos", "openless", "sherpa"].includes(input)) {
     if (nativeVoiceStart) return;
     const pending = (nativeVoiceStart = startStreamingVoice(automatic, input));
     try {
@@ -2398,6 +2470,32 @@ ipcMain.on("command", (_, input) => {
 });
 async function submit(input, voiceMetrics) {
   if (!input.trim()) return;
+  if (questions.pending) {
+    const normalized = input.trim().replace(/[。.!！?？]+$/u, "");
+    if (
+      /^(取消|取消任务|停止|停止任务|cancel|stop|cancel task)$/i.test(
+        normalized,
+      )
+    ) {
+      stop(tr("Task cancelled"));
+      return;
+    }
+    narrator.stop();
+    const pending = questions.pending;
+    const token = epoch;
+    try {
+      await release();
+    } catch {
+      status(tr("Could not return to the target app. Try answering again."));
+      return;
+    }
+    if (token !== epoch || questions.pending !== pending) return;
+    busy = true;
+    ui("busy", true);
+    watchEscape();
+    questions.answer(input);
+    return;
+  }
   if (windows && !live?.pilot?.pending) ui("trace", null);
   const submitted = performance.now();
   const visual = visualInput();

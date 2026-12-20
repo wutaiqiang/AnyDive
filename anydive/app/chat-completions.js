@@ -1,3 +1,4 @@
+const questions = require("./questions");
 const { Speech } = require("./speech");
 const { readMessage } = require("./chat-stream");
 const { instructions } = require("./realtime");
@@ -71,6 +72,7 @@ class ChatCompletions {
             (withScreen
               ? instructions
               : "Answer in text. Screen sharing is off. Ask the user to enable Vision for desktop tasks. Never claim a desktop action was executed.") +
+            (this.askUser ? questions.instructions : "") +
             "\n" +
             this.preferences,
         },
@@ -117,12 +119,21 @@ class ChatCompletions {
           },
           body: JSON.stringify(
             responses
-              ? responses.body(this.model, messages, withScreen ? tool : null)
+              ? responses.body(
+                  this.model,
+                  messages,
+                  withScreen ? tool : null,
+                  this.askUser ? questions.tool : null,
+                )
               : {
                   model: this.model,
                   ...(this.constructor.stream ? { stream: true } : {}),
                   messages,
+                  parallel_tool_calls: false,
                   tools: [
+                    ...(this.askUser
+                      ? [{ type: "function", function: questions.tool }]
+                      : []),
                     {
                       type: "function",
                       function: {
@@ -170,6 +181,28 @@ class ChatCompletions {
             ].slice(-8);
           this.done(message.content);
           return;
+        }
+        if (
+          message.tool_calls.length === 1 &&
+          message.tool_calls[0].function?.name === "ask_user" &&
+          this.askUser
+        ) {
+          const call = message.tool_calls[0];
+          if (typeof call.id !== "string" || !call.id || seen.has(call.id))
+            throw Error("Paused · Duplicate tool request.");
+          seen.add(call.id);
+          const question = questions.validate(
+            JSON.parse(call.function.arguments),
+          );
+          const answer = await this.askUser(question, turn.signal);
+          if (turn.signal.aborted) return;
+          content.splice(1);
+          messages.push(message, {
+            role: "tool",
+            tool_call_id: call.id,
+            content: JSON.stringify({ answer }),
+          });
+          continue;
         }
         if (
           !withScreen ||

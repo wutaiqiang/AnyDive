@@ -274,3 +274,42 @@ test("an invalid later tool cannot leak its arguments or run a partial batch", a
   assert.deepEqual(acted, []);
   assert.deepEqual(done, []);
 });
+
+test("Realtime text turns hold a question tool until the external speech engine supplies an answer", async () => {
+  let answer, notified;
+  const requested = new Promise((resolve) => {
+    notified = resolve;
+  });
+  const { client, ws, acted, done } = setup({
+    askUser: async () => {
+      notified();
+      return new Promise((resolve) => {
+        answer = resolve;
+      });
+    },
+  });
+  ws.open();
+  await client.ask("保存文件");
+  const call = {
+    type: "function_call",
+    name: "ask_user",
+    call_id: "q",
+    arguments: JSON.stringify({ question: "保存到哪里？", options: [] }),
+  };
+  const work = client.receive({
+    type: "response.done",
+    response: {
+      metadata: { turn: String(client.generation) },
+      status: "completed",
+      output: [call],
+    },
+  });
+  await requested;
+  assert.deepEqual(acted, []);
+  assert.deepEqual(done, []);
+  answer("下载");
+  await work;
+  const output = ws.sent.find((event) => event.item?.call_id === "q");
+  assert.match(output.item.output, /下载/);
+  client.close();
+});

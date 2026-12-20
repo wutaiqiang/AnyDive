@@ -1278,3 +1278,71 @@ test("returning to the starting point after a posted move lands still stops the 
   assert.equal(samples, 3);
   assert.deepEqual(ctx.events, [["move", 900, 800, false]]);
 });
+
+const questionCall = (id) => ({
+  status: "completed",
+  output: [
+    {
+      type: "function_call",
+      name: "ask_user",
+      call_id: id,
+      arguments: JSON.stringify({
+        question: "桌面还是下载？",
+        options: ["桌面", "下载"],
+      }),
+    },
+  ],
+});
+test("model questions pause without completing the task and resume from action receipts with a fresh frame", async () => {
+  const f = setup([
+    batch(1, 'type "draft"'),
+    questionCall("q1"),
+    batch(3, 'done "已保存"'),
+  ]);
+  const { Questions } = require("../app/questions");
+  let asked;
+  const ready = new Promise((resolve) => {
+    asked = resolve;
+  });
+  const questions = new Questions((value) => {
+    if (value) asked();
+  });
+  f.pilot.c.askUser = (value, signal) => questions.ask(value, signal);
+  const task = f.pilot.ask("保存文件");
+  await ready;
+  assert.equal(f.requests.length, 2);
+  assert.deepEqual(f.messages, []);
+  assert(f.pilot.pending);
+  assert.equal(f.pilot.goal, "保存文件");
+  assert.deepEqual(f.ctx.events, [["type", "draft"]]);
+  questions.answer("下载");
+  await task;
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.messages, ["已保存"]);
+  assert.equal(f.frames(), 3);
+  assert.deepEqual(f.ctx.events, [["type", "draft"]]);
+  const continuation = f.requests[2];
+  assert.match(JSON.stringify(continuation), /下载/);
+  assert.match(JSON.stringify(continuation), /保存文件/);
+  assert.match(JSON.stringify(continuation), /draft/);
+  assert.equal(f.pilot.pending, false);
+});
+test("cancelling during a model question cannot execute remaining actions", async () => {
+  const f = setup([questionCall("q"), batch(2, 'type "must not run"')]);
+  let asked;
+  const ready = new Promise((resolve) => {
+    asked = resolve;
+  });
+  const { Questions } = require("../app/questions");
+  const questions = new Questions((value) => {
+    if (value) asked();
+  });
+  f.pilot.c.askUser = (value, signal) => questions.ask(value, signal);
+  const task = f.pilot.ask("保存文件");
+  await ready;
+  f.pilot.close();
+  await task;
+  assert.equal(questions.answer("下载"), false);
+  assert.deepEqual(f.ctx.events, []);
+  assert.equal(f.requests.length, 1);
+});

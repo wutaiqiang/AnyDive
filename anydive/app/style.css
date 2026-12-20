@@ -381,6 +381,7 @@ nav [aria-pressed="true"] {
 #guideProvider,
 #language,
 #voiceSource,
+#voiceOutput,
 #macSpeechLanguage,
 #keyProfile,
 #speechModel,
@@ -686,4 +687,35 @@ footer button {
 }
 #keyStatus:empty {
   display: none;
+}
+
+#questionChoices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+#questionChoices button,
+#stopNarration {
+  padding: 7px 12px;
+  border-radius: 8px;
+  font: inherit;
+}
+#questionText {
+  user-select: text;
+}
+#questionPanel {
+  margin: 8px 12px;
+}
+#questionChoices button {
+  background: color-mix(in srgb, var(--blue) 7%, var(--surface));
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+#questionChoices button:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+#stopNarration {
+  margin: 0 12px 10px;
+  color: var(--blue);
 }

@@ -20,3 +20,7 @@ AnyDive is an independent derivative of two MIT-licensed projects. The combined 
 AnyDive uses its own application identifier, settings directory and icon. There is no upstream release feed or signing identity. Local service protocol fields remain compatible with Opensky. The desktop app accepts legacy environment settings when the corresponding ANYDIVE_* settings are absent.
 
 The macOS packaging step removes user-specific build paths from the staged Tesseract WebAssembly modules and Koffi native module before signing. Installed dependencies remain unchanged.
+
+## Mac offline voice
+
+Mac builds include sherpa-onnx-node 2.0.4 (Apache-2.0), ONNX Runtime (MIT), Zipformer ASR models (Apache-2.0), and Kokoro v1.1-zh (Apache-2.0). Upstream source links and model provenance are in [docs/local-voice_zh.md](docs/local-voice_zh.md). License texts and runtime dependency notices are in `docs/licenses/local-voice`; the speech model manifest records the exact upstream archives and SHA256 hashes. No voice models are modified. Only inference configuration, framing, and the AnyDive adapters are added.

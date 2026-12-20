@@ -101,6 +101,23 @@
       <section id="captions" hidden dir="auto" aria-live="polite">
         <span id="spoken"></span><span id="draft"></span>
       </section>
+      <section
+        id="questionPanel"
+        class="voiceTestPanel"
+        hidden
+        aria-live="polite"
+      >
+        <b>Waiting for your answer</b>
+        <p id="questionText" dir="auto"></p>
+        <div id="questionChoices"></div>
+        <p id="questionHint">
+          Reply by voice or type above. The task will continue after your
+          answer.
+        </p>
+      </section>
+      <button id="stopNarration" type="button" hidden>
+        Stop reading aloud
+      </button>
       <section id="response" hidden>
         <div role="status" id="answer" dir="auto"></div>
         <button id="dismiss" title="Dismiss">×</button>
@@ -284,6 +301,7 @@
         <section id="voicePage" hidden>
           <label for="voiceSource">Speech source</label>
           <select id="voiceSource">
+            <option value="sherpa">Built-in offline voice (Chinese)</option>
             <option value="macos">Mac built-in speech</option>
             <option value="system">Current system input method</option>
             <option value="wechat">WeChat Input</option>
@@ -431,11 +449,6 @@
                 aria-describedby="speechModelDetail"
               ></select>
               <p id="speechModelDetail"></p>
-              <label class="row"
-                ><span>Read replies aloud on this device</span
-                ><input type="checkbox" id="speakReplies"
-              /></label>
-              <p>Speak to interrupt. Headphones help prevent feedback.</p>
             </div>
           </div>
           <div id="voiceOptions">
@@ -445,6 +458,25 @@
                 id="autoListen"
             /></label>
             <p id="voiceNote"></p>
+          </div>
+          <div id="voiceOutputRow">
+            <h3>Voice output</h3>
+            <label class="row"
+              ><span>Read replies and questions aloud</span
+              ><input type="checkbox" id="speakReplies"
+            /></label>
+            <div id="voiceOutputOptions" hidden>
+              <label for="voiceOutput">Reading voice</label>
+              <select id="voiceOutput">
+                <option value="auto">Use selected voice engine</option>
+                <option value="system">Mac system voice</option>
+                <option value="sherpa">Built-in offline voice (Chinese)</option>
+              </select>
+              <p>
+                The microphone pauses during playback and resumes automatically.
+                Use Stop reading aloud to answer sooner.
+              </p>
+            </div>
           </div>
           <div id="voiceTestPanel" class="voiceTestPanel">
             <button type="button" id="testVoice">Test speech</button>

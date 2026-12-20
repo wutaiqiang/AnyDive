@@ -1,3 +1,4 @@
+const questions = require("./questions");
 const ChatCompletions = require("./chat-completions");
 const { maxSteps, validate } = require("./commands");
 const { normalize } = require("./applications");
@@ -44,6 +45,11 @@ function decode(message) {
   } catch {
     throw new PlanError("Expected a JSON object.");
   }
+  if (
+    args?.question &&
+    Object.keys(args).every((k) => ["question", "options"].includes(k))
+  )
+    return { question: questions.validate(args) };
   if (
     typeof args?.answer === "string" &&
     args.answer.trim() &&
@@ -92,7 +98,7 @@ function decode(message) {
     throw error;
   }
 }
-async function query(key, text, signal, request = fetch) {
+async function query(key, text, signal, request = fetch, canAsk = false) {
   if (!key) throw Error("DeepSeek API key required.");
   const timeout = AbortSignal.any([signal, AbortSignal.timeout(45000)]);
   const metrics = {
@@ -123,7 +129,15 @@ async function query(key, text, signal, request = fetch) {
         temperature: 0,
         response_format: { type: "json_object" },
         messages: [
-          { role: "system", content: instructions + correction },
+          {
+            role: "system",
+            content:
+              instructions +
+              (canAsk
+                ? '\nFor a missing choice, return {"question":"...","options":[]} instead of an answer or steps. The app waits for the user before continuing.'
+                : "") +
+              correction,
+          },
           { role: "user", content: text },
         ],
       }),
@@ -157,13 +171,23 @@ class DeepSeek {
     const { signal } = (this.turn = new AbortController());
     this.arm();
     this.status(this.translate?.("Thinking…") ?? "Thinking…");
-    const { answer, steps, metrics } = await query(
-      this.key,
-      text,
-      signal,
-      this.request,
-    );
-    if (signal.aborted) return;
+    let plan;
+    for (;;) {
+      plan = await query(this.key, text, signal, this.request, !!this.askUser);
+      if (signal.aborted) return;
+      if (!plan.question) break;
+      if (!this.askUser) throw Error("Questions are unavailable.");
+      const reply = await this.askUser(plan.question, signal);
+      if (signal.aborted) return;
+      text = (
+        text +
+        "\nQuestion: " +
+        plan.question.question +
+        "\nUser answer: " +
+        reply
+      ).slice(-16000);
+    }
+    const { answer, steps, metrics } = plan;
     if (answer) return this.done(answer);
     const start = performance.now();
     const feedback = await this.act(steps, false, metrics);
