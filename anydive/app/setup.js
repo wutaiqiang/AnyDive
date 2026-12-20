@@ -354,21 +354,25 @@ $("inputMethod").onchange = () => {
 };
 function refreshVoice() {
   const external = systemSpeech();
-  $("voiceShortcutRow").hidden = !external;
+  const native = $("voiceInput").value === "macos";
+  $("voiceShortcutRow").hidden = !external || native;
+  $("macSpeechRow").hidden = !native;
   $("inputMethodRow").hidden = $("voiceInput").value !== "input-method";
   $("inputMethodDetail").textContent = tr(
-    "Switch to {method}, then use its voice shortcut in the command field. Voice availability depends on your installed version and OS. Configure its voice shortcut below to trigger it from AnyDive. Switch input methods yourself.",
+    "Switch to {method} and configure its voice shortcut below. AnyDive shows captions as the input method writes text, then sends committed text after a 1.2-second pause. Partial captions depend on the input method. Listening ends when focus leaves the command field; start voice again for another instruction.",
     { method: tr(inputMethodName($("inputMethod").value)) },
   );
   $("voiceInputDetail").textContent = tr(
-    external
-      ? "The mic button pauses the task and focuses the command field. Dictate, review the text, then send. Audio is handled by your system or input method."
-      : "Use the voice service configured for this connection.",
+    native
+      ? "Live captions, automatic sentence submission and interruption while tasks run. Uses Apple Speech with microphone and speech recognition permissions; no separate voice API key."
+      : external
+        ? "The mic button pauses the task and listens to input method text. Composing text appears as captions; committed text sends automatically. Editing or changing focus pauses submission. Audio is handled by your input method."
+        : "Use the voice service configured for this connection.",
   );
   $("chatVoice").hidden = external || selected() !== "chatgpt";
   if (selected() === "chatgpt") $("localPanel").hidden = !chatWhisper();
   if (selected() === "vercel") $("localPanel").hidden = external;
-  $("micRow").hidden = external;
+  $("micRow").hidden = external && !native;
   $("cloudVoice").hidden = !cloudAvailable();
   $("speechModelRow").hidden = !realtimeSpeech();
   if (realtimeSpeech()) speechHint();
@@ -426,14 +430,19 @@ function refreshVoice() {
     $("notice").textContent = tr(
       "Dictated text is sent like a typed command. Tasks may send screenshots to the selected provider. System or input method speech may use its own online service.",
     );
-    $("capability").textContent = tr("Text + system dictation");
+    $("capability").textContent = tr(
+      native
+        ? "Streaming speech + live captions"
+        : "Input method + live captions",
+    );
   }
   $("voiceOptions").hidden = external || realtimeSpeech() || !canSpeak();
-  $("micDetail").textContent = canSpeak()
-    ? tr("Allow voice commands. Optional for typing.")
-    : tr(
-        "You can check access now. Choose a voice model or enable local speech to listen.",
-      );
+  $("micDetail").textContent =
+    canSpeak() || native
+      ? tr("Allow voice commands. Optional for typing.")
+      : tr(
+          "You can check access now. Choose a voice model or enable local speech to listen.",
+        );
   $("voiceNote").textContent = $("autoListen").disabled
     ? tr(
         "Save the new API URL first. You can then turn on automatic listening here.",
@@ -901,6 +910,7 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
   $("voiceInput").querySelector('[value="macos"]').hidden =
     prefs.platform !== "darwin";
   $("voiceInput").value = voiceInput(prefs.voiceInput, prefs.platform);
+  $("macSpeechOnline").checked = prefs.macSpeechOnline === true;
   $("inputMethod").value = inputMethod(prefs.inputMethod);
   voiceShortcutDrafts = { ...prefs.voiceShortcuts };
   loadVoiceShortcut();
@@ -1111,6 +1121,7 @@ async function save(listen, permissionsOnly = false) {
       speed: $("speed").value,
       localVoice: $("localVoice").checked,
       voiceInput: $("voiceInput").value,
+      macSpeechOnline: $("macSpeechOnline").checked,
       inputMethod: $("inputMethod").value,
       voiceShortcuts: voiceShortcutDrafts,
       voiceHotkey: $("voiceHotkey").value.trim(),

@@ -97,6 +97,98 @@ class CompositionGuard {
   }
 }
 
+// Listen only to the focused command field, never other applications. IMEs
+// can revise marked text; only committed, stable text may become a command.
+class InputMethodListener {
+  constructor(input, callbacks, settleMs = 1200) {
+    this.input = input;
+    this.cb = callbacks;
+    this.settleMs = settleMs;
+    this.generation = 0;
+    input.addEventListener("compositionstart", () => {
+      if (!this.active) return;
+      this.composing = true;
+      this.prefix = input.value.slice(
+        0,
+        input.selectionStart ?? input.value.length,
+      );
+      this.suffix = input.value.slice(input.selectionEnd ?? input.value.length);
+      clearTimeout(this.timer);
+    });
+    input.addEventListener("compositionupdate", (event) => {
+      if (this.active) this.preview(this.prefix + event.data + this.suffix);
+    });
+    input.addEventListener("compositionend", () => {
+      if (!this.active) return;
+      this.composing = false;
+      const generation = this.generation;
+      clearTimeout(this.commitTimer);
+      this.commitTimer = setTimeout(() => {
+        if (this.active && generation === this.generation) this.changed();
+      }, 0);
+    });
+    input.addEventListener("input", () => this.changed());
+    input.addEventListener("beforeinput", (event) => {
+      if (/Paste|Drop|history/.test(event.inputType || ""))
+        this.stop("editing");
+    });
+    input.addEventListener("keydown", (event) => {
+      if (this.composing || event.isComposing || event.keyCode === 229) return;
+      if (
+        event.key === "Escape" ||
+        event.key === "Enter" ||
+        event.key === "Backspace" ||
+        event.key === "Delete" ||
+        (event.key?.length === 1 &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.altKey)
+      )
+        this.stop("editing");
+    });
+    input.addEventListener("blur", () => this.stop("focus"));
+  }
+  start() {
+    this.stop();
+    this.active = true;
+    this.composing = false;
+    this.prefix = this.suffix = this.snapshot = "";
+  }
+  preview(text) {
+    if (text === this.snapshot) return;
+    this.snapshot = text;
+    this.cb.caption(text);
+  }
+  changed() {
+    if (!this.active) return;
+    clearTimeout(this.timer);
+    this.preview(this.input.value);
+    if (this.composing || !this.snapshot.trim()) return;
+    const generation = this.generation,
+      text = this.snapshot;
+    this.timer = setTimeout(() => {
+      if (
+        !this.active ||
+        this.composing ||
+        generation !== this.generation ||
+        this.input.ownerDocument.activeElement !== this.input ||
+        this.input.value !== text
+      )
+        return;
+      this.stop();
+      this.cb.final(text.trim());
+    }, this.settleMs);
+  }
+  stop(reason) {
+    const wasActive = this.active;
+    this.active = false;
+    this.generation++;
+    clearTimeout(this.timer);
+    clearTimeout(this.commitTimer);
+    if (wasActive && reason) this.cb.stopped?.(reason);
+  }
+}
+
 if (typeof module !== "undefined")
   module.exports = {
     voiceInput,
@@ -106,4 +198,5 @@ if (typeof module !== "undefined")
     voiceShortcuts,
     dictationShortcut,
     CompositionGuard,
+    InputMethodListener,
   };

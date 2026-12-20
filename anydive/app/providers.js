@@ -216,6 +216,7 @@ function saveConfig(
         ? prefs.localVoice
         : !!config.localVoice,
     voiceInput: voiceInput(prefs.voiceInput ?? config.voiceInput),
+    macSpeechOnline: (prefs.macSpeechOnline ?? config.macSpeechOnline) === true,
     inputMethod: inputMethod(prefs.inputMethod ?? config.inputMethod),
     voiceHotkey: voiceShortcut(
       prefs.voiceHotkey ?? config.voiceHotkey ?? "ctrl+alt+space",

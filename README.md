@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-> **macOS internal builds for this fork:** [Downloads](https://github.com/wutaiqiang/AnyDive/releases) · [Testing guide](anydive/docs/internal-test_zh.md). Includes system dictation, configurable voice shortcuts, saved key profiles and first-run permission guidance.
+> **macOS internal builds for this fork:** [Downloads](https://github.com/wutaiqiang/AnyDive/releases) · [Testing guide](anydive/docs/internal-test_zh.md). Includes macOS streaming speech, input-method captions, configurable voice shortcuts, saved key profiles and first-run permission guidance.
 
 <p align="center">
   <sub>A project by <strong>Joy Future Academy</strong><br>

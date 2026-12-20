@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-> **此 fork 的 macOS 内测版**：[下载安装包](https://github.com/wutaiqiang/AnyDive/releases) · [使用与验证说明](anydive/docs/internal-test_zh.md)。包含系统听写、可配置语音快捷键、多 Key 管理和首次权限提醒。
+> **此 fork 的 macOS 内测版**：[下载安装包](https://github.com/wutaiqiang/AnyDive/releases) · [使用与验证说明](anydive/docs/internal-test_zh.md)。包含 macOS 流式语音、输入法实时字幕、可配置语音快捷键、多 Key 管理和首次权限提醒。
 
 <p align="center">
   <sub><strong>京东探索研究院</strong>出品<br>

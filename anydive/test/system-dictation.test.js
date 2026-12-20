@@ -5,8 +5,16 @@ const vm = require("node:vm");
 const { createRequire } = require("node:module");
 const { EventEmitter } = require("node:events");
 
-function desktop(mode = "macos", nativeResult = true, shortcut = "") {
+function desktop(
+  mode = "macos",
+  nativeResult = true,
+  shortcut = "",
+  speechReady = Promise.resolve({ onDevice: true }),
+) {
   const calls = [];
+  const events = [],
+    transcripts = [],
+    speech = [];
   const writes = [];
   const ipcMain = new EventEmitter();
   const handlers = new Map();
@@ -21,9 +29,14 @@ function desktop(mode = "macos", nativeResult = true, shortcut = "") {
     electron: {
       ipcMain,
       app: { requestSingleInstanceLock: () => false, quit() {}, on() {} },
-      globalShortcut: { unregister: (key) => calls.push("release:" + key) },
+      globalShortcut: {
+        unregister: (key) => calls.push("release:" + key),
+        isRegistered: () => false,
+        register: (key) => calls.push("register:" + key),
+      },
       systemPreferences: {
         askForMediaAccess: assert.fail,
+        getMediaAccessStatus: () => "granted",
         isTrustedAccessibilityClient: () => true,
       },
     },
@@ -41,6 +54,34 @@ function desktop(mode = "macos", nativeResult = true, shortcut = "") {
       startMacDictation: () => {
         calls.push("native");
         return nativeResult;
+      },
+    },
+    "./silero": {
+      Silero: {
+        create: async () => ({
+          score: async () => 0.9,
+          close: () => calls.push("vad:close"),
+        }),
+      },
+    },
+    "./mac-speech": {
+      MacSpeech: class {
+        constructor() {
+          this.ready = speechReady;
+          speech.push(this);
+        }
+        begin(id) {
+          calls.push("speech:begin:" + id);
+        }
+        audio() {
+          calls.push("speech:audio");
+        }
+        cancel() {
+          calls.push("speech:cancel");
+        }
+        close() {
+          calls.push("speech:close");
+        }
       },
     },
   };
@@ -64,6 +105,10 @@ function desktop(mode = "macos", nativeResult = true, shortcut = "") {
         busy = true;
       },
       stop,
+      nativeIdle() { busy = false; live = null; },
+      callbacks() { return dictation?.cb; },
+      setBusy() { busy = true; },
+      drain: () => dictation?.serial,
       state: () => ({busy, voice, epoch}),
     };
   `,
@@ -73,7 +118,10 @@ function desktop(mode = "macos", nativeResult = true, shortcut = "") {
   const contents = {
     mainFrame: {},
     isFocused: () => focused,
-    send: (_, name) => calls.push("ui:" + name),
+    send: (_, name, data) => {
+      calls.push("ui:" + name);
+      events.push([name, data]);
+    },
   };
   const bar = {
     webContents: contents,
@@ -82,12 +130,17 @@ function desktop(mode = "macos", nativeResult = true, shortcut = "") {
     isVisible: () => true,
     show: () => calls.push("show"),
     focus: () => calls.push("focus"),
+    blur: () => {
+      calls.push("blur");
+      focused = false;
+    },
   };
   context.harness.initialize(
     bar,
     {
       interrupt: () => calls.push("interrupt"),
       close: () => calls.push("close"),
+      ask: async (input) => transcripts.push(input),
     },
     mode,
     shortcut,
@@ -95,6 +148,9 @@ function desktop(mode = "macos", nativeResult = true, shortcut = "") {
   const sender = { sender: contents, senderFrame: contents.mainFrame };
   return {
     calls,
+    events,
+    transcripts,
+    speech,
     writes,
     sender,
     permissionSeen: (event = sender) =>
@@ -105,7 +161,10 @@ function desktop(mode = "macos", nativeResult = true, shortcut = "") {
     },
     request: (action, token, event = sender) =>
       handlers.get("dictation")(event, action, token),
-    providerVoice: () => handlers.get("voice")({}, false),
+    commit: (token, text, event = sender) =>
+      handlers.get("dictation")(event, "commit", token, text),
+    providerVoice: (event = sender) => handlers.get("voice")(event, false),
+    audio: (bytes, event = sender) => ipcMain.emit("audio", event, bytes),
   };
 }
 
@@ -120,7 +179,6 @@ test("system Dictation pauses before focus, releases Escape, and opens no voice 
   assert.equal(f.calls.includes("close"), false);
   assert.equal(f.request("start", prepared.token), true);
   assert.equal(f.calls.at(-1), "native");
-  await f.providerVoice();
   assert.throws(() => f.request("start", prepared.token), /cancelled/);
 });
 
@@ -220,4 +278,85 @@ test("the permission reminder acknowledgment survives restart and only the comma
     }),
     false,
   );
+});
+
+test("IME auto-submit requires the current focused session and consumes it once", async () => {
+  const f = desktop("input-method");
+  const token = f.request("prepare").token;
+  f.request("start", token);
+  f.focus(false);
+  assert.equal(f.commit(token, "请总结这个页面"), false);
+  f.focus(true);
+  assert.equal(f.commit(token, "请总结这个页面"), true);
+  assert.equal(f.commit(token, "请总结这个页面"), false);
+  await new Promise(setImmediate);
+  assert.deepEqual(f.transcripts, ["请总结这个页面"]);
+  assert.deepEqual(
+    f.events
+      .filter(([name]) => name === "caption")
+      .map(([, data]) => data.text),
+    ["请总结这个页面"],
+  );
+});
+
+test("native voice starts without opening a model or voice backend and keeps listening after focus transfer", async () => {
+  const f = desktop();
+  f.harness.nativeIdle();
+  const session = await f.providerVoice();
+  assert.equal(session.rate, 24000);
+  assert.equal(session.capture, false);
+  assert.equal(f.speech.length, 1);
+  assert.ok(f.calls.includes("blur"));
+  assert.equal(f.harness.state().voice, true);
+  f.audio(Buffer.alloc(960));
+  await f.harness.drain();
+  f.audio(Buffer.alloc(960));
+  await f.harness.drain();
+  assert.ok(f.calls.includes("speech:audio"));
+  f.speech[0].onEvent({ type: "partial", id: 1, text: "打开百" });
+  f.speech[0].onEvent({ type: "partial", id: 1, text: "打开百度" });
+  assert.deepEqual(
+    f.events
+      .filter(([name]) => name === "caption")
+      .map(([, data]) => data.text),
+    ["打开百", "打开百度"],
+  );
+  assert.equal(f.harness.state().busy, false);
+  f.harness.setBusy();
+  f.harness.callbacks().begin({ first: false });
+  assert.equal(f.harness.state().busy, false);
+  assert.equal(f.harness.state().voice, true);
+  f.harness.stop();
+  await new Promise(setImmediate);
+  assert.equal(f.calls.filter((call) => call === "vad:close").length, 1);
+});
+
+test("native permission cancellation cannot revive a stopped microphone session", async () => {
+  let resolve;
+  const f = desktop(
+    "macos",
+    true,
+    "",
+    new Promise((done) => {
+      resolve = done;
+    }),
+  );
+  f.harness.nativeIdle();
+  const start = f.providerVoice();
+  assert.equal(await f.providerVoice(), undefined);
+  await new Promise(setImmediate);
+  f.harness.stop();
+  resolve({ onDevice: true });
+  assert.equal(await start, undefined);
+  assert.equal(f.harness.state().voice, false);
+  assert.equal(f.calls.includes("blur"), false);
+});
+
+test("native startup failure remains visible after renderer reset", async () => {
+  const ready = Promise.reject(Error("Speech permission denied"));
+  const f = desktop("macos", true, "", ready);
+  f.harness.nativeIdle();
+  assert.equal(await f.providerVoice(), undefined);
+  assert.deepEqual(f.events.at(-1), ["status", "Speech permission denied"]);
+  assert.equal(f.harness.state().voice, false);
 });

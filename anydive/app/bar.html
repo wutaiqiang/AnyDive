@@ -199,10 +199,22 @@
           <label for="voiceInput">Voice input</label>
           <select id="voiceInput" aria-describedby="voiceInputDetail">
             <option value="provider">Connection's voice service</option>
-            <option value="macos">macOS Dictation</option>
+            <option value="macos">macOS streaming speech</option>
             <option value="input-method">System or input method</option>
           </select>
           <p id="voiceInputDetail"></p>
+          <div id="macSpeechRow" hidden>
+            <label class="row"
+              ><input id="macSpeechOnline" type="checkbox" />Allow Apple online
+              recognition when on-device recognition is unavailable</label
+            >
+            <p>
+              Online recognition sends audio to Apple. By default, voice
+              recognition stays on this Mac. Recognized commands still use your
+              selected model connection. Automatic language uses the Mac's
+              locale; select Chinese explicitly for Chinese dictation.
+            </p>
+          </div>
           <label for="voiceHotkey">AnyDive voice shortcut</label>
           <input
             id="voiceHotkey"

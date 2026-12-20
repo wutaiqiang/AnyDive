@@ -1,0 +1,236 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { NativeDictation } = require("../app/native-dictation");
+const { MacSpeech, speechLocale } = require("../app/mac-speech");
+
+function fixture(t, mergeMs = 0) {
+  const captions = [],
+    finals = [],
+    errors = [],
+    begins = [],
+    sent = [];
+  let probability = 0,
+    disposed = 0;
+  const speech = {
+    begin: (id) => sent.push(["begin", id]),
+    audio: (id, data) => sent.push(["audio", id, data]),
+    end: (id) => sent.push(["end", id]),
+    cancel: () => sent.push(["cancel"]),
+    close: () => sent.push(["close"]),
+  };
+  const vad = { score: async () => probability, close: () => disposed++ };
+  const adapter = new NativeDictation(speech, vad, {
+    caption: (text) => captions.push(text),
+    final: (text, metrics) => finals.push({ text, metrics }),
+    begin: (value) => begins.push(value),
+    error: (error) => errors.push(error),
+    mergeMs,
+  });
+  t.after(() => adapter.close());
+  return {
+    adapter,
+    speech,
+    vad,
+    captions,
+    finals,
+    errors,
+    begins,
+    sent,
+    disposed: () => disposed,
+    emit: (type, text, id = adapter.parts.at(-1)?.id) =>
+      speech.onEvent({ type, text, id }),
+    async feed(n, p) {
+      probability = p;
+      for (let i = 0; i < n; i++) {
+        adapter.audio(Buffer.alloc(960));
+        await adapter.serial;
+      }
+    },
+  };
+}
+
+test("native partial captions replace revisions; only the final sentence submits once", async (t) => {
+  const f = fixture(t);
+  await f.feed(4, 0.9);
+  f.emit("partial", "打开百");
+  f.emit("partial", "打开百度");
+  f.emit("partial", "打开白度");
+  assert.deepEqual(f.captions, ["打开百", "打开百度", "打开白度"]);
+  assert.equal(f.finals.length, 0);
+  await f.feed(18, 0);
+  assert.equal(f.adapter.committed, true);
+  const id = f.adapter.parts[0].id;
+  f.emit("final", "打开百度。", id);
+  f.emit("final", "打开百度。", id);
+  assert.equal(f.finals.length, 1);
+  assert.equal(f.finals[0].text, "打开百度。");
+  assert.equal(f.finals[0].metrics.source, "macos");
+  assert.deepEqual(f.errors, []);
+  await f.feed(3, 0.9);
+  assert.equal(f.begins.length, 2);
+});
+
+test("a resumed utterance waits for both final segments and serializes Apple requests", async (t) => {
+  const f = fixture(t);
+  await f.feed(4, 0.9);
+  const first = f.adapter.parts[0].id;
+  await f.feed(18, 0);
+  await f.feed(4, 0.9);
+  const second = f.adapter.parts[1].id;
+  assert.equal(f.sent.filter(([type]) => type === "begin").length, 1);
+  f.emit("final", "打开浏览器", first);
+  assert.equal(f.finals.length, 0);
+  assert.equal(f.sent.filter(([type]) => type === "begin").length, 2);
+  f.emit("partial", "搜索天气", second);
+  assert.equal(f.captions.at(-1), "打开浏览器 搜索天气");
+  await f.feed(18, 0);
+  f.emit("final", "搜索明天天气", second);
+  assert.equal(f.finals[0].text, "打开浏览器 搜索明天天气");
+  assert.equal(f.finals[0].metrics.segments, 2);
+  assert.deepEqual(
+    f.begins.map((b) => b.first),
+    [true, false],
+  );
+});
+
+test("cancel discards stale finals and unfinished speech until a silence boundary", async (t) => {
+  const f = fixture(t);
+  await f.feed(3, 0.9);
+  const old = f.adapter.parts[0].id;
+  f.adapter.invalidate();
+  f.emit("final", "不能执行", old);
+  await f.feed(30, 0.9);
+  assert.equal(f.adapter.parts.length, 0);
+  await f.feed(18, 0);
+  await f.feed(3, 0.9);
+  assert.ok(f.adapter.parts[0].id > old);
+  await f.feed(18, 0);
+  f.emit("final", "新指令");
+  assert.deepEqual(
+    f.finals.map((x) => x.text),
+    ["新指令"],
+  );
+});
+
+test("closing during VAD inference does not send late PCM and releases VAD once", async (t) => {
+  const f = fixture(t);
+  let resolve;
+  f.vad.score = () =>
+    new Promise((done) => {
+      resolve = done;
+    });
+  f.adapter.audio(Buffer.alloc(960));
+  await Promise.resolve();
+  const closing = f.adapter.close();
+  resolve(0.99);
+  await closing;
+  f.adapter.close();
+  assert.equal(f.disposed(), 1);
+  assert.deepEqual(f.sent, [["close"]]);
+});
+
+test("a native final timeout stops listening without submitting provisional text", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  await f.feed(3, 0.9);
+  f.emit("partial", "尚未确认");
+  await f.feed(18, 0);
+  t.mock.timers.tick(8001);
+  assert.equal(f.finals.length, 0);
+  assert.match(f.errors[0], /timed out/);
+  assert.equal(f.adapter.closed, true);
+});
+
+test("invalid or backlogged audio fails closed", async (t) => {
+  const f = fixture(t);
+  f.adapter.audio(Buffer.alloc(20));
+  assert.match(f.errors[0], /fell behind/);
+  const g = fixture(t);
+  for (let i = 0; i < 26; i++) g.adapter.audio(Buffer.alloc(960));
+  assert.match(g.errors[0], /fell behind/);
+  await g.adapter.serial;
+  assert.equal(g.sent.filter(([type]) => type === "audio").length, 0);
+});
+
+test("native bridge keeps audio on device by default and maps Chinese locales", async (t) => {
+  let opened,
+    closed = 0;
+  const events = [
+    { type: "ready", onDevice: true },
+    { type: "partial", id: 1, text: "中文" },
+  ];
+  const native = {
+    open: (...args) => {
+      opened = args;
+    },
+    close: () => closed++,
+    read: (_, out) => {
+      const e = events.shift();
+      return e ? out.write(JSON.stringify(e)) : 0;
+    },
+  };
+  const speech = new MacSpeech("zh-Hans", false, (s) => s, native);
+  t.after(() => speech.close());
+  const received = [];
+  speech.onEvent = (e) => received.push(e);
+  speech.drain();
+  assert.equal((await speech.ready).onDevice, true);
+  assert.equal(opened[1], "zh-CN");
+  assert.equal(opened[2], true);
+  assert.equal(received[0].text, "中文");
+  speech.close();
+  speech.close();
+  assert.equal(closed, 1);
+  assert.equal(speechLocale("zh-Hant"), "zh-TW");
+  assert.equal(speechLocale("auto"), "");
+});
+
+test("native consent failure rejects startup without leaving a poller running", async () => {
+  const speech = new MacSpeech("en", true, (s) => s, {
+    open(_, locale, localOnly) {
+      assert.equal(localOnly, false);
+    },
+    read: (_, out) =>
+      out.write(JSON.stringify({ type: "error", code: "permission" })),
+    close() {},
+  });
+  const rejected = assert.rejects(speech.ready, /Allow Speech Recognition/);
+  speech.drain();
+  await rejected;
+  assert.equal(speech.closed, true);
+});
+
+test("cancel while waiting for native permission settles startup immediately", async () => {
+  let closes = 0;
+  const speech = new MacSpeech("zh", false, (s) => s, {
+    open() {},
+    close() {
+      closes++;
+    },
+    read() {
+      return 0;
+    },
+    cancel: assert.fail,
+  });
+  const rejected = assert.rejects(speech.ready, /Cancelled/);
+  speech.cancel();
+  await rejected;
+  assert.equal(closes, 1);
+  assert.equal(speech.closed, true);
+});
+
+test("a separate stop segment overrides earlier unsubmitted speech", async (t) => {
+  const f = fixture(t);
+  await f.feed(4, 0.9);
+  const first = f.adapter.parts[0].id;
+  await f.feed(18, 0);
+  await f.feed(4, 0.9);
+  const second = f.adapter.parts[1].id;
+  f.emit("final", "打开浏览器", first);
+  await f.feed(18, 0);
+  f.emit("final", "取消。", second);
+  assert.deepEqual(
+    f.finals.map((x) => x.text),
+    ["取消。"],
+  );
+});

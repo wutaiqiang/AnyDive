@@ -51,6 +51,7 @@ function setup({
     language: "en",
     liveModels: {},
     voiceInput: config.voiceInput || voice,
+    macSpeechOnline: config.macSpeechOnline === true,
     voiceShortcuts: config.voiceShortcuts?.darwin,
     voiceHotkey: config.voiceHotkey,
     customBaseUrl: config.customBaseUrl || "https://api.example.com/v1",
@@ -200,10 +201,23 @@ test("switching the interface to Chinese updates settings immediately and persis
   assert.equal(f.config().interfaceLanguage, "zh-Hans");
   assert.equal(f.context.uiLanguage, "zh-Hans");
   assert.equal(f.harness.state().locale, "zh-Hans");
-  assert.match(f.$("voiceInputDetail").textContent, /检查文字再发送/);
+  assert.match(f.$("voiceInputDetail").textContent, /实时字幕.*自动提交/);
   assert.equal(f.$("language").value, "en");
   assert.equal(f.$("key").value, "test-secret");
   assert.equal(f.$("interfaceLanguage").disabled, false);
+});
+
+test("Apple online fallback needs an explicit saved choice and survives a checkpoint", async () => {
+  const f = setup();
+  await f.harness.save(false, true);
+  assert.equal(f.config().macSpeechOnline, false);
+  f.$("macSpeechOnline").checked = true;
+  await f.harness.save(false, true);
+  assert.equal(f.config().macSpeechOnline, true);
+  assert.equal(f.$("macSpeechOnline").checked, true);
+  f.$("macSpeechOnline").checked = false;
+  await f.harness.save(false, true);
+  assert.equal(f.config().macSpeechOnline, false);
 });
 
 test("settings add, switch and remove two keys without replacing the other entry", async () => {

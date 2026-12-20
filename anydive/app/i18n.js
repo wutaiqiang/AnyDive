@@ -309,6 +309,46 @@ const korean = {
 };
 
 const simplifiedChinese = {
+  "macOS streaming speech": "macOS 流式语音",
+  "Streaming speech + live captions": "流式语音 + 实时字幕",
+  "Input method + live captions": "输入法监听 + 实时字幕",
+  "Allow Apple online recognition when on-device recognition is unavailable":
+    "本机识别不可用时，允许使用 Apple 在线识别",
+  "Online recognition sends audio to Apple. By default, voice recognition stays on this Mac. Recognized commands still use your selected model connection. Automatic language uses the Mac's locale; select Chinese explicitly for Chinese dictation.":
+    "在线识别会把音频发送给 Apple。默认仅在本机识别；识别后的指令仍使用已选择的模型连接。语言选“自动”时使用 Mac 的地区语言；中文听写建议明确选择中文。",
+  "Live captions, automatic sentence submission and interruption while tasks run. Uses Apple Speech with microphone and speech recognition permissions; no separate voice API key.":
+    "实时字幕、断句后自动提交，任务执行中也能继续听并打断。使用 Apple 系统语音识别，需要麦克风与语音识别权限，无需单独的语音 API Key。",
+  "The mic button pauses the task and listens to input method text. Composing text appears as captions; committed text sends automatically. Editing or changing focus pauses submission. Audio is handled by your input method.":
+    "点击麦克风会暂停任务并监听输入法文字，组合输入显示为临时字幕，文字上屏并稳定后自动提交。手动编辑或切换焦点会暂停提交；音频由输入法处理。",
+  "Switch to {method} and configure its voice shortcut below. AnyDive shows captions as the input method writes text, then sends committed text after a 1.2-second pause. Partial captions depend on the input method. Listening ends when focus leaves the command field; start voice again for another instruction.":
+    "先切换到{method}，在下方配置其语音快捷键。输入法写入的文字会实时显示为字幕，上屏并稳定 1.2 秒后自动提交。能否提供临时字幕取决于输入法；指令框失去焦点即结束监听，下一条指令需再次启动语音。",
+  "Listening to {method}. Captions update here; committed text sends after a 1.2-second pause. Start voice again for the next instruction.":
+    "正在监听{method}。字幕随识别更新，上屏并稳定 1.2 秒后自动提交；下一条指令请再次启动语音。",
+  "Use {method}’s voice shortcut here. Captions update as text arrives; committed text sends after a 1.2-second pause.":
+    "请在此使用{method}的语音快捷键。字幕随写入更新，上屏并稳定 1.2 秒后自动提交。",
+  "Dictation paused. Review the text or start voice input again.":
+    "听写已暂停。可检查文字后发送，或重新启动语音。",
+  "Send or clear the existing text before starting input method voice.":
+    "请先发送或清空已有文字，再启动输入法语音。",
+  "Preparing macOS streaming voice…": "正在准备 macOS 流式语音…",
+  "Listening on this Mac…": "正在本机监听…",
+  "Listening with Apple online recognition…": "正在使用 Apple 在线语音识别…",
+  "Allow Speech Recognition for AnyDive in System Settings → Privacy & Security, then try again.":
+    "请在“系统设置 → 隐私与安全性 → 语音识别”中允许 AnyDive，再试一次。",
+  "Apple Speech does not support the selected language. Choose another language in Settings.":
+    "Apple 语音识别不支持当前语言，请在设置中选择其他语言。",
+  "On-device recognition is unavailable for this language or Mac. Enable Dictation and download its language in System Settings, or explicitly allow Apple online recognition in AnyDive Settings.":
+    "当前语言或 Mac 不支持本机识别。请在系统设置中启用听写并下载对应语言，或在 AnyDive 设置中明确允许 Apple 在线识别。",
+  "Apple Speech is unavailable. Check Dictation and its language in System Settings, then try again.":
+    "Apple 语音识别暂不可用，请检查系统设置中的听写与语言后重试。",
+  "Apple speech recognition failed. Please restart voice input.":
+    "Apple 语音识别失败，请重新启动语音输入。",
+  "Apple speech recognition timed out. Please restart voice input.":
+    "Apple 语音识别超时，请重新启动语音输入。",
+  "Speech recognition permission timed out. Start voice input again.":
+    "等待语音识别权限超时，请重新启动语音输入。",
+  "Speech is too long. Please pause between instructions.":
+    "连续语音过长，请在指令之间稍作停顿。",
   "Voice shortcut (optional)": "输入法语音快捷键（可选）",
   "AnyDive voice shortcut": "AnyDive 统一语音快捷键",
   "Ctrl+Shift+S or F2": "Ctrl+Shift+S 或 F2",

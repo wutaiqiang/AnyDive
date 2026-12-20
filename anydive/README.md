@@ -18,7 +18,7 @@ npm start
 1. Skip model setup to try `label Hello` or preview `scroll down`. English is the default interface language. Select **Settings → Preferences → Interface language → 简体中文** to switch immediately. The selection is saved immediately; command language has a separate setting.
 2. Select the **Preview** badge, then disable **Preview actions** to enter Control. The preference is saved immediately and ends the current session. Submit a new command in a blank document to test it.
 3. Press **Ctrl + Space** to summon the bar. Check Settings for the active shortcut if another app uses it. Use **Stop** or **Esc** to interrupt work. Press Esc again to dismiss the bar.
-4. Select ChatGPT via Codex CLI, Gemini, OpenAI, OpenRouter, Vercel, a compatible gateway or a local service under **Connection**. Choose **Voice input** independently to use macOS Dictation, another input method, or the connection's voice service. See [local models and Whisper](docs/local.md) and [Linux setup](docs/linux.md).
+4. Select ChatGPT via Codex CLI, Gemini, OpenAI, OpenRouter, Vercel, a compatible gateway or a local service under **Connection**. Choose **Voice input** independently to use macOS streaming speech, another input method, or the connection's voice service. See [local models and Whisper](docs/local.md) and [Linux setup](docs/linux.md).
 
 **Preview still allows model requests, screenshots and audio.** It can show positions, steps and annotations without sending desktop input. A Windows trace can include proposed text. In Control, local shortcuts and visual tasks can click, type and send messages immediately. Read [Privacy and limits](SECURITY.md).
 
@@ -53,15 +53,17 @@ Windows sends images of the desktop or selected window automatically for visual 
 
 ### Interface language
 
-English is the default. **Preferences → Interface language** switches and saves immediately. **Connection → Language** controls commands separately.
+New installations default to Simplified Chinese; existing language choices are preserved. **Preferences → Interface language** switches and saves immediately. **Connection → Language** controls commands separately.
 
-### macOS Dictation and other input methods
+### macOS streaming speech and other input methods
 
-Choose **Connection → Voice input → macOS Dictation** and save. Clicking the mic pauses the current task, focuses the command field, and tries the system's Start Dictation menu action. If that action is unavailable, enable **System Settings → Keyboard → Dictation** and use your configured Dictation shortcut. Finish dictation, review the text, then press Return or click Send. The first Escape received by AnyDive keeps the text available for review. Confirming an IME candidate with Return does not submit the command.
+Choose **Connection → Voice input → macOS streaming speech** and save. Allow microphone and Speech Recognition access when you start voice. Apple Speech receives live PCM audio and returns revised partial captions in the same caption panel as provider voice. Local speech detection pauses ongoing tasks when you speak; final sentences submit automatically. Listening continues while AnyDive operates other windows. This uses Apple's Speech API rather than the keyboard Dictation shortcut and does not require a separate speech backend or voice API key.
 
-For another input method or operating system, choose **System or input method**, click the mic to prepare the field, then use that input method's own voice shortcut. This mode accepts committed text from the input method; it does not call vendor-specific speech APIs or detect when speech starts or ends. Background voice interruption and automatic submission remain features of the connection's voice service.
+Recognition stays on the Mac by default. Support depends on the Mac, language and installed system assets. If unavailable, the app reports the problem; it does not silently upload audio. You can explicitly enable **Allow Apple online recognition when on-device recognition is unavailable**. Recognized commands and task screenshots still use your selected model connection. **Automatic** uses the Mac's locale; select Chinese explicitly for Chinese dictation.
 
-These two modes do not request microphone access for AnyDive or start its voice backend. The operating system or input method handles audio and may use its own online service. Submitted text and task screenshots still go to the configured model. Existing voice-service preferences are retained when switching input sources.
+For WeChat, Sogou, iFlytek, Baidu or another input method, choose **System or input method**, switch to that input method yourself, and configure its actual voice shortcut. The mic button focuses an empty command field and triggers that shortcut. The listener mirrors composition and input revisions into the same caption panel. Once committed text remains unchanged for 1.2 seconds, it submits automatically. Editing, pasting, selecting an IME candidate, cancellation and focus changes cannot immediately submit provisional text.
+
+Input-method streaming depends on what the installed input method exposes. Some insert only a final sentence. The generic listener cannot see speech text held inside a vendor's private floating window. It stops when focus leaves the command field, including when a submitted task starts operating another app; use the AnyDive voice shortcut again for the next instruction. Continuous background listening and acoustic interruption are supported by macOS streaming speech, not this focus-dependent adapter. Input-method audio remains under the input method's control and may use its own online service.
 
 ### Realtime voice on macOS and Windows
 

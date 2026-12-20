@@ -2,7 +2,33 @@ const $ = (id) => document.getElementById(id);
 const input = $("prompt");
 const composition = new CompositionGuard(input);
 let externalInput = false,
-  startingDictation = false;
+  startingDictation = false,
+  dictationToken;
+const imeListener = new InputMethodListener(input, {
+  caption: (text) => caption({ text, final: false }),
+  async final(text) {
+    const token = dictationToken;
+    externalInput = false;
+    refresh();
+    try {
+      const accepted = await anydive.invoke("dictation", "commit", token, text);
+      if (token !== dictationToken) return;
+      if (accepted && input.value.trim() === text) input.value = "";
+      if (!accepted)
+        status(
+          tr("Dictation paused. Review the text or start voice input again."),
+        );
+    } catch (error) {
+      if (token === dictationToken) fail(error);
+    }
+    refresh();
+  },
+  stopped() {
+    externalInput = false;
+    status(tr("Dictation paused. Review the text or start voice input again."));
+    refresh();
+  },
+});
 const externalVoice = () =>
   voiceInput(prefs?.voiceInput, prefs?.platform) !== "provider";
 const defaultPrompt = input.placeholder;
@@ -47,6 +73,7 @@ function syncResponse() {
     (listeningMessage && voice && !$("identity").hidden);
 }
 function refresh() {
+  const listening = voice || externalInput;
   const text = !!input.value.trim();
   const textOnly = prefs?.provider === "deepseek" && !externalVoice();
   const vision = $("vision");
@@ -70,23 +97,24 @@ function refresh() {
   }
   $("go").disabled = startingDictation || (textOnly && !text);
   $("go").classList.toggle("text", text || textOnly);
-  $("go").classList.toggle("voice", voice);
+  $("go").classList.toggle("voice", listening);
   $("go").title =
     text || textOnly
       ? tr("Run command")
-      : voice
+      : listening
         ? tr("End voice")
         : tr(externalVoice() ? "Dictate a command" : "Start voice");
   $("go").setAttribute("aria-label", $("go").title);
-  $("stop").hidden = !busy && !voice;
-  $("state").textContent = voice
-    ? prefs?.liveModels?.[prefs.provider] || prefs?.provider === "minicpm"
+  $("stop").hidden = !busy && !listening;
+  $("state").textContent = listening
+    ? !externalVoice() &&
+      (prefs?.liveModels?.[prefs.provider] || prefs?.provider === "minicpm")
       ? tr("Sharing mic + screen")
       : tr("Listening")
     : busy
       ? tr("Working")
       : "";
-  $("identity").classList.toggle("listening", voice);
+  $("identity").classList.toggle("listening", listening);
   if (prefs?.platform === "win32") windowsBar.update();
   syncResponse();
 }
@@ -142,6 +170,8 @@ function caption(data) {
   panel.scrollTop = panel.scrollHeight;
 }
 function reset() {
+  imeListener.stop();
+  dictationToken = undefined;
   externalInput = false;
   caption(null);
   release();
@@ -187,16 +217,23 @@ $("command").onsubmit = async (e) => {
   e.preventDefault();
   if (!$("settings").hidden || !composition.allowsSubmit()) return;
   if (input.value.trim()) {
+    imeListener.stop();
     externalInput = false;
     anydive.send("command", input.value);
     input.value = "";
     refresh();
-  } else if (voice) anydive.send("stop");
+  } else if (voice || externalInput) anydive.send("stop");
   else if (externalVoice() || prefs?.provider !== "deepseek")
     await beginVoice();
 };
 async function beginDictation() {
   if (startingDictation) return;
+  if (input.value.trim()) {
+    status(
+      tr("Send or clear the existing text before starting input method voice."),
+    );
+    return;
+  }
   startingDictation = true;
   refresh();
   try {
@@ -204,24 +241,24 @@ async function beginDictation() {
     if (!$("settings").hidden) return;
     const requested = version;
     externalInput = true;
+    dictationToken = prepared.token;
     input.focus();
     // Chromium must publish the editable first responder before AppKit starts.
     await new Promise(requestAnimationFrame);
     if (requested !== version || !$("settings").hidden) return;
+    imeListener.start();
     const started = await anydive.invoke("dictation", "start", prepared.token);
+    if (requested !== version || !externalInput) return;
     status(
       tr(
-        prepared.mode === "macos"
-          ? started
-            ? "Finish macOS Dictation, review the text, then send."
-            : "Enable Dictation in System Settings → Keyboard, then use its shortcut here. Review the text before sending."
-          : started
-            ? "Voice shortcut sent to {method}. Finish dictating, review the text, then send."
-            : "Use {method}’s voice shortcut here. Review the text, then send.",
+        started
+          ? "Listening to {method}. Captions update here; committed text sends after a 1.2-second pause. Start voice again for the next instruction."
+          : "Use {method}’s voice shortcut here. Captions update as text arrives; committed text sends after a 1.2-second pause.",
         { method: tr(inputMethodName(prefs.inputMethod)) },
       ),
     );
   } catch (error) {
+    imeListener.stop();
     externalInput = false;
     fail(error);
   } finally {
@@ -236,7 +273,7 @@ async function beginVoice(automatic = false) {
       await openSettings();
       return;
     }
-    if (externalVoice()) {
+    if (voiceInput(prefs?.voiceInput, prefs?.platform) === "input-method") {
       if (!automatic) await beginDictation();
       return;
     }
@@ -337,7 +374,7 @@ anydive.on("ui", async (name, data) => {
   switch (name) {
     case "dictate":
       if (!$("settings").hidden) return;
-      if (voice) anydive.send("stop");
+      if (voice || externalInput) anydive.send("stop");
       else await beginVoice();
       break;
     case "desktopPermissions":

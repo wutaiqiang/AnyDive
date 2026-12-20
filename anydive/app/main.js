@@ -197,7 +197,9 @@ let bar,
 let config = { interfaceLanguage: "zh-Hans" },
   configPath,
   shortcut,
-  preparedDictation;
+  preparedDictation,
+  listeningDictation,
+  nativeVoiceStart;
 const ui = (name, data) =>
   bar && !bar.isDestroyed() && bar.webContents.send("ui", name, data);
 const status = (text) => ui("status", text);
@@ -396,6 +398,7 @@ function settings() {
     speechModels,
     ...speech,
     voiceInput: voiceInput(config.voiceInput, process.platform),
+    macSpeechOnline: config.macSpeechOnline === true,
     inputMethod: inputMethod(config.inputMethod),
     voiceShortcuts: voiceShortcuts(config.voiceShortcuts?.[process.platform]),
     voiceHotkey: config.voiceHotkey ?? "ctrl+alt+space",
@@ -537,7 +540,7 @@ function watchEscape() {
       } else {
         if (live?.pilot || dictation) {
           dictation?.invalidate();
-          live.interrupt();
+          live?.interrupt();
           finish(tr("Paused · Esc again to close"));
         } else stop();
         watchEscape();
@@ -552,6 +555,7 @@ function watchEscape() {
 }
 function cancel() {
   preparedDictation = undefined;
+  listeningDictation = undefined;
   narrator.stop();
   guard.reset();
   disarm();
@@ -602,7 +606,8 @@ function updateTrayMenu() {
   );
 }
 function listeningTip() {
-  return liveModels[provider()] || provider() === "minicpm"
+  return voiceInput(config.voiceInput, process.platform) === "provider" &&
+    (liveModels[provider()] || provider() === "minicpm")
     ? tr("AnyDive · Sharing screen and microphone")
     : tr("AnyDive · Listening");
 }
@@ -1566,10 +1571,15 @@ ipcMain.on("hide", () => {
   stop();
   if (!bar.isDestroyed()) bar.hide();
 });
-ipcMain.on("audio", (_, bytes) => {
-  if (voice && !reviewing()) (dictation || live)?.audio(bytes);
+ipcMain.on("audio", (event, bytes) => {
+  if (event.sender !== bar?.webContents) return;
+  if (reviewing()) {
+    dictation?.invalidate();
+    return;
+  }
+  if (voice) (dictation || live)?.audio(bytes);
 });
-ipcMain.handle("dictation", (event, action, token) => {
+ipcMain.handle("dictation", (event, action, token, text) => {
   if (
     !bar ||
     bar.isDestroyed() ||
@@ -1580,6 +1590,25 @@ ipcMain.handle("dictation", (event, action, token) => {
     throw Error("Unavailable");
   const mode = voiceInput(config.voiceInput, process.platform);
   if (mode === "provider") throw Error("Choose a system voice input first.");
+  if (action === "commit") {
+    if (
+      mode !== "input-method" ||
+      token !== listeningDictation ||
+      token !== epoch ||
+      !bar.isFocused() ||
+      !bar.webContents.isFocused() ||
+      busy ||
+      voice ||
+      typeof text !== "string" ||
+      !text.trim() ||
+      text.length > 8000
+    )
+      return false;
+    listeningDictation = undefined;
+    ui("caption", { text: text.trim(), final: true });
+    void submit(text.trim(), { source: "input-method" });
+    return true;
+  }
   if (action === "prepare") {
     dictation?.close();
     dictation = null;
@@ -1607,6 +1636,7 @@ ipcMain.handle("dictation", (event, action, token) => {
       "Dictation was cancelled. Focus the command field and try again.",
     );
   preparedDictation = undefined;
+  if (mode === "input-method") listeningDictation = token;
   if (mode === "macos") {
     try {
       if (require("./mac-dictation").startMacDictation()) return true;
@@ -1626,8 +1656,129 @@ ipcMain.handle("dictation", (event, action, token) => {
     );
   return Promise.resolve(driver.press(shortcut)).then(() => true);
 });
-ipcMain.handle("voice", async (_, automatic = false) => {
-  if (voiceInput(config.voiceInput, process.platform) !== "provider") return;
+async function startMacVoice(automatic) {
+  if (automatic || voice || busy || dictation) return;
+  const requested = epoch;
+  await requestMicrophone(systemPreferences, openMicrophone);
+  if (requested !== epoch) return;
+  status(tr("Preparing macOS streaming voice…"));
+  const { Silero } = require("./silero");
+  const { MacSpeech } = require("./mac-speech");
+  const { NativeDictation } = require("./native-dictation");
+  const vad = await Silero.create();
+  if (requested !== epoch) {
+    await vad.close();
+    return;
+  }
+  let speech;
+  try {
+    speech = new MacSpeech(
+      config.language,
+      config.macSpeechOnline === true,
+      tr,
+    );
+  } catch (error) {
+    await vad.close();
+    throw error;
+  }
+  const adapter = new NativeDictation(speech, vad, {
+    translate: tr,
+    begin({ first }) {
+      if (dictation !== adapter) return;
+      if (reviewing()) {
+        adapter.invalidate();
+        return;
+      }
+      narrator.stop();
+      if (busy || live?.pilot?.run) {
+        if (live) live.interrupt();
+        else cancel();
+      }
+      if (first) live?.pilot?.speaking();
+      finish(tr("Listening to you…"));
+    },
+    clear() {
+      narrator.stop();
+      live?.pilot?.clearSpeechFrame();
+      ui("caption", null);
+    },
+    level(p) {
+      if (busy) live?.pilot?.candidate(p);
+      ui("level", p);
+    },
+    caption(text) {
+      if (dictation === adapter) ui("caption", { text, final: false });
+    },
+    final(text, metrics) {
+      if (dictation !== adapter || !voice) return;
+      if (reviewing()) {
+        adapter.invalidate();
+        return;
+      }
+      ui("caption", { text, final: true });
+      void submit(text, metrics);
+    },
+    status(message) {
+      if (dictation === adapter && !busy) status(message);
+    },
+    error(message) {
+      if (dictation === adapter) stop(message);
+    },
+  });
+  dictation = adapter;
+  const discard = () => {
+    adapter.close();
+    if (dictation === adapter) dictation = null;
+  };
+  try {
+    const capability = await speech.ready;
+    if (requested !== epoch || dictation !== adapter) {
+      discard();
+      return;
+    }
+    await release();
+    if (requested !== epoch || dictation !== adapter) {
+      discard();
+      return;
+    }
+    voice = true;
+    ui("busy", false);
+    tray?.setToolTip(listeningTip());
+    watchEscape();
+    status(
+      tr(
+        capability.onDevice
+          ? "Listening on this Mac…"
+          : "Listening with Apple online recognition…",
+      ),
+    );
+    return { capture: false, rate: 24000 };
+  } catch (error) {
+    if (dictation === adapter) {
+      if (requested === epoch) stop(error.message);
+      else discard();
+    }
+  }
+}
+ipcMain.handle("voice", async (event, automatic = false) => {
+  if (
+    !bar ||
+    event.sender !== bar.webContents ||
+    event.senderFrame !== bar.webContents.mainFrame ||
+    reviewing()
+  )
+    return;
+  const input = voiceInput(config.voiceInput, process.platform);
+  if (input === "macos") {
+    if (nativeVoiceStart) return;
+    const pending = (nativeVoiceStart = startMacVoice(automatic));
+    try {
+      return await pending;
+    } finally {
+      if (nativeVoiceStart === pending) nativeVoiceStart = null;
+    }
+  }
+  if (input !== "provider") return;
   if (provider() === "deepseek") throw Error(tr("Text only"));
   const requested = epoch;
   const speech = configuredSpeech(config);
