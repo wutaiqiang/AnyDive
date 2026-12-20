@@ -356,6 +356,21 @@ header small {
   letter-spacing: 0;
   color: var(--muted);
 }
+.mac #command,
+.mac #settings > header {
+  -webkit-app-region: no-drag;
+  cursor: grab;
+}
+.mac #command:active,
+.mac #settings > header:active {
+  cursor: grabbing;
+}
+.mac #settings > header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface);
+}
 #back {
   font-size: 20px;
   line-height: 1;

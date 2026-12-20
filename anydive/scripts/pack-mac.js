@@ -90,6 +90,14 @@ delete playbackEnv.ELECTRON_RUN_AS_NODE;
 execFileSync(
   require("electron"),
   [
+    path.resolve("scripts/verify-mac-window.js"),
+    "--window-app-root=" + path.join(bundle, "Contents/Resources/app.asar/app"),
+  ],
+  { stdio: "inherit", env: playbackEnv, timeout: 30000 },
+);
+execFileSync(
+  require("electron"),
+  [
     path.resolve("scripts/verify-voice-playback.js"),
     "--voice-app-root=" + path.join(bundle, "Contents/Resources/app.asar/app"),
   ],

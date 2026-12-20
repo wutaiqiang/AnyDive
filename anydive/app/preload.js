@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld("anydive", {
     if (
       [
         "resize",
+        "windowDrag",
         "stop",
         "stopNarration",
         "narrationState",

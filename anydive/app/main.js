@@ -47,6 +47,7 @@ useExistingStorage(app);
 const { buildInfo } = require("./build-info");
 let diagnostics;
 let diagnosticUpload;
+let macWindow;
 let diagnosticAudioSeen = false;
 const diagnose = (event, values) => {
   diagnostics?.record(event, values);
@@ -534,9 +535,11 @@ const layout = new BarBounds();
 let showingSettings = false,
   barMode;
 function position(height) {
-  bar.setBounds(
-    layout.place(primary().workArea, null, height, showingSettings, barMode),
-  );
+  const bounds = layout.last ? bar.getBounds() : null;
+  const area = bounds
+    ? screen.getDisplayMatching(bounds).workArea
+    : primary().workArea;
+  bar.setBounds(layout.place(area, bounds, height, showingSettings, barMode));
 }
 function show() {
   if (!bar || bar.isDestroyed()) return;
@@ -1912,12 +1915,23 @@ ipcMain.on("resize", (event, height, settings, mode) => {
   )
     return;
   showingSettings = settings;
+  macWindow?.setSettings(settings);
   barMode = windows ? mode : undefined;
   const bounds = bar.getBounds();
   const area = screen.getDisplayMatching(bounds).workArea;
   const next = layout.place(area, bounds, height, settings, barMode);
   if (Object.keys(next).some((key) => next[key] !== bounds[key]))
     bar.setBounds(next);
+});
+ipcMain.on("windowDrag", (event, action, point) => {
+  if (
+    macWindow &&
+    bar &&
+    !bar.isDestroyed() &&
+    event.sender === bar.webContents &&
+    event.senderFrame === bar.webContents.mainFrame
+  )
+    macWindow.drag(action, point);
 });
 ipcMain.on("stopNarration", (event) => {
   if (event.sender === bar?.webContents) {
@@ -2871,8 +2885,10 @@ else
     if (windows) overlay.setContentProtection(true);
     bar = windowFor("bar", {
       ...compact,
-      ...(mac ? { type: "panel" } : {}),
+      movable: true,
+      ...(mac ? { acceptFirstMouse: true } : {}),
     });
+    if (mac) macWindow = new (require("./mac-window").MacWindow)(bar, screen);
     if (windows) bar.setContentProtection(true);
     visibility = new Visibility(bar);
     position(compact.height);

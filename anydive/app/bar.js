@@ -56,6 +56,7 @@ const externalVoice = () =>
 const defaultPrompt = input.placeholder;
 let commandDone;
 function applyLanguage(settings) {
+  panel.classList.toggle("mac", settings.platform === "darwin");
   showMode(settings.dryRun);
   if (settings.platform === "win32") windowsBar.init();
   const entry = settings.languages.find((l) => l.id === settings.language);
