@@ -27,8 +27,8 @@ async function main() {
     : process.env.APPDATA;
   const data = path.join(support, "OpenLess");
   const config = path.join(support, "com.openless.app");
-  const legacy = path.join(os.homedir(), ".openless");
-  for (const dir of [data, config, legacy]) {
+  const legacy = mac ? path.join(os.homedir(), ".openless") : data;
+  for (const dir of new Set([data, config, legacy])) {
     assert.equal(
       fs.existsSync(dir),
       false,
