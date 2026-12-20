@@ -337,6 +337,8 @@ const simplifiedChinese = {
     "如果更新后屏幕录制开关已经打开、应用仍提示未授权，请在系统设置移除旧 AnyDive 条目，从「应用程序」重新添加 AnyDive，再退出重开。",
   "Could not return to the target app. Try answering again.":
     "无法回到目标应用，请重新回答。",
+  "Could not return to the target app. Select it and try again.":
+    "无法回到目标应用，请先切换到需要操作的应用再试。",
   "Reading aloud": "朗读中",
   "Type your answer above. This voice source does not support spoken answers during a task.":
     "请在上方输入回答。当前语音来源暂不支持任务中的语音追问。",

@@ -40,24 +40,47 @@ const keys = {
   (code, i) => (keys["f" + (i + 1)] = [code, 112 + i]),
 );
 
-function foregroundProcess() {
+function foregroundApplications() {
   const objc = ffi.load("/usr/lib/libobjc.A.dylib");
   const getClass = objc.func("void *objc_getClass(const char *)");
   const selector = objc.func("void *sel_registerName(const char *)");
   const object = objc.func("void *objc_msgSend(void *, void *)");
   const integer = objc.func("int objc_msgSend(void *, void *)");
+  const withPid = objc.func("void *objc_msgSend(void *, void *, int)");
+  const activate = objc.func(
+    "bool objc_msgSend(void *, void *, unsigned long)",
+  );
+  const running = getClass("NSRunningApplication");
+  const byPid = selector("runningApplicationWithProcessIdentifier:");
+  const activateWithOptions = selector("activateWithOptions:");
   const workspace = object(
     getClass("NSWorkspace"),
     selector("sharedWorkspace"),
   );
   const front = selector("frontmostApplication");
   const pid = selector("processIdentifier");
-  return () => {
+  const active = () => {
     const app = object(workspace, front);
     const target = app && integer(app, pid);
-    if (!(target > 0) || target === process.pid)
-      throw Error("No foreground app to receive Escape.");
-    return target;
+    return target > 0 && target !== process.pid ? target : null;
+  };
+  return {
+    active,
+    focus(target) {
+      if (
+        !Number.isSafeInteger(target) ||
+        target <= 0 ||
+        target === process.pid
+      )
+        return false;
+      const application = withPid(running, byPid, target);
+      return !!application && activate(application, activateWithOptions, 2);
+    },
+    escapeTarget() {
+      const target = active();
+      if (!target) throw Error("No foreground app to receive Escape.");
+      return target;
+    },
   };
 }
 
@@ -109,6 +132,7 @@ function quartz() {
     return e;
   }
   return {
+    ...foregroundApplications(),
     requestScreen: () => lib.func("bool CGRequestScreenCaptureAccess(void)")(),
     typing: () => idle(1, 10) < 0.032,
     // HID left/right button downs persist across polling gaps. Our generated
@@ -129,7 +153,6 @@ function quartz() {
         }
     },
     scroll: (dy, dx = 0) => emit(wheel(null, 0, 2, "int", -dy, "int", -dx)),
-    escapeTarget: foregroundProcess(),
     key(code, down, mask, pid) {
       const e = keyboard(null, code, down);
       flags(e, mask);

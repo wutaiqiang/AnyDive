@@ -7,6 +7,7 @@ const path = require("node:path");
 const os = require("node:os");
 const { pathToFileURL } = require("node:url");
 const { setTimeout: delay } = require("node:timers/promises");
+const { execFileSync } = require("node:child_process");
 const root = path.resolve(
   process.argv.find((arg) => arg.startsWith("--window-app-root="))?.slice(18) ||
     path.join(__dirname, "../app"),
@@ -35,6 +36,10 @@ async function until(test) {
 }
 app.whenReady().then(async () => {
   try {
+    const native = require(path.join(root, "native"));
+    execFileSync("/usr/bin/open", ["-a", "Finder"], { timeout: 5000 });
+    await until(() => native.active() > 0);
+    const previous = native.active();
     const html = path.join(directory, "window.html");
     fs.writeFileSync(
       html,
@@ -83,6 +88,8 @@ app.whenReady().then(async () => {
       win.webContents.sendInputEvent({
         type,
         ...point,
+        globalX: win.getBounds().x + point.x,
+        globalY: win.getBounds().y + point.y,
         button: "left",
         clickCount: 1,
         modifiers: type === "mouseMove" ? ["leftButtonDown"] : [],
@@ -112,6 +119,8 @@ app.whenReady().then(async () => {
     assert.deepEqual(win.getBounds(), moved);
     behavior.setSettings(false);
     assert.equal(win.isAlwaysOnTop(), true);
+    assert.equal(native.focus(previous), true);
+    await until(() => native.active() === previous);
     console.log(
       JSON.stringify({
         result: "passed",
@@ -120,6 +129,7 @@ app.whenReady().then(async () => {
         compactFloating: true,
         rendererDragMovesNativeWindow: true,
         controlsRemainClickable: true,
+        externalAppFocusRestored: true,
       }),
     );
     clearTimeout(timeout);
@@ -127,6 +137,7 @@ app.whenReady().then(async () => {
     app.exit(0);
   } catch (error) {
     console.error(error);
+    console.error(JSON.stringify({ events, bounds: win?.getBounds() }));
     clearTimeout(timeout);
     win?.destroy();
     app.exit(1);

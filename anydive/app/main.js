@@ -549,7 +549,10 @@ function show() {
     live.interrupt();
     finish(tr("Paused · Add instructions or resume"));
   }
-  if (!bar.isFocused()) previous = driver.active?.();
+  if (!bar.isFocused()) {
+    const active = driver.active?.();
+    if (!mac || active) previous = active;
+  }
   bar.show();
   bar.focus();
   ui("focus");
@@ -566,7 +569,18 @@ async function release() {
     return;
   }
   bar.blur();
-  if (!scoped() && previous) driver.focus?.(previous);
+  if (!scoped() && previous) {
+    driver.focus?.(previous);
+    if (mac) {
+      for (let attempt = 0; attempt < 12; attempt++) {
+        if (driver.active() === previous) return;
+        await delay(25);
+      }
+      throw Error(
+        tr("Could not return to the target app. Select it and try again."),
+      );
+    }
+  }
   if (windows) clearStaleBarFocus();
 }
 function clearStaleBarFocus() {
@@ -2892,9 +2906,10 @@ else
     if (windows) bar.setContentProtection(true);
     visibility = new Visibility(bar);
     position(compact.height);
-    if (process.platform === "win32")
+    if (windows || mac)
       stopActiveWatch = watchActiveWindow(bar, () => {
-        previous = driver.active();
+        const active = driver.active();
+        if (!mac || active) previous = active;
       });
     const toggle = () => {
       if (bar.isFocused()) {

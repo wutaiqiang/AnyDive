@@ -7,10 +7,16 @@ const delivered = [];
 const functions = {
   objc_getClass: (name) => name,
   sel_registerName: (name) => name,
-  objc_msgSend: (receiver, name) => {
+  objc_msgSend: (receiver, name, value) => {
     if (name === "sharedWorkspace") return "workspace";
     if (name === "frontmostApplication") return front;
     if (name === "processIdentifier") return receiver;
+    if (name === "runningApplicationWithProcessIdentifier:") return value;
+    if (name === "activateWithOptions:") {
+      assert.equal(value, 2);
+      front = receiver;
+      return true;
+    }
     assert.fail(name);
   },
   CGEventCreateKeyboardEvent: (_, key, down) => ({ key, down }),
@@ -33,6 +39,18 @@ require.cache[koffi] = {
   },
 };
 const driver = require("../app/native");
+
+test("Mac window focus restoration remembers external apps and rejects AnyDive itself", () => {
+  front = 41;
+  assert.equal(driver.active(), 41);
+  front = process.pid;
+  assert.equal(driver.active(), null);
+  assert.equal(driver.focus(41), true);
+  assert.equal(driver.active(), 41);
+  for (const target of [process.pid, null, 0, -1, NaN])
+    assert.equal(driver.focus(target), false);
+  assert.equal(driver.active(), 41);
+});
 
 test("Mac Escape targets the same foreground process for both events, then follows focus", () => {
   front = 41;
