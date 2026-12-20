@@ -8,7 +8,7 @@ class NarrationPlayback {
   }
   get blocksMicrophone() {
     return (
-      (!!this.pending && !this.pending.echoControlled) ||
+      (this.pending?.started && !this.pending.echoControlled) ||
       performance.now() < this.quietUntil
     );
   }
@@ -28,10 +28,12 @@ class NarrationPlayback {
       const finish = (error) => {
         if (this.pending?.id !== id) return;
         const echoControlled = this.pending.echoControlled;
+        const started = this.pending.started;
         this.pending = null;
         clearTimeout(timer);
         signal.removeEventListener("abort", abort);
-        if (!echoControlled) this.quietUntil = performance.now() + 350;
+        if (started && !echoControlled)
+          this.quietUntil = performance.now() + 350;
         this.send({ id, stop: true });
         if (error) reject(error);
         else resolve();
@@ -40,7 +42,7 @@ class NarrationPlayback {
         () => finish(Error("Speech playback timed out.")),
         (samples.length / sampleRate) * 1000 + 15000,
       );
-      this.pending = { id, finish, echoControlled: false };
+      this.pending = { id, finish, started: false, echoControlled: false };
       signal.addEventListener("abort", abort, { once: true });
       try {
         this.send({ id, samples, sampleRate });
@@ -52,6 +54,7 @@ class NarrationPlayback {
   receive(value) {
     if (!this.pending || value?.id !== this.pending.id) return false;
     if (value.state === "playing") {
+      this.pending.started = true;
       this.pending.echoControlled = value.echoControlled === true;
       if (this.pending.echoControlled) this.quietUntil = 0;
     } else if (value.state === "ended") this.pending.finish();

@@ -9,7 +9,7 @@ test("echo-controlled playback keeps microphone forwarding open; missing AEC sta
   const playback = new NarrationPlayback((value) => sent.push(value));
   const controller = new AbortController();
   const pending = playback.play(audio, controller.signal);
-  assert.equal(playback.blocksMicrophone, true);
+  assert.equal(playback.blocksMicrophone, false); // connection has no sound yet
   playback.receive({ id: 1, state: "playing", echoControlled: true });
   assert.equal(playback.blocksMicrophone, false);
   controller.abort();
@@ -23,6 +23,22 @@ test("echo-controlled playback keeps microphone forwarding open; missing AEC sta
   playback.receive({ id: 2, state: "ended" });
   await next;
   assert.equal(playback.blocksMicrophone, true); // acoustic tail
+});
+
+test("answering before the first audio packet cancels narration without dropping the microphone preroll", async () => {
+  const sent = [];
+  const playback = new NarrationPlayback((value) => sent.push(value));
+  const controller = new AbortController();
+  const waiting = playback.play(audio, controller.signal);
+  assert.equal(playback.blocksMicrophone, false);
+  controller.abort();
+  await assert.rejects(waiting, { name: "AbortError" });
+  assert.equal(playback.blocksMicrophone, false);
+  assert.equal(
+    playback.receive({ id: 1, state: "playing", echoControlled: true }),
+    false,
+  );
+  assert.deepEqual(sent.at(-1), { id: 1, stop: true });
 });
 
 test("stalled or malformed playback cannot leave narration stuck", async (t) => {

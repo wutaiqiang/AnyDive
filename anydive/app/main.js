@@ -621,7 +621,8 @@ let speechQuietUntil = 0,
   readingSequence = 0;
 function readReply(message) {
   if (dictation?.active || dictation?.committed || dictation?.pending) return;
-  dictation?.invalidate(false);
+  // Keep the capture preroll and in-flight VAD frames: the user may already
+  // be starting an answer while the first sentence is being synthesized.
   const reading = ++readingSequence;
   narrator.engine =
     mac && config.voiceOutput !== "system" ? "sherpa" : "system";

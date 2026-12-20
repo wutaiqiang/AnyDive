@@ -107,6 +107,7 @@ class VoicePlayback {
       if (id === this.latest) {
         this.current = null;
         this.stop();
+        if (this.microphone()?.readyState !== "live") this.close();
       }
       return;
     }
@@ -145,6 +146,7 @@ class VoicePlayback {
           this.stop();
           this.current = null;
           this.report({ id, state: "ended" });
+          if (this.microphone()?.readyState !== "live") this.close();
         }, 250);
       };
       source.start();
