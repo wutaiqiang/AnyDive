@@ -362,6 +362,12 @@ const simplifiedChinese = {
     "开启语音输入后，会自动朗读模型的追问。",
   "Reading voice": "朗读声音",
   "Mac system voice": "Mac 系统声音",
+  "Mac system voice · Automatically matches Chinese or English replies":
+    "Mac 系统声音 · 自动匹配中文或英文回复",
+  "No Chinese system voice is installed. Add a Chinese voice in the speech settings under System Settings → Accessibility, then try again.":
+    "未找到已安装的中文系统声音。请在「系统设置 → 辅助功能」的朗读设置中添加中文声音，然后重试。",
+  "No matching system voice is installed. Add a voice for this language in the speech settings under System Settings → Accessibility, then try again.":
+    "未找到匹配的系统声音。请在「系统设置 → 辅助功能」的朗读设置中添加对应语言的声音，然后重试。",
   "Reading speed": "朗读语速",
   "With Apple voice input active, speak to interrupt a question and answer. If echo cancellation is unavailable, listening resumes after playback.":
     "开启 Apple 语音输入后，可直接开口打断朗读并回答。若设备未提供回声消除，读完后恢复监听。",

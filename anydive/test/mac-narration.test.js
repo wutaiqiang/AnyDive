@@ -2,7 +2,15 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
-const { decodeWave, speechRate, synthesize } = require("../app/mac-narration");
+const {
+  decodeWave,
+  speechRate,
+  synthesize,
+  parseVoices,
+  narrationLanguage,
+  selectVoice,
+  listVoices,
+} = require("../app/mac-narration");
 const { Narrator } = require("../app/narrator");
 
 function wave() {
@@ -23,7 +31,15 @@ function wave() {
   data.writeInt16LE(-16384, 46);
   return data;
 }
-function fixture() {
+const installedVoices = [
+  "Samantha          en_US    # Hello! My name is Samantha.",
+  "Eddy (Chinese (China mainland)) zh_CN # 你好！",
+  "Tingting          zh_CN    # 你好！我叫婷婷。",
+  "Tingting (Enhanced) zh_CN   # 你好！",
+  "Meijia            zh_TW    # 你好！",
+  "Sinji             zh_HK    # 你好！",
+].join("\n");
+function fixture(voices = installedVoices) {
   const calls = [];
   const spawn = (file, args) => {
     const child = new EventEmitter();
@@ -34,6 +50,15 @@ function fixture() {
       call.killed = true;
       queueMicrotask(() => child.emit("close", 1));
     };
+    if (args[1] === "?") {
+      child.stdout = new EventEmitter();
+      child.stdout.setEncoding = () => {};
+      queueMicrotask(() => {
+        child.stdout.emit("data", voices);
+        child.emit("close", call.killed ? 1 : 0);
+      });
+      return child;
+    }
     child.stdin.end = (text) => {
       call.text = text;
       fs.writeFileSync(call.output, wave(), { mode: 0o600 });
@@ -52,12 +77,14 @@ test("Mac system synthesis produces private PCM audio at the selected rate witho
     1.5,
     new AbortController().signal,
     f.spawn,
+    { name: "Tingting (Enhanced)", locale: "zh-CN" },
   );
   assert.equal(audio.sampleRate, 24000);
   assert.equal(audio.samples[0], 0.5);
   assert.equal(audio.samples[1], -0.5);
   assert.equal(f.calls[0].file, "/usr/bin/say");
   assert.equal(f.calls[0].args.at(-1), "263");
+  assert.deepEqual(f.calls[0].args.slice(0, 2), ["-v", "Tingting (Enhanced)"]);
   assert(!f.calls[0].args.join(" ").includes("你好"));
   assert(!f.calls[0].text.includes("[["));
   assert.equal(fs.existsSync(f.calls[0].output), false);
@@ -102,5 +129,102 @@ test("speaking during system narration aborts playback and all prefetched senten
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(count, 1);
   assert.equal(narrator.speaking, false);
-  assert(f.calls.every((call) => !fs.existsSync(call.output)));
+  assert(
+    f.calls
+      .filter((call) => call.args.includes("-o"))
+      .every((call) => !fs.existsSync(call.output)),
+  );
+});
+
+test("voice discovery parses names with spaces and language labels without reading sample text", async () => {
+  const f = fixture();
+  const voices = await listVoices(new AbortController().signal, f.spawn);
+  assert.equal(voices.length, 6);
+  assert.deepEqual(voices[1], {
+    name: "Eddy (Chinese (China mainland))",
+    locale: "zh-CN",
+  });
+  assert.deepEqual(voices[3], { name: "Tingting (Enhanced)", locale: "zh-CN" });
+  assert.deepEqual(f.calls[0].args, ["-v", "?"]);
+  assert.equal(f.calls[0].text, undefined);
+});
+
+test("Chinese narration chooses an installed Mandarin voice even when macOS defaults to English", () => {
+  const voices = parseVoices(installedVoices);
+  assert.equal(
+    narrationLanguage("这位作者的论文可以按 Year 筛选，你想选哪种？", "en-US"),
+    "zh-CN",
+  );
+  assert.equal(selectVoice(voices, "zh-CN").name, "Tingting (Enhanced)");
+  assert.equal(selectVoice(voices, "zh-TW").name, "Meijia");
+  assert.equal(selectVoice(voices, "zh-HK").name, "Sinji");
+  assert.equal(narrationLanguage("你想用哪種方式？", "zh-TW"), "zh-TW");
+  assert.equal(
+    narrationLanguage("Which papers should I open?", "zh-CN"),
+    "en-US",
+  );
+  assert.equal(narrationLanguage("論文を開きますか？", "zh-CN"), "ja-JP");
+  assert.equal(narrationLanguage("논문을 열까요？", "zh-CN"), "ko-KR");
+  assert.equal(selectVoice(voices, "en-US").name, "Samantha");
+  assert.equal(
+    selectVoice(
+      voices.filter((v) => ["en-US", "zh-HK"].includes(v.locale)),
+      "zh-CN",
+    ),
+    undefined,
+  );
+});
+
+test("long mixed replies keep one Chinese voice across chunks and refresh voice discovery", async () => {
+  const f = fixture();
+  const reports = [];
+  const narrator = new Narrator(f.spawn, "darwin", async () => {});
+  await narrator.say("你想用哪种方式？" + "English title. ".repeat(30), 1.25, {
+    language: "en-US",
+    onVoice: (value) => reports.push(value),
+  });
+  const synthesized = f.calls.filter((call) => call.args.includes("-o"));
+  assert(synthesized.length > 1);
+  assert(synthesized.every((call) => call.args[1] === "Tingting (Enhanced)"));
+  assert.deepEqual(reports, [{ locale: "zh-CN", supported: true }]);
+  await narrator.say("What next?", 1.25, { language: "zh-CN" });
+  assert.equal(f.calls.filter((call) => call.args[1] === "?").length, 1);
+  assert.equal(f.calls.at(-1).args[1], "Samantha");
+  narrator.voicesAt = 0;
+  await narrator.say("现在继续。", 1.25);
+  assert.equal(f.calls.filter((call) => call.args[1] === "?").length, 2);
+});
+
+test("missing Chinese voice never falls back to English and can be retried after installing it", async () => {
+  const f = fixture("Samantha en_US # Hello.");
+  const narrator = new Narrator(f.spawn, "darwin", assert.fail);
+  const reports = [];
+  await assert.rejects(
+    narrator.say("你好。", 1.25, { onVoice: (value) => reports.push(value) }),
+    {
+      code: "SPEECH_VOICE_MISSING",
+      locale: "zh-CN",
+    },
+  );
+  assert.deepEqual(reports, [{ locale: "zh-CN", supported: false }]);
+  assert.equal(narrator.speaking, false);
+  assert.equal(f.calls.length, 1);
+  narrator.spawn = fixture().spawn;
+  let played = false;
+  narrator.playback = async () => {
+    played = true;
+  };
+  await narrator.say("你好。", 1.25);
+  assert(played);
+});
+
+test("interrupting while voices are being discovered cannot start stale playback", async () => {
+  const f = fixture();
+  const narrator = new Narrator(f.spawn, "darwin", assert.fail);
+  const reading = narrator.say("请选 A 或 B。", 1.25);
+  narrator.stop();
+  await reading;
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].killed, true);
+  assert.equal(narrator.speaking, false);
 });

@@ -909,11 +909,12 @@ test("informational answers appear before narration and ordinary action results 
   f.harness.setConfig({ provider: "deepseek", speechRate: 1.75 });
   await f.providerVoice();
   const spoken = [];
-  f.harness.narrator.say = async (text, rate) => {
+  f.harness.narrator.say = async (text, rate, options) => {
     assert(
       f.events.some(([name, value]) => name === "status" && value === text),
     );
     spoken.push({ text, rate });
+    assert.equal(options.language, "zh-CN");
   };
   const client = f.harness.connect("test-key");
   client.done("这是根据当前页面的解释。", { kind: "answer" });
@@ -922,6 +923,33 @@ test("informational answers appear before narration and ordinary action results 
   client.done("网页已打开。", { kind: "result" });
   await new Promise(setImmediate);
   assert.equal(spoken.length, 1);
+  f.harness.stop();
+});
+
+test("missing Chinese narration voice explains the remedy without replacing the model answer", async () => {
+  const f = desktop("macos");
+  f.harness.nativeIdle();
+  f.harness.setConfig({ provider: "deepseek" });
+  await f.providerVoice();
+  f.harness.narrator.say = async () => {
+    throw Object.assign(Error("missing"), {
+      code: "SPEECH_VOICE_MISSING",
+      locale: "zh-CN",
+    });
+  };
+  const client = f.harness.connect("test-key");
+  const reply = "这位作者主要研究量化与模型压缩。";
+  client.done(reply, { kind: "answer" });
+  await new Promise(setImmediate);
+  assert(
+    f.events.some(
+      ([name, value]) =>
+        name === "status" &&
+        value.startsWith(reply) &&
+        /Chinese system voice|中文系统声音/.test(value),
+    ),
+  );
+  assert.equal(f.harness.state().voice, true);
   f.harness.stop();
 });
 

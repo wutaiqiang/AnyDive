@@ -2,6 +2,88 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const os = require("node:os");
 
+function parseVoices(output) {
+  return output.split(/\r?\n/).flatMap((line) => {
+    // Voice names may contain spaces and a parenthesized language/quality.
+    const match = line.match(/^(.+?)\s+([a-z]{2,3}_[A-Za-z0-9_]+)\s+#/);
+    return match
+      ? [{ name: match[1].trim(), locale: match[2].replaceAll("_", "-") }]
+      : [];
+  });
+}
+
+function narrationLanguage(text, preferred = "auto") {
+  const locale = preferred.replaceAll("_", "-");
+  if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text)) return "ja-JP";
+  if (/\p{Script=Hangul}/u.test(text)) return "ko-KR";
+  if (/\p{Script=Han}/u.test(text))
+    return /^zh(?:-|$)/.test(locale) ? locale : "zh-CN";
+  // An English sentence in a Chinese conversation still needs an English voice.
+  if (locale === "auto" || /^zh(?:-|$)/.test(locale)) return "en-US";
+  return locale;
+}
+
+function selectVoice(voices, locale) {
+  const language = locale.split("-")[0];
+  const match = voices.filter((voice) => {
+    if (voice.locale === locale) return true;
+    if (voice.locale.split("-")[0] !== language) return false;
+    // Cantonese and Mandarin are distinct: do not silently swap dialects.
+    return (
+      language !== "zh" || (locale !== "zh-HK" && voice.locale !== "zh-HK")
+    );
+  });
+  const score = (voice) =>
+    (voice.locale === locale ? 100 : 0) +
+    (/\bPremium\b/i.test(voice.name)
+      ? 20
+      : /\bEnhanced\b/i.test(voice.name)
+        ? 10
+        : 0) +
+    (/^(Tingting|Meijia|Sinji|Samantha)(?:\s|$)/.test(voice.name) ? 5 : 0);
+  return match.sort((a, b) => score(b) - score(a))[0];
+}
+
+function listVoices(signal, spawn = require("node:child_process").spawn) {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const child = spawn("/usr/bin/say", ["-v", "?"], {
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    let output = "";
+    const abort = () => child.kill();
+    const finish = (error) => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", abort);
+      if (signal.aborted) reject(signal.reason);
+      else if (error) reject(error);
+      else resolve(parseVoices(output));
+    };
+    const timer = setTimeout(() => {
+      child.kill();
+      finish(Error("System speech voice discovery timed out."));
+    }, 5000);
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (data) => {
+      output += data;
+      if (output.length > 256 * 1024) {
+        child.kill();
+        finish(Error("Invalid system speech voice list."));
+      }
+    });
+    child.once("error", () =>
+      finish(Error("System speech voice discovery failed.")),
+    );
+    child.once("close", (code) =>
+      finish(
+        code === 0 ? null : Error("System speech voice discovery failed."),
+      ),
+    );
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) abort();
+  });
+}
+
 function speechRate(value) {
   return typeof value === "number" && Number.isFinite(value)
     ? Math.round(Math.min(2, Math.max(0.75, value)) * 100) / 100
@@ -82,6 +164,7 @@ async function synthesize(
   rate,
   signal,
   spawn = require("node:child_process").spawn,
+  voice,
 ) {
   signal.throwIfAborted();
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "anydive-speech-"));
@@ -92,6 +175,7 @@ async function synthesize(
       const child = spawn(
         "/usr/bin/say",
         [
+          ...(voice ? ["-v", voice.name] : []),
           "-o",
           output,
           "--file-format=WAVE",
@@ -132,4 +216,13 @@ async function synthesize(
   }
 }
 
-module.exports = { speechRate, chunks, decodeWave, synthesize };
+module.exports = {
+  speechRate,
+  chunks,
+  decodeWave,
+  synthesize,
+  parseVoices,
+  narrationLanguage,
+  selectVoice,
+  listVoices,
+};

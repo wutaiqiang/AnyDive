@@ -49,9 +49,18 @@ app
     const narrator = new Narrator(undefined, "darwin", async (audio) => {
       systemAudio = audio;
     });
+    const languages = [];
+    const options = {
+      language: "en-US",
+      onVoice: ({ locale, supported }) => {
+        if (!supported) throw Error("Required system speech voice is missing");
+        languages.push(locale);
+      },
+    };
     await narrator.say(
       "AnyDive is reading a model question while the microphone keeps listening.",
       1.5,
+      options,
     );
     if (
       !systemAudio ||
@@ -59,6 +68,22 @@ app
       !systemAudio.samples.some((value) => Math.abs(value) > 0.001)
     )
       throw Error("Mac system speech did not produce usable PCM audio");
+    // Use Chinese PCM for the actual playback/continuous-mic check. An English
+    // system default must not decide the language of a Chinese model reply.
+    systemAudio = null;
+    await narrator.say(
+      "你想按年份筛选论文，还是打开 Google Scholar 搜索结果？请告诉我你的选择。",
+      1.5,
+      options,
+    );
+    if (
+      languages[0] !== "en-US" ||
+      !["zh-CN", "zh-TW"].includes(languages[1]) ||
+      !systemAudio ||
+      systemAudio.samples.length < 24000 ||
+      !systemAudio.samples.some((value) => Math.abs(value) > 0.001)
+    )
+      throw Error("Chinese system speech did not produce usable PCM audio");
     session.defaultSession.setPermissionRequestHandler(
       (contents, permission, callback) =>
         callback(contents === window?.webContents && permission === "media"),
@@ -140,6 +165,7 @@ app
         ...result,
         sandboxedIPC: true,
         systemSpeech: true,
+        systemSpeechLanguages: languages,
         speechRate: 1.5,
       }),
     );

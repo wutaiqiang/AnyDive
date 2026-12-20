@@ -72,12 +72,18 @@ test("voice diagnostics retain playback mode and interruption but never audio or
   d.record("voice-playback", {
     state: "playing",
     echoControlled: true,
+    locale: "zh-CN",
+    supported: true,
+    voiceName: "private voice name",
     audio: [1, 2, 3],
     transcript: "private words",
   });
   d.record("voice-playback", { state: "cancelled", interrupted: true });
   const report = unpack(d);
   assert.equal(report.records[0].echoControlled, true);
+  assert.equal(report.records[0].locale, "zh-CN");
+  assert.equal(report.records[0].supported, true);
+  assert.equal(report.records[0].voiceName, undefined);
   assert.equal(report.records[1].interrupted, true);
   assert(!JSON.stringify(report).includes("private words"));
   assert.equal(report.records[0].audio, undefined);

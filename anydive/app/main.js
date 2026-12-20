@@ -664,12 +664,27 @@ function readReply(message, answer = false) {
         method: "system",
         speedPercent: Math.round(rate * 100),
       });
-      return narrator.say(message, rate);
+      return narrator.say(message, rate, {
+        language: macSpeechLanguage(config),
+        onVoice: ({ locale, supported }) =>
+          diagnose("voice-playback", {
+            state: supported ? "ready" : "missing",
+            method: "system",
+            locale,
+            supported,
+          }),
+      });
     })
-    .catch(() => {
+    .catch((error) => {
       if (reading !== readingSequence) return;
       diagnose("error", { stage: "narrator", state: "failed" });
-      status(tr("Could not read the reply aloud. You can read it on screen."));
+      const missing = error?.code === "SPEECH_VOICE_MISSING";
+      const note = missing
+        ? /^zh(?:-|$)/.test(error.locale)
+          ? "No Chinese system voice is installed. Add a Chinese voice in the speech settings under System Settings → Accessibility, then try again."
+          : "No matching system voice is installed. Add a voice for this language in the speech settings under System Settings → Accessibility, then try again."
+        : "Could not read the reply aloud. You can read it on screen.";
+      status(`${message}\n\n${tr(note)}`);
     })
     .finally(() => {
       if (reading !== readingSequence) return;

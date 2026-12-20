@@ -26,10 +26,10 @@ class Narrator {
     if (old && old.exitCode === null) old.kill();
     this.complete?.();
   }
-  say(text, rate) {
+  say(text, rate, options = {}) {
     this.stop();
     if (typeof text !== "string" || !text.trim()) return;
-    if (!this.directOutput) return this.sayThroughPlayback(text, rate);
+    if (!this.directOutput) return this.sayThroughPlayback(text, rate, options);
     const executable = this.windows
       ? require("node:path").win32.join(
           process.env.SystemRoot || "C:\\Windows",
@@ -73,18 +73,46 @@ class Narrator {
     child.stdin.end(text.slice(0, 3000).replace(/[\[\]]/g, " "));
     return finished;
   }
-  async sayThroughPlayback(text, rate) {
-    const { chunks, synthesize } = require("./mac-narration");
+  async sayThroughPlayback(text, rate, options) {
+    const {
+      chunks,
+      synthesize,
+      narrationLanguage,
+      selectVoice,
+      listVoices,
+    } = require("./mac-narration");
     const controller = (this.synthesis = new AbortController());
     const { signal } = controller;
     const parts = chunks(text.slice(0, 3000));
+    let voice;
     const prepare = (part) => {
-      const pending = synthesize(part, rate, signal, this.spawn);
+      const pending = synthesize(part, rate, signal, this.spawn, voice);
       // Prefetch the next sentence while the current one is playing.
       pending.catch(() => {});
       return pending;
     };
     try {
+      const language = narrationLanguage(text, options.language);
+      if (!this.voices || Date.now() - this.voicesAt > 60000) {
+        const voices = await listVoices(signal, this.spawn);
+        signal.throwIfAborted();
+        this.voices = voices;
+        this.voicesAt = Date.now();
+      }
+      voice = selectVoice(this.voices, language);
+      options.onVoice?.({
+        locale: voice?.locale || language,
+        supported: !!voice,
+      });
+      if (!voice) {
+        // Refresh on the next attempt so a newly downloaded voice works at once.
+        this.voices = null;
+        const error = Error("No installed system voice matches this reply.");
+        error.code = "SPEECH_VOICE_MISSING";
+        error.locale = language;
+        throw error;
+      }
+      signal.throwIfAborted();
       let next = parts.length ? prepare(parts[0]) : null;
       for (let i = 0; i < parts.length; i++) {
         const audio = await next;
