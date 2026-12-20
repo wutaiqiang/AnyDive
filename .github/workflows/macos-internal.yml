@@ -37,6 +37,9 @@ jobs:
       - name: Package and verify ad hoc signed app
         env:
           ANYDIVE_INTERNAL_BUILD: '1'
+          ANYDIVE_DIAGNOSTICS_UPLOAD: ${{ vars.ANYDIVE_DIAGNOSTICS_UPLOAD }}
+          ANYDIVE_DIAGNOSTICS_REPOSITORY: ${{ vars.ANYDIVE_DIAGNOSTICS_REPOSITORY }}
+          ANYDIVE_DIAGNOSTICS_REPOSITORY_ID: ${{ vars.ANYDIVE_DIAGNOSTICS_REPOSITORY_ID }}
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
           EXPECTED_ARCH: ${{ matrix.arch }}
         run: |

@@ -136,6 +136,7 @@ function desktop(
       setBusy() { busy = true; },
       setConfig(prefs) { Object.assign(config, prefs); },
       setDiagnostics(sink) { diagnostics = sink; },
+      setDiagnosticUpload(sink) { diagnosticUpload = sink; },
       drain: () => dictation?.serial,
       state: () => ({busy, voice, epoch}),
     };
@@ -240,6 +241,35 @@ test("production diagnostic export is disabled and other renderer frames cannot 
   });
   assert.equal(records.length, 1);
   assert.equal(JSON.stringify(records).includes("secret"), false);
+});
+
+test("only the main settings frame can enable diagnostic uploads and unavailable builds reject the action", async () => {
+  const f = desktop();
+  f.harness.nativeIdle();
+  f.harness.setDiagnostics({ enabled: true });
+  await assert.rejects(f.invoke("diagnostics", "upload-connect"), /disabled/);
+  let connections = 0;
+  f.harness.setDiagnosticUpload({
+    enabled: true,
+    connect() {
+      connections++;
+      return { phase: "authorizing" };
+    },
+  });
+  await assert.rejects(
+    f.invoke("diagnostics", "upload-connect", { sender: {}, senderFrame: {} }),
+    /Unavailable/,
+  );
+  assert.equal(connections, 0);
+  assert.equal(
+    (await f.invoke("diagnostics", "upload-connect")).phase,
+    "authorizing",
+  );
+  assert.equal(connections, 1);
+  await assert.rejects(
+    f.invoke("diagnostics", { upload: "SECRET" }),
+    /Unknown/,
+  );
 });
 
 test("external input methods and missing macOS menus remain text-only", () => {

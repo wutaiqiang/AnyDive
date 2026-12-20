@@ -423,6 +423,9 @@ async function media(kind, arg) {
 }
 anydive.on("ui", async (name, data) => {
   switch (name) {
+    case "diagnosticUpload":
+      renderDiagnosticUpload(data);
+      break;
     case "voiceTest":
       speechTestEvent(data);
       break;

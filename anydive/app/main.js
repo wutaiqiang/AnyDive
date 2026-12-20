@@ -40,8 +40,12 @@ applyEnvironment(process.env);
 useExistingStorage(app);
 const { buildInfo } = require("./build-info");
 let diagnostics;
+let diagnosticUpload;
 let diagnosticAudioSeen = false;
-const diagnose = (event, values) => diagnostics?.record(event, values);
+const diagnose = (event, values) => {
+  diagnostics?.record(event, values);
+  diagnosticUpload?.changed(event);
+};
 const diagnosticError = (stage, error) =>
   diagnose("error", {
     stage,
@@ -403,7 +407,10 @@ function settings() {
   const speech = configuredSpeech(config);
   return {
     version: app.getVersion(),
-    diagnostics: diagnostics?.info() || { enabled: false },
+    diagnostics: {
+      ...(diagnostics?.info() || { enabled: false }),
+      upload: diagnosticUpload?.status() || { enabled: false },
+    },
     selectedWindow: scope?.target?.name || "",
     dryRun: previewing(),
     ...visionSettings(),
@@ -1581,6 +1588,25 @@ ipcMain.handle("diagnosticEvent", (event, value) => {
 ipcMain.handle("diagnostics", async (event, action) => {
   checkBar(event);
   if (!diagnostics?.enabled) throw Error("Internal diagnostics are disabled.");
+  if (typeof action !== "string") throw Error("Unknown diagnostic action.");
+  if (action.startsWith("upload-")) {
+    if (!diagnosticUpload?.enabled)
+      throw Error("Diagnostic upload is disabled.");
+    if (action === "upload-connect") return diagnosticUpload.connect();
+    if (action === "upload-pause") return diagnosticUpload.pause(true);
+    if (action === "upload-resume") return diagnosticUpload.pause(false);
+    if (action === "upload-disconnect") return diagnosticUpload.disconnect();
+    if (action === "upload-status") return diagnosticUpload.status();
+    if (action === "upload-browser") {
+      const code = diagnosticUpload.status().code;
+      if (/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code)) {
+        clipboard.writeText(code);
+        await shell.openExternal("https://github.com/login/device");
+      }
+      return diagnosticUpload.status();
+    }
+    throw Error("Unknown diagnostic action.");
+  }
   if (action === "open") {
     if (await shell.openPath(diagnostics.directory))
       throw Error("Local diagnostics are unavailable.");
@@ -2614,6 +2640,28 @@ else
       version: app.getVersion(),
       osVersion: process.getSystemVersion?.() || require("node:os").release(),
     });
+    if (buildInfo.upload && process.platform === "darwin") {
+      const directory = path.join(diagnostics.directory, "upload");
+      diagnosticUpload =
+        new (require("./diagnostics-upload").DiagnosticUploader)({
+          directory,
+          build: buildInfo,
+          diagnostics,
+          client: require("./diagnostics-github").createGitHubClient({
+            executable: path.join(process.resourcesPath, "gh"),
+            directory: path.join(directory, "github"),
+          }),
+          onChange: (state) => ui("diagnosticUpload", state),
+          onCode: (code) => {
+            try {
+              clipboard.writeText(code);
+            } catch {}
+            void shell
+              .openExternal("https://github.com/login/device")
+              .catch(() => {});
+          },
+        });
+    }
     diagnose("start", {
       stage: "startup",
       tag: buildInfo.tag,
@@ -2721,6 +2769,7 @@ else
   });
 app.on("will-quit", () => {
   diagnose("quit");
+  diagnosticUpload?.dispose();
   cleanup();
   globalShortcut.unregisterAll();
 });

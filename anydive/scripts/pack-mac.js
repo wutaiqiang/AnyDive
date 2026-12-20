@@ -68,12 +68,28 @@ for (const file of [
   bundle,
   path.join(bundle, "Contents/Resources/Screen.dylib"),
   path.join(bundle, "Contents/Resources/Speech.dylib"),
+  ...(require("./build-info").buildInfo().upload
+    ? [path.join(bundle, "Contents/Resources/gh")]
+    : []),
 ]) {
   execFileSync("codesign", ["--verify", "--deep", "--strict", file]);
   if (identity && !signing(file).includes("Authority=" + identity.name))
     throw Error("Unexpected signing identity.");
 }
 if (identity) fs.writeFileSync(pin, identity.sha + "\n");
+if (require("./build-info").buildInfo().upload) {
+  const helperVersion = execFileSync(
+    path.join(bundle, "Contents/Resources/gh"),
+    ["--version"],
+    { encoding: "utf8" },
+  );
+  if (
+    !helperVersion.startsWith(
+      "gh version " + require("./diagnostics-helper").version + " ",
+    )
+  )
+    throw Error("Unexpected GitHub CLI helper version.");
+}
 if (process.argv.includes("--zip"))
   execFileSync("ditto", [
     "-c",

@@ -1,0 +1,514 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { EventEmitter } = require("node:events");
+const { PassThrough } = require("node:stream");
+const { gzipSync, gunzipSync } = require("node:zlib");
+const { createDiagnostics, sanitizeBundle } = require("../app/diagnostics");
+const {
+  DiagnosticUploader,
+  digest,
+  blobSha,
+  maxReports,
+} = require("../app/diagnostics-upload");
+const {
+  DiagnosticFailure,
+  helperEnvironment,
+  deviceCode,
+  apiResponse,
+  createGitHubClient,
+} = require("../app/diagnostics-github");
+const { normalizeBuild } = require("../app/build-info");
+const { buildInfo } = require("../scripts/build-info");
+
+const build = normalizeBuild({
+  channel: "internal",
+  upload: true,
+  uploadRepository: "example/private-logs",
+  uploadRepositoryId: 123,
+});
+function fixture(t, options = {}) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "anydive-upload-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  let clock = Date.now();
+  const files = new Map(),
+    calls = [],
+    timers = new Set(),
+    codes = [];
+  const repository = {
+    id: 123,
+    full_name: "example/private-logs",
+    private: true,
+    permissions: { push: true },
+  };
+  const control = {
+    online: true,
+    authenticated: true,
+    lostResponse: false,
+    forgot: 0,
+    hook: null,
+  };
+  const client = {
+    ready: () => control.authenticated,
+    forget: () => {
+      control.forgot++;
+      control.authenticated = false;
+    },
+    async login({ onCode }) {
+      onCode("ABCD-1234");
+      control.authenticated = true;
+    },
+    async request(method, endpoint, body, signal) {
+      calls.push({ method, endpoint, body });
+      if (control.hook) await control.hook(method, endpoint, signal);
+      if (signal?.aborted) throw new DiagnosticFailure("cancelled");
+      if (!control.authenticated) throw new DiagnosticFailure("auth-required");
+      if (!control.online) throw new DiagnosticFailure("network");
+      if (endpoint === "repos/example/private-logs")
+        return { status: 200, data: repository };
+      const key = endpoint.replace("?ref=main", "");
+      if (method === "GET")
+        return files.has(key)
+          ? { status: 200, data: { sha: blobSha(files.get(key)) } }
+          : { status: 404 };
+      const buffer = Buffer.from(body.content, "base64");
+      files.set(key, buffer);
+      if (control.lostResponse) {
+        control.lostResponse = false;
+        throw new DiagnosticFailure("network");
+      }
+      return { status: 201, data: { content: { sha: blobSha(buffer) } } };
+    },
+  };
+  const diagnostics = createDiagnostics({
+    directory: path.join(directory, "logs"),
+    build,
+    version: "0.1.0",
+  });
+  diagnostics.record("start");
+  const args = {
+    directory: path.join(directory, "upload"),
+    build,
+    diagnostics,
+    client,
+    now: () => clock,
+    onCode: (code) => codes.push(code),
+    setTimer: (fn, ms) => {
+      const timer = { fn, ms };
+      timers.add(timer);
+      return timer;
+    },
+    clearTimer: (timer) => timers.delete(timer),
+    ...options,
+  };
+  let uploader = new DiagnosticUploader(args);
+  t.after(() => uploader.dispose());
+  return {
+    get uploader() {
+      return uploader;
+    },
+    directory,
+    args,
+    diagnostics,
+    client,
+    files,
+    calls,
+    repository,
+    control,
+    timers,
+    codes,
+    advance(ms = 60001) {
+      clock += ms;
+    },
+    async connect() {
+      uploader.connect();
+      await uploader.auth;
+    },
+    restart() {
+      uploader.dispose();
+      uploader = new DiagnosticUploader(args);
+      return uploader;
+    },
+    writes: () => calls.filter((c) => c.method === "PUT"),
+  };
+}
+
+test("production and incomplete destinations cannot create upload storage or use the network", async (t) => {
+  const f = fixture(t, {
+    build: normalizeBuild({ ...build, channel: "production" }),
+  });
+  assert.equal(f.uploader.enabled, false);
+  await f.connect();
+  await f.uploader.flush();
+  assert.equal(f.calls.length, 0);
+  assert.equal(fs.existsSync(f.args.directory), false);
+  for (const changes of [
+    { uploadRepositoryId: 0 },
+    { uploadRepository: "../secrets" },
+    { upload: false },
+  ])
+    assert.equal(normalizeBuild({ ...build, ...changes }).upload, false);
+  assert.equal(
+    buildInfo({
+      ANYDIVE_DIAGNOSTICS_UPLOAD: "1",
+      ANYDIVE_DIAGNOSTICS_REPOSITORY: "example/private-logs",
+      ANYDIVE_DIAGNOSTICS_REPOSITORY_ID: "123",
+    }).upload,
+    false,
+  );
+  assert.equal(
+    buildInfo({
+      ANYDIVE_INTERNAL_BUILD: "1",
+      ANYDIVE_DIAGNOSTICS_UPLOAD: "1",
+      ANYDIVE_DIAGNOSTICS_REPOSITORY: "example/private-logs",
+      ANYDIVE_DIAGNOSTICS_REPOSITORY_ID: "123",
+    }).upload,
+    true,
+  );
+});
+
+test("uploads require explicit connection, contain sanitized reports, and skip unchanged snapshots", async (t) => {
+  const f = fixture(t);
+  f.diagnostics.record("apple-error", {
+    key: "private-key",
+    text: "private-speech",
+    details: [
+      {
+        domain: "kAFAssistantErrorDomain",
+        code: 1101,
+        message: "private-message",
+      },
+    ],
+  });
+  await f.uploader.flush();
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.uploader.status().pending, 0);
+  await f.connect();
+  assert.deepEqual(f.codes, ["ABCD-1234"]);
+  assert.equal(f.uploader.status().code, "");
+  await f.uploader.flush();
+  assert.equal(f.writes().length, 1);
+  const text = gunzipSync([...f.files.values()][0]).toString();
+  for (const secret of [
+    "private-key",
+    "private-speech",
+    "private-message",
+    "ABCD-1234",
+    f.directory,
+  ])
+    assert.equal(text.includes(secret), false);
+  assert.deepEqual(JSON.parse(text).records[1].details, [
+    { domain: "kAFAssistantErrorDomain", code: 1101 },
+  ]);
+  assert.equal(f.uploader.status().pending, 0);
+  assert.ok(f.uploader.status().lastUpload > 0);
+  f.advance();
+  f.uploader.changed("settings");
+  await f.uploader.flush();
+  assert.equal(f.writes().length, 1);
+});
+
+test("privacy, immutable repository identity, and write access are checked before every write", async (t) => {
+  for (const change of [
+    { private: false },
+    { id: 456 },
+    { full_name: "other/private-logs" },
+    { permissions: { push: false } },
+    { archived: true },
+  ]) {
+    const f = fixture(t);
+    await f.connect();
+    Object.assign(f.repository, change);
+    await f.uploader.flush();
+    assert.equal(f.writes().length, 0);
+    assert.equal(
+      f.calls.filter((c) => c.endpoint.includes("/contents/")).length,
+      0,
+    );
+    assert.ok(
+      ["private-required", "access-denied"].includes(
+        f.uploader.status().problem,
+      ),
+    );
+  }
+});
+
+test("offline reports survive restarts, back off, and resume without another authorization", async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  f.control.online = false;
+  await f.uploader.flush();
+  assert.equal(f.uploader.status().pending, 1);
+  const count = f.calls.length;
+  await f.uploader.flush();
+  assert.equal(f.calls.length, count);
+  f.restart();
+  assert.equal(f.uploader.status().connected, true);
+  assert.equal(f.uploader.status().pending, 1);
+  f.control.online = true;
+  f.advance();
+  await f.uploader.flush();
+  assert.equal(f.writes().length, 1);
+  assert.equal(f.uploader.status().pending, 0);
+  assert.equal(f.codes.length, 1);
+});
+
+test("lost upload responses reconcile the content hash without duplicate commits", async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  f.control.lostResponse = true;
+  await f.uploader.flush();
+  assert.equal(f.uploader.status().pending, 1);
+  f.restart();
+  f.advance();
+  await f.uploader.flush();
+  assert.equal(f.writes().length, 1);
+  assert.equal(f.uploader.status().pending, 0);
+});
+
+test("the outbox is bounded and tampered reports never reach GitHub", async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  f.control.online = false;
+  for (let i = 0; i < 20; i++) {
+    f.diagnostics.record("voice-final", { count: i });
+    f.uploader.changed("voice-final");
+    f.advance(16 * 60000);
+    await f.uploader.flush();
+  }
+  assert.equal(f.uploader.status().pending, maxReports);
+  const outbox = path.join(f.args.directory, "outbox");
+  for (const file of fs.readdirSync(outbox)) fs.rmSync(path.join(outbox, file));
+  const report = JSON.parse(gunzipSync(f.diagnostics.bundle()));
+  report.key = "MUST-NOT-UPLOAD";
+  report.records[0].message = "MUST-NOT-UPLOAD";
+  const malicious = gzipSync(JSON.stringify(report));
+  fs.writeFileSync(
+    path.join(outbox, digest(malicious) + ".json.gz"),
+    malicious,
+  );
+  f.restart();
+  assert.equal(f.uploader.status().pending, 0);
+  assert.equal(fs.readdirSync(outbox).length, 0);
+  f.control.online = true;
+  f.advance(16 * 60000);
+  await f.uploader.flush();
+  assert.equal(
+    gunzipSync([...f.files.values()][0])
+      .toString()
+      .includes("MUST-NOT-UPLOAD"),
+    false,
+  );
+});
+
+test("pause persists, resume uploads backlog, and disconnect stops further requests", async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  f.uploader.pause(true);
+  f.restart();
+  const count = f.calls.length;
+  await f.uploader.flush();
+  assert.equal(f.calls.length, count);
+  f.uploader.pause(false);
+  await f.uploader.flush();
+  assert.equal(f.writes().length, 1);
+  await f.uploader.disconnect();
+  assert.equal(f.control.forgot, 1);
+  f.restart();
+  f.advance();
+  const lastCount = f.calls.length;
+  await f.uploader.flush();
+  assert.equal(f.calls.length, lastCount);
+  assert.equal(f.uploader.status().connected, false);
+});
+
+test("pausing while privacy verification is in flight prevents the subsequent write", async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  let release;
+  f.control.hook = () =>
+    new Promise((resolve) => {
+      release = resolve;
+    });
+  const pending = f.uploader.flush();
+  f.uploader.pause(true);
+  release();
+  await pending;
+  assert.equal(f.writes().length, 0);
+  assert.equal(f.uploader.status().phase, "paused");
+});
+
+test("cancelling a device login ignores its late result and clears the code", async (t) => {
+  const f = fixture(t);
+  let release;
+  f.client.login = ({ onCode }) => {
+    onCode("ABCD-1234");
+    return new Promise((resolve) => {
+      release = resolve;
+    });
+  };
+  f.uploader.connect();
+  assert.equal(f.uploader.status().code, "ABCD-1234");
+  const disconnected = f.uploader.disconnect();
+  release();
+  await disconnected;
+  assert.equal(f.uploader.status().code, "");
+  assert.equal(f.uploader.status().connected, false);
+  assert.equal(f.calls.length, 0);
+});
+
+test("a changed upload destination does not reuse consent", async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  f.args.build = normalizeBuild({ ...build, uploadRepositoryId: 456 });
+  f.restart();
+  await f.uploader.flush();
+  assert.equal(f.uploader.status().connected, false);
+  assert.equal(f.writes().length, 0);
+});
+
+test("report sanitization is deterministic, bounded, and removes arbitrary metadata", (t) => {
+  const f = fixture(t);
+  const report = JSON.parse(gunzipSync(f.diagnostics.bundle()));
+  report.build.token = "SECRET";
+  report.path = "SECRET";
+  report.records.push(null);
+  const result = sanitizeBundle(gzipSync(JSON.stringify(report)));
+  assert.equal(result.equals(sanitizeBundle(result)), true);
+  assert.equal(gunzipSync(result).toString().includes("SECRET"), false);
+  assert.throws(() => sanitizeBundle(gzipSync(Buffer.alloc(5 * 1024 * 1024))));
+});
+
+test("helper environment ignores ambient credentials, hosts, debug output, and shell customization", () => {
+  const env = helperEnvironment("/isolated/gh", {
+    HOME: "/home/user",
+    PATH: "/usr/bin",
+    GH_TOKEN: "SECRET",
+    GITHUB_TOKEN: "SECRET",
+    GH_DEBUG: "api",
+    GH_HOST: "evil.test",
+    GH_BROWSER: "command",
+    GH_CONFIG_DIR: "/other",
+    GH_FORCE_TTY: "1",
+    GH_REFRESH_LOG: "/leak",
+    GIT_CONFIG_GLOBAL: "/other",
+    BROWSER: "command",
+  });
+  assert.equal(env.HOME, "/home/user");
+  assert.equal(env.GH_HOST, "github.com");
+  assert.equal(env.GH_CONFIG_DIR, "/isolated/gh");
+  assert.equal(JSON.stringify(env).includes("SECRET"), false);
+  for (const name of [
+    "GH_DEBUG",
+    "GH_BROWSER",
+    "GH_FORCE_TTY",
+    "GH_REFRESH_LOG",
+    "GIT_CONFIG_GLOBAL",
+    "BROWSER",
+  ])
+    assert.equal(env[name], undefined);
+});
+
+test("only a one-time device code and bounded HTTP status are parsed from helper output", () => {
+  assert.equal(
+    deviceCode("! First copy your one-time code: ABCD-1234\nprivate output"),
+    "ABCD-1234",
+  );
+  assert.equal(deviceCode("token: ghp_SECRET https://evil.test/ABCD-1234"), "");
+  assert.deepEqual(
+    apiResponse(
+      'HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n{"private":true}',
+      "",
+      0,
+    ),
+    { status: 200, data: { private: true } },
+  );
+  assert.deepEqual(
+    apiResponse('{"message":"not found"}', "gh: Not Found (HTTP 404)", 1),
+    { status: 404, data: { message: "not found" } },
+  );
+  assert.throws(
+    () => apiResponse("secret", "private error", 1),
+    (error) => error.code === "network" && !error.message.includes("private"),
+  );
+});
+
+test("plaintext fallback credentials are deleted and unrelated CLI configuration is preserved", (t) => {
+  const f = fixture(t);
+  const config = path.join(f.directory, "helper");
+  fs.mkdirSync(config);
+  const sibling = path.join(f.directory, "unrelated-gh.yml");
+  fs.writeFileSync(sibling, "UNCHANGED");
+  const client = createGitHubClient({
+    executable: "/missing/gh",
+    directory: config,
+  });
+  fs.writeFileSync(
+    path.join(config, "hosts.yml"),
+    "github.com:\n    user: tester\n    oauth_token: SECRET\n",
+  );
+  assert.equal(client.ready(), false);
+  assert.equal(fs.existsSync(path.join(config, "hosts.yml")), false);
+  fs.writeFileSync(
+    path.join(config, "hosts.yml"),
+    "github.com:\n    user: tester\n    users:\n        tester: {}\n",
+  );
+  assert.equal(client.ready(), true);
+  client.forget();
+  assert.equal(fs.readFileSync(sibling, "utf8"), "UNCHANGED");
+});
+
+test("official helper login parses chunked codes, uses pipes, and refuses plaintext fallback", async (t) => {
+  for (const plaintext of [false, true]) {
+    const f = fixture(t);
+    const directory = path.join(f.directory, "auth-helper");
+    const codes = [];
+    const client = createGitHubClient({
+      executable: "/bundle/gh",
+      directory,
+      spawnProcess(executable, args, options) {
+        assert.equal(executable, "/bundle/gh");
+        assert.equal(args.includes("--insecure-storage"), false);
+        assert.deepEqual(options.stdio, ["pipe", "pipe", "pipe"]);
+        assert.equal(options.env.GH_CONFIG_DIR, directory);
+        const child = new EventEmitter();
+        child.stdout = new PassThrough();
+        child.stderr = new PassThrough();
+        child.stdin = new PassThrough();
+        child.kill = () => child.emit("close", 1);
+        setImmediate(() => {
+          child.stderr.write("! First copy your one-time code: ABCD-");
+          child.stderr.write(
+            "1234\nOpen this URL to continue in your web browser: https://github.com/login/device\n",
+          );
+          fs.writeFileSync(
+            path.join(directory, "hosts.yml"),
+            "github.com:\n    user: tester\n" +
+              (plaintext ? "    oauth_token: SECRET\n" : ""),
+          );
+          if (plaintext)
+            child.stderr.write(
+              "! Authentication credentials saved in plain text\n",
+            );
+          child.emit("close", 0);
+        });
+        return child;
+      },
+    });
+    const login = client.login({ onCode: (code) => codes.push(code) });
+    if (plaintext) {
+      await assert.rejects(
+        login,
+        (error) =>
+          error.code === "secure-storage" && !error.message.includes("SECRET"),
+      );
+      assert.equal(fs.existsSync(directory), false);
+    } else {
+      await login;
+      assert.equal(client.ready(), true);
+    }
+    assert.deepEqual(codes, ["ABCD-1234"]);
+  }
+});

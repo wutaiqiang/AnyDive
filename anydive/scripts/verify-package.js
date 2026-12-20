@@ -57,8 +57,15 @@ module.exports = async ({
     actualBuild,
     require("./build-info").buildInfo(),
   );
-  if (actualBuild.upload !== false)
-    throw Error("Diagnostics upload must be disabled.");
+  if (actualBuild.upload) {
+    if (actualBuild.channel !== "internal" || electronPlatformName !== "darwin")
+      throw Error(
+        "Diagnostic upload is only available in internal macOS builds.",
+      );
+    await require("./diagnostics-helper").installHelper(root, cpu);
+  } else if (existsSync(join(root, "gh"))) {
+    throw Error("Unexpected diagnostic helper in a build without uploads.");
+  }
   const extra = entries.find(
     (s) => !/^\/(app|assets|node_modules|package\.json)(\/|$)/.test(s),
   );

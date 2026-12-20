@@ -340,6 +340,54 @@ const simplifiedChinese = {
     "未选择 Key；如果服务需要认证，请添加 Key。",
   "Could not check the saved key. Try again.": "暂时无法检查已存 Key，请重试。",
   "Internal test diagnostics": "内测诊断日志",
+  "Records error codes and operation stages locally. No keys, speech text, audio or screenshots.":
+    "本地记录错误码和操作步骤，不包含 Key、语音文字、音频或截图。",
+  "Connect once to automatically send sanitized logs to the private test repository. Uses the official GitHub CLI authorization; GitHub will show its requested permissions. Your account needs write access to this repository. You can pause or disconnect at any time.":
+    "连接一次后，脱敏日志会自动同步到私有内测仓库。使用官方 GitHub CLI 授权，GitHub 会展示它申请的权限；你的账号需要有该仓库的写入权限。随时可以暂停或断开。",
+  "Local log files": "本地日志文件",
+  "Connect GitHub and enable upload": "连接 GitHub 并开启上传",
+  "Copy code and open GitHub": "复制授权码并打开 GitHub",
+  "Pause uploads": "暂停上传",
+  "Resume uploads": "恢复上传",
+  Disconnect: "断开连接",
+  "Automatic upload is off. Connect GitHub to enable it.":
+    "尚未开启自动上传，连接 GitHub 后即可开启。",
+  "The one-time code has been copied. Complete authorization in your browser.":
+    "已复制一次性授权码，请在浏览器中完成授权。",
+  "Checking access to the private log repository…":
+    "正在检查私有日志仓库的访问权限…",
+  "Automatic upload is on. New logs sync in the background.":
+    "自动上传已开启，新日志会在后台同步。",
+  "Uploading sanitized logs…": "正在上传脱敏日志…",
+  "Uploads paused. Local logs are still recorded.":
+    "已暂停上传，仍会记录本地日志。",
+  "Logs are queued. Automatic upload will retry.":
+    "日志已保留，稍后会自动重试上传。",
+  "Could not save upload state. Check the log folder permissions.":
+    "无法保存上传状态，请检查日志目录权限。",
+  "Upload stopped: the destination is not the expected private repository.":
+    "已停止上传：目标不是预期的私有仓库。",
+  "This GitHub account cannot write to the private log repository. Ask the repository owner for access.":
+    "当前 GitHub 账号没有私有日志仓库的写入权限，请联系仓库所有者开通。",
+  "GitHub authorization is missing or expired. Connect again.":
+    "GitHub 授权缺失或已失效，请重新连接。",
+  "GitHub could not store authorization in Keychain. Plaintext credentials were removed; connect again after unlocking Keychain.":
+    "GitHub 未能把授权存入钥匙串，已清除明文凭证；请解锁钥匙串后重新连接。",
+  "The GitHub authorization helper is missing. Reinstall the internal test build.":
+    "缺少 GitHub 授权组件，请重新安装内测版。",
+  "GitHub is unreachable or temporarily rejected the upload. Logs will retry automatically.":
+    "暂时无法连接 GitHub 或上传被暂时拒绝，日志会自动重试。",
+  "GitHub did not respond in time. Try connecting again.":
+    "GitHub 响应超时，请重新连接。",
+  "GitHub returned an unexpected response. Try connecting again.":
+    "GitHub 返回异常响应，请重新连接。",
+  "Pending reports": "待上传",
+  "Last upload": "最近上传",
+  "Not yet uploaded": "尚未上传",
+  "One-time code": "一次性授权码",
+  "Starting GitHub authorization…": "正在发起 GitHub 授权…",
+  "Could not change diagnostic upload settings. Try again.":
+    "无法修改日志上传设置，请重试。",
   "Records error codes and operation stages locally. No keys, speech text, audio or screenshots. Nothing is uploaded.":
     "本地记录错误码和操作步骤，不包含 Key、语音文字、音频或截图，不会上传。",
   "Keeps up to 3 local log files (768 KB total), including previous launches.":

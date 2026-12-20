@@ -554,18 +554,48 @@
             <summary>Internal test diagnostics</summary>
             <p>
               Records error codes and operation stages locally. No keys, speech
-              text, audio or screenshots. Nothing is uploaded.
+              text, audio or screenshots.
             </p>
             <p id="diagnosticsInfo"></p>
-            <div class="row">
-              <button type="button" id="exportDiagnostics">
-                Export diagnostic log
-              </button>
-              <button type="button" id="openDiagnostics">
-                Open log folder
-              </button>
+            <div id="diagnosticsUploadPanel" hidden>
+              <p>
+                Connect once to automatically send sanitized logs to the private
+                test repository. Uses the official GitHub CLI authorization;
+                GitHub will show its requested permissions. Your account needs
+                write access to this repository. You can pause or disconnect at
+                any time.
+              </p>
+              <p id="diagnosticsRepository"></p>
+              <p id="diagnosticsUploadStatus" role="status"></p>
+              <p id="diagnosticsUploadDetail"></p>
+              <p id="diagnosticsAuthCode" hidden></p>
+              <div class="row">
+                <button type="button" id="connectDiagnostics">
+                  Connect GitHub and enable upload
+                </button>
+                <button type="button" id="browserDiagnostics" hidden>
+                  Copy code and open GitHub
+                </button>
+                <button type="button" id="pauseDiagnostics" hidden>
+                  Pause uploads
+                </button>
+                <button type="button" id="disconnectDiagnostics" hidden>
+                  Disconnect
+                </button>
+              </div>
             </div>
-            <p id="diagnosticsStatus" role="status"></p>
+            <details>
+              <summary>Local log files</summary>
+              <div class="row">
+                <button type="button" id="exportDiagnostics">
+                  Export diagnostic log
+                </button>
+                <button type="button" id="openDiagnostics">
+                  Open log folder
+                </button>
+              </div>
+              <p id="diagnosticsStatus" role="status"></p>
+            </details>
           </details>
           <div id="controlOptions">
             <label class="row" for="shareControls"

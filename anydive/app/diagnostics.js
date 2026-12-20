@@ -1,7 +1,8 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
-const { gzipSync } = require("node:zlib");
+const { gzipSync, gunzipSync } = require("node:zlib");
+const { normalizeBuild } = require("./build-info");
 
 const enums = {
   networkCode: [
@@ -245,6 +246,46 @@ function errorFields(error) {
   });
 }
 
+function cleanRecords(records) {
+  return (Array.isArray(records) ? records : []).slice(-10000).flatMap((r) => {
+    if (
+      !r ||
+      !events.has(r.event) ||
+      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(r.time) ||
+      !/^[a-f0-9-]{36}$/.test(r.session)
+    )
+      return [];
+    return [{ time: r.time, session: r.session, event: r.event, ...fields(r) }];
+  });
+}
+
+// Persisted outbox files are untrusted too. Rebuild a report from the same
+// allowlist on every upload; never upload an arbitrary file from userData.
+function sanitizeBundle(buffer) {
+  const report = JSON.parse(
+    gunzipSync(buffer, { maxOutputLength: 4 * 1024 * 1024 }),
+  );
+  if (report.schema !== 1 || report.build?.channel !== "internal")
+    throw Error("Invalid diagnostic report.");
+  return gzipSync(
+    JSON.stringify({
+      schema: 1,
+      build: normalizeBuild(report.build),
+      version: /^\d+(?:\.\d+){1,3}$/.test(report.version) ? report.version : "",
+      platform: ["darwin", "win32", "linux"].includes(report.platform)
+        ? report.platform
+        : "unknown",
+      arch: ["arm64", "x64", "ia32"].includes(report.arch)
+        ? report.arch
+        : "unknown",
+      osVersion: /^\d+(?:\.\d+){0,3}$/.test(report.osVersion)
+        ? report.osVersion
+        : "",
+      records: cleanRecords(report.records),
+    }),
+  );
+}
+
 function createDiagnostics({
   directory,
   build,
@@ -261,7 +302,7 @@ function createDiagnostics({
   let available = false;
   const metadata = {
     schema: 1,
-    build,
+    build: normalizeBuild(build),
     version: /^\d+(?:\.\d+){1,3}$/.test(version) ? version : "",
     platform: ["darwin", "win32", "linux"].includes(platform)
       ? platform
@@ -345,4 +386,4 @@ function createDiagnostics({
   };
 }
 
-module.exports = { createDiagnostics, fields, errorFields };
+module.exports = { createDiagnostics, fields, errorFields, sanitizeBundle };

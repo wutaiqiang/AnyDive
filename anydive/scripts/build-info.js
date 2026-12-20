@@ -6,6 +6,9 @@ function buildInfo(env = process.env) {
     channel: env.ANYDIVE_INTERNAL_BUILD === "1" ? "internal" : "production",
     revision: env.GITHUB_SHA,
     tag: env.GITHUB_REF_NAME,
+    upload: env.ANYDIVE_DIAGNOSTICS_UPLOAD === "1",
+    uploadRepository: env.ANYDIVE_DIAGNOSTICS_REPOSITORY,
+    uploadRepositoryId: Number(env.ANYDIVE_DIAGNOSTICS_REPOSITORY_ID),
   });
 }
 function writeBuildInfo(root) {

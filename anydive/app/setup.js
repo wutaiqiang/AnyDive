@@ -1295,6 +1295,7 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
   $("pointerMode").value = prefs.pointerMode;
   $("appVersion").textContent = "AnyDive " + prefs.version;
   $("diagnosticsPanel").hidden = !prefs.diagnostics?.enabled;
+  renderDiagnosticUpload(prefs.diagnostics?.upload || { enabled: false });
   $("diagnosticsInfo").textContent = prefs.diagnostics?.enabled
     ? (prefs.diagnostics.build?.tag || "internal") +
       " · " +
@@ -1638,6 +1639,107 @@ async function diagnosticAction(action) {
 }
 $("exportDiagnostics").onclick = () => diagnosticAction("export");
 $("openDiagnostics").onclick = () => diagnosticAction("open");
+
+let diagnosticUploadState = { enabled: false };
+function renderDiagnosticUpload(state) {
+  diagnosticUploadState = state;
+  if (prefs.diagnostics) prefs.diagnostics.upload = state;
+  $("diagnosticsUploadPanel").hidden = !state.enabled;
+  if (!state.enabled) return;
+  $("diagnosticsRepository").textContent = state.repository;
+  const phases = {
+    disconnected: "Automatic upload is off. Connect GitHub to enable it.",
+    authorizing:
+      "The one-time code has been copied. Complete authorization in your browser.",
+    checking: "Checking access to the private log repository…",
+    ready: "Automatic upload is on. New logs sync in the background.",
+    uploading: "Uploading sanitized logs…",
+    paused: "Uploads paused. Local logs are still recorded.",
+    retry: "Logs are queued. Automatic upload will retry.",
+    "storage-error":
+      "Could not save upload state. Check the log folder permissions.",
+  };
+  const problems = {
+    "private-required":
+      "Upload stopped: the destination is not the expected private repository.",
+    "access-denied":
+      "This GitHub account cannot write to the private log repository. Ask the repository owner for access.",
+    "auth-required":
+      "GitHub authorization is missing or expired. Connect again.",
+    "secure-storage":
+      "GitHub could not store authorization in Keychain. Plaintext credentials were removed; connect again after unlocking Keychain.",
+    "helper-missing":
+      "The GitHub authorization helper is missing. Reinstall the internal test build.",
+    "storage-error":
+      "Could not save upload state. Check the log folder permissions.",
+    network:
+      "GitHub is unreachable or temporarily rejected the upload. Logs will retry automatically.",
+    timeout: "GitHub did not respond in time. Try connecting again.",
+    response: "GitHub returned an unexpected response. Try connecting again.",
+  };
+  $("diagnosticsUploadStatus").textContent = tr(
+    problems[state.problem] ||
+      (state.phase === "authorizing" && !state.code
+        ? "Starting GitHub authorization…"
+        : phases[state.phase]) ||
+      phases.disconnected,
+  );
+  $("diagnosticsUploadDetail").textContent =
+    tr("Pending reports") +
+    ": " +
+    (state.pending || 0) +
+    " · " +
+    tr("Last upload") +
+    ": " +
+    (state.lastUpload
+      ? new Date(state.lastUpload).toLocaleString()
+      : tr("Not yet uploaded"));
+  const authorizing = ["authorizing", "checking"].includes(state.phase);
+  $("diagnosticsAuthCode").hidden = !state.code;
+  $("diagnosticsAuthCode").textContent = state.code
+    ? tr("One-time code") + ": " + state.code
+    : "";
+  $("connectDiagnostics").hidden =
+    authorizing ||
+    (state.connected === true &&
+      !["auth-required", "secure-storage"].includes(state.problem));
+  $("browserDiagnostics").hidden = !state.code;
+  $("pauseDiagnostics").hidden = !state.connected;
+  $("pauseDiagnostics").textContent = tr(
+    state.paused ? "Resume uploads" : "Pause uploads",
+  );
+  $("disconnectDiagnostics").hidden =
+    !state.connected && !authorizing && !state.problem;
+  $("disconnectDiagnostics").textContent = tr(
+    authorizing ? "Cancel" : "Disconnect",
+  );
+  if (!$("settings").hidden) resizeBar();
+}
+async function uploadDiagnosticAction(action) {
+  const buttons = [
+    "connectDiagnostics",
+    "browserDiagnostics",
+    "pauseDiagnostics",
+    "disconnectDiagnostics",
+  ];
+  for (const id of buttons) $(id).disabled = true;
+  try {
+    renderDiagnosticUpload(
+      await anydive.invoke("diagnostics", "upload-" + action),
+    );
+  } catch {
+    $("diagnosticsUploadStatus").textContent = tr(
+      "Could not change diagnostic upload settings. Try again.",
+    );
+  } finally {
+    for (const id of buttons) $(id).disabled = false;
+  }
+}
+$("connectDiagnostics").onclick = () => uploadDiagnosticAction("connect");
+$("browserDiagnostics").onclick = () => uploadDiagnosticAction("browser");
+$("pauseDiagnostics").onclick = () =>
+  uploadDiagnosticAction(diagnosticUploadState.paused ? "resume" : "pause");
+$("disconnectDiagnostics").onclick = () => uploadDiagnosticAction("disconnect");
 
 async function showPermissionReminder() {
   $("permissionReminder").hidden = false;

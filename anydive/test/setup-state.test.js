@@ -176,7 +176,7 @@ function setup({
         prefs = value; first = !value.onboarded; page = initialPage;
         choices = [{id: "vision-model"}]; customRoot = value.customBaseUrl; loadKeyProfiles();
       },
-      save, desktopPermissions,
+      save, desktopPermissions, renderDiagnosticUpload,
       state: () => ({page, first, locale: prefs.locale}),
     };
   `,
@@ -599,4 +599,63 @@ test("failed encrypted save preserves the key draft and does not start network v
   assert.equal(f.calls.includes("checkKey"), false);
   assert.equal(f.calls.includes("save"), false);
   assert.equal(f.$("key").value, "test-secret");
+});
+
+test("diagnostic upload controls follow authorization, pause and expired credentials without displaying arbitrary errors", () => {
+  const f = setup();
+  f.harness.renderDiagnosticUpload({ enabled: false });
+  assert.equal(f.$("diagnosticsUploadPanel").hidden, true);
+  const state = {
+    enabled: true,
+    repository: "example/private-logs",
+    phase: "disconnected",
+    pending: 0,
+  };
+  f.harness.renderDiagnosticUpload(state);
+  assert.equal(f.$("connectDiagnostics").hidden, false);
+  assert.equal(f.$("pauseDiagnostics").hidden, true);
+  f.harness.renderDiagnosticUpload({
+    ...state,
+    phase: "authorizing",
+    code: "ABCD-1234",
+  });
+  assert.equal(f.$("connectDiagnostics").hidden, true);
+  assert.equal(f.$("browserDiagnostics").hidden, false);
+  assert.equal(
+    f.$("diagnosticsAuthCode").textContent.includes("ABCD-1234"),
+    true,
+  );
+  f.harness.renderDiagnosticUpload({
+    ...state,
+    phase: "ready",
+    connected: true,
+    lastUpload: Date.now(),
+  });
+  assert.equal(f.$("diagnosticsAuthCode").hidden, true);
+  assert.equal(f.$("diagnosticsAuthCode").textContent, "");
+  assert.equal(f.$("connectDiagnostics").hidden, true);
+  assert.equal(f.$("pauseDiagnostics").hidden, false);
+  f.harness.renderDiagnosticUpload({
+    ...state,
+    phase: "paused",
+    connected: true,
+    paused: true,
+  });
+  assert.equal(f.$("pauseDiagnostics").textContent, "Resume uploads");
+  f.harness.renderDiagnosticUpload({
+    ...state,
+    phase: "retry",
+    connected: true,
+    problem: "auth-required",
+  });
+  assert.equal(f.$("connectDiagnostics").hidden, false);
+  f.harness.renderDiagnosticUpload({
+    ...state,
+    phase: "retry",
+    problem: "SECRET-ERROR-MESSAGE",
+  });
+  assert.equal(
+    f.$("diagnosticsUploadStatus").textContent.includes("SECRET"),
+    false,
+  );
 });

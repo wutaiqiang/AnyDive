@@ -102,7 +102,7 @@ test("rotation bounds disk use and export sanitizes old logs again", (t) => {
   assert.equal(exported.includes("private"), false);
 });
 
-test("production build disables diagnostics regardless of runtime environment and never enables uploads", (t) => {
+test("production disables diagnostics and incomplete internal manifests cannot enable uploads", (t) => {
   assert.equal(buildInfo({}).channel, "production");
   assert.equal(
     buildInfo({ ANYDIVE_INTERNAL_BUILD: "true" }).channel,
