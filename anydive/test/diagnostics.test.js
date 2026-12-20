@@ -163,3 +163,36 @@ test("error locations help debugging without exposing stack messages or user dir
     { line: 2, column: 1 },
   );
 });
+
+test("task diagnostics distinguish preview, dispatch and HTTP failure without recording content", (t) => {
+  const d = fixture(t);
+  d.record("task", {
+    provider: "deepseek",
+    model: "deepseek-flash",
+    stage: "action",
+    state: "preview",
+    preview: true,
+    visual: false,
+    count: 1,
+    text: "private transcript",
+  });
+  d.record("action", {
+    action: "open_url",
+    state: "started",
+    url: "https://private.example/secret",
+  });
+  d.record("error", {
+    stage: "model",
+    ...errorFields(Error("DeepSeek HTTP 401 secret-token")),
+  });
+  const report = unpack(d);
+  assert.equal(report.records[0].state, "preview");
+  assert.equal(report.records[0].preview, true);
+  assert.equal(report.records[0].model, "deepseek-flash");
+  assert.equal(report.records[1].action, "open_url");
+  assert.equal(report.records[2].httpStatus, 401);
+  assert.equal(report.records[2].reason, "http");
+  assert.doesNotMatch(JSON.stringify(report), /private|secret/);
+  assert.equal(errorFields({ cause: { code: "ENOTFOUND" } }).reason, "network");
+  assert.equal(errorFields({ name: "TimeoutError" }).reason, "timeout");
+});

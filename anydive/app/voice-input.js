@@ -1,9 +1,10 @@
 function voiceInput(value, platform) {
-  if (value === "sherpa" && (!platform || platform === "darwin")) return value;
-  if (value === "openless") return value;
+  if (["sherpa", "openless"].includes(value))
+    return !platform || platform === "darwin" ? "macos" : "provider";
   if (value === "macos")
     return platform && platform !== "darwin" ? "input-method" : "macos";
-  return value === "input-method" ? value : "provider";
+  if (value === "input-method" || value === "provider") return value;
+  return platform === "darwin" ? "macos" : "provider";
 }
 const inputMethodNames = {
   system: "System or other input method",
@@ -13,13 +14,61 @@ const inputMethodNames = {
   baidu: "Baidu Input",
   windows: "Windows voice typing",
   typeless: "Typeless",
-  openless: "OpenLess (text input)",
 };
 function inputMethod(value) {
   return Object.hasOwn(inputMethodNames, value) ? value : "system";
 }
 function inputMethodName(value) {
   return inputMethodNames[inputMethod(value)];
+}
+function migrateVoicePreferences(config, platform) {
+  const fields = [
+    "openlessAddress",
+    "openlessFingerprint",
+    "openlessSecret",
+    "openlessPaired",
+  ];
+  if (
+    config.voiceInput !== "openless" &&
+    config.inputMethod !== "openless" &&
+    !(
+      platform === "darwin" &&
+      (!["macos", "provider"].includes(config.voiceInput) ||
+        ["sherpa", "auto"].includes(config.voiceOutput))
+    ) &&
+    !fields.some((field) => Object.hasOwn(config, field))
+  )
+    return config;
+  const next = { ...config };
+  if (
+    platform === "darwin" &&
+    !["macos", "provider"].includes(config.voiceInput)
+  ) {
+    next.voiceInput = "macos";
+    next.autoListen = false;
+  }
+  if (
+    config.voiceInput === "openless" ||
+    (config.voiceInput === "input-method" && config.inputMethod === "openless")
+  ) {
+    next.voiceInput = voiceInput("openless", platform);
+    next.autoListen = false;
+  }
+  if (platform === "darwin" && config.voiceOutput !== "system")
+    next.voiceOutput = "system";
+  if (config.inputMethod === "openless") next.inputMethod = "system";
+  for (const field of fields) delete next[field];
+  for (const field of ["voiceShortcuts", "inputMethodReviews"]) {
+    if (!config[field]) continue;
+    next[field] = Object.fromEntries(
+      Object.entries(config[field]).map(([os, values]) => {
+        const copy = { ...values };
+        delete copy.openless;
+        return [os, copy];
+      }),
+    );
+  }
+  return next;
 }
 function voiceShortcut(value) {
   if (value === undefined || value === "") return "";
@@ -66,6 +115,36 @@ function voiceShortcuts(values = {}, platform) {
     ]),
   );
 }
+// Use physical key codes: Option on macOS changes event.key into characters
+// such as ®, and an active Chinese keyboard may report Process instead.
+function voiceShortcutFromEvent(event) {
+  if (
+    event.repeat ||
+    ["Control", "Alt", "Shift", "Meta", "Fn"].includes(event.key)
+  )
+    return;
+  const key = /^Key[A-Z]$/.test(event.code)
+    ? event.code.slice(3).toLowerCase()
+    : /^Digit[0-9]$/.test(event.code)
+      ? event.code.slice(5)
+      : event.code === "Space"
+        ? "space"
+        : /^F(?:[1-9]|1[0-2])$/.test(event.code)
+          ? event.code.toLowerCase()
+          : "";
+  if (!key) throw Error("Enter a voice shortcut such as Ctrl+Shift+S or F2.");
+  return voiceShortcut(
+    [
+      event.ctrlKey && "ctrl",
+      event.altKey && "alt",
+      event.shiftKey && "shift",
+      event.metaKey && "meta",
+      key,
+    ]
+      .filter(Boolean)
+      .join("+"),
+  );
+}
 function dictationShortcut(config, platform) {
   const method =
     voiceInput(config.voiceInput, platform) === "macos"
@@ -77,7 +156,7 @@ function dictationShortcut(config, platform) {
   );
 }
 function inputMethodReview(method, values = {}) {
-  return ["typeless", "openless"].includes(method) || values[method] === true;
+  return method === "typeless" || values[method] === true;
 }
 function inputMethodReviews(values = {}) {
   return Object.fromEntries(
@@ -265,11 +344,13 @@ class InputMethodListener {
 if (typeof module !== "undefined")
   module.exports = {
     voiceInput,
+    migrateVoicePreferences,
     inputMethod,
     inputMethodName,
     inputMethodReview,
     inputMethodReviews,
     voiceShortcut,
+    voiceShortcutFromEvent,
     voiceShortcuts,
     dictationShortcut,
     CompositionGuard,

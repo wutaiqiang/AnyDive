@@ -1,8 +1,8 @@
 const { languageCode } = require("./languages");
 const { randomUUID } = require("node:crypto");
-const { saveOpenless } = require("./openless-settings");
 const {
   voiceInput,
+  migrateVoicePreferences,
   inputMethod,
   inputMethodReviews,
   voiceShortcuts,
@@ -10,6 +10,7 @@ const {
 } = require("./voice-input");
 const { localModel, studioId } = require("./local-services");
 const { normalizeBaseUrl, openAIBase } = require("./gateway-url");
+const { keyScope, rememberedKey } = require("./key-selection");
 const names = {
   deepseek: "DeepSeek",
   api: "OpenAI",
@@ -121,6 +122,7 @@ function credentials(config, env = process.env) {
         saved: Boolean(encryptedKey(id, config)),
         env: activeVariable(id, config, env),
         active: selectedKey(id, config)?.id || "",
+        selections: { ...config.keySelections?.[keyGroup(id)] },
         profiles: savedKeys(id, config).map(({ id, name, baseUrl }) => ({
           id,
           name,
@@ -239,7 +241,7 @@ function saveConfig(
       id === "chatgpt" && typeof prefs.localVoice === "boolean"
         ? prefs.localVoice
         : !!config.localVoice,
-    voiceInput: voiceInput(prefs.voiceInput ?? config.voiceInput),
+    voiceInput: voiceInput(prefs.voiceInput ?? config.voiceInput, platform),
     macSpeechOnline: (prefs.macSpeechOnline ?? config.macSpeechOnline) === true,
     inputMethod: inputMethod(prefs.inputMethod ?? config.inputMethod),
     inputMethodSwitch:
@@ -263,7 +265,8 @@ function saveConfig(
     onboarded: prefs.pendingSetup === true ? !!config.onboarded : true,
     autoListen:
       prefs.pendingSetup !== true &&
-      voiceInput(prefs.voiceInput ?? config.voiceInput) === "provider" &&
+      voiceInput(prefs.voiceInput ?? config.voiceInput, platform) ===
+        "provider" &&
       id !== "deepseek" &&
       (prefs.autoListen ?? (id === config.provider && config.autoListen)) ===
         true,
@@ -280,8 +283,8 @@ function saveConfig(
       [platform]: inputMethodReviews(prefs.inputMethodReviews),
     };
   }
-  Object.assign(next, saveOpenless(config, prefs, storage));
   if (
+    platform !== "darwin" &&
     next.voiceHotkey &&
     Object.values(next.voiceShortcuts?.[platform] || {}).some(
       (value) => value && voiceShortcut(value) === next.voiceHotkey,
@@ -300,7 +303,7 @@ function saveConfig(
     }
   }
   saveKeys(config, next, prefs, storage, env);
-  return next;
+  return migrateVoicePreferences(next, platform);
 }
 function saveKeys(config, next, prefs, storage, env) {
   const { provider: id, key, remove } = prefs;
@@ -308,7 +311,22 @@ function saveKeys(config, next, prefs, storage, env) {
     const slot = slots[id];
     const group = keyGroup(id);
     let list = savedKeys(id, config).map((entry) => ({ ...entry }));
-    const previous = selectedKey(id, next)?.id || "";
+    const selections = { ...config.keySelections?.[group] };
+    const oldKey = selectedKey(id, config);
+    // Seed the currently configured model when upgrading old preferences.
+    if (oldKey) {
+      for (const model of ["", modelSettings(config, env)[id]]) {
+        const scope = keyScope(id, model, config.customBaseUrl);
+        if (!Object.hasOwn(selections, scope)) selections[scope] = oldKey.id;
+      }
+    }
+    const model = prefs.model ?? modelSettings(next, env)[id];
+    const previous = rememberedKey(
+      { profiles: list, selections, active: config.activeKeys?.[group] },
+      id,
+      model,
+      next.customBaseUrl,
+    );
     const requested = prefs.keyId ?? previous;
     let entry = list.find((item) => item.id === requested);
     if (
@@ -324,6 +342,8 @@ function saveKeys(config, next, prefs, storage, env) {
       if (!entry) throw Error("Choose the key to remove.");
       list = list.filter((item) => item.id !== requested);
       active = previous === requested ? "" : previous;
+      for (const scope of Object.keys(selections))
+        if (selections[scope] === requested) selections[scope] = "";
       entry = null;
     }
     if (key) {
@@ -353,9 +373,19 @@ function saveKeys(config, next, prefs, storage, env) {
         );
       const secret = id === "custom" ? next.customBaseUrl + "\n" + key : key;
       if (!entry) {
+        const names = new Set(
+          list
+            .filter(
+              (item) => id !== "custom" || item.baseUrl === next.customBaseUrl,
+            )
+            .map((item) => item.name),
+        );
+        let name = "Default",
+          index = 2;
+        while (names.has(name)) name = "Key " + index++;
         entry = {
           id: randomUUID(),
-          name: "Key " + (list.length + 1),
+          name,
           ...(id === "custom" ? { baseUrl: next.customBaseUrl } : {}),
         };
         list.push(entry);
@@ -370,6 +400,12 @@ function saveKeys(config, next, prefs, storage, env) {
         .slice(0, 80);
     next.keyProfiles = { ...config.keyProfiles, [group]: list };
     next.activeKeys = { ...config.activeKeys, [group]: active };
+    if (!remove) {
+      selections[keyScope(id, "", next.customBaseUrl)] = active;
+      if (validModel(id, model))
+        selections[keyScope(id, model, next.customBaseUrl)] = active;
+    }
+    next.keySelections = { ...config.keySelections, [group]: selections };
     delete next[slot];
     if (
       id !== "custom" &&
@@ -392,13 +428,20 @@ function savePermissionKey(config, prefs, storage, env = process.env) {
   if (id === "custom") next.customBaseUrl = normalizeBaseUrl(prefs.baseUrl);
   saveKeys(config, next, prefs, storage, env);
   const keyId = next.activeKeys[keyGroup(id)];
-  if (
+  const changedUrl =
     id === "custom" &&
     config.customBaseUrl &&
-    config.customBaseUrl !== next.customBaseUrl
-  ) {
-    next.customBaseUrl = config.customBaseUrl;
-    next.activeKeys.custom = selectedKey("custom", config)?.id || "";
+    config.customBaseUrl !== next.customBaseUrl;
+  const changedModel =
+    prefs.model && config.models?.[id] && prefs.model !== config.models[id];
+  if (changedUrl || changedModel) {
+    if (changedUrl) next.customBaseUrl = config.customBaseUrl;
+    const previous = selectedKey(id, config)?.id || "";
+    next.activeKeys[keyGroup(id)] = savedKeys(id, next).some(
+      (entry) => entry.id === previous,
+    )
+      ? previous
+      : "";
   }
   return { config: next, keyId };
 }

@@ -72,7 +72,6 @@ test("review modes persist independently per input method and OS", () => {
     inputMethodReview("typeless", windows.inputMethodReviews.darwin),
     true,
   );
-  assert.equal(inputMethodReview("openless"), true);
 });
 
 test("changing the global hotkey keeps the old binding when another app owns the new one", () => {
@@ -134,8 +133,87 @@ test("input method mappings persist per OS and cannot recursively trigger AnyDiv
         { ...form, voiceShortcuts: { wechat: "Ctrl+Alt+Space" } },
         {},
         {},
-        "darwin",
+        "win32",
       ),
     /loop/,
   );
+});
+
+test("shortcut recording handles Option symbols and Chinese keyboards using physical codes", () => {
+  const { voiceShortcutFromEvent } = require("../app/voice-input");
+  assert.equal(
+    voiceShortcutFromEvent({
+      key: "®",
+      code: "KeyR",
+      altKey: true,
+      metaKey: true,
+    }),
+    "alt+meta+r",
+  );
+  assert.equal(
+    voiceShortcutFromEvent({
+      key: "Process",
+      code: "KeyS",
+      ctrlKey: true,
+      shiftKey: true,
+    }),
+    "ctrl+shift+s",
+  );
+  assert.equal(voiceShortcutFromEvent({ key: "F2", code: "F2" }), "f2");
+  assert.equal(
+    voiceShortcutFromEvent({ key: "Alt", code: "AltLeft", altKey: true }),
+    undefined,
+  );
+  assert.throws(
+    () => voiceShortcutFromEvent({ key: " ", code: "Space", ctrlKey: true }),
+    /reserved/,
+  );
+  assert.throws(
+    () => voiceShortcutFromEvent({ key: "a", code: "KeyA" }),
+    /shortcut/,
+  );
+});
+
+test("recording temporarily releases the active global shortcut and restores it afterwards", () => {
+  const bindings = new Map(),
+    invoke = () => {};
+  const hotkey = new VoiceHotkey(
+    {
+      register: (key, fn) => {
+        bindings.set(key, fn);
+        return true;
+      },
+      unregister: (key) => bindings.delete(key),
+    },
+    invoke,
+  );
+  hotkey.set("ctrl+alt+space");
+  hotkey.capture(true);
+  assert.equal(bindings.size, 0);
+  assert.equal(hotkey.value, "ctrl+alt+space");
+  hotkey.capture(false);
+  assert.equal(bindings.get("Control+Alt+Space"), invoke);
+  hotkey.set("Cmd+Shift+R");
+  assert.equal(bindings.size, 1);
+  assert.equal(bindings.get("Shift+Super+R"), invoke);
+});
+
+test("inactive legacy Mac input-method mappings do not block the independent voice hotkey", () => {
+  const config = saveConfig(
+    {},
+    {
+      provider: "custom",
+      model: "vision",
+      baseUrl: "https://example.com/v1",
+      preferences: "",
+      voiceInput: "macos",
+      voiceHotkey: "Cmd+Shift+R",
+      voiceShortcuts: { wechat: "Cmd+Shift+R" },
+    },
+    {},
+    {},
+    "darwin",
+  );
+  assert.equal(config.voiceHotkey, "shift+meta+r");
+  assert.equal(config.voiceInput, "macos");
 });

@@ -64,7 +64,7 @@ test("a saved connection survives a restart before desktop permissions finish", 
     interfaceLanguage: "zh-Hans",
     voiceInput: "macos",
   };
-  const saved = saveConfig({}, entered, secure, {});
+  const saved = saveConfig({}, entered, secure, {}, "darwin");
   const disk = JSON.stringify(saved);
   assert.equal(disk.includes(entered.key), false);
   const restarted = JSON.parse(disk);

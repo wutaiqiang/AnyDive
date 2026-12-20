@@ -327,6 +327,16 @@ const simplifiedChinese = {
   "Mac system voice": "Mac 系统声音",
   "Built-in offline voice (Chinese)": "内置离线语音（普通话）",
   "Use selected voice engine": "跟随语音输入引擎",
+  "Automatic (match voice input)": "自动（跟随语音输入）",
+  "Click the field and press a shortcut. Save to apply. Backspace clears it; Escape cancels recording. Opens AnyDive and starts the selected voice input from any app.":
+    "点击输入框，直接按下快捷键，再保存生效。退格键清空，Esc 取消录制。可从任意应用唤起 AnyDive 并开启所选语音输入。",
+  "Press a shortcut now. Backspace clears it; Escape cancels.":
+    "请按下快捷键；退格键清空，Esc 取消。",
+  "Recording ended. Click to try again.": "录制已结束，点击输入框可重试。",
+  "Shortcut recording cancelled.": "已取消快捷键录制。",
+  "Shortcut recorded. Save to apply.": "已录入快捷键，点击保存后生效。",
+  "Voice shortcut saved.": "语音快捷键已保存。",
+  "Voice shortcut disabled.": "语音快捷键已停用。",
   "Automatic (offline voice)": "自动（内置离线声音）",
   "With offline voice, speak to interrupt and answer. Questions are read automatically during voice conversations. System voice waits until playback ends to listen.":
     "内置离线声音支持开口打断并回答。语音对话中会自动朗读追问；系统声音需等朗读结束后收音。",
@@ -347,6 +357,36 @@ const simplifiedChinese = {
     "离线语音包缺失，请安装新版 Mac 内测包；源码版请运行 npm run voice:prepare。",
 
   "Save and check": "保存并检查",
+  "Open website": "打开网页",
+  "open url…": "正在打开网页…",
+  "Requested website open in the default browser":
+    "已请求系统默认浏览器打开网页",
+  "Use a complete HTTP or HTTPS website address.":
+    "请使用完整的 HTTP 或 HTTPS 网页地址。",
+  "Use a website address without embedded credentials.":
+    "网页地址不能包含账号或密码。",
+  "Could not ask the default browser to open this page.":
+    "无法调用默认浏览器，请检查系统的默认浏览器设置。",
+  "This model service has no voice input. Choose built-in offline voice, Apple speech or an input method.":
+    "此模型服务不提供语音输入，请选择内置离线语音、Apple 语音或输入法。",
+  "Select built-in offline voice or Apple speech to test microphone recognition here.":
+    "请选择内置离线语音或 Apple 语音，再试说检查识别效果。",
+  "Add key": "添加 Key",
+  "Edit key": "编辑 Key",
+  "Cancel editing": "取消编辑",
+  Default: "默认",
+  "Last used": "上次使用",
+  "No key selected": "未选择 Key",
+  "No saved keys for this service": "此服务商还没有保存 Key",
+  "Optional · named automatically": "可不填，自动命名",
+  "Leave blank to keep the saved key": "留空则保留原密钥",
+  "Keys belong to this service. Each model remembers its last saved key.":
+    "这里只显示当前服务商的 Key，切换模型时自动恢复上次保存的选择。",
+  "Key deleted. This change is already saved.":
+    "Key 已删除并保存，无需再次点击保存。",
+  "Could not delete the key. It is still saved. {error}":
+    "删除失败，Key 仍保留。{error}",
+  "Enter a key or cancel adding.": "请输入密钥，或取消添加。",
   "Recheck saved key": "重新检查已存 Key",
   "Select, rename or remove a saved key, then Save and check. Older keys are included.":
     "选择、改名或删除后，点击下方“保存并检查”。旧版保存的 Key 也在这里。",
@@ -448,6 +488,19 @@ const simplifiedChinese = {
   "In use": "使用中",
   "Select, rename or remove a saved key, then save key changes. Older keys are included.":
     "选择、改名或删除后，点击“保存 Key 变更”。旧版保存的 Key 也在这里。",
+  "Models & voice": "模型与语音",
+  "Core model": "核心模型",
+  "Speech input and output": "语音输入与输出",
+  "Choose the model that understands and carries out commands. Speech input and output have their own settings below.":
+    "选择负责理解、追问和执行任务的模型。下方单独设置语音输入与输出。",
+  "Mac speech uses the system recognizer and voice. Model service voice keeps the existing provider's speech capabilities.":
+    "Mac 内置语音使用系统识别和朗读，无需语音 Key。选择模型服务语音时，沿用上方服务商已有的语音能力。",
+  "System voice reads the reply aloud, then listening resumes automatically.":
+    "系统朗读问题或回复后，会自动继续监听你的回答。",
+  "This model service has no voice input. Choose Mac built-in speech.":
+    "当前模型服务不提供语音输入，请选择 Mac 内置语音。",
+  "Select Mac built-in speech to test microphone recognition here.":
+    "请先选择 Mac 内置语音，再在这里试说。",
   "Model service": "模型服务",
   General: "通用",
   "Save model settings": "保存模型设置",

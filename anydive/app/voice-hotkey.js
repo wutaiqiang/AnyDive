@@ -20,11 +20,22 @@ class VoiceHotkey {
   }
   set(value) {
     const next = voiceShortcut(value);
-    if (next === this.value) return;
+    if (next === this.value && !this.suspended) return;
     if (next && !this.shortcuts.register(accelerator(next), this.invoke))
       throw Error("This voice shortcut is in use. Choose another shortcut.");
-    if (this.value) this.shortcuts.unregister(accelerator(this.value));
+    if (!this.suspended && this.value)
+      this.shortcuts.unregister(accelerator(this.value));
     this.value = next;
+    this.suspended = false;
+  }
+  capture(enabled) {
+    if (!!this.suspended === enabled) return;
+    if (enabled) {
+      if (this.value) this.shortcuts.unregister(accelerator(this.value));
+      this.suspended = true;
+    } else {
+      this.set(this.value);
+    }
   }
 }
 module.exports = { VoiceHotkey };

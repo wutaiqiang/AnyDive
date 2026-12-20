@@ -1,10 +1,10 @@
 const {
   voiceInput,
+  migrateVoicePreferences,
   inputMethod,
   inputMethodReviews,
   voiceShortcuts,
 } = require("./voice-input");
-const { saveOpenless } = require("./openless-settings");
 const { speechLocale } = require("./mac-speech");
 const { speechModel } = require("./speech-models");
 
@@ -43,11 +43,7 @@ function saveVoiceSettings(
     realtimeSpeech: (prefs.realtimeSpeech ?? config.realtimeSpeech) === true,
     speechModel: speechModel(prefs.speechModel ?? config.speechModel),
     speakReplies: (prefs.speakReplies ?? config.speakReplies) === true,
-    voiceOutput: ["system", "sherpa"].includes(
-      prefs.voiceOutput ?? config.voiceOutput,
-    )
-      ? (prefs.voiceOutput ?? config.voiceOutput)
-      : "auto",
+    voiceOutput: "system",
     autoListen:
       config.onboarded === true &&
       (prefs.autoListen ?? config.autoListen) === true,
@@ -64,6 +60,7 @@ function saveVoiceSettings(
     };
   const hotkey = next.voiceHotkey ?? "ctrl+alt+space";
   if (
+    platform !== "darwin" &&
     hotkey &&
     Object.values(next.voiceShortcuts?.[platform] || {}).includes(hotkey)
   )
@@ -72,8 +69,7 @@ function saveVoiceSettings(
     );
   if (next.voiceInput !== "provider" || next.realtimeSpeech)
     next.autoListen = false;
-  Object.assign(next, saveOpenless(config, prefs, storage));
-  return next;
+  return migrateVoicePreferences(next, platform);
 }
 
 module.exports = { saveVoiceSettings, macSpeechLanguage };

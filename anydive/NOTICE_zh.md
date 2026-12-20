@@ -20,7 +20,3 @@ AnyDive 独立改编自两个采用 MIT 许可的项目。完整版权声明和�
 AnyDive 使用自己的应用标识、设置目录和图标，未沿用上游发布源和签名身份。本地服务协议字段与 Opensky 兼容。未设置相应的 `ANYDIVE_*` 变量时，桌面客户端接受旧版环境设置。
 
 macOS 打包步骤在签名前会清理暂存副本中 Tesseract WebAssembly 模块和 Koffi 原生模块的用户构建路径，已安装的依赖保持原样。
-
-## Mac 离线语音
-
-Mac 安装包包含 sherpa-onnx-node 2.0.4（Apache-2.0）、ONNX Runtime（MIT）、Zipformer ASR 模型（Apache-2.0）及 Kokoro v1.1-zh（Apache-2.0）。来源与模型说明见 `docs/local-voice_zh.md`，许可全文和运行时依赖声明见 `docs/licenses/local-voice`。随包模型清单记录上游归档与 SHA256，模型权重未修改；AnyDive 增加推理配置、音频分帧与交互适配。

@@ -65,6 +65,7 @@ test(
 test("invalid later steps block the entire batch, including paths and coordinates", async () => {
   for (const step of [
     { action: "open", text: "/tmp" },
+    { action: "open_url", text: "file:///tmp/private" },
     { action: "open", text: name, document: true },
     { action: "open", text: another, path: "a" },
     { action: "open", text: randomUUID() },
@@ -244,6 +245,7 @@ test("vision corrects a rejected batch once, with no catalog or partial dispatch
     { action: "open", text: name },
     { action: "open", text: randomUUID() },
     { action: "create_text", text: "sample" },
+    { action: "open_url", text: "https://scholar.google.com/" },
     { action: "click", text: "Target" },
     { action: "press", text: "cmd+" },
     { action: "type" },
@@ -392,4 +394,34 @@ test("Autonomous DeepSeek can continue past 20 rounds with a new image on every 
   assert.deepEqual(done, ["done"]);
   assert.equal(actions, 21);
   assert.equal(frames, 22);
+});
+
+test("DeepSeek website requests use the default browser without an application launch target", async () => {
+  const requests = [],
+    actions = [],
+    replies = [];
+  const steps = [{ action: "open_url", text: "https://scholar.google.com/" }];
+  const client = new DeepSeek(
+    "synthetic-test-key",
+    {
+      arm() {},
+      status() {},
+      cancel() {},
+      act: async (batch) => {
+        actions.push(batch);
+        return "Requested website open in the default browser";
+      },
+      done: (message) => replies.push(message),
+      error: assert.fail,
+    },
+    async (_, init) => {
+      requests.push(JSON.parse(init.body));
+      return response({ steps, targets: [] });
+    },
+  );
+  await client.ask("打开谷歌学术");
+  assert.deepEqual(actions, [steps]);
+  assert.equal(requests.length, 1);
+  assert.match(requests[0].messages[0].content, /default browser/);
+  assert.match(replies[0], /Requested website open/);
 });

@@ -719,3 +719,73 @@ footer button {
   margin: 0 12px 10px;
   color: var(--blue);
 }
+
+/* Native selects otherwise ignore the rounded settings field style on macOS. */
+#settings select {
+  -webkit-app-region: no-drag;
+  appearance: none;
+  font: inherit;
+  color: var(--ink);
+  background-color: var(--surface);
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position:
+    calc(100% - 15px) 50%,
+    calc(100% - 10px) 50%;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 7px 28px 7px 10px;
+  max-width: 100%;
+}
+#settings select:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+#interfaceLanguage {
+  min-width: 118px;
+}
+#voiceHotkey {
+  cursor: pointer;
+}
+#voiceHotkey[data-recording="true"] {
+  border-color: var(--blue);
+}
+#appVersion {
+  overflow-wrap: anywhere;
+}
+#diagnosticsPanel {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 12px;
+  margin: 8px 0 18px;
+}
+#diagnosticsPanel > summary {
+  color: var(--ink);
+  font-weight: 600;
+}
+#diagnosticsPanel .row {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+
+.settingsGroup > h2 {
+  font-size: 15px;
+  margin: 14px 0 6px;
+}
+#connectionPage:not([hidden]) + #voicePage:not([hidden]) {
+  border-top: 1px solid var(--line);
+  margin-top: 24px;
+  padding-top: 12px;
+}
+.sectionActions {
+  margin-top: 14px;
+}
+.sectionActions > button {
+  min-height: 36px;
+}
+.sectionActions > p:empty {
+  display: none;
+}

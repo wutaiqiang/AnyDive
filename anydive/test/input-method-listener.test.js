@@ -101,10 +101,10 @@ test("text-tool review accepts insertion and paste for captions without automati
   const f = fixture(t);
   f.listener.start({ review: true });
   f.emit("beforeinput", { inputType: "insertFromPaste" });
-  f.text("OpenLess 已润色的指令");
+  f.text("Typeless 已润色的指令");
   f.tick(1200);
-  assert.deepEqual(f.captions, ["OpenLess 已润色的指令"]);
-  assert.deepEqual(f.review, ["OpenLess 已润色的指令"]);
+  assert.deepEqual(f.captions, ["Typeless 已润色的指令"]);
+  assert.deepEqual(f.review, ["Typeless 已润色的指令"]);
   assert.deepEqual(f.finals, []);
   f.listener.start({ review: true });
   f.emit("beforeinput", { inputType: "insertFromDrop" });

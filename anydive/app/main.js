@@ -29,6 +29,7 @@ const narrator = new (require("./narrator").Narrator)(
 const fs = require("node:fs");
 const {
   voiceInput,
+  migrateVoicePreferences,
   inputMethod,
   inputMethodName,
   inputMethodReview,
@@ -51,8 +52,9 @@ const diagnose = (event, values) => {
   diagnostics?.record(event, values);
   diagnosticUpload?.changed(event);
 };
-const diagnosticError = (stage, error) =>
+const diagnosticError = (stage, error, context = {}) =>
   diagnose("error", {
+    ...context,
     stage,
     ...require("./diagnostics").errorFields(error),
     state: "failed",
@@ -62,6 +64,7 @@ process.on("uncaughtExceptionMonitor", (error) =>
 );
 const { installed, refresh, launch } = require("./applications");
 const { createText } = require("./documents");
+const { openWebsite } = require("./web-address");
 const { screenFrame } = require("./screen-frame");
 const { setTimeout: delay } = require("node:timers/promises");
 const {
@@ -412,6 +415,7 @@ function settings() {
   const speech = configuredSpeech(config);
   return {
     version: app.getVersion(),
+    build: buildInfo,
     diagnostics: {
       ...(diagnostics?.info() || { enabled: false }),
       upload: diagnosticUpload?.status() || { enabled: false },
@@ -433,7 +437,6 @@ function settings() {
     voiceInput: voiceInput(config.voiceInput, process.platform),
     macSpeechOnline: config.macSpeechOnline === true,
     macSpeechLanguage: macSpeechLanguage(config),
-    ...require("./openless-settings").openlessSettings(config),
     inputMethod: inputMethod(config.inputMethod),
     inputMethodSwitch: config.inputMethodSwitch !== false,
     inputMethodReviews: inputMethodReviews(
@@ -446,9 +449,7 @@ function settings() {
     voiceHotkey: config.voiceHotkey ?? "ctrl+alt+space",
     voiceHotkeyError,
     speakReplies: config.speakReplies === true,
-    voiceOutput: ["sherpa", "system"].includes(config.voiceOutput)
-      ? config.voiceOutput
-      : "auto",
+    voiceOutput: "system",
     customBaseUrl: config.customBaseUrl || "",
     language: languageCode(config.language),
     languages: languageCatalog(),
@@ -624,8 +625,6 @@ function readReply(message) {
   // Keep the capture preroll and in-flight VAD frames: the user may already
   // be starting an answer while the first sentence is being synthesized.
   const reading = ++readingSequence;
-  narrator.engine =
-    mac && config.voiceOutput !== "system" ? "sherpa" : "system";
   ui("narrating", true);
   void Promise.resolve()
     .then(() =>
@@ -638,8 +637,7 @@ function readReply(message) {
     })
     .finally(() => {
       if (reading !== readingSequence) return;
-      speechQuietUntil =
-        narrator.engine === "sherpa" ? 0 : performance.now() + 350;
+      speechQuietUntil = performance.now() + 350;
       ui("narrating", false);
     });
 }
@@ -936,6 +934,13 @@ async function act(
     throw Error("Paused · Another action is pending.");
   const token = (executing = epoch);
   const progress = progressRecord || { completed: 0 };
+  const started = performance.now();
+  const context = {
+    provider: provider(),
+    preview: previewing(),
+    count: steps.length,
+  };
+  diagnose("task", { ...context, stage: "action", state: "planned" });
   if (metrics) metrics.execution = progress;
   try {
     if (revision !== undefined && revision !== displayRevision)
@@ -949,6 +954,7 @@ async function act(
       tr,
     });
     if (batch.marks) {
+      diagnose("task", { ...context, stage: "action", state: "preview" });
       if (fromProvider) stop(batch.message);
       for (const marker of batch.marks) mark(marker);
       return batch.message;
@@ -974,8 +980,23 @@ async function act(
       await release();
       if (token !== epoch) throw Error("Cancelled");
     }
-    return await execute(steps, batch.direct, metrics, revision, progress);
+    const result = await execute(
+      steps,
+      batch.direct,
+      metrics,
+      revision,
+      progress,
+    );
+    diagnose("task", {
+      ...context,
+      stage: "action",
+      state: "completed",
+      count: progress.completed,
+      durationMs: Math.round(performance.now() - started),
+    });
+    return result;
   } catch (error) {
+    diagnosticError("action", error, { ...context, count: progress.completed });
     if (error instanceof Reobserve && revision !== undefined && token === epoch)
       return (
         error.message +
@@ -1052,8 +1073,19 @@ async function execute(steps, localOnly, metrics, revision, progress) {
     if (token !== epoch) throw Error("Cancelled");
     if (revision !== undefined && revision !== displayRevision)
       throw new Reobserve();
+    diagnose("action", { action: a, provider: provider(), state: "started" });
     const pointerInput = a.includes("click") || a === "scroll";
-    if (!["label", "line", "box", "open", "create_text", "record"].includes(a))
+    if (
+      ![
+        "label",
+        "line",
+        "box",
+        "open",
+        "open_url",
+        "create_text",
+        "record",
+      ].includes(a)
+    )
       await check();
     status(tr(a.replaceAll("_", " ") + "…"));
     if (windows) ui("action", a);
@@ -1140,8 +1172,9 @@ async function execute(steps, localOnly, metrics, revision, progress) {
         .join("\n");
       continue;
     }
-    if (a === "open") {
-      await openProgram(s.text, s.document ? document : undefined);
+    if (a === "open" || a === "open_url") {
+      if (a === "open_url") await openWebsite(s.text, shell);
+      else await openProgram(s.text, s.document ? document : undefined);
       progress.completed = index + 1;
       if (token !== epoch) throw Error("Cancelled");
       if (
@@ -1150,7 +1183,16 @@ async function execute(steps, localOnly, metrics, revision, progress) {
           (index + 1 < steps.length && steps[index + 1].action !== "open"))
       )
         await delay(220);
-      result = [result, tr("Requested open") + " · " + s.text]
+      result = [
+        result,
+        tr(
+          a === "open_url"
+            ? "Requested website open in the default browser"
+            : "Requested open",
+        ) +
+          " · " +
+          s.text,
+      ]
         .filter(Boolean)
         .join("\n");
       await verify();
@@ -1512,6 +1554,12 @@ function connect(preparedKey) {
     },
     done(message) {
       if (client !== live) return;
+      diagnose("task", {
+        stage: "model",
+        state: "completed",
+        provider: mode,
+        preview: previewing(),
+      });
       finish(message);
       if (
         config.speakReplies === true &&
@@ -1525,6 +1573,13 @@ function connect(preparedKey) {
     },
     preview: () => visibility?.restore(),
     error: (message) => {
+      if (client !== live) return;
+      diagnosticError("model", message, {
+        provider: mode,
+        model: modelSettings(config)[mode],
+        visual: visionEnabled(),
+        preview: previewing(),
+      });
       stop(tr(redact(message, key)));
       if (
         mode === "chatgpt" &&
@@ -1722,51 +1777,25 @@ ipcMain.handle("macSpeechInfo", (event, language) => {
   if (!mac) throw Error("Apple Speech requires macOS.");
   return require("./mac-speech").macSpeechInfo(language);
 });
-ipcMain.handle("detectOpenless", async (event, draft) => {
+let hotkeyCaptureTimer;
+function endHotkeyCapture() {
+  clearTimeout(hotkeyCaptureTimer);
+  voiceHotkey.capture(false);
+}
+ipcMain.handle("captureVoiceHotkey", (event, enabled) => {
   checkBar(event);
-  const {
-    openlessAddress,
-    openlessFingerprint,
-  } = require("./openless-settings");
-  const address = openlessAddress(draft.address);
-  const expected = openlessFingerprint(
-    draft.fingerprint ||
-      (!draft.forget && address === openlessAddress(config.openlessAddress)
-        ? config.openlessFingerprint
-        : ""),
-  );
-  const found = await require("./openless-speech").inspectOpenless(address);
-  if (expected && expected !== found.fingerprint)
-    throw Error(
-      "OpenLess certificate changed. Check OpenLess and choose to pair again in Advanced connection settings.",
-    );
-  return found;
-});
-ipcMain.handle("pairOpenless", async (event, draft) => {
-  checkBar(event);
-  const { OpenlessSpeech } = require("./openless-speech");
-  const { saveOpenless, openlessSettings } = require("./openless-settings");
-  const next = { ...config, ...saveOpenless(config, draft, safeStorage) };
-  const connection = require("./openless-settings").openlessCredentials(
-    next,
-    safeStorage,
-  );
-  const speech = new OpenlessSpeech(connection, tr);
-  try {
-    await speech.ready;
-  } finally {
-    speech.close();
-  }
-  checkBar(event);
-  const updated = {
-    ...config,
-    ...openlessSettings(next),
-    openlessSecret: next.openlessSecret,
-  };
-  delete updated.openlessPaired;
-  fs.writeFileSync(configPath, JSON.stringify(updated), { mode: 0o600 });
-  config = updated;
-  return openlessSettings(config);
+  if (typeof enabled !== "boolean") throw Error("Invalid shortcut capture.");
+  clearTimeout(hotkeyCaptureTimer);
+  voiceHotkey.capture(enabled);
+  if (enabled)
+    hotkeyCaptureTimer = setTimeout(() => {
+      try {
+        endHotkeyCapture();
+      } catch (error) {
+        voiceHotkeyError = error.message;
+        diagnosticError("shortcut", error);
+      }
+    }, 35000);
 });
 ipcMain.handle("saveGeneral", (event, prefs) => {
   checkBar(event);
@@ -1782,6 +1811,7 @@ ipcMain.handle("saveGeneral", (event, prefs) => {
     voiceHotkey: voiceShortcut(prefs.voiceHotkey ?? config.voiceHotkey),
   };
   if (
+    !mac &&
     next.voiceHotkey &&
     Object.values(next.voiceShortcuts?.[process.platform] || {}).includes(
       next.voiceHotkey,
@@ -1791,6 +1821,7 @@ ipcMain.handle("saveGeneral", (event, prefs) => {
       "Use different shortcuts for AnyDive and the input method to avoid triggering a loop.",
     );
   const previous = voiceHotkey.value;
+  clearTimeout(hotkeyCaptureTimer);
   voiceHotkey.set(next.voiceHotkey);
   try {
     fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
@@ -1897,8 +1928,7 @@ ipcMain.on("resize", (event, height, settings, mode) => {
 ipcMain.on("stopNarration", (event) => {
   if (event.sender === bar?.webContents) {
     narrator.stop();
-    speechQuietUntil =
-      narrator.engine === "sherpa" ? 0 : performance.now() + 350;
+    speechQuietUntil = performance.now() + 350;
   }
 });
 ipcMain.on("narrationState", (event, value) => {
@@ -1922,7 +1952,7 @@ ipcMain.on("audio", (event, bytes) => {
   if (event.sender !== bar?.webContents) return;
   if (
     mac &&
-    ((narrator.speaking && narrator.engine !== "sherpa") ||
+    (narrator.speaking ||
       narrationPlayback.blocksMicrophone ||
       performance.now() < speechQuietUntil ||
       (questions.pending && !dictation))
@@ -2097,15 +2127,7 @@ async function startStreamingVoice(
     }
   }
   if (requested !== epoch) return;
-  status(
-    tr(
-      source === "sherpa"
-        ? "Preparing offline voice…"
-        : source === "openless"
-          ? "Connecting to OpenLess…"
-          : "Preparing macOS streaming voice…",
-    ),
-  );
+  status(tr("Preparing macOS streaming voice…"));
   const { Silero } = require("./silero");
   const { NativeDictation } = require("./native-dictation");
   const vad = await Silero.create().catch((error) => {
@@ -2118,22 +2140,11 @@ async function startStreamingVoice(
   }
   let speech;
   try {
-    speech =
-      source === "sherpa"
-        ? new (require("./local-voice").LocalSpeech)()
-        : source === "openless"
-          ? new (require("./openless-speech").OpenlessSpeech)(
-              require("./openless-settings").openlessCredentials(
-                config,
-                safeStorage,
-              ),
-              tr,
-            )
-          : new (require("./mac-speech").MacSpeech)(
-              macSpeechLanguage(config),
-              config.macSpeechOnline === true,
-              tr,
-            );
+    speech = new (require("./mac-speech").MacSpeech)(
+      macSpeechLanguage(config),
+      config.macSpeechOnline === true,
+      tr,
+    );
   } catch (error) {
     diagnosticError("recognizer", error);
     await vad.close();
@@ -2257,11 +2268,9 @@ async function startStreamingVoice(
     watchEscape();
     status(
       tr(
-        source === "openless"
-          ? "Listening through OpenLess…"
-          : capability.onDevice
-            ? "Listening on this Mac…"
-            : "Listening with Apple Speech (online allowed)…",
+        capability.onDevice
+          ? "Listening on this Mac…"
+          : "Listening with Apple Speech (online allowed)…",
       ),
     );
     return { capture: false, rate: 24000 };
@@ -2279,9 +2288,9 @@ async function startStreamingVoice(
 ipcMain.handle("testVoice", async (event) => {
   checkBar(event);
   const source = voiceInput(config.voiceInput, process.platform);
-  if (!["macos", "openless", "sherpa"].includes(source))
+  if (source !== "macos")
     throw Error(
-      "Select Mac built-in speech or OpenLess to test microphone recognition here.",
+      "Select Mac built-in speech to test microphone recognition here.",
     );
   if (nativeVoiceStart) return;
   const pending = (nativeVoiceStart = startStreamingVoice(false, source, true));
@@ -2300,7 +2309,7 @@ ipcMain.handle("voice", async (event, automatic = false) => {
   )
     return;
   const input = voiceInput(config.voiceInput, process.platform);
-  if (["macos", "openless", "sherpa"].includes(input)) {
+  if (input === "macos") {
     if (nativeVoiceStart) return;
     const pending = (nativeVoiceStart = startStreamingVoice(automatic, input));
     try {
@@ -2532,6 +2541,14 @@ async function submit(input, voiceMetrics) {
   }
   if (windows && !live?.pilot?.pending) ui("trace", null);
   const submitted = performance.now();
+  diagnose("task", {
+    stage: "model",
+    state: "started",
+    provider: provider(),
+    model: modelSettings(config)[provider()],
+    visual: visualInput(),
+    preview: previewing(),
+  });
   const visual = visualInput();
   const local =
     (!visual || (windows && !scoped() && !live?.pilot?.pending)) &&
@@ -2608,11 +2625,23 @@ async function submit(input, voiceMetrics) {
       const request = client.ask(input);
       const requestEpoch = epoch;
       await request.catch((e) => {
-        if (requestEpoch === epoch) client.fail(e.message);
+        if (requestEpoch === epoch) {
+          diagnosticError("model", e, {
+            provider: provider(),
+            preview: previewing(),
+          });
+          client.fail(e.message);
+        }
       });
     }
   } catch (e) {
-    if (token === epoch) stop(tr(redact(e.message)));
+    if (token === epoch) {
+      diagnosticError("model", e, {
+        provider: provider(),
+        preview: previewing(),
+      });
+      stop(tr(redact(e.message)));
+    }
   }
 }
 function windowFor(file, options) {
@@ -2809,7 +2838,10 @@ else
       try {
         const saved = JSON.parse(fs.readFileSync(configPath, "utf8"));
         if (saved && typeof saved === "object" && !Array.isArray(saved))
-          config = { interfaceLanguage: "en", ...saved };
+          config = migrateVoicePreferences(
+            { interfaceLanguage: "en", ...saved },
+            process.platform,
+          );
       } catch {
         diagnose("error", { stage: "preferences", state: "failed" });
       }

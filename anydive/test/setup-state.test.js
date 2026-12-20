@@ -7,7 +7,10 @@ const {
   savePermissionKey,
   credentials,
   readKey,
+  defaults,
+  modelSettings,
 } = require("../app/providers");
+const { connectionKeys, rememberedKey } = require("../app/key-selection");
 const {
   voiceInput,
   inputMethod,
@@ -16,7 +19,6 @@ const {
 } = require("../app/voice-input");
 const { translate } = require("../app/i18n");
 const { saveVoiceSettings } = require("../app/voice-settings");
-const { openlessSettings, saveOpenless } = require("../app/openless-settings");
 
 function setup({
   page = "Connection",
@@ -39,7 +41,12 @@ function setup({
         setAttribute() {},
         replaceChildren(...options) {
           this.options = options;
+          this.value = options[0]?.value || "";
         },
+        add(option) {
+          this.options.push(option);
+        },
+        removeAttribute() {},
         append() {},
         scrollIntoView() {},
         focus() {},
@@ -55,7 +62,11 @@ function setup({
   };
   const snapshot = () => ({
     provider: config.provider || "custom",
-    models: config.models || { custom: "vision-model" },
+    models: {
+      ...modelSettings(config, {}),
+      custom: config.models?.custom || "vision-model",
+    },
+    defaults,
     credentials: credentials(config, {}),
     onboarded: !!config.onboarded,
     locale: config.interfaceLanguage || "en",
@@ -67,7 +78,6 @@ function setup({
     macSpeechOnline: config.macSpeechOnline === true,
     macSpeechLanguage: config.macSpeechLanguage || "zh-CN",
     speechModels: { realtime: [], transcription: [] },
-    ...openlessSettings(config),
     inputMethod: config.inputMethod,
     inputMethodSwitch: config.inputMethodSwitch,
     inputMethodReviews: config.inputMethodReviews?.darwin,
@@ -82,6 +92,10 @@ function setup({
     inputMethod,
     inputMethodName,
     inputMethodReview,
+    voiceShortcutFromEvent:
+      require("../app/voice-input").voiceShortcutFromEvent,
+    connectionKeys,
+    rememberedKey,
     Intl,
     setTimeout,
     clearTimeout,
@@ -128,22 +142,14 @@ function setup({
           );
           return snapshot();
         }
-        if (name === "detectOpenless")
-          return {
-            address: "https://127.0.0.1:8443",
-            fingerprint: "ab".repeat(32),
-          };
-        if (name === "pairOpenless") {
-          config = { ...config, ...saveOpenless(config, value, storage) };
-          if (!config.openlessSecret) throw Error("Not paired");
-          return openlessSettings(config);
-        }
+        if (name === "captureVoiceHotkey") return;
         if (name === "saveGeneral") {
           Object.assign(config, value);
           return snapshot();
         }
         if (name === "macSpeechInfo")
           return { supported: true, locale: value, onDeviceSupported: true };
+        if (name === "gatewayModels") return { speech: false, models: [] };
         if (name === "savePermissionKey" || name === "saveKey") {
           if (failKeySave) throw Error("Key store locked");
           const saved = savePermissionKey(config, value, storage, {});
@@ -176,7 +182,7 @@ function setup({
         prefs = value; first = !value.onboarded; page = initialPage;
         choices = [{id: "vision-model"}]; customRoot = value.customBaseUrl; loadKeyProfiles();
       },
-      save, desktopPermissions, renderDiagnosticUpload,
+      save, desktopPermissions, renderDiagnosticUpload, loadProvider,
       state: () => ({page, first, locale: prefs.locale}),
     };
   `,
@@ -187,7 +193,6 @@ function setup({
     model: "vision-model",
     voiceInput: voice,
     baseUrl: "https://api.example.com/v1",
-    key: "test-secret",
     language: "en",
     interfaceLanguage: "en",
     speechModel: "test-speech",
@@ -197,6 +202,10 @@ function setup({
   $("model").hidden = false;
   $("setupError").hidden = true;
   context.harness.initialize(snapshot(), page);
+  if (!Object.keys(initialConfig).length) {
+    $("addKey").onclick();
+    $("key").value = "test-secret";
+  }
   return {
     $,
     calls,
@@ -217,30 +226,7 @@ test("model save persists encrypted keys and stays on Model service", async () =
   assert.equal(f.key(), "test-secret");
   assert.equal(f.config().onboarded, true);
   assert.equal(f.$("key").value, "");
-  assert.equal(f.$("setupStatus").textContent, "Model settings saved.");
-});
-
-test("OpenLess settings select streaming input, save pairing securely, keep it on blank and forget it", async () => {
-  const f = setup({ page: "Voice", voice: "openless" });
-  f.$("voiceInput").value = "openless";
-  f.$("voiceInput").onchange();
-  assert.equal(f.$("openlessRow").hidden, false);
-  assert.equal(f.$("micRow").hidden, false);
-  assert.equal(f.$("voiceShortcutRow").hidden, true);
-  f.$("openlessAddress").value = "https://127.0.0.1:8443";
-  f.$("openlessFingerprint").value = "ab".repeat(32);
-  f.$("openlessPin").value = "123456";
-  await f.harness.save(true);
-  assert.equal(f.config().voiceInput, "openless");
-  assert.equal(f.$("openlessPin").value, "");
-  assert.ok(f.config().openlessSecret);
-  const secret = f.config().openlessSecret;
-  assert.equal(JSON.stringify(f.config()).includes("123456"), false);
-  await f.harness.save(true);
-  assert.equal(f.config().openlessSecret, secret);
-  f.$("openlessForget").checked = true;
-  await f.harness.save(true);
-  assert.equal(f.config().openlessSecret, "");
+  assert.equal(f.$("connectionStatus").textContent, "Model settings saved.");
 });
 
 test("input-method settings retain separate shortcut and review drafts while switching vendors", async () => {
@@ -390,8 +376,7 @@ test("settings add, switch and remove two keys without replacing the other entry
   f.$("keyName").value = "Personal";
   await f.harness.save(false, true);
   const first = f.$("keyProfile").value;
-  f.$("keyProfile").value = "";
-  f.$("keyProfile").onchange();
+  f.$("addKey").onclick();
   f.$("key").value = "second-secret";
   f.$("keyName").value = "Work";
   await f.harness.save(false, true);
@@ -404,8 +389,7 @@ test("settings add, switch and remove two keys without replacing the other entry
   assert.equal(f.key(), "test-secret");
   f.$("keyProfile").value = second;
   f.$("keyProfile").onchange();
-  f.$("remove").onclick();
-  await f.harness.save(false, true);
+  await f.$("remove").onclick();
   assert.equal(f.key(), "test-secret");
   assert.equal(f.config().keyProfiles.custom.length, 1);
   assert.equal(f.config().keyProfiles.custom[0].name, "Personal");
@@ -417,7 +401,79 @@ test("new key selection requires a key for providers that need authentication", 
   f.$("key").value = "";
   await f.harness.save(false, true);
   assert.equal(f.calls.includes("save"), false);
-  assert.match(f.$("setupError").textContent, /API key/);
+  assert.match(f.$("setupError").textContent, /Enter a key/);
+});
+
+test("the key editor opens only on Add or Edit and cancel restores the previous selection", async () => {
+  const f = setup({ initialConfig: {} });
+  f.$("cancelKey").onclick();
+  assert.equal(f.$("keyEditor").hidden, true);
+  f.$("addKey").onclick();
+  assert.equal(f.$("keyEditor").hidden, false);
+  assert.equal(f.$("keyName").value, "");
+  f.$("key").value = "first";
+  await f.harness.save();
+  const first = f.$("keyProfile").value;
+  assert.equal(f.config().keyProfiles.custom[0].name, "Default");
+  assert.equal(f.$("keyEditor").hidden, true);
+  f.$("addKey").onclick();
+  assert.equal(f.$("key").value, "");
+  assert.equal(f.$("keyProfile").value, "");
+  assert.equal(await f.harness.save(), false);
+  assert.equal(f.key(), "first");
+  f.$("cancelKey").onclick();
+  assert.equal(f.$("keyProfile").value, first);
+  assert.equal(f.$("keyEditor").hidden, true);
+});
+
+test("switching models restores their saved keys and switching providers hides the other provider keys", async () => {
+  const f = setup();
+  f.$("model").value = "model-a";
+  await f.harness.save();
+  const first = f.$("keyProfile").value;
+  f.$("model").value = "model-b";
+  f.$("model").oninput();
+  assert.equal(f.$("keyProfile").value, first);
+  f.$("addKey").onclick();
+  f.$("key").value = "second";
+  await f.harness.save();
+  const second = f.$("keyProfile").value;
+  f.$("model").value = "model-a";
+  f.$("model").oninput();
+  assert.equal(f.$("keyProfile").value, first);
+  f.$("model").value = "model-b";
+  f.$("model").oninput();
+  assert.equal(f.$("keyProfile").value, second);
+  f.$("provider").value = "api";
+  await f.$("provider").onchange();
+  assert.equal(f.$("keyProfile").value, "");
+  assert.equal(f.$("keyProfile").options.length, 1);
+  assert.equal(f.$("keyEditor").hidden, true);
+  f.$("provider").value = "custom";
+  await f.$("provider").onchange();
+  assert.equal(f.$("keyProfile").value, second);
+  await f.$("remove").onclick();
+  assert.equal(f.$("keyProfile").value, "");
+  assert.match(f.$("keyStatus").textContent, /deleted/);
+  const restarted = setup({ initialConfig: f.config() });
+  restarted.$("model").value = "model-b";
+  restarted.$("model").oninput();
+  assert.equal(restarted.$("keyProfile").value, "");
+  restarted.$("model").value = "model-a";
+  restarted.$("model").oninput();
+  assert.equal(restarted.$("keyProfile").value, first);
+});
+
+test("a failed immediate deletion keeps the saved key and reports the failure", async () => {
+  const seed = setup();
+  await seed.harness.save();
+  const f = setup({ initialConfig: seed.config(), failKeySave: true });
+  const id = f.$("keyProfile").value;
+  await f.$("remove").onclick();
+  assert.equal(f.$("keyProfile").value, id);
+  assert.equal(f.config().keyProfiles.custom.length, 1);
+  assert.match(f.$("keyStatus").textContent, /Could not delete/);
+  assert.equal(f.$("remove").disabled, false);
 });
 
 test("the first permission reminder opens access settings without requiring a model key", async () => {
@@ -443,32 +499,16 @@ test("voice saves without a model or key and preserves unrelated model drafts", 
   assert.equal(f.harness.state().page, "Voice");
 });
 
-test("model saves preserve unsaved voice pairing and shortcut drafts", async () => {
+test("model saves preserve unsaved voice language and shortcut drafts", async () => {
   const f = setup();
-  f.$("openlessPin").value = "654321";
+  f.$("macSpeechLanguage").value = "en-US";
   f.$("voiceShortcut").value = "F2";
   f.$("voiceShortcut").oninput();
   assert.equal(await f.harness.save(), true);
-  assert.equal(f.$("openlessPin").value, "654321");
+  assert.equal(f.$("macSpeechLanguage").value, "en-US");
   f.$("tabVoice").onclick();
   assert.equal(f.$("voiceShortcut").value, "F2");
-  assert.equal(f.config().openlessSecret, "");
-});
-
-test("OpenLess auto-detects its local certificate and accepts only a pairing code", async () => {
-  const f = setup({ page: "Voice", voice: "openless" });
-  f.$("key").value = f.$("model").value = "";
-  f.$("openlessPin").value = "123456";
-  assert.equal(await f.harness.save(), true);
-  assert.ok(f.calls.includes("detectOpenless"));
-  assert.ok(f.calls.includes("pairOpenless"));
-  assert.ok(f.config().openlessSecret);
-  f.$("openlessForget").checked = true;
-  f.$("openlessForget").onchange();
-  f.$("openlessPin").value = "654321";
-  assert.equal(await f.harness.save(), true);
-  assert.ok(f.config().openlessSecret);
-  assert.equal(f.$("openlessPin").value, "");
+  assert.equal(f.config().macSpeechLanguage, undefined);
 });
 
 test("voice options use the saved model service despite an unsaved provider draft", () => {
@@ -487,11 +527,11 @@ test("keys can be saved, renamed, switched and deleted independently of model an
   await f.harness.save();
   const first = f.$("keyProfile").value;
   assert.equal(f.key(), "test-secret");
+  f.$("editKey").onclick();
   f.$("keyName").value = "Renamed";
   await f.harness.save();
   assert.equal(f.config().keyProfiles.custom[0].name, "Renamed");
-  f.$("keyProfile").value = "";
-  f.$("keyProfile").onchange();
+  f.$("addKey").onclick();
   f.$("key").value = "second";
   await f.harness.save();
   assert.equal(f.key(), "second");
@@ -499,8 +539,7 @@ test("keys can be saved, renamed, switched and deleted independently of model an
   f.$("keyProfile").onchange();
   await f.harness.save();
   assert.equal(f.key(), "test-secret");
-  f.$("remove").onclick();
-  await f.harness.save();
+  await f.$("remove").onclick();
   assert.equal(f.config().keyProfiles.custom.length, 1);
   assert.equal(f.key(), "");
   assert.equal(f.config().onboarded, undefined);
@@ -509,7 +548,7 @@ test("keys can be saved, renamed, switched and deleted independently of model an
   assert.equal(f.harness.state().page, "Connection");
 });
 
-test("historical custom keys at other URLs remain visible and can be deleted independently", async () => {
+test("custom keys appear only at their saved URL and can be deleted without changing the live connection", async () => {
   const url = "https://api.example.com/v1",
     old = "https://old.example.com/v1";
   const secret = (base, key) =>
@@ -539,17 +578,19 @@ test("historical custom keys at other URLs remain visible and can be deleted ind
       },
     },
   });
-  assert.ok(
-    f
-      .$("keyProfile")
-      .options.some((o) => o.value === "old" && o.text.includes(old)),
+  assert.equal(
+    f.$("keyProfile").options.some((o) => o.value === "old"),
+    false,
   );
   f.$("key").value = f.$("model").value = "";
-  f.$("keyProfile").value = "old";
-  f.$("keyProfile").onchange();
-  assert.equal(f.$("baseUrl").value, old);
-  f.$("remove").onclick();
-  await f.harness.save();
+  f.$("baseUrl").value = old;
+  f.$("baseUrl").oninput();
+  assert.equal(f.$("keyProfile").value, "old");
+  assert.equal(
+    f.$("keyProfile").options.some((o) => o.value === "current"),
+    false,
+  );
+  await f.$("remove").onclick();
   assert.equal(f.config().keyProfiles.custom.length, 1);
   assert.equal(f.config().customBaseUrl, url);
   assert.equal(f.key(), "current-secret");
@@ -582,8 +623,7 @@ test("late validation results cannot label an edited or newly selected key as va
   f.$("model").value = "";
   await f.harness.save();
   assert.match(f.$("keyStatus").textContent, /Checking/);
-  f.$("keyProfile").value = "";
-  f.$("keyProfile").onchange();
+  f.$("addKey").onclick();
   f.$("key").value = "new-key";
   f.$("key").oninput();
   finish({ state: "valid", checkedAt: new Date().toISOString() });
@@ -658,4 +698,56 @@ test("diagnostic upload controls follow authorization, pause and expired credent
     f.$("diagnosticsUploadStatus").textContent.includes("SECRET"),
     false,
   );
+});
+
+test("shortcut recorder captures Option chords, cancels cleanly and saves without a model", async () => {
+  const f = setup({ page: "Options" });
+  f.$("model").value = "";
+  const key = (values) => ({
+    preventDefault() {},
+    stopPropagation() {},
+    ...values,
+  });
+  f.$("voiceHotkey").value = "ctrl+alt+space";
+  await f.$("voiceHotkey").onfocus();
+  await f
+    .$("voiceHotkey")
+    .onkeydown(key({ key: "®", code: "KeyR", altKey: true, metaKey: true }));
+  assert.equal(f.$("voiceHotkey").value, "alt+meta+r");
+  assert.equal(await f.harness.save(), true);
+  assert.equal(f.config().voiceHotkey, "alt+meta+r");
+  await f.$("voiceHotkey").onclick();
+  await f.$("voiceHotkey").onkeydown(key({ key: "Escape" }));
+  assert.equal(f.$("voiceHotkey").value, "alt+meta+r");
+  await f.$("voiceHotkey").onclick();
+  await f.$("voiceHotkey").onkeydown(key({ key: "Backspace" }));
+  assert.equal(await f.harness.save(), true);
+  assert.equal(f.config().voiceHotkey, "");
+});
+
+test("Mac model and speech share one page with independent save actions", async () => {
+  const f = setup({
+    initialConfig: {
+      provider: "custom",
+      customBaseUrl: "https://api.example.com/v1",
+      models: { custom: "original-model" },
+      voiceInput: "macos",
+      macSpeechOnline: false,
+    },
+  });
+  f.$("tabConnection").onclick();
+  assert.equal(f.$("connectionPage").hidden, false);
+  assert.equal(f.$("voicePage").hidden, false);
+  assert.equal(f.$("tabVoice").hidden, true);
+  assert.equal(f.$("save").hidden, true);
+  f.$("model").value = "unfinished-model-draft";
+  f.$("macSpeechOnline").checked = true;
+  assert.equal(await f.$("saveVoiceSection").onclick(), true);
+  assert.equal(f.config().models.custom, "original-model");
+  assert.equal(f.config().macSpeechOnline, true);
+  f.$("macSpeechOnline").checked = false;
+  assert.equal(await f.$("saveConnection").onclick(), true);
+  assert.equal(f.config().models.custom, "unfinished-model-draft");
+  assert.equal(f.config().macSpeechOnline, true);
+  assert.equal(f.$("macSpeechOnline").checked, false);
 });

@@ -18,6 +18,7 @@ class DeepSeekVision extends ChatCompletions {
 
 const fields = {
   open: ["text", "document"],
+  open_url: ["text"],
   create_text: ["text"],
   press: ["text"],
   type: ["text"],
@@ -27,9 +28,10 @@ const fields = {
 };
 const instructions = `Translate natural language into a JSON desktop action plan for a local executor on ${process.platform}. Your output is a proposed plan. The executor handles local permissions and review after planning.
 For action requests always plan all feasible requested steps. Application launch and file operations are native APIs independent of screen state. Paths are automatically generated. Never guess recipients, controls or input focus, or run scripts. For informational answers only, return {"answer":"..."} in the user's language.
-For actions return {"targets":[],"steps":[]}. First enumerate ALL explicitly requested launch targets in order as strings in targets, preserving the user's spelling and language. Include repeated launches. If no launches are requested use [].
+For actions return {"targets":[],"steps":[]}. First enumerate ALL explicitly requested application launch targets in order as strings in targets, preserving the user's spelling and language. Include repeated launches. Websites are not applications: use open_url and do not put websites or an assumed browser in targets. If no applications are requested use [].
 Then plan the ENTIRE task in one ordered batch of 1 to ${maxSteps} steps. Emit one open step per launch target. Do not omit later steps. Use only these shapes:
 {"action":"open","text":"exact application display name","document":false} opens an application. Set document to true to pass the latest new file from this batch. Never use paths or URLs for applications.
+{"action":"open_url","text":"https://example.com/"} asks the OS default browser to open a website. Use this for website requests without guessing an installed browser name or typing into an unknown field. Do not report the page as loaded: this action only confirms that the browser was asked to open it. If the intended website address is uncertain, ask the user. If the user explicitly requests a different browser, respect that choice instead of silently using the default.
 {"action":"create_text","text":"literal full file contents"} creates a new plain text file.
 {"action":"click","text":"exact visible control label given by user"}
 {"action":"type","text":"literal text"}

@@ -9,10 +9,9 @@ class Narrator {
     this.playback = playback;
   }
   get speaking() {
-    return !!this.child || !!this.local?.speaking;
+    return !!this.child;
   }
   stop() {
-    this.local?.stop();
     const old = this.child;
     this.child = null;
     if (old && old.exitCode === null) old.kill();
@@ -21,14 +20,6 @@ class Narrator {
   say(text) {
     this.stop();
     if (typeof text !== "string" || !text.trim()) return;
-    if (this.engine === "sherpa" && !this.windows) {
-      this.local ??= new (require("./local-narrator").LocalNarrator)(
-        this.spawn,
-        undefined,
-        this.playback,
-      );
-      return this.local.say(text);
-    }
     const executable = this.windows
       ? require("node:path").win32.join(
           process.env.SystemRoot || "C:\\Windows",

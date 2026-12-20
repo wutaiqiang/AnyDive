@@ -44,6 +44,9 @@ let prefs,
   first = false,
   checking = false,
   saving = false;
+let keyEditor = "",
+  keyBeforeEdit = "",
+  keyContext = "";
 const tested = new Set();
 const settingsPages = {
   Connection: "connectionPage",
@@ -150,7 +153,21 @@ function displayModel(provider, id) {
     " · " +
     (id || tr("Automatic model"));
 }
+const combinedSettings = () =>
+  prefs?.platform === "darwin" && ["Connection", "Voice"].includes(page);
 function buttons() {
+  const combined = combinedSettings();
+  $("save").hidden = combined;
+  $("connectionActions").hidden = $("voiceActions").hidden = !combined;
+  $("saveConnection").disabled = $("saveVoiceSection").disabled =
+    checking || saving;
+  $("saveConnection").textContent = tr(
+    prefs?.credentials[selected()] ? "Save and check" : "Save model settings",
+  );
+  $("tabVoice").hidden = prefs?.platform === "darwin";
+  $("tabConnection").textContent = tr(
+    prefs?.platform === "darwin" ? "Models & voice" : "Model service",
+  );
   $("save").textContent = tr(
     {
       Connection: prefs?.credentials[selected()]
@@ -177,19 +194,22 @@ function tabs(name) {
   $("guidePage").hidden = name !== "Guide";
   $("settingsTabs").hidden = $("settingsActions").hidden = name === "Guide";
   for (const [tab, element] of Object.entries(settingsPages)) {
-    $(element).hidden = name !== tab;
-    $("tab" + tab).setAttribute("aria-pressed", String(name === tab));
+    const shared = combinedSettings() && ["Connection", "Voice"].includes(tab);
+    $(element).hidden = !shared && name !== tab;
+    $("tab" + tab).setAttribute(
+      "aria-pressed",
+      String(shared ? tab === "Connection" : name === tab),
+    );
   }
   $("settings").scrollTop = 0;
   warning();
   $("setupStatus").textContent = "";
   buttons();
   if (page === "Permissions") refreshPermissions();
-  if (page === "Voice") {
+  if (page === "Voice" || combinedSettings()) {
     syncVoiceSource();
     refreshVoice();
     if ($("voiceInput").value === "macos") void refreshMacSpeech();
-    if ($("voiceInput").value === "openless") void detectOpenless();
   }
 }
 for (const tab of Object.keys(settingsPages))
@@ -210,8 +230,18 @@ function capabilities() {
   refreshVoice();
 }
 function chosenKey() {
-  return prefs.credentials[selected()]?.profiles?.find(
-    (entry) => entry.id === $("keyProfile").value,
+  return connectionKeys(
+    prefs.credentials[selected()],
+    selected(),
+    customRoot,
+  ).find((entry) => entry.id === $("keyProfile").value);
+}
+function rememberedKeyId() {
+  return rememberedKey(
+    prefs.credentials[selected()],
+    selected(),
+    modelId(),
+    customRoot,
   );
 }
 function keyDraftChanged() {
@@ -223,7 +253,8 @@ function keyDraftChanged() {
     (!!$("key").value.trim() ||
       remove ||
       (!!entry &&
-        (entry.id !== cred.active || $("keyName").value.trim() !== entry.name)))
+        (entry.id !== rememberedKeyId() ||
+          (keyEditor === "edit" && $("keyName").value.trim() !== entry.name))))
   );
 }
 let permissionSave;
@@ -316,16 +347,18 @@ function saveKeyDraft(forPermissions = false) {
   if (permissionSave) return permissionSave;
   if (saving || (forPermissions && !keyDraftChanged())) return;
   const id = selected(),
-    ticket = generation;
+    ticket = generation,
+    deleting = remove;
   saving = true;
   buttons();
   permissionSave = anydive
     .invoke(forPermissions ? "savePermissionKey" : "saveKey", {
       provider: id,
+      model: modelId(),
       baseUrl: id === "custom" ? $("baseUrl").value : undefined,
       key: $("key").value.trim(),
       keyId: $("keyProfile").value,
-      keyName: $("keyName").value,
+      keyName: keyEditor ? $("keyName").value : undefined,
       remove,
     })
     .then((saved) => {
@@ -334,11 +367,14 @@ function saveKeyDraft(forPermissions = false) {
       if (ticket === generation && selected() === id) {
         $("key").value = "";
         remove = false;
+        keyEditor = "";
         loadKeyProfiles(saved.keyId);
       }
       const status = $(forPermissions ? "permissionKeyStatus" : "keyStatus");
       status.textContent = tr(
-        "Key changes saved securely. You can finish model setup later.",
+        deleting
+          ? "Key deleted. This change is already saved."
+          : "Key changes saved securely. You can finish model setup later.",
       );
       status.hidden = false;
       if (forPermissions) void checkSavedKey();
@@ -347,7 +383,9 @@ function saveKeyDraft(forPermissions = false) {
     .catch((error) => {
       const status = $(forPermissions ? "permissionKeyStatus" : "keyStatus");
       status.textContent = tr(
-        "Key changes could not be saved. They remain in Model service; save them before restarting. {error}",
+        deleting
+          ? "Could not delete the key. It is still saved. {error}"
+          : "Key changes could not be saved. They remain in Model service; save them before restarting. {error}",
         { error: tr(message(error)) },
       );
       status.hidden = false;
@@ -362,30 +400,28 @@ function saveKeyDraft(forPermissions = false) {
 }
 function loadKeyProfiles(preferred) {
   const cred = prefs.credentials[selected()];
-  const profiles = cred?.profiles || [];
+  const profiles = connectionKeys(cred, selected(), customRoot);
+  const remembered = rememberedKeyId();
   $("keyProfile").replaceChildren(
+    new Option(
+      tr(
+        profiles.length ? "No key selected" : "No saved keys for this service",
+      ),
+      "",
+    ),
     ...profiles.map(
       (entry) =>
         new Option(
           tr(entry.name) +
-            (entry.id === cred.active ? " · " + tr("In use") : "") +
-            (entry.baseUrl ? " · " + entry.baseUrl : ""),
+            (entry.id === remembered ? " · " + tr("Last used") : ""),
           entry.id,
         ),
     ),
-    new Option(tr("Add a new key…"), ""),
   );
-  const id = preferred ?? cred?.active;
-  $("keyProfile").value = profiles.some(
-    (entry) =>
-      entry.id === id &&
-      (preferred !== undefined ||
-        selected() !== "custom" ||
-        entry.baseUrl === customRoot),
-  )
-    ? id
-    : "";
-  $("keyName").value = chosenKey()?.name || "";
+  const id = preferred ?? remembered;
+  $("keyProfile").value = profiles.some((entry) => entry.id === id) ? id : "";
+  keyContext = JSON.stringify([selected(), customRoot, modelId()]);
+  if (!keyEditor) $("keyName").value = "";
   refreshKeyFields();
 }
 function refreshKeyFields() {
@@ -396,50 +432,78 @@ function refreshKeyFields() {
     id === "custom"
       ? customRoot && customRoot === cred.envBaseUrl && "ANYDIVE_CUSTOM_API_KEY"
       : cred.env;
-  $("keyProfile").disabled = saving || !!fromEnv;
+  $("keyEditor").hidden = !keyEditor || !!fromEnv;
+  $("keyProfile").disabled = saving || !!fromEnv || !!keyEditor;
+  $("addKey").disabled =
+    saving || !!fromEnv || (id === "custom" && !customRoot);
+  $("addKey").hidden = !!keyEditor;
+  $("editKey").hidden = !chosenKey() || !!fromEnv || !!keyEditor;
+  $("editKey").disabled = saving;
+  $("cancelKey").disabled = saving;
   $("keyName").disabled = saving || !!fromEnv || remove;
   $("key").disabled =
     saving || !!fromEnv || remove || (id === "custom" && !customRoot);
   $("key").placeholder = fromEnv
     ? tr("Using {variable}", { variable: fromEnv })
-    : remove
-      ? tr("Key will be removed on save")
-      : chosenKey()
-        ? tr("Saved in your key store")
-        : id === "custom"
-          ? tr("Leave blank if no key is required")
-          : tr("Paste an API key");
-  $("remove").hidden = !chosenKey() || !!fromEnv;
-  $("remove").textContent = tr(remove ? "Keep this key" : "Remove this key");
-  $("checkKey").hidden =
-    (!chosenKey() && !fromEnv) || !!$("key").value.trim() || remove;
+    : chosenKey()
+      ? tr("Leave blank to keep the saved key")
+      : id === "custom"
+        ? tr("Leave blank if no key is required")
+        : tr("Paste an API key");
+  $("remove").hidden = !chosenKey() || !!fromEnv || !!keyEditor;
+  $("remove").disabled = saving;
+  $("checkKey").hidden = (!chosenKey() && !fromEnv) || !!keyEditor || remove;
   $("keyProfileHint").textContent = fromEnv
     ? tr(
         "The environment key is active. Relaunch without that variable to switch saved keys.",
       )
     : tr(
-        "Select, rename or remove a saved key, then Save and check. Older keys are included.",
+        "Keys belong to this service. Each model remembers its last saved key.",
       );
 }
 $("keyProfile").onchange = () => {
   invalidateKeyCheck();
-  const entry = chosenKey();
-  if (
-    selected() === "custom" &&
-    entry?.baseUrl &&
-    entry.baseUrl !== customRoot
-  ) {
-    $("baseUrl").value = entry.baseUrl;
-    updateCustomRoot();
-    loadKeyProfiles(entry.id);
-  }
   $("keyStatus").textContent = "";
   remove = false;
   $("key").value = "";
-  $("keyName").value = chosenKey()?.name || "";
+  keyEditor = "";
+  $("keyName").value = "";
   refreshKeyFields();
   warning();
 };
+function editKey(mode) {
+  if (saving) return;
+  invalidateKeyCheck();
+  keyBeforeEdit = $("keyProfile").value;
+  keyEditor = mode;
+  if (mode === "add") $("keyProfile").value = "";
+  $("key").value = "";
+  $("keyName").value = mode === "edit" ? chosenKey()?.name || "" : "";
+  refreshKeyFields();
+  $("key").focus();
+}
+$("addKey").onclick = () => editKey("add");
+$("editKey").onclick = () => editKey("edit");
+$("cancelKey").onclick = () => {
+  if (saving) return;
+  keyEditor = "";
+  $("key").value = "";
+  invalidateKeyCheck();
+  loadKeyProfiles(keyBeforeEdit);
+};
+function restoreModelKey() {
+  const context = JSON.stringify([selected(), customRoot, modelId()]);
+  if (keyContext === context) return;
+  invalidateKeyCheck();
+  // Keep a new credential draft while the user fills in its model.
+  if (keyEditor) {
+    keyContext = context;
+    return;
+  }
+  $("key").value = "";
+  remove = false;
+  loadKeyProfiles();
+}
 let customRoot = "";
 function updateCustomRoot() {
   const cred = prefs.credentials.custom;
@@ -456,6 +520,7 @@ function updateCustomRoot() {
   }
   const rootChanged = customRoot !== root;
   if (rootChanged) {
+    keyEditor = "";
     $("key").value = "";
     remove = false;
   }
@@ -665,79 +730,10 @@ $("testVoice").onclick = async () => {
     if (attempt === speechTestGeneration) preparingSpeechTest = false;
   }
 };
-let openlessDetection = 0;
-function refreshOpenlessState() {
-  $("openlessPairState").textContent = tr(
-    prefs.openlessPaired
-      ? "OpenLess paired. No need to enter the code again."
-      : "Enter the six-digit code shown in OpenLess, then save voice settings.",
-  );
-}
-async function detectOpenless() {
-  const ticket = ++openlessDetection,
-    address = $("openlessAddress").value;
-  $("openlessPairState").textContent = tr(
-    "Looking for OpenLess on this computer…",
-  );
-  try {
-    const found = await anydive.invoke("detectOpenless", {
-      address,
-      fingerprint: $("openlessFingerprint").value,
-      forget: $("openlessForget").checked,
-    });
-    if (ticket !== openlessDetection || address !== $("openlessAddress").value)
-      return false;
-    $("openlessAddress").value = found.address;
-    $("openlessFingerprint").value = found.fingerprint;
-    refreshOpenlessState();
-    return true;
-  } catch (error) {
-    if (ticket === openlessDetection)
-      $("openlessPairState").textContent = tr(
-        message(error).startsWith("OpenLess certificate")
-          ? message(error)
-          : "OpenLess was not found. Open it and enable Remote Input; use Advanced connection settings if you changed its port.",
-      );
-    return false;
-  }
-}
-$("openlessDetect").onclick = detectOpenless;
-$("openlessAddress").oninput = () => {
-  openlessDetection++;
-};
-$("openlessForget").onchange = () => {
-  if ($("openlessForget").checked) $("openlessFingerprint").value = "";
-};
-async function prepareOpenless() {
-  if ($("voiceInput").value !== "openless") return;
-  if ($("openlessForget").checked && !$("openlessPin").value.trim()) return;
-  if (!$("openlessFingerprint").value && !(await detectOpenless()))
-    throw Error($("openlessPairState").textContent);
-  if (
-    $("openlessPin").value.trim() ||
-    !prefs.openlessPaired ||
-    $("openlessFingerprint").value !== prefs.openlessFingerprint ||
-    $("openlessAddress").value !== prefs.openlessAddress
-  ) {
-    const paired = await anydive.invoke("pairOpenless", {
-      ...voiceValues(),
-      openlessForget: false,
-    });
-    Object.assign(prefs, paired);
-    $("openlessPin").value = "";
-    $("openlessForget").checked = false;
-    refreshOpenlessState();
-  }
-}
 function syncVoiceSource() {
   const mode = $("voiceInput").value,
     method = inputMethod($("inputMethod").value);
-  $("voiceSource").value =
-    mode === "input-method"
-      ? method === "openless"
-        ? "openless-text"
-        : method
-      : mode;
+  $("voiceSource").value = mode === "input-method" ? method : mode;
 }
 $("voiceSource").onchange = () => {
   stopSpeechTest();
@@ -746,15 +742,13 @@ $("voiceSource").onchange = () => {
     "Try speaking here. This test shows captions and never runs commands.",
   );
   const source = $("voiceSource").value;
-  if (["macos", "provider", "openless", "sherpa"].includes(source))
-    $("voiceInput").value = source;
+  if (["macos", "provider"].includes(source)) $("voiceInput").value = source;
   else {
     $("voiceInput").value = "input-method";
-    $("inputMethod").value = source === "openless-text" ? "openless" : source;
+    $("inputMethod").value = source;
   }
   loadVoiceShortcut();
   refreshVoice();
-  if (source === "openless") void detectOpenless();
   if (source === "macos") void refreshMacSpeech();
 };
 const voiceShortcutId = () =>
@@ -768,7 +762,7 @@ function loadVoiceShortcut() {
     method,
     inputMethodReviewDrafts,
   );
-  $("inputMethodReview").disabled = ["typeless", "openless"].includes(method);
+  $("inputMethodReview").disabled = method === "typeless";
 }
 $("inputMethodReview").onchange = () => {
   inputMethodReviewDrafts[inputMethod($("inputMethod").value)] =
@@ -795,10 +789,8 @@ function refreshVoice() {
     !$("speakReplies").checked || prefs.platform !== "darwin";
   const mode = $("voiceInput").value;
   $("voiceQuestionNote").hidden =
-    prefs.platform !== "darwin" ||
-    !["macos", "openless", "sherpa"].includes(mode);
-  const native = mode === "macos",
-    openless = mode === "openless";
+    prefs.platform !== "darwin" || mode !== "macos";
+  const native = mode === "macos";
   const ime = mode === "input-method",
     external = mode !== "provider";
   const service = prefs.provider;
@@ -814,7 +806,6 @@ function refreshVoice() {
   $("voiceTestInput").hidden = !ime || !testingSpeech;
   $("voiceShortcutRow").hidden = !ime;
   $("macSpeechRow").hidden = !native;
-  $("openlessRow").hidden = !openless;
   $("inputMethodRow").hidden = !ime;
   $("inputMethodSwitchRow").hidden =
     prefs.platform !== "darwin" ||
@@ -823,19 +814,15 @@ function refreshVoice() {
     "Start voice input from your input method. AnyDive shows the text it provides; audio is handled by that input method.",
   );
   $("voiceInputDetail").textContent = tr(
-    mode === "sherpa"
-      ? "Built-in offline speech engine. Mandarin live captions and local voice output, with no speech account or server. Recognized instructions still go to your selected model service."
-      : native
-        ? "Start with the microphone. Live captions appear as you speak; pauses submit the sentence. No voice API key needed."
-        : openless
-          ? "Live captions and continuous listening through OpenLess on this computer. AnyDive detects sentence endings, submits completed results and keeps listening while tasks run."
-          : ime
-            ? $("inputMethodReview").checked
-              ? "Review the transcript, then press Send. Start voice again for another instruction."
-              : "Confirmed speech is sent after a 1.2-second pause. Editing or leaving the field pauses submission. Start voice again for another instruction."
-            : service === "deepseek"
-              ? "This model service has no voice input. Choose Mac built-in speech, an input method or OpenLess."
-              : "Uses the saved model service: {provider}. Save voice settings, then use the microphone in the command bar.",
+    native
+      ? "Start with the microphone. Live captions appear as you speak; pauses submit the sentence. No voice API key needed."
+      : ime
+        ? $("inputMethodReview").checked
+          ? "Review the transcript, then press Send. Start voice again for another instruction."
+          : "Confirmed speech is sent after a 1.2-second pause. Editing or leaving the field pauses submission. Start voice again for another instruction."
+        : service === "deepseek"
+          ? "This model service has no voice input. Choose Mac built-in speech."
+          : "Uses the saved model service: {provider}. Save voice settings, then use the microphone in the command bar.",
     { provider: tr(names[service]) },
   );
   $("chatVoice").hidden = external || service !== "chatgpt";
@@ -907,14 +894,19 @@ function populate(list, custom = false, saved = prefs.models[selected()]) {
     menu.value = "custom";
   $("model").value = saved || "";
   $("model").hidden = !manual && menu.value !== "custom";
+  restoreModelKey();
   capabilities();
 }
 $("modelList").onchange = () => {
   $("model").hidden = $("modelList").value !== "custom";
   if (!$("model").hidden) $("model").focus();
+  restoreModelKey();
   capabilities();
 };
-$("model").oninput = capabilities;
+$("model").oninput = () => {
+  restoreModelKey();
+  capabilities();
+};
 $("language").onchange = refreshVoice;
 let speechCheck = 0;
 async function checkChatSpeech() {
@@ -954,6 +946,7 @@ async function loadProvider(login = false, detect = false, refresh = false) {
     id === "deepseek" || id === "minicpm" || prefs.hypr;
   $("getKey").hidden = !cred || !!cred.env || id === "custom";
   if (!refresh) {
+    keyEditor = "";
     remove = false;
     $("key").value = "";
     $("autoListen").disabled = false;
@@ -1116,10 +1109,13 @@ $("login").onclick = () => loadProvider(true);
 $("getKey").onclick = () =>
   anydive.invoke("getKey", selected()).catch((e) => warning(message(e)));
 $("provider").onchange = () => loadProvider();
-$("remove").onclick = () => {
+$("remove").onclick = async () => {
+  if (saving || !chosenKey()) return;
   invalidateKeyCheck();
-  remove = !remove;
+  remove = true;
   $("key").value = "";
+  await saveKeyDraft();
+  remove = false;
   refreshKeyFields();
 };
 function isReady(name, state) {
@@ -1261,6 +1257,7 @@ window.addEventListener("focus", () => {
   }
 });
 function closeSettings() {
+  void stopHotkeyRecording();
   stopSpeechTest();
   generation++;
   $("settings").hidden = true;
@@ -1301,8 +1298,14 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
   showMode(prefs.dryRun);
   $("interfaceLanguage").value = prefs.locale;
   $("pointerMode").value = prefs.pointerMode;
-  $("appVersion").textContent = "AnyDive " + prefs.version;
+  $("appVersion").textContent =
+    "AnyDive " +
+    prefs.version +
+    (prefs.build?.tag || prefs.diagnostics?.build?.tag
+      ? " · " + (prefs.build?.tag || prefs.diagnostics.build.tag)
+      : "");
   $("diagnosticsPanel").hidden = !prefs.diagnostics?.enabled;
+  $("diagnosticsPanel").open = true;
   renderDiagnosticUpload(prefs.diagnostics?.upload || { enabled: false });
   $("diagnosticsInfo").textContent = prefs.diagnostics?.enabled
     ? (prefs.diagnostics.build?.tag || "internal") +
@@ -1317,21 +1320,17 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
   $("provider").value = prefs.provider;
   $("voiceInput").value = voiceInput(prefs.voiceInput, prefs.platform);
   $("macSpeechOnline").checked = prefs.macSpeechOnline === true;
-  $("openlessAddress").value =
-    prefs.openlessAddress || "https://127.0.0.1:8443";
-  $("openlessFingerprint").value = prefs.openlessFingerprint || "";
-  $("openlessPin").value = "";
-  $("openlessForget").checked = false;
-  $("openlessPairState").textContent = tr(
-    prefs.openlessPaired
-      ? "Pairing code saved securely. Leave blank to keep it."
-      : "Enter the pairing code shown in OpenLess.",
-  );
   $("inputMethod").value = inputMethod(prefs.inputMethod);
-  $("voiceSource").querySelector('[value="windows"]').hidden =
-    prefs.platform !== "win32";
-  $("voiceSource").querySelector('[value="macos"]').hidden =
-    prefs.platform !== "darwin";
+  if (prefs.platform === "darwin") {
+    $("voiceSource").replaceChildren(
+      new Option(tr("Mac built-in speech"), "macos"),
+      new Option(tr("Model service voice"), "provider"),
+    );
+  } else {
+    $("voiceSource").querySelector('[value="windows"]').hidden =
+      prefs.platform !== "win32";
+    $("voiceSource").querySelector('[value="macos"]').hidden = true;
+  }
   $("macSpeechLanguage").value =
     prefs.macSpeechLanguage || (prefs.locale === "en" ? "auto" : "zh-CN");
   if (prefs.platform !== "win32" && $("inputMethod").value === "windows")
@@ -1360,10 +1359,8 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
   }
   $("speechModel").value = prefs.speechModel;
   $("speakReplies").checked = prefs.speakReplies === true;
-  $("voiceOutput").value = prefs.voiceOutput || "auto";
+  $("voiceOutput").value = "system";
   $("voiceOutput").hidden = prefs.platform !== "darwin";
-  $("voiceSource").querySelector('option[value="sherpa"]').hidden =
-    prefs.platform !== "darwin";
   loadLanguages();
   $("preferences").value = prefs.preferences;
   $("slow").checked = prefs.slow;
@@ -1490,6 +1487,83 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
   }
   await loadProvider(false, first || reconnect);
 }
+let hotkeyRecording = false,
+  hotkeyRecordingGeneration = 0,
+  hotkeyRecordingTimer;
+async function stopHotkeyRecording() {
+  if (!hotkeyRecording) return true;
+  hotkeyRecording = false;
+  hotkeyRecordingGeneration++;
+  clearTimeout(hotkeyRecordingTimer);
+  $("voiceHotkey").removeAttribute("data-recording");
+  try {
+    await anydive.invoke("captureVoiceHotkey", false);
+    return true;
+  } catch (error) {
+    $("voiceHotkeyState").textContent = tr(message(error));
+    return false;
+  }
+}
+async function startHotkeyRecording() {
+  if (hotkeyRecording || saving) return;
+  hotkeyRecording = true;
+  const token = ++hotkeyRecordingGeneration;
+  try {
+    await anydive.invoke("captureVoiceHotkey", true);
+    if (!hotkeyRecording || token !== hotkeyRecordingGeneration) return;
+    $("voiceHotkey").setAttribute("data-recording", "true");
+    $("voiceHotkeyState").textContent = tr(
+      "Press a shortcut now. Backspace clears it; Escape cancels.",
+    );
+    hotkeyRecordingTimer = setTimeout(() => {
+      void stopHotkeyRecording();
+      $("voiceHotkeyState").textContent = tr(
+        "Recording ended. Click to try again.",
+      );
+    }, 30000);
+  } catch (error) {
+    hotkeyRecording = false;
+    $("voiceHotkeyState").textContent = tr(message(error));
+  }
+}
+$("voiceHotkey").onfocus = startHotkeyRecording;
+$("voiceHotkey").onclick = startHotkeyRecording;
+$("voiceHotkey").onblur = stopHotkeyRecording;
+window.addEventListener("blur", () => {
+  void stopHotkeyRecording();
+});
+$("voiceHotkey").onkeydown = async (event) => {
+  if (event.key === "Tab") {
+    await stopHotkeyRecording();
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.key === "Escape") {
+    await stopHotkeyRecording();
+    $("voiceHotkeyState").textContent = tr("Shortcut recording cancelled.");
+    return;
+  }
+  if (!hotkeyRecording) return;
+  try {
+    const clear =
+      ["Backspace", "Delete"].includes(event.key) &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.shiftKey &&
+      !event.metaKey;
+    const value = clear ? "" : voiceShortcutFromEvent(event);
+    if (value === undefined) return;
+    $("voiceHotkey").value = value;
+    if (await stopHotkeyRecording())
+      $("voiceHotkeyState").textContent = tr(
+        "Shortcut recorded. Save to apply.",
+      );
+  } catch (error) {
+    $("voiceHotkeyState").textContent = tr(message(error));
+  }
+};
+
 $("back").onclick = closeSettings;
 $("gear").onclick = () => openSettings();
 function voiceValues() {
@@ -1497,10 +1571,6 @@ function voiceValues() {
     voiceInput: $("voiceInput").value,
     macSpeechOnline: $("macSpeechOnline").checked,
     macSpeechLanguage: $("macSpeechLanguage").value,
-    openlessAddress: $("openlessAddress").value,
-    openlessFingerprint: $("openlessFingerprint").value,
-    openlessPin: $("openlessPin").value,
-    openlessForget: $("openlessForget").checked,
     inputMethod: $("inputMethod").value,
     inputMethodSwitch: $("inputMethodSwitch").checked,
     inputMethodReviews: inputMethodReviewDrafts,
@@ -1513,17 +1583,26 @@ function voiceValues() {
     autoListen: $("autoListen").checked,
   };
 }
-async function save() {
+async function save(target) {
   if (page === "Guide" || checking || saving) return false;
   if (page === "Permissions") {
     closeSettings();
     return true;
   }
-  const section = page,
+  const section = ["Connection", "Voice"].includes(target) ? target : page,
     id = selected();
   if (section === "Voice") stopSpeechTest();
+  if (section === "Options" && !(await stopHotkeyRecording())) return false;
   warning();
   $("setupStatus").textContent = "";
+  if (
+    section === "Connection" &&
+    keyEditor === "add" &&
+    !$("key").value.trim()
+  ) {
+    warning(tr("Enter a key or cancel adding."));
+    return false;
+  }
   const changedKey = section === "Connection" && keyDraftChanged();
   const removedKey = remove;
   if (changedKey) {
@@ -1543,11 +1622,8 @@ async function save() {
     buttons();
     let saved;
     if (section === "Voice") {
-      await prepareOpenless();
       saved = await anydive.invoke("saveVoice", voiceValues());
       voiceShortcutDrafts = { ...saved.voiceShortcuts };
-      $("openlessPin").value = "";
-      $("openlessForget").checked = false;
     } else if (section === "Options") {
       saved = await anydive.invoke("saveGeneral", {
         voiceHotkey: $("voiceHotkey").value.trim(),
@@ -1585,12 +1661,13 @@ async function save() {
         baseUrl: id === "custom" ? $("baseUrl").value : undefined,
         key: cred ? $("key").value.trim() : "",
         keyId: cred ? $("keyProfile").value : undefined,
-        keyName: cred ? $("keyName").value : undefined,
+        keyName: cred && keyEditor ? $("keyName").value : undefined,
         remove,
         language: $("language").value,
         speed: $("speed").value,
       });
       $("key").value = "";
+      keyEditor = "";
       remove = false;
       $("permissionKeyStatus").hidden = true;
     }
@@ -1598,16 +1675,30 @@ async function save() {
     first = !prefs.onboarded;
     if (section === "Connection") {
       loadKeyProfiles();
+      refreshVoice();
       void checkSavedKey();
     }
     if (section === "Voice") {
       loadVoiceShortcut();
-      refreshOpenlessState();
+    }
+    if (section === "Options") {
+      $("voiceHotkey").value = saved.voiceHotkey ?? "";
+      $("voiceHotkeyState").textContent = tr(
+        saved.voiceHotkey
+          ? "Voice shortcut saved."
+          : "Voice shortcut disabled.",
+      );
     }
     applyLanguage(prefs);
     displayModel(prefs.provider, prefs.models[prefs.provider]);
-    if (page === section)
-      $("setupStatus").textContent = tr(
+    if (page === section || combinedSettings())
+      $(
+        combinedSettings()
+          ? section === "Voice"
+            ? "voiceStatus"
+            : "connectionStatus"
+          : "setupStatus",
+      ).textContent = tr(
         {
           Connection: "Model settings saved.",
           Voice: "Voice settings saved.",
@@ -1617,7 +1708,7 @@ async function save() {
     return true;
   } catch (error) {
     if (changedKey) void checkSavedKey();
-    if (page === section) warning(tr(message(error)));
+    if (page === section || combinedSettings()) warning(tr(message(error)));
     return false;
   } finally {
     saving = false;
@@ -1627,8 +1718,16 @@ async function save() {
 $("settings").onsubmit = (event) => {
   event.preventDefault();
   if (testingSpeech && document.activeElement === $("voiceTestInput")) return;
-  return save();
+  return save(
+    combinedSettings()
+      ? document.activeElement?.closest?.("#voicePage")
+        ? "Voice"
+        : "Connection"
+      : undefined,
+  );
 };
+$("saveConnection").onclick = () => save("Connection");
+$("saveVoiceSection").onclick = () => save("Voice");
 $("secondary").onclick = closeSettings;
 
 async function diagnosticAction(action) {

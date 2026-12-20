@@ -20,6 +20,7 @@ const save = (config, changes = {}, env = {}) =>
   saveConfig(config, { ...form, ...changes }, storage, env);
 const active = (config, id = "api") => credentials(config, {})[id].active;
 const key = (config, id = "api") => readKey(id, config, storage, {});
+const { rememberedKey } = require("../app/key-selection");
 
 test("permission key checkpoints encrypt credentials without requiring or replacing model settings", () => {
   const original = {
@@ -250,4 +251,89 @@ test("legacy key can be renamed and removed without any model or decrypting its 
   assert.equal(credentials(deleted, {}).api.profiles.length, 0);
   assert.equal(key(deleted), "");
   assert.equal(deleted.models, undefined);
+});
+
+test("each model restores its own key after switching providers and restarting", () => {
+  const a = save({}, { model: "model-a", key: "one" });
+  const first = active(a);
+  const b = save(a, { model: "model-b", keyId: "", key: "two" });
+  const second = active(b);
+  const other = save(b, {
+    provider: "vercel",
+    model: "model-a",
+    key: "vck_other",
+  });
+  const restart = JSON.parse(JSON.stringify(other));
+  assert.equal(key(save(restart, { model: "model-a" })), "one");
+  assert.equal(key(save(restart, { model: "model-b" })), "two");
+  const shared = save(restart, { model: "model-c", keyId: first });
+  assert.equal(key(save(shared, { model: "model-c" })), "one");
+  assert.equal(
+    rememberedKey(credentials(shared, {}).api, "api", "model-b"),
+    second,
+  );
+  assert.throws(
+    () => save(shared, { provider: "vercel", keyId: first }),
+    /unavailable/,
+  );
+});
+
+test("key checkpoints remember another model without changing the live model or key", () => {
+  const a = save({}, { model: "model-a", key: "one" });
+  const saved = savePermissionKey(
+    a,
+    { provider: "api", model: "model-b", key: "two", keyId: "" },
+    storage,
+    {},
+  );
+  assert.equal(saved.config.models.api, "model-a");
+  assert.equal(key(saved.config), "one");
+  assert.equal(key(save(saved.config, { model: "model-b" })), "two");
+  assert.equal(key(save(saved.config, { model: "model-a" })), "one");
+});
+
+test("model key memory includes the custom URL and deletes every reference without fallback", () => {
+  const opts = {
+    provider: "custom",
+    model: "__proto__",
+    baseUrl: "https://one.example/v1",
+  };
+  const a = save({}, { ...opts, key: "one" });
+  const first = active(a, "custom");
+  const b = save(a, { ...opts, model: "another", keyId: first });
+  const c = save(b, {
+    ...opts,
+    baseUrl: "https://two.example/v1",
+    keyId: "",
+    key: "two",
+  });
+  const restart = JSON.parse(JSON.stringify(c));
+  assert.equal(key(save(restart, opts), "custom"), "one");
+  assert.equal(
+    key(
+      save(restart, { ...opts, baseUrl: "https://two.example/v1" }),
+      "custom",
+    ),
+    "two",
+  );
+  const removed = savePermissionKey(
+    restart,
+    { ...opts, keyId: first, remove: true },
+    storage,
+    {},
+  ).config;
+  assert.equal(key(removed, "custom"), "two");
+  assert.equal(key(save(removed, opts), "custom"), "");
+  assert.equal(key(save(removed, { ...opts, model: "another" }), "custom"), "");
+  assert.equal(JSON.stringify(removed.keySelections).includes(first), false);
+});
+
+test("legacy model selection migrates before a different model gets a new default", () => {
+  const legacy = {
+    models: { api: "model-a" },
+    secret: storage.encryptString("old").toString("base64"),
+  };
+  const next = save(legacy, { model: "model-b", keyId: "", key: "new" });
+  assert.equal(key(save(next, { model: "model-a" })), "old");
+  assert.equal(key(save(next, { model: "model-b" })), "new");
 });

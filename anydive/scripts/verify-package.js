@@ -57,6 +57,7 @@ module.exports = async ({
     actualBuild,
     require("./build-info").buildInfo(),
   );
+  console.log("Verified packaged build:", JSON.stringify(actualBuild));
   if (actualBuild.upload) {
     if (actualBuild.channel !== "internal" || electronPlatformName !== "darwin")
       throw Error(
@@ -66,6 +67,11 @@ module.exports = async ({
   } else if (existsSync(join(root, "gh"))) {
     throw Error("Unexpected diagnostic helper in a build without uploads.");
   }
+  if (
+    entries.some((entry) => /\/node_modules\/sherpa-onnx/.test(entry)) ||
+    existsSync(join(root, "local-voice"))
+  )
+    throw Error("Retired offline voice engine found in package.");
   const extra = entries.find(
     (s) => !/^\/(app|assets|node_modules|package\.json)(\/|$)/.test(s),
   );
@@ -87,8 +93,6 @@ module.exports = async ({
     "/app/mac-speech.js",
     "/app/mac-input-method.js",
     "/app/voice-input.js",
-    "/app/openless-speech.js",
-    "/app/openless-settings.js",
     "/app/narrator.js",
     "/app/pilot/memory.js",
     "/app/speech-models.js",
@@ -98,6 +102,8 @@ module.exports = async ({
     "/assets/silero-license.txt",
     "/node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm",
     "/app/deepseek.js",
+    "/app/key-selection.js",
+    "/app/web-address.js",
     "/app/responses.js",
     "/app/applications.js",
     "/app/documents.js",

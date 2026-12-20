@@ -1,7 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { NarrationPlayback } = require("../app/narration-playback");
-const { LocalNarrator } = require("../app/local-narrator");
 const audio = { samples: new Float32Array(2400), sampleRate: 24000 };
 
 test("echo-controlled playback keeps microphone forwarding open; missing AEC stays gated", async () => {
@@ -57,50 +56,4 @@ test("stalled or malformed playback cannot leave narration stuck", async (t) => 
     ),
     /Invalid/,
   );
-});
-
-test("stopping local TTS cancels renderer audio and does not start a later sentence", async () => {
-  let began,
-    stopped = false;
-  const started = new Promise((resolve) => {
-    began = resolve;
-  });
-  let played = 0;
-  const narrator = new LocalNarrator(
-    assert.fail,
-    "fixture",
-    async (value, signal) => {
-      assert.equal(value.sampleRate, 24000);
-      played++;
-      began();
-      await new Promise((resolve) =>
-        signal.addEventListener(
-          "abort",
-          () => {
-            stopped = true;
-            resolve();
-          },
-          { once: true },
-        ),
-      );
-    },
-  );
-  narrator.open = async () => {
-    narrator.worker = {
-      postMessage() {
-        narrator.resolve(audio);
-      },
-      terminate() {
-        return Promise.resolve();
-      },
-    };
-  };
-  const reading = narrator.say("保存到哪里？桌面还是下载？");
-  await started;
-  assert(narrator.speaking);
-  narrator.stop();
-  await reading;
-  assert(stopped);
-  assert.equal(played, 1);
-  assert.equal(narrator.speaking, false);
 });

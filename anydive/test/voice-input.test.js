@@ -16,12 +16,12 @@ function inputEvents() {
 }
 
 test("system voice preferences remain portable and never select an unknown service", () => {
-  assert.equal(voiceInput(undefined, "darwin"), "provider");
+  assert.equal(voiceInput(undefined, "darwin"), "macos");
   assert.equal(voiceInput("macos", "darwin"), "macos");
   for (const platform of ["linux", "win32"])
     assert.equal(voiceInput("macos", platform), "input-method");
   assert.equal(voiceInput("input-method", "darwin"), "input-method");
-  assert.equal(voiceInput("constructor", "darwin"), "provider");
+  assert.equal(voiceInput("constructor", "darwin"), "macos");
 });
 
 test("Return commits an IME candidate without submitting the command", async () => {

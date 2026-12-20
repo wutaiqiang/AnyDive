@@ -12,6 +12,7 @@ function desktop(
   speechReady = Promise.resolve({ onDevice: true }),
 ) {
   const calls = [];
+  const blockedHotkeys = new Set();
   const switchTimers = [];
   let inputSource = { available: true, changed: false };
   const events = [],
@@ -40,11 +41,26 @@ function desktop(
         isEncryptionAvailable: () => true,
         encryptString: (s) => Buffer.from(s).reverse(),
       },
-      app: { requestSingleInstanceLock: () => false, quit() {}, on() {} },
+      app: {
+        requestSingleInstanceLock: () => false,
+        getVersion: () => "0.1.0",
+        quit() {},
+        on() {},
+      },
+      shell: { openExternal: async (url) => calls.push("open-url:" + url) },
+      screen: {
+        getPrimaryDisplay: () => ({
+          bounds: { x: 0, y: 0, width: 1200, height: 800 },
+        }),
+        getCursorScreenPoint: () => ({ x: 20, y: 20 }),
+      },
       globalShortcut: {
         unregister: (key) => calls.push("release:" + key),
         isRegistered: () => false,
-        register: (key) => calls.push("register:" + key),
+        register: (key) => {
+          calls.push("register:" + key);
+          return !blockedHotkeys.has(key);
+        },
       },
       systemPreferences: {
         askForMediaAccess: assert.fail,
@@ -97,17 +113,6 @@ function desktop(
       },
     },
   };
-  stubs["./openless-speech"] = {
-    OpenlessSpeech: stubs["./mac-speech"].MacSpeech,
-    inspectOpenless: async (address) => ({
-      address,
-      fingerprint: "ab".repeat(32),
-    }),
-  };
-  stubs["./openless-settings"] = {
-    ...mainRequire("./openless-settings"),
-    openlessCredentials: () => ({}),
-  };
   const context = vm.createContext({
     require: (id) => (Object.hasOwn(stubs, id) ? stubs[id] : mainRequire(id)),
     process: { platform: "darwin", argv: [], env: {}, on() {} },
@@ -130,7 +135,8 @@ function desktop(
         bar = window; live = client; config = {voiceInput: selected, inputMethod: "wechat", voiceShortcuts: {darwin: {wechat: shortcut, macos: shortcut}}};
         busy = true;
       },
-      stop, askUser, submit,
+      stop, askUser, submit, act,
+      hotkey: () => voiceHotkey.value,
       questions, narrator,
       nativeIdle() { busy = false; live = null; },
       callbacks() { return dictation?.cb; },
@@ -184,6 +190,7 @@ function desktop(
       for (const fn of switchTimers.splice(0)) fn();
     },
     calls,
+    blockedHotkeys,
     events,
     transcripts,
     speech,
@@ -452,7 +459,7 @@ test("native startup failure remains visible after renderer reset", async () => 
   assert.equal(f.harness.state().voice, false);
 });
 
-test("OpenLess uses the continuous PCM lifecycle without a model connection or text-field focus", async () => {
+test("retired OpenLess settings use the offline continuous PCM lifecycle without a model connection or text-field focus", async () => {
   const f = desktop("openless");
   f.harness.nativeIdle();
   const session = await f.providerVoice();
@@ -521,7 +528,7 @@ test("an input method configured for review cannot auto-commit through IPC", () 
 });
 
 test("speech test captures PCM and captions without transferring focus or executing commands", async () => {
-  for (const source of ["macos", "openless"]) {
+  for (const source of ["macos"]) {
     const f = desktop(source);
     f.harness.nativeIdle();
     const session = await f.testVoice();
@@ -575,64 +582,6 @@ test("speech test rejects other frames and cannot race another native startup", 
   );
 });
 
-test("OpenLess discovery refuses to rotate a saved certificate without an explicit reset", async () => {
-  const f = desktop("openless");
-  f.harness.nativeIdle();
-  const address = "https://127.0.0.1:8443";
-  f.harness.setConfig({
-    openlessAddress: address,
-    openlessFingerprint: "cd".repeat(32),
-  });
-  await assert.rejects(
-    f.invoke("detectOpenless", { address }),
-    /certificate changed/,
-  );
-  const found = await f.invoke("detectOpenless", { address, forget: true });
-  assert.equal(found.fingerprint, "ab".repeat(32));
-  assert.equal(f.writes.length, 0);
-  assert.equal(f.speech.length, 0);
-});
-
-test("OpenLess pairing persists only after authentication and never starts recording", async () => {
-  let resolve;
-  const f = desktop(
-    "openless",
-    true,
-    "",
-    new Promise((done) => (resolve = done)),
-  );
-  const draft = {
-    openlessAddress: "https://127.0.0.1:8443",
-    openlessFingerprint: "ab".repeat(32),
-    openlessPin: "123456",
-  };
-  f.harness.nativeIdle();
-  const pairing = f.invoke("pairOpenless", draft);
-  assert.equal(f.writes.length, 0);
-  f.harness.setConfig({ models: { custom: "changed-while-pairing" } });
-  resolve({});
-  const result = await pairing;
-  assert.equal(result.openlessPaired, true);
-  assert.equal(f.writes.length, 1);
-  assert.equal(f.writes[0].models.custom, "changed-while-pairing");
-  assert.equal(JSON.stringify(f.writes).includes("123456"), false);
-  assert.equal(
-    f.calls.some((c) => c.startsWith("speech:begin") || c === "speech:audio"),
-    false,
-  );
-  assert.ok(f.calls.includes("speech:close"));
-  const rejected = desktop(
-    "openless",
-    true,
-    "",
-    Promise.reject(Error("Wrong code")),
-  );
-  rejected.harness.nativeIdle();
-  await assert.rejects(rejected.invoke("pairOpenless", draft), /Wrong code/);
-  assert.equal(rejected.writes.length, 0);
-  assert.ok(rejected.calls.includes("speech:close"));
-});
-
 test("a spoken answer resumes the pending question without restarting the model or executing a shortcut", async () => {
   const f = desktop("macos");
   f.harness.nativeIdle();
@@ -677,4 +626,62 @@ test("Mac microphone audio is not sent to recognition while the reply is playing
   await f.harness.drain();
   assert(f.calls.includes("speech:audio"));
   f.harness.stop();
+});
+
+test("DeepSeek URL actions dispatch only in control mode and invalid later URLs block the batch", async () => {
+  const f = desktop();
+  f.harness.setConfig({ provider: "deepseek", dryRun: true });
+  const records = [];
+  f.harness.setDiagnostics({
+    record: (event, value) => records.push({ event, ...value }),
+  });
+  const steps = [{ action: "open_url", text: "https://scholar.google.com/" }];
+  const preview = await f.harness.act(steps);
+  assert.match(preview, /预览|Preview/);
+  assert.equal(
+    f.calls.some((c) => c.startsWith("open-url:")),
+    false,
+  );
+  assert.equal(records.at(-1).state, "preview");
+  f.harness.setConfig({ dryRun: false });
+  await assert.rejects(
+    f.harness.act([...steps, { action: "open_url", text: "file:///secret" }]),
+  );
+  assert.equal(
+    f.calls.some((c) => c.startsWith("open-url:")),
+    false,
+  );
+  await f.harness.act(steps);
+  assert.deepEqual(
+    f.calls.filter((c) => c.startsWith("open-url:")),
+    ["open-url:https://scholar.google.com/"],
+  );
+  assert.equal(records.at(-1).state, "completed");
+  assert.equal(records.at(-1).count, 1);
+});
+
+test("global shortcut changes register and persist independently of model credentials", () => {
+  const f = desktop();
+  f.harness.nativeIdle();
+  let saved = f.invoke("saveGeneral", { voiceHotkey: "Cmd+Shift+R" });
+  assert.equal(saved.voiceHotkey, "shift+meta+r");
+  assert.equal(f.writes.at(-1).voiceHotkey, "shift+meta+r");
+  assert.ok(f.calls.includes("register:Shift+Super+R"));
+  f.invoke("captureVoiceHotkey", true);
+  assert.equal(f.calls.at(-1), "release:Shift+Super+R");
+  f.invoke("captureVoiceHotkey", false);
+  assert.equal(f.calls.at(-1), "register:Shift+Super+R");
+  f.blockedHotkeys.add("Control+Shift+S");
+  assert.throws(
+    () => f.invoke("saveGeneral", { voiceHotkey: "Ctrl+Shift+S" }),
+    /in use/,
+  );
+  assert.equal(f.harness.hotkey(), "shift+meta+r");
+  assert.equal(f.writes.at(-1).voiceHotkey, "shift+meta+r");
+  saved = f.invoke("saveGeneral", { voiceHotkey: "" });
+  assert.equal(saved.voiceHotkey, "");
+  assert.equal(f.writes.at(-1).voiceHotkey, "");
+  assert.throws(() =>
+    f.invoke("captureVoiceHotkey", true, { sender: {}, senderFrame: {} }),
+  );
 });

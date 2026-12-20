@@ -28,6 +28,9 @@ const enums = {
     "key-check.js",
     "voice-settings.js",
     "i18n.js",
+    "deepseek.js",
+    "commands.js",
+    "web-address.js",
   ],
   provider: [
     "api",
@@ -43,6 +46,12 @@ const enums = {
     "minicpm",
   ],
   source: ["macos", "openless", "sherpa", "input-method", "provider"],
+  model: [
+    "deepseek-chat",
+    "deepseek-reasoner",
+    "deepseek-flash",
+    "deepseek-pro",
+  ],
   method: [
     "system",
     "wechat",
@@ -76,6 +85,10 @@ const enums = {
     "automatic",
     "playing",
     "ended",
+    "started",
+    "planned",
+    "preview",
+    "completed",
   ],
   stage: [
     "main",
@@ -95,6 +108,7 @@ const enums = {
     "general",
     "export",
     "shortcut",
+    "action",
   ],
   errorKind: [
     "Error",
@@ -117,6 +131,12 @@ const enums = {
     "oom",
     "launch-failed",
     "integrity-failure",
+    "http",
+    "network",
+    "timeout",
+    "cancelled",
+    "invalid-plan",
+    "browser-open",
   ],
   input: [
     "ready",
@@ -154,7 +174,30 @@ const enums = {
     "test",
     "help",
   ],
-  action: ["input", "screen", "desktop", "mic", "help", "poll"],
+  action: [
+    "input",
+    "screen",
+    "desktop",
+    "mic",
+    "help",
+    "poll",
+    "open",
+    "open_url",
+    "create_text",
+    "move",
+    "click",
+    "double_click",
+    "right_click",
+    "scroll",
+    "press",
+    "type",
+    "label",
+    "box",
+    "line",
+    "copy_region",
+    "record",
+    "wait",
+  ],
   locale: [
     "zh-CN",
     "zh-TW",
@@ -189,6 +232,8 @@ const events = new Set([
   "apple-error",
   "renderer-exit",
   "export",
+  "task",
+  "action",
 ]);
 const domains = [
   "kAFAssistantErrorDomain",
@@ -217,6 +262,8 @@ function fields(value = {}) {
     "configured",
     "echoControlled",
     "interrupted",
+    "preview",
+    "visual",
   ])
     if (typeof value[key] === "boolean") out[key] = value[key];
   for (const key of [
@@ -245,7 +292,31 @@ function errorFields(error) {
   // Keep a code location without exporting stack messages, function arguments,
   // usernames, directories, URLs or vendor-controlled free text.
   const location = stack.match(/[/\\]app[/\\]([a-z-]+\.js):(\d+):(\d+)/);
+  const message =
+    typeof error === "string" ? error : String(error?.message || "");
+  const httpStatus = Number(/\bHTTP\s+([45]\d\d)\b/i.exec(message)?.[1]);
+  const networkCode = error?.code || error?.cause?.code;
+  const reason = httpStatus
+    ? "http"
+    : error?.name === "TimeoutError"
+      ? "timeout"
+      : error?.name === "AbortError" ||
+          /^(?:Action cancelled|Cancelled)$/.test(message)
+        ? "cancelled"
+        : enums.networkCode.includes(networkCode) ||
+            /^(?:fetch failed|network error)$/i.test(message)
+          ? "network"
+          : message === "Could not ask the default browser to open this page."
+            ? "browser-open"
+            : /^(?:Invalid |Unsupported action|Expected |Use a complete HTTP|Use a website address|Use only the exact fields|The open steps)/.test(
+                  message,
+                )
+              ? "invalid-plan"
+              : undefined;
   return fields({
+    ...(httpStatus ? { httpStatus } : {}),
+    networkCode,
+    reason,
     errorKind: error?.name,
     ...(location
       ? {

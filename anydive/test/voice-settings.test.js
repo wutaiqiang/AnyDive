@@ -1,5 +1,55 @@
 const test = require("node:test");
+const {
+  migrateVoicePreferences,
+  voiceInput,
+  inputMethod,
+} = require("../app/voice-input");
 const assert = require("node:assert/strict");
+
+test("retired OpenLess preferences migrate to Apple voice without changing model keys or other IMEs", () => {
+  for (const voiceInput of ["openless", "input-method"]) {
+    const original = {
+      voiceInput,
+      inputMethod: "openless",
+      autoListen: true,
+      openlessAddress: "https://127.0.0.1:8443",
+      openlessSecret: "old-pairing",
+      keyProfiles: { deepseek: [{ id: "saved", secret: "encrypted" }] },
+      voiceShortcuts: { darwin: { wechat: "f2", openless: "f3" } },
+    };
+    const migrated = migrateVoicePreferences(original, "darwin");
+    assert.equal(migrated.voiceInput, "macos");
+    assert.equal(migrated.inputMethod, "system");
+    assert.equal(migrated.autoListen, false);
+    assert.equal(migrated.openlessSecret, undefined);
+    assert.equal(migrated.openlessAddress, undefined);
+    assert.deepEqual(migrated.keyProfiles, original.keyProfiles);
+    assert.deepEqual(migrated.voiceShortcuts.darwin, { wechat: "f2" });
+    assert.equal(original.openlessSecret, "old-pairing");
+    assert.equal(migrateVoicePreferences(migrated, "darwin"), migrated);
+  }
+  assert.equal(voiceInput("openless", "darwin"), "macos");
+  assert.equal(inputMethod("openless"), "system");
+});
+
+test("Mac retires third-party input-method voice while keeping Apple and model-service voice", () => {
+  for (const method of ["wechat", "sogou", "system", "typeless"]) {
+    const original = {
+      voiceInput: "input-method",
+      inputMethod: method,
+      provider: "deepseek",
+      models: { deepseek: "deepseek-flash" },
+    };
+    const migrated = migrateVoicePreferences(original, "darwin");
+    assert.equal(migrated.voiceInput, "macos");
+    assert.deepEqual(migrated.models, original.models);
+    assert.equal(migrateVoicePreferences(original, "win32"), original);
+  }
+  for (const source of ["macos", "provider"]) {
+    const original = { voiceInput: source };
+    assert.equal(migrateVoicePreferences(original, "darwin"), original);
+  }
+});
 const {
   saveVoiceSettings,
   macSpeechLanguage,
@@ -67,7 +117,7 @@ test("voice changes retain other platforms and reject shortcut loops before savi
         config,
         { voiceShortcuts: { wechat: "Ctrl+Alt+Space" } },
         {},
-        "darwin",
+        "win32",
       ),
     /triggering a loop/,
   );
@@ -85,7 +135,7 @@ test("input-method shortcuts cannot collide with the default AnyDive hotkey on o
         {},
         { voiceShortcuts: { wechat: "Ctrl+Alt+Space" } },
         {},
-        "darwin",
+        "win32",
       ),
     /triggering a loop/,
   );
@@ -97,4 +147,19 @@ test("input-method shortcuts cannot collide with the default AnyDive hotkey on o
       "darwin",
     ),
   );
+});
+
+test("retired offline engine migrates both speech directions to Mac while retaining model credentials", () => {
+  const original = {
+    voiceInput: "sherpa",
+    voiceOutput: "sherpa",
+    autoListen: true,
+    provider: "deepseek",
+    keyProfiles: { deepseek: [{ id: "saved", secret: "ciphertext" }] },
+  };
+  const next = migrateVoicePreferences(original, "darwin");
+  assert.equal(next.voiceInput, "macos");
+  assert.equal(next.voiceOutput, "system");
+  assert.equal(next.autoListen, false);
+  assert.deepEqual(next.keyProfiles, original.keyProfiles);
 });
