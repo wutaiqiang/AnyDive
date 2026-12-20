@@ -45,4 +45,18 @@ Android 原生客户端通过自己的 EditText / InputConnection 接收当前�
 
 ## 测试边界
 
-自动测试覆盖本地 HTTPS/WSS、证书指纹不匹配、凭据绑定、音频封装/转换、字幕修订、两轮连续听写、迟到结果隔离、取消、断线和超时。实际 OpenLess 应用、识别模型质量、TCC、输入法浮窗和 Android OEM 键盘差异必须实机验证。代码级协议测试不能替代识别准确率/延迟测试。
+单元测试覆盖本地 HTTPS/WSS、证书指纹不匹配、凭据绑定、音频封装/转换、字幕修订、两轮连续听写、迟到结果隔离、取消、断线和超时。
+
+2026-12-20 已补充并通过 **官方 OpenLess 2.0.4 应用联调**。使用上游发布的原始安装包，下载后校验固定 SHA-256；没有重编译或修改 OpenLess。结果见 [CI 记录](https://github.com/wutaiqiang/AnyDive/actions/runs/50581972577)，测试提交 `982186f6acaf4e5b907b3fe3831b9512c269c081`。
+
+| 环境 | 官方程序 | 结果 |
+| --- | --- | --- |
+| GitHub `macos-15`，Apple 芯片 | `OpenLess_aarch64.app.tar.gz` | 通过 |
+| GitHub `macos-15-intel`，Intel | `OpenLess_x86_64.app.tar.gz` | 通过 |
+| GitHub `windows-2025`，Windows Server 2025 x64 | `OpenLess_2.0.4_x64_en-US.msi` 中的程序 | 通过 |
+
+联调检查：真实程序配对及证书验证、逐帧 PCM 到达识别端且内容/长度一致、中文和 emoji 字幕修订、连续两句各提交一次、并发录音被拒绝且原会话继续、等待最终结果时取消、丢弃旧结果并接收下一句、剪贴板保持不变，以及关闭 OpenLess 后停止听写且不提交半句话。
+
+可复现入口：[工作流](../../.github/workflows/openless-integration.yml) 和 [脚本](../scripts/verify-openless-app.js)。脚本只允许在全新 GitHub 托管桌面运行器执行，发现已有 OpenLess 数据即拒绝；临时配置仅包含本机测试服务地址和虚拟密钥，不读取真实用户凭据。工作流只做验证，不生成或发布 AnyDive 安装包。
+
+**识别端仍是本地固定响应的测试服务，音频是合成测试信号，断句决策由脚本控制。** 这证明 AnyDive → 官方 OpenLess → 识别端 → 字幕/最终结果的应用流程可运行，不是实际语音准确率或端到端延迟评测。完整 AnyDive 窗口、真实麦克风与 VAD、TCC、各引擎/OEM 输入法差异、Windows 10/11 用户桌面仍需实机验证。Android 当前通过构建与组合输入逻辑测试，未验证真实第三方键盘。

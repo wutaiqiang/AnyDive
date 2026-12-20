@@ -211,7 +211,7 @@ async function main() {
       await client.ready;
       return client;
     };
-    // Verify AnyDive never writes results into the foreground application.
+    // Detect insertion-side clipboard mutations while set_insert is disabled.
     const clipboard = "AnyDive OpenLess integration clipboard sentinel";
     if (mac) execFileSync("pbcopy", [], { input: clipboard });
     else
