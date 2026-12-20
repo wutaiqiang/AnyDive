@@ -47,8 +47,27 @@ function resume(text) {
     )
   );
 }
+function replyKind(text, { readOnly = false, acted = false } = {}) {
+  if (readOnly) return "answer";
+  // A model reply is conversational speech unless it is a routine completion
+  // notice or actions were actually executed for this turn. A clarification
+  // round is still an answer when no follow-up action ran.
+  const completion =
+    /^(?:(?:已|已经|操作已|任务已|处理已)(?:完成|打开|关闭|保存|发送|删除|切换|点击|输入|执行)|(?:操作|任务|处理)(?:完成|结束)|(?:完成|打开|关闭|保存|发送|删除|切换|点击|输入|执行)(?:了|完毕|成功)|已结束|预览|已暂停|done\b|completed\b|opened\b|closed\b|saved\b|sent\b|deleted\b|switched\b|preview\b|paused\b|(?:I(?:'ve| have)?\s+)(?:opened|closed|saved|sent|deleted|completed)\b)/iu;
+  const value =
+    typeof text === "string" ? text.trim().replace(/^[*_]+/u, "") : "";
+  const plain = value.replace(/[。.!！?？]+$/u, "");
+  if (
+    !value ||
+    /^(?:完成|结束|搞定|done|completed|ok)$/iu.test(plain) ||
+    completion.test(value) ||
+    acted
+  )
+    return "result";
+  return "answer";
+}
 const instructions =
   " Voice and text can be either conversation or a request to act. For questions, explanations, summaries or comparisons about the current page or previous result, answer using the current screenshot and conversation. Do not click, type, navigate or continue an earlier task just to answer. Explain when the visible evidence is insufficient. Only use desktop tools when the latest user request calls for an action.";
 const answerOnly =
   "Answer the user's current question using the conversation and current screenshot when available. This is a read-only conversation turn: do not operate the desktop or resume earlier actions. Keep any unfinished task paused. If the visible evidence is insufficient, say so or ask one clarifying question. Use the user's language.";
-module.exports = { readOnly, resume, instructions, answerOnly };
+module.exports = { readOnly, resume, replyKind, instructions, answerOnly };

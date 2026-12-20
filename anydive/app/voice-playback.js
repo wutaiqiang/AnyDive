@@ -88,16 +88,29 @@ class VoicePlayback {
       if (this.receiver === receiver) this.connectionReject = null;
     }
   }
-  stop() {
-    if (this.audio) this.audio.muted = true;
+  stop(pause = false) {
+    if (this.audio) {
+      this.audio.muted = true;
+      if (pause) {
+        try {
+          this.audio.pause();
+        } catch {}
+      }
+    }
     if (this.gain) this.gain.gain.value = 0;
     clearTimeout(this.endTimer);
     const source = this.source;
     this.source = null;
     if (source) {
       source.onended = null;
-      source.stop();
-      source.disconnect();
+      try {
+        source.stop();
+      } catch {
+        // The source may still be waiting for audio.play() before start().
+      }
+      try {
+        source.disconnect();
+      } catch {}
     }
   }
   async receive(value) {
@@ -106,7 +119,7 @@ class VoicePlayback {
     if (value.stop) {
       if (id === this.latest) {
         this.current = null;
-        this.stop();
+        this.stop(true);
         if (this.microphone()?.readyState !== "live") this.close();
       }
       return;
@@ -158,7 +171,7 @@ class VoicePlayback {
   }
   close() {
     this.current = null;
-    this.stop();
+    this.stop(true);
     this.connectionReject?.(Error("Audio connection closed"));
     this.connectionReject = null;
     clearTimeout(this.connectionTimer);

@@ -1,6 +1,34 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { readOnly } = require("../app/interaction");
+const { replyKind } = require("../app/interaction");
+
+test("clarifying a lookup target does not turn its factual answer into an operation notice", () => {
+  const text = "邵文琪目前的任教城市是**上海**。";
+  assert.equal(replyKind(text), "answer");
+  assert.equal(replyKind(text, { clarified: true }), "answer");
+  assert.equal(replyKind(text, { readOnly: true, acted: true }), "answer");
+  assert.equal(
+    replyKind("这是根据当前页面的解释。", { clarified: true }),
+    "answer",
+  );
+  assert.equal(replyKind("打开网页后可以看到作者的引用。"), "answer");
+  assert.equal(replyKind("已打开网页。", { clarified: true }), "result");
+  assert.equal(replyKind("打开了网页。"), "result");
+  assert.equal(
+    replyKind("I have saved the file.", { clarified: true }),
+    "result",
+  );
+  assert.equal(replyKind("Done", { clarified: true }), "result");
+  assert.equal(replyKind("Done"), "result");
+  assert.equal(replyKind("预览 · 未执行操作", { clarified: true }), "result");
+  assert.equal(
+    replyKind("操作结束", { clarified: true, acted: true }),
+    "result",
+  );
+  assert.equal(replyKind("操作结束"), "result");
+  assert.equal(replyKind("网页已打开。", { acted: true }), "result");
+});
 test("spoken result questions are read-only while explicit and polite action requests still operate", () => {
   for (const text of [
     "这位作者主要研究什么",

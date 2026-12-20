@@ -13,6 +13,12 @@ const read = lib.func(
 const end = lib.func("void anydive_speech_end(uint32_t, uint32_t)");
 const cancel = lib.func("void anydive_speech_cancel(uint32_t)");
 const close = lib.func("void anydive_speech_close(uint32_t)");
+const context = lib.func(
+  "int32_t anydive_speech_context(uint32_t, const char *)",
+);
+const romanize = lib.func(
+  "int32_t anydive_speech_romanize(const char *, _Out_ void *, int32_t)",
+);
 lib.func("void anydive_speech_open(uint32_t, const char *, bool)");
 const info = lib.func(
   "int32_t anydive_speech_info(const char *, _Out_ void *, int32_t)",
@@ -25,6 +31,17 @@ assert.equal(typeof capability.supported, "boolean");
 assert.equal(typeof capability.onDeviceSupported, "boolean");
 assert.ok(Array.isArray(capability.languages));
 assert.equal(begin(1, 1), false);
+assert.equal(context(1, '["Wenqi Shao","Google Scholar"]'), -1);
+assert.equal(context(1, "invalid"), -1);
+const romanBuffer = Buffer.alloc(2048);
+const romanSize = romanize("邵文琪", romanBuffer, romanBuffer.length);
+assert.ok(romanSize > 0 && romanSize < romanBuffer.length);
+assert.deepEqual(JSON.parse(romanBuffer.toString("utf8", 0, romanSize)), [
+  "shao",
+  "wen",
+  "qi",
+]);
+assert.equal(romanize("", romanBuffer, romanBuffer.length), -1);
 assert.equal(audio(1, 1, Buffer.alloc(960), 480), false);
 assert.equal(audio(1, 1, Buffer.alloc(960), 0), false);
 assert.equal(read(1, Buffer.alloc(65536), 65536), 0);

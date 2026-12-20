@@ -1388,6 +1388,46 @@ const questionCall = (id) => ({
     },
   ],
 });
+test("Pilot tags factual replies after clarification for narration in both text and done form", async () => {
+  for (const plain of [true, false]) {
+    const answer = "她目前在上海任教。";
+    const output = plain
+      ? {
+          status: "completed",
+          output: [
+            {
+              type: "message",
+              role: "assistant",
+              content: [{ type: "output_text", text: answer }],
+            },
+          ],
+        }
+      : batch(2, "done " + JSON.stringify(answer));
+    const f = setup([questionCall("q1"), output]);
+    const replies = [];
+    f.pilot.c.done = (text, details) => replies.push({ text, details });
+    f.pilot.c.askUser = async () => "是的";
+    await f.pilot.ask("帮我查一下这位作者的任教城市");
+    assert.deepEqual(f.errors, []);
+    assert.deepEqual(replies, [{ text: answer, details: { kind: "answer" } }]);
+    assert.deepEqual(f.ctx.events, []);
+  }
+});
+test("Pilot narrates plain answers and keeps completed action batches silent", async () => {
+  const direct = setup([batch(1, 'done "这是页面上的说明。"')]);
+  const answers = [];
+  direct.pilot.c.done = (text, details) => answers.push({ text, details });
+  await direct.pilot.ask("页面细节");
+  assert.deepEqual(answers, [
+    { text: "这是页面上的说明。", details: { kind: "answer" } },
+  ]);
+
+  const acted = setup([batch(1, 'type "draft"'), batch(2, 'done "已保存"')]);
+  const results = [];
+  acted.pilot.c.done = (text, details) => results.push({ text, details });
+  await acted.pilot.ask("输入 draft 并保存");
+  assert.deepEqual(results, [{ text: "已保存", details: { kind: "result" } }]);
+});
 test("model questions pause without completing the task and resume from action receipts with a fresh frame", async () => {
   const f = setup([
     batch(1, 'type "draft"'),

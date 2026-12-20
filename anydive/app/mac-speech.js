@@ -16,6 +16,10 @@ function nativeSpeech() {
     ),
     end: lib.func("void anydive_speech_end(uint32_t, uint32_t)"),
     cancel: lib.func("void anydive_speech_cancel(uint32_t)"),
+    context: lib.func("int32_t anydive_speech_context(uint32_t, const char *)"),
+    romanize: lib.func(
+      "int32_t anydive_speech_romanize(const char *, _Out_ void *, int32_t)",
+    ),
     close: lib.func("void anydive_speech_close(uint32_t)"),
     read: lib.func(
       "int32_t anydive_speech_read(uint32_t, _Out_ void *, int32_t)",
@@ -43,6 +47,24 @@ function macSpeechInfo(language, native = nativeSpeech()) {
   if (size <= 0 || size > buffer.length)
     throw Error("Could not check Apple Speech on this Mac.");
   return JSON.parse(buffer.toString("utf8", 0, size));
+}
+function macSpeechRomanize(text, native) {
+  if (typeof text !== "string" || !text.trim()) return [];
+  try {
+    const api = native || nativeSpeech();
+    if (typeof api.romanize !== "function") return [];
+    const buffer = Buffer.alloc(2048);
+    const size = api.romanize(text.trim().slice(0, 128), buffer, buffer.length);
+    if (size <= 0 || size > buffer.length) return [];
+    const value = JSON.parse(buffer.toString("utf8", 0, size));
+    return Array.isArray(value)
+      ? value.filter(
+          (part) => typeof part === "string" && /^[a-z]{1,12}$/iu.test(part),
+        )
+      : [];
+  } catch {
+    return [];
+  }
 }
 const errors = {
   permission:
@@ -143,6 +165,26 @@ class MacSpeech {
     if (!this.native.begin(this.id, id))
       throw Error(this.tr(errors.recognition));
   }
+  setContext(terms) {
+    if (this.closed || !Array.isArray(terms)) return 0;
+    const safe = [];
+    for (const value of new Set(terms)) {
+      if (
+        typeof value !== "string" ||
+        value.length < 2 ||
+        value.length > 64 ||
+        /[\p{Cc}]/u.test(value)
+      )
+        continue;
+      if (
+        safe.length >= 96 ||
+        Buffer.byteLength(JSON.stringify([...safe, value])) > 16000
+      )
+        break;
+      safe.push(value);
+    }
+    return this.native.context?.(this.id, JSON.stringify(safe)) ?? 0;
+  }
   audio(id, bytes) {
     // Speech can finish on its worker queue before the final event is polled.
     // Keep unaccepted PCM in the adapter until that event advances the task.
@@ -164,4 +206,10 @@ class MacSpeech {
     if (!this.resolved) this.reject(Error("Cancelled"));
   }
 }
-module.exports = { MacSpeech, speechLocale, recognitionError, macSpeechInfo };
+module.exports = {
+  MacSpeech,
+  speechLocale,
+  recognitionError,
+  macSpeechInfo,
+  macSpeechRomanize,
+};

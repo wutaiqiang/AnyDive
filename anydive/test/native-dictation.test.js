@@ -5,6 +5,7 @@ const {
   MacSpeech,
   speechLocale,
   macSpeechInfo,
+  macSpeechRomanize,
   recognitionError,
 } = require("../app/mac-speech");
 
@@ -271,6 +272,47 @@ test("native bridge keeps audio on device by default and maps Chinese locales", 
   assert.equal(closed, 1);
   assert.equal(speechLocale("zh-Hant"), "zh-TW");
   assert.equal(speechLocale("auto"), "");
+});
+
+test("native bridge bounds recognition hints and romanizes short Chinese names locally", async (t) => {
+  const events = [{ type: "ready", onDevice: true }];
+  let sent, romanized;
+  const native = {
+    open() {},
+    close() {},
+    read(_, out) {
+      const event = events.shift();
+      return event ? out.write(JSON.stringify(event)) : 0;
+    },
+    context(_, json) {
+      sent = JSON.parse(json);
+      return sent.length;
+    },
+    romanize(text, out) {
+      romanized = text;
+      return out.write(JSON.stringify(["shao", "wen", "qi"]));
+    },
+  };
+  const speech = new MacSpeech("zh-Hans", false, (s) => s, native);
+  speech.drain();
+  await speech.ready;
+  const count = speech.setContext([
+    "邵文琪",
+    "shaowenqi",
+    "bad\nterm",
+    "x",
+    ...Array.from({ length: 120 }, (_, i) => `Term ${i}`),
+  ]);
+  assert.equal(count, 96);
+  assert.equal(sent.length, 96);
+  assert.equal(sent[0], "邵文琪");
+  assert.equal(sent[1], "shaowenqi");
+  assert.ok(!sent.includes("bad\nterm"));
+  assert.ok(!sent.includes("x"));
+  assert.deepEqual(macSpeechRomanize("邵文琪", native), ["shao", "wen", "qi"]);
+  assert.equal(romanized, "邵文琪");
+  speech.close();
+  assert.equal(speech.setContext(["closed"]), 0);
 });
 
 test("native consent failure rejects startup without leaving a poller running", async () => {

@@ -5,6 +5,7 @@ const { gzipSync, gunzipSync } = require("node:zlib");
 const { normalizeBuild } = require("./build-info");
 
 const enums = {
+  replyKind: ["answer", "result"],
   speechPhase: ["idle", "recording", "awaiting-final", "settling"],
   networkCode: [
     "ENOTFOUND",
@@ -66,6 +67,7 @@ const enums = {
     "typeless",
   ],
   state: [
+    "skipped",
     "valid",
     "invalid",
     "forbidden",
@@ -128,6 +130,10 @@ const enums = {
     "OperationError",
   ],
   reason: [
+    "action-result",
+    "muted",
+    "speech-in-progress",
+    "stale-turn",
     "task-error",
     "user-input",
     "preview",
@@ -261,6 +267,7 @@ const events = new Set([
   "voice-final",
   "voice-listening",
   "voice-segment",
+  "voice-context",
   "voice-playback",
   "question",
   "ime",

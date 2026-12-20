@@ -101,6 +101,7 @@ class ChatCompletions {
         running: true,
         readOnly,
         answeredAt: resuming?.answeredAt,
+        actedAfterAnswer: false,
       });
       const prompt = audio
         ? {
@@ -207,6 +208,7 @@ class ChatCompletions {
             const answer = await this.askUser(question, turn.signal);
             if (turn.signal.aborted) return;
             dialogue.answeredAt = Date.now();
+            dialogue.actedAfterAnswer = false;
             content.splice(1);
             messages.push(message, { role: "user", content: answer });
             continue;
@@ -220,7 +222,12 @@ class ChatCompletions {
               { role: "assistant", content: message.content },
             ].slice(-8);
           dialogue.completed = true;
-          this.done(message.content, { kind: readOnly ? "answer" : "result" });
+          this.done(message.content, {
+            kind: interaction.replyKind(message.content, {
+              readOnly,
+              acted: dialogue.actedAfterAnswer,
+            }),
+          });
           return;
         }
         if (
@@ -238,6 +245,7 @@ class ChatCompletions {
           const answer = await this.askUser(question, turn.signal);
           if (turn.signal.aborted) return;
           dialogue.answeredAt = Date.now();
+          dialogue.actedAfterAnswer = false;
           content.splice(1);
           messages.push(message, {
             role: "tool",
@@ -284,6 +292,7 @@ class ChatCompletions {
         content.splice(1);
         messages.push(message);
         const progress = { completed: 0 };
+        dialogue.actedAfterAnswer = true;
         let result,
           completed = false;
         const execution = (dialogue.execution = Promise.resolve().then(() =>

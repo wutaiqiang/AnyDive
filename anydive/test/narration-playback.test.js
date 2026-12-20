@@ -57,3 +57,16 @@ test("stalled or malformed playback cannot leave narration stuck", async (t) => 
     /Invalid/,
   );
 });
+
+test("explicit stop clears an already settled renderer sequence and remains idempotent", async () => {
+  const sent = [];
+  const playback = new NarrationPlayback((value) => sent.push(value));
+  const controller = new AbortController();
+  const pending = playback.play(audio, controller.signal);
+  playback.stop();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.equal(playback.pending, null);
+  assert.deepEqual(sent.at(-1), { id: 1, stop: true });
+  playback.stop();
+  assert.deepEqual(sent.at(-1), { id: 1, stop: true });
+});

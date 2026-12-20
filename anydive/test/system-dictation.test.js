@@ -109,6 +109,8 @@ function desktop(
       },
     },
     "./mac-speech": {
+      macSpeechRomanize: (text) =>
+        text === "邵文琪" ? ["shao", "wen", "qi"] : [],
       MacSpeech: class {
         constructor() {
           this.ready = speechReady;
@@ -119,6 +121,11 @@ function desktop(
         }
         audio() {
           calls.push("speech:audio");
+        }
+        setContext(terms) {
+          this.context = terms;
+          calls.push("speech:context:" + terms.length);
+          return terms.length;
         }
         cancel() {
           calls.push("speech:cancel");
@@ -668,6 +675,124 @@ test("a prompt answer cancels queued question narration, and questions can be mu
   }
 });
 
+test("Chinese and English names from a question become recognition hints for the next segment", async () => {
+  const f = desktop("macos");
+  f.harness.nativeIdle();
+  f.harness.setConfig({ speakQuestions: false });
+  await f.providerVoice();
+  const speech = f.speech[0];
+  const waiting = f.harness.askUser({
+    question: "你指的是上海创智学院的邵文琪吗？",
+    options: [],
+  });
+  for (const expected of ["邵文琪", "shao wen qi", "shaowenqi", "Wenqi Shao"])
+    assert.ok(speech.context.includes(expected), expected);
+  f.harness.callbacks().begin({ first: true });
+  f.harness.callbacks().final("是的", {});
+  assert.equal(await waiting, "是的");
+  for (const expected of ["邵文琪", "shaowenqi"])
+    assert.ok(speech.context.includes(expected), expected);
+  f.harness.stop();
+});
+
+test("DeepSeek reads the factual Shanghai answer after spoken confirmation in an action-capable turn", async () => {
+  for (const structured of [true, false]) {
+    const f = desktop("macos");
+    f.harness.nativeIdle();
+    f.harness.setConfig({
+      provider: "deepseek",
+      autoVisionProvider: "DeepSeek",
+    });
+    await f.providerVoice();
+    const spoken = [],
+      records = [];
+    f.harness.narrator.say = async (text) => spoken.push(text);
+    f.harness.setDiagnostics({
+      record: (event, value) => records.push({ event, ...value }),
+    });
+    const client = f.harness.connect("test-key");
+    client.arm = () => {};
+    client.observe = undefined;
+    client.frame = async () => "current-screen";
+    client.act = assert.fail;
+    const question = "你指的是上海创智学院的邵文琪吗？";
+    const answer =
+      "邵文琪目前的任教城市是**上海**。当前搜索页面显示，她是上海创智学院全职导师，此前在上海人工智能实验室工作。";
+    let requests = 0;
+    client.request = async () =>
+      Response.json({
+        choices: [
+          {
+            message:
+              ++requests === 1
+                ? structured
+                  ? {
+                      role: "assistant",
+                      content: null,
+                      tool_calls: [
+                        {
+                          id: "confirm-person",
+                          type: "function",
+                          function: {
+                            name: "ask_user",
+                            arguments: JSON.stringify({
+                              question,
+                              options: ["是", "不是"],
+                            }),
+                          },
+                        },
+                      ],
+                    }
+                  : { role: "assistant", content: question }
+                : { role: "assistant", content: answer },
+          },
+        ],
+      });
+    const running = client.ask("帮我查一下邵文琪的任教城市");
+    for (let i = 0; i < 20 && !f.harness.questions.pending; i++)
+      await new Promise(setImmediate);
+    await new Promise(setImmediate);
+    assert(f.harness.questions.pending);
+    assert(spoken[0].startsWith(question));
+    f.harness.callbacks().begin({ first: true });
+    f.harness.callbacks().final("是的，就是她", {});
+    await running;
+    await new Promise(setImmediate);
+    assert.equal(spoken.at(-1), answer);
+    assert.equal(spoken.length, 2);
+    assert(records.some((v) => v.event === "task" && v.replyKind === "answer"));
+    assert.ok(f.speech[0].context.includes("shaowenqi"));
+    assert.ok(f.speech[0].context.includes("Wenqi Shao"));
+    assert.equal(f.harness.state().voice, true);
+    f.harness.stop();
+  }
+});
+
+test("DeepSeek narrates plain conversational answers even when the question was not pre-classified", async () => {
+  const f = desktop("macos");
+  f.harness.nativeIdle();
+  f.harness.setConfig({ provider: "deepseek" });
+  await f.providerVoice();
+  const spoken = [];
+  f.harness.narrator.say = async (text) => spoken.push(text);
+  const client = f.harness.connect("test-key");
+  client.arm = () => {};
+  client.request = async () =>
+    Response.json({
+      choices: [
+        {
+          message: {
+            content: JSON.stringify({ answer: "这段讲的是作者介绍。" }),
+          },
+        },
+      ],
+    });
+  await client.ask("这段讲了啥");
+  await new Promise(setImmediate);
+  assert.deepEqual(spoken, ["这段讲的是作者介绍。"]);
+  f.harness.stop();
+});
+
 test("DeepSeek's plain scholarly-search question is shown and spoken verbatim, then resumes with the voice answer", async () => {
   const f = desktop("macos");
   f.harness.nativeIdle();
@@ -895,11 +1020,37 @@ test("Mac echo-controlled system narration hears an interruption and retains the
   await f.harness.drain();
   await interrupted;
   assert.equal(controller.signal.aborted, true);
+  assert.equal(f.harness.narrationPlayback.pending, null);
+  assert(
+    f.events.some(([name, value]) => name === "narrating" && value === false),
+  );
   assert(f.calls.includes("speech:audio"));
   assert(f.harness.questions.pending);
   assert.equal(f.harness.state().voice, true);
   f.harness.callbacks().final("用第二种", {});
   assert.equal(await answer, "用第二种");
+  f.harness.stop();
+});
+
+test("new speech clears residual renderer playback when TTS synthesis has already ended", async () => {
+  const f = desktop("macos");
+  f.harness.nativeIdle();
+  await f.providerVoice();
+  f.harness.narrator.synthesis = null;
+  const controller = new AbortController();
+  const playing = f.harness.narrationPlayback.play(
+    { samples: new Float32Array(24000), sampleRate: 24000 },
+    controller.signal,
+  );
+  const interrupted = assert.rejects(playing, { name: "AbortError" });
+  assert(f.harness.narrationPlayback.pending);
+  for (let i = 0; i < 4; i++) f.audio(Buffer.alloc(960));
+  await f.harness.drain();
+  await interrupted;
+  assert.equal(f.harness.narrationPlayback.pending, null);
+  assert(
+    f.events.some(([name, value]) => name === "narrating" && value === false),
+  );
   f.harness.stop();
 });
 

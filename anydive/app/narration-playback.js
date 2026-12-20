@@ -64,7 +64,13 @@ class NarrationPlayback {
     return true;
   }
   stop() {
-    this.pending?.finish(new DOMException("Narration stopped", "AbortError"));
+    if (this.pending) {
+      this.pending.finish(new DOMException("Narration stopped", "AbortError"));
+      return;
+    }
+    // Even if the main-side promise already settled, tell the renderer to
+    // clear any residual AudioBuffer or WebRTC jitter-buffer audio.
+    if (this.sequence) this.send({ id: this.sequence, stop: true });
   }
 }
 module.exports = { NarrationPlayback };

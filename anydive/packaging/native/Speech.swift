@@ -34,6 +34,7 @@ private final class Listener {
     var task: SFSpeechRecognitionTask?
     var part: UInt32 = 0
     var events: [[String: Any]] = []
+    var context: [String] = []
     init(_ id: UInt32, _ locale: Locale, _ localOnly: Bool) {
         self.id = id; self.locale = locale; self.localOnly = localOnly
     }
@@ -95,6 +96,7 @@ public func speechBegin(_ session: UInt32, _ id: UInt32) -> Bool {
         request.shouldReportPartialResults = true
         request.requiresOnDeviceRecognition = c.localOnly
         request.taskHint = .dictation
+        request.contextualStrings = c.context
         c.part = id; c.request = request
         c.task = recognizer.recognitionTask(with: request) { [weak c] result, error in
             queue.async {
@@ -133,6 +135,43 @@ public func speechBegin(_ session: UInt32, _ id: UInt32) -> Bool {
         }
         return true
     }
+}
+
+// A vocabulary update applies to the next segment. Never restart a live
+// recognition task or substitute model text for what the microphone heard.
+@_cdecl("anydive_speech_context")
+public func speechContext(_ session: UInt32, _ json: UnsafePointer<CChar>) -> Int32 {
+    let raw = String(cString: json)
+    guard raw.utf8.count <= 16384,
+          let data = raw.data(using: .utf8),
+          let decoded = try? JSONSerialization.jsonObject(with: data),
+          let phrases = decoded as? [String] else { return -1 }
+    let terms = Array(NSOrderedSet(array: phrases.filter {
+        $0.count >= 2 && $0.count <= 64 && $0.rangeOfCharacter(from: .controlCharacters) == nil
+    }).array.compactMap { $0 as? String }.prefix(96))
+    return queue.sync {
+        guard let c = current, c.id == session else { return -1 }
+        c.context = terms
+        return Int32(terms.count)
+    }
+}
+
+// Convert a short Chinese name or term to pinyin locally. The output is used
+// only as recognition vocabulary, never as a replacement transcript or command.
+@_cdecl("anydive_speech_romanize")
+public func speechRomanize(_ text: UnsafePointer<CChar>, _ out: UnsafeMutablePointer<UInt8>, _ capacity: Int32) -> Int32 {
+    let raw = String(cString: text).trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !raw.isEmpty, raw.utf8.count <= 1024,
+          let latin = raw.applyingTransform(.toLatin, reverse: false)?
+              .applyingTransform(.stripDiacritics, reverse: false) else { return -1 }
+    let syllables = latin.lowercased().split(whereSeparator: {
+        !$0.isASCII || !$0.isLetter
+    }).map(String.init)
+    guard !syllables.isEmpty, syllables.allSatisfy({ $0.count <= 12 }),
+          let data = try? JSONSerialization.data(withJSONObject: syllables),
+          data.count <= Int(capacity) else { return -1 }
+    data.copyBytes(to: out, count: data.count)
+    return Int32(data.count)
 }
 
 @_cdecl("anydive_speech_audio")

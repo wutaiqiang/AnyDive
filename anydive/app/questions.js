@@ -37,7 +37,7 @@ function fromReply(value) {
       .at(-1) || "";
   if (/[“”「」『』"`]/u.test(sentence)) return;
   const directed =
-    /(?:你|您).{0,80}(?:想|希望|需要|选择|选|倾向|要|用|确认|打算|方便|愿意)|(?:要不要|是否需要|是否继续|可以继续|选.{1,40}还是|保存到哪|使用哪|用哪种)/u.test(
+    /(?:你|您).{0,80}(?:想|希望|需要|选择|选|倾向|要|用|确认|打算|方便|愿意|指的是|说的是|提到的是)|(?:要不要|是否需要|是否继续|可以继续|选.{1,40}还是|保存到哪|使用哪|用哪种)/u.test(
       sentence,
     ) ||
     /\b(?:(?:would|could|can|will|do|did|are) you\b|(?:should|shall|may|can) (?:I|we)\b|which\b.{0,80}\b(?:prefer|choose|want|use)\b|where\b.{0,60}\b(?:save|put|store)\b)/iu.test(

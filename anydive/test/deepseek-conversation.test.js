@@ -13,6 +13,77 @@ const callbacks = {
 };
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
+test("DeepSeek JSON factual answer after identity confirmation is narrated, while action completion is silent", async () => {
+  for (const action of [false, true]) {
+    const answers = [],
+      actions = [];
+    const questions = new Questions(() => {});
+    let calls = 0;
+    const client = new DeepSeek(
+      "test",
+      {
+        ...callbacks,
+        askUser: (value, signal) => questions.ask(value, signal),
+        done: (text, details) => answers.push({ text, details }),
+        act: (steps) => {
+          actions.push(steps);
+          return "已打开网页。";
+        },
+      },
+      async () =>
+        ++calls === 1
+          ? reply({ question: "你指的是上海的邵文琪吗？", options: [] })
+          : action
+            ? reply({
+                targets: [],
+                steps: [{ action: "open_url", text: "https://example.com/" }],
+              })
+            : reply({ answer: "她目前在上海任教。" }),
+    );
+    const running = client.ask("帮我查一下任教城市");
+    await tick();
+    questions.answer("是的");
+    await running;
+    assert.equal(answers[0].details?.kind, action ? undefined : "answer");
+    assert.equal(actions.length, action ? 1 : 0);
+    client.close();
+  }
+});
+
+test("DeepSeek narrates plain conversational answers but keeps executed actions silent", async () => {
+  for (const action of [false, true]) {
+    const answers = [],
+      actions = [];
+    const client = new DeepSeek(
+      "test",
+      {
+        ...callbacks,
+        done: (text, details) => answers.push({ text, details }),
+        act: (steps) => {
+          actions.push(steps);
+          return "已打开网页。";
+        },
+      },
+      async () =>
+        action
+          ? reply({
+              targets: [],
+              steps: [{ action: "open_url", text: "https://example.com/" }],
+            })
+          : reply({ answer: "这段讲的是作者介绍。" }),
+    );
+    await client.ask("这段讲了啥");
+    if (action) {
+      assert.equal(answers[0].details, undefined);
+      assert.equal(actions.length, 1);
+    } else {
+      assert.equal(answers[0].details?.kind, "answer");
+      assert.equal(actions.length, 0);
+    }
+    client.close();
+  }
+});
+
 test("DeepSeek vision answers about the current result without acting and resumes the paused task only on continue", async () => {
   const { DeepSeekVision } = require("../app/deepseek");
   const requests = [],

@@ -260,8 +260,16 @@ class Pilot {
     let output,
       region,
       guardedBatch,
+      answeredProgress,
+      executedAny = false,
+      actedAfterAnswer = false,
       spent = 0,
       corrections = 0;
+    const markExecuted = (stream) => {
+      if (!stream.started && !(stream.receipt?.completed > 0)) return;
+      executedAny = true;
+      if (answeredProgress !== undefined) actedAfterAnswer = true;
+    };
     const finish = (answer) => {
       this.memory.add(text, answer);
       if (question) {
@@ -278,7 +286,14 @@ class Pilot {
       });
       this.log = this.log.slice(-12);
       this.wire.previous = null;
-      c.done(answer);
+      c.done(answer, {
+        kind: interaction.replyKind(answer, {
+          acted:
+            answeredProgress === undefined
+              ? executedAny
+              : actedAfterAnswer || this.progress !== answeredProgress,
+        }),
+      });
     };
     try {
       this.wire.warm?.();
@@ -421,9 +436,11 @@ class Pilot {
             return finish(tr("Task still paused. No actions taken."));
           }
           await stream.finish(call);
+          markExecuted(stream);
           combined.throwIfAborted();
         } catch (error) {
           await stream.cancel();
+          markExecuted(stream);
           if (
             !combined.aborted &&
             stream.error instanceof Takeover &&
@@ -510,6 +527,8 @@ class Pilot {
           remaining -= performance.now() - activeSince;
           const reply = await c.askUser(value, signal);
           combined.throwIfAborted();
+          answeredProgress = this.progress;
+          actedAfterAnswer = false;
           activeSince = performance.now();
           timer = setTimeout(() => budget.abort(), Math.max(1, remaining));
           this.log.push({ question: value.question, userAnswer: reply });
@@ -645,6 +664,8 @@ class Pilot {
         this.log = this.log.slice(-12);
         c.status(tr("Executing actions · {count}", { count: steps.length }));
         const actionStart = performance.now();
+        executedAny = true;
+        if (answeredProgress !== undefined) actedAfterAnswer = true;
         trace("running");
         // Stop can close the client before the executor's promise settles.
         const interrupted = () => trace("interrupted");

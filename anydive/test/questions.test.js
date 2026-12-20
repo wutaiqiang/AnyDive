@@ -18,6 +18,7 @@ test("plain assistant followups preserve their explanation and ignore quoted or 
     "可以在主页筛选年份，也可以去搜索结果页。\n\n你想用哪种方式？",
     "**你希望保存到哪里？**",
     "选 A 还是 B？",
+    "你指的是上海创智学院的邵文琪吗？",
     "I can filter this page or search again.\n\nWhich option would you prefer?",
     "Should I use the author's profile?",
   ])

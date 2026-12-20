@@ -26,6 +26,22 @@ const narrator = new (require("./narrator").Narrator)(
   process.platform,
   (audio, signal) => narrationPlayback.play(audio, signal),
 );
+const speechContext = new (require("./speech-context").SpeechContext)({
+  romanize(text) {
+    if (!mac) return [];
+    try {
+      return require("./mac-speech").macSpeechRomanize?.(text) || [];
+    } catch {
+      return [];
+    }
+  },
+});
+function rememberSpeechTerms(text) {
+  if (!mac) return;
+  const terms = speechContext.add(text);
+  const count = dictation?.speech?.setContext?.(terms);
+  if (count > 0) diagnose("voice-context", { source: "macos", count });
+}
 const fs = require("node:fs");
 const {
   voiceInput,
@@ -630,6 +646,7 @@ const questions = new (require("./questions").Questions)((value, state) => {
   );
 });
 async function askUser(value, signal) {
+  rememberSpeechTerms(require("./questions").spoken(value));
   guard.reset();
   const answer = questions.ask(value, signal);
   finish("");
@@ -644,7 +661,14 @@ let speechQuietUntil = 0,
 function readReply(message, answer = false) {
   const pendingQuestion = questions.pending;
   if (!pendingQuestion && !answer) return;
-  if (dictation?.active || dictation?.committed || dictation?.pending) return;
+  if (dictation?.active || dictation?.committed || dictation?.pending) {
+    stopReading();
+    diagnose("voice-playback", {
+      state: "skipped",
+      reason: "speech-in-progress",
+    });
+    return;
+  }
   // Keep the capture preroll and in-flight VAD frames: the user may already
   // be starting an answer while the first sentence is being synthesized.
   const reading = ++readingSequence;
@@ -656,9 +680,12 @@ function readReply(message, answer = false) {
         reading !== readingSequence ||
         expectedEpoch !== epoch ||
         questions.pending !== pendingQuestion
-      )
+      ) {
+        diagnose("voice-playback", { state: "skipped", reason: "stale-turn" });
         return;
+      }
       const rate = require("./mac-narration").speechRate(config.speechRate);
+      haltReading();
       diagnose("voice-playback", {
         state: "started",
         method: "system",
@@ -692,11 +719,16 @@ function readReply(message, answer = false) {
       ui("narrating", false);
     });
 }
+function haltReading() {
+  const playing =
+    narrator.blocksMicrophone || narrationPlayback.blocksMicrophone;
+  narrator.stop();
+  narrationPlayback.stop();
+  if (playing) speechQuietUntil = performance.now() + 350;
+}
 function stopReading() {
   readingSequence++;
-  const playing = narrator.blocksMicrophone;
-  narrator.stop();
-  if (playing) speechQuietUntil = performance.now() + 350;
+  haltReading();
   ui("narrating", false);
 }
 function cancel() {
@@ -1730,15 +1762,22 @@ function connect(preparedKey) {
     },
     done(message, details) {
       if (client !== live) return;
+      rememberSpeechTerms(message);
       diagnose("task", {
         stage: "model",
         state: "completed",
         provider: mode,
         preview: previewing(),
+        replyKind: details?.kind || "result",
       });
       finish(message);
       if (mac && details?.kind === "answer" && config.speakQuestions !== false)
         readReply(message, true);
+      else if (mac)
+        diagnose("voice-playback", {
+          state: "skipped",
+          reason: config.speakQuestions === false ? "muted" : "action-result",
+        });
       if (
         !mac &&
         config.speakReplies === true &&
@@ -2225,7 +2264,7 @@ ipcMain.handle("dictation", (event, action, token, text) => {
     if (!questions.pending) {
       live?.interrupt();
       cancel();
-    } else narrator.stop();
+    } else stopReading();
     voice = false;
     ui("reset");
     finish("");
@@ -2373,7 +2412,7 @@ async function startStreamingVoice(
         adapter.invalidate();
         return;
       }
-      if (narrator.speaking)
+      if (narrator.speaking || narrationPlayback.pending)
         diagnose("voice-playback", { state: "cancelled", interrupted: true });
       stopReading();
       const correcting = !questions.pending && live?.speechStarted?.();
@@ -2388,7 +2427,7 @@ async function startStreamingVoice(
       finish(tr("Listening to you…"));
     },
     clear() {
-      narrator.stop();
+      stopReading();
       live?.pilot?.clearSpeechFrame();
       ui("caption", null);
     },
@@ -2455,6 +2494,9 @@ async function startStreamingVoice(
       discard();
       return;
     }
+    const contextCount = speech.setContext?.(speechContext.values());
+    if (contextCount > 0)
+      diagnose("voice-context", { source, count: contextCount });
     if (!testOnly) await release();
     if (requested !== epoch || dictation !== adapter) {
       discard();
@@ -2583,13 +2625,13 @@ ipcMain.handle("voice", async (event, automatic = false) => {
       model: speech.speechModel,
       translate: tr,
       begin({ first }) {
-        narrator.stop();
+        stopReading();
         if (busy || client.pilot?.run) client.interrupt();
         if (first) client.pilot?.speaking();
         finish(tr("Listening to you…"));
       },
       clear() {
-        narrator.stop();
+        stopReading();
         client.pilot?.clearSpeechFrame();
         ui("caption", null);
       },
@@ -2717,6 +2759,7 @@ ipcMain.on("command", (_, input) => {
 });
 async function submit(input, voiceMetrics) {
   if (!input.trim()) return;
+  rememberSpeechTerms(input);
   if (
     mac &&
     /^(停止|停止任务|取消|取消任务|stop|cancel|cancel task)[。.!！?？]*$/i.test(
@@ -2885,7 +2928,7 @@ function windowFor(file, options) {
   return win;
 }
 function cleanup() {
-  narrator.stop();
+  haltReading();
   keys.clear();
   guard.reset();
   epoch++;

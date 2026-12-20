@@ -253,7 +253,12 @@ class DeepSeek {
           role: "assistant",
           content: JSON.stringify({ answer }),
         });
-        return this.done(answer, { kind: readOnly ? "answer" : "result" });
+        return this.done(answer, {
+          kind: interaction.replyKind(answer, {
+            readOnly,
+            acted: false,
+          }),
+        });
       }
       const start = performance.now();
       dialogue.messages.push({

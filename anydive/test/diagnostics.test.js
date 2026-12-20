@@ -89,6 +89,28 @@ test("voice diagnostics retain playback mode and interruption but never audio or
   assert.equal(report.records[0].audio, undefined);
 });
 
+test("narration omission reasons and reply kinds survive export without model wording", (t) => {
+  const d = fixture(t);
+  d.record("task", { replyKind: "answer", text: "private reply" });
+  d.record("voice-playback", {
+    state: "skipped",
+    reason: "speech-in-progress",
+    text: "private reply",
+  });
+  d.record("voice-context", {
+    source: "macos",
+    count: 12,
+    text: "private reply",
+  });
+  const report = JSON.parse(gunzipSync(sanitizeBundle(d.bundle())));
+  assert.equal(report.records[0].replyKind, "answer");
+  assert.equal(report.records[1].reason, "speech-in-progress");
+  assert.equal(report.records[1].state, "skipped");
+  assert.equal(report.records[2].source, "macos");
+  assert.equal(report.records[2].count, 12);
+  assert(!JSON.stringify(report).includes("private reply"));
+});
+
 test("diagnostics persist across launches and export only allowlisted fields and Apple error codes", (t) => {
   const d = fixture(t);
   const secret = "private-token-and-dictated-words";
