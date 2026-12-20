@@ -1,4 +1,4 @@
-// Runs only on a disposable GitHub-hosted macOS runner with a fresh account.
+// Runs only on a disposable GitHub-hosted desktop runner with a fresh account.
 // Uses the unmodified official OpenLess app and a loopback ASR fixture. This
 // checks the application integration, not speech recognition accuracy or TCC.
 const assert = require("node:assert/strict");
@@ -13,15 +13,18 @@ const { OpenlessSpeech, audioFrame } = require("../app/openless-speech");
 const { NativeDictation } = require("../app/native-dictation");
 
 async function main() {
-  assert.equal(process.platform, "darwin");
+  assert.ok(["darwin", "win32"].includes(process.platform));
+  const mac = process.platform === "darwin";
   assert.equal(process.env.GITHUB_ACTIONS, "true");
   assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
   const bundle = process.env.OPENLESS_TEST_APP;
   assert.ok(
-    bundle?.endsWith(".app"),
-    "OPENLESS_TEST_APP must name the test bundle",
+    bundle?.toLowerCase().endsWith(mac ? ".app" : ".exe"),
+    "OPENLESS_TEST_APP must name the test application",
   );
-  const support = path.join(os.homedir(), "Library", "Application Support");
+  const support = mac
+    ? path.join(os.homedir(), "Library", "Application Support")
+    : process.env.APPDATA;
   const data = path.join(support, "OpenLess");
   const config = path.join(support, "com.openless.app");
   const legacy = path.join(os.homedir(), ".openless");
@@ -162,22 +165,28 @@ async function main() {
       }),
       { mode: 0o600 },
     );
-    const executable = execFileSync(
-      "/usr/libexec/PlistBuddy",
-      [
-        "-c",
-        "Print :CFBundleExecutable",
-        path.join(bundle, "Contents", "Info.plist"),
-      ],
-      { encoding: "utf8" },
-    ).trim();
+    const executable = mac
+      ? execFileSync(
+          "/usr/libexec/PlistBuddy",
+          [
+            "-c",
+            "Print :CFBundleExecutable",
+            path.join(bundle, "Contents", "Info.plist"),
+          ],
+          { encoding: "utf8" },
+        ).trim()
+      : bundle;
     const log = fs.openSync(
       path.join(process.env.RUNNER_TEMP, "openless-app.log"),
       "w",
     );
-    app = spawn(path.join(bundle, "Contents", "MacOS", executable), [], {
-      stdio: ["ignore", log, log],
-    });
+    app = spawn(
+      mac ? path.join(bundle, "Contents", "MacOS", executable) : executable,
+      [],
+      {
+        stdio: ["ignore", log, log],
+      },
+    );
     fs.closeSync(log);
     app.on("error", fail);
     app.on("exit", (code, signal) => {
@@ -204,7 +213,13 @@ async function main() {
     };
     // Verify AnyDive never writes results into the foreground application.
     const clipboard = "AnyDive OpenLess integration clipboard sentinel";
-    execFileSync("pbcopy", [], { input: clipboard });
+    if (mac) execFileSync("pbcopy", [], { input: clipboard });
+    else
+      execFileSync("powershell.exe", [
+        "-NoProfile",
+        "-Command",
+        "Set-Clipboard -Value 'AnyDive OpenLess integration clipboard sentinel'",
+      ]);
     speech = await connect();
     adapter = new NativeDictation(
       speech,
@@ -240,6 +255,25 @@ async function main() {
         index < 2 ? index : 2,
         "provisional caption executed",
       );
+      if (index === 0) {
+        const rivalEvents = [];
+        const rival = await connect();
+        rival.onEvent = (event) => rivalEvents.push(event);
+        rival.begin(500);
+        await until(
+          () => rivalEvents.some((event) => event.type === "error"),
+          "competing recording refused",
+        );
+        assert.equal(
+          rivalEvents.some((event) => event.type === "final"),
+          false,
+        );
+        assert.equal(
+          rounds.length,
+          1,
+          "competing client replaced the current ASR session",
+        );
+      }
       for (let i = 0; i < 18; i++) {
         adapter.process(silence, 0);
         await delay(20);
@@ -268,7 +302,7 @@ async function main() {
       );
     }
     console.log(
-      "PASS: pairing, revised captions, exact PCM, two consecutive final commands",
+      "PASS: pairing, revised captions, exact PCM, busy isolation, two consecutive final commands",
     );
 
     // Cancellation while the ASR result is pending must discard that result,
@@ -279,7 +313,14 @@ async function main() {
     await speak(3);
     await until(() => finals.length === 3, "recognition after cancellation");
     assert.deepEqual(finals, [cases[0].text, cases[1].text, cases[3].text]);
-    assert.equal(execFileSync("pbpaste", { encoding: "utf8" }), clipboard);
+    const copied = mac
+      ? execFileSync("pbpaste", { encoding: "utf8" })
+      : execFileSync(
+          "powershell.exe",
+          ["-NoProfile", "-Command", "Get-Clipboard -Raw"],
+          { encoding: "utf8" },
+        ).trimEnd();
+    assert.equal(copied, clipboard);
     console.log(
       "PASS: cancel during finalization, stale result discarded, next round succeeds, clipboard untouched",
     );

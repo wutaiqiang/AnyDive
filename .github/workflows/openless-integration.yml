@@ -7,9 +7,22 @@ permissions:
   contents: read
 
 jobs:
-  macos:
+  desktop:
     if: github.repository == 'wutaiqiang/AnyDive'
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            asset: OpenLess_aarch64.app.tar.gz
+            sha256: 224a3e44a78e52d6611b08118a95d5030da7f9e6833ea0a869775f81670670c9
+          - runner: macos-15-intel
+            asset: OpenLess_x86_64.app.tar.gz
+            sha256: 2a9541373fb5f2c9740ed7aa82d2b6f2f1957053ce6c1b0af20481c2f4d3b2a4
+          - runner: windows-2025
+            asset: OpenLess_2.0.4_x64_en-US.msi
+            sha256: f760d7e188492d6ef2d4f12e5ccfe3dd3ee6824dd525f4e06de4171f5419bd42
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 12
     defaults:
       run:
@@ -23,21 +36,39 @@ jobs:
           cache-dependency-path: anydive/package-lock.json
       - run: npm ci
       - name: Download and verify official OpenLess 2.0.4
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          OPENLESS_ASSET: ${{ matrix.asset }}
+          OPENLESS_SHA256: ${{ matrix.sha256 }}
         run: |
           mkdir -p "$RUNNER_TEMP/openless-official"
-          gh release download v2.0.4-tauri --repo Open-Less/openless --pattern OpenLess_aarch64.app.tar.gz --dir "$RUNNER_TEMP/openless-official"
-          cd "$RUNNER_TEMP/openless-official"
-          echo '224a3e44a78e52d6611b08118a95d5030da7f9e6833ea0a869775f81670670c9  OpenLess_aarch64.app.tar.gz' | shasum -a 256 --check
-          tar -xzf OpenLess_aarch64.app.tar.gz
-      - name: Exercise real application with local ASR fixture
+          gh release download v2.0.4-tauri --repo Open-Less/openless --pattern "$OPENLESS_ASSET" --dir "$RUNNER_TEMP/openless-official"
+          node -e 'const fs=require("fs"),p=require("path"),c=require("crypto"),a=require("assert/strict");a.equal(c.createHash("sha256").update(fs.readFileSync(p.join(process.env.RUNNER_TEMP,"openless-official",process.env.OPENLESS_ASSET))).digest("hex"),process.env.OPENLESS_SHA256)'
+      - name: Extract macOS application
+        if: runner.os == 'macOS'
         env:
-          OPENLESS_TEST_APP: ${{ runner.temp }}/openless-official/OpenLess.app
+          OPENLESS_ASSET: ${{ matrix.asset }}
+        run: |
+          cd "$RUNNER_TEMP/openless-official"
+          tar -xzf "$OPENLESS_ASSET"
+          echo "OPENLESS_TEST_APP=$RUNNER_TEMP/openless-official/OpenLess.app" >> "$GITHUB_ENV"
+      - name: Extract Windows application without installing
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'openless-official/OpenLess_2.0.4_x64_en-US.msi'
+          $destination = Join-Path $env:RUNNER_TEMP 'openless-official/extracted'
+          $extraction = Start-Process msiexec.exe -ArgumentList @('/a', "`"$archive`"", '/qn', "TARGETDIR=`"$destination`"") -Wait -PassThru
+          if ($extraction.ExitCode -ne 0) { throw "MSI extraction failed: $($extraction.ExitCode)" }
+          $binary = @(Get-ChildItem $destination -Recurse -Filter 'openless.exe')
+          if ($binary.Count -ne 1) { throw "Expected one OpenLess executable; found $($binary.Count)" }
+          "OPENLESS_TEST_APP=$($binary[0].FullName)" >> $env:GITHUB_ENV
+      - name: Exercise real application with local ASR fixture
         run: node scripts/verify-openless-app.js
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: failure()
         with:
-          name: openless-application-diagnostics
+          name: openless-application-diagnostics-${{ matrix.runner }}
           path: ${{ runner.temp }}/openless-app.log
           retention-days: 3
