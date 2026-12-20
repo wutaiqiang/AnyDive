@@ -269,6 +269,8 @@ class Live {
           this.id !== e.response_id ||
           this.started ||
           call?.type !== "function_call" ||
+          // Questions wait for response.done so the whole tool batch is checked.
+          call.name !== "desktop" ||
           call.status !== "completed" ||
           !call.call_id ||
           (this.rounds >= 20 && !this.autonomous?.())
