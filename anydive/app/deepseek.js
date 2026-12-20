@@ -193,6 +193,7 @@ class DeepSeek {
           !!this.askUser,
         );
         if (signal.aborted) return;
+        plan.question ||= this.askUser && questions.fromReply(plan.answer);
         if (!plan.question) break;
         if (!this.askUser) throw Error("Questions are unavailable.");
         if (++dialogue.questions > 8)

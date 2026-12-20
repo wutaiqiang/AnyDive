@@ -185,6 +185,15 @@ class ChatCompletions {
         if (!message.tool_calls?.length) {
           if (typeof message.content !== "string" || !message.content.trim())
             throw Error("No answer from this model.");
+          const question = this.askUser && questions.fromReply(message.content);
+          if (question) {
+            const answer = await this.askUser(question, turn.signal);
+            if (turn.signal.aborted) return;
+            dialogue.answeredAt = Date.now();
+            content.splice(1);
+            messages.push(message, { role: "user", content: answer });
+            continue;
+          }
           if (this.memory)
             this.memory.add(text || "Previous spoken request", message.content);
           else

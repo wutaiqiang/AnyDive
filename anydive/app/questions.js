@@ -13,7 +13,38 @@ const tool = {
   },
 };
 const instructions =
-  " When a missing user choice prevents safe progress, call ask_user with one clear question and zero to four short options. Wait for the actual answer before any further action. A question is not task completion. After the answer, inspect the current screen and continue the original task without repeating completed actions. Spoken answers may include self-corrections: use the user's final explicit choice (for example 'A, no, B' means B). Ask again if the final choice remains unclear.";
+  " When a missing user choice prevents safe progress, call ask_user with one clear question and zero to four short options. Include the brief explanation needed to choose in the question itself: the app displays and reads that question, not screen text or earlier status messages. Never put a question awaiting the user's answer in a final answer or desktop done command. Wait for the actual answer before any further action. A question is not task completion. After the answer, inspect the current screen and continue the original task without repeating completed actions. Spoken answers may include self-corrections: use the user's final explicit choice (for example 'A, no, B' means B). Ask again if the final choice remains unclear.";
+
+// Some compatible models ignore ask_user and finish with a direct question.
+// Inspect only the completed assistant reply, never screen text, tool output
+// or streaming status. A question mark alone (e.g. an article title) is not
+// enough. Keep the explanation and choices together for display and speech.
+function fromReply(value) {
+  if (typeof value !== "string") return;
+  const text = value.trim();
+  if (!text || text.length > 1200) return;
+  const last = text
+    .split(/\n\s*\n/u)
+    .at(-1)
+    .trim();
+  if (/^(?:>|```|~~~)/u.test(last)) return;
+  const plain = last.replace(/[*_]/gu, "").trim();
+  if (!/[?？]$/u.test(plain)) return;
+  const sentence =
+    plain
+      .split(/[。！？.!?\n]/u)
+      .filter(Boolean)
+      .at(-1) || "";
+  if (/[“”「」『』"`]/u.test(sentence)) return;
+  const directed =
+    /(?:你|您).{0,80}(?:想|希望|需要|选择|选|倾向|要|用|确认|打算|方便|愿意)|(?:要不要|是否需要|是否继续|可以继续|选.{1,40}还是|保存到哪|使用哪|用哪种)/u.test(
+      sentence,
+    ) ||
+    /\b(?:(?:would|could|can|will|do|did|are) you\b|(?:should|shall|may|can) (?:I|we)\b|which\b.{0,80}\b(?:prefer|choose|want|use)\b|where\b.{0,60}\b(?:save|put|store)\b)/iu.test(
+      sentence,
+    );
+  if (directed) return { question: text, options: [] };
+}
 function spoken(value) {
   const { question, options } = validate(value);
   const missing = options.filter((option) => !question.includes(option));
@@ -70,4 +101,4 @@ class Questions {
     this.pending?.settle(new DOMException("Question cancelled", "AbortError"));
   }
 }
-module.exports = { Questions, tool, instructions, validate, spoken };
+module.exports = { Questions, tool, instructions, validate, spoken, fromReply };

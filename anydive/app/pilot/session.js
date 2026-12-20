@@ -493,7 +493,40 @@ class Pilot {
           stats.push(times);
           if (stats.length > 200) stats.shift();
         };
+        const waitForAnswer = async (value) => {
+          if (!c.askUser) throw Error("Questions are unavailable.");
+          clearTimeout(timer);
+          remaining -= performance.now() - activeSince;
+          const reply = await c.askUser(value, signal);
+          combined.throwIfAborted();
+          activeSince = performance.now();
+          timer = setTimeout(() => budget.abort(), Math.max(1, remaining));
+          this.log.push({ question: value.question, userAnswer: reply });
+          this.log = this.log.slice(-12);
+          output = call
+            ? {
+                type:
+                  call.type === "function_call"
+                    ? "function_call_output"
+                    : "custom_tool_call_output",
+                call_id: call.call_id,
+                output: JSON.stringify({
+                  answer: reply,
+                  instruction:
+                    "Inspect the current screen and continue the original task from completed actions.",
+                }),
+              }
+            : undefined;
+          if (!call) this.wire.previous = null;
+          cap.fence();
+          record();
+        };
         if (!call) {
+          const followup = c.askUser && questions.fromReply(answer);
+          if (followup) {
+            await waitForAnswer(followup);
+            continue;
+          }
           trace("answer");
           record();
           return finish(answer);
@@ -505,29 +538,7 @@ class Pilot {
         }
         this.seen.add(call.call_id);
         if (call.question) {
-          if (!c.askUser) throw Error("Questions are unavailable.");
-          clearTimeout(timer);
-          remaining -= performance.now() - activeSince;
-          const reply = await c.askUser(call.question, signal);
-          combined.throwIfAborted();
-          activeSince = performance.now();
-          timer = setTimeout(() => budget.abort(), Math.max(1, remaining));
-          this.log.push({
-            question: call.question.question,
-            userAnswer: reply,
-          });
-          this.log = this.log.slice(-12);
-          output = {
-            type: "function_call_output",
-            call_id: call.call_id,
-            output: JSON.stringify({
-              answer: reply,
-              instruction:
-                "Inspect the current screen and continue the original task from completed actions.",
-            }),
-          };
-          cap.fence();
-          record();
+          await waitForAnswer(call.question);
           continue;
         }
         let steps;
@@ -582,6 +593,11 @@ class Pilot {
         }
         const last = steps.at(-1);
         if (last.action === "done") {
+          const followup = c.askUser && questions.fromReply(last.text);
+          if (followup) {
+            await waitForAnswer(followup);
+            continue;
+          }
           trace("answer");
           record();
           return finish(last.text);

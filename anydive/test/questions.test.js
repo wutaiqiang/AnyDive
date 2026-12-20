@@ -12,6 +12,29 @@ test("spoken questions include choices without reading repeated choices twice", 
   );
 });
 
+test("plain assistant followups preserve their explanation and ignore quoted or incidental question marks", () => {
+  const { fromReply } = require("../app/questions");
+  for (const text of [
+    "可以在主页筛选年份，也可以去搜索结果页。\n\n你想用哪种方式？",
+    "**你希望保存到哪里？**",
+    "选 A 还是 B？",
+    "I can filter this page or search again.\n\nWhich option would you prefer?",
+    "Should I use the author's profile?",
+  ])
+    assert.deepEqual(fromReply(text), { question: text, options: [] });
+  for (const text of [
+    "已打开谷歌学术。",
+    "What is machine learning?",
+    "网页写着：“你想用哪种方式？”",
+    "> 你想用哪种方式？",
+    "```text\n你想用哪种方式？\n```",
+    "你想用哪种方式？我已经按原要求完成。",
+    "https://example.com/?",
+    "为什么需要按年份排序？",
+  ])
+    assert.equal(fromReply(text), undefined, text);
+});
+
 test("a clarification has no default answer and resolves only once", async () => {
   const changes = [];
   const questions = new Questions((value) => changes.push(value));

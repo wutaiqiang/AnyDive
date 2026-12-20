@@ -13,6 +13,36 @@ const callbacks = {
 };
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
+test("DeepSeek JSON answers containing a direct question wait and retain the original task", async () => {
+  const questions = new Questions(() => {});
+  const requests = [],
+    completed = [];
+  const text = "可以在主页筛选，也可以重新搜索。你想用哪种方式？";
+  const client = new DeepSeek(
+    "test",
+    {
+      ...callbacks,
+      askUser: (value, signal) => questions.ask(value, signal),
+      done: (value) => completed.push(value),
+    },
+    async (_, options) => {
+      requests.push(JSON.parse(options.body));
+      return reply({ answer: requests.length === 1 ? text : "已完成。" });
+    },
+  );
+  const running = client.ask("整理作者论文");
+  await tick();
+  assert.equal(questions.pending?.question, text);
+  assert.deepEqual(completed, []);
+  assert.equal(requests.length, 1);
+  questions.answer("重新搜索");
+  await running;
+  assert.match(JSON.stringify(requests[1].messages), /整理作者论文/);
+  assert.equal(requests[1].messages.at(-1).content, "重新搜索");
+  assert.deepEqual(completed, ["已完成。"]);
+  client.close();
+});
+
 test("DeepSeek vision keeps its task while input is held and replans from progress on a fresh screen", async () => {
   const { DeepSeekVision } = require("../app/deepseek");
   const requests = [];

@@ -666,6 +666,73 @@ test("a prompt answer cancels queued question narration, and questions can be mu
   }
 });
 
+test("DeepSeek's plain scholarly-search question is shown and spoken verbatim, then resumes with the voice answer", async () => {
+  const f = desktop("macos");
+  f.harness.nativeIdle();
+  f.harness.setConfig({
+    provider: "deepseek",
+    autoVisionProvider: "DeepSeek",
+    speakReplies: true,
+  });
+  await f.providerVoice();
+  const text =
+    '如果你只是想把这位作者的论文按时间整理，我可以帮你：\n- 用谷歌学术主页的“Year”下拉框筛选某一年份区间（右侧 Author highlighter 旁），但那是筛选不是排序；\n- 或者换到搜索结果页搜索 `author:"Wenqi Shao"`，那里可以用日期筛选。\n\n你想用哪种方式？';
+  const spoken = [],
+    requests = [];
+  f.harness.narrator.say = async (value) => spoken.push(value);
+  const client = f.harness.connect("test-key");
+  client.arm = () => {};
+  client.observe = undefined;
+  let frames = 0;
+  client.frame = async () => "screen-" + ++frames;
+  client.request = async (_, options) => {
+    requests.push(JSON.parse(options.body));
+    return Response.json({
+      choices: [
+        {
+          message: {
+            role: "assistant",
+            content: requests.length === 1 ? text : "已完成。",
+          },
+        },
+      ],
+    });
+  };
+  const running = client.ask("把这位作者的论文按时间整理");
+  for (let i = 0; i < 20 && !f.harness.questions.pending; i++)
+    await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.equal(f.harness.questions.pending?.question, text);
+  assert.equal(requests.length, 1, "Wait for a real answer before continuing");
+  assert.deepEqual(spoken, [text]);
+  assert.equal(
+    f.events.findLast(([name, value]) => name === "question" && value)?.[1]
+      .question,
+    text,
+  );
+  f.harness.callbacks().final("去搜索结果页", {});
+  await running;
+  assert.equal(requests.length, 2);
+  const messages = requests[1].messages;
+  assert(
+    messages.some(
+      (message) => message.role === "assistant" && message.content === text,
+    ),
+  );
+  assert(
+    messages.some(
+      (message) =>
+        message.role === "user" && message.content === "去搜索结果页",
+    ),
+  );
+  assert.match(JSON.stringify(messages), /把这位作者的论文按时间整理/);
+  assert.equal(messages.at(-1).content.at(-1).image_url.url, "screen-2");
+  assert.equal(f.harness.questions.pending, null);
+  assert.deepEqual(spoken, [text], "Do not read the completion or screen data");
+  assert.equal(f.harness.state().voice, true);
+  f.harness.stop();
+});
+
 test("Mac capture continues after model failure and preview, while explicit stop closes it", async () => {
   for (const reason of ["task-error", "preview"]) {
     const f = desktop("macos");

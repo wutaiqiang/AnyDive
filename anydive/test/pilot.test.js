@@ -1386,3 +1386,47 @@ test("cancelling during a model question cannot execute remaining actions", asyn
   assert.deepEqual(f.ctx.events, []);
   assert.equal(f.requests.length, 1);
 });
+
+test(
+  "plain answers and done commands that ask a direct question retain the task until answered",
+  { timeout: 3000 },
+  async () => {
+    const text = "可以按年份筛选，也可以重新搜索。你想用哪种方式？";
+    for (const response of [
+      {
+        status: "completed",
+        output: [{ type: "message", content: [{ type: "output_text", text }] }],
+      },
+      batch(2, "done " + JSON.stringify(text)),
+    ]) {
+      const f = setup([
+        batch(1, 'type "draft"'),
+        response,
+        batch(3, 'done "已完成"'),
+      ]);
+      const { Questions } = require("../app/questions");
+      let asked;
+      const ready = new Promise((resolve) => {
+        asked = resolve;
+      });
+      const questions = new Questions((value) => {
+        if (value) asked();
+      });
+      f.pilot.c.askUser = (value, signal) => questions.ask(value, signal);
+      const task = f.pilot.ask("整理作者论文");
+      await ready;
+      assert.equal(questions.pending.question, text);
+      assert.equal(f.requests.length, 2);
+      assert.deepEqual(f.messages, []);
+      questions.answer("重新搜索");
+      await task;
+      assert.deepEqual(f.errors, []);
+      assert.deepEqual(f.messages, ["已完成"]);
+      assert.deepEqual(f.ctx.events, [["type", "draft"]]);
+      assert.equal(f.frames(), 3);
+      assert.match(JSON.stringify(f.requests[2]), /整理作者论文/);
+      assert.match(JSON.stringify(f.requests[2]), /重新搜索/);
+      assert.match(JSON.stringify(f.requests[2]), /draft/);
+    }
+  },
+);
