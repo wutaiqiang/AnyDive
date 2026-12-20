@@ -57,11 +57,10 @@ function saveVoiceSettings(
       ...config.inputMethodReviews,
       [platform]: inputMethodReviews(prefs.inputMethodReviews),
     };
+  const hotkey = next.voiceHotkey ?? "ctrl+alt+space";
   if (
-    next.voiceHotkey &&
-    Object.values(next.voiceShortcuts?.[platform] || {}).includes(
-      next.voiceHotkey,
-    )
+    hotkey &&
+    Object.values(next.voiceShortcuts?.[platform] || {}).includes(hotkey)
   )
     throw Error(
       "Use different shortcuts for AnyDive and the input method to avoid triggering a loop.",

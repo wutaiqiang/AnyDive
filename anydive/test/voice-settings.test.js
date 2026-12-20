@@ -77,3 +77,24 @@ test("voice changes retain other platforms and reject shortcut loops before savi
     /recognition language/,
   );
 });
+
+test("input-method shortcuts cannot collide with the default AnyDive hotkey on old configurations", () => {
+  assert.throws(
+    () =>
+      saveVoiceSettings(
+        {},
+        { voiceShortcuts: { wechat: "Ctrl+Alt+Space" } },
+        {},
+        "darwin",
+      ),
+    /triggering a loop/,
+  );
+  assert.doesNotThrow(() =>
+    saveVoiceSettings(
+      { voiceHotkey: "" },
+      { voiceShortcuts: { wechat: "Ctrl+Alt+Space" } },
+      {},
+      "darwin",
+    ),
+  );
+});
