@@ -110,7 +110,7 @@ function desktop(
   };
   const context = vm.createContext({
     require: (id) => (Object.hasOwn(stubs, id) ? stubs[id] : mainRequire(id)),
-    process: { platform: "darwin", argv: [], env: {} },
+    process: { platform: "darwin", argv: [], env: {}, on() {} },
     __dirname: require("node:path").dirname(require.resolve("../app/main")),
     Buffer,
     performance,
@@ -135,6 +135,7 @@ function desktop(
       callbacks() { return dictation?.cb; },
       setBusy() { busy = true; },
       setConfig(prefs) { Object.assign(config, prefs); },
+      setDiagnostics(sink) { diagnostics = sink; },
       drain: () => dictation?.serial,
       state: () => ({busy, voice, epoch}),
     };
@@ -215,6 +216,30 @@ test("system Dictation pauses before focus, releases Escape, and opens no voice 
   assert.equal(f.request("start", prepared.token), true);
   assert.equal(f.calls.at(-1), "native");
   assert.throws(() => f.request("start", prepared.token), /cancelled/);
+});
+
+test("production diagnostic export is disabled and other renderer frames cannot write diagnostics", async () => {
+  const f = desktop();
+  f.harness.nativeIdle();
+  await assert.rejects(f.invoke("diagnostics", "export"), /disabled/);
+  const records = [];
+  f.harness.setDiagnostics({
+    record: (event, value) => records.push({ event, value }),
+  });
+  f.invoke(
+    "diagnosticEvent",
+    { errorKind: "TypeError" },
+    { sender: {}, senderFrame: {} },
+  );
+  assert.equal(records.length, 0);
+  f.invoke("diagnosticEvent", {
+    errorKind: "TypeError",
+    file: "setup.js",
+    line: 3,
+    message: "secret",
+  });
+  assert.equal(records.length, 1);
+  assert.equal(JSON.stringify(records).includes("secret"), false);
 });
 
 test("external input methods and missing macOS menus remain text-only", () => {

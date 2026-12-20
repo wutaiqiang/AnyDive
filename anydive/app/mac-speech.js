@@ -124,6 +124,7 @@ class MacSpeech {
           this.resolved = true;
           this.resolve(event);
         } else if (event.type === "error") {
+          this.onDiagnostic?.(event);
           this.fail(recognitionError(event, this.tr));
         } else this.onEvent?.(event);
       }

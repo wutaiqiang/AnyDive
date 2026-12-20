@@ -38,6 +38,19 @@ const path = require("node:path");
 const { applyEnvironment, useExistingStorage } = require("./compatibility");
 applyEnvironment(process.env);
 useExistingStorage(app);
+const { buildInfo } = require("./build-info");
+let diagnostics;
+let diagnosticAudioSeen = false;
+const diagnose = (event, values) => diagnostics?.record(event, values);
+const diagnosticError = (stage, error) =>
+  diagnose("error", {
+    stage,
+    ...require("./diagnostics").errorFields(error),
+    state: "failed",
+  });
+process.on("uncaughtExceptionMonitor", (error) =>
+  diagnosticError("main", error),
+);
 const { installed, refresh, launch } = require("./applications");
 const { createText } = require("./documents");
 const { screenFrame } = require("./screen-frame");
@@ -74,6 +87,7 @@ const {
   modelSettings,
   credentials,
   readKey,
+  keyForCheck,
   encryptedKey,
   visionKeys,
   saveConfig,
@@ -389,6 +403,7 @@ function settings() {
   const speech = configuredSpeech(config);
   return {
     version: app.getVersion(),
+    diagnostics: diagnostics?.info() || { enabled: false },
     selectedWindow: scope?.target?.name || "",
     dryRun: previewing(),
     ...visionSettings(),
@@ -486,7 +501,9 @@ ipcMain.handle("permissions", async (event, action) => {
   if (action === "mic" && process.platform === "win32")
     shell.openExternal("ms-settings:privacy-microphone");
   if (action === "help" && linux) openGuide("linux.md");
-  return permissionState();
+  const state = permissionState();
+  diagnose("permissions", { ...state, action: action || "poll" });
+  return state;
 });
 ipcMain.handle("testScreen", async () => {
   if (driver.hypr) {
@@ -582,6 +599,11 @@ function cancel() {
   }
 }
 function stop(message = "") {
+  if (voice || dictation || nativeVoiceStart)
+    diagnose("voice-stop", {
+      source: voiceInput(config.voiceInput, process.platform),
+      state: message ? "failed" : "cancelled",
+    });
   dictation?.close();
   dictation = null;
   keys.clear();
@@ -1491,20 +1513,115 @@ ipcMain.handle("permissionReminderSeen", (event) => {
 });
 function persistKey(event, draft) {
   checkBar(event);
-  const saved = savePermissionKey(config, draft, safeStorage);
-  fs.writeFileSync(configPath, JSON.stringify(saved.config), { mode: 0o600 });
-  config = saved.config;
-  keys.clear();
-  return { credentials: credentials(config), keyId: saved.keyId };
+  try {
+    const saved = savePermissionKey(config, draft, safeStorage);
+    fs.writeFileSync(configPath, JSON.stringify(saved.config), { mode: 0o600 });
+    config = saved.config;
+    keys.clear();
+    diagnose("settings", {
+      stage: "key-save",
+      provider: draft.provider,
+      state: draft.remove ? "removed" : "saved",
+    });
+    return { credentials: credentials(config), keyId: saved.keyId };
+  } catch (error) {
+    diagnosticError("key-save", error);
+    throw error;
+  }
 }
 ipcMain.handle("savePermissionKey", persistKey);
 ipcMain.handle("saveKey", persistKey);
+let pendingKeyCheck;
+ipcMain.handle("checkKey", async (event, draft) => {
+  checkBar(event);
+  const started = Date.now();
+  // A key check is a snapshot; it cannot alter the active connection. Serialize
+  // checks to avoid flooding services from repeated clicks.
+  const previous = pendingKeyCheck;
+  const pending = (async () => {
+    await previous;
+    checkBar(event);
+    try {
+      const credential = keyForCheck(config, draft, safeStorage);
+      const result = await require("./key-check").checkKey(credential);
+      diagnose("key-check", {
+        provider: draft.provider,
+        ...result,
+        durationMs: Date.now() - started,
+      });
+      return result;
+    } catch (error) {
+      diagnosticError("key-check", error);
+      throw error;
+    }
+  })();
+  const settled = (pendingKeyCheck = pending.catch(() => {}));
+  try {
+    return await pending;
+  } finally {
+    if (pendingKeyCheck === settled) pendingKeyCheck = undefined;
+  }
+});
+ipcMain.handle("diagnosticEvent", (event, value) => {
+  if (
+    !bar ||
+    bar.isDestroyed() ||
+    event.sender !== bar.webContents ||
+    event.senderFrame !== bar.webContents.mainFrame
+  )
+    return;
+  diagnose("error", {
+    stage: "renderer",
+    errorKind: value?.errorKind,
+    file: value?.file,
+    line: value?.line,
+    column: value?.column,
+  });
+});
+ipcMain.handle("diagnostics", async (event, action) => {
+  checkBar(event);
+  if (!diagnostics?.enabled) throw Error("Internal diagnostics are disabled.");
+  if (action === "open") {
+    if (await shell.openPath(diagnostics.directory))
+      throw Error("Local diagnostics are unavailable.");
+    return {};
+  }
+  if (action !== "export") throw Error("Unknown diagnostic action.");
+  const { canceled, filePath } = await dialog.showSaveDialog(bar, {
+    title: tr("Export diagnostic log"),
+    defaultPath: path.join(
+      app.getPath("downloads"),
+      "AnyDive-diagnostics-" +
+        new Date().toISOString().replace(/[:.]/g, "-") +
+        ".json.gz",
+    ),
+  });
+  if (canceled || !filePath) return { cancelled: true };
+  try {
+    diagnose("permissions", permissionState());
+    diagnose("export", { stage: "export" });
+    fs.writeFileSync(filePath, diagnostics.bundle(), { mode: 0o600 });
+    fs.chmodSync(filePath, 0o600);
+    shell.showItemInFolder(filePath);
+    return {};
+  } catch (error) {
+    diagnosticError("export", error);
+    throw error;
+  }
+});
 ipcMain.handle("saveVoice", (event, prefs) => {
   checkBar(event);
   const next = saveVoiceSettings(config, prefs, safeStorage, process.platform);
   fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
   config = next;
   if (voice || busy || dictation || live || nativeVoiceStart) stop();
+  diagnose("settings", {
+    stage: "voice",
+    source: voiceInput(config.voiceInput, process.platform),
+    locale: macSpeechLanguage(config),
+    online: config.macSpeechOnline === true,
+    method: inputMethod(config.inputMethod),
+  });
   return settings();
 });
 ipcMain.handle("macSpeechInfo", (event, language) => {
@@ -1695,7 +1812,15 @@ ipcMain.on("audio", (event, bytes) => {
     dictation?.invalidate();
     return;
   }
-  if (voice) (dictation || live)?.audio(bytes);
+  if (voice) {
+    if (!diagnosticAudioSeen) {
+      diagnosticAudioSeen = true;
+      diagnose("voice-audio", {
+        source: voiceInput(config.voiceInput, process.platform),
+      });
+    }
+    (dictation || live)?.audio(bytes);
+  }
 });
 ipcMain.handle("dictation", (event, action, token, text) => {
   if (
@@ -1707,6 +1832,17 @@ ipcMain.handle("dictation", (event, action, token, text) => {
   )
     throw Error("Unavailable");
   const mode = voiceInput(config.voiceInput, process.platform);
+  if (["prepare", "start", "commit", "cancel"].includes(action))
+    diagnose("ime", {
+      source: mode,
+      method: inputMethod(config.inputMethod),
+      state:
+        action === "cancel"
+          ? "cancelled"
+          : action === "commit"
+            ? "ready"
+            : "manual",
+    });
   if (mode === "provider") throw Error("Choose a system voice input first.");
   if (action === "cancel") {
     if (token !== epoch) return false;
@@ -1819,8 +1955,24 @@ async function startStreamingVoice(
   testOnly = false,
 ) {
   if (automatic || voice || busy || dictation) return;
+  const started = Date.now();
+  diagnosticAudioSeen = false;
+  diagnose("voice-start", {
+    source,
+    testOnly,
+    locale: macSpeechLanguage(config),
+    online: config.macSpeechOnline === true,
+  });
   const requested = epoch;
-  if (mac) await requestMicrophone(systemPreferences, openMicrophone);
+  if (mac) {
+    diagnose("permissions", permissionState());
+    try {
+      await requestMicrophone(systemPreferences, openMicrophone);
+    } catch (error) {
+      diagnosticError("microphone", error);
+      throw error;
+    }
+  }
   if (requested !== epoch) return;
   status(
     tr(
@@ -1831,7 +1983,10 @@ async function startStreamingVoice(
   );
   const { Silero } = require("./silero");
   const { NativeDictation } = require("./native-dictation");
-  const vad = await Silero.create();
+  const vad = await Silero.create().catch((error) => {
+    diagnosticError("vad", error);
+    throw error;
+  });
   if (requested !== epoch) {
     await vad.close();
     return;
@@ -1853,13 +2008,26 @@ async function startStreamingVoice(
             tr,
           );
   } catch (error) {
+    diagnosticError("recognizer", error);
     await vad.close();
     throw error;
   }
+  speech.onDiagnostic = (event) =>
+    diagnose("apple-error", {
+      source,
+      details: event.details,
+      locale: event.locale,
+    });
+  let captionRecorded = false;
   const adapter = new NativeDictation(speech, vad, {
     translate: tr,
     begin({ first }) {
       if (dictation !== adapter) return;
+      diagnose("voice-activity", {
+        source,
+        testOnly,
+        durationMs: Date.now() - started,
+      });
       if (reviewing()) {
         adapter.invalidate();
         return;
@@ -1882,6 +2050,14 @@ async function startStreamingVoice(
       ui("level", p);
     },
     caption(text) {
+      if (!captionRecorded) {
+        captionRecorded = true;
+        diagnose("voice-caption", {
+          source,
+          testOnly,
+          durationMs: Date.now() - started,
+        });
+      }
       if (dictation === adapter)
         ui(testOnly ? "voiceTest" : "caption", {
           ...(testOnly ? { type: "caption" } : {}),
@@ -1891,6 +2067,11 @@ async function startStreamingVoice(
     },
     final(text, metrics) {
       if (dictation !== adapter || !voice) return;
+      diagnose("voice-final", {
+        source,
+        testOnly,
+        durationMs: Date.now() - started,
+      });
       if (testOnly) {
         ui("voiceTest", { type: "caption", text, final: true });
         return;
@@ -1909,6 +2090,7 @@ async function startStreamingVoice(
       }
     },
     error(message) {
+      diagnose("error", { stage: "recognizer", source, state: "failed" });
       if (dictation === adapter) {
         stop(message);
         if (testOnly) ui("voiceTest", { type: "error", message });
@@ -1932,6 +2114,12 @@ async function startStreamingVoice(
       return;
     }
     voice = true;
+    diagnose("voice-ready", {
+      source,
+      testOnly,
+      onDevice: capability.onDevice,
+      durationMs: Date.now() - started,
+    });
     ui("busy", false);
     tray?.setToolTip(listeningTip());
     watchEscape();
@@ -1946,6 +2134,7 @@ async function startStreamingVoice(
     );
     return { capture: false, rate: 24000 };
   } catch (error) {
+    diagnosticError("recognizer", error);
     const active = requested === epoch && dictation === adapter;
     if (dictation === adapter) {
       if (active) stop(error.message);
@@ -2289,6 +2478,9 @@ function windowFor(file, options) {
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (e) => e.preventDefault());
+  win.webContents.on("render-process-gone", (_, details) =>
+    diagnose("renderer-exit", details),
+  );
   win.loadFile(path.join(__dirname, file + ".html"));
   return win;
 }
@@ -2416,8 +2608,20 @@ if (supportsPilot && process.argv.includes("--check-local-settings")) {
   app.quit();
 else
   app.whenReady().then(async () => {
+    diagnostics = require("./diagnostics").createDiagnostics({
+      directory: path.join(app.getPath("userData"), "diagnostics"),
+      build: buildInfo,
+      version: app.getVersion(),
+      osVersion: process.getSystemVersion?.() || require("node:os").release(),
+    });
+    diagnose("start", {
+      stage: "startup",
+      tag: buildInfo.tag,
+      revision: buildInfo.revision,
+      version: app.getVersion(),
+    });
     await refresh().catch(() =>
-      console.warn("Application discovery unavailable"),
+      diagnose("error", { stage: "discovery", state: "failed" }),
     );
 
     configPath = path.join(app.getPath("userData"), "preferences.json");
@@ -2427,10 +2631,11 @@ else
         if (saved && typeof saved === "object" && !Array.isArray(saved))
           config = { interfaceLanguage: "en", ...saved };
       } catch {
-        console.warn("Could not read preferences. Using defaults.");
+        diagnose("error", { stage: "preferences", state: "failed" });
       }
     }
     locale = language(config.interfaceLanguage);
+    diagnose("permissions", permissionState());
     if (!startupAccess) preloadKey();
     session.defaultSession.setDisplayMediaRequestHandler(
       async (req, callback) => {
@@ -2515,6 +2720,7 @@ else
     });
   });
 app.on("will-quit", () => {
+  diagnose("quit");
   cleanup();
   globalShortcut.unregisterAll();
 });

@@ -36,6 +36,7 @@ jobs:
       - run: npm run check
       - name: Package and verify ad hoc signed app
         env:
+          ANYDIVE_INTERNAL_BUILD: '1'
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
           EXPECTED_ARCH: ${{ matrix.arch }}
         run: |

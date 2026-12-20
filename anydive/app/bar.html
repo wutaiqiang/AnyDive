@@ -247,8 +247,10 @@
                 placeholder="sk-…"
               /><button type="button" id="remove">Remove this key</button>
             </div>
-            <button type="button" id="saveKey">Save key changes</button>
             <p id="keyStatus" role="status"></p>
+            <button type="button" id="checkKey" hidden>
+              Recheck saved key
+            </button>
           </div>
           <div class="row modelLabel">
             <label id="modelLabel" for="modelList">Model</label
@@ -548,6 +550,23 @@
             movements, clicks and typing pause the task.
           </p>
           <p id="appVersion"></p>
+          <details id="diagnosticsPanel" hidden>
+            <summary>Internal test diagnostics</summary>
+            <p>
+              Records error codes and operation stages locally. No keys, speech
+              text, audio or screenshots. Nothing is uploaded.
+            </p>
+            <p id="diagnosticsInfo"></p>
+            <div class="row">
+              <button type="button" id="exportDiagnostics">
+                Export diagnostic log
+              </button>
+              <button type="button" id="openDiagnostics">
+                Open log folder
+              </button>
+            </div>
+            <p id="diagnosticsStatus" role="status"></p>
+          </details>
           <div id="controlOptions">
             <label class="row" for="shareControls"
               >Share control names with the model<input

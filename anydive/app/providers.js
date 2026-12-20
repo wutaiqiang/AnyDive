@@ -141,6 +141,25 @@ function readKey(id, config, storage, env = process.env) {
   const secret = storage.decryptString(Buffer.from(value, "base64"));
   return boundKey(id, config, secret);
 }
+function keyForCheck(config, draft, storage, env = process.env) {
+  const id = draft.provider;
+  if (!Object.hasOwn(slots, id)) throw Error("Unknown connection.");
+  const next = { ...config };
+  if (id === "custom") next.customBaseUrl = normalizeBaseUrl(draft.baseUrl);
+  const group = keyGroup(id);
+  // Check the explicitly selected profile without switching the live connection.
+  if (draft.keyId !== undefined)
+    next.activeKeys = { ...config.activeKeys, [group]: draft.keyId };
+  if (draft.keyId && !selectedKey(id, next))
+    throw Error(
+      "This saved key is unavailable for this connection. Choose a key again.",
+    );
+  return {
+    provider: id,
+    baseUrl: next.customBaseUrl,
+    key: readKey(id, next, storage, env),
+  };
+}
 function boundKey(id, config, secret) {
   if (id !== "custom") return secret;
   const prefix = config.customBaseUrl + "\n";
@@ -422,6 +441,7 @@ module.exports = {
   modelSettings,
   credentials,
   readKey,
+  keyForCheck,
   encryptedKey,
   visionKeys,
   saveConfig,

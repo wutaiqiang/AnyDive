@@ -153,17 +153,22 @@ function displayModel(provider, id) {
 function buttons() {
   $("save").textContent = tr(
     {
-      Connection: "Save model settings",
+      Connection: prefs?.credentials[selected()]
+        ? "Save and check"
+        : "Save model settings",
       Voice: "Save voice settings",
       Options: "Save general settings",
       Permissions: "Done",
     }[page] || "Save changes",
   );
   $("secondary").textContent = tr("Close");
+  $("secondary").hidden = page === "Permissions";
   $("save").disabled = checking || saving;
   $("secondary").disabled = checking || saving;
-  $("saveKey").disabled =
-    checking || saving || !!prefs?.credentials[selected()]?.env;
+  $("checkKey").disabled = checking || saving || keyCheckPending;
+  for (const id of ["provider", "baseUrl", "model", "modelList", "remove"])
+    $(id).disabled = saving;
+  if (prefs) refreshKeyFields();
 }
 
 function tabs(name) {
@@ -222,6 +227,87 @@ function keyDraftChanged() {
   );
 }
 let permissionSave;
+let keyCheckTicket = 0,
+  keyCheckPending = false;
+function invalidateKeyCheck() {
+  keyCheckTicket++;
+  keyCheckPending = false;
+  $("keyStatus").textContent = "";
+  $("keyStatus").removeAttribute?.("data-state");
+  $("checkKey").disabled = checking || saving;
+}
+const keyCheckMessages = {
+  valid:
+    "Key authentication passed. Model access and remaining quota are checked when used.",
+  invalid: "Key rejected by the service. Replace it and save again.",
+  forbidden:
+    "The service denied this check. Check key permissions or regional restrictions; validity is unconfirmed.",
+  quota: "The service reports insufficient credit. Check your account balance.",
+  limited:
+    "The service rate limit was reached. Try again later; validity is unconfirmed.",
+  redirect:
+    "The endpoint redirects elsewhere. Check the Base URL; the key was not forwarded.",
+  unsupported:
+    "This service has no supported read-only key check. The key is saved; validity is unconfirmed.",
+  unavailable:
+    "The service is temporarily unavailable. The key is saved; try again later.",
+  unverified:
+    "The service responded but did not confirm authentication. The key is saved; validity is unconfirmed.",
+  timeout:
+    "The check timed out. The key is saved; check your network and try again.",
+  network:
+    "Could not reach the service. The key is saved; check your network and try again.",
+  missing: "No key selected. Add a key if this service requires one.",
+};
+async function checkSavedKey() {
+  if (!prefs.credentials[selected()] || $("key").value.trim() || remove) return;
+  const ticket = ++keyCheckTicket,
+    provider = selected(),
+    profile = $("keyProfile").value;
+  keyCheckPending = true;
+  $("keyStatus").textContent = tr("Key saved. Checking authentication…");
+  $("keyStatus").setAttribute("data-state", "checking");
+  if (page === "Connection")
+    $("keyStatus").scrollIntoView({ block: "nearest" });
+  buttons();
+  try {
+    const result = await anydive.invoke("checkKey", {
+      provider,
+      keyId: profile,
+      baseUrl: provider === "custom" ? $("baseUrl").value : undefined,
+    });
+    if (
+      ticket !== keyCheckTicket ||
+      selected() !== provider ||
+      $("keyProfile").value !== profile
+    )
+      return;
+    $("keyStatus").textContent =
+      tr(keyCheckMessages[result.state] || keyCheckMessages.unverified) +
+      (result.httpStatus ? " (HTTP " + result.httpStatus + ")" : "") +
+      " · " +
+      new Date(result.checkedAt).toLocaleTimeString();
+    $("keyStatus").setAttribute("data-state", result.state);
+  } catch (error) {
+    if (ticket === keyCheckTicket) {
+      $("keyStatus").textContent = tr(
+        "Could not check the saved key. Try again.",
+      );
+      $("keyStatus").setAttribute("data-state", "unverified");
+    }
+  } finally {
+    if (ticket === keyCheckTicket) {
+      keyCheckPending = false;
+      buttons();
+    }
+  }
+}
+$("checkKey").onclick = checkSavedKey;
+$("key").oninput = () => {
+  invalidateKeyCheck();
+  refreshKeyFields();
+  buttons();
+};
 function openPermissions() {
   tabs("Permissions");
   return saveKeyDraft(true);
@@ -255,6 +341,8 @@ function saveKeyDraft(forPermissions = false) {
         "Key changes saved securely. You can finish model setup later.",
       );
       status.hidden = false;
+      if (forPermissions) void checkSavedKey();
+      return true;
     })
     .catch((error) => {
       const status = $(forPermissions ? "permissionKeyStatus" : "keyStatus");
@@ -263,6 +351,7 @@ function saveKeyDraft(forPermissions = false) {
         { error: tr(message(error)) },
       );
       status.hidden = false;
+      return false;
     })
     .finally(() => {
       permissionSave = undefined;
@@ -271,7 +360,6 @@ function saveKeyDraft(forPermissions = false) {
     });
   return permissionSave;
 }
-$("saveKey").onclick = () => saveKeyDraft();
 function loadKeyProfiles(preferred) {
   const cred = prefs.credentials[selected()];
   const profiles = cred?.profiles || [];
@@ -308,9 +396,10 @@ function refreshKeyFields() {
     id === "custom"
       ? customRoot && customRoot === cred.envBaseUrl && "ANYDIVE_CUSTOM_API_KEY"
       : cred.env;
-  $("keyProfile").disabled = !!fromEnv;
-  $("keyName").disabled = !!fromEnv || remove;
-  $("key").disabled = !!fromEnv || remove || (id === "custom" && !customRoot);
+  $("keyProfile").disabled = saving || !!fromEnv;
+  $("keyName").disabled = saving || !!fromEnv || remove;
+  $("key").disabled =
+    saving || !!fromEnv || remove || (id === "custom" && !customRoot);
   $("key").placeholder = fromEnv
     ? tr("Using {variable}", { variable: fromEnv })
     : remove
@@ -322,16 +411,18 @@ function refreshKeyFields() {
           : tr("Paste an API key");
   $("remove").hidden = !chosenKey() || !!fromEnv;
   $("remove").textContent = tr(remove ? "Keep this key" : "Remove this key");
-  $("saveKey").disabled = saving || !!fromEnv;
+  $("checkKey").hidden =
+    (!chosenKey() && !fromEnv) || !!$("key").value.trim() || remove;
   $("keyProfileHint").textContent = fromEnv
     ? tr(
         "The environment key is active. Relaunch without that variable to switch saved keys.",
       )
     : tr(
-        "Select, rename or remove a saved key, then save key changes. Older keys are included.",
+        "Select, rename or remove a saved key, then Save and check. Older keys are included.",
       );
 }
 $("keyProfile").onchange = () => {
+  invalidateKeyCheck();
   const entry = chosenKey();
   if (
     selected() === "custom" &&
@@ -388,6 +479,7 @@ function updateCustomRoot() {
   refreshKeyFields();
 }
 $("baseUrl").oninput = () => {
+  invalidateKeyCheck();
   warning();
   updateCustomRoot();
   refreshVoice();
@@ -845,6 +937,7 @@ $("localVoice").onchange = () => {
   refreshVoice();
 };
 async function loadProvider(login = false, detect = false, refresh = false) {
+  invalidateKeyCheck();
   const ticket = ++generation;
   $("chooseSetup").disabled = login;
   const id = selected();
@@ -1016,6 +1109,7 @@ $("getKey").onclick = () =>
   anydive.invoke("getKey", selected()).catch((e) => warning(message(e)));
 $("provider").onchange = () => loadProvider();
 $("remove").onclick = () => {
+  invalidateKeyCheck();
   remove = !remove;
   $("key").value = "";
   refreshKeyFields();
@@ -1200,6 +1294,17 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
   $("interfaceLanguage").value = prefs.locale;
   $("pointerMode").value = prefs.pointerMode;
   $("appVersion").textContent = "AnyDive " + prefs.version;
+  $("diagnosticsPanel").hidden = !prefs.diagnostics?.enabled;
+  $("diagnosticsInfo").textContent = prefs.diagnostics?.enabled
+    ? (prefs.diagnostics.build?.tag || "internal") +
+      " · " +
+      tr(
+        "Keeps up to 3 local log files (768 KB total), including previous launches.",
+      ) +
+      (prefs.diagnostics.available
+        ? ""
+        : " " + tr("Local diagnostics are unavailable."))
+    : "";
   $("provider").value = prefs.provider;
   $("voiceInput").value = voiceInput(prefs.voiceInput, prefs.platform);
   $("macSpeechOnline").checked = prefs.macSpeechOnline === true;
@@ -1405,6 +1510,20 @@ async function save() {
   if (section === "Voice") stopSpeechTest();
   warning();
   $("setupStatus").textContent = "";
+  const changedKey = section === "Connection" && keyDraftChanged();
+  const removedKey = remove;
+  if (changedKey) {
+    if (!(await saveKeyDraft())) return false;
+    // Keys are durable even when model setup is incomplete. Deletion must not
+    // inadvertently configure another model or select a different saved key.
+    if (removedKey || !modelId()) {
+      $("setupStatus").textContent = tr(
+        "Key changes saved securely. You can finish model setup later.",
+      );
+      if (!removedKey) void checkSavedKey();
+      return true;
+    }
+  }
   try {
     saving = true;
     buttons();
@@ -1463,7 +1582,10 @@ async function save() {
     }
     prefs = saved;
     first = !prefs.onboarded;
-    if (section === "Connection") loadKeyProfiles();
+    if (section === "Connection") {
+      loadKeyProfiles();
+      void checkSavedKey();
+    }
     if (section === "Voice") {
       loadVoiceShortcut();
       refreshOpenlessState();
@@ -1480,6 +1602,7 @@ async function save() {
       );
     return true;
   } catch (error) {
+    if (changedKey) void checkSavedKey();
     if (page === section) warning(tr(message(error)));
     return false;
   } finally {
@@ -1493,6 +1616,28 @@ $("settings").onsubmit = (event) => {
   return save();
 };
 $("secondary").onclick = closeSettings;
+
+async function diagnosticAction(action) {
+  $("exportDiagnostics").disabled = $("openDiagnostics").disabled = true;
+  try {
+    const result = await anydive.invoke("diagnostics", action);
+    $("diagnosticsStatus").textContent = result.cancelled
+      ? ""
+      : tr(
+          action === "export"
+            ? "Diagnostic log exported. You can send this file for debugging."
+            : "Log folder opened.",
+        );
+  } catch {
+    $("diagnosticsStatus").textContent = tr(
+      "Could not access diagnostic logs. Check the folder permissions and try again.",
+    );
+  } finally {
+    $("exportDiagnostics").disabled = $("openDiagnostics").disabled = false;
+  }
+}
+$("exportDiagnostics").onclick = () => diagnosticAction("export");
+$("openDiagnostics").onclick = () => diagnosticAction("open");
 
 async function showPermissionReminder() {
   $("permissionReminder").hidden = false;

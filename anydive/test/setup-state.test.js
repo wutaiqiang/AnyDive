@@ -24,6 +24,7 @@ function setup({
   failPermission = false,
   failKeySave = false,
   initialConfig = {},
+  checkResult,
 } = {}) {
   const elements = new Map();
   const $ = (id) => {
@@ -107,6 +108,14 @@ function setup({
       async invoke(name, value) {
         if (name === "settings") return new Promise(() => {});
         calls.push(name + (typeof value === "string" ? ":" + value : ""));
+        if (name === "checkKey")
+          return checkResult
+            ? await checkResult
+            : {
+                state: "valid",
+                checkedAt: new Date().toISOString(),
+                httpStatus: 200,
+              };
         if (name === "save") {
           config = JSON.parse(
             JSON.stringify(saveConfig(config, value, storage, {}, "darwin")),
@@ -201,7 +210,8 @@ function setup({
 test("model save persists encrypted keys and stays on Model service", async () => {
   const f = setup();
   assert.equal(await f.harness.save(), true);
-  assert.equal(f.calls[0], "save");
+  assert.equal(f.calls[0], "saveKey");
+  assert.ok(f.calls.indexOf("saveKey") < f.calls.indexOf("save"));
   assert.equal(f.calls.includes("permissions"), false);
   assert.equal(f.harness.state().page, "Connection");
   assert.equal(f.key(), "test-secret");
@@ -474,23 +484,23 @@ test("keys can be saved, renamed, switched and deleted independently of model an
   const f = setup();
   f.$("model").value = "";
   f.$("voiceHotkey").value = "unfinished";
-  await f.$("saveKey").onclick();
+  await f.harness.save();
   const first = f.$("keyProfile").value;
   assert.equal(f.key(), "test-secret");
   f.$("keyName").value = "Renamed";
-  await f.$("saveKey").onclick();
+  await f.harness.save();
   assert.equal(f.config().keyProfiles.custom[0].name, "Renamed");
   f.$("keyProfile").value = "";
   f.$("keyProfile").onchange();
   f.$("key").value = "second";
-  await f.$("saveKey").onclick();
+  await f.harness.save();
   assert.equal(f.key(), "second");
   f.$("keyProfile").value = first;
   f.$("keyProfile").onchange();
-  await f.$("saveKey").onclick();
+  await f.harness.save();
   assert.equal(f.key(), "test-secret");
   f.$("remove").onclick();
-  await f.$("saveKey").onclick();
+  await f.harness.save();
   assert.equal(f.config().keyProfiles.custom.length, 1);
   assert.equal(f.key(), "");
   assert.equal(f.config().onboarded, undefined);
@@ -539,9 +549,54 @@ test("historical custom keys at other URLs remain visible and can be deleted ind
   f.$("keyProfile").onchange();
   assert.equal(f.$("baseUrl").value, old);
   f.$("remove").onclick();
-  await f.$("saveKey").onclick();
+  await f.harness.save();
   assert.equal(f.config().keyProfiles.custom.length, 1);
   assert.equal(f.config().customBaseUrl, url);
   assert.equal(f.key(), "current-secret");
   assert.equal(f.config().models, undefined);
+});
+
+test("saving an incomplete model still persists and checks the key; network failure never discards it", async () => {
+  const f = setup({
+    checkResult: Promise.resolve({
+      state: "network",
+      checkedAt: new Date().toISOString(),
+    }),
+  });
+  f.$("model").value = "";
+  assert.equal(await f.harness.save(), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.key(), "test-secret");
+  assert.equal(f.config().onboarded, undefined);
+  assert.ok(f.calls.includes("checkKey"));
+  assert.match(f.$("keyStatus").textContent, /Could not reach/);
+});
+
+test("late validation results cannot label an edited or newly selected key as valid", async () => {
+  let finish;
+  const f = setup({
+    checkResult: new Promise((resolve) => {
+      finish = resolve;
+    }),
+  });
+  f.$("model").value = "";
+  await f.harness.save();
+  assert.match(f.$("keyStatus").textContent, /Checking/);
+  f.$("keyProfile").value = "";
+  f.$("keyProfile").onchange();
+  f.$("key").value = "new-key";
+  f.$("key").oninput();
+  finish({ state: "valid", checkedAt: new Date().toISOString() });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.$("keyStatus").textContent, "");
+  assert.equal(f.key(), "test-secret");
+  assert.equal(f.$("key").value, "new-key");
+});
+
+test("failed encrypted save preserves the key draft and does not start network validation", async () => {
+  const f = setup({ failKeySave: true });
+  assert.equal(await f.harness.save(), false);
+  assert.equal(f.calls.includes("checkKey"), false);
+  assert.equal(f.calls.includes("save"), false);
+  assert.equal(f.$("key").value, "test-secret");
 });

@@ -309,7 +309,50 @@ const korean = {
 };
 
 const simplifiedChinese = {
-  "Choose the model that understands and carries out your commands. Configure speech separately in Voice input.":
+  "Save and check": "保存并检查",
+  "Recheck saved key": "重新检查已存 Key",
+  "Select, rename or remove a saved key, then Save and check. Older keys are included.":
+    "选择、改名或删除后，点击下方“保存并检查”。旧版保存的 Key 也在这里。",
+  "Key saved. Checking authentication…": "Key 已保存，正在检查认证…",
+  "Key authentication passed. Model access and remaining quota are checked when used.":
+    "Key 认证通过。模型权限和剩余额度以实际调用为准。",
+  "Key rejected by the service. Replace it and save again.":
+    "服务拒绝了这个 Key，请替换后重新保存。",
+  "The service denied this check. Check key permissions or regional restrictions; validity is unconfirmed.":
+    "服务禁止了本次检查，请检查 Key 权限或地区限制；暂时无法确认有效性。",
+  "The service reports insufficient credit. Check your account balance.":
+    "服务提示额度不足，请检查账户余额。",
+  "The service rate limit was reached. Try again later; validity is unconfirmed.":
+    "服务触发了频率限制，稍后再试；暂时无法确认有效性。",
+  "The endpoint redirects elsewhere. Check the Base URL; the key was not forwarded.":
+    "接口发生跳转，请检查服务地址；Key 没有被转发到跳转地址。",
+  "This service has no supported read-only key check. The key is saved; validity is unconfirmed.":
+    "该服务不支持当前的只读检查。Key 已保存，暂时无法确认有效性。",
+  "The service is temporarily unavailable. The key is saved; try again later.":
+    "服务暂时不可用。Key 已保存，请稍后重试。",
+  "The service responded but did not confirm authentication. The key is saved; validity is unconfirmed.":
+    "服务可以连通，但响应无法证明 Key 有效。Key 已保存，可在实际调用时确认。",
+  "The check timed out. The key is saved; check your network and try again.":
+    "检查超时。Key 已保存，请检查网络后重试。",
+  "Could not reach the service. The key is saved; check your network and try again.":
+    "无法连接服务。Key 已保存，请检查网络后重试。",
+  "No key selected. Add a key if this service requires one.":
+    "未选择 Key；如果服务需要认证，请添加 Key。",
+  "Could not check the saved key. Try again.": "暂时无法检查已存 Key，请重试。",
+  "Internal test diagnostics": "内测诊断日志",
+  "Records error codes and operation stages locally. No keys, speech text, audio or screenshots. Nothing is uploaded.":
+    "本地记录错误码和操作步骤，不包含 Key、语音文字、音频或截图，不会上传。",
+  "Keeps up to 3 local log files (768 KB total), including previous launches.":
+    "最多保留 3 份日志（共 768 KB），重启后仍保留。",
+  "Local diagnostics are unavailable.": "本地日志暂时不可用。",
+  "Export diagnostic log": "导出诊断日志",
+  "Open log folder": "打开日志文件夹",
+  "Log folder opened.": "已打开日志文件夹。",
+  "Diagnostic log exported. You can send this file for debugging.":
+    "日志已导出，把这个文件发来即可协助排查。",
+  "Could not access diagnostic logs. Check the folder permissions and try again.":
+    "无法读取或导出日志，请检查文件夹权限后重试。",
+  "Choose the model that understands and carries out commands. Configure speech separately in Voice input.":
     "在这里配置理解和执行指令的模型，语音来源在“语音输入”中单独设置。",
   Close: "关闭",
   "Allow Apple online recognition": "允许 Apple 在线识别",

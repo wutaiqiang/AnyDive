@@ -64,6 +64,7 @@ jobs:
       - name: Package macOS
         if: matrix.platform == 'mac' && (github.event_name == 'push' || inputs.package)
         env:
+          ANYDIVE_INTERNAL_BUILD: '1'
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
           EXPECTED_ARCH: ${{ matrix.arch }}
         run: |
@@ -74,6 +75,7 @@ jobs:
       - name: Package Windows
         if: matrix.platform == 'win' && (github.event_name == 'push' || inputs.package)
         env:
+          ANYDIVE_INTERNAL_BUILD: '1'
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: |
           npm run dist -- --win --x64

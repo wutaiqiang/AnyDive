@@ -1,6 +1,7 @@
 const path = require("node:path");
 const fs = require("node:fs");
 module.exports = async ({ electronPlatformName, packager }) => {
+  require("./build-info").writeBuildInfo(packager.projectDir);
   if (
     process.platform !== "win32" ||
     electronPlatformName !== "win32" ||

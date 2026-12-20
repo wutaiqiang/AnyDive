@@ -1,0 +1,348 @@
+const fs = require("node:fs");
+const path = require("node:path");
+const { randomUUID } = require("node:crypto");
+const { gzipSync } = require("node:zlib");
+
+const enums = {
+  networkCode: [
+    "ENOTFOUND",
+    "ECONNREFUSED",
+    "ECONNRESET",
+    "ETIMEDOUT",
+    "CERT_HAS_EXPIRED",
+    "DEPTH_ZERO_SELF_SIGNED_CERT",
+    "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+    "UND_ERR_CONNECT_TIMEOUT",
+  ],
+  file: [
+    "main.js",
+    "bar.js",
+    "setup.js",
+    "providers.js",
+    "mac-speech.js",
+    "native-dictation.js",
+    "openless-speech.js",
+    "key-check.js",
+    "voice-settings.js",
+    "i18n.js",
+  ],
+  provider: [
+    "api",
+    "deepseek",
+    "custom",
+    "vercel",
+    "gemini",
+    "openrouter",
+    "routerlive",
+    "chatgpt",
+    "ollama",
+    "studio",
+    "minicpm",
+  ],
+  source: ["macos", "openless", "input-method", "provider"],
+  method: [
+    "system",
+    "wechat",
+    "sogou",
+    "iflytek",
+    "baidu",
+    "windows",
+    "typeless",
+  ],
+  state: [
+    "valid",
+    "invalid",
+    "forbidden",
+    "quota",
+    "limited",
+    "redirect",
+    "unsupported",
+    "unavailable",
+    "unverified",
+    "missing",
+    "timeout",
+    "network",
+    "saved",
+    "removed",
+    "cancelled",
+    "failed",
+    "ready",
+    "manual",
+    "automatic",
+  ],
+  stage: [
+    "main",
+    "startup",
+    "preferences",
+    "discovery",
+    "permissions",
+    "key-save",
+    "key-check",
+    "voice",
+    "microphone",
+    "vad",
+    "recognizer",
+    "renderer",
+    "model",
+    "general",
+    "export",
+    "shortcut",
+  ],
+  errorKind: [
+    "Error",
+    "TypeError",
+    "RangeError",
+    "SyntaxError",
+    "AbortError",
+    "TimeoutError",
+    "NotAllowedError",
+    "NotFoundError",
+    "NotReadableError",
+    "SecurityError",
+    "OperationError",
+  ],
+  reason: [
+    "clean-exit",
+    "abnormal-exit",
+    "killed",
+    "crashed",
+    "oom",
+    "launch-failed",
+    "integrity-failure",
+  ],
+  input: [
+    "ready",
+    "allow",
+    "blocked",
+    "restart",
+    "unsupported",
+    "unknown",
+    "settings",
+    "restricted",
+    "test",
+    "help",
+  ],
+  screen: [
+    "ready",
+    "allow",
+    "blocked",
+    "restart",
+    "unsupported",
+    "unknown",
+    "settings",
+    "restricted",
+    "test",
+    "help",
+  ],
+  mic: [
+    "ready",
+    "allow",
+    "blocked",
+    "restart",
+    "unsupported",
+    "unknown",
+    "settings",
+    "restricted",
+    "test",
+    "help",
+  ],
+  action: ["input", "screen", "desktop", "mic", "help", "poll"],
+  locale: [
+    "zh-CN",
+    "zh-TW",
+    "zh-HK",
+    "en-US",
+    "en-GB",
+    "ja-JP",
+    "ko-KR",
+    "fr-FR",
+    "de-DE",
+    "es-ES",
+    "auto",
+  ],
+};
+const events = new Set([
+  "start",
+  "quit",
+  "error",
+  "permissions",
+  "settings",
+  "key-check",
+  "voice-start",
+  "voice-ready",
+  "voice-audio",
+  "voice-activity",
+  "voice-stop",
+  "voice-caption",
+  "voice-final",
+  "ime",
+  "apple-error",
+  "renderer-exit",
+  "export",
+]);
+const domains = [
+  "kAFAssistantErrorDomain",
+  "kLSRErrorDomain",
+  "NSURLErrorDomain",
+  "SFSpeechErrorDomain",
+  "NSCocoaErrorDomain",
+  "AVFoundationErrorDomain",
+];
+
+// No arbitrary strings: vendor error messages, paths, URLs, window titles,
+// transcripts, configuration and request bodies never enter the log.
+function fields(value = {}) {
+  const out = {};
+  if (/^internal-(?:macos|voice)-[0-9]{8}(?:\.[0-9]+)?$/.test(value.tag))
+    out.tag = value.tag;
+  if (/^[a-f0-9]{40}$/.test(value.revision)) out.revision = value.revision;
+  if (/^\d+(?:\.\d+){1,3}$/.test(value.version)) out.version = value.version;
+  for (const [key, values] of Object.entries(enums))
+    if (values.includes(value[key])) out[key] = value[key];
+  for (const key of [
+    "testOnly",
+    "online",
+    "onDevice",
+    "supported",
+    "configured",
+  ])
+    if (typeof value[key] === "boolean") out[key] = value[key];
+  for (const key of [
+    "httpStatus",
+    "durationMs",
+    "exitCode",
+    "count",
+    "line",
+    "column",
+  ])
+    if (Number.isSafeInteger(value[key]) && Math.abs(value[key]) <= 1e9)
+      out[key] = value[key];
+  if (Array.isArray(value.details))
+    out.details = value.details
+      .slice(0, 4)
+      .filter(
+        (d) => domains.includes(d?.domain) && Number.isSafeInteger(d.code),
+      )
+      .map(({ domain, code }) => ({ domain, code }));
+  return out;
+}
+
+function errorFields(error) {
+  const stack =
+    typeof error?.stack === "string" ? error.stack.slice(0, 8192) : "";
+  // Keep a code location without exporting stack messages, function arguments,
+  // usernames, directories, URLs or vendor-controlled free text.
+  const location = stack.match(/[/\\]app[/\\]([a-z-]+\.js):(\d+):(\d+)/);
+  return fields({
+    errorKind: error?.name,
+    ...(location
+      ? {
+          file: location[1],
+          line: Number(location[2]),
+          column: Number(location[3]),
+        }
+      : {}),
+  });
+}
+
+function createDiagnostics({
+  directory,
+  build,
+  version,
+  platform = process.platform,
+  arch = process.arch,
+  osVersion = "",
+  maxBytes = 256 * 1024,
+}) {
+  const enabled = build.channel === "internal";
+  const session = randomUUID();
+  const file = path.join(directory, "diagnostics.jsonl");
+  const files = [file + ".2", file + ".1", file];
+  let available = false;
+  const metadata = {
+    schema: 1,
+    build,
+    version: /^\d+(?:\.\d+){1,3}$/.test(version) ? version : "",
+    platform: ["darwin", "win32", "linux"].includes(platform)
+      ? platform
+      : "unknown",
+    arch: ["arm64", "x64", "ia32"].includes(arch) ? arch : "unknown",
+    osVersion: /^\d+(?:\.\d+){0,3}$/.test(osVersion) ? osVersion : "",
+  };
+  if (enabled) {
+    try {
+      fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+      fs.chmodSync(directory, 0o700);
+      available = true;
+    } catch {}
+  }
+  function record(event, value) {
+    if (!available || !events.has(event)) return;
+    try {
+      const line =
+        JSON.stringify({
+          time: new Date().toISOString(),
+          session,
+          event,
+          ...fields(value),
+        }) + "\n";
+      if (
+        fs.existsSync(file) &&
+        fs.statSync(file).size + Buffer.byteLength(line) > maxBytes
+      ) {
+        fs.rmSync(files[0], { force: true });
+        if (fs.existsSync(files[1])) fs.renameSync(files[1], files[0]);
+        fs.renameSync(file, files[1]);
+      }
+      fs.appendFileSync(file, line, { mode: 0o600 });
+      fs.chmodSync(file, 0o600);
+    } catch {
+      available = false;
+    }
+  }
+  function bundle() {
+    if (!enabled || !available)
+      throw Error("Local diagnostics are unavailable.");
+    // Re-allowlist at export, including older files. Never include userData or
+    // arbitrary adjacent files. Each file is bounded even if edited externally.
+    const records = [];
+    for (const name of files) {
+      if (!fs.existsSync(name)) continue;
+      const stat = fs.lstatSync(name);
+      if (!stat.isFile() || stat.size > maxBytes) continue;
+      for (const line of fs.readFileSync(name, "utf8").split("\n")) {
+        try {
+          const r = JSON.parse(line);
+          if (
+            !events.has(r.event) ||
+            !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(r.time) ||
+            !/^[a-f0-9-]{36}$/.test(r.session)
+          )
+            continue;
+          records.push({
+            time: r.time,
+            session: r.session,
+            event: r.event,
+            ...fields(r),
+          });
+        } catch {}
+      }
+    }
+    return gzipSync(
+      JSON.stringify(
+        { ...metadata, exportedAt: new Date().toISOString(), records },
+        null,
+        2,
+      ),
+    );
+  }
+  return {
+    enabled,
+    directory,
+    record,
+    bundle,
+    info: () => ({ enabled, available, build }),
+  };
+}
+
+module.exports = { createDiagnostics, fields, errorFields };

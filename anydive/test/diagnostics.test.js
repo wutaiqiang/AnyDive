@@ -1,0 +1,149 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const { gunzipSync } = require("node:zlib");
+const { createDiagnostics, errorFields } = require("../app/diagnostics");
+const { normalizeBuild } = require("../app/build-info");
+const { buildInfo } = require("../scripts/build-info");
+function fixture(t, options = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "anydive-diagnostics-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  return createDiagnostics({
+    directory: path.join(root, "diagnostics"),
+    build: normalizeBuild({
+      channel: "internal",
+      tag: "internal-macos-20261220.3",
+    }),
+    version: "0.1.0",
+    ...options,
+  });
+}
+const unpack = (d) => JSON.parse(gunzipSync(d.bundle()).toString());
+
+test("diagnostics persist across launches and export only allowlisted fields and Apple error codes", (t) => {
+  const d = fixture(t);
+  const secret = "private-token-and-dictated-words";
+  d.record("apple-error", {
+    source: "macos",
+    locale: "zh-CN",
+    details: [
+      { domain: "kAFAssistantErrorDomain", code: 1101, message: secret },
+      { domain: secret, code: 42 },
+    ],
+    key: secret,
+    transcript: secret,
+    url: secret,
+    path: secret,
+  });
+  d.record("permissions", {
+    input: "allow",
+    mic: "settings",
+    screen: "restricted",
+    detail: secret,
+  });
+  const restarted = createDiagnostics({
+    directory: d.directory,
+    build: normalizeBuild({ channel: "internal" }),
+    version: "0.1.0",
+  });
+  restarted.record("start");
+  const report = unpack(restarted);
+  assert.equal(report.records.length, 3);
+  assert.notEqual(report.records[0].session, report.records[2].session);
+  assert.deepEqual(report.records[0].details, [
+    { domain: "kAFAssistantErrorDomain", code: 1101 },
+  ]);
+  assert.equal(JSON.stringify(report).includes(secret), false);
+  assert.equal(JSON.stringify(report).includes(d.directory), false);
+  assert.equal(
+    fs
+      .readFileSync(path.join(d.directory, "diagnostics.jsonl"), "utf8")
+      .includes(secret),
+    false,
+  );
+  if (process.platform !== "win32") {
+    assert.equal(fs.statSync(d.directory).mode & 0o777, 0o700);
+    assert.equal(
+      fs.statSync(path.join(d.directory, "diagnostics.jsonl")).mode & 0o777,
+      0o600,
+    );
+  }
+});
+
+test("rotation bounds disk use and export sanitizes old logs again", (t) => {
+  const d = fixture(t, { maxBytes: 1024 });
+  for (let i = 0; i < 100; i++) d.record("voice-final", { count: i });
+  const names = fs.readdirSync(d.directory);
+  assert.equal(names.length, 3);
+  assert.ok(
+    names.every(
+      (name) => fs.statSync(path.join(d.directory, name)).size <= 1024,
+    ),
+  );
+  const report = unpack(d);
+  assert.ok(report.records.length < 100);
+  assert.equal(report.records.at(-1).count, 99);
+  const malicious = {
+    ...report.records.at(-1),
+    key: "secret",
+    transcript: "private",
+    provider: "private",
+    details: [{ domain: "unknown-private", code: 1 }],
+  };
+  fs.writeFileSync(
+    path.join(d.directory, "diagnostics.jsonl"),
+    JSON.stringify(malicious),
+  );
+  fs.writeFileSync(path.join(d.directory, "preferences.json"), "private");
+  const exported = JSON.stringify(unpack(d));
+  assert.equal(exported.includes("secret"), false);
+  assert.equal(exported.includes("private"), false);
+});
+
+test("production build disables diagnostics regardless of runtime environment and never enables uploads", (t) => {
+  assert.equal(buildInfo({}).channel, "production");
+  assert.equal(
+    buildInfo({ ANYDIVE_INTERNAL_BUILD: "true" }).channel,
+    "production",
+  );
+  assert.equal(buildInfo({ ANYDIVE_INTERNAL_BUILD: "1" }).channel, "internal");
+  assert.equal(
+    normalizeBuild({ channel: "internal", upload: true, receiver: "private" })
+      .upload,
+    false,
+  );
+  const d = fixture(t, { build: buildInfo({}) });
+  d.record("start");
+  assert.equal(d.info().enabled, false);
+  assert.equal(fs.existsSync(d.directory), false);
+  assert.throws(() => d.bundle(), /unavailable/);
+});
+
+test("unwritable log location does not crash the application", (t) => {
+  const d = fixture(t);
+  fs.rmSync(d.directory, { recursive: true });
+  fs.writeFileSync(d.directory, "occupied");
+  assert.doesNotThrow(() => d.record("start"));
+  assert.equal(d.info().available, false);
+  assert.throws(() => d.bundle(), /unavailable/);
+});
+
+test("error locations help debugging without exposing stack messages or user directories", () => {
+  assert.deepEqual(
+    errorFields({
+      name: "TypeError",
+      stack:
+        "TypeError: private speech\n at run (/Users/private/AnyDive/app/setup.js:412:9)",
+    }),
+    { errorKind: "TypeError", file: "setup.js", line: 412, column: 9 },
+  );
+  assert.deepEqual(
+    errorFields({
+      name: "secret-key",
+      stack: "private\n at run (/Users/private/app/secret.js:2:1)",
+    }),
+    { line: 2, column: 1 },
+  );
+});

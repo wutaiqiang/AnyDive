@@ -48,6 +48,7 @@ function bar(t, mode) {
     createElement: () => ({}),
   };
   const context = vm.createContext({
+    window: { addEventListener() {} },
     document: doc,
     CompositionGuard,
     InputMethodListener,

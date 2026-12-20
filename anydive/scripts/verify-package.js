@@ -48,6 +48,17 @@ module.exports = async ({
   const entries = require("@electron/asar")
     .listPackage(join(root, "app.asar"))
     .map((s) => s.replaceAll("\\", "/"));
+  const actualBuild = JSON.parse(
+    require("@electron/asar")
+      .extractFile(join(root, "app.asar"), "app/build-info.json")
+      .toString(),
+  );
+  require("node:assert/strict").deepEqual(
+    actualBuild,
+    require("./build-info").buildInfo(),
+  );
+  if (actualBuild.upload !== false)
+    throw Error("Diagnostics upload must be disabled.");
   const extra = entries.find(
     (s) => !/^\/(app|assets|node_modules|package\.json)(\/|$)/.test(s),
   );
