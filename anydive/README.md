@@ -2,6 +2,8 @@
 
 **English** · [简体中文](README_zh.md)
 
+New installations default to Simplified Chinese and preserve an existing language choice. Connection → Saved keys lets you name, add, select and delete individual keys for the same model; changes apply on Save. System/input method mode includes WeChat, Sogou, iFlytek, Baidu and generic choices. Configure the installed input method’s voice shortcut to trigger it from the mic button or the configurable AnyDive hotkey (default `Ctrl+Alt+Space`), review its text, then send. Availability depends on its version and OS.
+
 Control the desktop with text or voice. The Electron client starts in Preview and uses one action protocol. It builds on Opensky and adapts Freefall's dry runs, input checks, screen change detection and repeat protection. No separate Python service is needed. See [third-party notices](NOTICE.md).
 
 ## Quick start
@@ -13,10 +15,10 @@ npm ci
 npm start
 ```
 
-1. Skip model setup to try `label Hello` or preview `scroll down`. English is the default interface language. Select **Settings → Preferences → Interface language → 简体中文** and save to switch. Command language has a separate setting.
+1. Skip model setup to try `label Hello` or preview `scroll down`. English is the default interface language. Select **Settings → Preferences → Interface language → 简体中文** to switch immediately. The selection is saved immediately; command language has a separate setting.
 2. Select the **Preview** badge, then disable **Preview actions** to enter Control. The preference is saved immediately and ends the current session. Submit a new command in a blank document to test it.
 3. Press **Ctrl + Space** to summon the bar. Check Settings for the active shortcut if another app uses it. Use **Stop** or **Esc** to interrupt work. Press Esc again to dismiss the bar.
-4. Select ChatGPT via Codex CLI, Gemini, OpenAI, OpenRouter, Vercel, a compatible gateway or a local service under **Connection**. Voice availability depends on the connection. See [local models and Whisper](docs/local.md) and [Linux setup](docs/linux.md).
+4. Select ChatGPT via Codex CLI, Gemini, OpenAI, OpenRouter, Vercel, a compatible gateway or a local service under **Connection**. Choose **Voice input** independently to use macOS Dictation, another input method, or the connection's voice service. See [local models and Whisper](docs/local.md) and [Linux setup](docs/linux.md).
 
 **Preview still allows model requests, screenshots and audio.** It can show positions, steps and annotations without sending desktop input. A Windows trace can include proposed text. In Control, local shortcuts and visual tasks can click, type and send messages immediately. Read [Privacy and limits](SECURITY.md).
 
@@ -33,6 +35,8 @@ In **Smart takeover**, a brief bump delays input until the pointer settles for 2
 
 ## macOS desktop permissions
 
+During first setup, **Continue** saves the connection and encrypts supported provider keys before opening Permissions. Selecting the Permissions tab also saves the connection. If macOS requires a restart, the saved connection is available when setup reopens. Automatic listening remains off until setup finishes. DeepSeek keys now use the same encrypted persistent storage as other API providers. Missing macOS desktop permissions trigger a one-time reminder with a settings action.
+
 Choose **Desktop permissions** in the menu bar or **Settings → Permissions**. Request accessibility and screen recording together or separately. This step does not start voice, capture a frame or contact a model.
 
 Enable AnyDive in **System Settings → Privacy & Security** under Accessibility and Screen & System Audio Recording. Reopen the same application if prompted and select **Recheck**. Both rows must be ready. Microphone access is separate. Development Electron and packaged AnyDive may need separate grants.
@@ -43,13 +47,21 @@ Run `node scripts/check-mac-access.js` with an optional `.app` path. The script 
 
 ## Official OpenAI API
 
-Choose **OpenAI-compatible API**. Supply the official v1 base address, your key and an accessible vision model ID. Saving the official address selects Responses. Other compatible gateways use Chat Completions. Changing the address clears its associated key. Text commands work without Whisper.
+Choose **OpenAI-compatible API**. Supply the official v1 base address, your key and an accessible vision model ID. Saving the official address selects Responses. Other compatible gateways use Chat Completions. Saved keys remain bound to their address. Select or add a key for the new address. Text commands work without Whisper.
 
 Windows sends images of the desktop or selected window automatically for visual tasks, including previews. Control enables desktop input. See [Windows setup](docs/windows.md). On macOS and Linux, Vision is saved per provider. Changing the provider, key or OpenAI model disables Vision.
 
 ### Interface language
 
-English is the default. Choose **Preferences → Interface language** and save to switch languages. **Connection → Language** controls commands separately.
+English is the default. **Preferences → Interface language** switches and saves immediately. **Connection → Language** controls commands separately.
+
+### macOS Dictation and other input methods
+
+Choose **Connection → Voice input → macOS Dictation** and save. Clicking the mic pauses the current task, focuses the command field, and tries the system's Start Dictation menu action. If that action is unavailable, enable **System Settings → Keyboard → Dictation** and use your configured Dictation shortcut. Finish dictation, review the text, then press Return or click Send. The first Escape received by AnyDive keeps the text available for review. Confirming an IME candidate with Return does not submit the command.
+
+For another input method or operating system, choose **System or input method**, click the mic to prepare the field, then use that input method's own voice shortcut. This mode accepts committed text from the input method; it does not call vendor-specific speech APIs or detect when speech starts or ends. Background voice interruption and automatic submission remain features of the connection's voice service.
+
+These two modes do not request microphone access for AnyDive or start its voice backend. The operating system or input method handles audio and may use its own online service. Submitted text and task screenshots still go to the configured model. Existing voice-service preferences are retained when switching input sources.
 
 ### Realtime voice on macOS and Windows
 
@@ -75,7 +87,7 @@ The official connection defaults to `gpt-realtime-2.1` for speech. Using the mic
 
 ## DeepSeek text and visual tasks
 
-Select DeepSeek V4.1 Flash and enter a session key or set `DEEPSEEK_API_KEY` before launch. Manually entered keys stay in memory until you switch providers or quit. The provider determines which version backs `deepseek-flash`.
+Select DeepSeek V4.1 Flash and save a named API key or set `DEEPSEEK_API_KEY` before launch. Manually entered keys are encrypted with the system key store and survive restarting or switching providers. The provider determines which version backs `deepseek-flash`.
 
 **Visual tasks** send a screenshot of the primary display or selected window on Windows. macOS and Linux require enabling Vision. Batches contain up to eight keyboard and pointer steps. This mode skips app and control lookup and frame comparisons. Preview prevents execution. Control requests confirmation for marked deletions and known deletion shortcuts. This connection has no voice mode.
 

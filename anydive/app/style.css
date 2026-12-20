@@ -380,6 +380,7 @@ nav [aria-pressed="true"] {
 #modelList,
 #guideProvider,
 #language,
+#voiceInput,
 #pointerMode,
 #speed {
   font: inherit;

@@ -104,4 +104,16 @@ async function requestMacDesktop(action, system, requestScreen, openSettings) {
     );
   }
 }
-module.exports = { permissions, requestMicrophone, requestMacDesktop };
+function needsPermissionReminder(config, platform, state) {
+  return (
+    platform === "darwin" &&
+    !config.desktopPermissionReminderShown &&
+    (state.input !== "ready" || state.screen !== "ready")
+  );
+}
+module.exports = {
+  permissions,
+  requestMicrophone,
+  requestMacDesktop,
+  needsPermissionReminder,
+};

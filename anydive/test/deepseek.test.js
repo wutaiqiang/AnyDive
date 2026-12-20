@@ -105,7 +105,7 @@ test("named controls can be composed with keyboard and scroll steps", async () =
   ];
   assert.deepEqual((await ask(steps)).steps, steps);
 });
-test("DeepSeek configuration disables auto listening and label sharing and stores no API key", () => {
+test("DeepSeek configuration disables auto listening and label sharing and encrypts saved keys", () => {
   const config = saveConfig(
     {},
     {
@@ -116,7 +116,10 @@ test("DeepSeek configuration disables auto listening and label sharing and store
       shareControls: true,
       autoListen: true,
     },
-    {},
+    {
+      isEncryptionAvailable: () => true,
+      encryptString: (value) => Buffer.from(value).reverse(),
+    },
     {},
   );
   assert.equal(config.shareControls, false);

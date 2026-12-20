@@ -36,6 +36,9 @@ const keys = {
 [29, 18, 19, 20, 21, 23, 22, 26, 28, 25].forEach(
   (code, i) => (keys[i] = [code, 48 + i]),
 );
+[122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111].forEach(
+  (code, i) => (keys["f" + (i + 1)] = [code, 112 + i]),
+);
 
 function foregroundProcess() {
   const objc = ffi.load("/usr/lib/libobjc.A.dylib");

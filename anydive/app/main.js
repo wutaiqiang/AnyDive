@@ -22,6 +22,13 @@ const narrator = new (require("./narrator").Narrator)(
   process.platform,
 );
 const fs = require("node:fs");
+const {
+  voiceInput,
+  inputMethod,
+  voiceShortcuts,
+  dictationShortcut,
+} = require("./voice-input");
+const { VoiceHotkey } = require("./voice-hotkey");
 const path = require("node:path");
 const { applyEnvironment, useExistingStorage } = require("./compatibility");
 applyEnvironment(process.env);
@@ -62,6 +69,7 @@ const {
   modelSettings,
   credentials,
   readKey,
+  encryptedKey,
   visionKeys,
   saveConfig,
   codexModels,
@@ -72,6 +80,7 @@ const {
   permissions,
   requestMicrophone,
   requestMacDesktop,
+  needsPermissionReminder,
 } = require("./permissions");
 const { compact, BarBounds } = require("./bar-bounds");
 const { Visibility, watchActiveWindow } = require("./visibility");
@@ -185,14 +194,20 @@ let bar,
   idleTimer,
   clearMarks,
   stopActiveWatch;
-let config = {},
+let config = { interfaceLanguage: "zh-Hans" },
   configPath,
-  shortcut;
+  shortcut,
+  preparedDictation;
 const ui = (name, data) =>
   bar && !bar.isDestroyed() && bar.webContents.send("ui", name, data);
 const status = (text) => ui("status", text);
+let voiceHotkeyError = "";
+const voiceHotkey = new VoiceHotkey(globalShortcut, () => {
+  if (reviewing()) return;
+  show();
+  ui("dictate");
+});
 const primary = () => screen.getPrimaryDisplay();
-let sessionKey = "";
 const officialOpenAI = () =>
   provider() === "custom" && config.customBaseUrl === openAIBase;
 const keys = visionKeys(safeStorage);
@@ -301,10 +316,7 @@ if (windows) {
     return scope.select(id);
   });
 }
-const apiKey = () =>
-  provider() === "deepseek"
-    ? process.env.DEEPSEEK_API_KEY || sessionKey
-    : readKey(provider(), config, safeStorage);
+const apiKey = () => readKey(provider(), config, safeStorage);
 const guard = new Guard({
   access: platformAccess(),
   bounds: () => {
@@ -380,15 +392,14 @@ function settings() {
     defaults,
     models: modelSettings(config),
     liveModels,
-    credentials: {
-      ...credentials(config),
-      deepseek: {
-        env: process.env.DEEPSEEK_API_KEY ? "DEEPSEEK_API_KEY" : null,
-        saved: !!sessionKey,
-      },
-    },
+    credentials: credentials(config),
     speechModels,
     ...speech,
+    voiceInput: voiceInput(config.voiceInput, process.platform),
+    inputMethod: inputMethod(config.inputMethod),
+    voiceShortcuts: voiceShortcuts(config.voiceShortcuts?.[process.platform]),
+    voiceHotkey: config.voiceHotkey ?? "ctrl+alt+space",
+    voiceHotkeyError,
     speakReplies: config.speakReplies === true,
     customBaseUrl: config.customBaseUrl || "",
     language: languageCode(config.language),
@@ -400,13 +411,20 @@ function settings() {
     speed: config.speed || "",
     shortcut,
     autoListen:
-      !!config.autoListen && !(speechSource(config) && speech.realtimeSpeech),
+      voiceInput(config.voiceInput, process.platform) === "provider" &&
+      !!config.autoListen &&
+      !(speechSource(config) && speech.realtimeSpeech),
     localVoice: !!config.localVoice,
     onboarded: !!config.onboarded,
     platform: process.platform,
     hypr: !!driver.hypr,
     permissions: permissionState(),
     startupAccess,
+    permissionReminder: needsPermissionReminder(
+      config,
+      process.platform,
+      permissionState(),
+    ),
   };
 }
 ipcMain.handle("gatewayModels", async (_, id) => {
@@ -533,6 +551,7 @@ function watchEscape() {
     });
 }
 function cancel() {
+  preparedDictation = undefined;
   narrator.stop();
   guard.reset();
   disarm();
@@ -1270,7 +1289,7 @@ function connect(preparedKey) {
   const mode = provider();
   const key = preparedKey ?? apiKey();
   if (mode === "deepseek" && !key)
-    throw Error(tr("Enter a DeepSeek key in Settings for this session."));
+    throw Error(tr("Enter a DeepSeek key in Settings."));
   if (mode === "vercel" && !key)
     throw Error(tr("Add your Vercel AI Gateway API key in Settings."));
   if (mode === "openrouter" && !key)
@@ -1443,6 +1462,13 @@ ipcMain.handle("settings", () => {
   startupAccess = false;
   return current;
 });
+ipcMain.handle("permissionReminderSeen", (event) => {
+  checkBar(event);
+  if (config.desktopPermissionReminderShown) return;
+  const next = { ...config, desktopPermissionReminderShown: true };
+  fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
+  config = next;
+});
 ipcMain.handle("localModels", (_, id) => discover(id));
 ipcMain.handle("localSetup", () => localSetup());
 ipcMain.handle("localGuide", () => openGuide("local.md"));
@@ -1461,7 +1487,13 @@ ipcMain.handle("getKey", (_, id) => {
     return shell.openExternal("https://platform.openai.com/api-keys");
 });
 ipcMain.handle("save", (_, prefs) => {
-  const next = saveConfig(config, prefs, safeStorage);
+  const next = saveConfig(
+    config,
+    prefs,
+    safeStorage,
+    process.env,
+    process.platform,
+  );
   const previousVoice = configuredSpeech(config);
   next.speakReplies =
     typeof prefs.speakReplies === "boolean"
@@ -1479,17 +1511,6 @@ ipcMain.handle("save", (_, prefs) => {
     if (config.qwen) next.speechModel = previousVoice.speechModel;
   }
   next.pilot = pilotOptions(prefs.pilot ?? config.pilot);
-  const nextKey =
-    prefs.provider === "deepseek"
-      ? prefs.key || (prefs.remove ? "" : sessionKey)
-      : "";
-  if (
-    prefs.provider === "deepseek" &&
-    !process.env.DEEPSEEK_API_KEY &&
-    !nextKey &&
-    !prefs.remove
-  )
-    throw Error(tr("Enter a DeepSeek key in Settings for this session."));
   if (prefs.provider === "openrouter") {
     const entry = routerList?.find((m) => m.id === prefs.model);
     next.routerAudio = entry?.audio ?? prefs.model === defaults.openrouter;
@@ -1498,21 +1519,27 @@ ipcMain.handle("save", (_, prefs) => {
   if (windows) delete next.autoVisionProvider;
   else if (
     next.provider !== provider() ||
-    nextKey !== sessionKey ||
+    encryptedKey(next.provider, next) !== encryptedKey(provider(), config) ||
     next.customBaseUrl !== config.customBaseUrl ||
-    next.customSecret !== config.customSecret ||
     (next.provider === "custom" &&
       (prefs.remove || next.models.custom !== config.models?.custom))
   ) {
     next.autoVisionProvider = null;
   }
-  fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
+  const previousHotkey = voiceHotkey.value;
+  voiceHotkey.set(next.voiceHotkey);
+  try {
+    fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
+  } catch (error) {
+    voiceHotkey.set(previousHotkey);
+    throw error;
+  }
+  voiceHotkeyError = "";
   config = next;
   if (locale !== language(config.interfaceLanguage)) {
     locale = language(config.interfaceLanguage);
     updateTrayMenu();
   }
-  sessionKey = nextKey;
   stop();
   preloadKey();
   return settings();
@@ -1542,7 +1569,65 @@ ipcMain.on("hide", () => {
 ipcMain.on("audio", (_, bytes) => {
   if (voice && !reviewing()) (dictation || live)?.audio(bytes);
 });
+ipcMain.handle("dictation", (event, action, token) => {
+  if (
+    !bar ||
+    bar.isDestroyed() ||
+    event.sender !== bar.webContents ||
+    event.senderFrame !== bar.webContents.mainFrame ||
+    reviewing()
+  )
+    throw Error("Unavailable");
+  const mode = voiceInput(config.voiceInput, process.platform);
+  if (mode === "provider") throw Error("Choose a system voice input first.");
+  if (action === "prepare") {
+    dictation?.close();
+    dictation = null;
+    live?.interrupt();
+    cancel();
+    voice = false;
+    ui("reset");
+    finish("");
+    clearTimeout(escapeTimer);
+    globalShortcut.unregister("Escape");
+    show();
+    preparedDictation = epoch;
+    return { mode, token: epoch };
+  }
+  if (
+    action !== "start" ||
+    token !== preparedDictation ||
+    token !== epoch ||
+    busy ||
+    voice ||
+    !bar.isFocused() ||
+    !bar.webContents.isFocused()
+  )
+    throw Error(
+      "Dictation was cancelled. Focus the command field and try again.",
+    );
+  preparedDictation = undefined;
+  if (mode === "macos") {
+    try {
+      if (require("./mac-dictation").startMacDictation()) return true;
+    } catch {
+      // An absent native menu can use the explicitly configured shortcut.
+    }
+  }
+  const shortcut = dictationShortcut(config, process.platform);
+  if (!shortcut) return false;
+  if (shortcut === voiceHotkey.value)
+    throw Error(
+      "Use different shortcuts for AnyDive and the input method to avoid triggering a loop.",
+    );
+  if (mac && !systemPreferences.isTrustedAccessibilityClient(false))
+    throw Error(
+      "Allow Accessibility before using a configured voice shortcut.",
+    );
+  return Promise.resolve(driver.press(shortcut)).then(() => true);
+});
 ipcMain.handle("voice", async (_, automatic = false) => {
+  if (voiceInput(config.voiceInput, process.platform) !== "provider") return;
   if (provider() === "deepseek") throw Error(tr("Text only"));
   const requested = epoch;
   const speech = configuredSpeech(config);
@@ -1978,7 +2063,8 @@ else
     if (fs.existsSync(configPath)) {
       try {
         const saved = JSON.parse(fs.readFileSync(configPath, "utf8"));
-        if (saved && typeof saved === "object") config = saved;
+        if (saved && typeof saved === "object" && !Array.isArray(saved))
+          config = { interfaceLanguage: "en", ...saved };
       } catch {
         console.warn("Could not read preferences. Using defaults.");
       }
@@ -2027,6 +2113,11 @@ else
       : globalShortcut.register("Alt+Space", toggle)
         ? "Alt + Space"
         : tr("Tray only");
+    try {
+      voiceHotkey.set(config.voiceHotkey ?? "ctrl+alt+space");
+    } catch (error) {
+      voiceHotkeyError = error.message;
+    }
     tray = new Tray(
       nativeImage
         .createFromPath(path.join(__dirname, "../assets/tray.png"))

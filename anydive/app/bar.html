@@ -123,6 +123,16 @@
           ><button type="button" id="tabPermissions">Permissions</button
           ><button type="button" id="tabOptions">Preferences</button>
         </nav>
+        <div id="permissionReminder" role="status" hidden>
+          <p>
+            Before desktop tasks, enable Accessibility and Screen Recording for
+            AnyDive in System Settings. This reminder appears once.
+          </p>
+          <button type="button" id="permissionReminderOpen">
+            Configure permissions ↗
+          </button>
+          <button type="button" id="permissionReminderDismiss">Later</button>
+        </div>
         <section id="guidePage" hidden aria-labelledby="guideTitle">
           <button type="button" id="guideBack">‹ Back</button>
           <h2 id="guideTitle" tabindex="-1">What would you like to use?</h2>
@@ -186,6 +196,54 @@
             <span id="account" role="status"></span
             ><button id="login" type="button" hidden>Sign in ↗</button>
           </div>
+          <label for="voiceInput">Voice input</label>
+          <select id="voiceInput" aria-describedby="voiceInputDetail">
+            <option value="provider">Connection's voice service</option>
+            <option value="macos">macOS Dictation</option>
+            <option value="input-method">System or input method</option>
+          </select>
+          <p id="voiceInputDetail"></p>
+          <label for="voiceHotkey">AnyDive voice shortcut</label>
+          <input
+            id="voiceHotkey"
+            autocomplete="off"
+            spellcheck="false"
+            maxlength="50"
+            placeholder="Ctrl+Alt+Space"
+          />
+          <p>
+            Open the command field and start the selected voice input from any
+            app. Save to apply; leave blank to disable. Use a different shortcut
+            from the input method.
+          </p>
+          <p id="voiceHotkeyState" role="status"></p>
+          <div id="inputMethodRow" hidden>
+            <label for="inputMethod">Input method</label>
+            <select id="inputMethod">
+              <option value="system">System or other input method</option>
+              <option value="wechat">WeChat Input</option>
+              <option value="sogou">Sogou Input</option>
+              <option value="iflytek">iFlytek Input</option>
+              <option value="baidu">Baidu Input</option>
+            </select>
+            <p id="inputMethodDetail"></p>
+          </div>
+          <div id="voiceShortcutRow" hidden>
+            <label for="voiceShortcut">Voice shortcut (optional)</label>
+            <input
+              id="voiceShortcut"
+              autocomplete="off"
+              spellcheck="false"
+              maxlength="50"
+              placeholder="Ctrl+Shift+S or F2"
+            />
+            <p>
+              Enter the shortcut configured in your system or input method. The
+              mic button sends it after focusing this field. For a double
+              Fn/Globe press, use your keyboard. Leave blank for manual
+              activation.
+            </p>
+          </div>
           <div id="chatVoice" hidden>
             <label class="row"
               >Use local Whisper for voice<input
@@ -242,6 +300,19 @@
             <p id="baseHint" role="status"></p>
           </div>
           <div id="api" hidden>
+            <label for="keyProfile">Saved keys</label>
+            <select id="keyProfile" aria-describedby="keyProfileHint"></select>
+            <p id="keyProfileHint">
+              Choose a key or add another for this model. Changes apply when
+              saved.
+            </p>
+            <label for="keyName">Key name</label>
+            <input
+              id="keyName"
+              maxlength="80"
+              autocomplete="off"
+              placeholder="For example: personal or work"
+            />
             <div class="row">
               <label for="key" id="keyLabel">OpenAI API key</label>
               <button type="button" id="getKey" hidden>Get a key ↗</button>
@@ -253,7 +324,7 @@
                 autocomplete="off"
                 spellcheck="false"
                 placeholder="sk-…"
-              /><button type="button" id="remove">Remove</button>
+              /><button type="button" id="remove">Remove this key</button>
             </div>
           </div>
           <div class="row modelLabel">
@@ -286,6 +357,9 @@
           <p id="fallback" hidden></p>
         </section>
         <section id="permissionPage" hidden>
+          <p id="connectionSaved" role="status" hidden>
+            Connection saved. You can restart and finish permissions later.
+          </p>
           <p id="intro">
             Check access on this device. These tests keep the screen and
             microphone samples on your computer.
@@ -458,6 +532,7 @@
       </form>
     </main>
     <script src="i18n.js"></script>
+    <script src="voice-input.js"></script>
     <script src="bar.js"></script>
     <script src="gateway-url.js"></script>
     <script src="windows/trace-view.js"></script>

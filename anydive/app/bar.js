@@ -1,5 +1,10 @@
 const $ = (id) => document.getElementById(id);
 const input = $("prompt");
+const composition = new CompositionGuard(input);
+let externalInput = false,
+  startingDictation = false;
+const externalVoice = () =>
+  voiceInput(prefs?.voiceInput, prefs?.platform) !== "provider";
 const defaultPrompt = input.placeholder;
 let commandDone;
 function applyLanguage(settings) {
@@ -43,7 +48,7 @@ function syncResponse() {
 }
 function refresh() {
   const text = !!input.value.trim();
-  const textOnly = prefs?.provider === "deepseek";
+  const textOnly = prefs?.provider === "deepseek" && !externalVoice();
   const vision = $("vision");
   if (vision) {
     vision.hidden = !prefs?.visionProvider;
@@ -63,7 +68,7 @@ function refresh() {
       { provider: prefs?.visionProvider },
     );
   }
-  $("go").disabled = textOnly && !text;
+  $("go").disabled = startingDictation || (textOnly && !text);
   $("go").classList.toggle("text", text || textOnly);
   $("go").classList.toggle("voice", voice);
   $("go").title =
@@ -71,7 +76,7 @@ function refresh() {
       ? tr("Run command")
       : voice
         ? tr("End voice")
-        : tr("Start voice");
+        : tr(externalVoice() ? "Dictate a command" : "Start voice");
   $("go").setAttribute("aria-label", $("go").title);
   $("stop").hidden = !busy && !voice;
   $("state").textContent = voice
@@ -137,6 +142,7 @@ function caption(data) {
   panel.scrollTop = panel.scrollHeight;
 }
 function reset() {
+  externalInput = false;
   caption(null);
   release();
   context?.close();
@@ -179,19 +185,59 @@ async function startVoice(automatic) {
 }
 $("command").onsubmit = async (e) => {
   e.preventDefault();
-  if (!$("settings").hidden) return;
+  if (!$("settings").hidden || !composition.allowsSubmit()) return;
   if (input.value.trim()) {
+    externalInput = false;
     anydive.send("command", input.value);
     input.value = "";
     refresh();
   } else if (voice) anydive.send("stop");
-  else if (prefs?.provider !== "deepseek") await beginVoice();
+  else if (externalVoice() || prefs?.provider !== "deepseek")
+    await beginVoice();
 };
+async function beginDictation() {
+  if (startingDictation) return;
+  startingDictation = true;
+  refresh();
+  try {
+    const prepared = await anydive.invoke("dictation", "prepare");
+    if (!$("settings").hidden) return;
+    const requested = version;
+    externalInput = true;
+    input.focus();
+    // Chromium must publish the editable first responder before AppKit starts.
+    await new Promise(requestAnimationFrame);
+    if (requested !== version || !$("settings").hidden) return;
+    const started = await anydive.invoke("dictation", "start", prepared.token);
+    status(
+      tr(
+        prepared.mode === "macos"
+          ? started
+            ? "Finish macOS Dictation, review the text, then send."
+            : "Enable Dictation in System Settings → Keyboard, then use its shortcut here. Review the text before sending."
+          : started
+            ? "Voice shortcut sent to {method}. Finish dictating, review the text, then send."
+            : "Use {method}’s voice shortcut here. Review the text, then send.",
+        { method: tr(inputMethodName(prefs.inputMethod)) },
+      ),
+    );
+  } catch (error) {
+    externalInput = false;
+    fail(error);
+  } finally {
+    startingDictation = false;
+    refresh();
+  }
+}
 async function beginVoice(automatic = false) {
   const requested = version;
   try {
     if (!prefs?.onboarded) {
       await openSettings();
+      return;
+    }
+    if (externalVoice()) {
+      if (!automatic) await beginDictation();
       return;
     }
     await startVoice(automatic);
@@ -217,6 +263,12 @@ $("stop").onclick = () => anydive.send("stop");
 document.onkeydown = (e) => {
   if (e.isComposing) return;
   if (e.key === "Escape") {
+    if (externalInput) {
+      externalInput = false;
+      e.preventDefault();
+      status(tr("Review the text, then send. Press Esc again to close."));
+      return;
+    }
     if (!$("settings").hidden) $("back").click();
     else anydive.send("hide");
   }
@@ -283,6 +335,11 @@ async function media(kind, arg) {
 }
 anydive.on("ui", async (name, data) => {
   switch (name) {
+    case "dictate":
+      if (!$("settings").hidden) return;
+      if (voice) anydive.send("stop");
+      else await beginVoice();
+      break;
     case "desktopPermissions":
       await desktopPermissions(data === true);
       break;

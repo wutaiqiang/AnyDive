@@ -13,7 +13,7 @@ const names = {
 };
 const descriptions = {
   deepseek:
-    "DeepSeek receives typed requests. Vision also sends main display images during tasks, including previews. No audio. The key stays in memory until you switch providers or quit.",
+    "DeepSeek receives typed requests. Vision also sends main display images during tasks, including previews. No audio. Saved keys are encrypted using your system key store.",
   chatgpt:
     "Uses your Codex sign-in and ChatGPT plan limits. Selected screen images and voice clips go to ChatGPT.",
   api: "OpenAI bills Realtime separately from ChatGPT. While listening, audio streams to OpenAI along with selected screen images.",
@@ -42,32 +42,40 @@ let prefs,
   choices = [],
   remove = false,
   first = false,
-  checking = false;
+  checking = false,
+  saving = false;
 const tested = new Set();
 const selected = () => $("provider").value;
 const modelId = () =>
   $("model").hidden ? $("modelList").value : $("model").value.trim();
-const chatWhisper = () => selected() === "chatgpt" && $("localVoice").checked;
+const systemSpeech = () =>
+  voiceInput($("voiceInput").value, prefs?.platform) !== "provider";
+const chatWhisper = () =>
+  !systemSpeech() && selected() === "chatgpt" && $("localVoice").checked;
 const cloudAvailable = () =>
+  !systemSpeech() &&
   selected() === "custom" &&
   !!realtimeCredential(prefs?.platform, customRoot, prefs?.credentials.api);
 const realtimeSpeech = () => cloudAvailable() && $("realtimeSpeech").checked;
 const usesWhisper = () =>
-  chatWhisper() ||
-  (!realtimeSpeech() &&
-    ["studio", "ollama", "vercel", "custom"].includes(selected()));
+  !systemSpeech() &&
+  (chatWhisper() ||
+    (!realtimeSpeech() &&
+      ["studio", "ollama", "vercel", "custom"].includes(selected())));
 const languageEntry = () =>
   prefs.languages.find(({ id }) => id === $("language").value);
 const speechBlocked = () => usesWhisper() && languageEntry()?.whisper === false;
 const canSpeak = () =>
-  realtimeSpeech() ||
-  (selected() !== "deepseek" &&
-    !speechBlocked() &&
-    (chatWhisper()
-      ? localSpeech && choices.some((m) => m.id === modelId())
-      : choices.some((m) => m.id === modelId() && m.audio) ||
-        selected() === "api" ||
-        (["ollama", "vercel", "custom"].includes(selected()) && localSpeech)));
+  !systemSpeech() &&
+  (realtimeSpeech() ||
+    (selected() !== "deepseek" &&
+      !speechBlocked() &&
+      (chatWhisper()
+        ? localSpeech && choices.some((m) => m.id === modelId())
+        : choices.some((m) => m.id === modelId() && m.audio) ||
+          selected() === "api" ||
+          (["ollama", "vercel", "custom"].includes(selected()) &&
+            localSpeech))));
 
 let languageNames;
 function loadLanguages() {
@@ -137,7 +145,7 @@ function displayModel(provider, id) {
     (id || tr("Automatic model"));
 }
 function buttons() {
-  const next = first && page !== "Permissions" && selected() !== "deepseek";
+  const next = first && page !== "Permissions";
   $("save").textContent = next
     ? tr("Continue")
     : first && canSpeak()
@@ -150,11 +158,12 @@ function buttons() {
       : tr("Cancel");
   $("save").disabled =
     checking ||
+    saving ||
     (!choices.length &&
       ["chatgpt", "openrouter", "vercel", "studio", "minicpm"].includes(
         selected(),
       ));
-  $("secondary").disabled = checking;
+  $("secondary").disabled = checking || saving;
 }
 function tabs(name) {
   page = name;
@@ -176,7 +185,11 @@ function tabs(name) {
   if (page === "Permissions") refreshPermissions();
 }
 for (const tab of ["Connection", "Permissions", "Options"])
-  $("tab" + tab).onclick = () => tabs(tab);
+  $("tab" + tab).onclick = () => {
+    if (tab === "Permissions" && (first || keyDraftChanged()))
+      return save(false, true);
+    tabs(tab);
+  };
 function capabilities() {
   const tiers =
     selected() === "chatgpt" && choices.find((m) => m.id === modelId())?.tiers;
@@ -189,6 +202,71 @@ function capabilities() {
     $("speed").value = prefs.speed;
   refreshVoice();
 }
+function chosenKey() {
+  return prefs.credentials[selected()]?.profiles?.find(
+    (entry) => entry.id === $("keyProfile").value,
+  );
+}
+function keyDraftChanged() {
+  const cred = prefs.credentials[selected()];
+  return (
+    !!cred &&
+    (!!$("key").value.trim() ||
+      remove ||
+      $("keyProfile").value !== cred.active ||
+      $("keyName").value.trim() !== (chosenKey()?.name || ""))
+  );
+}
+function loadKeyProfiles(preferred) {
+  const cred = prefs.credentials[selected()];
+  const profiles = (cred?.profiles || []).filter(
+    (entry) => selected() !== "custom" || entry.baseUrl === customRoot,
+  );
+  $("keyProfile").replaceChildren(
+    ...profiles.map((entry) => new Option(tr(entry.name), entry.id)),
+    new Option(tr("Add a new key…"), ""),
+  );
+  const id = preferred ?? cred?.active;
+  $("keyProfile").value = profiles.some((entry) => entry.id === id) ? id : "";
+  $("keyName").value = chosenKey()?.name || "";
+  refreshKeyFields();
+}
+function refreshKeyFields() {
+  const id = selected(),
+    cred = prefs.credentials[id];
+  if (!cred) return;
+  const fromEnv =
+    id === "custom"
+      ? customRoot && customRoot === cred.envBaseUrl && "ANYDIVE_CUSTOM_API_KEY"
+      : cred.env;
+  $("keyProfile").disabled = !!fromEnv;
+  $("keyName").disabled = !!fromEnv || remove;
+  $("key").disabled = !!fromEnv || remove || (id === "custom" && !customRoot);
+  $("key").placeholder = fromEnv
+    ? tr("Using {variable}", { variable: fromEnv })
+    : remove
+      ? tr("Key will be removed on save")
+      : chosenKey()
+        ? tr("Saved in your key store")
+        : id === "custom"
+          ? tr("Leave blank if no key is required")
+          : tr("Paste an API key");
+  $("remove").hidden = !chosenKey() || remove || !!fromEnv;
+  $("keyProfileHint").textContent = fromEnv
+    ? tr(
+        "The environment key is active. Relaunch without that variable to switch saved keys.",
+      )
+    : tr(
+        "Choose a key or add another for this model. Changes apply when saved.",
+      );
+}
+$("keyProfile").onchange = () => {
+  remove = false;
+  $("key").value = "";
+  $("keyName").value = chosenKey()?.name || "";
+  refreshKeyFields();
+  warning();
+};
 let customRoot = "";
 function updateCustomRoot() {
   const cred = prefs.credentials.custom;
@@ -203,14 +281,17 @@ function updateCustomRoot() {
   } catch (error) {
     if ($("baseUrl").value.trim()) hint = tr(error.message);
   }
-  if (customRoot !== root) $("key").value = "";
+  const rootChanged = customRoot !== root;
+  if (rootChanged) {
+    $("key").value = "";
+    remove = false;
+  }
   customRoot = root;
+  if (rootChanged) loadKeyProfiles();
   const changed = !!prefs.customBaseUrl && root !== prefs.customBaseUrl;
-  const fromEnv = !!root && root === cred.envBaseUrl;
-  const saved = cred.saved && !changed && !remove;
   if (changed && root)
     hint = tr(
-      "Saving a new URL clears the previous key and turns off automatic listening.",
+      "Keys stay bound to their saved URL. Choose or add a key for this URL; automatic listening is off.",
     );
   if (root === openAIBase) {
     const protocol =
@@ -222,15 +303,7 @@ function updateCustomRoot() {
     hint = changed ? protocol + " " + hint : protocol;
   }
   $("baseHint").textContent = hint;
-  $("key").disabled = !root || fromEnv;
-  $("key").placeholder = fromEnv
-    ? tr("Using {variable}", { variable: "ANYDIVE_CUSTOM_API_KEY" })
-    : saved
-      ? tr("Saved in your key store")
-      : remove
-        ? tr("Key will be removed on save")
-        : tr("Leave blank if no key is required");
-  $("remove").hidden = !saved || fromEnv;
+  refreshKeyFields();
   $("autoListen").disabled = changed;
   if (changed) $("autoListen").checked = false;
 }
@@ -257,7 +330,45 @@ function speechHint() {
       );
 }
 $("speechModel").onchange = speechHint;
+let voiceShortcutDrafts = {};
+const voiceShortcutId = () =>
+  $("voiceInput").value === "macos"
+    ? "macos"
+    : inputMethod($("inputMethod").value);
+function loadVoiceShortcut() {
+  $("voiceShortcut").value = voiceShortcutDrafts[voiceShortcutId()] || "";
+}
+$("voiceShortcut").oninput = () => {
+  voiceShortcutDrafts[voiceShortcutId()] = $("voiceShortcut").value.trim();
+};
+$("voiceInput").onchange = () => {
+  loadVoiceShortcut();
+  if (systemSpeech()) $("autoListen").checked = false;
+  if (selected() === "chatgpt") return checkChatSpeech().finally(buttons);
+  refreshVoice();
+  buttons();
+};
+$("inputMethod").onchange = () => {
+  loadVoiceShortcut();
+  refreshVoice();
+};
 function refreshVoice() {
+  const external = systemSpeech();
+  $("voiceShortcutRow").hidden = !external;
+  $("inputMethodRow").hidden = $("voiceInput").value !== "input-method";
+  $("inputMethodDetail").textContent = tr(
+    "Switch to {method}, then use its voice shortcut in the command field. Voice availability depends on your installed version and OS. Configure its voice shortcut below to trigger it from AnyDive. Switch input methods yourself.",
+    { method: tr(inputMethodName($("inputMethod").value)) },
+  );
+  $("voiceInputDetail").textContent = tr(
+    external
+      ? "The mic button pauses the task and focuses the command field. Dictate, review the text, then send. Audio is handled by your system or input method."
+      : "Use the voice service configured for this connection.",
+  );
+  $("chatVoice").hidden = external || selected() !== "chatgpt";
+  if (selected() === "chatgpt") $("localPanel").hidden = !chatWhisper();
+  if (selected() === "vercel") $("localPanel").hidden = external;
+  $("micRow").hidden = external;
   $("cloudVoice").hidden = !cloudAvailable();
   $("speechModelRow").hidden = !realtimeSpeech();
   if (realtimeSpeech()) speechHint();
@@ -273,7 +384,7 @@ function refreshVoice() {
   updateLanguage();
   if (selected() === "custom") {
     const official = customRoot === openAIBase;
-    $("localPanel").hidden = realtimeSpeech();
+    $("localPanel").hidden = external || realtimeSpeech();
     $("notice").textContent = realtimeSpeech()
       ? uiLanguage.startsWith("zh")
         ? "边说边显示字幕，整句识别后再执行。文字和按需获取的截图发送至 OpenAI。"
@@ -309,7 +420,15 @@ function refreshVoice() {
         : canSpeak()
           ? tr("Voice + screen")
           : tr("Text + screen");
-  $("voiceOptions").hidden = realtimeSpeech() || !canSpeak();
+  if (external) {
+    if (["chatgpt", "custom", "vercel"].includes(selected()))
+      $("localPanel").hidden = true;
+    $("notice").textContent = tr(
+      "Dictated text is sent like a typed command. Tasks may send screenshots to the selected provider. System or input method speech may use its own online service.",
+    );
+    $("capability").textContent = tr("Text + system dictation");
+  }
+  $("voiceOptions").hidden = external || realtimeSpeech() || !canSpeak();
   $("micDetail").textContent = canSpeak()
     ? tr("Allow voice commands. Optional for typing.")
     : tr(
@@ -440,6 +559,7 @@ async function loadProvider(login = false, detect = false, refresh = false) {
       $("baseUrl").value = prefs.customBaseUrl || cred.envBaseUrl;
       updateCustomRoot();
     }
+    loadKeyProfiles();
   }
   warning();
   $("customBase").hidden = id !== "custom";
@@ -450,7 +570,7 @@ async function loadProvider(login = false, detect = false, refresh = false) {
   localSpeech = false;
   $("notice").textContent = tr(
     id === "deepseek" && prefs.platform === "win32"
-      ? "Desktop tasks include screenshots. No audio. The key is kept only for this session."
+      ? "Desktop tasks include screenshots. No audio. Saved keys are encrypted using your system key store."
       : descriptions[id],
   );
   $("fallback").hidden = true;
@@ -463,24 +583,7 @@ async function loadProvider(login = false, detect = false, refresh = false) {
       id === "custom"
         ? tr("API key (optional)")
         : tr("{provider} API key", { provider: names[id] });
-  if (cred && id !== "custom" && !refresh) {
-    $("key").disabled = !!cred.env;
-    $("key").placeholder = cred.env
-      ? tr("Using {variable}", { variable: cred.env })
-      : cred.saved
-        ? tr("Saved in your key store")
-        : id === "vercel"
-          ? tr("Paste your AI Gateway key")
-          : id === "gemini"
-            ? tr("Paste your Google AI Studio key")
-            : id === "openrouter" || id === "routerlive"
-              ? "sk-or-…"
-              : "sk-…";
-    $("remove").hidden = !cred.saved || !!cred.env;
-  }
   if (id === "deepseek") {
-    if (cred.saved && !cred.env && !remove)
-      $("key").placeholder = tr("In memory for this session");
     populate([{ id: prefs.defaults.deepseek }]);
     return;
   }
@@ -614,8 +717,7 @@ $("provider").onchange = () => loadProvider();
 $("remove").onclick = () => {
   remove = true;
   $("key").value = "";
-  $("key").placeholder = tr("Key will be removed on save");
-  $("remove").hidden = true;
+  refreshKeyFields();
 };
 function isReady(name, state) {
   return state === "ready" || (state === "test" && tested.has(name));
@@ -745,7 +847,10 @@ for (const name of ["input", "screen", "mic"])
   $(name + "Perm").onclick = () => checkAccess([name]);
 $("desktopPerm").onclick = () => checkAccess(["desktop"]);
 $("refreshAccess").onclick = () => checkAccess([]);
-$("checkAll").onclick = () => checkAccess(["input", "screen", "mic"]);
+$("checkAll").onclick = () =>
+  checkAccess(
+    systemSpeech() ? ["input", "screen"] : ["input", "screen", "mic"],
+  );
 window.addEventListener("focus", () => {
   if (page === "Permissions" && !$("settings").hidden && !checking) {
     tested.clear();
@@ -755,6 +860,7 @@ window.addEventListener("focus", () => {
 function closeSettings() {
   generation++;
   $("settings").hidden = true;
+  $("permissionReminder").hidden = true;
   $("command").hidden = false;
   $("identity").hidden = !prefs?.onboarded;
   $("key").value = "";
@@ -764,7 +870,10 @@ function closeSettings() {
 async function desktopPermissions(request = false, saved) {
   if (checking) return;
   if ($("settings").hidden) await openSettings(saved, false, true);
-  else if (page !== "Permissions") tabs("Permissions");
+  else if (keyDraftChanged() || (first && modelId())) {
+    await save(false, true);
+    if (page !== "Permissions" || !$("setupError").hidden) return;
+  } else if (page !== "Permissions") tabs("Permissions");
   if (request) await checkAccess(["desktop"]);
 }
 async function openSettings(saved, reconnect = false, permissionsOnly = false) {
@@ -772,6 +881,9 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
   prefs = saved || (await anydive.invoke("settings"));
   tested.clear();
   first = !prefs.onboarded;
+  $("connectionSaved").hidden = !(
+    first && prefs.credentials[prefs.provider]?.saved
+  );
   $("title").textContent = first
     ? tr("Welcome to AnyDive")
     : tr("AnyDive settings");
@@ -786,6 +898,16 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
   $("pointerMode").value = prefs.pointerMode;
   $("appVersion").textContent = "AnyDive " + prefs.version;
   $("provider").value = prefs.provider;
+  $("voiceInput").querySelector('[value="macos"]').hidden =
+    prefs.platform !== "darwin";
+  $("voiceInput").value = voiceInput(prefs.voiceInput, prefs.platform);
+  $("inputMethod").value = inputMethod(prefs.inputMethod);
+  voiceShortcutDrafts = { ...prefs.voiceShortcuts };
+  loadVoiceShortcut();
+  $("voiceHotkey").value = prefs.voiceHotkey ?? "ctrl+alt+space";
+  $("voiceHotkeyState").textContent = prefs.voiceHotkeyError
+    ? tr(prefs.voiceHotkeyError)
+    : "";
   $("localVoice").checked = !!prefs.localVoice;
   $("realtimeSpeech").checked = !!prefs.realtimeSpeech;
   $("speechModel").replaceChildren();
@@ -928,11 +1050,12 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
 }
 $("back").onclick = closeSettings;
 $("gear").onclick = () => openSettings();
-async function save(listen) {
+async function save(listen, permissionsOnly = false) {
   if (
     page === "Guide" ||
     $("settingsActions").hidden ||
     checking ||
+    saving ||
     $("save").disabled
   )
     return;
@@ -942,7 +1065,8 @@ async function save(listen) {
     id !== "custom" &&
     cred &&
     !cred.env &&
-    !cred.saved &&
+    !chosenKey() &&
+    !remove &&
     !$("key").value.trim()
   ) {
     tabs("Connection");
@@ -972,29 +1096,30 @@ async function save(listen) {
     warning(tr("Choose a model first."));
     return;
   }
-  if (first && page !== "Permissions" && id !== "deepseek") {
-    tabs("Permissions");
-    return;
-  }
-  const start = listen && canSpeak() && (!remove || !!$("key").value.trim());
-  if (start) {
-    await checkAccess(["input", "screen", "mic"]);
-    if ($("settings").hidden || !$("setupError").hidden) return;
-  }
+  const checkpoint = permissionsOnly || (first && page !== "Permissions");
+  const start =
+    !checkpoint && listen && canSpeak() && (!remove || !!$("key").value.trim());
   try {
+    saving = true;
     $("save").disabled = true;
-    prefs = await anydive.invoke("save", {
+    const values = {
       provider: id,
       model: modelId(),
       baseUrl: id === "custom" ? customRoot : undefined,
       interfaceLanguage: $("interfaceLanguage").value,
       language: $("language").value,
       speed: $("speed").value,
-      localVoice: chatWhisper(),
-      realtimeSpeech: realtimeSpeech(),
+      localVoice: $("localVoice").checked,
+      voiceInput: $("voiceInput").value,
+      inputMethod: $("inputMethod").value,
+      voiceShortcuts: voiceShortcutDrafts,
+      voiceHotkey: $("voiceHotkey").value.trim(),
+      realtimeSpeech: $("realtimeSpeech").checked,
       speechModel: $("speechModel").value,
       speakReplies: $("speakReplies").checked,
       key: cred ? $("key").value.trim() : "",
+      keyId: cred ? $("keyProfile").value : undefined,
+      keyName: cred ? $("keyName").value : undefined,
       remove,
       preferences: $("preferences").value,
       pilot: {
@@ -1007,7 +1132,39 @@ async function save(listen) {
       slow: $("slow").checked,
       shareControls: !$("controlOptions").hidden && $("shareControls").checked,
       autoListen: canSpeak() && $("autoListen").checked && (!first || start),
+    };
+    // Save the encrypted connection before any OS prompt can require a restart.
+    // Keep onboarding incomplete and auto-listening off until permission checks
+    // finish; a restart then reopens setup with the connection already saved.
+    prefs = await anydive.invoke("save", {
+      ...values,
+      pendingSetup: checkpoint || start,
     });
+    values.key = "";
+    $("key").value = "";
+    remove = false;
+    voiceShortcutDrafts = { ...prefs.voiceShortcuts };
+    loadVoiceShortcut();
+    loadKeyProfiles();
+    values.keyId = prefs.credentials[id]?.active;
+    values.keyName = prefs.credentials[id]?.profiles.find(
+      (entry) => entry.id === values.keyId,
+    )?.name;
+    if (checkpoint) {
+      $("connectionSaved").hidden = false;
+      tabs("Permissions");
+      return;
+    }
+    if (start) {
+      await checkAccess(["input", "screen", "mic"]);
+      if ($("settings").hidden || !$("setupError").hidden) return;
+      prefs = await anydive.invoke("save", {
+        ...values,
+        key: "",
+        remove: false,
+        pendingSetup: false,
+      });
+    }
     if (uiLanguage !== prefs.locale) setUiLanguage(prefs.locale);
     applyLanguage(prefs);
     closeSettings();
@@ -1018,6 +1175,7 @@ async function save(listen) {
     tabs("Connection");
     warning(tr(message(e)));
   } finally {
+    saving = false;
     buttons();
   }
 }
@@ -1027,6 +1185,28 @@ $("settings").onsubmit = (e) => {
 };
 $("secondary").onclick = () =>
   first && page === "Permissions" && canSpeak() ? save(false) : closeSettings();
+async function showPermissionReminder() {
+  $("permissionReminder").hidden = false;
+  resizeBar();
+  await anydive.invoke("permissionReminderSeen");
+  prefs.permissionReminder = false;
+}
+$("permissionReminderDismiss").onclick = () => {
+  $("permissionReminder").hidden = true;
+  resizeBar();
+};
+$("permissionReminderOpen").onclick = async () => {
+  try {
+    if (keyDraftChanged()) {
+      await save(false, true);
+      if (page !== "Permissions" || !$("setupError").hidden) return;
+    } else tabs("Permissions");
+    $("permissionReminder").hidden = true;
+    await checkAccess(["desktop"]);
+  } catch (e) {
+    warning(message(e));
+  }
+};
 anydive
   .invoke("settings")
   .then(async (saved) => {
@@ -1038,8 +1218,9 @@ anydive
       await desktopPermissions(true, saved);
       return;
     }
-    if (!saved.onboarded) {
+    if (!saved.onboarded || saved.permissionReminder) {
       await openSettings(saved);
+      if (saved.permissionReminder) await showPermissionReminder();
       return;
     }
     displayModel(saved.provider, saved.models[saved.provider]);
@@ -1069,6 +1250,12 @@ $("interfaceLanguage").onchange = async () => {
     prefs.locale = select.value;
     setUiLanguage(select.value);
     applyLanguage(prefs);
+    const commandLanguage = $("language").value;
+    loadLanguages();
+    $("language").value = commandLanguage;
+    refreshVoice();
+    buttons();
+    if (page === "Permissions") await refreshPermissions();
   } catch (e) {
     select.value = prefs.locale;
     warning(message(e));

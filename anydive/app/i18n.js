@@ -309,6 +309,88 @@ const korean = {
 };
 
 const simplifiedChinese = {
+  "Voice shortcut (optional)": "输入法语音快捷键（可选）",
+  "AnyDive voice shortcut": "AnyDive 统一语音快捷键",
+  "Ctrl+Shift+S or F2": "Ctrl+Shift+S 或 F2",
+  "Enter the shortcut configured in your system or input method. The mic button sends it after focusing this field. For a double Fn/Globe press, use your keyboard. Leave blank for manual activation.":
+    "填写系统或输入法中已设置的语音快捷键。点击麦克风后会先聚焦指令框，再发送此组合键。双击 Fn/地球键请手动操作；留空则手动触发语音。",
+  "Open the command field and start the selected voice input from any app. Save to apply; leave blank to disable. Use a different shortcut from the input method.":
+    "在其他应用中也可打开指令框并启动所选语音输入。保存后生效，留空禁用。此快捷键应与输入法自己的快捷键不同。",
+  "Enter a voice shortcut such as Ctrl+Shift+S or F2.":
+    "请填写语音快捷键，例如 Ctrl+Shift+S 或 F2。",
+  "This shortcut is reserved for the AnyDive command bar.":
+    "此快捷键已保留给 AnyDive 指令栏，请使用其他组合键。",
+  "Allow Accessibility before using a configured voice shortcut.":
+    "请先授予辅助功能权限，再使用已配置的语音快捷键。",
+  "This voice shortcut is in use. Choose another shortcut.":
+    "此语音快捷键已被占用，请换一个组合键。",
+  "Use different shortcuts for AnyDive and the input method to avoid triggering a loop.":
+    "AnyDive 与输入法请使用不同快捷键，避免循环触发。",
+  "Voice shortcut sent to {method}. Finish dictating, review the text, then send.":
+    "已向{method}发送语音快捷键。结束听写后检查文字，再发送。",
+  "Switch to {method}, then use its voice shortcut in the command field. Voice availability depends on your installed version and OS. Configure its voice shortcut below to trigger it from AnyDive. Switch input methods yourself.":
+    "先切换到{method}。语音功能取决于已安装的版本和操作系统。在下方填写其语音快捷键后，可由 AnyDive 触发语音；输入法仍需手动切换。",
+  "Saved keys": "已保存的 Key",
+  "Saved key": "已保存的 Key",
+  "Add a new key…": "添加新 Key…",
+  "Key name": "Key 名称",
+  "For example: personal or work": "例如：个人、工作",
+  "Remove this key": "删除此 Key",
+  "Paste an API key": "粘贴 API Key",
+  "Choose a key or add another for this model. Changes apply when saved.":
+    "同一模型可选择不同 Key，也可添加新 Key。点击保存后生效。",
+  "The environment key is active. Relaunch without that variable to switch saved keys.":
+    "当前使用环境变量中的 Key。移除该环境变量并重启后，可切换已保存的 Key。",
+  "This saved key is unavailable for this connection. Choose a key again.":
+    "此 Key 不适用于当前连接，请重新选择。",
+  "Remove or replace a key, not both.": "请先完成删除，再添加新 Key。",
+  "Choose the key to remove.": "请选择要删除的 Key。",
+  "Keys stay bound to their saved URL. Choose or add a key for this URL; automatic listening is off.":
+    "Key 保留并绑定原接口地址。请为当前地址选择或添加 Key；自动监听已关闭。",
+  "Before desktop tasks, enable Accessibility and Screen Recording for AnyDive in System Settings. This reminder appears once.":
+    "使用桌面任务前，请在系统设置中为 AnyDive 开启“辅助功能”和“屏幕录制”权限。此提醒仅显示一次。",
+  "Configure permissions ↗": "配置权限 ↗",
+  Later: "稍后",
+  "Input method": "输入法",
+  "System or other input method": "系统或其他输入法",
+  "WeChat Input": "微信输入法",
+  "Sogou Input": "搜狗输入法",
+  "iFlytek Input": "讯飞输入法",
+  "Baidu Input": "百度输入法",
+  "Switch to {method}, then use its voice shortcut in the command field. Voice availability depends on your installed version and OS. AnyDive does not start this input method automatically.":
+    "切换到{method}，在指令框中按该输入法的语音快捷键。语音功能取决于已安装的版本和操作系统。AnyDive 不会自动启动该输入法。",
+  "Use {method}’s voice shortcut here. Review the text, then send.":
+    "在这里按{method}的语音快捷键，检查文字后再发送。",
+  "DeepSeek receives typed requests. Vision also sends main display images during tasks, including previews. No audio. Saved keys are encrypted using your system key store.":
+    "DeepSeek 接收文字指令。开启“看屏”后，任务和预览还会发送主屏幕截图。不会发送音频。保存的 Key 使用系统安全存储加密。",
+  "Desktop tasks include screenshots. No audio. Saved keys are encrypted using your system key store.":
+    "桌面任务会发送截图，不发送音频。保存的 Key 使用系统安全存储加密。",
+  "Enter a DeepSeek key in Settings.": "请在设置中输入 DeepSeek Key。",
+  "Connection saved. You can restart and finish permissions later.":
+    "连接配置已保存。可以重启应用后继续完成权限设置。",
+  "Voice input": "语音输入来源",
+  "Connection's voice service": "当前连接的语音服务",
+  "macOS Dictation": "macOS 系统听写",
+  "System or input method": "系统或输入法语音输入",
+  "Dictate a command": "听写指令",
+  "Text + system dictation": "文字 + 系统听写",
+  "Use the voice service configured for this connection.":
+    "使用当前连接配置的语音服务。",
+  "The mic button pauses the task and focuses the command field. Dictate, review the text, then send. Audio is handled by your system or input method.":
+    "点击麦克风先暂停任务并聚焦指令框。听写完成后，检查文字再发送。语音由系统或输入法处理。",
+  "Dictated text is sent like a typed command. Tasks may send screenshots to the selected provider. System or input method speech may use its own online service.":
+    "听写文字按普通指令发送，任务可能向所选模型发送截图。系统或输入法的语音识别可能使用其在线服务。",
+  "Finish macOS Dictation, review the text, then send.":
+    "结束 macOS 听写后，检查文字再发送。",
+  "Enable Dictation in System Settings → Keyboard, then use its shortcut here. Review the text before sending.":
+    "请在「系统设置 → 键盘」启用听写，再用听写快捷键在此输入。检查文字后再发送。",
+  "Use your system or input method's voice shortcut here. Review the text, then send.":
+    "请使用系统或输入法的语音快捷键在此输入。检查文字后再发送。",
+  "Review the text, then send. Press Esc again to close.":
+    "检查文字后再发送。再按一次 Esc 可关闭。",
+  "Choose a system voice input first.": "请先选择系统或输入法语音输入。",
+  "Dictation was cancelled. Focus the command field and try again.":
+    "听写已取消。请聚焦指令框后重试。",
   Trace: "执行轨迹",
   "Last 32 shown": "仅显示最近 32 轮",
   Answer: "回复",

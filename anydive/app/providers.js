@@ -1,7 +1,15 @@
 const { languageCode } = require("./languages");
+const { randomUUID } = require("node:crypto");
+const {
+  voiceInput,
+  inputMethod,
+  voiceShortcuts,
+  voiceShortcut,
+} = require("./voice-input");
 const { localModel, studioId } = require("./local-services");
 const { normalizeBaseUrl, openAIBase } = require("./gateway-url");
 const names = {
+  deepseek: "DeepSeek",
   api: "OpenAI",
   vercel: "Vercel AI Gateway",
   custom: "OpenAI-compatible API",
@@ -10,6 +18,7 @@ const names = {
   gemini: "Google Gemini",
 };
 const slots = {
+  deepseek: "deepseekSecret",
   api: "secret",
   vercel: "gatewaySecret",
   custom: "customSecret",
@@ -18,6 +27,7 @@ const slots = {
   gemini: "geminiSecret",
 };
 const variables = {
+  deepseek: "DEEPSEEK_API_KEY",
   api: "OPENAI_API_KEY",
   vercel: "AI_GATEWAY_API_KEY",
   custom: "ANYDIVE_CUSTOM_API_KEY",
@@ -45,8 +55,37 @@ const defaults = {
 
 function availableKey(config, env = process.env) {
   return ["gemini", "api", "openrouter", "vercel"].find(
-    (id) => env[variables[id]] || config[slots[id]],
+    (id) => env[variables[id]] || encryptedKey(id, config),
   );
+}
+const keyGroup = (id) => (id === "routerlive" ? "openrouter" : id);
+function savedKeys(id, config) {
+  const group = keyGroup(id);
+  if (Object.hasOwn(config.keyProfiles || {}, group))
+    return config.keyProfiles[group];
+  // Legacy ciphertext is migrated without decrypting or requesting keychain access.
+  return config[slots[id]]
+    ? [
+        {
+          id: "legacy-" + group,
+          name: "Saved key",
+          secret: config[slots[id]],
+          ...(id === "custom" ? { baseUrl: config.customBaseUrl } : {}),
+        },
+      ]
+    : [];
+}
+function selectedKey(id, config) {
+  const list = savedKeys(id, config);
+  const selected = config.activeKeys?.[keyGroup(id)] ?? list[0]?.id;
+  return list.find(
+    (entry) =>
+      entry.id === selected &&
+      (id !== "custom" || entry.baseUrl === config.customBaseUrl),
+  );
+}
+function encryptedKey(id, config) {
+  return selectedKey(id, config)?.secret || "";
 }
 function modelSettings(config, env = process.env) {
   return {
@@ -77,8 +116,14 @@ function credentials(config, env = process.env) {
     Object.keys(slots).map((id) => [
       id,
       {
-        saved: Boolean(config[slots[id]]),
+        saved: Boolean(encryptedKey(id, config)),
         env: activeVariable(id, config, env),
+        active: selectedKey(id, config)?.id || "",
+        profiles: savedKeys(id, config).map(({ id, name, baseUrl }) => ({
+          id,
+          name,
+          ...(baseUrl ? { baseUrl } : {}),
+        })),
       },
     ]),
   );
@@ -89,7 +134,7 @@ function readKey(id, config, storage, env = process.env) {
   if (!Object.hasOwn(slots, id)) return null;
   const variable = activeVariable(id, config, env);
   if (variable) return env[variable];
-  const value = config[slots[id]];
+  const value = encryptedKey(id, config);
   if (!value) return "";
   const secret = storage.decryptString(Buffer.from(value, "base64"));
   return boundKey(id, config, secret);
@@ -111,7 +156,7 @@ function visionKeys(storage, env = process.env) {
       throw Error("Expected official OpenAI settings.");
     const variable = activeVariable("custom", config, env);
     if (variable) return env[variable];
-    const value = config.customSecret;
+    const value = encryptedKey("custom", config);
     if (!value) return "";
     if (current?.value === value) return current.promise;
     clear();
@@ -145,7 +190,13 @@ function validModel(id, model) {
     return !!model.trim() && /^[^\p{Cc}]{1,256}$/u.test(model);
   return /^[~a-zA-Z0-9._:/-]{1,160}$/.test(model);
 }
-function saveConfig(config, prefs, storage, env = process.env) {
+function saveConfig(
+  config,
+  prefs,
+  storage,
+  env = process.env,
+  platform = process.platform,
+) {
   const { provider: id, model, key, remove } = prefs;
   if (!Object.hasOwn(defaults, id)) throw Error("Unknown connection.");
   if (!validModel(id, model)) throw Error("Choose a model first.");
@@ -164,6 +215,11 @@ function saveConfig(config, prefs, storage, env = process.env) {
       id === "chatgpt" && typeof prefs.localVoice === "boolean"
         ? prefs.localVoice
         : !!config.localVoice,
+    voiceInput: voiceInput(prefs.voiceInput ?? config.voiceInput),
+    inputMethod: inputMethod(prefs.inputMethod ?? config.inputMethod),
+    voiceHotkey: voiceShortcut(
+      prefs.voiceHotkey ?? config.voiceHotkey ?? "ctrl+alt+space",
+    ),
     speed:
       id === "chatgpt"
         ? ["priority", "ultrafast"].includes(prefs.speed)
@@ -171,14 +227,34 @@ function saveConfig(config, prefs, storage, env = process.env) {
           : ""
         : config.speed,
     interfaceLanguage:
-      (prefs.interfaceLanguage ?? config.interfaceLanguage) === "zh-Hans"
+      (prefs.interfaceLanguage ?? config.interfaceLanguage ?? "zh-Hans") ===
+      "zh-Hans"
         ? "zh-Hans"
         : "en",
     language: languageCode(prefs.language ?? config.language),
     preferences: prefs.preferences.slice(0, 3000),
-    onboarded: true,
-    autoListen: id !== "deepseek" && !!prefs.autoListen,
+    onboarded: prefs.pendingSetup === true ? !!config.onboarded : true,
+    autoListen:
+      prefs.pendingSetup !== true &&
+      voiceInput(prefs.voiceInput ?? config.voiceInput) === "provider" &&
+      id !== "deepseek" &&
+      !!prefs.autoListen,
   };
+  if (prefs.voiceShortcuts !== undefined) {
+    next.voiceShortcuts = {
+      ...config.voiceShortcuts,
+      [platform]: voiceShortcuts(prefs.voiceShortcuts),
+    };
+  }
+  if (
+    next.voiceHotkey &&
+    Object.values(next.voiceShortcuts?.[platform] || {}).some(
+      (value) => value && voiceShortcut(value) === next.voiceHotkey,
+    )
+  )
+    throw Error(
+      "Use different shortcuts for AnyDive and the input method to avoid triggering a loop.",
+    );
   if (id === "custom") {
     next.customBaseUrl = normalizeBaseUrl(prefs.baseUrl);
     if (next.customBaseUrl === openAIBase) next.shareControls = false;
@@ -190,7 +266,26 @@ function saveConfig(config, prefs, storage, env = process.env) {
   }
   if (slots[id]) {
     const slot = slots[id];
-    if (remove) delete next[slot];
+    const group = keyGroup(id);
+    let list = savedKeys(id, config).map((entry) => ({ ...entry }));
+    const previous = selectedKey(id, next)?.id || "";
+    const requested = prefs.keyId ?? previous;
+    let entry = list.find((item) => item.id === requested);
+    if (
+      requested &&
+      (!entry || (id === "custom" && entry.baseUrl !== next.customBaseUrl))
+    )
+      throw Error(
+        "This saved key is unavailable for this connection. Choose a key again.",
+      );
+    if (remove && key) throw Error("Remove or replace a key, not both.");
+    let active = requested;
+    if (remove) {
+      if (!entry) throw Error("Choose the key to remove.");
+      list = list.filter((item) => item.id !== requested);
+      active = previous === requested ? "" : previous;
+      entry = null;
+    }
     if (key) {
       if (activeVariable(id, next, env))
         throw Error("The environment key is active.");
@@ -217,9 +312,31 @@ function saveConfig(config, prefs, storage, env = process.env) {
             : "Unlock the system key store or set " + variables[id] + ".",
         );
       const secret = id === "custom" ? next.customBaseUrl + "\n" + key : key;
-      next[slot] = storage.encryptString(secret).toString("base64");
+      if (!entry) {
+        entry = {
+          id: randomUUID(),
+          name: "Key " + (list.length + 1),
+          ...(id === "custom" ? { baseUrl: next.customBaseUrl } : {}),
+        };
+        list.push(entry);
+      }
+      entry.secret = storage.encryptString(secret).toString("base64");
+      active = entry.id;
     }
-    if (id !== "custom" && !env[variables[id]] && !next[slot] && !remove)
+    if (entry && typeof prefs.keyName === "string" && prefs.keyName.trim())
+      entry.name = prefs.keyName
+        .trim()
+        .replace(/[\p{Cc}]/gu, "")
+        .slice(0, 80);
+    next.keyProfiles = { ...config.keyProfiles, [group]: list };
+    next.activeKeys = { ...config.activeKeys, [group]: active };
+    delete next[slot];
+    if (
+      id !== "custom" &&
+      !activeVariable(id, next, env) &&
+      !encryptedKey(id, next) &&
+      !remove
+    )
       throw Error("Enter your " + names[id] + " API key.");
     if (remove && !key) next.autoListen = false;
   }
@@ -263,6 +380,7 @@ module.exports = {
   modelSettings,
   credentials,
   readKey,
+  encryptedKey,
   visionKeys,
   saveConfig,
   codexModels,
