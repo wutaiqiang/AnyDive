@@ -704,7 +704,11 @@ function readReply(message, answer = false) {
     })
     .catch((error) => {
       if (reading !== readingSequence) return;
-      diagnose("error", { stage: "narrator", state: "failed" });
+      diagnose("error", {
+        stage: "narrator",
+        state: "failed",
+        ...require("./diagnostics").errorFields(error),
+      });
       const missing = error?.code === "SPEECH_VOICE_MISSING";
       const note = missing
         ? /^zh(?:-|$)/.test(error.locale)

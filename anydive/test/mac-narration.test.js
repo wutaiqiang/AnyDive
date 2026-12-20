@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const {
   decodeWave,
   speechRate,
+  chunks,
   synthesize,
   parseVoices,
   narrationLanguage,
@@ -227,4 +228,68 @@ test("interrupting while voices are being discovered cannot start stale playback
   assert.equal(f.calls.length, 1);
   assert.equal(f.calls[0].killed, true);
   assert.equal(narrator.speaking, false);
+});
+
+test("system narration starts with a short opening chunk and bounds later chunks", () => {
+  const text =
+    "邵文琪目前的任教城市是上海。" +
+    "这段说明会分成多段朗读，后面还有补充内容。".repeat(15) +
+    "最后一句。";
+  const parts = chunks(text);
+  assert(parts.length > 2);
+  assert(parts[0].length <= 100);
+  assert(parts.every((part) => part.length > 0 && part.length <= 180));
+  assert.equal(parts.join(""), text);
+  const long = "长".repeat(250) + "。尾巴。";
+  const split = chunks(long);
+  assert.equal(split[0].length, 100);
+  assert(split.every((part) => part.length <= 180));
+  assert.equal(split.join(""), long);
+});
+
+test("voice discovery stays cached and survives a transient refresh failure", async () => {
+  const f = fixture();
+  const narrator = new Narrator(f.spawn, "darwin", async () => {});
+  await narrator.say("你好。", 1.25);
+  assert.equal(f.calls.filter((call) => call.args[1] === "?").length, 1);
+  narrator.voicesAt = Date.now() - 5 * 60 * 1000;
+  await narrator.say("现在继续。", 1.25);
+  assert.equal(f.calls.filter((call) => call.args[1] === "?").length, 1);
+  narrator.voicesAt = Date.now() - 11 * 60 * 1000;
+  const inner = narrator.spawn;
+  narrator.spawn = (file, args) => {
+    if (args[1] !== "?") return inner(file, args);
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stdout.setEncoding = () => {};
+    child.kill = () => {};
+    queueMicrotask(() => child.emit("error", Error("discovery failed")));
+    return child;
+  };
+  await narrator.say("还能继续吗？", 1.25);
+  assert.equal(narrator.voices.length, 6);
+  assert(narrator.voicesAt > Date.now() - 5000);
+});
+
+test("a failed system synthesis is retried once", async () => {
+  const f = fixture();
+  let failures = 1;
+  const narrator = new Narrator(
+    (file, args) => {
+      if (args.includes("-o") && failures > 0) {
+        failures--;
+        const child = new EventEmitter();
+        child.stdin = new EventEmitter();
+        child.stdin.end = () => queueMicrotask(() => child.emit("close", 1));
+        child.kill = () => {};
+        return child;
+      }
+      return f.spawn(file, args);
+    },
+    "darwin",
+    async () => {},
+  );
+  await narrator.say("你好。", 1.25);
+  assert.equal(failures, 0);
+  assert.equal(f.calls.filter((call) => call.args.includes("-o")).length, 1);
 });

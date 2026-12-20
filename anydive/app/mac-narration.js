@@ -93,20 +93,37 @@ function speechRate(value) {
 function chunks(text) {
   const parts = [];
   let current = "";
-  for (const sentence of text.match(/[^。！？.!?\n]+[。！？.!?\n]*/gu) || []) {
-    if (current.length + sentence.length > 180 && current.trim()) {
-      parts.push(current.trim());
-      current = "";
-    }
+  let first = true;
+  const flush = () => {
+    if (current.trim()) parts.push(current.trim());
+    current = "";
+  };
+  const append = (sentence) => {
     for (const character of sentence) {
       current += character;
-      if (current.length >= 180) {
-        parts.push(current.trim());
-        current = "";
+      // Start with a short opening chunk so playback does not wait for a full
+      // 180-character block. Later chunks are prefetched while audio plays.
+      if (current.length >= (first ? 100 : 180)) {
+        flush();
+        first = false;
       }
     }
+  };
+  for (const sentence of text.match(/[^。！？.!?\n]+[。！？.!?\n]*/gu) || []) {
+    if (
+      current.trim() &&
+      current.length + sentence.length > (first ? 100 : 180)
+    ) {
+      flush();
+      first = false;
+    }
+    append(sentence);
+    if (first && current.length >= 40) {
+      flush();
+      first = false;
+    }
   }
-  if (current.trim()) parts.push(current.trim());
+  flush();
   return parts;
 }
 

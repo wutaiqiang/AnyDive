@@ -86,17 +86,28 @@ class Narrator {
     const parts = chunks(text.slice(0, 3000));
     let voice;
     const prepare = (part) => {
-      const pending = synthesize(part, rate, signal, this.spawn, voice);
+      const attempt = (retry) =>
+        synthesize(part, rate, signal, this.spawn, voice).catch((error) => {
+          if (signal.aborted || !retry) throw error;
+          return attempt(false);
+        });
+      const pending = attempt(true);
       // Prefetch the next sentence while the current one is playing.
       pending.catch(() => {});
       return pending;
     };
     try {
       const language = narrationLanguage(text, options.language);
-      if (!this.voices || Date.now() - this.voicesAt > 60000) {
-        const voices = await listVoices(signal, this.spawn);
-        signal.throwIfAborted();
-        this.voices = voices;
+      if (!this.voices || Date.now() - this.voicesAt > 600000) {
+        try {
+          const voices = await listVoices(signal, this.spawn);
+          signal.throwIfAborted();
+          if (voices.length || !this.voices) this.voices = voices;
+        } catch (error) {
+          // A transient discovery failure must not silence a reply while a
+          // previously discovered voice list is still available.
+          if (signal.aborted || !this.voices) throw error;
+        }
         this.voicesAt = Date.now();
       }
       voice = selectVoice(this.voices, language);
