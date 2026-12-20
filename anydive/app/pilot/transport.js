@@ -177,7 +177,7 @@ class Transport {
               ? tool
               : { ...tool, format: { type: "text" } },
           ...(base.allowQuestions
-            ? [{ type: "function", ...questions.tool }]
+            ? [{ type: "function", ...questions.tool, strict: true }]
             : []),
         ],
       };

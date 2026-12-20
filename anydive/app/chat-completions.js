@@ -129,7 +129,6 @@ class ChatCompletions {
                   model: this.model,
                   ...(this.constructor.stream ? { stream: true } : {}),
                   messages,
-                  parallel_tool_calls: false,
                   tools: [
                     ...(this.askUser
                       ? [{ type: "function", function: questions.tool }]

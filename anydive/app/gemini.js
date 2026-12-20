@@ -381,8 +381,12 @@ class Gemini {
         turn.controller.signal,
       );
       if (this.turn !== turn) return;
+      this.arm();
       const data = await this.screen.update(this.direct);
       if (this.turn !== turn) return;
+      const hint = this.observe && (await this.observe(this.screen.previous));
+      if (this.turn !== turn) return;
+      turn.observed = true;
       turn.pending = null;
       this.deadline(turn);
       for (const message of this.wire.results(
@@ -390,7 +394,7 @@ class Gemini {
           {
             id: call.id,
             name: "ask_user",
-            response: { output: JSON.stringify({ answer }) },
+            response: { output: JSON.stringify({ answer, hint }) },
           },
         ],
         data,

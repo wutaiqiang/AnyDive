@@ -41,3 +41,16 @@ test("cancel and an aborted task cannot resume from a late answer", async () => 
   ])
     assert.throws(() => validate(value), /Invalid question/);
 });
+
+test("shared question schema does not send Responses-only strict flags to realtime or compatible APIs", () => {
+  const { tool } = require("../app/questions");
+  assert.equal(Object.hasOwn(tool, "strict"), false);
+  const body = require("../app/responses").body(
+    "model",
+    [{ role: "system", content: "test" }],
+    null,
+    tool,
+  );
+  assert.equal(body.tools[0].strict, true);
+  assert.equal(body.tools[0].name, "ask_user");
+});

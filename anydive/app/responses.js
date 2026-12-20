@@ -33,7 +33,9 @@ function body(model, messages, tool, questionTool) {
       ? {
           parallel_tool_calls: false,
           tools: [
-            ...(questionTool ? [{ type: "function", ...questionTool }] : []),
+            ...(questionTool
+              ? [{ type: "function", ...questionTool, strict: true }]
+              : []),
             ...(tool
               ? [
                   {

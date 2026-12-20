@@ -2,7 +2,6 @@ const tool = {
   name: "ask_user",
   description:
     "Ask one concise question when a missing user preference or ambiguous target blocks the task. This pauses actions until the user answers. Preserve the task and completed actions; continue from them after the answer. Do not ask for routine confirmation. Use the user's language. Never request passwords or API keys.",
-  strict: true,
   parameters: {
     type: "object",
     properties: {

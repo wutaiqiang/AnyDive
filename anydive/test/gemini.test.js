@@ -752,11 +752,16 @@ test("Freefall change filtering applies to scheduled samples only, never a tool 
 });
 
 test("Gemini question tools pause actions and return an answer with a refreshed screen", async (t) => {
+  const observed = [];
   let answer, notified;
   const requested = new Promise((resolve) => {
     notified = resolve;
   });
   const { bot, actions } = setup(t, "gemini", {
+    observe: async (frame) => {
+      observed.push(frame);
+      return "Fresh controls";
+    },
     askUser: async () => {
       notified();
       return new Promise((resolve) => {
@@ -777,11 +782,14 @@ test("Gemini question tools pause actions and return an answer with a refreshed 
     },
   ]);
   await requested;
+  const before = observed.length;
   assert.deepEqual(actions, []);
   assert(bot.turn.pending.has("q"));
   answer("下载");
   await work;
   assert.equal(bot.turn.pending, null);
+  assert.equal(observed.length, before + 1);
+  assert.equal(bot.turn.observed, true);
   const result = ws.sent.find(
     (item) => item.toolResponse?.functionResponses?.[0]?.name === "ask_user",
   );

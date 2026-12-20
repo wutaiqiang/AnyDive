@@ -1505,7 +1505,7 @@ function connect(preparedKey) {
         !dictation?.committed
       ) {
         if (mac) readReply(message);
-        else narrator.say(message);
+        else void narrator.say(message)?.catch(() => {});
       }
     },
     preview: () => visibility?.restore(),
