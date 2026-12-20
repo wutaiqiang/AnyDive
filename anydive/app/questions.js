@@ -13,7 +13,12 @@ const tool = {
   },
 };
 const instructions =
-  " When a missing user choice prevents safe progress, call ask_user with one clear question and zero to four short options. Wait for the actual answer before any further action. A question is not task completion. After the answer, inspect the current screen and continue the original task without repeating completed actions.";
+  " When a missing user choice prevents safe progress, call ask_user with one clear question and zero to four short options. Wait for the actual answer before any further action. A question is not task completion. After the answer, inspect the current screen and continue the original task without repeating completed actions. Spoken answers may include self-corrections: use the user's final explicit choice (for example 'A, no, B' means B). Ask again if the final choice remains unclear.";
+function spoken(value) {
+  const { question, options } = validate(value);
+  const missing = options.filter((option) => !question.includes(option));
+  return question + (missing.length ? "\n" + missing.join("；") + "。" : "");
+}
 function validate(value) {
   if (
     !value ||
@@ -65,4 +70,4 @@ class Questions {
     this.pending?.settle(new DOMException("Question cancelled", "AbortError"));
   }
 }
-module.exports = { Questions, tool, instructions, validate };
+module.exports = { Questions, tool, instructions, validate, spoken };

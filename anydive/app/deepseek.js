@@ -26,7 +26,7 @@ const fields = {
   wait: [],
 };
 const instructions = `Translate natural language into a JSON desktop action plan for a local executor on ${process.platform}. Your output is a proposed plan. The executor handles local permissions and review after planning.
-For action requests always plan all feasible requested steps. Application launch and file operations are native APIs independent of screen state. Paths are automatically generated. Never guess recipients, controls or input focus, or run scripts. For questions or a required clarification only, return {"answer":"..."} in the user's language.
+For action requests always plan all feasible requested steps. Application launch and file operations are native APIs independent of screen state. Paths are automatically generated. Never guess recipients, controls or input focus, or run scripts. For informational answers only, return {"answer":"..."} in the user's language.
 For actions return {"targets":[],"steps":[]}. First enumerate ALL explicitly requested launch targets in order as strings in targets, preserving the user's spelling and language. Include repeated launches. If no launches are requested use [].
 Then plan the ENTIRE task in one ordered batch of 1 to ${maxSteps} steps. Emit one open step per launch target. Do not omit later steps. Use only these shapes:
 {"action":"open","text":"exact application display name","document":false} opens an application. Set document to true to pass the latest new file from this batch. Never use paths or URLs for applications.
@@ -134,11 +134,11 @@ async function query(key, text, signal, request = fetch, canAsk = false) {
             content:
               instructions +
               (canAsk
-                ? '\nFor a missing choice, return {"question":"...","options":[]} instead of an answer or steps. The app waits for the user before continuing.'
-                : "") +
+                ? '\nFor a missing choice, return {"question":"...","options":[]} instead of an answer or steps. The app waits for the user before continuing. Options may contain up to four short strings. Never include steps with a question. A spoken answer can contain corrections: "A, no, B" means B. If the final choice is unclear, ask again. Follow the latest correction while retaining the original task, unless the user explicitly starts a different task. Local execution status describes earlier actions: never replay completed steps; if an interrupted step has an uncertain effect, ask before repeating it.'
+                : '\nFor a required clarification, return {"answer":"..."}.') +
               correction,
           },
-          { role: "user", content: text },
+          ...(Array.isArray(text) ? text : [{ role: "user", content: text }]),
         ],
       }),
     });
@@ -169,44 +169,110 @@ class DeepSeek {
   async ask(text) {
     this.turn?.abort();
     const { signal } = (this.turn = new AbortController());
-    this.arm();
-    this.status(this.translate?.("Thinking…") ?? "Thinking…");
-    let plan;
-    for (;;) {
-      plan = await query(this.key, text, signal, this.request, !!this.askUser);
+    const dialogue = this.correction || { messages: [], questions: 0 };
+    this.correction = null;
+    this.dialogue = dialogue;
+    // A native action already dispatched may finish after interruption. Wait
+    // for its progress record before planning the user's amendment.
+    if (this.execution) await this.execution.catch(() => {});
+    signal.throwIfAborted();
+    dialogue.messages.push({ role: "user", content: text });
+    this.running = true;
+    try {
+      this.arm();
+      this.status(this.translate?.("Thinking…") ?? "Thinking…");
+      let plan;
+      for (;;) {
+        plan = await query(
+          this.key,
+          dialogue.messages,
+          signal,
+          this.request,
+          !!this.askUser,
+        );
+        if (signal.aborted) return;
+        if (!plan.question) break;
+        if (!this.askUser) throw Error("Questions are unavailable.");
+        if (++dialogue.questions > 8)
+          throw Error(
+            "Too many clarification rounds. Please restate the task.",
+          );
+        const reply = await this.askUser(plan.question, signal);
+        if (signal.aborted) return;
+        dialogue.messages.push(
+          { role: "assistant", content: JSON.stringify(plan.question) },
+          { role: "user", content: reply },
+        );
+        dialogue.answeredAt = Date.now();
+      }
+      const { answer, steps, metrics } = plan;
+      if (answer) return this.done(answer);
+      const start = performance.now();
+      dialogue.messages.push({
+        role: "assistant",
+        content: JSON.stringify({
+          targets: steps.filter((s) => s.action === "open").map((s) => s.text),
+          steps,
+        }),
+      });
+      let feedback,
+        completed = false;
+      const execution = (this.execution = Promise.resolve().then(() =>
+        this.act(steps, false, metrics),
+      ));
+      try {
+        feedback = await execution;
+        completed = true;
+      } finally {
+        if (this.execution === execution) this.execution = null;
+        dialogue.messages.push({
+          role: "system",
+          content:
+            "Local execution status: " +
+            JSON.stringify({
+              completed:
+                metrics.execution?.completed ?? (completed ? steps.length : 0),
+              uncertainStep:
+                completed ||
+                metrics.execution?.completed > metrics.execution?.current
+                  ? null
+                  : (metrics.execution?.current ?? "unknown"),
+              charactersEnteredInCurrentStep: metrics.execution?.partial ?? 0,
+              feedback: feedback || "",
+              interrupted: signal.aborted,
+            }),
+        });
+      }
       if (signal.aborted) return;
-      if (!plan.question) break;
-      if (!this.askUser) throw Error("Questions are unavailable.");
-      const reply = await this.askUser(plan.question, signal);
-      if (signal.aborted) return;
-      text = (
-        text +
-        "\nQuestion: " +
-        plan.question.question +
-        "\nUser answer: " +
-        reply
-      ).slice(-16000);
+      const tr = this.translate ?? ((s) => s);
+      const local =
+        performance.now() - start - metrics.review + metrics.validation;
+      const times = [
+        ["Response headers", metrics.headers],
+        ["Response body", metrics.body],
+        ["Local", local],
+      ];
+      if (metrics.review) times.push(["Review", metrics.review]);
+      this.done(
+        [
+          feedback || tr("Done"),
+          times
+            .map(([k, v]) => tr(k) + " " + Math.round(v) + " ms")
+            .join(" · "),
+        ].join("\n"),
+      );
+    } finally {
+      if (this.turn?.signal === signal) this.running = false;
     }
-    const { answer, steps, metrics } = plan;
-    if (answer) return this.done(answer);
-    const start = performance.now();
-    const feedback = await this.act(steps, false, metrics);
-    if (signal.aborted) return;
-    const tr = this.translate ?? ((s) => s);
-    const local =
-      performance.now() - start - metrics.review + metrics.validation;
-    const times = [
-      ["Response headers", metrics.headers],
-      ["Response body", metrics.body],
-      ["Local", local],
-    ];
-    if (metrics.review) times.push(["Review", metrics.review]);
-    this.done(
-      [
-        feedback || tr("Done"),
-        times.map(([k, v]) => tr(k) + " " + Math.round(v) + " ms").join(" · "),
-      ].join("\n"),
-    );
+  }
+  speechStarted() {
+    if (
+      !this.dialogue ||
+      (!this.running && Date.now() - (this.dialogue.answeredAt || 0) > 30000)
+    )
+      return false;
+    this.correction = this.dialogue;
+    return true;
   }
   interrupt() {
     this.turn?.abort();
@@ -215,6 +281,7 @@ class DeepSeek {
   close() {
     this.turn?.abort();
     this.key = null;
+    this.dialogue = this.correction = null;
   }
   fail(message) {
     if (!this.turn?.signal.aborted) this.error(message);

@@ -30,6 +30,9 @@ class NativeDictation {
   get committed() {
     return this.parts.some((p) => p.ended && !p.done);
   }
+  get pending() {
+    return !!this.group;
+  }
   invalidate(clearCaption = true) {
     if (this.closed) return;
     this.generation++;
@@ -89,12 +92,13 @@ class NativeDictation {
     if (!this.active) {
       this.roll.push(chunk);
       if (this.roll.length > 15) this.roll.shift();
-      if (this.on < 2) return;
+      if (this.on < (this.cb.onsetFrames?.() ?? 2)) return;
       clearTimeout(this.mergeTimer);
       const first = !this.group;
       this.group ??= {
         start: performance.now(),
         frames: 0,
+        settleMs: this.cb.settleMs?.() ?? 0,
         onsetMs: Math.max(
           0,
           performance.now() - (this.candidate ?? performance.now()),
@@ -212,8 +216,10 @@ class NativeDictation {
     )
       return;
     clearTimeout(this.mergeTimer);
-    const remaining =
-      (this.cb.mergeMs ?? 230) - (performance.now() - this.group.end);
+    const remaining = Math.max(
+      (this.cb.mergeMs ?? 230) - (performance.now() - this.group.end),
+      this.group.settleMs - this.quiet * 32,
+    );
     if (remaining > 0 || this.on === 1) {
       this.mergeTimer = setTimeout(() => this.flush(), Math.max(35, remaining));
       return;

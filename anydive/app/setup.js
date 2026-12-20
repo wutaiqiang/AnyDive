@@ -794,6 +794,9 @@ function refreshVoice() {
   $("voiceOutputOptions").hidden =
     !$("speakReplies").checked || prefs.platform !== "darwin";
   const mode = $("voiceInput").value;
+  $("voiceQuestionNote").hidden =
+    prefs.platform !== "darwin" ||
+    !["macos", "openless", "sherpa"].includes(mode);
   const native = mode === "macos",
     openless = mode === "openless";
   const ime = mode === "input-method",

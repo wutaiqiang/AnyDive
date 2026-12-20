@@ -2,9 +2,11 @@ class Narrator {
   constructor(
     spawn = require("node:child_process").spawn,
     platform = "darwin",
+    playback,
   ) {
     this.windows = platform === "win32";
     this.spawn = spawn;
+    this.playback = playback;
   }
   get speaking() {
     return !!this.child || !!this.local?.speaking;
@@ -22,6 +24,8 @@ class Narrator {
     if (this.engine === "sherpa" && !this.windows) {
       this.local ??= new (require("./local-narrator").LocalNarrator)(
         this.spawn,
+        undefined,
+        this.playback,
       );
       return this.local.say(text);
     }

@@ -98,7 +98,9 @@ function bar(t, mode) {
     },
   });
   vm.runInContext(
-    fs.readFileSync(require.resolve("../app/bar.js"), "utf8"),
+    fs.readFileSync(require.resolve("../app/voice-playback.js"), "utf8") +
+      "\n" +
+      fs.readFileSync(require.resolve("../app/bar.js"), "utf8"),
     context,
   );
   return {

@@ -39,9 +39,11 @@ class LocalNarrator {
   constructor(
     spawn = require("node:child_process").spawn,
     root = modelDirectory(),
+    playback,
   ) {
     this.spawn = spawn;
     this.root = root;
+    this.playback = playback;
     this.sequence = 0;
   }
   get speaking() {
@@ -97,9 +99,10 @@ class LocalNarrator {
     try {
       await this.open();
       run.signal.throwIfAborted();
-      directory = await fs.mkdtemp(path.join(os.tmpdir(), "anydive-speech-"));
-      await fs.chmod(directory, 0o700);
-      const file = path.join(directory, "reply.wav");
+      if (!this.playback) {
+        directory = await fs.mkdtemp(path.join(os.tmpdir(), "anydive-speech-"));
+        await fs.chmod(directory, 0o700);
+      }
       for (const sentence of sentences(text)) {
         run.signal.throwIfAborted();
         const audio = await new Promise((resolve, reject) => {
@@ -112,6 +115,11 @@ class LocalNarrator {
           });
         });
         run.signal.throwIfAborted();
+        if (this.playback) {
+          await this.playback(audio, run.signal);
+          continue;
+        }
+        const file = path.join(directory, "reply.wav");
         await fs.writeFile(file, wave(audio.samples, audio.sampleRate), {
           mode: 0o600,
         });

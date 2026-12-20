@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld("anydive", {
         "resize",
         "stop",
         "stopNarration",
+        "narrationState",
         "hide",
         "result",
         "audio",

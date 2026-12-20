@@ -320,10 +320,18 @@ const simplifiedChinese = {
   "Stop reading aloud": "停止朗读",
   "Voice output": "语音输出",
   "Read replies and questions aloud": "朗读回复和追问",
+  "Read task results aloud": "朗读任务结果",
+  "Questions are read automatically while voice input is active.":
+    "开启语音输入后，会自动朗读模型的追问。",
   "Reading voice": "朗读声音",
   "Mac system voice": "Mac 系统声音",
   "Built-in offline voice (Chinese)": "内置离线语音（普通话）",
   "Use selected voice engine": "跟随语音输入引擎",
+  "Automatic (offline voice)": "自动（内置离线声音）",
+  "With offline voice, speak to interrupt and answer. Questions are read automatically during voice conversations. System voice waits until playback ends to listen.":
+    "内置离线声音支持开口打断并回答。语音对话中会自动朗读追问；系统声音需等朗读结束后收音。",
+  "Too many clarification rounds. Please restate the task.":
+    "追问轮次过多，请重新描述任务。",
   "The microphone pauses during playback and resumes automatically. Use Stop reading aloud to answer sooner.":
     "朗读时暂停收音，读完自动恢复。想提前回答，可点击“停止朗读”。",
   "Built-in offline speech engine. Mandarin live captions and local voice output, with no speech account or server. Recognized instructions still go to your selected model service.":

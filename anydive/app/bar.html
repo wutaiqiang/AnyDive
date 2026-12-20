@@ -462,19 +462,23 @@
           <div id="voiceOutputRow">
             <h3>Voice output</h3>
             <label class="row"
-              ><span>Read replies and questions aloud</span
+              ><span>Read task results aloud</span
               ><input type="checkbox" id="speakReplies"
             /></label>
+            <p id="voiceQuestionNote">
+              Questions are read automatically while voice input is active.
+            </p>
             <div id="voiceOutputOptions" hidden>
               <label for="voiceOutput">Reading voice</label>
               <select id="voiceOutput">
-                <option value="auto">Use selected voice engine</option>
+                <option value="auto">Automatic (offline voice)</option>
                 <option value="system">Mac system voice</option>
                 <option value="sherpa">Built-in offline voice (Chinese)</option>
               </select>
               <p>
-                The microphone pauses during playback and resumes automatically.
-                Use Stop reading aloud to answer sooner.
+                With offline voice, speak to interrupt and answer. Questions are
+                read automatically during voice conversations. System voice
+                waits until playback ends to listen.
               </p>
             </div>
           </div>
@@ -726,6 +730,7 @@
     </main>
     <script src="i18n.js"></script>
     <script src="voice-input.js"></script>
+    <script src="voice-playback.js"></script>
     <script src="bar.js"></script>
     <script src="gateway-url.js"></script>
     <script src="windows/trace-view.js"></script>

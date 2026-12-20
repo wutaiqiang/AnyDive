@@ -85,6 +85,16 @@ execFileSync(
   ],
   { stdio: "inherit", env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" } },
 );
+const playbackEnv = { ...process.env };
+delete playbackEnv.ELECTRON_RUN_AS_NODE;
+execFileSync(
+  require("electron"),
+  [
+    path.resolve("scripts/verify-voice-playback.js"),
+    "--voice-app-root=" + path.join(bundle, "Contents/Resources/app.asar/app"),
+  ],
+  { stdio: "inherit", env: playbackEnv, timeout: 45000 },
+);
 if (identity) fs.writeFileSync(pin, identity.sha + "\n");
 if (require("./build-info").buildInfo().upload) {
   const helperVersion = execFileSync(

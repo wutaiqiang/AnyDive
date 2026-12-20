@@ -99,6 +99,46 @@ test("a resumed utterance waits for both final segments and serializes Apple req
   );
 });
 
+test("a spoken answer A followed by no B stays one answer across ASR endpoints", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  f.adapter.cb.settleMs = () => 1200;
+  await f.feed(4, 0.9);
+  f.emit("partial", "A");
+  await f.feed(18, 0);
+  f.emit("final", "选 A");
+  assert.equal(f.adapter.pending, true);
+  t.mock.timers.tick(500);
+  assert.equal(f.finals.length, 0);
+  await f.feed(4, 0.9);
+  f.emit("partial", "不，改成");
+  assert.equal(f.captions.at(-1), "选 A 不，改成");
+  await f.feed(40, 0);
+  f.emit("final", "不，改成 B");
+  assert.deepEqual(
+    f.finals.map((v) => v.text),
+    ["选 A 不，改成 B"],
+  );
+  assert.equal(f.finals[0].metrics.segments, 2);
+  assert.equal(f.adapter.pending, false);
+});
+
+test("an early recognizer final cannot answer a question while the user is still speaking", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  f.adapter.cb.settleMs = () => 1200;
+  await f.feed(4, 0.9);
+  f.emit("final", "A");
+  t.mock.timers.tick(1300);
+  assert.equal(f.finals.length, 0);
+  await f.feed(40, 0);
+  t.mock.timers.tick(1300);
+  assert.deepEqual(
+    f.finals.map((v) => v.text),
+    ["A"],
+  );
+});
+
 test("cancel discards stale finals and unfinished speech until a silence boundary", async (t) => {
   const f = fixture(t);
   await f.feed(3, 0.9);

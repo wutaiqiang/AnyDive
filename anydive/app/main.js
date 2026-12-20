@@ -17,9 +17,14 @@ const {
   Menu,
   Tray,
 } = require("electron");
+const narrationPlayback =
+  new (require("./narration-playback").NarrationPlayback)((value) =>
+    ui("speechAudio", value),
+  );
 const narrator = new (require("./narrator").Narrator)(
   undefined,
   process.platform,
+  (audio, signal) => narrationPlayback.play(audio, signal),
 );
 const fs = require("node:fs");
 const {
@@ -608,21 +613,18 @@ async function askUser(value, signal) {
   finish("");
   clearTimeout(idleTimer);
   watchEscape();
-  if (config.speakReplies === true) readReply(value.question);
+  if (config.speakReplies === true || (voice && dictation))
+    readReply(require("./questions").spoken(value));
   return answer;
 }
 let speechQuietUntil = 0,
   readingSequence = 0;
 function readReply(message) {
-  if (dictation?.active || dictation?.committed) return;
+  if (dictation?.active || dictation?.committed || dictation?.pending) return;
   dictation?.invalidate(false);
   const reading = ++readingSequence;
   narrator.engine =
-    mac &&
-    (config.voiceOutput === "sherpa" ||
-      (config.voiceOutput !== "system" && config.voiceInput === "sherpa"))
-      ? "sherpa"
-      : "system";
+    mac && config.voiceOutput !== "system" ? "sherpa" : "system";
   ui("narrating", true);
   void Promise.resolve()
     .then(() =>
@@ -635,7 +637,8 @@ function readReply(message) {
     })
     .finally(() => {
       if (reading !== readingSequence) return;
-      speechQuietUntil = performance.now() + 350;
+      speechQuietUntil =
+        narrator.engine === "sherpa" ? 0 : performance.now() + 350;
       ui("narrating", false);
     });
 }
@@ -926,11 +929,13 @@ async function act(
   fromProvider = false,
   metrics,
   revision,
+  progressRecord,
 ) {
   if (executing === epoch || reviewing())
     throw Error("Paused · Another action is pending.");
   const token = (executing = epoch);
-  const progress = { completed: 0 };
+  const progress = progressRecord || { completed: 0 };
+  if (metrics) metrics.execution = progress;
   try {
     if (revision !== undefined && revision !== displayRevision)
       throw new Reobserve();
@@ -1039,6 +1044,7 @@ async function execute(steps, localOnly, metrics, revision, progress) {
   };
   for (const [index, step] of steps.entries()) {
     progress.completed = index;
+    progress.current = index;
     progress.partial = 0;
     let s = step;
     const a = s.action;
@@ -1079,6 +1085,7 @@ async function execute(steps, localOnly, metrics, revision, progress) {
       if (feedback) result = [result, feedback].filter(Boolean).join(" ");
     };
     if (before.pressed) {
+      progress.completed = index + 1;
       await delay(55);
       await verify();
       if (guard.unverified) break;
@@ -1086,6 +1093,7 @@ async function execute(steps, localOnly, metrics, revision, progress) {
     }
     if (["label", "box", "line"].includes(a)) {
       mark(s);
+      progress.completed = index + 1;
       continue;
     }
     if (a === "copy_region") {
@@ -1100,6 +1108,7 @@ async function execute(steps, localOnly, metrics, revision, progress) {
         },
       );
       await clipboard.write([new ClipboardItem({ "image/png": image })]);
+      progress.completed = index + 1;
       result = localOnly ? tr("Screenshot copied") : "Screenshot copied";
       continue;
     }
@@ -1111,6 +1120,7 @@ async function execute(steps, localOnly, metrics, revision, progress) {
         "AnyDive-" + Date.now() + ".webm",
       );
       await fs.promises.writeFile(file, Buffer.from(data));
+      progress.completed = index + 1;
       result = localOnly
         ? tr("Saved {file}", { file })
         : "Saved " + path.basename(file);
@@ -1118,6 +1128,7 @@ async function execute(steps, localOnly, metrics, revision, progress) {
     }
     if (a === "create_text") {
       document = await createText(app.getPath("userData"), s.text);
+      progress.completed = index + 1;
       result = [
         result,
         tr("Saved {file}", {
@@ -1130,6 +1141,7 @@ async function execute(steps, localOnly, metrics, revision, progress) {
     }
     if (a === "open") {
       await openProgram(s.text, s.document ? document : undefined);
+      progress.completed = index + 1;
       if (token !== epoch) throw Error("Cancelled");
       if (
         !localOnly &&
@@ -1146,6 +1158,7 @@ async function execute(steps, localOnly, metrics, revision, progress) {
     }
     if (a === "wait") {
       await wait(400);
+      progress.completed = index + 1;
       continue;
     }
     if (mac && !systemPreferences.isTrustedAccessibilityClient(false))
@@ -1485,7 +1498,7 @@ function connect(preparedKey) {
         : guard.observe(frame, share && config.shareControls === true);
     },
     point: (text) => guard.point(text, config.language),
-    act: (steps, localOnly, metrics) => {
+    act: (steps, localOnly, metrics, progress) => {
       if (live !== client) throw Error("Cancelled");
       return act(
         steps,
@@ -1493,6 +1506,7 @@ function connect(preparedKey) {
         Client !== DeepSeek,
         Client === DeepSeek ? metrics : undefined,
         frameRevision,
+        progress,
       );
     },
     done(message) {
@@ -1882,8 +1896,21 @@ ipcMain.on("resize", (event, height, settings, mode) => {
 ipcMain.on("stopNarration", (event) => {
   if (event.sender === bar?.webContents) {
     narrator.stop();
-    speechQuietUntil = performance.now() + 350;
+    speechQuietUntil =
+      narrator.engine === "sherpa" ? 0 : performance.now() + 350;
   }
+});
+ipcMain.on("narrationState", (event, value) => {
+  if (
+    event.sender !== bar?.webContents ||
+    event.senderFrame !== bar.webContents.mainFrame
+  )
+    return;
+  if (narrationPlayback.receive(value))
+    diagnose("voice-playback", {
+      state: value.state,
+      echoControlled: value.echoControlled,
+    });
 });
 ipcMain.on("stop", () => stop());
 ipcMain.on("hide", () => {
@@ -1894,7 +1921,8 @@ ipcMain.on("audio", (event, bytes) => {
   if (event.sender !== bar?.webContents) return;
   if (
     mac &&
-    (narrator.speaking ||
+    ((narrator.speaking && narrator.engine !== "sherpa") ||
+      narrationPlayback.blocksMicrophone ||
       performance.now() < speechQuietUntil ||
       (questions.pending && !dictation))
   )
@@ -2119,6 +2147,8 @@ async function startStreamingVoice(
   let captionRecorded = false;
   const adapter = new NativeDictation(speech, vad, {
     translate: tr,
+    settleMs: () => (questions.pending ? 1200 : 800),
+    onsetFrames: () => (narrator.speaking ? 4 : 2),
     begin({ first }) {
       if (dictation !== adapter) return;
       diagnose("voice-activity", {
@@ -2130,8 +2160,11 @@ async function startStreamingVoice(
         adapter.invalidate();
         return;
       }
+      if (narrator.speaking)
+        diagnose("voice-playback", { state: "cancelled", interrupted: true });
       narrator.stop();
-      if (!questions.pending && (busy || live?.pilot?.run)) {
+      const correcting = !questions.pending && live?.speechStarted?.();
+      if (!questions.pending && (correcting || busy || live?.pilot?.run)) {
         if (live) live.interrupt();
         else cancel();
       }

@@ -3,6 +3,15 @@ const assert = require("node:assert/strict");
 const { Questions, validate } = require("../app/questions");
 const question = { question: "保存到哪个文件夹？", options: ["桌面", "下载"] };
 
+test("spoken questions include choices without reading repeated choices twice", () => {
+  const { spoken } = require("../app/questions");
+  assert.equal(spoken(question), "保存到哪个文件夹？\n桌面；下载。");
+  assert.equal(
+    spoken({ ...question, question: "桌面还是下载？" }),
+    "桌面还是下载？",
+  );
+});
+
 test("a clarification has no default answer and resolves only once", async () => {
   const changes = [];
   const questions = new Questions((value) => changes.push(value));

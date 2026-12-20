@@ -42,6 +42,10 @@ class ChatCompletions {
     const turn = pending?.controller ?? new AbortController();
     this.turn = turn;
     try {
+      const resuming = this.correction;
+      this.correction = null;
+      if (resuming?.execution) await resuming.execution.catch(() => {});
+      if (turn.signal.aborted) return;
       if (audio && this.speech.recognize) {
         this.arm();
         this.status("Transcribing locally…");
@@ -76,8 +80,15 @@ class ChatCompletions {
             "\n" +
             this.preferences,
         },
-        ...(this.memory?.messages() ?? this.history),
+        ...(resuming?.messages.slice(1) ??
+          this.memory?.messages() ??
+          this.history),
       ];
+      const dialogue = (this.dialogue = {
+        messages,
+        running: true,
+        answeredAt: resuming?.answeredAt,
+      });
       const prompt = audio
         ? {
             type: "input_audio",
@@ -85,7 +96,11 @@ class ChatCompletions {
           }
         : { type: "text", text };
       const historyEnd = messages.length;
-      const seen = new Set();
+      const seen = new Set(
+        messages.flatMap(
+          (message) => message.tool_calls?.map((call) => call.id) || [],
+        ),
+      );
       let corrected = false;
       for (let i = 0; i < 20 || (withScreen && this.autonomous?.()); i++) {
         // Retain the original request and 19 recent screen/action/result groups.
@@ -195,6 +210,7 @@ class ChatCompletions {
           );
           const answer = await this.askUser(question, turn.signal);
           if (turn.signal.aborted) return;
+          dialogue.answeredAt = Date.now();
           content.splice(1);
           messages.push(message, {
             role: "tool",
@@ -237,19 +253,56 @@ class ChatCompletions {
           });
           continue;
         }
-        const result = await this.act(steps);
-        if (turn.signal.aborted) return;
         content.splice(1);
-        messages.push(message, {
-          role: "tool",
-          tool_call_id: call.id,
-          content: result || "Executed",
-        });
+        messages.push(message);
+        const progress = { completed: 0 };
+        let result,
+          completed = false;
+        const execution = (dialogue.execution = Promise.resolve().then(() =>
+          this.act(steps, false, undefined, progress),
+        ));
+        try {
+          result = await execution;
+          completed = true;
+        } finally {
+          dialogue.execution = null;
+          messages.push({
+            role: "tool",
+            tool_call_id: call.id,
+            content: completed
+              ? result || "Executed"
+              : JSON.stringify({
+                  interrupted: true,
+                  completed: progress.completed,
+                  uncertainStep:
+                    progress.completed > progress.current
+                      ? null
+                      : (progress.current ?? "unknown"),
+                  charactersEnteredInCurrentStep: progress.partial || 0,
+                  instruction:
+                    "Do not repeat completed steps. Inspect the current screen before following the user's correction; ask if an interrupted action's effect is unclear.",
+                }),
+          });
+        }
+        if (turn.signal.aborted) return;
       }
       throw Error("Paused after 20 steps.");
     } catch (e) {
       if (!turn.signal.aborted) this.fail(e.message);
+    } finally {
+      if (this.turn === turn && this.dialogue) this.dialogue.running = false;
     }
+  }
+  speechStarted() {
+    if (
+      this.pilot ||
+      !this.dialogue ||
+      (!this.dialogue.running &&
+        Date.now() - (this.dialogue.answeredAt || 0) > 30000)
+    )
+      return false;
+    this.correction = this.dialogue;
+    return true;
   }
   interrupt() {
     this.pilot?.pause();
@@ -264,6 +317,7 @@ class ChatCompletions {
     this.turn?.abort();
     this.speech.reset();
     this.history = [];
+    this.dialogue = this.correction = null;
   }
   fail(message) {
     if (this.closed) return;

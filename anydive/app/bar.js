@@ -77,6 +77,10 @@ let voice = false,
   display,
   opening,
   version = 0;
+const voicePlayback = new VoicePlayback(
+  (value) => anydive.send("narrationState", value),
+  () => stream?.getAudioTracks()[0],
+);
 const video = document.createElement("video");
 video.muted = true;
 const panel = document.querySelector("main");
@@ -217,6 +221,7 @@ function caption(data) {
   panel.scrollTop = panel.scrollHeight;
 }
 function reset() {
+  voicePlayback.close();
   imeListener.stop();
   dictationToken = undefined;
   externalInput = false;
@@ -430,6 +435,9 @@ async function media(kind, arg) {
 }
 anydive.on("ui", async (name, data) => {
   switch (name) {
+    case "speechAudio":
+      void voicePlayback.receive(data);
+      break;
     case "diagnosticUpload":
       renderDiagnosticUpload(data);
       break;

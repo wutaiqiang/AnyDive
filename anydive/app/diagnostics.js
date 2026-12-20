@@ -22,6 +22,8 @@ const enums = {
     "providers.js",
     "mac-speech.js",
     "native-dictation.js",
+    "voice-playback.js",
+    "narration-playback.js",
     "openless-speech.js",
     "key-check.js",
     "voice-settings.js",
@@ -72,6 +74,8 @@ const enums = {
     "ready",
     "manual",
     "automatic",
+    "playing",
+    "ended",
   ],
   stage: [
     "main",
@@ -179,6 +183,7 @@ const events = new Set([
   "voice-stop",
   "voice-caption",
   "voice-final",
+  "voice-playback",
   "question",
   "ime",
   "apple-error",
@@ -210,6 +215,8 @@ function fields(value = {}) {
     "onDevice",
     "supported",
     "configured",
+    "echoControlled",
+    "interrupted",
   ])
     if (typeof value[key] === "boolean") out[key] = value[key];
   for (const key of [
