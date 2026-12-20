@@ -7,6 +7,7 @@ const {
   InputMethodListener,
   voiceInput,
   inputMethodName,
+  inputMethodReview,
 } = require("../app/voice-input");
 
 function bar(t, mode) {
@@ -52,6 +53,7 @@ function bar(t, mode) {
     InputMethodListener,
     voiceInput,
     inputMethodName,
+    inputMethodReview,
     ResizeObserver: class {
       observe() {}
     },

@@ -4,6 +4,7 @@ const { saveOpenless } = require("./openless-settings");
 const {
   voiceInput,
   inputMethod,
+  inputMethodReviews,
   voiceShortcuts,
   voiceShortcut,
 } = require("./voice-input");
@@ -219,6 +220,8 @@ function saveConfig(
     voiceInput: voiceInput(prefs.voiceInput ?? config.voiceInput),
     macSpeechOnline: (prefs.macSpeechOnline ?? config.macSpeechOnline) === true,
     inputMethod: inputMethod(prefs.inputMethod ?? config.inputMethod),
+    inputMethodSwitch:
+      (prefs.inputMethodSwitch ?? config.inputMethodSwitch) !== false,
     voiceHotkey: voiceShortcut(
       prefs.voiceHotkey ?? config.voiceHotkey ?? "ctrl+alt+space",
     ),
@@ -245,7 +248,13 @@ function saveConfig(
   if (prefs.voiceShortcuts !== undefined) {
     next.voiceShortcuts = {
       ...config.voiceShortcuts,
-      [platform]: voiceShortcuts(prefs.voiceShortcuts),
+      [platform]: voiceShortcuts(prefs.voiceShortcuts, platform),
+    };
+  }
+  if (prefs.inputMethodReviews !== undefined) {
+    next.inputMethodReviews = {
+      ...config.inputMethodReviews,
+      [platform]: inputMethodReviews(prefs.inputMethodReviews),
     };
   }
   Object.assign(next, saveOpenless(config, prefs, storage));

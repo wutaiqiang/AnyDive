@@ -7,6 +7,7 @@ const {
   voiceInput,
   inputMethod,
   inputMethodName,
+  inputMethodReview,
 } = require("../app/voice-input");
 const { translate } = require("../app/i18n");
 const { openlessSettings } = require("../app/openless-settings");
@@ -54,6 +55,9 @@ function setup({
     voiceInput: config.voiceInput || voice,
     macSpeechOnline: config.macSpeechOnline === true,
     ...openlessSettings(config),
+    inputMethod: config.inputMethod,
+    inputMethodSwitch: config.inputMethodSwitch,
+    inputMethodReviews: config.inputMethodReviews?.darwin,
     voiceShortcuts: config.voiceShortcuts?.darwin,
     voiceHotkey: config.voiceHotkey,
     customBaseUrl: config.customBaseUrl || "https://api.example.com/v1",
@@ -64,6 +68,7 @@ function setup({
     voiceInput,
     inputMethod,
     inputMethodName,
+    inputMethodReview,
     Intl,
     Option: class {},
     window: { addEventListener() {} },
@@ -181,6 +186,31 @@ test("OpenLess settings select streaming input, save pairing securely, keep it o
   f.$("openlessForget").checked = true;
   await f.harness.save(true);
   assert.equal(f.config().openlessSecret, "");
+});
+
+test("input-method settings retain separate shortcut and review drafts while switching vendors", async () => {
+  const f = setup({ voice: "input-method" });
+  f.$("inputMethodSwitch").checked = true;
+  f.$("inputMethod").value = "wechat";
+  f.$("inputMethod").onchange();
+  f.$("voiceShortcut").value = "Ctrl+Shift+S";
+  f.$("voiceShortcut").oninput();
+  f.$("inputMethodReview").checked = true;
+  f.$("inputMethodReview").onchange();
+  f.$("inputMethod").value = "sogou";
+  f.$("inputMethod").onchange();
+  assert.equal(f.$("voiceShortcut").value, "");
+  assert.equal(f.$("inputMethodReview").checked, false);
+  f.$("voiceShortcut").value = "F2";
+  f.$("voiceShortcut").oninput();
+  f.$("inputMethod").value = "wechat";
+  f.$("inputMethod").onchange();
+  assert.equal(f.$("voiceShortcut").value, "Ctrl+Shift+S");
+  assert.equal(f.$("inputMethodReview").checked, true);
+  await f.harness.save(true);
+  assert.equal(f.config().inputMethodSwitch, true);
+  assert.equal(f.config().inputMethodReviews.darwin.wechat, true);
+  assert.equal(f.config().voiceShortcuts.darwin.sogou, "f2");
 });
 
 test("the Permissions tab also saves a newly entered key", async () => {

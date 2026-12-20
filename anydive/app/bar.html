@@ -280,10 +280,24 @@
               <option value="sogou">Sogou Input</option>
               <option value="iflytek">iFlytek Input</option>
               <option value="baidu">Baidu Input</option>
+              <option value="windows">Windows voice typing</option>
               <option value="typeless">Typeless</option>
               <option value="openless">OpenLess (text input)</option>
             </select>
             <p id="inputMethodDetail"></p>
+            <label class="row" id="inputMethodSwitchRow">
+              Switch to this input method automatically on macOS
+              <input type="checkbox" id="inputMethodSwitch" checked />
+            </label>
+            <label class="row">
+              Review text before sending
+              <input type="checkbox" id="inputMethodReview" />
+            </label>
+            <p>
+              Saved separately for each input method. Pasted or manually edited
+              text always waits for Send. Captions depend on what the input
+              method writes into this field.
+            </p>
           </div>
           <div id="voiceShortcutRow" hidden>
             <label for="voiceShortcut">Voice shortcut (optional)</label>

@@ -452,6 +452,22 @@ const simplifiedChinese = {
   "Sogou Input": "搜狗输入法",
   "iFlytek Input": "讯飞输入法",
   "Baidu Input": "百度输入法",
+  "Windows voice typing": "Windows 语音键入",
+  "Switch to this input method automatically on macOS":
+    "在 macOS 上自动切换到所选输入法",
+  "Review text before sending": "检查文字后再点击发送",
+  "Saved separately for each input method. Pasted or manually edited text always waits for Send. Captions depend on what the input method writes into this field.":
+    "每个输入法分别保存。粘贴或手动修改的文字需要点击发送。字幕取决于输入法实际写入此框的文字。",
+  "Start {method} voice input in the command field. Captions follow its text; press Send after reviewing. Start voice again for another instruction.":
+    "在指令框开启{method}的语音输入。字幕跟随文字更新，检查后点击发送；下一条指令再次启动语音。",
+  "Choose {method} and configure its voice shortcut below. On macOS, automatic switching uses enabled keyboard input sources. Captions follow the input method; committed text sends after a 1.2-second pause. Start voice again for another instruction.":
+    "选择{method}并在下方填写它的语音快捷键。macOS 可自动切换到已启用的输入法。字幕跟随输入法更新，正式上屏的文字稳定 1.2 秒后发送；下一条指令再次启动语音。",
+  "Start {method} voice input from its menu or shortcut, then return here before speaking. Captions update as text arrives; committed text sends after a 1.2-second pause.":
+    "从菜单或快捷键开启{method}的语音输入，说话前回到此框。字幕跟随文字更新，正式上屏后稳定 1.2 秒发送。",
+  "Enable {method} in macOS Keyboard → Input Sources, then try again.":
+    "请先在 macOS“键盘 → 输入法”中添加并启用{method}，再重新开始。",
+  "Could not switch input method. Select it in the macOS menu bar, or disable automatic switching in AnyDive Settings.":
+    "无法切换输入法。请在 macOS 菜单栏手动选择，或在 AnyDive 设置中关闭自动切换。",
   "Switch to {method}, then use its voice shortcut in the command field. Voice availability depends on your installed version and OS. AnyDive does not start this input method automatically.":
     "切换到{method}，在指令框中按该输入法的语音快捷键。语音功能取决于已安装的版本和操作系统。AnyDive 不会自动启动该输入法。",
   "Use {method}’s voice shortcut here. Review the text, then send.":

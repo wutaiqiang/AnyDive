@@ -25,6 +25,9 @@ const fs = require("node:fs");
 const {
   voiceInput,
   inputMethod,
+  inputMethodName,
+  inputMethodReview,
+  inputMethodReviews,
   voiceShortcuts,
   dictationShortcut,
 } = require("./voice-input");
@@ -401,7 +404,14 @@ function settings() {
     macSpeechOnline: config.macSpeechOnline === true,
     ...require("./openless-settings").openlessSettings(config),
     inputMethod: inputMethod(config.inputMethod),
-    voiceShortcuts: voiceShortcuts(config.voiceShortcuts?.[process.platform]),
+    inputMethodSwitch: config.inputMethodSwitch !== false,
+    inputMethodReviews: inputMethodReviews(
+      config.inputMethodReviews?.[process.platform],
+    ),
+    voiceShortcuts: voiceShortcuts(
+      config.voiceShortcuts?.[process.platform],
+      process.platform,
+    ),
     voiceHotkey: config.voiceHotkey ?? "ctrl+alt+space",
     voiceHotkeyError,
     speakReplies: config.speakReplies === true,
@@ -1600,6 +1610,10 @@ ipcMain.handle("dictation", (event, action, token, text) => {
   if (action === "commit") {
     if (
       mode !== "input-method" ||
+      inputMethodReview(
+        inputMethod(config.inputMethod),
+        config.inputMethodReviews?.[process.platform],
+      ) ||
       token !== listeningDictation ||
       token !== epoch ||
       !bar.isFocused() ||
@@ -1651,17 +1665,46 @@ ipcMain.handle("dictation", (event, action, token, text) => {
       // An absent native menu can use the explicitly configured shortcut.
     }
   }
-  const shortcut = dictationShortcut(config, process.platform);
-  if (!shortcut) return false;
-  if (shortcut === voiceHotkey.value)
-    throw Error(
-      "Use different shortcuts for AnyDive and the input method to avoid triggering a loop.",
-    );
-  if (mac && !systemPreferences.isTrustedAccessibilityClient(false))
-    throw Error(
-      "Allow Accessibility before using a configured voice shortcut.",
-    );
-  return Promise.resolve(driver.press(shortcut)).then(() => true);
+  const trigger = () => {
+    if (
+      token !== epoch ||
+      (mode === "input-method" && listeningDictation !== token) ||
+      !bar.isFocused() ||
+      !bar.webContents.isFocused()
+    )
+      throw Error(
+        "Dictation was cancelled. Focus the command field and try again.",
+      );
+    const shortcut = dictationShortcut(config, process.platform);
+    if (!shortcut) return false;
+    if (shortcut === voiceHotkey.value)
+      throw Error(
+        "Use different shortcuts for AnyDive and the input method to avoid triggering a loop.",
+      );
+    if (mac && !systemPreferences.isTrustedAccessibilityClient(false))
+      throw Error(
+        "Allow Accessibility before using a configured voice shortcut.",
+      );
+    return Promise.resolve(driver.press(shortcut)).then(() => true);
+  };
+  if (mac && mode === "input-method" && config.inputMethodSwitch !== false) {
+    const method = inputMethod(config.inputMethod);
+    const source = require("./mac-input-method").activateInputMethod(method);
+    if (source && !source.available) {
+      listeningDictation = undefined;
+      throw Error(
+        tr(
+          "Enable {method} in macOS Keyboard → Input Sources, then try again.",
+          { method: tr(inputMethodName(method)) },
+        ),
+      );
+    }
+    if (source?.changed) {
+      // Give the OS a turn to attach the newly selected IME to our editor.
+      return new Promise((resolve) => setTimeout(resolve, 150)).then(trigger);
+    }
+  }
+  return trigger();
 });
 async function startStreamingVoice(automatic, source = "macos") {
   if (automatic || voice || busy || dictation) return;

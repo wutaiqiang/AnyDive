@@ -10,6 +10,10 @@ on:
         description: Build desktop installers after validation
         type: boolean
         default: false
+      release_tag:
+        description: Optional internal-voice-* prerelease tag; requires package
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -43,8 +47,20 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: anydive/package-lock.json
+      - name: Validate optional release request
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          PACKAGE_REQUESTED: ${{ inputs.package }}
+        run: |
+          if [ -n "$RELEASE_TAG" ]; then
+            test "$PACKAGE_REQUESTED" = true
+            [[ "$RELEASE_TAG" =~ ^internal-voice-[0-9]{8}\.[0-9]+$ ]]
+          fi
       - run: npm ci
       - run: npm run check
+      - name: Verify public macOS input-source API
+        if: matrix.platform == 'mac'
+        run: node scripts/verify-input-methods.js
       - name: Package macOS
         if: matrix.platform == 'mac' && (github.event_name == 'push' || inputs.package)
         env:
@@ -103,7 +119,7 @@ jobs:
 
   release:
     needs: [desktop, android]
-    if: startsWith(github.ref, 'refs/tags/internal-voice-')
+    if: startsWith(github.ref, 'refs/tags/internal-voice-') || (inputs.package && inputs.release_tag != '')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -117,6 +133,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
+          BUILD_COMMIT: ${{ github.sha }}
         run: |
-          gh release create "$RELEASE_TAG" release-assets/* --verify-tag --prerelease --title "AnyDive 语音适配内测 · $RELEASE_TAG" --notes-file anydive/docs/voice-internal_zh.md
+          gh release create "$RELEASE_TAG" release-assets/* --target "$BUILD_COMMIT" --prerelease --title "AnyDive 语音适配内测 · $RELEASE_TAG" --notes-file anydive/docs/voice-internal_zh.md

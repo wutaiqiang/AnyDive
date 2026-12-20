@@ -1,7 +1,11 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { VoiceHotkey } = require("../app/voice-hotkey");
-const { voiceShortcut, dictationShortcut } = require("../app/voice-input");
+const {
+  voiceShortcut,
+  dictationShortcut,
+  inputMethodReview,
+} = require("../app/voice-input");
 const { saveConfig } = require("../app/providers");
 
 test("voice shortcut parsing accepts supported chords and rejects bare text and app conflicts", () => {
@@ -17,6 +21,58 @@ test("voice shortcut parsing accepts supported chords and rejects bare text and 
     "__proto__+s",
   ])
     assert.throws(() => voiceShortcut(shortcut), /shortcut/);
+});
+
+test("Windows voice typing defaults to Win+H only on Windows and can be disabled", () => {
+  const config = { voiceInput: "input-method", inputMethod: "windows" };
+  assert.equal(dictationShortcut(config, "win32"), "meta+h");
+  assert.equal(dictationShortcut(config, "darwin"), "");
+  assert.equal(
+    dictationShortcut(
+      { ...config, voiceShortcuts: { win32: { windows: "" } } },
+      "win32",
+    ),
+    "",
+  );
+});
+
+test("review modes persist independently per input method and OS", () => {
+  const form = {
+    provider: "custom",
+    model: "vision",
+    baseUrl: "https://example.com/v1",
+    preferences: "",
+    inputMethodReviews: { wechat: true, sogou: false, typeless: false },
+  };
+  const mac = saveConfig({}, form, {}, {}, "darwin");
+  const windows = saveConfig(
+    mac,
+    { ...form, inputMethodReviews: { wechat: false, sogou: true } },
+    {},
+    {},
+    "win32",
+  );
+  assert.equal(
+    inputMethodReview("wechat", windows.inputMethodReviews.darwin),
+    true,
+  );
+  assert.equal(
+    inputMethodReview("sogou", windows.inputMethodReviews.darwin),
+    false,
+  );
+  assert.equal(
+    inputMethodReview("sogou", windows.inputMethodReviews.win32),
+    true,
+  );
+  assert.equal(
+    inputMethodReview("wechat", windows.inputMethodReviews.win32),
+    false,
+  );
+  assert.equal(
+    inputMethodReview("typeless", windows.inputMethodReviews.darwin),
+    true,
+  );
+  assert.equal(inputMethodReview("openless"), true);
 });
 
 test("changing the global hotkey keeps the old binding when another app owns the new one", () => {

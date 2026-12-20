@@ -12,6 +12,8 @@ function desktop(
   speechReady = Promise.resolve({ onDevice: true }),
 ) {
   const calls = [];
+  const switchTimers = [];
+  let inputSource = { available: true, changed: false };
   const events = [],
     transcripts = [],
     speech = [];
@@ -22,6 +24,12 @@ function desktop(
   const mainRequire = createRequire(require.resolve("../app/main"));
   const providers = mainRequire("./providers");
   const stubs = {
+    "./mac-input-method": {
+      activateInputMethod: (method) => {
+        calls.push("input-method:" + method);
+        return inputSource;
+      },
+    },
     "node:fs": {
       ...fs,
       writeFileSync: (path, data) => writes.push(JSON.parse(data)),
@@ -96,7 +104,10 @@ function desktop(
     Buffer,
     performance,
     console,
-    setTimeout: () => 1,
+    setTimeout: (fn, ms) => {
+      if (ms === 150) switchTimers.push(fn);
+      return 1;
+    },
     clearTimeout() {},
     clearInterval() {},
   });
@@ -112,6 +123,7 @@ function desktop(
       nativeIdle() { busy = false; live = null; },
       callbacks() { return dictation?.cb; },
       setBusy() { busy = true; },
+      setConfig(prefs) { Object.assign(config, prefs); },
       drain: () => dictation?.serial,
       state: () => ({busy, voice, epoch}),
     };
@@ -151,6 +163,12 @@ function desktop(
   );
   const sender = { sender: contents, senderFrame: contents.mainFrame };
   return {
+    inputSource: (value) => {
+      inputSource = value;
+    },
+    finishSwitch: () => {
+      for (const fn of switchTimers.splice(0)) fn();
+    },
     calls,
     events,
     transcripts,
@@ -388,4 +406,47 @@ test("an explicitly disarmed IME token cannot execute after focus returns", () =
   f.request("start", prepared.token);
   assert.equal(f.request("cancel", prepared.token), true);
   assert.equal(f.commit(prepared.token, "迟到指令"), false);
+});
+
+test("Mac switches the selected IME before triggering its configured voice shortcut", async () => {
+  const f = desktop("input-method", true, "ctrl+shift+s");
+  const prepared = f.request("prepare");
+  await f.request("start", prepared.token);
+  assert.ok(
+    f.calls.indexOf("input-method:wechat") <
+      f.calls.indexOf("shortcut:ctrl+shift+s"),
+  );
+  f.harness.stop();
+});
+
+test("unavailable input methods and cancellation during keyboard switching send no voice shortcut", async () => {
+  const missing = desktop("input-method", true, "ctrl+shift+s");
+  missing.inputSource({ available: false });
+  const first = missing.request("prepare");
+  assert.throws(() => missing.request("start", first.token), /Enable/);
+  assert.equal(missing.commit(first.token, "旧文字"), false);
+  assert.equal(
+    missing.calls.some((s) => s.startsWith("shortcut:")),
+    false,
+  );
+
+  const f = desktop("input-method", true, "ctrl+shift+s");
+  f.inputSource({ available: true, changed: true });
+  const prepared = f.request("prepare");
+  const started = f.request("start", prepared.token);
+  f.request("cancel", prepared.token);
+  f.finishSwitch();
+  await assert.rejects(started, /cancelled/);
+  assert.equal(
+    f.calls.some((s) => s.startsWith("shortcut:")),
+    false,
+  );
+});
+
+test("an input method configured for review cannot auto-commit through IPC", () => {
+  const f = desktop("input-method");
+  f.harness.setConfig({ inputMethodReviews: { darwin: { wechat: true } } });
+  const prepared = f.request("prepare");
+  f.request("start", prepared.token);
+  assert.equal(f.commit(prepared.token, "等待用户发送"), false);
 });

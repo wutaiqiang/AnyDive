@@ -331,13 +331,25 @@ function speechHint() {
 }
 $("speechModel").onchange = speechHint;
 let voiceShortcutDrafts = {};
+let inputMethodReviewDrafts = {};
 const voiceShortcutId = () =>
   $("voiceInput").value === "macos"
     ? "macos"
     : inputMethod($("inputMethod").value);
 function loadVoiceShortcut() {
   $("voiceShortcut").value = voiceShortcutDrafts[voiceShortcutId()] || "";
+  const method = inputMethod($("inputMethod").value);
+  $("inputMethodReview").checked = inputMethodReview(
+    method,
+    inputMethodReviewDrafts,
+  );
+  $("inputMethodReview").disabled = ["typeless", "openless"].includes(method);
 }
+$("inputMethodReview").onchange = () => {
+  inputMethodReviewDrafts[inputMethod($("inputMethod").value)] =
+    $("inputMethodReview").checked;
+  refreshVoice();
+};
 $("voiceShortcut").oninput = () => {
   voiceShortcutDrafts[voiceShortcutId()] = $("voiceShortcut").value.trim();
 };
@@ -360,10 +372,15 @@ function refreshVoice() {
   $("macSpeechRow").hidden = !native;
   $("openlessRow").hidden = !openless;
   $("inputMethodRow").hidden = $("voiceInput").value !== "input-method";
+  $("inputMethodSwitchRow").hidden =
+    prefs?.platform !== "darwin" ||
+    !["wechat", "sogou", "iflytek", "baidu"].includes($("inputMethod").value);
   $("inputMethodDetail").textContent = tr(
     ["typeless", "openless"].includes($("inputMethod").value)
       ? "Use {method} to insert text into the command field. Pasted results appear in captions for review; press Send to run. For OpenLess streaming captions and continuous listening, choose OpenLess streaming speech above."
-      : "Switch to {method} and configure its voice shortcut below. AnyDive shows captions as the input method writes text, then sends committed text after a 1.2-second pause. Partial captions depend on the input method. Listening ends when focus leaves the command field; start voice again for another instruction.",
+      : $("inputMethodReview").checked
+        ? "Start {method} voice input in the command field. Captions follow its text; press Send after reviewing. Start voice again for another instruction."
+        : "Choose {method} and configure its voice shortcut below. On macOS, automatic switching uses enabled keyboard input sources. Captions follow the input method; committed text sends after a 1.2-second pause. Start voice again for another instruction.",
     { method: tr(inputMethodName($("inputMethod").value)) },
   );
   $("voiceInputDetail").textContent = tr(
@@ -928,6 +945,12 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
       : "Enter the pairing code shown in OpenLess.",
   );
   $("inputMethod").value = inputMethod(prefs.inputMethod);
+  $("inputMethod").querySelector('[value="windows"]').hidden =
+    prefs.platform !== "win32";
+  if (prefs.platform !== "win32" && $("inputMethod").value === "windows")
+    $("inputMethod").value = "system";
+  $("inputMethodSwitch").checked = prefs.inputMethodSwitch !== false;
+  inputMethodReviewDrafts = { ...prefs.inputMethodReviews };
   voiceShortcutDrafts = { ...prefs.voiceShortcuts };
   loadVoiceShortcut();
   $("voiceHotkey").value = prefs.voiceHotkey ?? "ctrl+alt+space";
@@ -1143,6 +1166,8 @@ async function save(listen, permissionsOnly = false) {
       openlessPin: $("openlessPin").value,
       openlessForget: $("openlessForget").checked,
       inputMethod: $("inputMethod").value,
+      inputMethodSwitch: $("inputMethodSwitch").checked,
+      inputMethodReviews: inputMethodReviewDrafts,
       voiceShortcuts: voiceShortcutDrafts,
       voiceHotkey: $("voiceHotkey").value.trim(),
       realtimeSpeech: $("realtimeSpeech").checked,

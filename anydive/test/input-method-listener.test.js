@@ -166,3 +166,54 @@ test("IME candidate Return and trigger shortcuts do not cancel the listening ses
   f.tick(1200);
   assert.deepEqual(f.finals, ["候选词"]);
 });
+
+test("an IME ending composition before its candidate Return still submits once", (t) => {
+  const f = fixture(t);
+  f.emit("compositionstart");
+  f.text("确认后的候选词");
+  f.emit("compositionend");
+  f.emit("keydown", { key: "Enter", isComposing: false });
+  f.tick(0);
+  f.tick(1200);
+  assert.deepEqual(f.finals, ["确认后的候选词"]);
+});
+
+test("input-event-only composition stays provisional until an actual commit", (t) => {
+  const f = fixture(t);
+  f.input.value = "打开白";
+  f.emit("input", { inputType: "insertCompositionText", isComposing: true });
+  f.tick(5000);
+  f.input.value = "打开百度";
+  f.emit("input", { inputType: "insertCompositionText" });
+  f.tick(5000);
+  assert.deepEqual(f.finals, []);
+  assert.deepEqual(f.captions, ["打开白", "打开百度"]);
+  f.emit("input", { inputType: "insertFromComposition", isComposing: false });
+  f.tick(1200);
+  assert.deepEqual(f.finals, ["打开百度"]);
+});
+
+test("whole-sentence pasted output becomes a caption for review and cancels a pending auto-send", (t) => {
+  const f = fixture(t);
+  f.text("旧的中间结果");
+  f.tick(1000);
+  f.input.value = "整句识别结果";
+  // Some text insertion tools omit beforeinput.
+  f.emit("input", { inputType: "insertFromPaste" });
+  f.tick(1200);
+  assert.deepEqual(f.finals, []);
+  assert.deepEqual(f.review, ["整句识别结果"]);
+  assert.equal(f.captions.at(-1), "整句识别结果");
+});
+
+test("key-injected text still has captions but requires explicit review", (t) => {
+  const f = fixture(t);
+  for (const key of ["h", "i"]) {
+    f.emit("keydown", { key });
+    f.text(f.input.value + key);
+  }
+  f.tick(1200);
+  assert.deepEqual(f.captions, ["h", "hi"]);
+  assert.deepEqual(f.finals, []);
+  assert.deepEqual(f.review, ["hi"]);
+});

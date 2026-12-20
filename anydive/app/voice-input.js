@@ -10,6 +10,7 @@ const inputMethodNames = {
   sogou: "Sogou Input",
   iflytek: "iFlytek Input",
   baidu: "Baidu Input",
+  windows: "Windows voice typing",
   typeless: "Typeless",
   openless: "OpenLess (text input)",
 };
@@ -53,11 +54,14 @@ function voiceShortcut(value) {
     throw Error("This shortcut is reserved for the AnyDive command bar.");
   return shortcut;
 }
-function voiceShortcuts(values = {}) {
+function voiceShortcuts(values = {}, platform) {
   return Object.fromEntries(
     ["macos", ...Object.keys(inputMethodNames)].map((id) => [
       id,
-      voiceShortcut(values[id]),
+      voiceShortcut(
+        values[id] ??
+          (id === "windows" && platform === "win32" ? "meta+h" : ""),
+      ),
     ]),
   );
 }
@@ -66,7 +70,21 @@ function dictationShortcut(config, platform) {
     voiceInput(config.voiceInput, platform) === "macos"
       ? "macos"
       : inputMethod(config.inputMethod);
-  return voiceShortcut(config.voiceShortcuts?.[platform]?.[method]);
+  return voiceShortcut(
+    config.voiceShortcuts?.[platform]?.[method] ??
+      (method === "windows" && platform === "win32" ? "meta+h" : ""),
+  );
+}
+function inputMethodReview(method, values = {}) {
+  return ["typeless", "openless"].includes(method) || values[method] === true;
+}
+function inputMethodReviews(values = {}) {
+  return Object.fromEntries(
+    Object.keys(inputMethodNames).map((method) => [
+      method,
+      inputMethodReview(method, values),
+    ]),
+  );
 }
 
 // An IME can commit text and submit a form with the same Return key. Keep the
@@ -126,25 +144,33 @@ class InputMethodListener {
     input.addEventListener("compositionend", () => {
       if (!this.active) return;
       this.composing = false;
+      this.settling = true;
       const generation = this.generation;
       clearTimeout(this.commitTimer);
       this.commitTimer = setTimeout(() => {
-        if (this.active && generation === this.generation) this.changed();
+        if (this.active && generation === this.generation) {
+          this.settling = false;
+          this.changed();
+        }
       }, 0);
     });
-    input.addEventListener("input", () => this.changed());
+    input.addEventListener("input", (event) => this.changed(event));
     input.addEventListener("beforeinput", (event) => {
-      if (
-        /Drop|history/.test(event.inputType || "") ||
-        (!this.review && /Paste/.test(event.inputType || ""))
-      )
-        this.stop("editing");
+      if (/Drop|history/.test(event.inputType || "")) this.stop("editing");
+      else if (/Paste/.test(event.inputType || "")) this.requireReview();
     });
     input.addEventListener("keydown", (event) => {
-      if (this.composing || event.isComposing || event.keyCode === 229) return;
       if (
-        event.key === "Escape" ||
-        event.key === "Enter" ||
+        this.composing ||
+        this.inputComposing ||
+        this.settling ||
+        event.isComposing ||
+        event.keyCode === 229
+      )
+        return;
+      if (event.key === "Escape" || event.key === "Enter")
+        return this.stop("editing");
+      if (
         event.key === "Backspace" ||
         event.key === "Delete" ||
         (event.key?.length === 1 &&
@@ -152,7 +178,7 @@ class InputMethodListener {
           !event.metaKey &&
           !event.altKey)
       )
-        this.stop("editing");
+        this.requireReview();
     });
     input.addEventListener("blur", () => {
       if (!this.active) return;
@@ -173,7 +199,7 @@ class InputMethodListener {
   start({ review = false, activationGraceMs = 0 } = {}) {
     this.stop();
     this.active = true;
-    this.composing = false;
+    this.composing = this.inputComposing = this.settling = false;
     this.received = false;
     this.review = review;
     this.activationGraceMs = activationGraceMs;
@@ -184,21 +210,36 @@ class InputMethodListener {
     this.snapshot = text;
     this.cb.caption(text);
   }
-  changed() {
+  requireReview() {
+    if (!this.active) return;
+    clearTimeout(this.timer);
+    if (!this.review) {
+      this.review = true;
+      this.cb.reviewing?.();
+    }
+  }
+  changed(event) {
     if (!this.active) return;
     if (this.input.ownerDocument.activeElement !== this.input)
       return this.stop("focus");
+    if (/Paste/.test(event?.inputType || "")) this.requireReview();
+    if (/Drop|history/.test(event?.inputType || ""))
+      return this.stop("editing");
+    this.inputComposing =
+      event?.isComposing === true ||
+      event?.inputType === "insertCompositionText";
     clearTimeout(this.activationTimer);
     if (this.input.value) this.received = true;
     clearTimeout(this.timer);
     this.preview(this.input.value);
-    if (this.composing || !this.snapshot.trim()) return;
+    if (this.composing || this.inputComposing || !this.snapshot.trim()) return;
     const generation = this.generation,
       text = this.snapshot;
     this.timer = setTimeout(() => {
       if (
         !this.active ||
         this.composing ||
+        this.inputComposing ||
         generation !== this.generation ||
         this.input.ownerDocument.activeElement !== this.input ||
         this.input.value !== text
@@ -225,6 +266,8 @@ if (typeof module !== "undefined")
     voiceInput,
     inputMethod,
     inputMethodName,
+    inputMethodReview,
+    inputMethodReviews,
     voiceShortcut,
     voiceShortcuts,
     dictationShortcut,

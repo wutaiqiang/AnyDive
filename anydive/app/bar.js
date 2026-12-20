@@ -28,6 +28,9 @@ const imeListener = new InputMethodListener(input, {
     status(tr("Text received. Review it and press Send."));
     refresh();
   },
+  reviewing() {
+    status(tr("Text received. Review it and press Send."));
+  },
   stopped(reason) {
     cancelInputMethod();
     externalInput = false;
@@ -265,7 +268,10 @@ async function beginDictation() {
     // Chromium must publish the editable first responder before AppKit starts.
     await new Promise(requestAnimationFrame);
     if (requested !== version || !$("settings").hidden) return;
-    const review = ["typeless", "openless"].includes(prefs.inputMethod);
+    const review = inputMethodReview(
+      prefs.inputMethod,
+      prefs.inputMethodReviews,
+    );
     imeListener.start({ review, activationGraceMs: 15000 });
     const started = await anydive.invoke("dictation", "start", prepared.token);
     if (requested !== version || !externalInput) return;
@@ -275,13 +281,13 @@ async function beginDictation() {
           ? "Start {method} here. Received text appears in captions for review; press Send when it is ready."
           : started
             ? "Listening to {method}. Captions update here; committed text sends after a 1.2-second pause. Start voice again for the next instruction."
-            : "Use {method}’s voice shortcut here. Captions update as text arrives; committed text sends after a 1.2-second pause.",
+            : "Start {method} voice input from its menu or shortcut, then return here before speaking. Captions update as text arrives; committed text sends after a 1.2-second pause.",
         { method: tr(inputMethodName(prefs.inputMethod)) },
       ),
     );
   } catch (error) {
     imeListener.stop();
-    externalInput = false;
+    cancelInputMethod();
     fail(error);
   } finally {
     startingDictation = false;
