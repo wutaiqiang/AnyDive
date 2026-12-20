@@ -349,6 +349,12 @@ const simplifiedChinese = {
   "Voice output": "语音输出",
   "Read replies and questions aloud": "朗读回复和追问",
   "Read task results aloud": "朗读任务结果",
+  "Read model questions aloud": "朗读模型的追问",
+  "Paused for your input · Continuing after the pointer settles":
+    "已挂起 · 等你操作完，停稳后继续",
+  "Continuing · Checking the current screen": "正在继续 · 重新检查当前画面",
+  "Only questions awaiting your answer are read aloud. Task results stay on screen. Voice input keeps listening between tasks until you stop it.":
+    "只朗读需要你回答的问题，任务结果仅在界面显示。开启录音后持续监听，任务结束不关麦，直到你主动停止。",
   "Questions are read automatically while voice input is active.":
     "开启语音输入后，会自动朗读模型的追问。",
   "Reading voice": "朗读声音",

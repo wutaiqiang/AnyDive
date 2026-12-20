@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 Object.defineProperty(process, "platform", { value: "darwin" });
 let front = 41;
 const delivered = [];
+const taps = [];
 const functions = {
   objc_getClass: (name) => name,
   sel_registerName: (name) => name,
@@ -25,7 +26,10 @@ const functions = {
     delivered.push([pid, e.key, e.down]);
     if (e.down) front = 42;
   },
-  CGEventPost: (_, e) => delivered.push(["global", e.key, e.down]),
+  CGEventPost: (tap, e) => {
+    taps.push(tap);
+    delivered.push(["global", e.key, e.down]);
+  },
   CFRelease() {},
 };
 const koffi = require.resolve("koffi");
@@ -85,4 +89,9 @@ test("Mac shortcuts and modified Escape keep their normal system route", () => {
     ["global", 53, false],
     ["global", 56, false],
   ]);
+  assert(taps.length > 0);
+  assert(
+    taps.every((tap) => tap === 1),
+    "Generated keys must bypass the physical HID event state",
+  );
 });

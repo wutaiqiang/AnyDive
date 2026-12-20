@@ -1215,6 +1215,46 @@ test("Autonomous Pilot detects physical takeover between Tab and Enter", async (
   }
 });
 
+test("an enabled input hold resumes with a new screen and a partial receipt, never the old suffix", async () => {
+  const f = setup([
+    batch(1, "press tab\npress enter"),
+    batch(2, 'done "continued"'),
+  ]);
+  let typing = false,
+    paused;
+  const waiting = new Promise((resolve) => {
+    paused = resolve;
+  });
+  let resume;
+  f.ctx.taken = () => typing && "Paused · Keyboard input detected";
+  f.ctx.driver.press = (key) => {
+    f.ctx.events.push(key);
+    typing = true;
+  };
+  f.pilot.env.waitForInputResume = async () => {
+    paused();
+    await new Promise((resolve) => {
+      resume = resolve;
+    });
+    typing = false;
+  };
+  const running = f.pilot.ask("continue the original task");
+  await waiting;
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(f.ctx.events, ["tab"]);
+  resume();
+  await running;
+  assert.equal(f.frames(), 2);
+  assert.equal(f.requests.length, 2);
+  assert.deepEqual(f.ctx.events, ["tab"]);
+  assert.equal(f.pilot.progress, 1);
+  assert.equal(f.pilot.log[0].completed, 1);
+  assert.equal(f.pilot.log[0].remaining, 1);
+  assert.match(f.pilot.log[0].error, /Remaining steps were skipped/);
+  assert.deepEqual(f.messages, ["continued"]);
+  assert.deepEqual(f.errors, []);
+});
+
 test("a posted macOS move can finish late, but never masks takeover or cancellation", async () => {
   for (const event of [
     "arrival",

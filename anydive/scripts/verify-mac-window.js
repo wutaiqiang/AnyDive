@@ -37,6 +37,12 @@ async function until(test) {
 app.whenReady().then(async () => {
   try {
     const native = require(path.join(root, "native"));
+    if (
+      !Number.isFinite(native.pointerActivity()) ||
+      !Number.isFinite(native.inputActivity()) ||
+      typeof native.inputHeld() !== "boolean"
+    )
+      throw Error("Native physical input observation is unavailable");
     execFileSync("/usr/bin/open", ["-a", "Finder"], { timeout: 5000 });
     await until(() => native.active() > 0);
     const previous = native.active();
@@ -130,6 +136,7 @@ app.whenReady().then(async () => {
         rendererDragMovesNativeWindow: true,
         controlsRemainClickable: true,
         externalAppFocusRestored: true,
+        physicalInputQueries: true,
       }),
     );
     clearTimeout(timeout);

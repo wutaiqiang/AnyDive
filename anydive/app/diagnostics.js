@@ -32,6 +32,8 @@ const enums = {
     "deepseek.js",
     "commands.js",
     "web-address.js",
+    "input-guard.js",
+    "input-idle.js",
   ],
   provider: [
     "api",
@@ -125,6 +127,8 @@ const enums = {
     "OperationError",
   ],
   reason: [
+    "task-error",
+    "user-input",
     "preview",
     "silence",
     "segment-limit",
@@ -254,6 +258,7 @@ const events = new Set([
   "voice-stop",
   "voice-caption",
   "voice-final",
+  "voice-listening",
   "voice-segment",
   "voice-playback",
   "question",

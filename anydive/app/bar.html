@@ -441,19 +441,25 @@
           </div>
           <div id="voiceOutputRow">
             <h3>Voice output</h3>
-            <label class="row"
+            <label class="row" id="speakResultsRow"
               ><span>Read task results aloud</span
               ><input type="checkbox" id="speakReplies"
             /></label>
+            <label class="row" id="speakQuestionsRow" hidden
+              ><span>Read model questions aloud</span
+              ><input type="checkbox" id="speakQuestions" checked
+            /></label>
             <p id="voiceQuestionNote">
-              Questions are read automatically while voice input is active.
+              Only questions awaiting your answer are read aloud. Task results
+              stay on screen. Voice input keeps listening between tasks until
+              you stop it.
             </p>
             <div id="voiceOutputOptions" hidden>
               <input type="hidden" id="voiceOutput" value="system" />
               <p>Mac system voice</p>
               <p>
-                System voice reads the reply aloud, then listening resumes
-                automatically.
+                The microphone pauses during playback and resumes automatically.
+                Use Stop reading aloud to answer sooner.
               </p>
             </div>
           </div>

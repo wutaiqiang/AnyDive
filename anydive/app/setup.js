@@ -793,9 +793,12 @@ $("inputMethod").onchange = () => {
   refreshVoice();
 };
 $("speakReplies").onchange = () => refreshVoice();
+$("speakQuestions").onchange = () => refreshVoice();
 function refreshVoice() {
-  $("voiceOutputOptions").hidden =
-    !$("speakReplies").checked || prefs.platform !== "darwin";
+  const mac = prefs.platform === "darwin";
+  $("speakResultsRow").hidden = mac;
+  $("speakQuestionsRow").hidden = !mac;
+  $("voiceOutputOptions").hidden = !mac || !$("speakQuestions").checked;
   const mode = $("voiceInput").value;
   $("voiceQuestionNote").hidden =
     prefs.platform !== "darwin" || mode !== "macos";
@@ -1370,6 +1373,7 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
   }
   $("speechModel").value = prefs.speechModel;
   $("speakReplies").checked = prefs.speakReplies === true;
+  $("speakQuestions").checked = prefs.speakQuestions !== false;
   $("voiceOutput").value = "system";
   $("voiceOutput").hidden = prefs.platform !== "darwin";
   loadLanguages();
@@ -1589,7 +1593,9 @@ function voiceValues() {
     localVoice: $("localVoice").checked,
     realtimeSpeech: $("realtimeSpeech").checked,
     speechModel: $("speechModel").value,
-    speakReplies: $("speakReplies").checked,
+    ...(prefs.platform === "darwin"
+      ? { speakQuestions: $("speakQuestions").checked }
+      : { speakReplies: $("speakReplies").checked }),
     voiceOutput: $("voiceOutput").value,
     autoListen: $("autoListen").checked,
   };

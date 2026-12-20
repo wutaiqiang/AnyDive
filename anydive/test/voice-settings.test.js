@@ -80,6 +80,33 @@ test("voice preferences survive a model-free restart without changing keys or mo
   assert.deepEqual(config, before);
 });
 
+test("question narration defaults on independently of legacy result reading and survives restart", () => {
+  for (const speakReplies of [false, true]) {
+    const config = { speakReplies, provider: "deepseek" };
+    const first = saveVoiceSettings(config, {}, {}, "darwin");
+    assert.equal(first.speakQuestions, true);
+    const saved = saveVoiceSettings(
+      first,
+      { speakQuestions: false },
+      {},
+      "darwin",
+    );
+    const restarted = saveVoiceSettings(
+      JSON.parse(JSON.stringify(saved)),
+      {},
+      {},
+      "darwin",
+    );
+    assert.equal(restarted.speakQuestions, false);
+    assert.equal(restarted.speakReplies, speakReplies);
+    assert.equal(config.speakQuestions, undefined);
+  }
+  assert.equal(
+    saveVoiceSettings({}, {}, {}, "win32").speakQuestions,
+    undefined,
+  );
+});
+
 test("language migration preserves explicit choices and defaults Chinese installations to Mandarin", () => {
   assert.equal(macSpeechLanguage({}), "zh-CN");
   assert.equal(

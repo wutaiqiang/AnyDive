@@ -15,6 +15,11 @@ function desktop(
   const blockedHotkeys = new Set();
   const switchTimers = [];
   let inputSource = { available: true, changed: false };
+  let idleRequest;
+  const driver = {
+    press: (value) => calls.push("shortcut:" + value),
+    typing: () => false,
+  };
   const events = [],
     transcripts = [],
     speech = [];
@@ -68,7 +73,18 @@ function desktop(
         isTrustedAccessibilityClient: () => true,
       },
     },
-    "./native": { press: (value) => calls.push("shortcut:" + value) },
+    "./native": driver,
+    "./input-idle": {
+      waitForInputIdle: (options) =>
+        new Promise((resolve, reject) => {
+          idleRequest = { ...options, resolve };
+          options.signal.addEventListener(
+            "abort",
+            () => reject(options.signal.reason),
+            { once: true },
+          );
+        }),
+    },
     "./linux": { linux: () => ({}) },
     "./controls/platform": { platformAccess: () => ({ close() {} }) },
     "./controls/review": { reviewing: () => false },
@@ -118,6 +134,8 @@ function desktop(
     process: { platform: "darwin", argv: [], env: {}, on() {} },
     __dirname: require("node:path").dirname(require.resolve("../app/main")),
     Buffer,
+    AbortController,
+    AbortSignal,
     performance,
     console,
     setTimeout: (fn, ms) => {
@@ -135,7 +153,7 @@ function desktop(
         bar = window; live = client; config = {voiceInput: selected, inputMethod: "wechat", voiceShortcuts: {darwin: {wechat: shortcut, macos: shortcut}}};
         busy = true;
       },
-      stop, askUser, submit, act,
+      stop, endTask, askUser, submit, act, connect, holdForInput,
       hotkey: () => voiceHotkey.value,
       questions, narrator,
       nativeIdle() { busy = false; live = null; },
@@ -190,6 +208,8 @@ function desktop(
       for (const fn of switchTimers.splice(0)) fn();
     },
     calls,
+    driver,
+    idle: () => idleRequest,
     blockedHotkeys,
     events,
     transcripts,
@@ -601,6 +621,163 @@ test("a spoken answer resumes the pending question without restarting the model 
   assert.equal(f.harness.state().busy, true);
   assert.deepEqual(f.transcripts, []);
   f.harness.stop();
+});
+
+test("Mac speaks only pending model questions, even when old result narration was enabled", async () => {
+  const f = desktop("macos");
+  f.harness.nativeIdle();
+  f.harness.setConfig({ provider: "deepseek", speakReplies: true });
+  await f.providerVoice();
+  const spoken = [];
+  f.harness.narrator.say = async (text) => spoken.push(text);
+  const client = f.harness.connect("test-key");
+  client.done("Opened the website");
+  await new Promise(setImmediate);
+  assert.deepEqual(spoken, []);
+  assert.equal(f.harness.state().voice, true);
+  const waiting = f.harness.askUser({
+    question: "用哪个浏览器？",
+    options: [],
+  });
+  await new Promise(setImmediate);
+  assert.deepEqual(spoken, ["用哪个浏览器？"]);
+  f.harness.callbacks().final("Safari", {});
+  assert.equal(await waiting, "Safari");
+  client.done("Done");
+  assert.equal(spoken.length, 1);
+  assert.equal(f.harness.state().voice, true);
+  f.harness.stop();
+});
+
+test("a prompt answer cancels queued question narration, and questions can be muted", async () => {
+  for (const muted of [false, true]) {
+    const f = desktop("macos");
+    f.harness.nativeIdle();
+    f.harness.setConfig({ speakQuestions: !muted });
+    await f.providerVoice();
+    f.harness.narrator.say = assert.fail;
+    const waiting = f.harness.askUser({ question: "A 还是 B？", options: [] });
+    if (muted) await new Promise(setImmediate);
+    f.harness.callbacks().begin({ first: true });
+    f.harness.callbacks().final("B", {});
+    assert.equal(await waiting, "B");
+    assert.equal(f.harness.state().voice, true);
+    f.harness.stop();
+  }
+});
+
+test("Mac capture continues after model failure and preview, while explicit stop closes it", async () => {
+  for (const reason of ["task-error", "preview"]) {
+    const f = desktop("macos");
+    f.harness.nativeIdle();
+    f.harness.setConfig({ provider: "deepseek", dryRun: true });
+    await f.providerVoice();
+    const client = f.harness.connect("test-key");
+    if (reason === "task-error") client.error("DeepSeek HTTP 503");
+    else await f.harness.act([{ action: "wait" }], false, true);
+    assert.equal(f.harness.state().voice, true);
+    assert.equal(f.harness.state().busy, false);
+    assert.equal(f.calls.includes("speech:close"), false);
+    assert.equal(
+      f.events.some(([name]) => name === "reset"),
+      false,
+    );
+    for (let i = 0; i < 4; i++) f.audio(Buffer.alloc(960));
+    await f.harness.drain();
+    assert(f.calls.includes("speech:audio"));
+    f.harness.stop();
+    assert.equal(f.harness.state().voice, false);
+    assert.equal(f.calls.filter((value) => value === "speech:close").length, 1);
+  }
+});
+
+test("native recognizer failures still close capture instead of appearing to listen", async () => {
+  const f = desktop("macos");
+  f.harness.nativeIdle();
+  await f.providerVoice();
+  f.speech[0].onEvent({ type: "error", message: "Recognition failed" });
+  assert.equal(f.harness.state().voice, false);
+  assert(f.calls.includes("speech:close"));
+});
+
+test("new speech cancels a mouse hold and interrupts its model turn while keeping capture", async () => {
+  const f = desktop("macos");
+  f.harness.nativeIdle();
+  f.harness.setConfig({ provider: "deepseek" });
+  await f.providerVoice();
+  const client = f.harness.connect("test-key");
+  client.speechStarted = () => false;
+  const turn = new AbortController();
+  client.turn = turn;
+  const before = f.harness.state().epoch;
+  const held = f.harness.holdForInput("Paused · Pointer moved");
+  const rejected = assert.rejects(held, { name: "AbortError" });
+  f.harness.callbacks().begin({ first: true });
+  await rejected;
+  assert.equal(turn.signal.aborted, true);
+  assert(f.harness.state().epoch > before);
+  assert.equal(f.harness.state().voice, true);
+  assert.equal(f.calls.includes("speech:close"), false);
+  f.idle().resolve();
+  await new Promise(setImmediate);
+  assert.equal(f.harness.state().busy, false);
+  f.harness.stop();
+});
+
+test("Mac takeover holds remaining actions and returns progress for a fresh model observation", async () => {
+  for (const cancel of [false, true]) {
+    const f = desktop("macos");
+    f.harness.nativeIdle();
+    f.harness.setConfig({
+      provider: "deepseek",
+      autoVisionProvider: "DeepSeek",
+      dryRun: false,
+    });
+    await f.providerVoice();
+    let dispatched = 0;
+    f.driver.press = () => {
+      dispatched++;
+      f.driver.typing = () => true;
+    };
+    const progress = { completed: 0 };
+    const task = f.harness.act(
+      [
+        { action: "press", text: "primary+l" },
+        { action: "press", text: "enter" },
+      ],
+      false,
+      true,
+      undefined,
+      undefined,
+      progress,
+    );
+    for (let i = 0; i < 30 && !f.idle(); i++)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    assert(f.idle(), "Expected a held task after physical input");
+    assert.equal(dispatched, 1);
+    assert.equal(f.harness.state().voice, true);
+    if (cancel) {
+      const rejected = assert.rejects(task, { name: "AbortError" });
+      await f.harness.submit("停止");
+      await rejected;
+      assert.equal(f.harness.state().voice, false);
+    } else {
+      f.driver.typing = () => false;
+      f.idle().resolve();
+      const receipt = JSON.parse(await task);
+      assert.equal(receipt.completed, 1);
+      assert.equal(receipt.interrupted, true);
+      assert.equal(receipt.uncertainStep, null);
+      assert.match(receipt.instruction, /fresh screenshot/);
+      assert.equal(f.harness.state().voice, true);
+      f.harness.stop();
+    }
+    assert.equal(
+      dispatched,
+      1,
+      "Never replay or continue old coordinates after user input",
+    );
+  }
 });
 test("starting IME input preserves a pending question and cancelling rejects it", async () => {
   const f = desktop("input-method");

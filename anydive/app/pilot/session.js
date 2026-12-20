@@ -413,6 +413,22 @@ class Pilot {
           combined.throwIfAborted();
         } catch (error) {
           await stream.cancel();
+          if (
+            !combined.aborted &&
+            stream.error instanceof Takeover &&
+            env.waitForInputResume
+          ) {
+            this.progress += stream.receipt.completed;
+            stream.receipt.error =
+              "User input interrupted this batch. Remaining steps were skipped. Inspect the new screen and continue without repeating completed input.";
+            trace("interrupted", stream.error);
+            await env.waitForInputResume(stream.error.message, combined);
+            combined.throwIfAborted();
+            this.wire.previous = null;
+            output = undefined;
+            cap.fence();
+            continue;
+          }
           if (!combined.aborted && stream.error instanceof Reobserve) {
             this.progress += stream.receipt.completed;
             stream.receipt.error = stream.error.message;
@@ -626,6 +642,21 @@ class Pilot {
           corrections = 0;
           trace("executed");
         } catch (error) {
+          if (
+            error instanceof Takeover &&
+            !combined.aborted &&
+            env.waitForInputResume
+          ) {
+            receipt.error =
+              "User input interrupted this batch. Remaining steps were skipped. Inspect the new screen and continue without repeating completed input.";
+            trace("interrupted", error);
+            await env.waitForInputResume(error.message, combined);
+            combined.throwIfAborted();
+            cap.fence();
+            this.wire.previous = null;
+            output = undefined;
+            continue;
+          }
           if (error instanceof Reobserve && !combined.aborted) {
             // Preserve partial receipts. Never run the remainder on the new screen.
             receipt.error = error.message;

@@ -43,6 +43,12 @@ function saveVoiceSettings(
     realtimeSpeech: (prefs.realtimeSpeech ?? config.realtimeSpeech) === true,
     speechModel: speechModel(prefs.speechModel ?? config.speechModel),
     speakReplies: (prefs.speakReplies ?? config.speakReplies) === true,
+    ...(platform === "darwin"
+      ? {
+          speakQuestions:
+            (prefs.speakQuestions ?? config.speakQuestions) !== false,
+        }
+      : {}),
     voiceOutput: "system",
     autoListen:
       config.onboarded === true &&

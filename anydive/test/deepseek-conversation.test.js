@@ -13,6 +13,83 @@ const callbacks = {
 };
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
+test("DeepSeek vision keeps its task while input is held and replans from progress on a fresh screen", async () => {
+  const { DeepSeekVision } = require("../app/deepseek");
+  const requests = [];
+  let release,
+    started,
+    frames = 0;
+  const executing = new Promise((resolve) => {
+    started = resolve;
+  });
+  const client = new DeepSeekVision(
+    "test",
+    {
+      ...callbacks,
+      preferences: "",
+      frame: async () => "screen-" + ++frames,
+      act: async () => {
+        started();
+        await new Promise((resolve) => {
+          release = resolve;
+        });
+        return JSON.stringify({
+          interrupted: true,
+          completed: 1,
+          instruction:
+            "Remaining steps skipped. Inspect the current screen and continue the original task.",
+        });
+      },
+    },
+    async (_, options) => {
+      const body = JSON.parse(options.body);
+      requests.push(body);
+      return Response.json({
+        choices: [
+          {
+            message:
+              requests.length === 1
+                ? {
+                    role: "assistant",
+                    content: null,
+                    tool_calls: [
+                      {
+                        id: "action",
+                        type: "function",
+                        function: {
+                          name: "desktop",
+                          arguments: JSON.stringify({
+                            steps: [
+                              { action: "press", text: "primary+l" },
+                              { action: "press", text: "enter" },
+                            ],
+                          }),
+                        },
+                      },
+                    ],
+                  }
+                : { role: "assistant", content: "Done" },
+          },
+        ],
+      });
+    },
+  );
+  const running = client.ask("open the requested site");
+  await executing;
+  assert.equal(requests.length, 1);
+  release();
+  await running;
+  assert.equal(requests.length, 2);
+  const next = requests[1].messages;
+  assert.match(JSON.stringify(next), /open the requested site/);
+  assert.equal(
+    JSON.parse(next.find((m) => m.role === "tool").content).completed,
+    1,
+  );
+  assert.equal(next.at(-1).content.at(-1).image_url.url, "screen-2");
+  client.close();
+});
+
 test("DeepSeek vision resumes a correction with tool results, reasoning fields and a fresh screen", async () => {
   const { DeepSeekVision } = require("../app/deepseek");
   const requests = [],

@@ -117,8 +117,11 @@ function quartz() {
   const count = lib.func(
     "uint32_t CGEventSourceCounterForEventType(int, uint32_t)",
   );
+  const buttonHeld = lib.func("bool CGEventSourceButtonState(int, uint32_t)");
+  const keyHeld = lib.func("bool CGEventSourceKeyState(int, uint16_t)");
+  const physicalKeys = [...new Set(Object.values(keys).map(([code]) => code))];
   const sessionTap = 1;
-  const emit = (e, pid, tap = 0) => {
+  const emit = (e, pid, tap = sessionTap) => {
     try {
       if (pid === undefined) post(tap, e);
       else postToPid(pid, e);
@@ -139,6 +142,16 @@ function quartz() {
     // pointer events enter downstream at the session tap.
     clickCount: () => count(1, 1) + count(1, 3),
     physicalClick: () => Math.min(idle(1, 1), idle(1, 3)) < 0.035,
+    pointerActivity: () =>
+      [5, 6, 7, 27].reduce((n, type) => n + count(1, type), 0),
+    inputActivity: () =>
+      [1, 2, 3, 4, 10, 11, 12, 22, 25, 26].reduce(
+        (n, type) => n + count(1, type),
+        0,
+      ),
+    inputHeld: () =>
+      [0, 1, 2].some((button) => buttonHeld(1, button)) ||
+      physicalKeys.some((key) => keyHeld(1, key)),
     move: (p, dragging = false) =>
       emit(pointer(dragging ? 6 : 5, p, 0), undefined, sessionTap),
     mouseButton: (p, down) =>

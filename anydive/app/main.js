@@ -130,10 +130,12 @@ const {
   pointerMode,
   usesSmartMovement,
   Reobserve,
+  Takeover,
   actionGuard,
   inputReason,
   clickPause,
   watchClicks,
+  watchPhysicalMotion,
   movementPause,
   watchMovement,
   alignWindowsPointer,
@@ -450,6 +452,7 @@ function settings() {
     voiceHotkey: config.voiceHotkey ?? "ctrl+alt+space",
     voiceHotkeyError,
     speakReplies: config.speakReplies === true,
+    speakQuestions: config.speakQuestions !== false,
     voiceOutput: "system",
     customBaseUrl: config.customBaseUrl || "",
     language: languageCode(config.language),
@@ -631,22 +634,27 @@ async function askUser(value, signal) {
   finish("");
   clearTimeout(idleTimer);
   watchEscape();
-  if (config.speakReplies === true || (voice && dictation))
+  if (config.speakQuestions !== false)
     readReply(require("./questions").spoken(value));
   return answer;
 }
 let speechQuietUntil = 0,
   readingSequence = 0;
 function readReply(message) {
+  const pendingQuestion = questions.pending;
+  if (!pendingQuestion) return;
   if (dictation?.active || dictation?.committed || dictation?.pending) return;
   // Keep the capture preroll and in-flight VAD frames: the user may already
   // be starting an answer while the first sentence is being synthesized.
   const reading = ++readingSequence;
   ui("narrating", true);
   void Promise.resolve()
-    .then(() =>
-      reading === readingSequence ? narrator.say(message) : undefined,
-    )
+    .then(() => {
+      if (reading !== readingSequence || questions.pending !== pendingQuestion)
+        return;
+      diagnose("voice-playback", { state: "started", method: "system" });
+      return narrator.say(message);
+    })
     .catch(() => {
       if (reading !== readingSequence) return;
       diagnose("error", { stage: "narrator", state: "failed" });
@@ -658,13 +666,19 @@ function readReply(message) {
       ui("narrating", false);
     });
 }
-function cancel() {
+function stopReading() {
   readingSequence++;
-  questions.cancel();
+  const playing = narrator.speaking;
+  narrator.stop();
+  if (playing) speechQuietUntil = performance.now() + 350;
   ui("narrating", false);
+}
+function cancel() {
+  cancelInputHold();
+  questions.cancel();
+  stopReading();
   preparedDictation = undefined;
   listeningDictation = undefined;
-  narrator.stop();
   guard.reset();
   disarm();
   epoch++;
@@ -699,6 +713,27 @@ function stop(message = "", reason) {
   ui("reset");
   status(message);
 }
+function endTask(message, reason = "task-error") {
+  // Apple capture has its own lifetime. Finishing a model turn must not
+  // discard the microphone or any next sentence that is already arriving.
+  if (
+    !mac ||
+    !voice ||
+    voiceInput(config.voiceInput, process.platform) !== "macos" ||
+    !dictation ||
+    dictation.closed
+  )
+    return stop(message, reason);
+  const previousClient = live;
+  live = null;
+  cancel();
+  previousClient?.close();
+  keys.clear();
+  shortcuts.reset();
+  finish(message);
+  watchEscape();
+  diagnose("voice-listening", { source: "macos", state: "ready", reason });
+}
 function updateTrayMenu() {
   if (!tray) return;
   tray.setContextMenu(
@@ -728,6 +763,7 @@ function listeningTip() {
     : tr("AnyDive · Listening");
 }
 function finish(message) {
+  cancelInputHold();
   if (guard.unverified)
     message = tr("No visible change. Check the result before continuing.");
   guard.reset();
@@ -750,7 +786,62 @@ function finish(message) {
 const cursor = () =>
   driver.hypr ? driver.cursor() : screen.getCursorScreenPoint();
 const takeover = () => inputReason(driver, !autonomous() && bar.isFocused());
-let monitor, waitingInput;
+let monitor, waitingInput, inputHold;
+function cancelInputHold() {
+  const held = inputHold;
+  inputHold = null;
+  held?.controller.abort();
+}
+function holdForInput(reason, signal) {
+  if (inputHold) return inputHold.promise;
+  const token = epoch;
+  const controller = new AbortController();
+  const combined = signal
+    ? AbortSignal.any([signal, controller.signal])
+    : controller.signal;
+  const held = (inputHold = { controller });
+  displayRevision++;
+  disarm();
+  busy = false;
+  ui("busy", false);
+  status(tr("Paused for your input · Continuing after the pointer settles"));
+  diagnose("task", { stage: "action", state: "waiting", reason: "user-input" });
+  held.promise = require("./input-idle")
+    .waitForInputIdle({
+      signal: combined,
+      sample: async () => ({
+        point: await cursor(),
+        activity: driver.inputActivity?.() ?? driver.clickCount?.() ?? 0,
+        held:
+          driver.inputHeld?.() || driver.typing?.() || driver.physicalClick?.(),
+        blocked:
+          showingSettings ||
+          bar.isFocused() ||
+          reviewing() ||
+          !!questions.pending ||
+          !!dictation?.pending,
+      }),
+    })
+    .then(() => {
+      combined.throwIfAborted();
+      if (token !== epoch) throw Error("Cancelled");
+      if (inputHold !== held) throw Error("Cancelled");
+      inputHold = null;
+      displayRevision++;
+      busy = true;
+      ui("busy", true);
+      status(tr("Continuing · Checking the current screen"));
+      diagnose("task", {
+        stage: "action",
+        state: "ready",
+        reason: "user-input",
+      });
+    })
+    .finally(() => {
+      if (inputHold === held) inputHold = null;
+    });
+  return held.promise;
+}
 function disarm() {
   clearInterval(monitor);
   monitor = null;
@@ -760,11 +851,13 @@ function disarm() {
 }
 function arm() {
   disarm();
+  if (inputHold) return;
   const mode = pointerMode(config.pointerMode);
   const moved = watchMovement(mode);
   // Carry the same click baseline into execution, even if the reply
   // arrives before the first timer tick.
   const clicks = watchClicks(driver);
+  const physicalMotion = mac ? watchPhysicalMotion(driver) : undefined;
   waitingInput = {
     motion: usesSmartMovement(mode) ? moved : undefined,
     clicks,
@@ -799,8 +892,18 @@ function arm() {
       const reason =
         (clicks?.changed() && clickPause) ||
         (performance.now() - armed >= 40 && takeover()) ||
-        (moved(current) && movementPause);
+        (moved(current) &&
+          (!physicalMotion || physicalMotion.changed()) &&
+          movementPause);
       if (reason) {
+        if (mac && visualInput() && !previewing()) {
+          const heldEpoch = epoch;
+          void holdForInput(reason).catch((error) => {
+            if (heldEpoch === epoch && error.name !== "AbortError")
+              endTask(error.message);
+          });
+          return;
+        }
         dictation?.invalidate();
         live?.interrupt();
         finish(tr(reason));
@@ -963,6 +1066,8 @@ async function act(
   diagnose("task", { ...context, stage: "action", state: "planned" });
   if (metrics) metrics.execution = progress;
   try {
+    if (inputHold) await inputHold.promise;
+    if (token !== epoch) throw Error("Cancelled");
     if (revision !== undefined && revision !== displayRevision)
       throw new Reobserve();
     if (scoped()) validateScope(steps);
@@ -975,7 +1080,7 @@ async function act(
     });
     if (batch.marks) {
       diagnose("task", { ...context, stage: "action", state: "preview" });
-      if (fromProvider) stop(batch.message, "preview");
+      if (fromProvider) endTask(batch.message, "preview");
       for (const marker of batch.marks) mark(marker);
       return batch.message;
     }
@@ -1016,6 +1121,28 @@ async function act(
     });
     return result;
   } catch (error) {
+    if (
+      mac &&
+      fromProvider &&
+      visualInput() &&
+      !previewing() &&
+      error instanceof Takeover &&
+      token === epoch
+    ) {
+      await holdForInput(error.message);
+      if (token !== epoch) throw Error("Cancelled");
+      return JSON.stringify({
+        interrupted: true,
+        completed: progress.completed,
+        uncertainStep:
+          progress.completed > progress.current
+            ? null
+            : (progress.current ?? null),
+        charactersEnteredInCurrentStep: progress.partial || 0,
+        instruction:
+          "The user temporarily took control. Remaining steps were skipped. Inspect a fresh screenshot and continue the original task from completed actions. Do not replay completed input; ask the user if an interrupted action's effect is unclear.",
+      });
+    }
     diagnosticError("action", error, { ...context, count: progress.completed });
     if (error instanceof Reobserve && revision !== undefined && token === epoch)
       return (
@@ -1053,6 +1180,7 @@ async function execute(steps, localOnly, metrics, revision, progress) {
     mode,
     motion,
     clicks,
+    physicalMotion: mac ? watchPhysicalMotion(driver) : undefined,
     point: cursor,
     move,
     alignPhysical: windows
@@ -1408,7 +1536,9 @@ function pilotEnvironment(prepare) {
       : new Capture({ screen, capturer: desktopCapturer }),
     preview: previewing,
     disarm,
+    ...(mac ? { waitForInputResume: holdForInput } : {}),
     async prepare() {
+      if (inputHold) await inputHold.promise;
       if (mac && permissionState().screen !== "ready")
         throw Error("Allow screen recording for AnyDive in System Settings.");
       await prepare();
@@ -1582,13 +1712,14 @@ function connect(preparedKey) {
       });
       finish(message);
       if (
+        !mac &&
         config.speakReplies === true &&
-        (mac || (voice && dictation)) &&
+        voice &&
+        dictation &&
         !dictation?.active &&
         !dictation?.committed
       ) {
-        if (mac) readReply(message);
-        else void narrator.say(message)?.catch(() => {});
+        void narrator.say(message)?.catch(() => {});
       }
     },
     preview: () => visibility?.restore(),
@@ -1600,7 +1731,7 @@ function connect(preparedKey) {
         visual: visionEnabled(),
         preview: previewing(),
       });
-      stop(tr(redact(message, key)));
+      endTask(tr(redact(message, key)));
       if (
         mode === "chatgpt" &&
         /Sign in with ChatGPT|available ChatGPT vision model|Codex CLI/.test(
@@ -1610,6 +1741,7 @@ function connect(preparedKey) {
         ui("reconnect");
     },
     status: (text) => {
+      if (inputHold) return;
       busy = true;
       ui("busy", true);
       watchEscape();
@@ -1617,6 +1749,8 @@ function connect(preparedKey) {
     },
     frame: async (background = false) => {
       const token = epoch;
+      if (inputHold) await inputHold.promise;
+      if (token !== epoch) return "";
       if (background !== true) prepare();
       await settled;
       if (token !== epoch || reviewing()) return "";
@@ -1877,6 +2011,9 @@ ipcMain.handle("save", (_, prefs) => {
     typeof prefs.speakReplies === "boolean"
       ? prefs.speakReplies
       : config.speakReplies === true;
+  if (mac)
+    next.speakQuestions =
+      (prefs.speakQuestions ?? config.speakQuestions) !== false;
   delete next.qwen;
   if (speechSource(next)) {
     next.realtimeSpeech = prefs.realtimeSpeech ?? previousVoice.realtimeSpeech;
@@ -1952,8 +2089,7 @@ ipcMain.on("windowDrag", (event, action, point) => {
 });
 ipcMain.on("stopNarration", (event) => {
   if (event.sender === bar?.webContents) {
-    narrator.stop();
-    speechQuietUntil = performance.now() + 350;
+    stopReading();
   }
 });
 ipcMain.on("narrationState", (event, value) => {
@@ -2207,9 +2343,12 @@ async function startStreamingVoice(
       }
       if (narrator.speaking)
         diagnose("voice-playback", { state: "cancelled", interrupted: true });
-      narrator.stop();
+      stopReading();
       const correcting = !questions.pending && live?.speechStarted?.();
-      if (!questions.pending && (correcting || busy || live?.pilot?.run)) {
+      if (
+        !questions.pending &&
+        (correcting || busy || inputHold || live?.pilot?.run)
+      ) {
         if (live) live.interrupt();
         else cancel();
       }
@@ -2546,6 +2685,15 @@ ipcMain.on("command", (_, input) => {
 });
 async function submit(input, voiceMetrics) {
   if (!input.trim()) return;
+  if (
+    mac &&
+    /^(停止|停止任务|取消|取消任务|stop|cancel|cancel task)[。.!！?？]*$/i.test(
+      input.trim(),
+    )
+  ) {
+    stop(tr("Task cancelled"), "cancelled");
+    return;
+  }
   if (questions.pending) {
     const normalized = input.trim().replace(/[。.!！?？]+$/u, "");
     if (
@@ -2556,7 +2704,7 @@ async function submit(input, voiceMetrics) {
       stop(tr("Task cancelled"));
       return;
     }
-    narrator.stop();
+    stopReading();
     const pending = questions.pending;
     const token = epoch;
     try {
@@ -2673,7 +2821,7 @@ async function submit(input, voiceMetrics) {
         provider: provider(),
         preview: previewing(),
       });
-      stop(tr(redact(e.message)));
+      endTask(tr(redact(e.message)));
     }
   }
 }
