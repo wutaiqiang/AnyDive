@@ -1,4 +1,5 @@
 const questions = require("./questions");
+const interaction = require("./interaction");
 const { Speech } = require("./speech");
 const { readMessage } = require("./chat-stream");
 const { instructions } = require("./realtime");
@@ -42,7 +43,15 @@ class ChatCompletions {
     const turn = pending?.controller ?? new AbortController();
     this.turn = turn;
     try {
-      const resuming = this.correction;
+      const readOnly = !!this.askUser && interaction.readOnly(text);
+      const continuing = interaction.resume(text);
+      const resuming =
+        continuing && this.pausedTask
+          ? this.pausedTask
+          : this.correction || (readOnly ? this.dialogue : null);
+      if (readOnly && resuming && !resuming.readOnly && !resuming.completed)
+        this.pausedTask = resuming;
+      else if (!readOnly) this.pausedTask = null;
       this.correction = null;
       if (resuming?.execution) await resuming.execution.catch(() => {});
       if (turn.signal.aborted) return;
@@ -73,9 +82,12 @@ class ChatCompletions {
         {
           role: "system",
           content:
-            (withScreen
-              ? instructions
-              : "Answer in text. Screen sharing is off. Ask the user to enable Vision for desktop tasks. Never claim a desktop action was executed.") +
+            (readOnly
+              ? interaction.answerOnly
+              : withScreen
+                ? instructions
+                : "Answer in text. Screen sharing is off. Ask the user to enable Vision for desktop tasks. Never claim a desktop action was executed.") +
+            (this.askUser ? interaction.instructions : "") +
             (this.askUser ? questions.instructions : "") +
             "\n" +
             this.preferences,
@@ -87,6 +99,7 @@ class ChatCompletions {
       const dialogue = (this.dialogue = {
         messages,
         running: true,
+        readOnly,
         answeredAt: resuming?.answeredAt,
       });
       const prompt = audio
@@ -106,7 +119,7 @@ class ChatCompletions {
         // Retain the original request and 19 recent screen/action/result groups.
         if (messages.length > historyEnd + 60)
           messages.splice(historyEnd + 3, 3);
-        this.arm();
+        if (!readOnly) this.arm();
         if (withScreen) this.status("Looking…");
         const url = withScreen ? await this.frame() : null;
         if (turn.signal.aborted) return;
@@ -137,7 +150,7 @@ class ChatCompletions {
               ? responses.body(
                   this.model,
                   messages,
-                  withScreen ? tool : null,
+                  withScreen && !readOnly ? tool : null,
                   this.askUser ? questions.tool : null,
                 )
               : {
@@ -148,14 +161,18 @@ class ChatCompletions {
                     ...(this.askUser
                       ? [{ type: "function", function: questions.tool }]
                       : []),
-                    {
-                      type: "function",
-                      function: {
-                        name: tool.name,
-                        description: tool.description,
-                        parameters: tool.parameters,
-                      },
-                    },
+                    ...(!readOnly
+                      ? [
+                          {
+                            type: "function",
+                            function: {
+                              name: tool.name,
+                              description: tool.description,
+                              parameters: tool.parameters,
+                            },
+                          },
+                        ]
+                      : []),
                   ],
                   ...this.options?.(),
                 },
@@ -202,7 +219,8 @@ class ChatCompletions {
               { role: "user", content: text || "Previous spoken request" },
               { role: "assistant", content: message.content },
             ].slice(-8);
-          this.done(message.content);
+          dialogue.completed = true;
+          this.done(message.content, { kind: readOnly ? "answer" : "result" });
           return;
         }
         if (
@@ -229,6 +247,7 @@ class ChatCompletions {
           continue;
         }
         if (
+          readOnly ||
           !withScreen ||
           message.tool_calls.length !== 1 ||
           !message.tool_calls[0]?.id ||
@@ -327,6 +346,7 @@ class ChatCompletions {
     this.speech.reset();
     this.history = [];
     this.dialogue = this.correction = null;
+    this.pausedTask = null;
   }
   fail(message) {
     if (this.closed) return;

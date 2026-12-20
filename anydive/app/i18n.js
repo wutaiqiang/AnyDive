@@ -350,6 +350,9 @@ const simplifiedChinese = {
   "Read replies and questions aloud": "朗读回复和追问",
   "Read task results aloud": "朗读任务结果",
   "Read model questions aloud": "朗读模型的追问",
+  "Read answers and questions aloud": "朗读问答和追问",
+  "Answers to your questions and model follow-up questions are shown and read aloud. Action completion stays on screen. Voice input keeps listening until you stop it.":
+    "问答内容和模型追问先显示文字，再朗读；操作完成提示只显示文字。开启语音后持续监听，直到你主动停止。",
   "Paused for your input · Continuing after the pointer settles":
     "已挂起 · 等你操作完，停稳后继续",
   "Continuing · Checking the current screen": "正在继续 · 重新检查当前画面",
@@ -359,6 +362,9 @@ const simplifiedChinese = {
     "开启语音输入后，会自动朗读模型的追问。",
   "Reading voice": "朗读声音",
   "Mac system voice": "Mac 系统声音",
+  "Reading speed": "朗读语速",
+  "With Apple voice input active, speak to interrupt a question and answer. If echo cancellation is unavailable, listening resumes after playback.":
+    "开启 Apple 语音输入后，可直接开口打断朗读并回答。若设备未提供回声消除，读完后恢复监听。",
   "Built-in offline voice (Chinese)": "内置离线语音（普通话）",
   "Use selected voice engine": "跟随语音输入引擎",
   "Automatic (match voice input)": "自动（跟随语音输入）",

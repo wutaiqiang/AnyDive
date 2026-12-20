@@ -118,6 +118,21 @@ test("language migration preserves explicit choices and defaults Chinese install
   assert.equal(macSpeechLanguage({ macSpeechLanguage: "en-US" }), "en-US");
 });
 
+test("Mac reading speed defaults faster and persists independently of model settings", () => {
+  const original = { provider: "deepseek", models: { deepseek: "saved" } };
+  const first = saveVoiceSettings(original, {}, {}, "darwin");
+  assert.equal(first.speechRate, 1.25);
+  const changed = saveVoiceSettings(first, { speechRate: 1.75 }, {}, "darwin");
+  const restarted = saveVoiceSettings(
+    JSON.parse(JSON.stringify(changed)),
+    {},
+    {},
+    "darwin",
+  );
+  assert.equal(restarted.speechRate, 1.75);
+  assert.deepEqual(restarted.models, original.models);
+});
+
 test("voice changes retain other platforms and reject shortcut loops before saving", () => {
   const config = {
     voiceHotkey: "ctrl+alt+space",

@@ -446,20 +446,31 @@
               ><input type="checkbox" id="speakReplies"
             /></label>
             <label class="row" id="speakQuestionsRow" hidden
-              ><span>Read model questions aloud</span
+              ><span>Read answers and questions aloud</span
               ><input type="checkbox" id="speakQuestions" checked
             /></label>
             <p id="voiceQuestionNote">
-              Only questions awaiting your answer are read aloud. Task results
-              stay on screen. Voice input keeps listening between tasks until
-              you stop it.
+              Answers to your questions and model follow-up questions are shown
+              and read aloud. Action completion stays on screen. Voice input
+              keeps listening until you stop it.
             </p>
             <div id="voiceOutputOptions" hidden>
               <input type="hidden" id="voiceOutput" value="system" />
               <p>Mac system voice</p>
+              <label class="row" for="speechRate"
+                >Reading speed<select id="speechRate">
+                  <option value="0.75">0.75×</option>
+                  <option value="1">1×</option>
+                  <option value="1.25">1.25×</option>
+                  <option value="1.5">1.5×</option>
+                  <option value="1.75">1.75×</option>
+                  <option value="2">2×</option>
+                </select></label
+              >
               <p>
-                The microphone pauses during playback and resumes automatically.
-                Use Stop reading aloud to answer sooner.
+                With Apple voice input active, speak to interrupt a question and
+                answer. If echo cancellation is unavailable, listening resumes
+                after playback.
               </p>
             </div>
           </div>

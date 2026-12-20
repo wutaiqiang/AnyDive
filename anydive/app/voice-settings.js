@@ -7,6 +7,7 @@ const {
 } = require("./voice-input");
 const { speechLocale } = require("./mac-speech");
 const { speechModel } = require("./speech-models");
+const { speechRate } = require("./mac-narration");
 
 function macSpeechLanguage(config) {
   return (
@@ -47,6 +48,7 @@ function saveVoiceSettings(
       ? {
           speakQuestions:
             (prefs.speakQuestions ?? config.speakQuestions) !== false,
+          speechRate: speechRate(prefs.speechRate ?? config.speechRate),
         }
       : {}),
     voiceOutput: "system",

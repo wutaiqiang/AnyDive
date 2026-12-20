@@ -1374,6 +1374,7 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
   $("speechModel").value = prefs.speechModel;
   $("speakReplies").checked = prefs.speakReplies === true;
   $("speakQuestions").checked = prefs.speakQuestions !== false;
+  $("speechRate").value = String(prefs.speechRate ?? 1.25);
   $("voiceOutput").value = "system";
   $("voiceOutput").hidden = prefs.platform !== "darwin";
   loadLanguages();
@@ -1594,7 +1595,10 @@ function voiceValues() {
     realtimeSpeech: $("realtimeSpeech").checked,
     speechModel: $("speechModel").value,
     ...(prefs.platform === "darwin"
-      ? { speakQuestions: $("speakQuestions").checked }
+      ? {
+          speakQuestions: $("speakQuestions").checked,
+          speechRate: Number($("speechRate").value),
+        }
       : { speakReplies: $("speakReplies").checked }),
     voiceOutput: $("voiceOutput").value,
     autoListen: $("autoListen").checked,

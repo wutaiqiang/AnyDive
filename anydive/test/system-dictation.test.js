@@ -155,7 +155,7 @@ function desktop(
       },
       stop, endTask, askUser, submit, act, connect, holdForInput,
       hotkey: () => voiceHotkey.value,
-      questions, narrator,
+      questions, narrator, narrationPlayback,
       nativeIdle() { busy = false; live = null; },
       callbacks() { return dictation?.cb; },
       setBusy() { busy = true; },
@@ -230,6 +230,8 @@ function desktop(
       handlers.get("dictation")(event, "commit", token, text),
     providerVoice: (event = sender) => handlers.get("voice")(event, false),
     audio: (bytes, event = sender) => ipcMain.emit("audio", event, bytes),
+    playbackState: (value, event = sender) =>
+      ipcMain.emit("narrationState", event, value),
   };
 }
 
@@ -869,6 +871,57 @@ test("Mac microphone audio is not sent to recognition while the reply is playing
   for (let i = 0; i < 10; i++) f.audio(Buffer.alloc(960));
   await f.harness.drain();
   assert(f.calls.includes("speech:audio"));
+  f.harness.stop();
+});
+
+test("Mac echo-controlled system narration hears an interruption and retains the first answer audio", async () => {
+  const f = desktop("macos");
+  f.harness.nativeIdle();
+  f.harness.setConfig({ speakQuestions: false });
+  await f.providerVoice();
+  const answer = f.harness.askUser({
+    question: "你想用哪种方式？",
+    options: [],
+  });
+  const controller = new AbortController();
+  f.harness.narrator.synthesis = controller;
+  const playing = f.harness.narrationPlayback.play(
+    { samples: new Float32Array(24000), sampleRate: 24000 },
+    controller.signal,
+  );
+  const interrupted = assert.rejects(playing, { name: "AbortError" });
+  f.playbackState({ id: 1, state: "playing", echoControlled: true });
+  for (let i = 0; i < 10; i++) f.audio(Buffer.alloc(960));
+  await f.harness.drain();
+  await interrupted;
+  assert.equal(controller.signal.aborted, true);
+  assert(f.calls.includes("speech:audio"));
+  assert(f.harness.questions.pending);
+  assert.equal(f.harness.state().voice, true);
+  f.harness.callbacks().final("用第二种", {});
+  assert.equal(await answer, "用第二种");
+  f.harness.stop();
+});
+
+test("informational answers appear before narration and ordinary action results stay silent", async () => {
+  const f = desktop("macos");
+  f.harness.nativeIdle();
+  f.harness.setConfig({ provider: "deepseek", speechRate: 1.75 });
+  await f.providerVoice();
+  const spoken = [];
+  f.harness.narrator.say = async (text, rate) => {
+    assert(
+      f.events.some(([name, value]) => name === "status" && value === text),
+    );
+    spoken.push({ text, rate });
+  };
+  const client = f.harness.connect("test-key");
+  client.done("这是根据当前页面的解释。", { kind: "answer" });
+  await new Promise(setImmediate);
+  assert.deepEqual(spoken, [{ text: "这是根据当前页面的解释。", rate: 1.75 }]);
+  client.done("网页已打开。", { kind: "result" });
+  await new Promise(setImmediate);
+  assert.equal(spoken.length, 1);
   f.harness.stop();
 });
 

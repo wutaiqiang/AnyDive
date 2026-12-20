@@ -236,6 +236,61 @@ function setup(outputs) {
   );
   return { pilot, requests, messages, errors, ctx, frames: () => frames };
 }
+
+test("a fresh informational question uses the current screen without starting an action task", async () => {
+  const f = setup([
+    {
+      status: "completed",
+      output: [
+        {
+          type: "message",
+          content: [
+            { type: "output_text", text: "当前结果显示了两种研究方向。" },
+          ],
+        },
+      ],
+    },
+  ]);
+  f.pilot.c.askUser = assert.fail;
+  const reports = [];
+  f.pilot.c.done = (text, details) => reports.push({ text, details });
+  await f.pilot.ask("帮我总结一下当前结果");
+  assert.deepEqual(f.ctx.events, []);
+  assert.equal(f.frames(), 1);
+  assert.equal(f.pilot.pending, false);
+  assert.equal(reports[0].details.kind, "answer");
+  assert.deepEqual(f.errors, []);
+});
+
+test("a new action after a screen question replaces the paused goal while retaining the answer context", async () => {
+  const f = setup([
+    {
+      status: "completed",
+      output: [
+        {
+          type: "message",
+          content: [{ type: "output_text", text: "第二篇讨论视觉模型。" }],
+        },
+      ],
+    },
+    batch(1, "press enter"),
+    batch(2, 'done "已打开第二篇"'),
+  ]);
+  f.pilot.c.askUser = assert.fail;
+  f.pilot.pending = true;
+  f.pilot.goal = "earlier task";
+  f.pilot.progress = 3;
+  await f.pilot.ask("第二篇讲的是什么");
+  assert.deepEqual(f.ctx.events, []);
+  assert.equal(f.pilot.goal, "earlier task");
+  await f.pilot.ask("那就打开第二篇");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.ctx.events, [["key", "enter"]]);
+  assert.equal(f.pilot.goal, "那就打开第二篇");
+  const checkpoint = JSON.parse(f.requests[1][1][0].content);
+  assert.equal(checkpoint.request, "那就打开第二篇");
+  assert.match(JSON.stringify(checkpoint), /第二篇讨论视觉模型/);
+});
 test("long tasks keep a bounded text history and identical screens pass through", async () => {
   const f = setup([
     ...Array.from({ length: 23 }, (_, i) => batch(i, "inspect")),

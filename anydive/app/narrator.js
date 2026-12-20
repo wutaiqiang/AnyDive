@@ -9,17 +9,27 @@ class Narrator {
     this.playback = playback;
   }
   get speaking() {
+    return !!this.child || !!this.synthesis;
+  }
+  get directOutput() {
+    return this.windows || !this.playback;
+  }
+  get blocksMicrophone() {
     return !!this.child;
   }
   stop() {
+    const synthesis = this.synthesis;
+    this.synthesis = null;
+    synthesis?.abort();
     const old = this.child;
     this.child = null;
     if (old && old.exitCode === null) old.kill();
     this.complete?.();
   }
-  say(text) {
+  say(text, rate) {
     this.stop();
     if (typeof text !== "string" || !text.trim()) return;
+    if (!this.directOutput) return this.sayThroughPlayback(text, rate);
     const executable = this.windows
       ? require("node:path").win32.join(
           process.env.SystemRoot || "C:\\Windows",
@@ -62,6 +72,32 @@ class Narrator {
     child.stdin.on("error", () => {});
     child.stdin.end(text.slice(0, 3000).replace(/[\[\]]/g, " "));
     return finished;
+  }
+  async sayThroughPlayback(text, rate) {
+    const { chunks, synthesize } = require("./mac-narration");
+    const controller = (this.synthesis = new AbortController());
+    const { signal } = controller;
+    const parts = chunks(text.slice(0, 3000));
+    const prepare = (part) => {
+      const pending = synthesize(part, rate, signal, this.spawn);
+      // Prefetch the next sentence while the current one is playing.
+      pending.catch(() => {});
+      return pending;
+    };
+    try {
+      let next = parts.length ? prepare(parts[0]) : null;
+      for (let i = 0; i < parts.length; i++) {
+        const audio = await next;
+        signal.throwIfAborted();
+        next = i + 1 < parts.length ? prepare(parts[i + 1]) : null;
+        await this.playback(audio, signal);
+      }
+    } catch (error) {
+      if (!signal.aborted) throw error;
+    } finally {
+      controller.abort();
+      if (this.synthesis === controller) this.synthesis = null;
+    }
   }
 }
 module.exports = { Narrator };

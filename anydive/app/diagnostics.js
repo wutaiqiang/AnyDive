@@ -34,6 +34,7 @@ const enums = {
     "web-address.js",
     "input-guard.js",
     "input-idle.js",
+    "mac-narration.js",
   ],
   provider: [
     "api",
@@ -314,6 +315,7 @@ function fields(value = {}) {
     "vadFrames",
     "quietMs",
     "completedCount",
+    "speedPercent",
   ])
     if (Number.isSafeInteger(value[key]) && Math.abs(value[key]) <= 1e9)
       out[key] = value[key];

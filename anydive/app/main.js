@@ -453,6 +453,7 @@ function settings() {
     voiceHotkeyError,
     speakReplies: config.speakReplies === true,
     speakQuestions: config.speakQuestions !== false,
+    speechRate: require("./mac-narration").speechRate(config.speechRate),
     voiceOutput: "system",
     customBaseUrl: config.customBaseUrl || "",
     language: languageCode(config.language),
@@ -640,20 +641,30 @@ async function askUser(value, signal) {
 }
 let speechQuietUntil = 0,
   readingSequence = 0;
-function readReply(message) {
+function readReply(message, answer = false) {
   const pendingQuestion = questions.pending;
-  if (!pendingQuestion) return;
+  if (!pendingQuestion && !answer) return;
   if (dictation?.active || dictation?.committed || dictation?.pending) return;
   // Keep the capture preroll and in-flight VAD frames: the user may already
   // be starting an answer while the first sentence is being synthesized.
   const reading = ++readingSequence;
+  const expectedEpoch = epoch;
   ui("narrating", true);
   void Promise.resolve()
     .then(() => {
-      if (reading !== readingSequence || questions.pending !== pendingQuestion)
+      if (
+        reading !== readingSequence ||
+        expectedEpoch !== epoch ||
+        questions.pending !== pendingQuestion
+      )
         return;
-      diagnose("voice-playback", { state: "started", method: "system" });
-      return narrator.say(message);
+      const rate = require("./mac-narration").speechRate(config.speechRate);
+      diagnose("voice-playback", {
+        state: "started",
+        method: "system",
+        speedPercent: Math.round(rate * 100),
+      });
+      return narrator.say(message, rate);
     })
     .catch(() => {
       if (reading !== readingSequence) return;
@@ -662,13 +673,13 @@ function readReply(message) {
     })
     .finally(() => {
       if (reading !== readingSequence) return;
-      speechQuietUntil = performance.now() + 350;
+      if (narrator.directOutput) speechQuietUntil = performance.now() + 350;
       ui("narrating", false);
     });
 }
 function stopReading() {
   readingSequence++;
-  const playing = narrator.speaking;
+  const playing = narrator.blocksMicrophone;
   narrator.stop();
   if (playing) speechQuietUntil = performance.now() + 350;
   ui("narrating", false);
@@ -1702,7 +1713,7 @@ function connect(preparedKey) {
         progress,
       );
     },
-    done(message) {
+    done(message, details) {
       if (client !== live) return;
       diagnose("task", {
         stage: "model",
@@ -1711,6 +1722,8 @@ function connect(preparedKey) {
         preview: previewing(),
       });
       finish(message);
+      if (mac && details?.kind === "answer" && config.speakQuestions !== false)
+        readReply(message, true);
       if (
         !mac &&
         config.speakReplies === true &&
@@ -2014,6 +2027,10 @@ ipcMain.handle("save", (_, prefs) => {
   if (mac)
     next.speakQuestions =
       (prefs.speakQuestions ?? config.speakQuestions) !== false;
+  if (mac)
+    next.speechRate = require("./mac-narration").speechRate(
+      prefs.speechRate ?? config.speechRate,
+    );
   delete next.qwen;
   if (speechSource(next)) {
     next.realtimeSpeech = prefs.realtimeSpeech ?? previousVoice.realtimeSpeech;
@@ -2116,7 +2133,7 @@ ipcMain.on("audio", (event, bytes) => {
   if (event.sender !== bar?.webContents) return;
   if (
     mac &&
-    (narrator.speaking ||
+    (narrator.blocksMicrophone ||
       narrationPlayback.blocksMicrophone ||
       performance.now() < speechQuietUntil ||
       (questions.pending && !dictation))

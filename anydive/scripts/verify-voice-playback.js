@@ -27,6 +27,7 @@ const timer = setTimeout(() => {
   app.exit(1);
 }, 30000);
 let window;
+let systemAudio;
 const playbackReports = [];
 ipcMain.on("narrationState", (event, value) => {
   if (
@@ -37,17 +38,27 @@ ipcMain.on("narrationState", (event, value) => {
   if (value.state === "fixtureReady")
     window.webContents.send("ui", "speechAudio", {
       id: 1,
-      samples: Float32Array.from(
-        { length: 48000 },
-        (_, i) => 0.1 * Math.sin(i * 0.07),
-      ),
-      sampleRate: 24000,
+      ...systemAudio,
     });
   else playbackReports.push(value);
 });
 app
   .whenReady()
   .then(async () => {
+    const { Narrator } = require(path.join(root, "narrator"));
+    const narrator = new Narrator(undefined, "darwin", async (audio) => {
+      systemAudio = audio;
+    });
+    await narrator.say(
+      "AnyDive is reading a model question while the microphone keeps listening.",
+      1.5,
+    );
+    if (
+      !systemAudio ||
+      systemAudio.samples.length < 12000 ||
+      !systemAudio.samples.some((value) => Math.abs(value) > 0.001)
+    )
+      throw Error("Mac system speech did not produce usable PCM audio");
     session.defaultSession.setPermissionRequestHandler(
       (contents, permission, callback) =>
         callback(contents === window?.webContents && permission === "media"),
@@ -124,7 +135,14 @@ app
       )
     )
       throw Error("Playback IPC failed");
-    console.log(JSON.stringify({ ...result, sandboxedIPC: true }));
+    console.log(
+      JSON.stringify({
+        ...result,
+        sandboxedIPC: true,
+        systemSpeech: true,
+        speechRate: 1.5,
+      }),
+    );
     clearTimeout(timer);
     window.destroy();
     app.exit(0);

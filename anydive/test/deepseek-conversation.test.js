@@ -13,6 +13,206 @@ const callbacks = {
 };
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
+test("DeepSeek vision answers about the current result without acting and resumes the paused task only on continue", async () => {
+  const { DeepSeekVision } = require("../app/deepseek");
+  const requests = [],
+    actions = [],
+    answers = [];
+  let release, started;
+  const executing = new Promise((resolve) => {
+    started = resolve;
+  });
+  const client = new DeepSeekVision(
+    "test",
+    {
+      ...callbacks,
+      preferences: "",
+      askUser: assert.fail,
+      frame: async () => "current-screen",
+      done: (text, details) => answers.push({ text, details }),
+      act: async (steps, _, __, progress) => {
+        actions.push(steps);
+        if (actions.length === 1) {
+          progress.completed = 1;
+          progress.current = 0;
+          started();
+          await new Promise((resolve) => {
+            release = resolve;
+          });
+          throw new DOMException("Interrupted", "AbortError");
+        }
+        return "Executed";
+      },
+    },
+    async (_, options) => {
+      const body = JSON.parse(options.body);
+      requests.push(body);
+      const count = requests.length;
+      return Response.json({
+        choices: [
+          {
+            message:
+              count === 2 || count === 4
+                ? {
+                    role: "assistant",
+                    content:
+                      count === 2
+                        ? "当前页面主要展示机器学习研究。"
+                        : "已完成。",
+                  }
+                : {
+                    role: "assistant",
+                    content: null,
+                    tool_calls: [
+                      {
+                        id: "step-" + count,
+                        type: "function",
+                        function: {
+                          name: "desktop",
+                          arguments: JSON.stringify({
+                            steps: [
+                              {
+                                action: "press",
+                                text: count === 1 ? "tab" : "enter",
+                              },
+                            ],
+                          }),
+                        },
+                      },
+                    ],
+                  },
+          },
+        ],
+      });
+    },
+  );
+  const original = client.ask("打开作者页面并整理论文");
+  await executing;
+  client.speechStarted();
+  client.interrupt();
+  release();
+  await original;
+  await client.ask("这位作者主要研究什么");
+  assert.equal(actions.length, 1);
+  assert.equal(answers[0].details.kind, "answer");
+  assert.deepEqual(
+    requests[1].tools.map((value) => value.function.name),
+    ["ask_user"],
+  );
+  assert.match(requests[1].messages[0].content, /read-only/);
+  assert.match(JSON.stringify(requests[1].messages), /打开作者页面并整理论文/);
+  assert.equal(
+    requests[1].messages.at(-1).content.at(-1).image_url.url,
+    "current-screen",
+  );
+  await client.ask("继续");
+  assert.equal(actions.length, 2);
+  assert.equal(actions[1][0].text, "enter");
+  assert.match(JSON.stringify(requests[2].messages), /打开作者页面并整理论文/);
+  assert.match(JSON.stringify(requests[2].messages), /completed/);
+  assert.equal(answers.at(-1).details.kind, "result");
+  client.close();
+});
+
+test("DeepSeek text refuses desktop plans during an informational question and retries as an answer", async () => {
+  const answers = [];
+  let count = 0;
+  const client = new DeepSeek(
+    "test",
+    {
+      ...callbacks,
+      askUser: assert.fail,
+      act: assert.fail,
+      done: (text, details) => answers.push({ text, details }),
+    },
+    async () =>
+      ++count === 1
+        ? reply({ targets: [], steps: [{ action: "press", text: "enter" }] })
+        : reply({ answer: "这是对刚才结果的解释。" }),
+  );
+  await client.ask("解释一下刚才的结果");
+  assert.equal(count, 2);
+  assert.equal(answers[0].details.kind, "answer");
+  client.close();
+});
+
+test("a new action after a DeepSeek answer retains answer context and supersedes a paused task", async () => {
+  const { DeepSeekVision } = require("../app/deepseek");
+  for (const vision of [true, false]) {
+    const requests = [],
+      actions = [];
+    const Client = vision ? DeepSeekVision : DeepSeek;
+    const client = new Client(
+      "test",
+      {
+        ...callbacks,
+        preferences: "",
+        askUser: assert.fail,
+        frame: async () => "screen-now",
+        act: (steps) => {
+          actions.push(steps);
+          return "Executed";
+        },
+      },
+      async (_, options) => {
+        const body = JSON.parse(options.body);
+        requests.push(body);
+        const count = requests.length;
+        if (!vision)
+          return count === 1
+            ? reply({ answer: "第二篇讨论了视觉模型。" })
+            : reply({
+                targets: [],
+                steps: [{ action: "press", text: "enter" }],
+              });
+        return Response.json({
+          choices: [
+            {
+              message:
+                count === 2
+                  ? {
+                      role: "assistant",
+                      content: null,
+                      tool_calls: [
+                        {
+                          id: "new-action",
+                          type: "function",
+                          function: {
+                            name: "desktop",
+                            arguments: JSON.stringify({
+                              steps: [{ action: "press", text: "enter" }],
+                            }),
+                          },
+                        },
+                      ],
+                    }
+                  : {
+                      role: "assistant",
+                      content:
+                        count === 1 ? "第二篇讨论了视觉模型。" : "已完成。",
+                    },
+            },
+          ],
+        });
+      },
+    );
+    await client.ask("第二篇讲的是什么");
+    assert.deepEqual(actions, []);
+    client.pausedTask = {
+      messages: [{ role: "user", content: "old task that must not resume" }],
+      questions: 0,
+    };
+    await client.ask("那就打开第二篇");
+    assert.equal(actions.length, 1);
+    const context = JSON.stringify(requests[1].messages);
+    assert.match(context, /第二篇讨论了视觉模型/);
+    assert.match(context, /那就打开第二篇/);
+    assert.doesNotMatch(context, /old task that must not resume/);
+    assert.equal(client.pausedTask, null);
+    client.close();
+  }
+});
+
 test("DeepSeek JSON answers containing a direct question wait and retain the original task", async () => {
   const questions = new Questions(() => {});
   const requests = [],

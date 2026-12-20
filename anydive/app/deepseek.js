@@ -1,4 +1,5 @@
 const questions = require("./questions");
+const interaction = require("./interaction");
 const ChatCompletions = require("./chat-completions");
 const { maxSteps, validate } = require("./commands");
 const { normalize } = require("./applications");
@@ -100,7 +101,14 @@ function decode(message) {
     throw error;
   }
 }
-async function query(key, text, signal, request = fetch, canAsk = false) {
+async function query(
+  key,
+  text,
+  signal,
+  request = fetch,
+  canAsk = false,
+  readOnly = false,
+) {
   if (!key) throw Error("DeepSeek API key required.");
   const timeout = AbortSignal.any([signal, AbortSignal.timeout(45000)]);
   const metrics = {
@@ -134,7 +142,9 @@ async function query(key, text, signal, request = fetch, canAsk = false) {
           {
             role: "system",
             content:
-              instructions +
+              (readOnly
+                ? 'Answer in JSON {"answer":"..."}. ' + interaction.answerOnly
+                : instructions + (canAsk ? interaction.instructions : "")) +
               (canAsk
                 ? '\nFor a missing choice, return {"question":"...","options":[]} instead of an answer or steps. The app waits for the user before continuing. Options may contain up to four short strings. Never include steps with a question. A spoken answer can contain corrections: "A, no, B" means B. If the final choice is unclear, ask again. Follow the latest correction while retaining the original task, unless the user explicitly starts a different task. Local execution status describes earlier actions: never replay completed steps; if an interrupted step has an uncertain effect, ask before repeating it.'
                 : '\nFor a required clarification, return {"answer":"..."}.') +
@@ -152,7 +162,12 @@ async function query(key, text, signal, request = fetch, canAsk = false) {
     const complete = performance.now();
     metrics.body += complete - headers;
     try {
-      return { ...decode(message), metrics };
+      const plan = decode(message);
+      if (readOnly && plan.steps)
+        throw new PlanError(
+          'This turn is read-only. Return {"answer":"..."} or a clarification; no actions.',
+        );
+      return { ...plan, metrics };
     } catch (error) {
       if (correction || !(error instanceof PlanError)) throw error;
       correction = "\nPrevious plan rejected. " + error.message;
@@ -171,17 +186,39 @@ class DeepSeek {
   async ask(text) {
     this.turn?.abort();
     const { signal } = (this.turn = new AbortController());
-    const dialogue = this.correction || { messages: [], questions: 0 };
+    const readOnly = !!this.askUser && interaction.readOnly(text);
+    const continuing = interaction.resume(text);
+    const previous =
+      continuing && this.pausedTask
+        ? this.pausedTask
+        : this.correction ||
+          (readOnly || this.dialogue?.readOnly ? this.dialogue : null);
+    if (readOnly && previous && !previous.readOnly && !previous.completed)
+      this.pausedTask = previous;
+    else if (!readOnly) this.pausedTask = null;
     this.correction = null;
-    this.dialogue = dialogue;
     // A native action already dispatched may finish after interruption. Wait
     // for its progress record before planning the user's amendment.
     if (this.execution) await this.execution.catch(() => {});
     signal.throwIfAborted();
+    const afterAnswer = !!previous?.readOnly;
+    const dialogue =
+      readOnly && previous
+        ? { ...previous, messages: [...previous.messages] }
+        : previous || { messages: [], questions: 0 };
+    dialogue.readOnly = readOnly;
+    dialogue.completed = false;
+    this.dialogue = dialogue;
+    if (!readOnly && !continuing && afterAnswer)
+      dialogue.messages.push({
+        role: "system",
+        content:
+          "The user is now giving a new action request after the informational answer. Keep the answer as context. Follow only the latest request; do not automatically resume earlier unfinished actions.",
+      });
     dialogue.messages.push({ role: "user", content: text });
     this.running = true;
     try {
-      this.arm();
+      if (!readOnly) this.arm();
       this.status(this.translate?.("Thinking…") ?? "Thinking…");
       let plan;
       for (;;) {
@@ -191,6 +228,7 @@ class DeepSeek {
           signal,
           this.request,
           !!this.askUser,
+          readOnly,
         );
         if (signal.aborted) return;
         plan.question ||= this.askUser && questions.fromReply(plan.answer);
@@ -209,7 +247,14 @@ class DeepSeek {
         dialogue.answeredAt = Date.now();
       }
       const { answer, steps, metrics } = plan;
-      if (answer) return this.done(answer);
+      if (answer) {
+        dialogue.completed = true;
+        dialogue.messages.push({
+          role: "assistant",
+          content: JSON.stringify({ answer }),
+        });
+        return this.done(answer, { kind: readOnly ? "answer" : "result" });
+      }
       const start = performance.now();
       dialogue.messages.push({
         role: "assistant",
@@ -247,6 +292,7 @@ class DeepSeek {
         });
       }
       if (signal.aborted) return;
+      dialogue.completed = true;
       const tr = this.translate ?? ((s) => s);
       const local =
         performance.now() - start - metrics.review + metrics.validation;
@@ -285,6 +331,7 @@ class DeepSeek {
     this.turn?.abort();
     this.key = null;
     this.dialogue = this.correction = null;
+    this.pausedTask = null;
   }
   fail(message) {
     if (!this.turn?.signal.aborted) this.error(message);
