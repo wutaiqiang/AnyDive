@@ -42,9 +42,52 @@ test("translation sends one small chat request and cleans the reply", async () =
   assert.equal(seen.options.headers.Authorization, "Bearer secret");
   const body = JSON.parse(seen.options.body);
   assert.equal(body.model, "fast-model");
-  assert.equal(body.stream, false);
+  assert.equal(body.stream, true);
+  assert.equal(body.temperature, 0);
+  assert.equal(body.max_tokens, 512);
   assert.match(body.messages[0].content, /Simplified Chinese/);
   assert.equal(body.messages[1].content, "hello world");
+});
+
+test("caption translation disables DeepSeek thinking and streams partial lines", async () => {
+  let body;
+  const partials = [];
+  const lines = [
+    'data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"你好"}}]}\n\n',
+    'data: {"choices":[{"index":0,"delta":{"content":"世界"},"finish_reason":"stop"}]}\n\n',
+    "data: [DONE]\n\n",
+  ];
+  const encoder = new TextEncoder();
+  const response = new Response(
+    new ReadableStream({
+      start(controller) {
+        for (const line of lines) controller.enqueue(encoder.encode(line));
+        controller.close();
+      },
+    }),
+    { headers: { "Content-Type": "text/event-stream" } },
+  );
+  const text = await translateCaption(
+    {
+      base: "https://api.deepseek.com",
+      model: "deepseek-flash",
+      key: "secret",
+      host: "direct",
+    },
+    "hello world",
+    {
+      target: "Simplified Chinese",
+      onPartial: (value) => partials.push(value),
+      request: async (url, options) => {
+        body = JSON.parse(options.body);
+        return response;
+      },
+    },
+  );
+  assert.equal(text, "你好世界");
+  assert.deepEqual(partials, ["你好", "你好世界"]);
+  assert.deepEqual(body.thinking, { type: "disabled" });
+  assert.equal(body.stream, true);
 });
 
 test("content arrays, local models and failures are handled", async () => {

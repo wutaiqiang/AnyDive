@@ -126,6 +126,11 @@ function desktop(t, { probability = 0.9 } = {}) {
         bleed.measure = () => ({ bleed: value, score: value ? 1 : 0, playing: value });
         systemAudio = value ? { running: true, now: () => 0 } : null;
       },
+      setSpeaking(value) {
+        speechTurn.current = value ? {} : null;
+        speechTurn.reply = value ? "好的，这是测试回答。" : "";
+      },
+      speaking: () => speechTurn.speaking,
       callbacks: () => dictation?.cb,
       dictation: () => dictation,
       state: () => ({ busy, voice, epoch, live: !!live }),
@@ -143,6 +148,7 @@ function desktop(t, { probability = 0.9 } = {}) {
       speaking() {
         calls.push("speaking");
       },
+      abortPreview() {},
       clearSpeechFrame() {},
       candidate() {},
     },
@@ -276,4 +282,38 @@ test("video sound heard through the speakers is not executed as a command", asyn
   cb.final("暂停视频", {});
   await tick();
   assert.deepEqual(f.calls, ["interrupt", ["ask", "暂停视频"]]);
+});
+
+test("speaking over narration stops it after a short VAD confirmation", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const cb = f.harness.callbacks();
+  f.harness.setBusy(false);
+  f.harness.setSpeaking(true);
+  assert.equal(f.harness.speaking(), true);
+  cb.begin({ first: true });
+  await new Promise((resolve) => setTimeout(resolve, 170));
+  assert.equal(f.harness.speaking(), false);
+  assert.equal(f.harness.state().voice, true);
+});
+
+test("narration survives speaker bleed and a cancelled VAD blip", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const cb = f.harness.callbacks();
+  f.harness.setBusy(false);
+  f.harness.setSpeaking(true);
+  f.harness.setBleed(true);
+  cb.begin({ first: true });
+  await new Promise((resolve) => setTimeout(resolve, 170));
+  assert.equal(
+    f.harness.speaking(),
+    true,
+    "a video in the room does not barge in",
+  );
+  f.harness.setBleed(false);
+  cb.begin({ first: true });
+  cb.level(0.1);
+  await new Promise((resolve) => setTimeout(resolve, 170));
+  assert.equal(f.harness.speaking(), true, "a dropped VAD cancels barge-in");
 });

@@ -190,6 +190,7 @@ function confidence(words) {
 }
 
 let opening;
+let lastMask = 0;
 async function engine() {
   if (!opening)
     opening = (async () => {
@@ -234,15 +235,22 @@ async function recognize({ width, height, data, bgra }) {
   const score = (value) =>
     value.text ? value.confidence * Math.min(1, value.text.length / 8) : 0;
   let best = { text: "", confidence: 0 };
-  for (const image of [
-    outlineMask(gray, width, height, false),
-    outlineMask(gray, width, height, true),
-    contrastMask(gray, width, height, true),
-    contrastMask(gray, width, height, false),
-  ]) {
-    const result = read(image);
+  // Build masks lazily: computing all four up front wasted three passes on
+  // every frame, and the mask that fits a video rarely changes between lines.
+  const masks = [
+    () => outlineMask(gray, width, height, false),
+    () => outlineMask(gray, width, height, true),
+    () => contrastMask(gray, width, height, true),
+    () => contrastMask(gray, width, height, false),
+  ];
+  const order = [lastMask, ...[0, 1, 2, 3].filter((i) => i !== lastMask)];
+  for (const index of order) {
+    const result = read(masks[index]());
     if (score(result) > score(best)) best = result;
-    if (best.text && best.confidence >= 0.72) break;
+    if (best.text && best.confidence >= 0.72) {
+      lastMask = index;
+      break;
+    }
   }
   return best;
 }

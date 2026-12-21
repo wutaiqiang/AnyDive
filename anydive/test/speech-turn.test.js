@@ -63,6 +63,38 @@ test("Replacing speech does not let the previous completion clear the new state"
   assert(!t.protected);
   assert.deepEqual(events, [true, false, true, false]);
 });
+
+test("streamed narration grows the echo reference and can be interrupted mid-answer", async () => {
+  const pushed = [];
+  let finish;
+  const t = new SpeechTurn(
+    {
+      sayStream: () => ({
+        push: (value) => pushed.push(value),
+        end: () => new Promise((resolve) => (finish = resolve)),
+        cancel: () => finish?.(),
+      }),
+      stop: () => finish?.(),
+    },
+    { stop() {} },
+    () => {},
+    { now: () => 0 },
+  );
+  const stream = t.sayStream(1.25, "zh-CN");
+  stream.push("邵文琪目前在上海。");
+  assert(t.speaking);
+  assert(t.begin());
+  assert.equal(t.caption("邵文琪"), false, "matches the streamed reply");
+  stream.push("邵文琪目前在上海。她在上海任教。");
+  assert.equal(t.candidate.reply, "邵文琪目前在上海她在上海任教");
+  assert.equal(t.caption("打开浏览器"), true);
+  assert(!t.speaking, "a different phrase interrupts the reply");
+  await stream.end("邵文琪目前在上海。她在上海任教。");
+  assert.deepEqual(pushed, [
+    "邵文琪目前在上海。",
+    "邵文琪目前在上海。她在上海任教。",
+  ]);
+});
 test("Mac hints use configured bindings, exclude unrelated settings, skip unknown key codes", () => {
   const keys = {
     64: { enabled: true, value: { parameters: [32, 49, 524288] } },

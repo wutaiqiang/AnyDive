@@ -78,8 +78,6 @@ class Narrator {
       chunks,
       synthesize,
       narrationLanguage,
-      selectVoice,
-      listVoices,
     } = require("./mac-narration");
     const controller = (this.synthesis = new AbortController());
     const { signal } = controller;
@@ -98,31 +96,7 @@ class Narrator {
     };
     try {
       const language = narrationLanguage(text, options.language);
-      if (!this.voices || Date.now() - this.voicesAt > 600000) {
-        try {
-          const voices = await listVoices(signal, this.spawn);
-          signal.throwIfAborted();
-          if (voices.length || !this.voices) this.voices = voices;
-        } catch (error) {
-          // A transient discovery failure must not silence a reply while a
-          // previously discovered voice list is still available.
-          if (signal.aborted || !this.voices) throw error;
-        }
-        this.voicesAt = Date.now();
-      }
-      voice = selectVoice(this.voices, language);
-      options.onVoice?.({
-        locale: voice?.locale || language,
-        supported: !!voice,
-      });
-      if (!voice) {
-        // Refresh on the next attempt so a newly downloaded voice works at once.
-        this.voices = null;
-        const error = Error("No installed system voice matches this reply.");
-        error.code = "SPEECH_VOICE_MISSING";
-        error.locale = language;
-        throw error;
-      }
+      voice = await this.voiceFor(signal, language, options);
       signal.throwIfAborted();
       let next = parts.length ? prepare(parts[0]) : null;
       for (let i = 0; i < parts.length; i++) {
@@ -137,6 +111,170 @@ class Narrator {
       controller.abort();
       if (this.synthesis === controller) this.synthesis = null;
     }
+  }
+  async voiceFor(signal, language, options) {
+    const { selectVoice, listVoices } = require("./mac-narration");
+    if (!this.voices || Date.now() - this.voicesAt > 600000) {
+      try {
+        const voices = await listVoices(signal, this.spawn);
+        signal.throwIfAborted();
+        if (voices.length || !this.voices) this.voices = voices;
+      } catch (error) {
+        // A transient discovery failure must not silence a reply while a
+        // previously discovered voice list is still available.
+        if (signal.aborted || !this.voices) throw error;
+      }
+      this.voicesAt = Date.now();
+    }
+    const voice = selectVoice(this.voices, language);
+    options?.onVoice?.({
+      locale: voice?.locale || language,
+      supported: !!voice,
+    });
+    if (!voice) {
+      // Refresh on the next attempt so a newly downloaded voice works at once.
+      this.voices = null;
+      const error = Error("No installed system voice matches this reply.");
+      error.code = "SPEECH_VOICE_MISSING";
+      error.locale = language;
+      throw error;
+    }
+    return voice;
+  }
+  // Speak text that is still arriving (a streamed model reply). Chunks are
+  // synthesized and played as soon as each sentence is complete, so the first
+  // words start before the full answer exists.
+  sayStream(rate = 1, options = {}) {
+    this.stop();
+    const narrator = this;
+    if (this.directOutput) {
+      let text = "";
+      let ended = false;
+      let resolve, reject;
+      const finished = new Promise((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      finished.catch(() => {});
+      return {
+        push(value) {
+          if (typeof value === "string") text = value.slice(0, 3000);
+        },
+        end() {
+          if (!ended) {
+            ended = true;
+            Promise.resolve()
+              .then(() => narrator.say(text, rate, options))
+              .then(resolve, reject);
+          }
+          return finished;
+        },
+        cancel() {
+          ended = true;
+          narrator.stop();
+          resolve();
+        },
+      };
+    }
+    const {
+      takeChunk,
+      synthesize,
+      narrationLanguage,
+    } = require("./mac-narration");
+    const controller = (this.synthesis = new AbortController());
+    const { signal } = controller;
+    let source = "";
+    let cursor = 0;
+    let first = true;
+    let closed = false;
+    let wake = null;
+    const notify = () => {
+      const resume = wake;
+      wake = null;
+      resume?.();
+    };
+    const waitForText = () =>
+      new Promise((resolve) => {
+        const done = () => {
+          signal.removeEventListener("abort", done);
+          if (wake === done) wake = null;
+          resolve();
+        };
+        wake = done;
+        signal.addEventListener("abort", done, { once: true });
+      });
+    const nextChunk = async () => {
+      for (;;) {
+        signal.throwIfAborted();
+        const rest = source.slice(cursor);
+        if (rest) {
+          const next = takeChunk(rest, first, closed);
+          if (next) {
+            cursor += rest.length - next.rest.length;
+            first = false;
+            if (next.chunk) return next.chunk;
+            continue;
+          }
+        } else if (closed) return null;
+        await waitForText();
+      }
+    };
+    const prepare = (part, voice) => {
+      const attempt = (retry) =>
+        synthesize(part, rate, signal, narrator.spawn, voice).catch((error) => {
+          if (signal.aborted || !retry) throw error;
+          return attempt(false);
+        });
+      const pending = attempt(true);
+      pending.catch(() => {});
+      return pending;
+    };
+    const loop = (async () => {
+      try {
+        // Choose the voice from real reply text, once the first chunk exists.
+        const opening = await nextChunk();
+        if (opening === null) return;
+        const language = narrationLanguage(source, options.language);
+        const voice = await narrator.voiceFor(signal, language, options);
+        signal.throwIfAborted();
+        let audio = prepare(opening, voice);
+        for (;;) {
+          const ready = await audio;
+          signal.throwIfAborted();
+          // Start the next sentence's synthesis while this one plays.
+          const following = nextChunk().then((part) =>
+            part === null ? null : prepare(part, voice),
+          );
+          following.catch(() => {});
+          await narrator.playback(ready, signal);
+          signal.throwIfAborted();
+          audio = await following;
+          if (audio === null) break;
+        }
+      } catch (error) {
+        if (!signal.aborted) throw error;
+      } finally {
+        controller.abort();
+        if (narrator.synthesis === controller) narrator.synthesis = null;
+      }
+    })();
+    // Surface failures only through end(); never as an unhandled rejection.
+    loop.catch(() => {});
+    return {
+      push(value) {
+        if (signal.aborted || typeof value !== "string") return;
+        source = value.slice(0, 3000);
+        notify();
+      },
+      end() {
+        closed = true;
+        notify();
+        return loop;
+      },
+      cancel() {
+        narrator.stop();
+      },
+    };
   }
 }
 module.exports = { Narrator };

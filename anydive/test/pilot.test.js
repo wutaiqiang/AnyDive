@@ -568,7 +568,7 @@ test("a streamed prefix has an accurate partial receipt on a malformed suffix", 
   const trace = [];
   f.pilot.env.trace = (row) => trace.push(row);
   f.pilot.wire.send = async (...args) => {
-    const stream = args.at(-1);
+    const stream = args[6];
     stream.feed("id1", "clear\nclick\nunknown");
     await stream.queue;
     return batch(1, "clear\nclick\nunknown");
@@ -579,6 +579,118 @@ test("a streamed prefix has an accurate partial receipt on a malformed suffix", 
   assert.equal(trace[0].state, "interrupted");
   assert.equal(trace[0].completed, 1);
   assert.equal(trace[0].line, 3);
+});
+
+test("a streamed answer reaches speech before done and is marked streamed", async () => {
+  const f = setup([]);
+  const speech = { pushes: [], finished: null, cancelled: 0 };
+  f.pilot.c.streamReply = (text) => {
+    speech.pushes.push(text);
+    return true;
+  };
+  f.pilot.c.finishReply = (text) => {
+    speech.finished = text;
+  };
+  f.pilot.c.cancelReply = () => speech.cancelled++;
+  f.pilot.env.voiceMetrics = { start: 0, end: 1, endpointMs: 1 };
+  let details;
+  const done = f.pilot.c.done;
+  f.pilot.c.done = (text, info) => {
+    details = info;
+    done(text, info);
+  };
+  f.pilot.wire.send = async (
+    base,
+    items,
+    checkpoint,
+    signal,
+    times,
+    status,
+    stream,
+    hooks,
+  ) => {
+    hooks?.text?.("你好");
+    hooks?.text?.("你好，世界。");
+    return {
+      status: "completed",
+      output: [
+        {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: "你好，世界。" }],
+        },
+      ],
+    };
+  };
+  await f.pilot.ask("打个招呼");
+  assert.deepEqual(speech.pushes, ["你好", "你好，世界。"]);
+  assert.equal(speech.finished, "你好，世界。");
+  assert.equal(details.streamed, true);
+  assert.equal(details.kind, "answer");
+});
+
+test("a tool call cancels any streamed narration before it is spoken", async () => {
+  const f = setup([]);
+  let cancelled = 0;
+  let finished = null;
+  f.pilot.c.streamReply = () => true;
+  f.pilot.c.finishReply = (text) => {
+    finished = text;
+  };
+  f.pilot.c.cancelReply = () => cancelled++;
+  f.pilot.env.voiceMetrics = { start: 0, end: 1, endpointMs: 1 };
+  f.pilot.wire.send = async (
+    base,
+    items,
+    checkpoint,
+    signal,
+    times,
+    status,
+    stream,
+    hooks,
+  ) => {
+    hooks?.text?.("好的，我来");
+    hooks?.tool?.();
+    return batch(1, 'done "ok"');
+  };
+  await f.pilot.ask("打开设置");
+  assert.equal(cancelled, 1);
+  assert.equal(finished, null);
+  assert.deepEqual(f.messages, ["ok"]);
+});
+
+test("a speculative request is reused once the same transcript is confirmed", async () => {
+  const f = setup([batch(1, 'done "ok"')]);
+  const send = f.pilot.wire.send.bind(f.pilot.wire);
+  let sends = 0;
+  f.pilot.wire.send = (...args) => {
+    sends++;
+    return send(...args);
+  };
+  f.pilot.speculate("打开设置", { start: 1, end: 2, endpointMs: 10 });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(f.ctx.events, [], "nothing runs before a confirmed ask");
+  await f.pilot.ask("打开设置");
+  assert.equal(sends, 1, "the confirmed transcript reuses the request");
+  assert.deepEqual(f.messages, ["ok"]);
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.frames(), 1);
+});
+
+test("a speculative request is dropped when the speaker continues the sentence", async () => {
+  const f = setup([batch(1, 'done "first"'), batch(2, 'done "second"')]);
+  const send = f.pilot.wire.send.bind(f.pilot.wire);
+  let sends = 0;
+  f.pilot.wire.send = (...args) => {
+    sends++;
+    return send(...args);
+  };
+  f.pilot.speculate("打开设置", { start: 1, end: 2, endpointMs: 10 });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  await f.pilot.ask("打开设置并点击确定");
+  assert.equal(sends, 2);
+  assert.equal(f.pilot.goal, "打开设置并点击确定");
+  assert.deepEqual(f.messages, ["second"]);
 });
 test("user update supersedes an old decision, preserves goal and ignores late input", async () => {
   const f = setup([batch(2, 'done "updated"')]);
@@ -756,7 +868,7 @@ test("the launch guard protects the suffix after streamed moves and annotations"
       },
     });
     pilot.wire.send = async (...args) => {
-      const stream = args.at(-1);
+      const stream = args[6];
       stream.feed("id1", prefix + "\n");
       await stream.queue;
       focused = false;
@@ -820,7 +932,7 @@ test("preview, changed prefix and interrupted streams cannot replay or continue"
     const { pilot, ctx, messages } = setup([]);
     pilot.env.preview = () => preview;
     pilot.env.wire.send = async (...args) => {
-      const stream = args.at(-1);
+      const stream = args[6];
       stream.feed("id1", "clear\nclick");
       await stream.queue;
       return batch(1, "click 1,1");
@@ -1160,7 +1272,7 @@ test("Display changes discard obsolete streamed pointer actions and still allow 
   f.ctx.mode = "autonomous";
   f.pilot.wire.send = async (...args) => {
     if (++sends > 1) return batch(2, 'done "ok"');
-    const stream = args.at(-1);
+    const stream = args[6];
     revision++;
     stream.feed("id1", "scroll -20,0\nclick");
     await stream.queue;

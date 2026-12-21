@@ -6,6 +6,7 @@ const {
   decodeWave,
   speechRate,
   chunks,
+  takeChunk,
   synthesize,
   parseVoices,
   narrationLanguage,
@@ -245,6 +246,69 @@ test("system narration starts with a short opening chunk and bounds later chunks
   assert.equal(split[0].length, 100);
   assert(split.every((part) => part.length <= 180));
   assert.equal(split.join(""), long);
+});
+
+test("streamed chunks flush on the first sentence and ignore decimals or domains", () => {
+  assert.equal(takeChunk("She works at example.com", true, false), null);
+  assert.deepEqual(takeChunk("3.14 is pi. Next", true, false), {
+    chunk: "3.14 is pi.",
+    rest: " Next",
+  });
+  assert.deepEqual(takeChunk("邵文琪目前在上海。她在上海任教", true, false), {
+    chunk: "邵文琪目前在上海。",
+    rest: "她在上海任教",
+  });
+});
+
+test("streaming narration starts speaking before the full answer arrives", async () => {
+  const f = fixture();
+  const played = [];
+  let firstPlayed;
+  const started = new Promise((resolve) => (firstPlayed = resolve));
+  const narrator = new Narrator(f.spawn, "darwin", async (audio) => {
+    played.push(audio.samples.length);
+    firstPlayed();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  });
+  const stream = narrator.sayStream(1.25, { language: "zh-CN" });
+  stream.push("邵文琪目前");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(
+    f.calls.filter((call) => call.args.includes("-o")).length,
+    0,
+    "a partial phrase waits for a sentence boundary",
+  );
+  stream.push("邵文琪目前在上海。");
+  await started;
+  const synthesized = () =>
+    f.calls.filter((call) => call.args.includes("-o")).map((call) => call.text);
+  assert.deepEqual(synthesized(), ["邵文琪目前在上海。"]);
+  stream.push("邵文琪目前在上海。她在上海任教。");
+  await stream.end();
+  assert.deepEqual(synthesized(), ["邵文琪目前在上海。", "她在上海任教。"]);
+  assert.equal(played.length, 2);
+  assert.equal(narrator.speaking, false);
+});
+
+test("stopping a streamed narration aborts pending synthesis and playback", async () => {
+  const f = fixture();
+  const narrator = new Narrator(
+    f.spawn,
+    "darwin",
+    (audio, signal) =>
+      new Promise((resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), {
+          once: true,
+        });
+      }),
+  );
+  const stream = narrator.sayStream(1.25, { language: "zh-CN" });
+  stream.push("第一句话已经准备好了。");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(narrator.speaking, true);
+  narrator.stop();
+  await stream.end();
+  assert.equal(narrator.speaking, false);
 });
 
 test("voice discovery stays cached and survives a transient refresh failure", async () => {

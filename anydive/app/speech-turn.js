@@ -45,6 +45,42 @@ class SpeechTurn {
       if (this.current === run) this.end();
     }
   }
+  // Streamed replies update the echo reference as text arrives, so the user
+  // can still interrupt verbally before the model has finished answering.
+  sayStream(rate, language) {
+    this.stop();
+    const run = (this.current = {});
+    this.reply = "";
+    this.changed(true);
+    const stream = this.narrator.sayStream(rate, { language });
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      if (this.current === run) this.end();
+    };
+    return {
+      push: (value) => {
+        if (this.current !== run || typeof value !== "string") return;
+        this.reply = normalized(value);
+        if (this.candidate) this.candidate.reply = this.reply;
+        stream.push(value);
+      },
+      end: (value) => {
+        if (this.current !== run) return Promise.resolve();
+        if (typeof value === "string") {
+          this.reply = normalized(value);
+          if (this.candidate) this.candidate.reply = this.reply;
+          stream.push(value);
+        }
+        return Promise.resolve(stream.end()).finally(finish);
+      },
+      cancel: () => {
+        if (this.current !== run) return;
+        this.stop();
+      },
+    };
+  }
   end() {
     this.current = null;
     this.until = this.clock.now() + 500;

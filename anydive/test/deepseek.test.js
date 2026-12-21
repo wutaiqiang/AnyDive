@@ -495,3 +495,121 @@ test("Terra is gateway-only for Pilot and text tasks", async () => {
     "ok",
   );
 });
+test("chat transport streams text and tool deltas to the supplied hooks", async () => {
+  const { DeepSeekTransport } = require("../app/deepseek");
+  const encoder = new TextEncoder();
+  const lines = [
+    'data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"你好"}}]}\n\n',
+    'data: {"choices":[{"index":0,"delta":{"content":"世界"},"finish_reason":"stop"}]}\n\n',
+    "data: [DONE]\n\n",
+  ];
+  const wire = new DeepSeekTransport(
+    "fixture",
+    async () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            for (const line of lines) controller.enqueue(encoder.encode(line));
+            controller.close();
+          },
+        }),
+        { headers: { "Content-Type": "text/event-stream" } },
+      ),
+    true,
+  );
+  const texts = [];
+  let toolCalls = 0;
+  const result = await wire.send(
+    { model: "deepseek-flash", instructions: "noop" },
+    [],
+    () => [{ role: "user", content: "hi" }],
+    new AbortController().signal,
+    {},
+    undefined,
+    undefined,
+    { text: (value) => texts.push(value), tool: () => toolCalls++ },
+  );
+  assert.deepEqual(texts, ["你好", "你好世界"]);
+  assert.equal(toolCalls, 0);
+  assert.equal(result.output[0].content[0].text, "你好世界");
+});
+
+test("chat transport warms the connection only through the real fetch", async () => {
+  const { DeepSeekTransport } = require("../app/deepseek");
+  let calls = 0;
+  const wire = new DeepSeekTransport(
+    "fixture",
+    async () => {
+      calls++;
+      return Response.json({});
+    },
+    false,
+  );
+  wire.warm();
+  assert.equal(calls, 0, "an injected request is never used for warming");
+  const urls = [];
+  wire.prewarm = async (url) => {
+    urls.push(url);
+    return new Response("{}");
+  };
+  wire.warmedAt = 0;
+  wire.warm();
+  wire.warm();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.deepEqual(urls, ["https://api.deepseek.com/models"]);
+});
+
+test("chat transport reports tool deltas so streamed narration can stop", async () => {
+  const { DeepSeekTransport } = require("../app/deepseek");
+  const encoder = new TextEncoder();
+  const args = JSON.stringify({ commands: "move 10,10\ninspect" });
+  const lines = [
+    'data: {"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"desktop","arguments":""}}]}}]}\n\n',
+    "data: " +
+      JSON.stringify({
+        choices: [
+          {
+            index: 0,
+            delta: {
+              tool_calls: [{ index: 0, function: { arguments: args } }],
+            },
+            finish_reason: "tool_calls",
+          },
+        ],
+      }) +
+      "\n\n",
+    "data: [DONE]\n\n",
+  ];
+  const wire = new DeepSeekTransport(
+    "fixture",
+    async () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            for (const line of lines) controller.enqueue(encoder.encode(line));
+            controller.close();
+          },
+        }),
+        { headers: { "Content-Type": "text/event-stream" } },
+      ),
+    true,
+  );
+  let tools = 0;
+  const stream = {
+    started: false,
+    prefix: "",
+    feed() {},
+  };
+  const result = await wire.send(
+    { model: "deepseek-flash", instructions: "noop" },
+    [],
+    () => [{ role: "user", content: "hi" }],
+    new AbortController().signal,
+    {},
+    undefined,
+    stream,
+    { tool: () => tools++ },
+  );
+  assert(tools > 0);
+  assert.equal(result.output[0].type, "custom_tool_call");
+});

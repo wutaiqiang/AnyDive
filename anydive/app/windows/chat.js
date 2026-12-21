@@ -156,10 +156,37 @@ class ChatTransport {
     this.url = normalizeBaseUrl(base) + "/chat/completions";
     this.key = key;
     this.request = request;
+    // Opening the TLS connection while the user is still speaking hides DNS
+    // and handshake time from the reply. Only do this for the real network
+    // fetch, never for an injected transport used by tests or local stubs.
+    this.prewarm = request === fetch ? request : null;
   }
-  warm() {}
+  warm() {
+    if (
+      !this.prewarm ||
+      this.warming ||
+      Date.now() - (this.warmedAt || 0) < 15000
+    )
+      return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    const url = this.url.replace(/\/chat\/completions$/, "/models");
+    this.warming = true;
+    void this.prewarm(url, {
+      method: "GET",
+      redirect: "error",
+      signal: controller.signal,
+      headers: this.key ? { Authorization: "Bearer " + this.key } : {},
+    })
+      .catch(() => {})
+      .finally(() => {
+        clearTimeout(timer);
+        this.warming = false;
+        this.warmedAt = Date.now();
+      });
+  }
   close() {}
-  async send(base, _input, checkpoint, signal, times, status, stream) {
+  async send(base, _input, checkpoint, signal, times, status, stream, hooks) {
     const question = base.tool_choice === "none";
     const history = checkpoint().map(({ role, content }) => ({
       role,
@@ -237,11 +264,15 @@ class ChatTransport {
     const message = await readMessage(
       res,
       limit,
-      null,
+      typeof hooks?.text === "function" ? (text) => hooks.text(text) : null,
       this.label ?? "custom gateway",
       (value) => (usage = value),
-      tools && stream && this.feed
-        ? (call) => this.feed(call, stream, times, start, status)
+      tools
+        ? (call) => {
+            hooks?.tool?.();
+            if (stream && this.feed)
+              this.feed(call, stream, times, start, status);
+          }
         : undefined,
     );
     limit.throwIfAborted();

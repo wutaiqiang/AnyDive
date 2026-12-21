@@ -511,3 +511,40 @@ test("continuous background audio rotates the group instead of stopping the micr
   assert.equal(f.begins.at(-1).first, true);
   assert.equal(f.adapter.active, true);
 });
+
+test("a finalized transcript is speculated once while the pause window is open", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  const speculations = [];
+  f.adapter.cb.speculate = (text, metrics) =>
+    speculations.push({ text, metrics });
+  f.adapter.cb.settleMs = () => 1200;
+  await f.feed(4, 0.9);
+  f.emit("partial", "打开浏览器");
+  await f.feed(18, 0);
+  f.emit("final", "打开浏览器");
+  assert.equal(speculations.length, 1);
+  assert.equal(speculations[0].text, "打开浏览器");
+  assert.equal(speculations[0].metrics.source, "macos");
+  await f.feed(22, 0);
+  t.mock.timers.tick(1300);
+  assert.equal(f.finals.length, 1);
+  assert.equal(f.finals[0].text, "打开浏览器");
+  assert.equal(speculations.length, 1);
+});
+
+test("a spoken control command is never speculated before it is confirmed", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  const speculations = [];
+  f.adapter.cb.speculate = (text) => speculations.push(text);
+  f.adapter.cb.settleMs = () => 1200;
+  await f.feed(4, 0.9);
+  f.emit("partial", "取消");
+  await f.feed(18, 0);
+  f.emit("final", "取消");
+  assert.deepEqual(speculations, []);
+  await f.feed(22, 0);
+  t.mock.timers.tick(1300);
+  assert.equal(f.finals[0].text, "取消");
+});

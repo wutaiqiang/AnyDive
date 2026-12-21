@@ -82,8 +82,9 @@ test("a paused sampler stops asking for frames and resumes afterwards", async (t
   assert.equal(f.captions[1].source, "second line");
 });
 
-test("only the newest line is translated while an older request is pending", async (t) => {
+test("a newer subtitle supersedes the line being translated and stale output is dropped", async (t) => {
   let release;
+  let firstSignal;
   const started = [];
   const f = harness({
     reads: [
@@ -92,8 +93,9 @@ test("only the newest line is translated while an older request is pending", asy
       { text: "two", confidence: 0.9 },
       { text: "two", confidence: 0.9 },
     ],
-    translate: (text) => {
+    translate: (text, options) => {
       started.push(text);
+      if (text === "one") firstSignal = options.signal;
       return new Promise((resolve) => {
         if (text === "one") release = () => resolve("一");
         else resolve("二");
@@ -104,12 +106,37 @@ test("only the newest line is translated while an older request is pending", asy
   f.instance.start();
   await until(() => started.length === 1);
   await until(() => f.instance.pending === "two");
+  assert.equal(firstSignal.aborted, true);
   release();
-  await until(() => f.captions.length === 2);
+  await until(() => f.captions.length === 1);
+  await wait(30);
   assert.deepEqual(
     f.captions.map((c) => c.translation),
-    ["一", "二"],
+    ["二"],
   );
+});
+
+test("streamed translation updates redraw the caption before the final line arrives", async (t) => {
+  const f = harness({
+    reads: [
+      { text: "hello world", confidence: 0.9 },
+      { text: "hello world", confidence: 0.9 },
+    ],
+    translate: async (text, { onPartial }) => {
+      onPartial?.("你好");
+      await wait(10);
+      onPartial?.("你好世界");
+      return "你好世界";
+    },
+  });
+  t.after(() => f.instance.stop());
+  f.instance.start();
+  await until(() => f.captions.length === 3);
+  assert.deepEqual(f.captions, [
+    { source: "hello world", translation: "你好", partial: true },
+    { source: "hello world", translation: "你好世界", partial: true },
+    { source: "hello world", translation: "你好世界" },
+  ]);
 });
 
 test("translation failures are reported without stopping the sampler", async (t) => {

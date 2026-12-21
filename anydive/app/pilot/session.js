@@ -133,6 +133,7 @@ class Pilot {
     this.voiced = false;
     this.calm = 0;
     this.holdUntil = 0;
+    this.previewTurn = null;
   }
   candidate(probability) {
     if (probability >= 0.6) {
@@ -189,6 +190,7 @@ class Pilot {
     this.holdUntil = 0;
     this.voiced = false;
     this.calm = 0;
+    this.abortPreview();
     this.run?.abort();
     this.wire.close();
     this.clearSpeechFrame();
@@ -197,12 +199,212 @@ class Pilot {
   close() {
     this.listening = false;
     this.memory.clear();
+    this.abortPreview();
     this.pause();
     this.log = [];
     this.goal = "";
     this.pending = false;
     this.endedAt = 0;
     this.seen.clear();
+  }
+  baseFor(question) {
+    const c = this.c;
+    const settings = this.settings;
+    return {
+      model: c.model,
+      ...(question ? { tool_choice: "none" } : {}),
+      ...(c.askUser && !question && { allowQuestions: true }),
+      store: false,
+      max_output_tokens: 2048,
+      parallel_tool_calls: false,
+      instructions: question
+        ? interaction.answerOnly + "\n" + c.preferences
+        : instructions +
+          (c.macShortcuts ? "\n" + c.macShortcuts : "") +
+          (c.askUser ? interaction.instructions : "") +
+          (c.askUser ? questions.instructions : "") +
+          "\n" +
+          c.preferences,
+      service_tier: settings.tier,
+      ...(/^gpt-[56]/.test(c.model)
+        ? { reasoning: { effort: settings.effort }, text: { verbosity: "low" } }
+        : {}),
+    };
+  }
+  checkpointFor(text, question, image) {
+    return () => [
+      {
+        role: "user",
+        content: JSON.stringify({
+          conversation: this.memory.context(),
+          history: this.log.slice(-12),
+          request: question ? text : this.goal,
+          pausedGoal: question ? this.goal : undefined,
+          instruction: question
+            ? "Only answer. Keep the task paused."
+            : "Prior turns are context only. Apply the latest user correction to the current goal. Resume from actual progress. Never replay completed actions.",
+        }),
+      },
+      image,
+    ];
+  }
+  imageFor(onset, voice, description, frame) {
+    return {
+      role: "user",
+      content: [
+        ...(onset && onset.images?.[0]
+          ? [
+              {
+                type: "input_text",
+                text: JSON.stringify({
+                  referenceOnly:
+                    "Past screen near speech onset. Resolve references here, act only on the latest screen.",
+                  speechStart: voice.start,
+                  speechEnd: voice.end,
+                  ...onset.meta,
+                }),
+              },
+              { type: "input_image", image_url: onset.images[0] },
+            ]
+          : []),
+        { type: "input_text", text: JSON.stringify(description) },
+        ...frame.images.map((image_url) => ({
+          type: "input_image",
+          image_url,
+        })),
+      ],
+    };
+  }
+  // Start the request for an utterance whose pause window is still open.
+  // Nothing is executed or announced until ask() confirms the final text.
+  speculate(text, metrics) {
+    if (this.run || !text || !text.trim()) return null;
+    const c = this.c;
+    const cmd = text
+      .trim()
+      .toLowerCase()
+      .replace(/[.。!！?？,，]+$/u, "");
+    if (
+      /^(停|暂停|停一下|等一下|先别动|pause|wait|hold on|取消|取消任务|停止|停止任务|stop|cancel|cancel task)$/.test(
+        cmd,
+      ) ||
+      (!this.pending && /^(继续|继续执行|resume|continue)$/.test(cmd)) ||
+      (this.pending &&
+        /^(进度怎么样|进度如何|现在到哪了|你在做什么|what are you doing|status)$/.test(
+          cmd,
+        ))
+    )
+      return null;
+    const resume = /^(继续|继续执行|resume|continue)$/.test(cmd);
+    const wasPending = !!this.pending;
+    const question =
+      (!!c.askUser && interaction.readOnly(text)) ||
+      (this.pending &&
+        /^(为什么|现在是什么情况|你看到了什么|屏幕上有什么|进展如何|现在进度|还要多久|你刚才|what (did you|is on|do you see)|why |how (far|long) )/i.test(
+          cmd,
+        ));
+    const followUp =
+      !this.pending &&
+      !!this.goal &&
+      !!this.endedAt &&
+      performance.now() - this.endedAt <= 90000 &&
+      supplement(text);
+    const goal =
+      resume || question
+        ? this.goal
+        : (this.pending || followUp) && this.goal
+          ? excerpt(this.goal + "\nUser update: " + text, 12000)
+          : text;
+    this.abortPreview();
+    const controller = new AbortController();
+    const record = {
+      text,
+      question,
+      goal,
+      wasPending,
+      logLength: this.log.length,
+      memoryLength: this.memory.turns.length,
+      screen: this.screen,
+      revision: this.env.displayRevision?.(),
+      time: performance.now(),
+      controller,
+      network: 0,
+      frame: null,
+      metrics: {},
+    };
+    this.previewTurn = record;
+    record.response = this.preview(record, metrics, controller.signal);
+    record.response.catch(() => {});
+    return record;
+  }
+  abortPreview() {
+    const current = this.previewTurn;
+    if (!current) return;
+    this.previewTurn = null;
+    current.controller.abort();
+    if (!this.run) this.env.restoreVisibility?.();
+  }
+  takePreview(text, question, wasPending) {
+    const current = this.previewTurn;
+    if (!current) return null;
+    this.previewTurn = null;
+    const fresh =
+      current.frame &&
+      current.text === text &&
+      current.question === question &&
+      current.goal === this.goal &&
+      current.wasPending === wasPending &&
+      this.log.length === current.logLength &&
+      this.memory.turns.length === current.memoryLength &&
+      this.screen === current.screen &&
+      this.env.displayRevision?.() === current.revision &&
+      performance.now() - current.time < 15000;
+    if (!fresh) {
+      current.controller.abort();
+      this.env.restoreVisibility?.();
+      return null;
+    }
+    return current;
+  }
+  async preview(record, voice, signal) {
+    const env = this.env;
+    const cap = env.capture;
+    const { text, question } = record;
+    // Read the onset frame before ask() clears it.
+    const onset = this.speechFrame;
+    this.wire.warm?.();
+    await env.prepare();
+    signal.throwIfAborted();
+    cap.select(this.screen);
+    if (voice) cap.fence();
+    const revision = env.displayRevision?.();
+    const frame = await cap.frame(null, signal);
+    signal.throwIfAborted();
+    if (revision !== env.displayRevision?.()) throw Error("Display changed");
+    record.frame = frame;
+    record.metrics = frame.metrics || {};
+    const description = { frame: this.sequence + 1, ...frame.meta };
+    const image = this.imageFor(
+      voice ? onset : null,
+      voice,
+      description,
+      frame,
+    );
+    const checkpoint = this.checkpointFor(text, question, image);
+    const times = {};
+    // ask() resets the response chain on its first request too.
+    this.wire.previous = null;
+    const result = await this.wire.send(
+      this.baseFor(question),
+      [],
+      checkpoint,
+      signal,
+      times,
+      undefined,
+      undefined,
+    );
+    record.network = times.network || 0;
+    return result;
   }
   async ask(text) {
     const c = this.c,
@@ -285,26 +487,7 @@ class Pilot {
     let activeSince = performance.now();
     let timer = setTimeout(() => budget.abort(), remaining);
     const combined = AbortSignal.any([signal, deadline]);
-    const base = {
-      model: c.model,
-      ...(question ? { tool_choice: "none" } : {}),
-      ...(c.askUser && !question && { allowQuestions: true }),
-      store: false,
-      max_output_tokens: 2048,
-      parallel_tool_calls: false,
-      instructions: question
-        ? interaction.answerOnly + "\n" + c.preferences
-        : instructions +
-          (c.macShortcuts ? "\n" + c.macShortcuts : "") +
-          (c.askUser ? interaction.instructions : "") +
-          (c.askUser ? questions.instructions : "") +
-          "\n" +
-          c.preferences,
-      service_tier: settings.tier,
-      ...(/^gpt-[56]/.test(c.model)
-        ? { reasoning: { effort: settings.effort }, text: { verbosity: "low" } }
-        : {}),
-    };
+    const base = this.baseFor(question);
     const correctionLimit = env.correctionLimit ?? 1;
     let output,
       region,
@@ -312,12 +495,40 @@ class Pilot {
       spent = 0,
       corrections = 0;
     let acted = false;
+    // Streamed answers can begin speaking before the reply finishes.
+    let speechStarted = false,
+      speechTried = false;
+    const speakPartial = (partial) => {
+      if (!voice || typeof c.streamReply !== "function") return;
+      if (typeof partial !== "string" || !partial.trim()) return;
+      if (!speechTried) {
+        speechTried = true;
+        speechStarted = c.streamReply(partial) === true;
+      } else if (speechStarted) c.streamReply(partial);
+    };
+    const cancelSpeech = () => {
+      if (!speechStarted) return;
+      speechStarted = false;
+      c.cancelReply?.();
+    };
+    const finishSpeech = (answer) => {
+      if (!speechStarted) return false;
+      speechStarted = false;
+      c.finishReply?.(answer);
+      return true;
+    };
     const finish = (answer) => {
       this.memory.add(question ? text : this.goal || text, answer);
+      const kind = question
+        ? "answer"
+        : interaction.replyKind(answer, { acted });
+      const streamed = interaction.spokenReply(answer, kind)
+        ? finishSpeech(answer)
+        : (cancelSpeech(), false);
       if (question) {
         this.pending = wasPending;
         this.wire.previous = null;
-        return c.done(answer, { kind: "answer" });
+        return c.done(answer, { kind, ...(streamed && { streamed: true }) });
       }
       this.pending = false;
       this.endedAt = performance.now();
@@ -327,7 +538,7 @@ class Pilot {
       });
       this.log = this.log.slice(-12);
       this.wire.previous = null;
-      c.done(answer, { kind: interaction.replyKind(answer, { acted }) });
+      c.done(answer, { kind, ...(streamed && { streamed: true }) });
     };
     try {
       this.wire.warm?.();
@@ -353,16 +564,25 @@ class Pilot {
           }
           this.captureRevision = revision;
         }
+        // A request started while the speaker paused is reused when the
+        // finalized transcript and screen are unchanged.
+        let preview =
+          i === 0 ? this.takePreview(text, question, wasPending) : null;
         let frame;
-        try {
-          frame = await cap.frame(region, combined);
-        } catch (error) {
-          if (!combined.aborted && revision !== env.displayRevision?.())
-            continue;
-          throw error;
-        }
+        if (preview?.frame) frame = preview.frame;
+        else
+          try {
+            frame = await cap.frame(region, combined);
+          } catch (error) {
+            if (!combined.aborted && revision !== env.displayRevision?.())
+              continue;
+            throw error;
+          }
         combined.throwIfAborted();
-        if (revision !== env.displayRevision?.()) continue;
+        if (revision !== env.displayRevision?.()) {
+          preview?.controller.abort();
+          continue;
+        }
         // A streamed prefix and its suffix can use separate controls. Keep
         // both guarded until the full input batch has a fresh, valid frame.
         if (env.firstWindow) {
@@ -382,47 +602,13 @@ class Pilot {
           ...frame.metrics,
         };
         const description = { frame: ++this.sequence, ...frame.meta };
-        const firstSpeechFrame = i === 0 && onset;
-        const image = {
-          role: "user",
-          content: [
-            ...(firstSpeechFrame
-              ? [
-                  {
-                    type: "input_text",
-                    text: JSON.stringify({
-                      referenceOnly:
-                        "Past screen near speech onset. Resolve references here, act only on the latest screen.",
-                      speechStart: voice.start,
-                      speechEnd: voice.end,
-                      ...onset.meta,
-                    }),
-                  },
-                  { type: "input_image", image_url: onset.images[0] },
-                ]
-              : []),
-            { type: "input_text", text: JSON.stringify(description) },
-            ...frame.images.map((image_url) => ({
-              type: "input_image",
-              image_url,
-            })),
-          ],
-        };
-        const checkpoint = () => [
-          {
-            role: "user",
-            content: JSON.stringify({
-              conversation: this.memory.context(),
-              history: this.log.slice(-12),
-              request: question ? text : this.goal,
-              pausedGoal: question ? this.goal : undefined,
-              instruction: question
-                ? "Only answer. Keep the task paused."
-                : "Prior turns are context only. Apply the latest user correction to the current goal. Resume from actual progress. Never replay completed actions.",
-            }),
-          },
-          image,
-        ];
+        const image = this.imageFor(
+          i === 0 ? onset : null,
+          voice,
+          description,
+          frame,
+        );
+        const checkpoint = this.checkpointFor(text, question, image);
         if (i % 12 === 0) this.wire.previous = null;
         c.status("Thinking…", "Thinking");
         const stream = new CommandStream(
@@ -466,25 +652,35 @@ class Pilot {
             model: c.model,
             detail: question ? text : this.goal,
           });
-          r = await this.wire.send(
-            base,
-            output ? [output, image] : [],
-            checkpoint,
-            stream.signal,
-            times,
-            (message, values) => c.status(tr(message, values)),
-            question ? undefined : stream,
-          );
+          if (preview) {
+            r = await preview.response;
+            times.network = preview.network || 0;
+          } else {
+            r = await this.wire.send(
+              base,
+              output ? [output, image] : [],
+              checkpoint,
+              stream.signal,
+              times,
+              (message, values) => c.status(tr(message, values)),
+              question ? undefined : stream,
+              voice && typeof c.streamReply === "function"
+                ? { text: speakPartial, tool: cancelSpeech }
+                : undefined,
+            );
+          }
           combined.throwIfAborted();
           ({ call, answer } = decision(r));
           if (question && call) {
             trace("rejected");
+            cancelSpeech();
             return finish(tr("Task still paused. No actions taken."));
           }
           await stream.finish(call);
           combined.throwIfAborted();
         } catch (error) {
           await stream.cancel();
+          cancelSpeech();
           if (!combined.aborted && stream.error instanceof Reobserve) {
             this.progress += stream.receipt.completed;
             stream.receipt.error = stream.error.message;
@@ -807,6 +1003,7 @@ class Pilot {
         };
       }
     } catch (e) {
+      cancelSpeech();
       if (!signal.aborted) {
         const message = deadline.aborted
           ? tr("Task time limit reached.")
@@ -828,6 +1025,7 @@ class Pilot {
         } else c.fail(message);
       }
     } finally {
+      cancelSpeech();
       clearTimeout(timer);
       if (this.run === run) {
         this.run = null;

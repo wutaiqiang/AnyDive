@@ -90,40 +90,59 @@ function speechRate(value) {
     : 1.25;
 }
 
+// True at a sentence boundary. A decimal point or domain name is not a break.
+function boundary(text, i) {
+  const character = text[i];
+  if (character === "。") return true;
+  if (/[！？!?\n]/u.test(character)) return true;
+  if (character !== ".") return false;
+  const next = text[i + 1];
+  return next === undefined || !/[\p{L}\p{N}]/u.test(next);
+}
+
+// Take the next spoken chunk. With `complete` false, returns null until enough
+// text has arrived to choose a boundary; this lets streamed replies start
+// speaking after the first short sentence instead of a full block.
+function takeChunk(text, first = true, complete = true) {
+  if (typeof text !== "string" || !text) return null;
+  const limit = first ? 100 : 180;
+  const min = first ? 6 : 24;
+  let end = 0;
+  for (let i = min; i < text.length && i < limit; i++) {
+    if (!boundary(text, i)) continue;
+    end = i + 1;
+    while (
+      end < text.length &&
+      end < limit &&
+      /[。！？.!?\n”’"'）)】」』\]]/u.test(text[end])
+    )
+      end++;
+    break;
+  }
+  if (!end) {
+    if (text.length >= limit) end = limit;
+    else if (!complete) return null;
+    else end = text.length;
+  }
+  // Never split a UTF-16 surrogate pair between two synthesis requests.
+  if (end > 1 && end < text.length) {
+    const code = text.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end--;
+  }
+  return { chunk: text.slice(0, end).trim(), rest: text.slice(end) };
+}
+
 function chunks(text) {
   const parts = [];
-  let current = "";
+  let rest = String(text || "");
   let first = true;
-  const flush = () => {
-    if (current.trim()) parts.push(current.trim());
-    current = "";
-  };
-  const append = (sentence) => {
-    for (const character of sentence) {
-      current += character;
-      // Start with a short opening chunk so playback does not wait for a full
-      // 180-character block. Later chunks are prefetched while audio plays.
-      if (current.length >= (first ? 100 : 180)) {
-        flush();
-        first = false;
-      }
-    }
-  };
-  for (const sentence of text.match(/[^。！？.!?\n]+[。！？.!?\n]*/gu) || []) {
-    if (
-      current.trim() &&
-      current.length + sentence.length > (first ? 100 : 180)
-    ) {
-      flush();
-      first = false;
-    }
-    append(sentence);
-    if (first && current.length >= 40) {
-      flush();
-      first = false;
-    }
+  while (rest) {
+    const next = takeChunk(rest, first, true);
+    if (!next) break;
+    rest = next.rest;
+    if (next.chunk) parts.push(next.chunk);
+    first = false;
   }
-  flush();
   return parts;
 }
 
@@ -236,6 +255,7 @@ async function synthesize(
 module.exports = {
   speechRate,
   chunks,
+  takeChunk,
   decodeWave,
   synthesize,
   parseVoices,

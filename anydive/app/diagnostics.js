@@ -335,6 +335,8 @@ function fields(value = {}) {
     "quietMs",
     "completedCount",
     "speedPercent",
+    "ocrMs",
+    "translateMs",
   ])
     if (Number.isSafeInteger(value[key]) && Math.abs(value[key]) <= 1e9)
       out[key] = value[key];

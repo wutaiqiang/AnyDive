@@ -189,6 +189,13 @@ class NativeDictation {
       );
     }
   }
+  transcript() {
+    return this.parts
+      .map((p) => p.text)
+      .filter(Boolean)
+      .join(" ")
+      .trim();
+  }
   receive(event) {
     if (this.closed) return;
     if (event.type === "error") return this.fail(event.message);
@@ -244,13 +251,34 @@ class NativeDictation {
       this.group.settleMs - this.quiet * 32,
     );
     if (remaining > 0 || this.on === 1) {
+      // The transcript is already final, only the pause window is still open.
+      // Start the model request now so a short pause overlaps the round trip.
+      // If the user continues speaking, main discards this request.
+      if (this.cb.speculate && !this.group.speculated && this.on !== 1) {
+        this.group.speculated = true;
+        const text = this.transcript();
+        const control =
+          /^(停|暂停|停一下|等一下|先别动|取消|取消任务|停止|停止任务|stop|cancel|cancel task|pause|wait|hold on)[.。!！?？]*$/i;
+        if (text && !this.parts.some((part) => control.test(part.text))) {
+          const g = this.group;
+          this.cb.speculate(text, {
+            start: g.start,
+            end: g.end,
+            segments: this.parts.length,
+            speechMs: g.end - g.start,
+            endpointMs: g.endpointMs ?? 0,
+            onsetMs: g.onsetMs,
+            firstCaptionMs: (g.firstCaption ?? g.final) - g.start,
+            finalMs: Math.max(0, g.final - g.end),
+            totalMs: performance.now() - g.start,
+            source: this.speech.source || "macos",
+          });
+        }
+      }
       this.mergeTimer = setTimeout(() => this.flush(), Math.max(35, remaining));
       return;
     }
-    let text = this.parts
-      .map((p) => p.text)
-      .filter(Boolean)
-      .join(" ");
+    let text = this.transcript();
     const control =
       /^(停|暂停|停一下|等一下|先别动|取消|取消任务|停止|停止任务|stop|cancel|cancel task|pause|wait|hold on)[.。!！?？]*$/i;
     const stop = this.parts.find((part) => control.test(part.text));

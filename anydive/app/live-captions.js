@@ -23,7 +23,7 @@ class LiveCaptions {
     target = "Simplified Chinese",
     onCaption,
     onError,
-    interval = 500,
+    interval = 300,
     stable = 2,
     cacheSize = 32,
   }) {
@@ -42,6 +42,7 @@ class LiveCaptions {
     this.draining = false;
     this.translating = null;
     this.cache = new Map();
+    this.stats = { ocrMs: 0, translateMs: 0 };
     this.track = new CaptionTrack({ stable });
   }
   get active() {
@@ -83,6 +84,7 @@ class LiveCaptions {
   }
   async loop(signal) {
     while (this.running && !signal.aborted) {
+      const started = Date.now();
       if (!this.suspended) {
         try {
           await this.tick(signal);
@@ -90,14 +92,18 @@ class LiveCaptions {
           if (!signal.aborted) this.fail(error);
         }
       }
-      await sleep(this.interval, signal);
+      // Keep a steady sampling cadence; waiting the full interval after a slow
+      // OCR pass would stretch every subtitle by a second or more.
+      await sleep(Math.max(5, this.interval - (Date.now() - started)), signal);
     }
   }
   async tick(signal) {
+    const started = performance.now();
     const frame = await this.grab(signal);
     if (!frame || signal.aborted || this.suspended) return;
     const seen = await this.ocr.recognize(frame, signal);
     if (signal.aborted || this.suspended) return;
+    this.stats.ocrMs = Math.round(performance.now() - started);
     const text = seen?.text && seen.confidence >= 0.4 ? seen.text.trim() : "";
     const line = this.track.push(text, Date.now());
     if (line) this.surface(line);
@@ -105,7 +111,16 @@ class LiveCaptions {
   surface(text) {
     if (!text) return;
     this.pending = text;
-    if (this.draining) return;
+    if (this.draining) {
+      // A newer subtitle supersedes the line currently being translated.
+      // Cancel that request instead of showing a stale line first.
+      const stale = this.translating;
+      if (stale) {
+        this.translating = null;
+        stale.abort();
+      }
+      return;
+    }
     this.draining = true;
     void this.drain();
   }
@@ -120,10 +135,17 @@ class LiveCaptions {
           continue;
         }
         const controller = (this.translating = new AbortController());
+        const started = performance.now();
         try {
           const translated = await this.translate(source, {
             signal: controller.signal,
             target: this.target,
+            onPartial: (value) => {
+              if (controller.signal.aborted || !this.running || this.suspended)
+                return;
+              if (typeof value === "string" && value.trim())
+                this.emit(source, value, true);
+            },
           });
           if (
             !this.running ||
@@ -132,6 +154,7 @@ class LiveCaptions {
             !translated
           )
             continue;
+          this.stats.translateMs = Math.round(performance.now() - started);
           this.remember(source, translated);
           this.emit(source, translated);
         } catch (error) {
@@ -153,9 +176,13 @@ class LiveCaptions {
     while (this.cache.size > this.cacheSize)
       this.cache.delete(this.cache.keys().next().value);
   }
-  emit(source, translation) {
+  emit(source, translation, partial = false) {
     try {
-      this.onCaption?.({ source, translation });
+      this.onCaption?.(
+        partial
+          ? { source, translation, partial: true }
+          : { source, translation },
+      );
     } catch {}
   }
   fail(error) {

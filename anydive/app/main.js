@@ -248,6 +248,8 @@ let captions = null,
   captionNotice = 0,
   replySpeaking = false,
   replyGeneration = 0,
+  replyStream = null,
+  taskStartedAt = 0,
   systemAudio = null,
   screenCaptureInstance = null;
 const bleed = new BleedDetector();
@@ -266,12 +268,79 @@ const speechTurn = new (require("./speech-turn").SpeechTurn)(
   narrator,
   playback,
   (speaking) => {
+    replySpeaking = !!speaking;
     ui("narrating", speaking);
     if (speaking) taskStatus?.conversation("Speaking");
-    else if (questions.pending) taskStatus?.conversation("Waiting for reply");
-    else if (!busy) taskStatus?.finish(voice, !!live?.pilot?.pending);
+    else {
+      if (questions.pending) taskStatus?.conversation("Waiting for reply");
+      else if (!busy) taskStatus?.finish(voice, !!live?.pilot?.pending);
+    }
   },
 );
+// Answers stream sentence by sentence: synthesis and playback begin while the
+// rest of the model reply is still arriving.
+function pushReplyStream(partial) {
+  if (
+    !mac ||
+    !voice ||
+    !dictation ||
+    !config.speakReplies ||
+    dictation.active ||
+    dictation.group
+  )
+    return false;
+  if (!replyStream) {
+    clearCaptionSpeech();
+    const generation = ++replyGeneration;
+    replySpeaking = true;
+    replyStream = {
+      generation,
+      turn: speechTurn.sayStream(
+        config.speechRate ?? 1,
+        config.appleSpeech ? config.appleLocale : config.language,
+      ),
+    };
+  }
+  if (typeof partial === "string") replyStream.turn.push(partial);
+  return true;
+}
+function finishReplyStream(text) {
+  const current = replyStream;
+  if (!current) return;
+  replyStream = null;
+  const generation = current.generation;
+  void current.turn
+    .end(text)
+    .catch(() => {
+      if (voice && generation === replyGeneration)
+        ui("speechError", tr("Speech playback failed."));
+    })
+    .finally(() => {
+      if (generation === replyGeneration) replySpeaking = false;
+    });
+}
+function cancelReplyStream() {
+  const current = replyStream;
+  replyStream = null;
+  if (!current) return;
+  current.turn.cancel();
+  if (current.generation === replyGeneration) replySpeaking = false;
+}
+// VAD already required several speech frames before begin() fires. When the
+// microphone is not gated and the sound is not a video in the room, stop the
+// narration right away instead of waiting for the first ASR partial.
+let bargeTimer = 0;
+function cancelBargeIn() {
+  clearTimeout(bargeTimer);
+  bargeTimer = 0;
+}
+function armBargeIn() {
+  clearTimeout(bargeTimer);
+  bargeTimer = setTimeout(() => {
+    bargeTimer = 0;
+    if (speechTurn.speaking && !speakerBleed()) speechTurn.stop();
+  }, 120);
+}
 function readReply(text) {
   if (
     !mac ||
@@ -282,6 +351,7 @@ function readReply(text) {
     dictation.group
   )
     return;
+  cancelReplyStream();
   clearCaptionSpeech();
   const generation = ++replyGeneration;
   replySpeaking = true;
@@ -327,10 +397,19 @@ function captionRoute() {
     const route = activeVision();
     const key = visionKey(route);
     if (route.host !== "ollama" && !key) return null;
-    return { base: route.base, model: route.model, key, host: route.host };
+    // Captions are short translations: keep them on a flash model on the same
+    // endpoint even when a heavier reasoning model is selected for tasks.
+    let model = route.model;
+    if (route.host === "direct" && /pro|reasoner/i.test(model))
+      model = "deepseek-flash";
+    else if (route.host === "gateway" && !/flash/i.test(model))
+      model = gatewayModel;
+    return { base: route.base, model, key, host: route.host };
   }
   const id = provider();
-  const model = modelSettings(config)[id];
+  let model = modelSettings(config)[id];
+  if (id === "deepseek" && /pro|reasoner/i.test(model || ""))
+    model = "deepseek-flash";
   const base = {
     api: openAIBase,
     gemini: "https://generativelanguage.googleapis.com/v1beta/openai",
@@ -410,13 +489,20 @@ async function startCaptions() {
     ocr: captionOcr,
     target,
     translate: (text, options) => translateCaption(route, text, options),
-    onCaption: ({ source, translation }) => {
+    onCaption: ({ source, translation, partial }) => {
       if (!first) {
         first = true;
-        diagnose("caption", { stage: "captions", state: "completed" });
+        diagnose("caption", {
+          stage: "captions",
+          state: "completed",
+          ocrMs: captions?.stats?.ocrMs,
+          translateMs: captions?.stats?.translateMs,
+        });
       }
       ui("translation", { source, translation });
-      narrateCaption(translation);
+      // Streaming updates redraw the text at once; only the finished line is
+      // handed to speech.
+      if (!partial) narrateCaption(translation);
     },
     onError: captionError,
   }));
@@ -761,7 +847,10 @@ function setSpeakReplies(enabled) {
   const next = { ...config, speakReplies: enabled };
   fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
   config = next;
-  if (!enabled) speechTurn.stop();
+  if (!enabled) {
+    cancelReplyStream();
+    speechTurn.stop();
+  }
   clearCaptionSpeech();
   ui("speakReplies", enabled);
   return enabled;
@@ -1013,6 +1102,8 @@ function watchEscape() {
 }
 function cancel() {
   questions.cancel();
+  cancelBargeIn();
+  cancelReplyStream();
   speechTurn.stop();
   guard.reset();
   disarm();
@@ -1024,6 +1115,7 @@ function cancel() {
   }
 }
 function stop(message = "") {
+  cancelBargeIn();
   if (voice || dictation)
     diagnose("voice-stop", {
       stage: "voice",
@@ -1752,6 +1844,7 @@ function pilotEnvironment(prepare) {
         throw Error("Allow screen recording for AnyDive in System Settings.");
       await prepare();
     },
+    restoreVisibility: () => visibility?.restore(),
     controls(display) {
       if (mac && !systemPreferences.isTrustedAccessibilityClient(false))
         throw Error("Allow Accessibility in Settings to control apps.");
@@ -1953,11 +2046,21 @@ function connect(preparedKey) {
         visual: visualInput(),
         preview: previewing(),
         replyKind: kind,
+        durationMs: taskStartedAt
+          ? Math.max(0, Math.round(performance.now() - taskStartedAt))
+          : undefined,
       });
       finish(message);
+      if (details?.streamed) {
+        finishReplyStream(message);
+        return;
+      }
       // Only answers are read aloud. Turning "Done" or an action summary into
       // speech adds no information after the action itself already happened.
-      if (!spokenReply(message, kind)) return;
+      if (!spokenReply(message, kind)) {
+        cancelReplyStream();
+        return;
+      }
       if (mac) readReply(message);
       else if (
         voice &&
@@ -1969,6 +2072,9 @@ function connect(preparedKey) {
         void narrator.say(message)?.catch(() => {});
     },
     preview: () => visibility?.restore(),
+    streamReply: (partial) => pushReplyStream(partial),
+    finishReply: (text) => finishReplyStream(text),
+    cancelReply: () => cancelReplyStream(),
     error: (message) => {
       diagnosticError("model", message, {
         stage: "model",
@@ -2590,9 +2696,16 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       customVoice: custom,
       translate: tr,
       begin({ first }) {
+        client.pilot?.abortPreview();
         if (first) {
           turn++;
           speechTurn.begin();
+          if (
+            speechTurn.speaking &&
+            !playback.blocksMicrophone &&
+            !speakerBleed()
+          )
+            armBargeIn();
         }
         if (speechTurn.candidate || questions.pending) return;
         if (first)
@@ -2608,6 +2721,8 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         if (!busy) status(tr("Listening to you…"));
       },
       clear() {
+        cancelBargeIn();
+        client.pilot?.abortPreview();
         speechTurn.stop();
         speechTurn.candidate = null;
         client.pilot?.clearSpeechFrame();
@@ -2620,6 +2735,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           return;
         }
         if (client === live && !busy && !speechTurn.candidate) {
+          client.pilot?.abortPreview();
           if (!dictation?.group) {
             client.pilot?.clearSpeechFrame();
             ui("caption", { text: "", final: false });
@@ -2627,7 +2743,21 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           status(message);
         }
       },
+      // Called when the recognizer finished the words but the pause window is
+      // still open. The request starts now; main submits it only if the final
+      // transcript is unchanged.
+      speculate(text, metrics) {
+        if (client !== live || !voice || busy || questions.pending) return;
+        if (!client.pilot || client.pilot.run || previewing() || scoped())
+          return;
+        if (!text?.trim() || speechCommand(text)) return;
+        if (shortcuts.match(text, config.language)) return;
+        if (pointTarget(text, config.language)) return;
+        if (openingClause(text, true)) return;
+        client.pilot.speculate(text, metrics);
+      },
       level(p) {
+        if (bargeTimer && p < 0.5) cancelBargeIn();
         if (busy) client.pilot?.candidate(p);
         ui("level", p);
       },
@@ -2646,10 +2776,12 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       },
       async final(text, metrics, earlyResult) {
         if (client !== live || !voice) return;
+        cancelBargeIn();
         // Speakers playing a video reach the microphone too. When the
         // microphone envelope matches what ScreenCaptureKit reports playing,
         // the words came from this computer and must not become a command.
         if (speakerBleed()) {
+          client.pilot?.abortPreview();
           speechTurn.candidate = null;
           diagnose("voice-bleed", {
             stage: "voice",
@@ -2658,8 +2790,10 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           });
           return ui("caption", { text: "", final: false });
         }
-        if (!speechTurn.final(text))
+        if (!speechTurn.final(text)) {
+          client.pilot?.abortPreview();
           return ui("caption", { text: "", final: false });
+        }
         diagnose("voice-final", {
           stage: "voice",
           source: voiceSource,
@@ -2895,6 +3029,7 @@ async function submit(input, voiceMetrics, earlyResult) {
   }
   if (windows && !live?.pilot?.pending) ui("trace", null);
   const submitted = performance.now();
+  taskStartedAt = submitted;
   const visual = visualInput();
   diagnose("task", {
     stage: "model",

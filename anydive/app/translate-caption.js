@@ -1,4 +1,6 @@
 const { languageCode } = require("./languages");
+const reasoning = require("./pilot/reasoning");
+const { readMessage } = require("./chat-stream");
 
 // The subtitle target follows the assistant's command language, falling back
 // to the interface language when the command language is "auto".
@@ -52,10 +54,32 @@ function clean(text) {
     .slice(0, 600);
 }
 
+// A caption line is a short, mechanical translation. Disable thinking where
+// the route supports it and cap output so a slow reasoning pass cannot make
+// every subtitle wait seconds behind the video.
+function fastOptions(route) {
+  const out = {};
+  const host = route?.host || "compatible";
+  const model = String(route?.model || "");
+  try {
+    const rule = reasoning.describe(host, model);
+    const effort = reasoning.allowed(rule, "none")
+      ? "none"
+      : rule.levels.length
+        ? rule.levels[0]
+        : null;
+    if (effort) Object.assign(out, reasoning.fields({ host, model, effort }));
+  } catch {}
+  out.temperature = 0;
+  const modern = /^(openai\/)?(gpt-[56]|o[134])/.test(model);
+  out[modern ? "max_completion_tokens" : "max_tokens"] = 512;
+  return out;
+}
+
 async function translateCaption(
   route,
   text,
-  { signal, target = "Simplified Chinese", request = fetch } = {},
+  { signal, target = "Simplified Chinese", request = fetch, onPartial } = {},
 ) {
   const source = String(text || "").trim();
   if (!source) return "";
@@ -63,10 +87,12 @@ async function translateCaption(
     throw Error("Choose a model for live caption translation in Settings.");
   const url = route.base.replace(/\/+$/, "") + "/chat/completions";
   const timeout = AbortSignal.timeout(20000);
+  const limit = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const stream = route.host !== "ollama";
   const response = await request(url, {
     method: "POST",
     redirect: "error",
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    signal: limit,
     headers: {
       "Content-Type": "application/json",
       ...(route.key && route.host !== "ollama"
@@ -75,22 +101,35 @@ async function translateCaption(
     },
     body: JSON.stringify({
       model: route.model,
-      stream: false,
+      stream,
       messages: [
         { role: "system", content: instructions(target) },
         { role: "user", content: source.slice(0, 1200) },
       ],
+      ...fastOptions(route),
     }),
   });
   if (!response.ok)
     throw Error("Translation request failed (" + response.status + ").");
-  const data = await response.json();
-  return clean(contentOf(data));
+  let shown = "";
+  const message = await readMessage(
+    response,
+    limit,
+    (partial) => {
+      const value = clean(partial);
+      if (!value || value === shown) return;
+      shown = value;
+      onPartial?.(value);
+    },
+    "the translation model",
+  );
+  return clean(contentOf({ choices: [{ message }] }));
 }
 
 module.exports = {
   captionLanguage,
   languageName,
   instructions,
+  fastOptions,
   translateCaption,
 };
