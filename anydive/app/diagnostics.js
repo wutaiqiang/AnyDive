@@ -44,6 +44,7 @@ const enums = {
     "live-captions.js",
     "caption-track.js",
     "translate-caption.js",
+    "system-speech.js",
     "system-audio.js",
     "bleed.js",
   ],
@@ -345,6 +346,7 @@ function fields(value = {}) {
     "noneCount",
     "captionCount",
     "partialCount",
+    "gatedSkips",
     "translateFailed",
     "captionChars",
   ])

@@ -294,6 +294,7 @@ test("caption, system audio and speaker-bleed diagnostics never carry subtitle t
     noneCount: 1,
     captionCount: 1,
     partialCount: 2,
+    gatedSkips: 3,
     translateFailed: 0,
     captionChars: 15,
   });
@@ -329,6 +330,7 @@ test("caption, system audio and speaker-bleed diagnostics never carry subtitle t
   assert.equal(report.records[1].scanCount, 4);
   assert.equal(report.records[1].sameCount, 2);
   assert.equal(report.records[1].captionCount, 1);
+  assert.equal(report.records[1].gatedSkips, 3);
   assert.equal(report.records[1].captionChars, 15);
   // Uploaded copies are rebuilt through the same allowlist.
   const uploaded = JSON.parse(gunzipSync(sanitizeBundle(d.bundle())));

@@ -202,6 +202,7 @@ async function account(login) {
 ipcMain.handle("account", (_, login) => account(login));
 const { Capture } = require("./pilot/capture");
 const { LiveCaptions } = require("./live-captions");
+const { SystemSpeechGate } = require("./system-speech");
 const {
   captionLanguage,
   languageName,
@@ -257,6 +258,7 @@ let config = {},
   configPath,
   shortcut;
 let captions = null,
+  captionGate = null,
   captionSpeech = "",
   captionSpeaking = false,
   captionGeneration = 0,
@@ -673,10 +675,19 @@ async function startCaptions() {
   sharedCapture().select(1);
   captionNotice = 0;
   let reported = 0;
+  const gate = (captionGate = new SystemSpeechGate());
+  void require("./silero")
+    .Silero.create()
+    .then((vad) => {
+      if (captionGate === gate) gate.attach(vad);
+      else void Promise.resolve(vad.close?.()).catch(() => {});
+    })
+    .catch(() => {});
   diagnose("caption", { stage: "captions", state: "started" });
   const instance = (captions = new LiveCaptions({
     grab: captionFrame,
     read: (image, options) => translateCaption(route, image, options),
+    voice: () => gate.active(),
     target,
     onCaption: ({ source, translation, partial }) => {
       ui("translation", { source, translation });
@@ -707,10 +718,13 @@ function stopCaptions() {
     return;
   }
   const instance = captions;
+  const gate = captionGate;
   const stats = instance.snapshot();
   captions = null;
+  captionGate = null;
   clearCaptionSpeech();
   void instance.stop();
+  void gate?.close();
   if (!voice && !busy) screenCaptureInstance?.stop();
   ui("translation", null);
   ui("captionTranslate", false);
@@ -725,6 +739,7 @@ function ensureSystemAudio() {
   if (systemAudio?.running && systemAudio.displayId === display.id) return;
   systemAudio ??= new SystemAudio({
     onAudio: ({ start, pcm }) => {
+      captionGate?.push(pcm);
       for (let offset = 0; offset + 480 <= pcm.length; offset += 480) {
         let total = 0;
         for (let i = 0; i < 480; i++) {

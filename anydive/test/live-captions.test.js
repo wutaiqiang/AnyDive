@@ -13,7 +13,14 @@ async function until(predicate, timeout = 2000) {
 
 const FRAME = "data:image/jpeg;base64,frame";
 
-function harness({ reads = [], read, interval = 5, retry = 10 } = {}) {
+function harness({
+  reads = [],
+  read,
+  voice,
+  interval = 5,
+  retry = 10,
+  onsetDelay = 5,
+} = {}) {
   const captions = [];
   const errors = [];
   const calls = [];
@@ -28,11 +35,13 @@ function harness({ reads = [], read, interval = 5, retry = 10 } = {}) {
         if (next instanceof Error) throw next;
         return typeof next === "function" ? next(options) : next;
       }),
+    voice,
     target: "Simplified Chinese",
     onCaption: (caption) => captions.push(caption),
     onError: (error) => errors.push(error),
     interval,
     retry,
+    onsetDelay,
   });
   return { instance, captions, errors, calls };
 }
@@ -181,4 +190,38 @@ test("the previous translation stays visible until the next subtitle is ready", 
     source: "second line",
     translation: "第二行",
   });
+});
+
+test("silent video audio pauses model calls and speech wakes the scheduler", async (t) => {
+  let voice = false;
+  let calls = 0;
+  const f = harness({
+    voice: () => voice,
+    read: async () => {
+      calls++;
+      return { source: "line " + calls, translation: "行 " + calls };
+    },
+  });
+  t.after(() => f.instance.stop());
+  f.instance.start();
+  await wait(80);
+  assert.equal(calls, 0, "silent video should not call the model");
+  assert.ok(f.instance.snapshot().gatedSkips > 0);
+  voice = true;
+  await until(() => f.captions.length === 1);
+  assert.equal(f.captions[0].source, "line 1");
+  voice = false;
+  const after = calls;
+  await wait(80);
+  assert.ok(calls <= after + 1);
+});
+
+test("slow model responses widen the post-caption polling gap", () => {
+  const f = harness({});
+  f.instance.latency = 300;
+  assert.equal(f.instance.freshDelay(), 180);
+  f.instance.latency = 2000;
+  assert.equal(f.instance.freshDelay(), 600);
+  f.instance.latency = 500;
+  assert.equal(f.instance.idleDelay(), 325);
 });
