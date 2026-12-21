@@ -499,3 +499,15 @@ test("macOS Dictation settings link prefers the modern Keyboard pane and keeps a
     /^x-apple\.systempreferences:com\.apple\.preference\.keyboard/,
   );
 });
+
+test("continuous background audio rotates the group instead of stopping the microphone", async (t) => {
+  const f = fixture(t);
+  await f.feed(6002, 0.9);
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.adapter.closed, undefined);
+  assert.equal(f.adapter.active, false);
+  assert.equal(f.adapter.parts.length, 0);
+  await f.feed(3, 0.9);
+  assert.equal(f.begins.at(-1).first, true);
+  assert.equal(f.adapter.active, true);
+});

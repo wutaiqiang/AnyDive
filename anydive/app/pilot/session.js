@@ -70,6 +70,25 @@ function decision(r) {
     throw Error("Expected one desktop batch or an answer.");
   return { call: calls[0], answer: answers.join("\n") };
 }
+// Short or explicitly connected follow-ups usually add to the task that just
+// finished (for example “再点一下保存” or “换成第二个”). Long unrelated requests
+// still start a fresh goal.
+const supplementPrefix =
+  /^(?:还有|另外|顺便|补充|对了|不过|但是|而且|并且|然后|再|也|先别|不要|别|不对|不是|改成|改为|换成|换用|用|把|将|加|加上|去掉|删掉|删除|接着|以及|and\b|also\b|plus\b|then\b|but\b|actually\b|instead\b|use\b|change\b|make\b|add\b)/iu;
+const supplementaryReference =
+  /(?:这个|那个|它|这里|那里|刚才|上面|前面|之前|当前|里面|下面|右边|左边)/u;
+function supplement(text) {
+  const value = String(text)
+    .trim()
+    .replace(/[.。!！?？]+$/u, "")
+    .trim();
+  if (!value) return false;
+  return (
+    value.length <= 24 ||
+    supplementPrefix.test(value) ||
+    supplementaryReference.test(value)
+  );
+}
 const stats = [];
 function clearStats() {
   stats.length = 0;
@@ -108,9 +127,26 @@ class Pilot {
     this.sequence = 0;
     this.screen = 1;
     this.memory = new Memory();
+    this.goal = "";
+    this.pending = false;
+    this.endedAt = 0;
+    this.voiced = false;
+    this.calm = 0;
+    this.holdUntil = 0;
   }
   candidate(probability) {
-    this.holdUntil = probability >= 0.6 ? performance.now() + 120 : 0;
+    if (probability >= 0.6) {
+      if (this.voiced) return;
+      this.voiced = true;
+      // Hold inputs briefly for a fresh onset after a pause. Continuous audio
+      // from this computer (for example a playing video) must not keep the
+      // executor waiting indefinitely.
+      if (this.calm >= 15) this.holdUntil = performance.now() + 300;
+      this.calm = 0;
+    } else {
+      this.voiced = false;
+      this.calm = probability < 0.35 ? Math.min(15, this.calm + 1) : 0;
+    }
   }
   controls(display, input, revision) {
     const ctx = this.env.controls(display);
@@ -151,6 +187,8 @@ class Pilot {
   }
   pause() {
     this.holdUntil = 0;
+    this.voiced = false;
+    this.calm = 0;
     this.run?.abort();
     this.wire.close();
     this.clearSpeechFrame();
@@ -163,6 +201,7 @@ class Pilot {
     this.log = [];
     this.goal = "";
     this.pending = false;
+    this.endedAt = 0;
     this.seen.clear();
   }
   async ask(text) {
@@ -191,6 +230,7 @@ class Pilot {
     ) {
       this.pending = false;
       this.goal = "";
+      this.endedAt = 0;
       this.log = [];
       this.memory.clear();
       this.wire.previous = null;
@@ -219,10 +259,18 @@ class Pilot {
           cmd,
         ));
     if (!this.pending) this.progress = 0;
+    // A quick supplement right after a task finishes still refers to that
+    // task. Keep the completed goal in context instead of replacing it.
+    const followUp =
+      !this.pending &&
+      !!this.goal &&
+      !!this.endedAt &&
+      performance.now() - this.endedAt <= 90000 &&
+      supplement(text);
     this.goal =
       resume || question
         ? this.goal
-        : this.pending && this.goal
+        : (this.pending || followUp) && this.goal
           ? excerpt(this.goal + "\nUser update: " + text, 12000)
           : text;
     if (!question) this.pending = true;
@@ -265,13 +313,14 @@ class Pilot {
       corrections = 0;
     let acted = false;
     const finish = (answer) => {
-      this.memory.add(text, answer);
+      this.memory.add(question ? text : this.goal || text, answer);
       if (question) {
         this.pending = wasPending;
         this.wire.previous = null;
         return c.done(answer, { kind: "answer" });
       }
       this.pending = false;
+      this.endedAt = performance.now();
       this.log.push({
         completedTask: this.goal.slice(-500),
         answer: answer.slice(-500),

@@ -138,10 +138,13 @@ class NativeDictation {
     } else this.parts.at(-1).pcm.push(chunk);
     const part = this.parts.at(-1);
     part.frames++;
-    if (++this.group.frames > 6000 || this.parts.length > 128)
-      return this.fail(
-        "Speech is too long. Please pause between instructions.",
-      );
+    if (++this.group.frames > 6000 || this.parts.length > 128) {
+      // Continuous background audio (for example a playing video) should not
+      // stop the microphone. Drop this oversized group and keep listening.
+      this.speech.cancel();
+      this.reset();
+      return;
+    }
     if (this.quiet >= 18 || part.frames >= 2250) {
       part.ended = true;
       this.active = false;

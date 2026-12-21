@@ -641,3 +641,13 @@ test("A minute of speech preserves PCM order across splits and dispatches once a
     ["final " + ids.join(" ")],
   );
 });
+test("continuous background audio rotates instead of stopping the microphone", (t) => {
+  const { d, ws, events, talk } = fixture(t);
+  ws.start();
+  for (let i = 0; i < 6001; i++) d.process(frame, 1);
+  assert.equal(d.closed, undefined);
+  assert.equal(d.active, false);
+  assert.equal(d.parts.length, 0);
+  talk(2);
+  assert.equal(events.filter((x) => x === "pause").length, 2);
+});

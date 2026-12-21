@@ -1736,3 +1736,48 @@ test("A spoken title correction keeps the existing answer but has no desktop too
   assert.deepEqual(f.ctx.events, []);
   assert.equal(f.pilot.pending, false);
 });
+test("a quick supplement after a finished task keeps the earlier goal and records it in memory", async () => {
+  const f = setup([
+    batch(1, 'done "first done"'),
+    batch(2, 'done "second done"'),
+  ]);
+  await f.pilot.ask("把文件保存到桌面");
+  assert.equal(f.pilot.pending, false);
+  await f.pilot.ask("再复制一份");
+  const checkpoint = JSON.parse(f.requests[1][1][0].content);
+  assert.match(checkpoint.request, /把文件保存到桌面/);
+  assert.match(checkpoint.request, /User update: 再复制一份/);
+  const turns = f.pilot.memory.context().previousTurns;
+  assert.match(turns.at(-1).request, /把文件保存到桌面[\s\S]*再复制一份/);
+});
+test("an unrelated new task after a finished one starts a fresh goal", async () => {
+  const f = setup([batch(1, 'done "ok"'), batch(2, 'done "ok"')]);
+  await f.pilot.ask("打开设置");
+  const next = "帮我把桌面上的三个文档合并整理成一个新的文件然后保存到下载目录";
+  await f.pilot.ask(next);
+  const checkpoint = JSON.parse(f.requests[1][1][0].content);
+  assert.equal(checkpoint.request, next);
+  assert.doesNotMatch(checkpoint.request, /打开设置/);
+});
+test("continuous audio does not keep hesitating; only a fresh onset after a pause holds briefly", async () => {
+  const f = setup([]);
+  const p = f.pilot;
+  const wait = () => new Promise((resolve) => setTimeout(resolve, 5));
+  for (let i = 0; i < 20; i++) p.candidate(0.1);
+  p.candidate(0.9);
+  const first = p.holdUntil;
+  assert.ok(first > performance.now());
+  assert.equal(p.controls(undefined, {}, undefined).hesitating(), true);
+  await wait();
+  p.candidate(0.95);
+  p.candidate(0.9);
+  assert.equal(p.holdUntil, first);
+  p.candidate(0.5);
+  await wait();
+  p.candidate(0.9);
+  assert.equal(p.holdUntil, first);
+  for (let i = 0; i < 20; i++) p.candidate(0.1);
+  await wait();
+  p.candidate(0.9);
+  assert.ok(p.holdUntil > first);
+});

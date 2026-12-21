@@ -536,10 +536,12 @@ class Dictation {
     if (
       this.parts.length > 128 ||
       this.parts.reduce((n, x) => n + x.pcm.length, 0) > 6000
-    )
-      return this.fail(
-        this.tr("Audio processing fell behind. Microphone stopped."),
-      );
+    ) {
+      // Continuous background audio (for example a playing video) should not
+      // stop the microphone. Drop this oversized group and keep listening.
+      this.reset();
+      return;
+    }
     // Give long explanations time to breathe without handing an incomplete goal to Pilot.
     const threshold = this.cb.longSpeech
       ? this.frames < 65

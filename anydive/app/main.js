@@ -2253,13 +2253,11 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           speechTurn.begin();
         }
         if (speechTurn.candidate || questions.pending) return;
-        speechTurn.stop();
-        if (busy || client.pilot?.run) client.interrupt();
-        if (first) {
-          journal?.finish("interrupted");
-          client.pilot?.speaking();
-          finish(tr("Listening to you…"));
-        } else status(tr("Listening to you…"));
+        // A VAD onset can be audio played by this computer (a video, music or
+        // another voice). Keep a running task alive until a finalized,
+        // non-echo transcript actually arrives; only then may it interrupt.
+        if (first) client.pilot?.speaking();
+        if (!busy) status(tr("Listening to you…"));
       },
       clear() {
         speechTurn.stop();
@@ -2328,8 +2326,14 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           ui("caption", { text: "", final: false });
           return;
         }
+        const running = busy || !!client.pilot?.run;
         const opened = earlyResult && (await earlyResult.opening);
         if (earlyResult && !earlyResult.current()) return;
+        client.pilot?.clearSpeechFrame();
+        ui("caption", { text: text.slice(-1200), final: true });
+        // Unclear audio is not an instruction. Keep a running task's state,
+        // journal row and status untouched.
+        if (running) return;
         const row = earlyResult ? earlyResult.row : newVoiceRow(text);
         const message = [
           opened ? earlyResult.openedLabel : "",
@@ -2345,8 +2349,6 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           .join(" ");
         journal?.voice(row, text, metrics, speechKey);
         journal?.finish("failed", message, row);
-        client.pilot?.clearSpeechFrame();
-        ui("caption", { text: text.slice(-1200), final: true });
         status(message);
       },
       error(message) {
