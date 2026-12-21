@@ -53,3 +53,16 @@ test("similarity compares normalized text", () => {
   assert.ok(similarity("hello world", "hello worlds") > 0.9);
   assert.ok(similarity("hello world", "goodbye") < 0.5);
 });
+
+test("a single noisy read between matching frames does not restart stability", () => {
+  const track = new CaptionTrack({ stable: 2, window: 1500 });
+  assert.equal(track.push("hello world", 0, 0.9), null);
+  assert.equal(track.push("xxx yyy zzz", 300, 0.4), null);
+  assert.equal(track.push("hello world", 600, 0.9), "hello world");
+});
+
+test("the clearest read in a matching cluster is surfaced", () => {
+  const track = new CaptionTrack({ stable: 2 });
+  assert.equal(track.push("hello world", 0, 0.7), null);
+  assert.equal(track.push("Hello, world!", 300, 0.97), "Hello, world!");
+});

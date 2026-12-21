@@ -42,8 +42,6 @@ const enums = {
     "input-idle.js",
     "mac-narration.js",
     "live-captions.js",
-    "caption-ocr.js",
-    "caption-ocr-worker.js",
     "caption-track.js",
     "translate-caption.js",
     "system-audio.js",
@@ -340,8 +338,15 @@ function fields(value = {}) {
     "quietMs",
     "completedCount",
     "speedPercent",
-    "ocrMs",
     "translateMs",
+    "firstTokenMs",
+    "scanCount",
+    "sameCount",
+    "noneCount",
+    "captionCount",
+    "partialCount",
+    "translateFailed",
+    "captionChars",
   ])
     if (Number.isSafeInteger(value[key]) && Math.abs(value[key]) <= 1e9)
       out[key] = value[key];

@@ -3,8 +3,13 @@ const assert = require("node:assert/strict");
 const {
   captionLanguage,
   languageName,
+  parseCaptionReply,
+  parseCaptionPartial,
+  promptText,
   translateCaption,
 } = require("../app/translate-caption");
+
+const IMAGE = "data:image/jpeg;base64,AAAA";
 
 test("caption target follows the command language and falls back to the interface", () => {
   assert.equal(
@@ -20,7 +25,7 @@ test("caption target follows the command language and falls back to the interfac
   assert.equal(languageName("en"), "English");
 });
 
-test("translation sends one small chat request and cleans the reply", async () => {
+test("caption translation sends the cropped image and parses the labeled reply", async () => {
   let seen;
   const request = async (url, options) => {
     seen = { url, options };
@@ -28,53 +33,74 @@ test("translation sends one small chat request and cleans the reply", async () =
       ok: true,
       status: 200,
       json: async () => ({
-        choices: [{ message: { content: '译文："你好世界"' } }],
+        choices: [
+          {
+            message: {
+              content: "SOURCE: hello world\nTRANSLATION: 你好世界",
+            },
+          },
+        ],
       }),
     };
   };
-  const text = await translateCaption(
-    { base: "https://example.com/v1", model: "fast-model", key: "secret" },
-    "hello world",
+  const result = await translateCaption(
+    { base: "https://example.com/v1", model: "vision-mini", key: "secret" },
+    IMAGE,
     { target: "Simplified Chinese", request },
   );
-  assert.equal(text, "你好世界");
+  assert.deepEqual(result, { source: "hello world", translation: "你好世界" });
   assert.equal(seen.url, "https://example.com/v1/chat/completions");
   assert.equal(seen.options.headers.Authorization, "Bearer secret");
   const body = JSON.parse(seen.options.body);
-  assert.equal(body.model, "fast-model");
+  assert.equal(body.model, "vision-mini");
   assert.equal(body.stream, true);
   assert.equal(body.temperature, 0);
   assert.equal(body.max_tokens, 512);
   assert.match(body.messages[0].content, /Simplified Chinese/);
-  assert.equal(body.messages[1].content, "hello world");
+  assert.match(body.messages[0].content, /Ignore browser chrome/);
+  assert.ok(Array.isArray(body.messages[1].content));
+  assert.equal(body.messages[1].content[0].type, "text");
+  assert.deepEqual(body.messages[1].content[1], {
+    type: "image_url",
+    image_url: { url: IMAGE },
+  });
 });
 
-test("caption translation disables DeepSeek thinking and streams partial lines", async () => {
+test("DeepSeek fast profile disables thinking and streams translation partials", async () => {
   let body;
   const partials = [];
-  const lines = [
-    'data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"你好"}}]}\n\n',
-    'data: {"choices":[{"index":0,"delta":{"content":"世界"},"finish_reason":"stop"}]}\n\n',
-    "data: [DONE]\n\n",
-  ];
+  const chunks = ["SOURCE: hello world\n", "TRANSLATION: 你好", "世界"];
   const encoder = new TextEncoder();
   const response = new Response(
     new ReadableStream({
       start(controller) {
-        for (const line of lines) controller.enqueue(encoder.encode(line));
+        for (const chunk of chunks)
+          controller.enqueue(
+            encoder.encode(
+              'data: {"choices":[{"index":0,"delta":{"content":' +
+                JSON.stringify(chunk) +
+                "}}]}\n\n",
+            ),
+          );
+        controller.enqueue(
+          encoder.encode(
+            'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+          ),
+        );
+        controller.enqueue(encoder.encode("data: [DONE]\n\n"));
         controller.close();
       },
     }),
     { headers: { "Content-Type": "text/event-stream" } },
   );
-  const text = await translateCaption(
+  const result = await translateCaption(
     {
       base: "https://api.deepseek.com",
       model: "deepseek-flash",
       key: "secret",
       host: "direct",
     },
-    "hello world",
+    IMAGE,
     {
       target: "Simplified Chinese",
       onPartial: (value) => partials.push(value),
@@ -84,10 +110,58 @@ test("caption translation disables DeepSeek thinking and streams partial lines",
       },
     },
   );
-  assert.equal(text, "你好世界");
-  assert.deepEqual(partials, ["你好", "你好世界"]);
+  assert.deepEqual(result, { source: "hello world", translation: "你好世界" });
+  assert.deepEqual(partials, [
+    { source: "hello world", translation: "你好" },
+    { source: "hello world", translation: "你好世界" },
+  ]);
   assert.deepEqual(body.thinking, { type: "disabled" });
   assert.equal(body.stream, true);
+});
+
+test("SAME, NONE and alternative caption formats are parsed", () => {
+  assert.deepEqual(parseCaptionReply("SAME"), {
+    source: "",
+    translation: "",
+    same: true,
+  });
+  assert.deepEqual(parseCaptionReply("NONE"), {
+    source: "",
+    translation: "",
+    none: true,
+  });
+  assert.deepEqual(parseCaptionReply("hello world\n---\n你好世界"), {
+    source: "hello world",
+    translation: "你好世界",
+  });
+  assert.deepEqual(
+    parseCaptionReply("SOURCE: hello world\nTRANSLATION: 你好世界"),
+    { source: "hello world", translation: "你好世界" },
+  );
+  assert.deepEqual(parseCaptionReply("SOURCE: hello world\nTRANSLATION:"), {
+    source: "hello world",
+    translation: "",
+  });
+  assert.equal(parseCaptionPartial("SAME"), null);
+  assert.equal(parseCaptionPartial("SOURCE: hello\n"), null);
+  assert.deepEqual(parseCaptionPartial("SOURCE: hello\nTRANSLATION: 你"), {
+    source: "hello",
+    translation: "你",
+  });
+});
+
+test("previous subtitles and the current source are included in the prompt", () => {
+  const text = promptText(
+    [
+      { source: "first line", translation: "第一行" },
+      { source: "second line", translation: "第二行" },
+    ],
+    "second line",
+  );
+  assert.match(text, /first line => 第一行/);
+  assert.match(text, /second line => 第二行/);
+  assert.match(text, /Previous subtitle:\nsecond line/);
+  assert.match(text, /Read the subtitle in this screenshot/);
 });
 
 test("content arrays, local models and failures are handled", async () => {
@@ -98,7 +172,7 @@ test("content arrays, local models and failures are handled", async () => {
       key: "",
       host: "ollama",
     },
-    "hello",
+    IMAGE,
     {
       request: async (url, options) => {
         assert.equal(options.headers.Authorization, undefined);
@@ -106,17 +180,23 @@ test("content arrays, local models and failures are handled", async () => {
           ok: true,
           status: 200,
           json: async () => ({
-            choices: [{ message: { content: [{ text: "ni hao" }] } }],
+            choices: [
+              {
+                message: {
+                  content: [{ text: "SOURCE: hello\nTRANSLATION: 你好" }],
+                },
+              },
+            ],
           }),
         };
       },
     },
   );
-  assert.equal(arrayReply, "ni hao");
+  assert.deepEqual(arrayReply, { source: "hello", translation: "你好" });
   await assert.rejects(
     translateCaption(
       { base: "https://example.com/v1", model: "m", key: "k" },
-      "hello",
+      IMAGE,
       {
         request: async () => ({
           ok: false,
@@ -127,13 +207,10 @@ test("content arrays, local models and failures are handled", async () => {
     ),
     /401/,
   );
-  assert.equal(
-    await translateCaption(
-      { base: "https://example.com/v1", model: "m", key: "k" },
-      "   ",
-      {},
-    ),
-    "",
-  );
-  await assert.rejects(translateCaption({}, "hello", {}), /Choose a model/);
+  assert.deepEqual(await translateCaption({}, "", {}), {
+    source: "",
+    translation: "",
+    none: true,
+  });
+  await assert.rejects(translateCaption({}, IMAGE, {}), /vision model/);
 });

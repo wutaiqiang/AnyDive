@@ -287,6 +287,15 @@ test("caption, system audio and speaker-bleed diagnostics never carry subtitle t
     stage: "captions",
     state: "completed",
     translation: "private translation",
+    translateMs: 1450,
+    firstTokenMs: 620,
+    scanCount: 4,
+    sameCount: 2,
+    noneCount: 1,
+    captionCount: 1,
+    partialCount: 2,
+    translateFailed: 0,
+    captionChars: 15,
   });
   d.record("caption", {
     stage: "captions",
@@ -315,6 +324,12 @@ test("caption, system audio and speaker-bleed diagnostics never carry subtitle t
   assert.equal(report.records[4].source, "macos");
   assert.equal(report.records[5].replyKind, "result");
   assert.doesNotMatch(JSON.stringify(report), /private/);
+  assert.equal(report.records[1].translateMs, 1450);
+  assert.equal(report.records[1].firstTokenMs, 620);
+  assert.equal(report.records[1].scanCount, 4);
+  assert.equal(report.records[1].sameCount, 2);
+  assert.equal(report.records[1].captionCount, 1);
+  assert.equal(report.records[1].captionChars, 15);
   // Uploaded copies are rebuilt through the same allowlist.
   const uploaded = JSON.parse(gunzipSync(sanitizeBundle(d.bundle())));
   assert.deepEqual(uploaded.records, report.records);

@@ -1,5 +1,4 @@
-const { CaptionTrack } = require("./caption-track");
-const { LatestRun } = require("./latest-run");
+const { key, similarity } = require("./caption-track");
 
 function sleep(ms, signal) {
   return new Promise((resolve) => {
@@ -14,57 +13,52 @@ function sleep(ms, signal) {
   });
 }
 
-// Samples the subtitle area of the screen, turns stable OCR lines into
-// translated captions and keeps only the newest translation in flight.
+// Samples the subtitle area and asks the configured vision model to read the
+// subtitle and translate it in one step. Only one model call runs at a time:
+// the next frame is sampled as soon as the current answer is in, so a fast
+// backend can keep up with the video while a slow one never builds a queue of
+// stale requests.
 class LiveCaptions {
   constructor({
     grab,
-    ocr,
-    translate,
+    read,
     target = "Simplified Chinese",
     onCaption,
     onError,
-    interval = 300,
-    stable = 2,
-    cacheSize = 32,
+    interval = 600,
+    retry = 1500,
+    same = 0.86,
+    contextSize = 3,
   }) {
     this.grab = grab;
-    this.ocr = ocr;
-    this.translate = translate;
+    this.read = read;
     this.target = target;
     this.onCaption = onCaption;
     this.onError = onError;
     this.interval = interval;
-    this.stable = stable;
-    this.cacheSize = cacheSize;
+    this.retry = retry;
+    this.same = same;
+    this.contextSize = contextSize;
     this.running = false;
     this.suspended = false;
-    this.cache = new Map();
-    this.stats = { ocrMs: 0, translateMs: 0 };
-    this.track = new CaptionTrack({ stable });
-    // Newest subtitle wins: a superseded translation is cancelled and its late
-    // output is dropped instead of being shown ahead of the current line.
-    this.jobs = new LatestRun({
-      run: (source, { signal, partial }) =>
-        this.translateLine(source, signal, partial),
-      onPartial: (source, value) => {
-        if (
-          this.running &&
-          !this.suspended &&
-          typeof value === "string" &&
-          value.trim()
-        )
-          this.emit(source, value, true);
-      },
-      onResult: (source, translation) => {
-        if (!this.running || this.suspended || !translation) return;
-        this.remember(source, translation);
-        this.emit(source, translation);
-      },
-      onError: (error) => {
-        if (this.running && !this.suspended) this.fail(error);
-      },
-    });
+    this.history = [];
+    this.lastSource = "";
+    this.lastTranslation = "";
+    this.misses = 0;
+    this.idleStreak = 0;
+    this.request = null;
+    this.stats = {
+      scanCount: 0,
+      sameCount: 0,
+      noneCount: 0,
+      captionCount: 0,
+      partialCount: 0,
+      translateFailed: 0,
+      translateMs: 0,
+      translateTotalMs: 0,
+      firstTokenMs: 0,
+      captionChars: 0,
+    };
   }
   get active() {
     return this.running;
@@ -72,99 +66,185 @@ class LiveCaptions {
   get paused() {
     return this.suspended;
   }
-  // Kept for callers that inspect whether a line is in flight.
-  get pending() {
-    return this.jobs.input ?? "";
-  }
   start() {
     if (this.running) return;
     this.running = true;
     this.suspended = false;
+    this.history = [];
+    this.lastSource = "";
+    this.lastTranslation = "";
+    this.misses = 0;
+    this.idleStreak = 0;
     this.controller = new AbortController();
-    this.track = new CaptionTrack({ stable: this.stable });
     void this.loop(this.controller.signal);
   }
   async stop() {
     if (!this.running) return;
     this.running = false;
     this.suspended = false;
-    this.jobs.abort();
+    this.request?.abort();
+    this.request = null;
     this.controller?.abort();
     this.controller = null;
-    this.track.reset();
   }
   pause() {
     if (!this.running || this.suspended) return;
     this.suspended = true;
-    this.jobs.abort();
-    this.track.reset();
+    this.request?.abort();
+    this.request = null;
   }
   resume() {
     if (!this.running || !this.suspended) return;
     this.suspended = false;
-    this.track.reset();
   }
   async loop(signal) {
     while (this.running && !signal.aborted) {
-      const started = Date.now();
+      const started = performance.now();
+      let delay = this.interval;
       if (!this.suspended) {
         try {
-          await this.tick(signal);
+          delay = await this.tick(signal);
         } catch (error) {
-          if (!signal.aborted) this.fail(error);
+          if (!signal.aborted) {
+            this.stats.translateFailed++;
+            this.fail(error);
+            delay = this.retry;
+          }
         }
       }
-      // Keep a steady sampling cadence; waiting the full interval after a slow
-      // OCR pass would stretch every subtitle by a second or more.
-      await sleep(Math.max(5, this.interval - (Date.now() - started)), signal);
+      await sleep(Math.max(50, delay - (performance.now() - started)), signal);
     }
   }
   async tick(signal) {
     const started = performance.now();
-    const frame = await this.grab(signal);
-    if (!frame || signal.aborted || this.suspended) return;
-    const seen = await this.ocr.recognize(frame, signal);
-    if (signal.aborted || this.suspended) return;
-    this.stats.ocrMs = Math.round(performance.now() - started);
-    const text = seen?.text && seen.confidence >= 0.4 ? seen.text.trim() : "";
-    const line = this.track.push(text, Date.now());
-    if (line) this.surface(line);
-  }
-  surface(text) {
-    if (text && this.running && !this.suspended) this.jobs.submit(text);
-  }
-  async translateLine(source, signal, partial) {
-    const cached = this.cache.get(source);
-    if (cached) return cached;
-    const started = performance.now();
-    const translated = await this.translate(source, {
-      signal,
-      target: this.target,
-      onPartial: partial,
-    });
-    if (signal.aborted) return "";
-    this.stats.translateMs = Math.round(performance.now() - started);
-    return translated;
-  }
-  remember(source, translation) {
-    this.cache.delete(source);
-    this.cache.set(source, translation);
-    while (this.cache.size > this.cacheSize)
-      this.cache.delete(this.cache.keys().next().value);
-  }
-  emit(source, translation, partial = false) {
+    const image = await this.grab(signal);
+    if (!image || signal.aborted || this.suspended) return this.interval;
+    const url = typeof image === "string" ? image : image.url;
+    if (!url) return this.interval;
+    this.stats.scanCount++;
+    const request = new AbortController();
+    this.request = request;
+    const limited = AbortSignal.any([signal, request.signal]);
+    let firstPartial = false;
+    let outcome;
     try {
-      this.onCaption?.(
-        partial
-          ? { source, translation, partial: true }
-          : { source, translation },
-      );
+      outcome = await this.read(url, {
+        signal: limited,
+        target: this.target,
+        context: this.history.slice(-this.contextSize),
+        previousSource: this.lastSource,
+        onPartial: (partial) => {
+          if (!this.running || this.suspended || !partial?.translation) return;
+          const source = partial.source || "";
+          if (source && this.sameSource(source)) return;
+          if (!firstPartial) {
+            firstPartial = true;
+            this.stats.firstTokenMs = Math.round(performance.now() - started);
+          }
+          this.stats.partialCount++;
+          this.emit({
+            source: source || this.lastSource || "",
+            translation: partial.translation,
+            partial: true,
+          });
+        },
+      });
+    } catch (error) {
+      if (request.signal.aborted || signal.aborted) return this.interval;
+      throw error;
+    } finally {
+      if (this.request === request) this.request = null;
+    }
+    if (signal.aborted || this.suspended || !outcome) return this.interval;
+    const elapsed = Math.max(0, Math.round(performance.now() - started));
+    this.stats.translateMs = elapsed;
+    this.stats.translateTotalMs += elapsed;
+    if (outcome.same) {
+      this.stats.sameCount++;
+      this.misses = 0;
+      return this.idleDelay();
+    }
+    if (outcome.none || !outcome.translation) {
+      this.stats.noneCount++;
+      this.misses++;
+      if (this.misses >= 3) this.lastSource = "";
+      return this.idleDelay();
+    }
+    const source = outcome.source || "";
+    if (
+      (source && this.sameSource(source)) ||
+      (!source && this.sameTranslation(outcome.translation))
+    ) {
+      this.stats.sameCount++;
+      this.misses = 0;
+      return this.idleDelay();
+    }
+    this.idleStreak = 0;
+    this.misses = 0;
+    this.stats.captionCount++;
+    this.stats.captionChars = source.length;
+    if (source) {
+      this.lastSource = source;
+      this.history.push({ source, translation: outcome.translation });
+      if (this.history.length > this.contextSize) this.history.shift();
+    }
+    this.lastTranslation = outcome.translation;
+    this.emit({ source, translation: outcome.translation });
+    // A new subtitle was found; check again soon in case the video has
+    // already moved on to the next line.
+    return Math.min(this.interval, 180);
+  }
+  // Repeated SAME/NONE replies back off towards 1s so a paused video or a
+  // silent stretch does not call the vision model several times a second.
+  idleDelay() {
+    this.idleStreak++;
+    return Math.min(
+      1000,
+      Math.round(
+        this.interval * Math.pow(1.4, Math.min(4, this.idleStreak - 1)),
+      ),
+    );
+  }
+  sameSource(source) {
+    if (!this.lastSource) return false;
+    const a = key(this.lastSource);
+    const b = key(source);
+    if (!a || !b) return false;
+    return similarity(a, b) >= this.same;
+  }
+  sameTranslation(translation) {
+    if (!this.lastTranslation) return false;
+    const a = key(this.lastTranslation);
+    const b = key(translation);
+    if (!a || !b) return false;
+    return similarity(a, b) >= this.same;
+  }
+  emit(caption) {
+    try {
+      this.onCaption?.(caption);
     } catch {}
   }
   fail(error) {
     try {
       this.onError?.(error);
     } catch {}
+  }
+  // Metrics only; subtitle text itself never leaves this object.
+  snapshot() {
+    const s = this.stats;
+    return {
+      translateMs: s.scanCount
+        ? Math.round(s.translateTotalMs / s.scanCount)
+        : 0,
+      firstTokenMs: s.firstTokenMs,
+      scanCount: s.scanCount,
+      sameCount: s.sameCount,
+      noneCount: s.noneCount,
+      captionCount: s.captionCount,
+      partialCount: s.partialCount,
+      translateFailed: s.translateFailed,
+      captionChars: s.captionChars,
+    };
   }
 }
 

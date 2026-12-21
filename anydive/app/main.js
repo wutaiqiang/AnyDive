@@ -202,7 +202,6 @@ async function account(login) {
 ipcMain.handle("account", (_, login) => account(login));
 const { Capture } = require("./pilot/capture");
 const { LiveCaptions } = require("./live-captions");
-const { CaptionOcr } = require("./caption-ocr");
 const {
   captionLanguage,
   languageName,
@@ -258,7 +257,6 @@ let config = {},
   configPath,
   shortcut;
 let captions = null,
-  captionOcr = null,
   captionSpeech = "",
   captionSpeaking = false,
   captionGeneration = 0,
@@ -584,17 +582,13 @@ async function captionFrame(signal) {
   if (image.isEmpty()) return null;
   const scaled =
     image.getSize().width > 960 ? image.resize({ width: 960 }) : image;
-  const { width, height } = scaled.getSize();
-  return {
-    width,
-    height,
-    data: new Uint8Array(scaled.toBitmap()),
-    bgra: true,
-  };
+  return "data:image/jpeg;base64," + scaled.toJPEG(85).toString("base64");
 }
 function captionRoute() {
   if (pilotProfile()) {
-    const route = routes.routeFor(activeVision(), "fast");
+    // The vision route is already chosen for reading screenshots; keep the
+    // user's selection instead of swapping in a text-only "fast" sibling.
+    const route = activeVision();
     const key = visionKey(route);
     if (route.host !== "ollama" && !key) return null;
     return { base: route.base, model: route.model, key, host: route.host };
@@ -630,7 +624,7 @@ function clearCaptionSpeech() {
 // Translated captions share the spoken-reply narrator. Only the newest line
 // waits for the current one to finish, so narration never lags behind video.
 async function narrateCaption(text) {
-  if (!text) return;
+  if (!text || !config.speakReplies) return;
   captionSpeech = text;
   if (captionSpeaking) return;
   captionSpeaking = true;
@@ -646,7 +640,7 @@ async function narrateCaption(text) {
       if (!captionSpeech || generation !== captionGeneration) return;
       const next = captionSpeech;
       captionSpeech = "";
-      if (!captions || captions.paused || busy) return;
+      if (!captions || captions.paused || busy || !config.speakReplies) return;
       await speechTurn.say(next, config.speechRate ?? 1).catch(() => {});
     }
   } finally {
@@ -657,6 +651,7 @@ function captionError(error) {
   diagnose("caption", {
     stage: "captions",
     state: "failed",
+    ...captions?.snapshot?.(),
     ...require("./diagnostics").errorFields(error),
   });
   const now = Date.now();
@@ -676,29 +671,27 @@ async function startCaptions() {
     throw Error(tr("Choose a model in Settings to translate captions."));
   const target = languageName(captionLanguage(config, locale));
   sharedCapture().select(1);
-  captionOcr = new CaptionOcr();
   captionNotice = 0;
-  let first = false;
+  let reported = 0;
   diagnose("caption", { stage: "captions", state: "started" });
   const instance = (captions = new LiveCaptions({
     grab: captionFrame,
-    ocr: captionOcr,
+    read: (image, options) => translateCaption(route, image, options),
     target,
-    translate: (text, options) => translateCaption(route, text, options),
     onCaption: ({ source, translation, partial }) => {
-      if (!first) {
-        first = true;
-        diagnose("caption", {
-          stage: "captions",
-          state: "completed",
-          ocrMs: captions?.stats?.ocrMs,
-          translateMs: captions?.stats?.translateMs,
-        });
-      }
       ui("translation", { source, translation });
       // Streaming updates redraw the text at once; only the finished line is
       // handed to speech.
-      if (!partial) narrateCaption(translation);
+      if (!partial) {
+        reported++;
+        if (reported === 1 || reported === 5 || reported % 20 === 0)
+          diagnose("caption", {
+            stage: "captions",
+            state: "completed",
+            ...instance.snapshot(),
+          });
+        narrateCaption(translation);
+      }
     },
     onError: captionError,
   }));
@@ -714,15 +707,14 @@ function stopCaptions() {
     return;
   }
   const instance = captions;
+  const stats = instance.snapshot();
   captions = null;
   clearCaptionSpeech();
   void instance.stop();
-  captionOcr?.close();
-  captionOcr = null;
   if (!voice && !busy) screenCaptureInstance?.stop();
   ui("translation", null);
   ui("captionTranslate", false);
-  diagnose("caption", { stage: "captions", state: "ended" });
+  diagnose("caption", { stage: "captions", state: "ended", ...stats });
 }
 // ScreenCaptureKit reports the audio this computer plays. Its envelope is
 // compared with the microphone so speaker output is not taken for a command.

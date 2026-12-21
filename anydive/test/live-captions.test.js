@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const { LiveCaptions } = require("../app/live-captions");
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-async function until(predicate, timeout = 1000) {
+async function until(predicate, timeout = 2000) {
   const start = Date.now();
   while (!predicate()) {
     if (Date.now() - start > timeout) throw Error("Timed out");
@@ -11,123 +11,64 @@ async function until(predicate, timeout = 1000) {
   }
 }
 
-function harness({ reads = [], stable = 2, translate, interval = 5 } = {}) {
+const FRAME = "data:image/jpeg;base64,frame";
+
+function harness({ reads = [], read, interval = 5, retry = 10 } = {}) {
   const captions = [];
   const errors = [];
+  const calls = [];
   let index = 0;
   const instance = new LiveCaptions({
-    grab: async () => ({ width: 1, height: 1, data: new Uint8Array(4) }),
-    ocr: {
-      recognize: async () => reads[Math.min(index++, reads.length - 1)],
-    },
-    translate: translate || (async (text) => "译文 " + text),
+    grab: async () => ({ url: FRAME }),
+    read:
+      read ||
+      (async (image, options) => {
+        calls.push({ image, ...options });
+        const next = reads[Math.min(index++, reads.length - 1)];
+        if (next instanceof Error) throw next;
+        return typeof next === "function" ? next(options) : next;
+      }),
+    target: "Simplified Chinese",
     onCaption: (caption) => captions.push(caption),
     onError: (error) => errors.push(error),
     interval,
-    stable,
+    retry,
   });
-  return { instance, captions, errors };
+  return { instance, captions, errors, calls };
 }
 
-test("stable OCR lines are translated once even as frames repeat", async (t) => {
+test("a model-read subtitle is emitted once and repeat replies are silent", async (t) => {
   const f = harness({
     reads: [
-      { text: "hello world", confidence: 0.9 },
-      { text: "hello world", confidence: 0.9 },
+      { source: "hello world", translation: "你好世界" },
+      { source: "hello world", translation: "你好世界" },
+      { same: true },
+      { none: true },
     ],
   });
   t.after(() => f.instance.stop());
   f.instance.start();
   await until(() => f.captions.length === 1);
-  await wait(60);
-  assert.deepEqual(f.captions, [
-    { source: "hello world", translation: "译文 hello world" },
-  ]);
-});
-
-test("weak OCR reads never become captions", async (t) => {
-  const f = harness({
-    reads: [{ text: "iiill", confidence: 0.2 }],
-  });
-  t.after(() => f.instance.stop());
-  f.instance.start();
-  await wait(60);
-  assert.equal(f.captions.length, 0);
-});
-
-test("a paused sampler stops asking for frames and resumes afterwards", async (t) => {
-  let calls = 0;
-  const f = harness({
-    reads: [
-      { text: "first line", confidence: 0.9 },
-      { text: "first line", confidence: 0.9 },
-      { text: "second line", confidence: 0.9 },
-      { text: "second line", confidence: 0.9 },
-    ],
-  });
-  const original = f.instance.grab;
-  f.instance.grab = async (signal) => {
-    calls++;
-    return original(signal);
-  };
-  t.after(() => f.instance.stop());
-  f.instance.start();
-  await until(() => f.captions.length === 1);
-  f.instance.pause();
-  const paused = calls;
-  await wait(50);
-  assert.ok(calls <= paused + 1, "sampler keeps running while paused");
-  f.instance.resume();
-  await until(() => f.captions.length === 2);
-  assert.equal(f.captions[1].source, "second line");
-});
-
-test("a newer subtitle supersedes the line being translated and stale output is dropped", async (t) => {
-  let release;
-  let firstSignal;
-  const started = [];
-  const f = harness({
-    reads: [
-      { text: "one", confidence: 0.9 },
-      { text: "one", confidence: 0.9 },
-      { text: "two", confidence: 0.9 },
-      { text: "two", confidence: 0.9 },
-    ],
-    translate: (text, options) => {
-      started.push(text);
-      if (text === "one") firstSignal = options.signal;
-      return new Promise((resolve) => {
-        if (text === "one") release = () => resolve("一");
-        else resolve("二");
-      });
-    },
-  });
-  t.after(() => f.instance.stop());
-  f.instance.start();
-  await until(() => started.length === 1);
-  await until(() => started.length === 2);
-  assert.equal(firstSignal.aborted, true);
-  release();
-  await until(() => f.captions.length === 1);
+  await until(() => f.instance.snapshot().sameCount >= 1);
   await wait(30);
-  assert.deepEqual(
-    f.captions.map((c) => c.translation),
-    ["二"],
-  );
+  assert.deepEqual(f.captions, [
+    { source: "hello world", translation: "你好世界" },
+  ]);
+  const stats = f.instance.snapshot();
+  assert.equal(stats.captionCount, 1);
+  assert.equal(stats.captionChars, 11);
+  assert.ok(stats.scanCount >= 2);
 });
 
-test("streamed translation updates redraw the caption before the final line arrives", async (t) => {
+test("streamed partials update the caption before the final line arrives", async (t) => {
   const f = harness({
     reads: [
-      { text: "hello world", confidence: 0.9 },
-      { text: "hello world", confidence: 0.9 },
+      (options) => {
+        options.onPartial({ source: "hello world", translation: "你好" });
+        options.onPartial({ source: "hello world", translation: "你好世界" });
+        return { source: "hello world", translation: "你好世界" };
+      },
     ],
-    translate: async (text, { onPartial }) => {
-      onPartial?.("你好");
-      await wait(10);
-      onPartial?.("你好世界");
-      return "你好世界";
-    },
   });
   t.after(() => f.instance.stop());
   f.instance.start();
@@ -137,25 +78,107 @@ test("streamed translation updates redraw the caption before the final line arri
     { source: "hello world", translation: "你好世界", partial: true },
     { source: "hello world", translation: "你好世界" },
   ]);
+  assert.equal(f.instance.snapshot().partialCount, 2);
 });
 
-test("translation failures are reported without stopping the sampler", async (t) => {
-  let attempts = 0;
+test("recent subtitles and the previous source are passed to the reader", async (t) => {
   const f = harness({
     reads: [
-      { text: "broken line", confidence: 0.9 },
-      { text: "broken line", confidence: 0.9 },
+      { source: "first line", translation: "第一行" },
+      { source: "second line", translation: "第二行" },
+      { same: true },
     ],
-    translate: async (text) => {
-      attempts++;
-      if (attempts === 1) throw Error("network");
-      return "好了 " + text;
+  });
+  t.after(() => f.instance.stop());
+  f.instance.start();
+  await until(() => f.captions.length === 2);
+  assert.equal(f.calls[0].previousSource, "");
+  assert.deepEqual(f.calls[0].context, []);
+  assert.equal(f.calls[1].previousSource, "first line");
+  assert.deepEqual(f.calls[1].context, [
+    { source: "first line", translation: "第一行" },
+  ]);
+});
+
+test("pause aborts the in-flight read and resumes afterwards", async (t) => {
+  let aborted = false;
+  let calls = 0;
+  const f = harness({
+    read: (image, options) => {
+      calls++;
+      if (calls === 1)
+        return Promise.resolve({ source: "first line", translation: "第一行" });
+      if (calls === 2)
+        return new Promise((resolve, reject) => {
+          options.signal.addEventListener(
+            "abort",
+            () => {
+              aborted = true;
+              reject(Error("aborted"));
+            },
+            { once: true },
+          );
+        });
+      return Promise.resolve({ source: "second line", translation: "第二行" });
+    },
+  });
+  t.after(() => f.instance.stop());
+  f.instance.start();
+  await until(() => f.captions.length === 1);
+  await until(() => calls === 2);
+  f.instance.pause();
+  await until(() => aborted);
+  await wait(30);
+  assert.equal(calls, 2, "no model calls while paused");
+  assert.equal(f.errors.length, 0);
+  f.instance.resume();
+  await until(() => f.captions.length === 2);
+  assert.equal(f.captions[1].source, "second line");
+});
+
+test("a failed model read is reported without stopping the sampler", async (t) => {
+  let calls = 0;
+  const f = harness({
+    read: async () => {
+      calls++;
+      if (calls === 1) throw Error("network");
+      return { source: "recovered line", translation: "恢复的行" };
     },
   });
   t.after(() => f.instance.stop());
   f.instance.start();
   await until(() => f.errors.length === 1);
-  f.instance.surface("broken line");
   await until(() => f.captions.length === 1);
-  assert.equal(f.captions[0].translation, "好了 broken line");
+  assert.equal(f.captions[0].translation, "恢复的行");
+  assert.equal(f.instance.snapshot().translateFailed, 1);
+});
+
+test("the previous translation stays visible until the next subtitle is ready", async (t) => {
+  let calls = 0;
+  let release;
+  const f = harness({
+    read: () => {
+      calls++;
+      if (calls === 1)
+        return Promise.resolve({ source: "first line", translation: "第一行" });
+      if (calls === 2)
+        return new Promise((resolve) => {
+          release = resolve;
+        });
+      return Promise.resolve({ same: true });
+    },
+  });
+  t.after(() => f.instance.stop());
+  f.instance.start();
+  await until(() => f.captions.length === 1 && calls === 2);
+  await wait(20);
+  assert.deepEqual(f.captions, [
+    { source: "first line", translation: "第一行" },
+  ]);
+  release({ source: "second line", translation: "第二行" });
+  await until(() => f.captions.length === 2);
+  assert.deepEqual(f.captions[1], {
+    source: "second line",
+    translation: "第二行",
+  });
 });

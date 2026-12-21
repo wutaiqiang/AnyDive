@@ -51,34 +51,36 @@ class CaptionTrack {
   constructor({
     stable = 2,
     same = 0.86,
-    pending = 0.6,
+    pending = 0.66,
     keep = 3000,
     silence = 4,
+    window = 1500,
   } = {}) {
     this.stable = stable;
     this.same = same;
     this.pending = pending;
     this.keep = keep;
     this.silence = silence;
+    this.window = window;
     this.reset();
   }
   reset() {
     this.accepted = "";
     this.acceptedAt = 0;
-    this.candidate = "";
-    this.candidateCount = 0;
+    this.history = [];
     this.misses = 0;
   }
   // Returns the line to surface, or null when nothing changed. `now` is in
   // milliseconds and only used to expire a repeated line after a pause.
-  push(text, now = Date.now()) {
+  // Frames within `window` are compared as a cluster so a single noisy OCR
+  // read between two matching reads does not restart the stability wait.
+  push(text, now = Date.now(), confidence = 1) {
     const value = clean(text);
     const normalized = key(value);
     if (!value || value.length < 2 || !normalized) {
       this.misses++;
       if (this.misses >= this.silence) {
-        this.candidate = "";
-        this.candidateCount = 0;
+        this.history = [];
         if (this.accepted && now - this.acceptedAt >= this.keep)
           this.accepted = "";
       }
@@ -91,27 +93,35 @@ class CaptionTrack {
     ) {
       this.accepted = value;
       this.acceptedAt = now;
-      this.candidate = "";
-      this.candidateCount = 0;
+      this.history = [];
       return null;
     }
-    if (
-      this.candidate &&
-      similarity(key(this.candidate), normalized) >= this.pending
-    ) {
-      this.candidate = value;
-      this.candidateCount++;
-    } else {
-      this.candidate = value;
-      this.candidateCount = 1;
-    }
-    if (this.candidateCount < this.stable) return null;
-    this.accepted = value;
+    this.history = this.history.filter(
+      (entry) => now - entry.at <= this.window,
+    );
+    const matches = this.history.filter(
+      (entry) => similarity(entry.key, normalized) >= this.pending,
+    );
+    const current = {
+      value,
+      key: normalized,
+      at: now,
+      confidence: Number.isFinite(confidence) ? confidence : 1,
+    };
+    this.history.push(current);
+    if (matches.length + 1 < this.stable) return null;
+    // Prefer the clearest read in the matching cluster; a high-confidence
+    // complete line wins over a slightly truncated duplicate.
+    const best = [current, ...matches].reduce((a, b) => {
+      if (b.confidence !== a.confidence)
+        return b.confidence > a.confidence ? b : a;
+      return b.value.length > a.value.length ? b : a;
+    });
+    this.accepted = best.value;
     this.acceptedAt = now;
-    this.candidate = "";
-    this.candidateCount = 0;
-    return value;
+    this.history = [];
+    return best.value;
   }
 }
 
-module.exports = { CaptionTrack, clean, similarity };
+module.exports = { CaptionTrack, clean, key, similarity };
