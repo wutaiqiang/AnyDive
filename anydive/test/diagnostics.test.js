@@ -269,3 +269,47 @@ test("task diagnostics distinguish preview, dispatch and HTTP failure without re
   assert.equal(errorFields({ cause: { code: "ENOTFOUND" } }).reason, "network");
   assert.equal(errorFields({ name: "TimeoutError" }).reason, "timeout");
 });
+
+test("caption, system audio and speaker-bleed diagnostics never carry subtitle text", (t) => {
+  const d = fixture(t);
+  d.record("caption", {
+    stage: "captions",
+    state: "started",
+    text: "private subtitle",
+  });
+  d.record("caption", {
+    stage: "captions",
+    state: "completed",
+    translation: "private translation",
+  });
+  d.record("caption", {
+    stage: "captions",
+    state: "ended",
+  });
+  d.record("system-audio", { stage: "system-audio", state: "started" });
+  d.record("voice-bleed", {
+    stage: "voice",
+    source: "macos",
+    state: "skipped",
+    transcript: "private words",
+  });
+  d.record("task", { stage: "model", state: "completed", replyKind: "result" });
+  const report = unpack(d);
+  assert.deepEqual(
+    report.records.map((record) => [record.event, record.state]),
+    [
+      ["caption", "started"],
+      ["caption", "completed"],
+      ["caption", "ended"],
+      ["system-audio", "started"],
+      ["voice-bleed", "skipped"],
+      ["task", "completed"],
+    ],
+  );
+  assert.equal(report.records[4].source, "macos");
+  assert.equal(report.records[5].replyKind, "result");
+  assert.doesNotMatch(JSON.stringify(report), /private/);
+  // Uploaded copies are rebuilt through the same allowlist.
+  const uploaded = JSON.parse(gunzipSync(sanitizeBundle(d.bundle())));
+  assert.deepEqual(uploaded.records, report.records);
+});

@@ -344,6 +344,19 @@ const korean = {
   "Connecting to Gemini Live…": "Gemini Live 연결 중…",
   "Preparing OpenRouter…": "OpenRouter 연결 준비 중…",
   "Loading MiniCPM Live…": "MiniCPM Live 불러오는 중…",
+  "Live caption translation": "실시간 자막 번역",
+  "Start live caption translation": "실시간 자막 번역 시작",
+  "Stop live caption translation": "실시간 자막 번역 중지",
+  "Live caption translation on · Click to stop":
+    "실시간 자막 번역 켜짐 · 눌러서 중지",
+  "Live caption translation is available on macOS.":
+    "실시간 자막 번역은 macOS에서만 사용할 수 있습니다.",
+  "Choose a model in Settings to translate captions.":
+    "자막을 번역할 모델을 설정에서 선택하세요.",
+  "Live caption translation failed. Check the model key and connection.":
+    "실시간 자막 번역에 실패했습니다. 모델 키와 연결을 확인하세요.",
+  "Spoken replies on": "음성 답변 켜짐",
+  "Spoken replies off": "음성 답변 꺼짐",
 };
 
 const simplifiedChinese = {
@@ -1112,6 +1125,19 @@ const simplifiedChinese = {
   "Internal diagnostics are disabled.": "内测诊断日志已关闭。",
   "Diagnostic upload is disabled.": "日志上传已关闭。",
   "Unknown diagnostic action.": "未知的诊断操作。",
+  "Live caption translation": "实时字幕翻译",
+  "Start live caption translation": "开始实时字幕翻译",
+  "Stop live caption translation": "停止实时字幕翻译",
+  "Live caption translation on · Click to stop":
+    "实时字幕翻译已开启 · 点击停止",
+  "Live caption translation is available on macOS.":
+    "实时字幕翻译仅在 macOS 上可用。",
+  "Choose a model in Settings to translate captions.":
+    "请在设置中选择用于字幕翻译的模型。",
+  "Live caption translation failed. Check the model key and connection.":
+    "实时字幕翻译失败，请检查模型密钥和网络连接。",
+  "Spoken replies on": "已开启语音回复",
+  "Spoken replies off": "已关闭语音回复",
 };
 
 const traditionalChinese = {
@@ -1516,6 +1542,19 @@ const traditionalChinese = {
   "Add an OpenAI API key in Settings for voice and screen requests.":
     "若要使用語音和螢幕功能，請在設定中新增 OpenAI API 金鑰。",
   "Saved {file}": "已儲存至 {file}",
+  "Live caption translation": "即時字幕翻譯",
+  "Start live caption translation": "開始即時字幕翻譯",
+  "Stop live caption translation": "停止即時字幕翻譯",
+  "Live caption translation on · Click to stop":
+    "即時字幕翻譯已開啟 · 點一下停止",
+  "Live caption translation is available on macOS.":
+    "即時字幕翻譯僅在 macOS 上提供。",
+  "Choose a model in Settings to translate captions.":
+    "請在設定中選擇用於字幕翻譯的模型。",
+  "Live caption translation failed. Check the model key and connection.":
+    "即時字幕翻譯失敗，請檢查模型金鑰與網路連線。",
+  "Spoken replies on": "已開啟語音回覆",
+  "Spoken replies off": "已關閉語音回覆",
 };
 
 const translations = {

@@ -72,8 +72,46 @@ function replyKind(text, { readOnly = false, acted = false } = {}) {
     return "result";
   return "answer";
 }
+// Spoken replies are for answers. "Done", "已打开网页" or anything produced
+// after executing actions stays on screen instead of being read back.
+function spokenReply(text, kind) {
+  if (typeof text !== "string" || !text.trim()) return false;
+  if (kind === "result") return false;
+  if (kind === "answer") return true;
+  return replyKind(text) === "answer";
+}
+// The user can turn replies on or off with a short spoken or typed command
+// instead of digging through Settings.
+function speechCommand(text) {
+  if (typeof text !== "string") return null;
+  const value = text
+    .trim()
+    .replace(/[。.!！?？,，、~～]+$/gu, "")
+    .trim();
+  if (
+    /^(?:(?:请|麻烦)?(?:别|不要|不用|停止)(?:再)?(?:朗读|读|念|说)(?:了|啦|吧)?|(?:请|麻烦)?(?:关闭|关掉)(?:朗读|语音回复)|静音|闭嘴|别出声|只显示(?:文字)?(?:就行|就好)?|(?:stop|quit) reading(?: aloud)?|don'?t read(?: it)?(?: out loud| aloud)?|no (?:voice|speech|reading)|mute|quiet|stop talking)$/iu.test(
+      value,
+    )
+  )
+    return "off";
+  if (
+    /^(?:(?:请|麻烦)?(?:打开|开启|开始)(?:朗读|语音回复)|朗读(?:一下|出来)?|读出来|念出来|念一下|(?:read|speak)(?: it)?(?: out loud| aloud)?|unmute|say it)$/iu.test(
+      value,
+    )
+  )
+    return "on";
+  return null;
+}
 const instructions =
   " When a user narrows an answer (for example, “说标题就行”), use the prior answer and reply only with the requested detail. Voice and text can be either conversation or a request to act. For questions, explanations, summaries or comparisons about the current page or previous result, answer using the current screenshot and conversation. Do not click, type, navigate or continue an earlier task just to answer. Explain when the visible evidence is insufficient. Only use desktop tools when the latest user request calls for an action.";
 const answerOnly =
   "Honor concise follow-ups such as “说标题就行” by returning only the requested title. Answer the user's current question using the conversation and current screenshot when available. This is a read-only conversation turn: do not operate the desktop or resume earlier actions. Keep any unfinished task paused. If the visible evidence is insufficient, say so or ask one clarifying question. Use the user's language.";
-module.exports = { readOnly, resume, replyKind, instructions, answerOnly };
+module.exports = {
+  readOnly,
+  resume,
+  replyKind,
+  spokenReply,
+  speechCommand,
+  instructions,
+  answerOnly,
+};

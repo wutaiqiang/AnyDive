@@ -184,6 +184,15 @@ async function account(login) {
 }
 ipcMain.handle("account", (_, login) => account(login));
 const { Capture } = require("./pilot/capture");
+const { LiveCaptions } = require("./live-captions");
+const { CaptionOcr } = require("./caption-ocr");
+const {
+  captionLanguage,
+  languageName,
+  translateCaption,
+} = require("./translate-caption");
+const { SystemAudio } = require("./system-audio");
+const { BleedDetector, rms, samples } = require("./bleed");
 const {
   options: pilotOptions,
   summary,
@@ -196,6 +205,7 @@ const driver = linux ? require("./linux").linux() : require("./native");
 if (driver.hypr) app.commandLine.appendSwitch("ozone-platform", "x11");
 const { ControlHistory } = require("./control-history");
 const { openingClause } = require("./voice-prefix");
+const { replyKind, spokenReply, speechCommand } = require("./interaction");
 let journal;
 const mac = process.platform === "darwin";
 const windows = process.platform === "win32";
@@ -230,6 +240,17 @@ let bar,
 let config = {},
   configPath,
   shortcut;
+let captions = null,
+  captionOcr = null,
+  captionSpeech = "",
+  captionSpeaking = false,
+  captionGeneration = 0,
+  captionNotice = 0,
+  replySpeaking = false,
+  replyGeneration = 0,
+  systemAudio = null,
+  screenCaptureInstance = null;
+const bleed = new BleedDetector();
 const ui = (name, data) =>
   bar && !bar.isDestroyed() && bar.webContents.send("ui", name, data);
 const status = (text) => ui("status", text);
@@ -261,6 +282,9 @@ function readReply(text) {
     dictation.group
   )
     return;
+  clearCaptionSpeech();
+  const generation = ++replyGeneration;
+  replySpeaking = true;
   void speechTurn
     .say(
       text,
@@ -269,7 +293,180 @@ function readReply(text) {
     )
     .catch(() => {
       if (voice) ui("speechError", tr("Speech playback failed."));
+    })
+    .finally(() => {
+      if (generation === replyGeneration) replySpeaking = false;
     });
+}
+const sharedCapture = () =>
+  (screenCaptureInstance ??= new Capture({
+    screen,
+    capturer: desktopCapturer,
+  }));
+// The subtitle band of a video. ScreenCaptureKit crops it before encoding, so
+// no full screenshot is decoded for every sample.
+const captionRegion = { x: 0, y: 520, w: 1000, h: 460 };
+async function captionFrame(signal) {
+  const capture = sharedCapture();
+  if (!capture.display) capture.select(1);
+  const shot = await capture.image(captionRegion, signal);
+  const image = nativeImage.createFromDataURL(shot.url);
+  if (image.isEmpty()) return null;
+  const scaled =
+    image.getSize().width > 960 ? image.resize({ width: 960 }) : image;
+  const { width, height } = scaled.getSize();
+  return {
+    width,
+    height,
+    data: new Uint8Array(scaled.toBitmap()),
+    bgra: true,
+  };
+}
+function captionRoute() {
+  if (pilotProfile()) {
+    const route = activeVision();
+    const key = visionKey(route);
+    if (route.host !== "ollama" && !key) return null;
+    return { base: route.base, model: route.model, key, host: route.host };
+  }
+  const id = provider();
+  const model = modelSettings(config)[id];
+  const base = {
+    api: openAIBase,
+    gemini: "https://generativelanguage.googleapis.com/v1beta/openai",
+    openrouter: "https://openrouter.ai/api/v1",
+    vercel: "https://ai-gateway.vercel.sh/v1",
+    custom: config.customBaseUrl,
+    deepseek: "https://api.deepseek.com",
+  }[id];
+  if (!base || !model) return null;
+  try {
+    const key =
+      id === "deepseek" ? apiKey() : readKey(id, config, safeStorage) || "";
+    return { base, model, key, host: id };
+  } catch {
+    return null;
+  }
+}
+function clearCaptionSpeech() {
+  captionGeneration++;
+  captionSpeech = "";
+}
+// Translated captions share the spoken-reply narrator. Only the newest line
+// waits for the current one to finish, so narration never lags behind video.
+async function narrateCaption(text) {
+  if (!text) return;
+  captionSpeech = text;
+  if (captionSpeaking) return;
+  captionSpeaking = true;
+  const generation = captionGeneration;
+  try {
+    for (;;) {
+      if (!captionSpeech || generation !== captionGeneration) return;
+      // The assistant's own reply is spoken first; a caption that arrives
+      // meanwhile waits for it instead of cutting it off.
+      while (replySpeaking && generation === captionGeneration) {
+        await delay(100);
+      }
+      if (!captionSpeech || generation !== captionGeneration) return;
+      const next = captionSpeech;
+      captionSpeech = "";
+      if (!captions || captions.paused || busy) return;
+      await speechTurn.say(next, config.speechRate ?? 1).catch(() => {});
+    }
+  } finally {
+    captionSpeaking = false;
+  }
+}
+function captionError(error) {
+  diagnose("caption", {
+    stage: "captions",
+    state: "failed",
+    ...require("./diagnostics").errorFields(error),
+  });
+  const now = Date.now();
+  if (now - captionNotice < 15000) return;
+  captionNotice = now;
+  status(
+    tr("Live caption translation failed. Check the model key and connection."),
+  );
+}
+async function startCaptions() {
+  if (!mac) throw Error(tr("Live caption translation is available on macOS."));
+  if (captions) return true;
+  if (permissionState().screen !== "ready")
+    throw Error(tr("Allow screen recording for AnyDive in System Settings."));
+  const route = captionRoute();
+  if (!route)
+    throw Error(tr("Choose a model in Settings to translate captions."));
+  const target = languageName(captionLanguage(config, locale));
+  sharedCapture().select(1);
+  captionOcr = new CaptionOcr();
+  captionNotice = 0;
+  let first = false;
+  diagnose("caption", { stage: "captions", state: "started" });
+  const instance = (captions = new LiveCaptions({
+    grab: captionFrame,
+    ocr: captionOcr,
+    target,
+    translate: (text, options) => translateCaption(route, text, options),
+    onCaption: ({ source, translation }) => {
+      if (!first) {
+        first = true;
+        diagnose("caption", { stage: "captions", state: "completed" });
+      }
+      ui("translation", { source, translation });
+      narrateCaption(translation);
+    },
+    onError: captionError,
+  }));
+  instance.start();
+  if (busy) instance.pause();
+  ensureSystemAudio();
+  ui("captionTranslate", true);
+  return true;
+}
+function stopCaptions() {
+  if (!captions) {
+    if (!voice && !busy) screenCaptureInstance?.stop();
+    return;
+  }
+  const instance = captions;
+  captions = null;
+  clearCaptionSpeech();
+  void instance.stop();
+  captionOcr?.close();
+  captionOcr = null;
+  if (!voice && !busy) screenCaptureInstance?.stop();
+  ui("translation", null);
+  ui("captionTranslate", false);
+  diagnose("caption", { stage: "captions", state: "ended" });
+}
+// ScreenCaptureKit reports the audio this computer plays. Its envelope is
+// compared with the microphone so speaker output is not taken for a command.
+function ensureSystemAudio() {
+  if (!mac) return;
+  const display = screenCaptureInstance?.display;
+  if (!display) return;
+  if (systemAudio?.running && systemAudio.displayId === display.id) return;
+  systemAudio ??= new SystemAudio({
+    onAudio: ({ start, pcm }) => {
+      for (let offset = 0; offset + 480 <= pcm.length; offset += 480) {
+        let total = 0;
+        for (let i = 0; i < 480; i++) {
+          const value = pcm[offset + i] / 32768;
+          total += value * value;
+        }
+        bleed.addSystem(start + (offset / 480) * 20, Math.sqrt(total / 480));
+      }
+    },
+  });
+  if (systemAudio.start(display.id))
+    diagnose("system-audio", { stage: "system-audio", state: "started" });
+}
+function speakerBleed() {
+  if (!systemAudio?.running) return false;
+  return bleed.measure(systemAudio.now()).bleed;
 }
 async function askUser(value, signal) {
   const reply = questions.ask(value, signal);
@@ -432,6 +629,15 @@ if (!windows)
     preloadKey();
     return visionSettings();
   });
+ipcMain.handle("captionTranslate", async (event, enabled) => {
+  checkBarSender(event);
+  if (typeof enabled !== "boolean") throw Error("Unavailable");
+  if (!enabled) {
+    stopCaptions();
+    return false;
+  }
+  return startCaptions();
+});
 function checkBarSender(event) {
   if (
     !bar ||
@@ -550,15 +756,21 @@ ipcMain.handle("taskStatus", (event, enabled) => {
   updateTrayMenu();
   return result;
 });
+function setSpeakReplies(enabled) {
+  if (config.speakReplies === enabled) return enabled;
+  const next = { ...config, speakReplies: enabled };
+  fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
+  config = next;
+  if (!enabled) speechTurn.stop();
+  clearCaptionSpeech();
+  ui("speakReplies", enabled);
+  return enabled;
+}
 ipcMain.handle("replyAudio", (event, enabled) => {
   checkBarSender(event);
   if (!replyControl() || typeof enabled !== "boolean")
     throw Error("Unavailable");
-  if (!enabled) speechTurn.stop();
-  const next = { ...config, speakReplies: enabled };
-  fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
-  config = next;
-  return enabled;
+  return setSpeakReplies(enabled);
 });
 let startupAccess = mac && process.argv.includes("--request-desktop-access");
 ipcMain.handle("history", (event, operation) => {
@@ -829,6 +1041,8 @@ function stop(message = "") {
   cancel();
   live?.close();
   live = null;
+  stopCaptions();
+  systemAudio?.stop();
   speechTurn.clear();
   voice = busy = false;
   taskStatus?.finish();
@@ -898,6 +1112,7 @@ function finish(message) {
   tray?.setToolTip(voice ? listeningTip() : "AnyDive");
   disarm();
   busy = false;
+  captions?.resume();
   taskStatus?.finish(voice, !!live?.pilot?.pending);
   status(message);
   ui("busy", false);
@@ -1529,9 +1744,7 @@ function pilotEnvironment(prepare) {
   return {
     options: config.pilot,
     displayRevision: () => displayRevision,
-    capture: scoped()
-      ? new WindowCapture(scope)
-      : new Capture({ screen, capturer: desktopCapturer }),
+    capture: scoped() ? new WindowCapture(scope) : sharedCapture(),
     preview: previewing,
     disarm,
     async prepare() {
@@ -1727,16 +1940,24 @@ function connect(preparedKey) {
         frameRevision,
       );
     },
-    done(message) {
+    done(message, details) {
       if (client !== live) return;
+      const kind =
+        details?.kind === "answer" || details?.kind === "result"
+          ? details.kind
+          : replyKind(message);
       diagnose("task", {
         stage: "model",
         state: "completed",
         provider: provider(),
         visual: visualInput(),
         preview: previewing(),
+        replyKind: kind,
       });
       finish(message);
+      // Only answers are read aloud. Turning "Done" or an action summary into
+      // speech adds no information after the action itself already happened.
+      if (!spokenReply(message, kind)) return;
       if (mac) readReply(message);
       else if (
         voice &&
@@ -2151,10 +2372,16 @@ ipcMain.on("hide", () => {
   if (!bar.isDestroyed()) bar.hide();
 });
 ipcMain.on("audio", (_, bytes) => {
-  if (voice && !reviewing())
+  if (voice && !reviewing()) {
+    if (systemAudio?.running) {
+      try {
+        bleed.addMic(systemAudio.now(), rms(samples(bytes)));
+      } catch {}
+    }
     (dictation || live)?.audio(
       playback.blocksMicrophone && dictation ? Buffer.alloc(960) : bytes,
     );
+  }
 });
 ipcMain.handle("voice", async (_, automatic = false) => {
   const requested = epoch;
@@ -2419,6 +2646,18 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       },
       async final(text, metrics, earlyResult) {
         if (client !== live || !voice) return;
+        // Speakers playing a video reach the microphone too. When the
+        // microphone envelope matches what ScreenCaptureKit reports playing,
+        // the words came from this computer and must not become a command.
+        if (speakerBleed()) {
+          speechTurn.candidate = null;
+          diagnose("voice-bleed", {
+            stage: "voice",
+            source: voiceSource,
+            state: "skipped",
+          });
+          return ui("caption", { text: "", final: false });
+        }
         if (!speechTurn.final(text))
           return ui("caption", { text: "", final: false });
         diagnose("voice-final", {
@@ -2565,6 +2804,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     try {
       client.pilot.listen();
     } catch {}
+    ensureSystemAudio();
   }
   voice = true;
   diagnose("voice-ready", {
@@ -2647,6 +2887,12 @@ ipcMain.on("command", (_, input) => {
 });
 async function submit(input, voiceMetrics, earlyResult) {
   if (!input.trim()) return;
+  const spoken = speechCommand(input);
+  if (spoken) {
+    setSpeakReplies(spoken === "on");
+    status(tr(spoken === "on" ? "Spoken replies on" : "Spoken replies off"));
+    return;
+  }
   if (windows && !live?.pilot?.pending) ui("trace", null);
   const submitted = performance.now();
   const visual = visualInput();
@@ -2686,6 +2932,8 @@ async function submit(input, voiceMetrics, earlyResult) {
   clearTimeout(idleTimer);
   const token = epoch;
   busy = true;
+  clearCaptionSpeech();
+  captions?.pause();
   taskStatus?.start(step ? "Executing" : "Working");
   ui("busy", true);
   try {
@@ -2798,6 +3046,8 @@ function cleanup() {
   dictation = null;
   live?.close();
   live = null;
+  stopCaptions();
+  systemAudio?.stop();
   auth?.close();
   auth = null;
 }

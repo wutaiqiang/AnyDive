@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { readOnly } = require("../app/interaction");
-const { replyKind } = require("../app/interaction");
+const { replyKind, spokenReply, speechCommand } = require("../app/interaction");
 
 test("clarifying a lookup target does not turn its factual answer into an operation notice", () => {
   const text = "邵文琪目前的任教城市是**上海**。";
@@ -54,4 +54,38 @@ test("spoken result questions are read-only while explicit and polite action req
     "总结这页，然后打开下一页",
   ])
     assert.equal(readOnly(text), false, text);
+});
+
+test("only answers are read aloud; action results stay on screen", () => {
+  assert.equal(spokenReply("已点击暂停按钮。", "result"), false);
+  assert.equal(spokenReply("已打开网页。"), false);
+  assert.equal(spokenReply("Done"), false);
+  assert.equal(spokenReply("这是根据当前页面的解释。", "answer"), true);
+  assert.equal(spokenReply("邵文琪目前的任教城市是上海。"), true);
+  assert.equal(spokenReply("网页已打开。", "answer"), true);
+  assert.equal(spokenReply("", "answer"), false);
+});
+
+test("short spoken commands can turn replies on or off", () => {
+  for (const text of [
+    "别读了",
+    "不要朗读了",
+    "不用念了",
+    "静音",
+    "闭嘴",
+    "只显示文字就行",
+    "stop reading",
+    "don't read it aloud",
+    "mute",
+  ])
+    assert.equal(speechCommand(text), "off", text);
+  for (const text of ["朗读", "念出来", "打开朗读", "read aloud", "unmute"])
+    assert.equal(speechCommand(text), "on", text);
+  for (const text of [
+    "这个视频讲了什么",
+    "为什么没有声音",
+    "打开网页后读一下标题",
+    "把这段翻译成中文",
+  ])
+    assert.equal(speechCommand(text), null, text);
 });

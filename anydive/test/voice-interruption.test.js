@@ -122,6 +122,10 @@ function desktop(t, { probability = 0.9 } = {}) {
         tray = { setToolTip() {}, setContextMenu() {} };
       },
       setBusy(value) { busy = value; },
+      setBleed(value) {
+        bleed.measure = () => ({ bleed: value, score: value ? 1 : 0, playing: value });
+        systemAudio = value ? { running: true, now: () => 0 } : null;
+      },
       callbacks: () => dictation?.cb,
       dictation: () => dictation,
       state: () => ({ busy, voice, epoch, live: !!live }),
@@ -254,4 +258,22 @@ test("speech onset while idle only reports listening and does not interrupt", as
     f.ui.some(([, name, text]) => name === "status" && /Listening/.test(text)),
     true,
   );
+});
+
+test("video sound heard through the speakers is not executed as a command", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const cb = f.harness.callbacks();
+  f.harness.setBusy(true);
+  f.fake.pilot.run = {};
+  f.calls.length = 0;
+  f.harness.setBleed(true);
+  cb.final("暂停视频", {});
+  await tick();
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.harness.state().busy, true);
+  f.harness.setBleed(false);
+  cb.final("暂停视频", {});
+  await tick();
+  assert.deepEqual(f.calls, ["interrupt", ["ask", "暂停视频"]]);
 });

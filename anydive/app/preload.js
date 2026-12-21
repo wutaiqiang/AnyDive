@@ -33,6 +33,7 @@ contextBridge.exposeInMainWorld("anydive", {
         "replyAudio",
         "dryRun",
         ...(process.platform === "win32" ? [] : ["vision"]),
+        ...(process.platform === "darwin" ? ["captionTranslate"] : []),
         "pointerMode",
         "interfaceLanguage",
         "account",

@@ -72,6 +72,57 @@ function syncResponse() {
     !$("answer").textContent ||
     (listeningMessage && voice && !$("identity").hidden);
 }
+let captionTranslateOn = false;
+function showCaptionTranslate() {
+  const button = $("captionTranslate");
+  if (!button) return;
+  button.hidden = prefs?.platform !== "darwin";
+  if (button.hidden) return;
+  button.setAttribute("aria-pressed", String(captionTranslateOn));
+  button.setAttribute(
+    "aria-label",
+    tr(
+      captionTranslateOn
+        ? "Stop live caption translation"
+        : "Start live caption translation",
+    ),
+  );
+  button.title = tr(
+    captionTranslateOn
+      ? "Live caption translation on · Click to stop"
+      : "Live caption translation",
+  );
+}
+function showTranslation(data) {
+  const panel = $("translation");
+  if (!data) {
+    panel.hidden = true;
+    $("translationText").textContent = "";
+    $("translationSource").textContent = "";
+    return;
+  }
+  $("translationText").textContent = data.translation || "";
+  $("translationSource").textContent = data.source || "";
+  panel.hidden = !data.translation && !data.source;
+  panel.scrollTop = panel.scrollHeight;
+}
+$("captionTranslate").onclick = async () => {
+  const button = $("captionTranslate");
+  button.disabled = true;
+  try {
+    captionTranslateOn = await anydive.invoke(
+      "captionTranslate",
+      !captionTranslateOn,
+    );
+    if (!captionTranslateOn) showTranslation(null);
+    showCaptionTranslate();
+  } catch (error) {
+    fail(error);
+  } finally {
+    button.disabled = false;
+    input.focus();
+  }
+};
 function showReplyMode() {
   const button = $("replyAudio");
   button.hidden = !prefs?.replyControl;
@@ -128,6 +179,7 @@ $("taskStatus").onclick = async () => {
 function refresh() {
   showTaskStatus();
   showReplyMode();
+  showCaptionTranslate();
   const text = !!input.value.trim();
   const textOnly =
     prefs?.provider === "deepseek" &&
@@ -252,6 +304,9 @@ function reset() {
   $("speechError").hidden = true;
   questionCard(null);
   caption(null);
+  showTranslation(null);
+  captionTranslateOn = false;
+  showCaptionTranslate();
   release();
   context?.close();
   context = null;
@@ -431,6 +486,13 @@ anydive.on("ui", async (name, data) => {
       if (data) $("speechError").hidden = true;
       refresh();
       break;
+    case "speakReplies":
+      if (prefs) {
+        prefs.speakReplies = !!data;
+        $("pilotSpeak").checked = $("speakReplies").checked = !!data;
+        showReplyMode();
+      }
+      break;
     case "speechError":
       $("speechError").textContent = data;
       $("speechError").hidden = false;
@@ -444,6 +506,14 @@ anydive.on("ui", async (name, data) => {
       break;
     case "caption":
       caption(data);
+      break;
+    case "captionTranslate":
+      captionTranslateOn = !!data;
+      if (!captionTranslateOn) showTranslation(null);
+      showCaptionTranslate();
+      break;
+    case "translation":
+      showTranslation(data);
       break;
     case "status":
       status(data);

@@ -211,6 +211,34 @@ i:last-child {
 #spoken {
   color: var(--muted);
 }
+#translation {
+  margin: 0 14px;
+  border-top: 1px solid var(--line);
+  padding: 6px 0 8px;
+  max-height: 120px;
+  overflow: auto;
+  user-select: text;
+}
+#translationText {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 550;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#translationSource {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#command #captionTranslate[aria-pressed="true"] {
+  background: light-dark(#e6efff, #233856);
+  color: var(--blue);
+}
 #answer {
   user-select: text;
   white-space: pre-wrap;

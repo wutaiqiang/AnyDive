@@ -1,0 +1,151 @@
+// The microphone also hears whatever this computer plays through its speakers.
+// ScreenCaptureKit gives us that same audio directly, so a short passage of
+// microphone sound can be compared with what was playing at that moment. When
+// the two envelopes line up, the words came from the speakers, not the user.
+// User speech adds a different envelope and a fresh onset, which lowers the
+// correlation, so a spoken command still gets through.
+
+const STEP = 20;
+const SPAN = 5000;
+
+class Envelope {
+  constructor({ step = STEP, span = SPAN } = {}) {
+    this.step = step;
+    this.span = span;
+    this.buckets = new Map();
+  }
+  add(timeMs, value) {
+    if (!Number.isFinite(timeMs) || !Number.isFinite(value) || value <= 0)
+      return;
+    const bucket = Math.floor(timeMs / this.step);
+    const previous = this.buckets.get(bucket) ?? 0;
+    this.buckets.set(bucket, Math.max(previous, value));
+    const cutoff = bucket - Math.ceil(this.span / this.step);
+    for (const key of this.buckets.keys())
+      if (key < cutoff) this.buckets.delete(key);
+  }
+  // `count` values ending at `endMs`, oldest first, missing buckets are 0.
+  series(endMs, count) {
+    const last = Math.floor(endMs / this.step);
+    const out = new Float64Array(count);
+    for (let i = 0; i < count; i++)
+      out[i] = this.buckets.get(last - count + 1 + i) ?? 0;
+    return out;
+  }
+  clear() {
+    this.buckets.clear();
+  }
+}
+
+function correlation(a, b) {
+  const n = a.length;
+  let meanA = 0,
+    meanB = 0;
+  for (let i = 0; i < n; i++) {
+    meanA += a[i];
+    meanB += b[i];
+  }
+  meanA /= n;
+  meanB /= n;
+  let numerator = 0,
+    squareA = 0,
+    squareB = 0;
+  for (let i = 0; i < n; i++) {
+    const x = a[i] - meanA,
+      y = b[i] - meanB;
+    numerator += x * y;
+    squareA += x * x;
+    squareB += y * y;
+  }
+  if (squareA <= 1e-12 || squareB <= 1e-12) return 0;
+  return numerator / Math.sqrt(squareA * squareB);
+}
+
+class BleedDetector {
+  constructor({
+    step = STEP,
+    frames = 75,
+    maxLag = 25,
+    threshold = 0.9,
+    floor = 0.004,
+    active = 6,
+  } = {}) {
+    this.step = step;
+    this.frames = frames;
+    this.maxLag = maxLag;
+    this.threshold = threshold;
+    this.floor = floor;
+    this.active = active;
+    this.mic = new Envelope({ step });
+    this.system = new Envelope({ step });
+  }
+  addMic(timeMs, rms) {
+    this.mic.add(timeMs, rms);
+  }
+  addSystem(timeMs, rms) {
+    this.system.add(timeMs, rms);
+  }
+  clear() {
+    this.mic.clear();
+    this.system.clear();
+  }
+  // Compares the most recent `frames` microphone buckets with the system
+  // envelope, allowing for up to `maxLag` buckets of speaker/capture delay.
+  measure(endMs) {
+    const mic = this.mic.series(endMs, this.frames);
+    const system = this.system.series(endMs, this.frames + this.maxLag);
+    let micPeak = 0;
+    for (let i = 0; i < mic.length; i++) if (mic[i] > micPeak) micPeak = mic[i];
+    let score = 0,
+      lag = 0;
+    for (let shift = 0; shift <= this.maxLag; shift++) {
+      const window = system.subarray(
+        this.maxLag - shift,
+        this.maxLag - shift + this.frames,
+      );
+      const value = correlation(mic, window);
+      if (value > score) {
+        score = value;
+        lag = shift * this.step;
+      }
+    }
+    let peak = 0,
+      loud = 0;
+    for (let i = 0; i < this.frames; i++) {
+      const value = system[this.maxLag + i];
+      if (value > peak) peak = value;
+      if (value >= this.floor) loud++;
+    }
+    const playing = loud >= this.active && peak >= this.floor;
+    return {
+      score,
+      lag,
+      playing,
+      mic: micPeak,
+      bleed: playing && micPeak >= this.floor && score >= this.threshold,
+    };
+  }
+}
+
+function rms(pcm) {
+  if (!pcm || !pcm.length) return 0;
+  let total = 0;
+  for (let i = 0; i < pcm.length; i++) {
+    const value = pcm[i] / 32768;
+    total += value * value;
+  }
+  return Math.sqrt(total / pcm.length);
+}
+
+function samples(data) {
+  if (data instanceof ArrayBuffer) return new Int16Array(data);
+  if (ArrayBuffer.isView(data))
+    return new Int16Array(
+      data.buffer,
+      data.byteOffset,
+      Math.floor(data.byteLength / 2),
+    );
+  return new Int16Array(0);
+}
+
+module.exports = { BleedDetector, Envelope, correlation, rms, samples };
