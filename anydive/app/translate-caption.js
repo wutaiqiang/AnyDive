@@ -28,10 +28,11 @@ function instructions(target) {
     "You read the spoken subtitle from a screenshot of the bottom part of a video " +
     "and translate it into " +
     target +
-    ". Only use the actual spoken subtitle line(s), usually centered near the " +
-    "bottom of the video. Ignore browser chrome, player controls, page titles, " +
-    "channel names, comments, logos, signs and text that belongs to the video " +
-    "scene itself. Reply in exactly this format and nothing else:\n" +
+    ". The subtitle is usually centered near the bottom of the video, often " +
+    "white text with a dark outline or a dark background bar. Ignore browser " +
+    "chrome, player controls, page titles, channel names, comments, logos, " +
+    "signs and unrelated text elsewhere in the video picture. Reply in exactly " +
+    "this format and nothing else:\n" +
     "SOURCE: <the subtitle text exactly as shown>\n" +
     "TRANSLATION: <the translation into " +
     target +
