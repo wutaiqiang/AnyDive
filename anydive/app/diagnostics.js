@@ -43,6 +43,8 @@ const enums = {
     "mac-narration.js",
     "live-captions.js",
     "caption-track.js",
+    "screen-watch.js",
+    "text-match.js",
     "translate-caption.js",
     "system-speech.js",
     "system-audio.js",
