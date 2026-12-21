@@ -47,6 +47,8 @@ contextBridge.exposeInMainWorld("anydive", {
         "openDictationSettings",
         "testScreen",
         "getKey",
+        "diagnostics",
+        "diagnosticEvent",
       ].includes(name)
     )
       return ipc.invoke(name, ...args);

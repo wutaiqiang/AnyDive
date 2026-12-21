@@ -190,10 +190,28 @@ function status(text) {
   $("answer").scrollTop = $("answer").scrollHeight;
 }
 function fail(e) {
+  void anydive
+    .invoke("diagnosticEvent", { errorKind: e?.name })
+    .catch(() => {});
   status(
     tr(e.message.replace(/^Error invoking remote method '[^']+': Error: /, "")),
   );
 }
+window.addEventListener("error", (event) => {
+  void anydive
+    .invoke("diagnosticEvent", {
+      errorKind: event.error?.name,
+      file: event.filename?.split(/[\\/]/).pop(),
+      line: event.lineno,
+      column: event.colno,
+    })
+    .catch(() => {});
+});
+window.addEventListener("unhandledrejection", (event) => {
+  void anydive
+    .invoke("diagnosticEvent", { errorKind: event.reason?.name })
+    .catch(() => {});
+});
 input.oninput = (event) => {
   refresh();
   if (
@@ -436,6 +454,10 @@ anydive.on("ui", async (name, data) => {
       break;
     case "action":
       windowsBar.action(data);
+      break;
+    case "diagnosticUpload":
+      if (typeof renderDiagnosticUpload === "function")
+        renderDiagnosticUpload(data);
       break;
     case "busy":
       busy = data;

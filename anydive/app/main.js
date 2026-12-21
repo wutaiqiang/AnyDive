@@ -32,6 +32,23 @@ const path = require("node:path");
 const { applyEnvironment, useExistingStorage } = require("./compatibility");
 applyEnvironment(process.env);
 useExistingStorage(app);
+const { buildInfo } = require("./build-info");
+let diagnostics;
+let diagnosticUpload;
+const diagnose = (event, values) => {
+  diagnostics?.record(event, values);
+  diagnosticUpload?.changed(event);
+};
+const diagnosticError = (stage, error, context = {}) =>
+  diagnose("error", {
+    ...context,
+    stage,
+    ...require("./diagnostics").errorFields(error),
+    state: "failed",
+  });
+process.on("uncaughtExceptionMonitor", (error) =>
+  diagnosticError("main", error),
+);
 const { installed, refresh, launch } = require("./applications");
 const { createText } = require("./documents");
 const { screenFrame } = require("./screen-frame");
@@ -565,6 +582,11 @@ function settings() {
   const creds = credentials(config);
   const speech = configuredSpeech(config);
   return {
+    build: buildInfo,
+    diagnostics: {
+      ...(diagnostics?.info() || { enabled: false }),
+      upload: diagnosticUpload?.status() || { enabled: false },
+    },
     showTaskStatus: config.showTaskStatus !== false,
     appleSpeech: mac && config.appleSpeech === true,
     appleOnline: mac && config.appleOnline === true,
@@ -689,6 +711,7 @@ ipcMain.handle("permissions", async (event, action) => {
   if (action === "mic" && process.platform === "win32")
     shell.openExternal("ms-settings:privacy-microphone");
   if (action === "help" && linux) openGuide("linux.md");
+  diagnose("permissions", { ...permissionState(), action: action || "poll" });
   return permissionState();
 });
 ipcMain.handle("openDictationSettings", async (event) => {
@@ -789,6 +812,13 @@ function cancel() {
   }
 }
 function stop(message = "") {
+  if (voice || dictation)
+    diagnose("voice-stop", {
+      stage: "voice",
+      source: mac && config.appleSpeech ? "macos" : "provider",
+      state: message ? "failed" : "cancelled",
+      ...dictation?.snapshot?.(),
+    });
   journal?.finish(message ? "failed" : "interrupted", message);
   dictation?.close();
   dictation = null;
@@ -1699,6 +1729,13 @@ function connect(preparedKey) {
     },
     done(message) {
       if (client !== live) return;
+      diagnose("task", {
+        stage: "model",
+        state: "completed",
+        provider: provider(),
+        visual: visualInput(),
+        preview: previewing(),
+      });
       finish(message);
       if (mac) readReply(message);
       else if (
@@ -1712,6 +1749,10 @@ function connect(preparedKey) {
     },
     preview: () => visibility?.restore(),
     error: (message) => {
+      diagnosticError("model", message, {
+        stage: "model",
+        provider: provider(),
+      });
       stop(tr(redact(message, key)));
       if (
         mode === "chatgpt" &&
@@ -1766,6 +1807,66 @@ ipcMain.handle("settings", () => {
   const current = settings();
   startupAccess = false;
   return current;
+});
+ipcMain.handle("diagnosticEvent", (event, value) => {
+  if (
+    !bar ||
+    bar.isDestroyed() ||
+    event.sender !== bar.webContents ||
+    event.senderFrame !== bar.webContents.mainFrame
+  )
+    return;
+  diagnose("error", {
+    stage: "renderer",
+    errorKind: value?.errorKind,
+    file: value?.file,
+    line: value?.line,
+    column: value?.column,
+  });
+});
+ipcMain.handle("diagnostics", async (event, action) => {
+  checkBar(event);
+  if (!diagnostics?.enabled) throw Error("Internal diagnostics are disabled.");
+  if (typeof action !== "string") throw Error("Unknown diagnostic action.");
+  if (action.startsWith("upload-")) {
+    if (!diagnosticUpload?.enabled)
+      throw Error("Diagnostic upload is disabled.");
+    if (action === "upload-connect") return diagnosticUpload.connect();
+    if (action === "upload-pause") return diagnosticUpload.pause(true);
+    if (action === "upload-resume") return diagnosticUpload.pause(false);
+    if (action === "upload-disconnect") return diagnosticUpload.disconnect();
+    if (action === "upload-status") return diagnosticUpload.status();
+    if (action === "upload-browser")
+      return diagnosticUpload.openAuthorization();
+    throw Error("Unknown diagnostic action.");
+  }
+  if (action === "open") {
+    if (await shell.openPath(diagnostics.directory))
+      throw Error("Local diagnostics are unavailable.");
+    return {};
+  }
+  if (action !== "export") throw Error("Unknown diagnostic action.");
+  const { canceled, filePath } = await dialog.showSaveDialog(bar, {
+    title: tr("Export diagnostic log"),
+    defaultPath: path.join(
+      app.getPath("downloads"),
+      "AnyDive-diagnostics-" +
+        new Date().toISOString().replace(/[:.]/g, "-") +
+        ".json.gz",
+    ),
+  });
+  if (canceled || !filePath) return { cancelled: true };
+  try {
+    diagnose("permissions", permissionState());
+    diagnose("export", { stage: "export" });
+    fs.writeFileSync(filePath, diagnostics.bundle(), { mode: 0o600 });
+    fs.chmodSync(filePath, 0o600);
+    shell.showItemInFolder(filePath);
+    return {};
+  } catch (error) {
+    diagnosticError("export", error);
+    throw error;
+  }
 });
 if (mac) {
   ipcMain.handle("pilotCatalog", async (event, details) => {
@@ -2062,6 +2163,18 @@ ipcMain.handle("voice", async (_, automatic = false) => {
   const cloud = source && speech.realtimeSpeech;
   const apple =
     cloud && source === "deepseekVoice" && config.appleSpeech === true;
+  const voiceSource = apple ? "macos" : "provider";
+  diagnose("voice-start", {
+    stage: "voice",
+    source: voiceSource,
+    state: "started",
+    ...(apple
+      ? {
+          locale: config.appleLocale || "auto",
+          online: config.appleOnline === true,
+        }
+      : {}),
+  });
   if (provider() === "deepseek" && !cloud) throw Error(tr("Text only"));
   if (cloud && (automatic || voice || busy)) return;
   if (
@@ -2085,6 +2198,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
   try {
     client = await acquire(requested);
   } catch (e) {
+    diagnosticError("voice", e, { stage: "voice", source: voiceSource });
     if (provider() === "chatgpt") ui("reconnect");
     throw e;
   }
@@ -2152,6 +2266,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       return;
     }
     let turn = 0;
+    let captionRecorded = false;
     const model = custom?.model || speech.speechModel;
     const canOpen = () =>
       client === live &&
@@ -2253,6 +2368,12 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           speechTurn.begin();
         }
         if (speechTurn.candidate || questions.pending) return;
+        if (first)
+          diagnose("voice-activity", {
+            stage: "voice",
+            source: voiceSource,
+            state: "started",
+          });
         // A VAD onset can be audio played by this computer (a video, music or
         // another voice). Keep a running task alive until a finalized,
         // non-echo transcript actually arrives; only then may it interrupt.
@@ -2284,13 +2405,27 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         ui("level", p);
       },
       caption(text) {
-        if (client === live && speechTurn.caption(text))
+        if (client === live && speechTurn.caption(text)) {
+          if (!captionRecorded) {
+            captionRecorded = true;
+            diagnose("voice-caption", {
+              stage: "voice",
+              source: voiceSource,
+              hasCaption: true,
+            });
+          }
           ui("caption", { text, final: false });
+        }
       },
       async final(text, metrics, earlyResult) {
         if (client !== live || !voice) return;
         if (!speechTurn.final(text))
           return ui("caption", { text: "", final: false });
+        diagnose("voice-final", {
+          stage: "voice",
+          source: voiceSource,
+          state: "completed",
+        });
         ui("caption", { text, final: true });
         if (questions.pending) return answerQuestion(text);
         if (!earlyResult) earlyResult = dictation?.cb.early?.(text, true);
@@ -2352,6 +2487,11 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         status(message);
       },
       error(message) {
+        diagnose("error", {
+          stage: "recognizer",
+          source: voiceSource,
+          state: "failed",
+        });
         if (client === live) {
           if (!journal?.current) newVoiceRow("");
           stop(message);
@@ -2381,6 +2521,10 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           callbacks,
         );
       } catch (error) {
+        diagnosticError("recognizer", error, {
+          stage: "recognizer",
+          source: voiceSource,
+        });
         recognizer?.close();
         await vad.close();
         if (requested === epoch) throw error;
@@ -2423,6 +2567,17 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     } catch {}
   }
   voice = true;
+  diagnose("voice-ready", {
+    stage: "voice",
+    source: voiceSource,
+    state: "ready",
+    ...(apple
+      ? {
+          locale: config.appleLocale || "auto",
+          online: config.appleOnline === true,
+        }
+      : {}),
+  });
   taskStatus?.finish(true);
   ui("busy", false);
   tray.setToolTip(listeningTip());
@@ -2495,6 +2650,14 @@ async function submit(input, voiceMetrics, earlyResult) {
   if (windows && !live?.pilot?.pending) ui("trace", null);
   const submitted = performance.now();
   const visual = visualInput();
+  diagnose("task", {
+    stage: "model",
+    state: "started",
+    provider: provider(),
+    model: modelSettings(config)[provider()],
+    visual,
+    preview: previewing(),
+  });
   const local =
     (!visual || (windows && !scoped() && !live?.pilot?.pending)) &&
     shortcuts.match(input, config.language);
@@ -2587,6 +2750,7 @@ async function submit(input, voiceMetrics, earlyResult) {
       });
     }
   } catch (e) {
+    diagnosticError("model", e, { stage: "model", provider: provider() });
     if (token === epoch) stop(tr(redact(e.message)));
   }
 }
@@ -2611,6 +2775,9 @@ function windowFor(file, options) {
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (e) => e.preventDefault());
+  win.webContents.on("render-process-gone", (_, details) =>
+    diagnose("renderer-exit", details),
+  );
   win.loadFile(path.join(__dirname, file + ".html"));
   return win;
 }
@@ -2740,6 +2907,46 @@ if (supportsPilot && process.argv.includes("--check-local-settings")) {
   app.quit();
 else
   app.whenReady().then(async () => {
+    diagnostics = require("./diagnostics").createDiagnostics({
+      directory: path.join(app.getPath("userData"), "diagnostics"),
+      build: buildInfo,
+      version: app.getVersion(),
+      osVersion: process.getSystemVersion?.() || require("node:os").release(),
+    });
+    if (buildInfo.upload && process.platform === "darwin") {
+      const directory = path.join(diagnostics.directory, "upload");
+      diagnosticUpload =
+        new (require("./diagnostics-upload").DiagnosticUploader)({
+          directory,
+          build: buildInfo,
+          diagnostics,
+          client: require("./diagnostics-github").createGitHubClient({
+            executable: path.join(process.resourcesPath, "gh"),
+            directory: path.join(directory, "github"),
+            resolveProxy: (url) => session.defaultSession.resolveProxy(url),
+          }),
+          onChange: (state) => ui("diagnosticUpload", state),
+          onAuth: (event) => diagnose("diagnostic-auth", event),
+          onCode: (code) => {
+            try {
+              clipboard.writeText(code);
+            } catch {}
+          },
+          openBrowser: async (code) => {
+            try {
+              if (/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code))
+                clipboard.writeText(code);
+            } catch {}
+            await shell.openExternal("https://github.com/login/device");
+          },
+        });
+    }
+    diagnose("start", {
+      stage: "startup",
+      tag: buildInfo.tag,
+      revision: buildInfo.revision,
+      version: app.getVersion(),
+    });
     await refresh().catch(() =>
       console.warn("Application discovery unavailable"),
     );
@@ -2865,6 +3072,8 @@ app.on("before-quit", (event) => {
   Promise.race([journal.flush(), delay(1200)]).finally(() => app.quit());
 });
 app.on("will-quit", () => {
+  diagnose("quit");
+  diagnosticUpload?.dispose();
   cleanup();
   globalShortcut.unregisterAll();
 });

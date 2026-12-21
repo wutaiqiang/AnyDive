@@ -1386,6 +1386,20 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
     "AnyDive " +
     prefs.version +
     (prefs.platform === "darwin" ? " · Pilot + OhMyGPT" : "");
+  $("diagnosticsPanel").hidden = !prefs.diagnostics?.enabled;
+  if (prefs.diagnostics?.enabled) {
+    $("diagnosticsPanel").open = true;
+    $("diagnosticsInfo").textContent =
+      (prefs.diagnostics.build?.tag || prefs.build?.tag || "internal") +
+      " · " +
+      tr(
+        "Keeps up to 3 local log files (768 KB total), including previous launches.",
+      ) +
+      (prefs.diagnostics.available
+        ? ""
+        : " " + tr("Local diagnostics are unavailable."));
+    renderDiagnosticUpload(prefs.diagnostics.upload || { enabled: false });
+  }
   if (prefs.platform === "darwin") {
     const zh = uiLanguage.startsWith("zh");
     $("provider").querySelector('[value="deepseek"]').textContent = zh
@@ -1747,6 +1761,175 @@ $("interfaceLanguage").onchange = async () => {
     select.disabled = false;
   }
 };
+
+async function diagnosticAction(action) {
+  $("exportDiagnostics").disabled = $("openDiagnostics").disabled = true;
+  try {
+    const result = await anydive.invoke("diagnostics", action);
+    $("diagnosticsStatus").textContent = result.cancelled
+      ? ""
+      : tr(
+          action === "export"
+            ? "Diagnostic log exported. You can send this file for debugging."
+            : "Log folder opened.",
+        );
+  } catch {
+    $("diagnosticsStatus").textContent = tr(
+      "Could not access diagnostic logs. Check the folder permissions and try again.",
+    );
+  } finally {
+    $("exportDiagnostics").disabled = $("openDiagnostics").disabled = false;
+  }
+}
+$("exportDiagnostics").onclick = () => diagnosticAction("export");
+$("openDiagnostics").onclick = () => diagnosticAction("open");
+
+let diagnosticUploadState = { enabled: false };
+function renderDiagnosticUpload(state) {
+  // IPC replies and pushed events can arrive out of order, especially while
+  // macOS is opening the browser. An older snapshot must not erase the code.
+  if (
+    Number.isSafeInteger(state.revision) &&
+    state.revision < (diagnosticUploadState.revision || 0)
+  )
+    return;
+  const previousCode = diagnosticUploadState.code;
+  diagnosticUploadState = state;
+  if (prefs?.diagnostics) prefs.diagnostics.upload = state;
+  $("diagnosticsUploadPanel").hidden = !state.enabled;
+  if (!state.enabled) return;
+  $("diagnosticsRepository").textContent = state.repository;
+  const phases = {
+    disconnected: "Automatic upload is off. Connect GitHub to enable it.",
+    authorizing:
+      "Enter the one-time code below on GitHub to complete authorization.",
+    checking: "Checking access to the private log repository…",
+    ready: "Automatic upload is on. New logs sync in the background.",
+    uploading: "Uploading sanitized logs…",
+    paused: "Uploads paused. Local logs are still recorded.",
+    retry: "Logs are queued. Automatic upload will retry.",
+    "storage-error":
+      "Could not save upload state. Check the log folder permissions.",
+  };
+  const problems = {
+    "private-required":
+      "Upload stopped: the destination is not the expected private repository.",
+    "access-denied":
+      "This GitHub account cannot write to the private log repository. Ask the repository owner for access.",
+    "auth-required":
+      "GitHub authorization is missing or expired. Connect again.",
+    "auth-start":
+      "GitHub sign-in could not start. No authorization was completed. Try connecting again.",
+    "auth-code-timeout":
+      "GitHub did not issue a one-time code within 45 seconds. Check the network or system proxy, then try connecting again.",
+    "auth-incomplete":
+      "GitHub sign-in ended before completion. Connect again and finish authorization in the browser.",
+    "auth-expired":
+      "The GitHub one-time code expired. Connect again to get a new code.",
+    "auth-denied":
+      "GitHub authorization was declined. Connect again when you want to enable uploads.",
+    "helper-start":
+      "macOS could not start the GitHub authorization helper. Reinstall the internal test build in Applications.",
+    "proxy-unsupported":
+      "The system proxy could not be used for GitHub sign-in. Use an HTTP, HTTPS or SOCKS5 proxy and try again.",
+    "secure-storage":
+      "GitHub could not store authorization in Keychain. Plaintext credentials were removed; connect again after unlocking Keychain.",
+    "helper-missing":
+      "The GitHub authorization helper is missing. Reinstall the internal test build.",
+    "storage-error":
+      "Could not save upload state. Check the log folder permissions.",
+    network:
+      "Could not reach GitHub. Check the network or system proxy, then connect again. Already connected uploads retry automatically.",
+    timeout: "GitHub did not respond in time. Try connecting again.",
+    response: "GitHub returned an unexpected response. Try connecting again.",
+  };
+  $("diagnosticsUploadStatus").textContent = tr(
+    problems[state.problem] ||
+      (state.phase === "authorizing" && !state.code
+        ? "Getting a one-time code. Your browser will open when it is ready…"
+        : phases[state.phase]) ||
+      phases.disconnected,
+  );
+  $("diagnosticsUploadDetail").textContent =
+    tr("Pending reports") +
+    ": " +
+    (state.pending || 0) +
+    " · " +
+    tr("Last upload") +
+    ": " +
+    (state.lastUpload
+      ? new Date(state.lastUpload).toLocaleString()
+      : tr("Not yet uploaded"));
+  const authorizing = ["authorizing", "checking"].includes(state.phase);
+  const needsAuthorization = state.phase === "authorizing" && !!state.code;
+  $("diagnosticsAuthLink").hidden = !needsAuthorization;
+  $("diagnosticsBrowserStatus").textContent =
+    state.browser === "failed" && needsAuthorization
+      ? tr(
+          "The browser could not be opened. Copy the address below into your browser and enter the one-time code above.",
+        )
+      : "";
+  $("diagnosticsAuthCodePanel").hidden = state.phase !== "authorizing";
+  $("diagnosticsAuthCode").value = state.code || "";
+  $("diagnosticsAuthCode").placeholder = tr("Getting code…");
+  $("connectDiagnostics").hidden =
+    authorizing ||
+    (state.connected === true &&
+      !["auth-required", "secure-storage"].includes(state.problem));
+  $("browserDiagnostics").hidden = !needsAuthorization;
+  $("browserDiagnostics").textContent = tr("Copy code and open GitHub");
+  $("pauseDiagnostics").hidden = !state.connected;
+  $("pauseDiagnostics").textContent = tr(
+    state.paused ? "Resume uploads" : "Pause uploads",
+  );
+  $("disconnectDiagnostics").hidden =
+    !state.connected && !authorizing && !state.problem;
+  $("disconnectDiagnostics").textContent = tr(
+    authorizing ? "Cancel" : "Disconnect",
+  );
+  if (!$("settings").hidden) resizeBar();
+  if (
+    state.code &&
+    state.code !== previousCode &&
+    page === "Options" &&
+    !$("settings").hidden
+  )
+    $("diagnosticsAuthCodePanel").scrollIntoView({ block: "nearest" });
+}
+async function refreshDiagnosticUpload() {
+  if (!diagnosticUploadState.enabled) return;
+  try {
+    renderDiagnosticUpload(
+      await anydive.invoke("diagnostics", "upload-status"),
+    );
+  } catch {}
+}
+async function uploadDiagnosticAction(action) {
+  const buttons = [
+    "connectDiagnostics",
+    "browserDiagnostics",
+    "pauseDiagnostics",
+    "disconnectDiagnostics",
+  ];
+  for (const id of buttons) $(id).disabled = true;
+  try {
+    renderDiagnosticUpload(
+      await anydive.invoke("diagnostics", "upload-" + action),
+    );
+  } catch {
+    $("diagnosticsUploadStatus").textContent = tr(
+      "Could not change diagnostic upload settings. Try again.",
+    );
+  } finally {
+    for (const id of buttons) $(id).disabled = false;
+  }
+}
+$("connectDiagnostics").onclick = () => uploadDiagnosticAction("connect");
+$("diagnosticsAuthCode").onclick = () => $("diagnosticsAuthCode").select();
+$("browserDiagnostics").onclick = () => uploadDiagnosticAction("browser");
+$("pauseDiagnostics").onclick = () =>
+  uploadDiagnosticAction(diagnosticUploadState.paused ? "resume" : "pause");
+$("disconnectDiagnostics").onclick = () => uploadDiagnosticAction("disconnect");
 
 function showMode(preview) {
   $("dryRun").checked = preview;

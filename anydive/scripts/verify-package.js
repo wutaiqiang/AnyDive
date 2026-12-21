@@ -48,6 +48,25 @@ module.exports = async ({
   const entries = require("@electron/asar")
     .listPackage(join(root, "app.asar"))
     .map((s) => s.replaceAll("\\", "/"));
+  const actualBuild = JSON.parse(
+    require("@electron/asar")
+      .extractFile(join(root, "app.asar"), "app/build-info.json")
+      .toString(),
+  );
+  require("node:assert/strict").deepEqual(
+    actualBuild,
+    require("./build-info").buildInfo(),
+  );
+  console.log("Verified packaged build:", JSON.stringify(actualBuild));
+  if (actualBuild.upload) {
+    if (actualBuild.channel !== "internal" || electronPlatformName !== "darwin")
+      throw Error(
+        "Diagnostic upload is only available in internal macOS builds.",
+      );
+    await require("./diagnostics-helper").installHelper(root, cpu);
+  } else if (existsSync(join(root, "gh"))) {
+    throw Error("Unexpected diagnostic helper in a build without uploads.");
+  }
   const extra = entries.find(
     (s) => !/^\/(app|assets|node_modules|package\.json)(\/|$)/.test(s),
   );

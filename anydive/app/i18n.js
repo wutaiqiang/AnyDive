@@ -1031,6 +1031,87 @@ const simplifiedChinese = {
   "Add an OpenAI API key in Settings for voice and screen requests.":
     "要使用语音和屏幕功能，请在设置中添加 OpenAI API 密钥。",
   "Saved {file}": "已保存至 {file}",
+  "Internal test diagnostics": "内测诊断日志",
+  "Records error codes and operation stages locally. No keys, speech text, audio or screenshots.":
+    "本地记录错误码和操作步骤，不包含 Key、语音文字、音频或截图。",
+  "Connect once to automatically send sanitized logs to the private test repository. Uses the official GitHub CLI authorization; GitHub will show its requested permissions. Your account needs write access to this repository. You can pause or disconnect at any time.":
+    "连接一次后，脱敏日志会自动同步到私有内测仓库。使用官方 GitHub CLI 授权，GitHub 会展示它申请的权限；你的账号需要有该仓库的写入权限。随时可以暂停或断开。",
+  "Local log files": "本地日志文件",
+  "Connect GitHub and enable upload": "连接 GitHub 并开启上传",
+  "Copy code and open GitHub": "复制授权码并打开 GitHub",
+  "Pause uploads": "暂停上传",
+  "Resume uploads": "恢复上传",
+  Disconnect: "断开连接",
+  Cancel: "取消",
+  "Export diagnostic log": "导出诊断日志",
+  "Open log folder": "打开日志文件夹",
+  "Automatic upload is off. Connect GitHub to enable it.":
+    "尚未开启自动上传，连接 GitHub 后即可开启。",
+  "Enter the one-time code below on GitHub to complete authorization.":
+    "请在 GitHub 授权页输入下方一次性授权码，完成授权。",
+  "Checking access to the private log repository…":
+    "正在检查私有日志仓库的访问权限…",
+  "Automatic upload is on. New logs sync in the background.":
+    "自动上传已开启，新日志会在后台同步。",
+  "Uploading sanitized logs…": "正在上传脱敏日志…",
+  "Uploads paused. Local logs are still recorded.":
+    "已暂停上传，仍会记录本地日志。",
+  "Logs are queued. Automatic upload will retry.":
+    "日志已保留，稍后会自动重试上传。",
+  "Could not save upload state. Check the log folder permissions.":
+    "无法保存上传状态，请检查日志目录权限。",
+  "Upload stopped: the destination is not the expected private repository.":
+    "已停止上传：目标不是预期的私有仓库。",
+  "This GitHub account cannot write to the private log repository. Ask the repository owner for access.":
+    "当前 GitHub 账号没有私有日志仓库的写入权限，请联系仓库所有者开通。",
+  "GitHub authorization is missing or expired. Connect again.":
+    "GitHub 授权缺失或已失效，请重新连接。",
+  "GitHub sign-in could not start. No authorization was completed. Try connecting again.":
+    "GitHub 登录流程未能启动，尚未完成授权，请重新连接。",
+  "GitHub did not issue a one-time code within 45 seconds. Check the network or system proxy, then try connecting again.":
+    "45 秒内未能获取 GitHub 一次性授权码，请检查网络或系统代理后重新连接。",
+  "GitHub sign-in ended before completion. Connect again and finish authorization in the browser.":
+    "GitHub 登录在完成前中断，请重新连接并在浏览器完成授权。",
+  "The GitHub one-time code expired. Connect again to get a new code.":
+    "GitHub 一次性授权码已过期，请重新连接获取新码。",
+  "GitHub authorization was declined. Connect again when you want to enable uploads.":
+    "GitHub 授权已被拒绝，需要启用上传时可重新连接。",
+  "macOS could not start the GitHub authorization helper. Reinstall the internal test build in Applications.":
+    "macOS 未能启动 GitHub 授权助手，请将内测版重新安装到「应用程序」。",
+  "The system proxy could not be used for GitHub sign-in. Use an HTTP, HTTPS or SOCKS5 proxy and try again.":
+    "GitHub 登录无法使用当前系统代理，请使用 HTTP、HTTPS 或 SOCKS5 代理后重试。",
+  "GitHub could not store authorization in Keychain. Plaintext credentials were removed; connect again after unlocking Keychain.":
+    "GitHub 未能把授权存入钥匙串，已清除明文凭证；请解锁钥匙串后重新连接。",
+  "The GitHub authorization helper is missing. Reinstall the internal test build.":
+    "缺少 GitHub 授权组件，请重新安装内测版。",
+  "Could not reach GitHub. Check the network or system proxy, then connect again. Already connected uploads retry automatically.":
+    "无法连接 GitHub，请检查网络或系统代理后重新连接；已连接的上传任务会自动重试。",
+  "GitHub did not respond in time. Try connecting again.":
+    "GitHub 响应超时，请重新连接。",
+  "GitHub returned an unexpected response. Try connecting again.":
+    "GitHub 返回异常响应，请重新连接。",
+  "Getting a one-time code. Your browser will open when it is ready…":
+    "正在获取一次性授权码，成功后会自动打开浏览器…",
+  "Getting code…": "正在获取授权码…",
+  "Pending reports": "待上传",
+  "Last upload": "最近上传",
+  "Not yet uploaded": "尚未上传",
+  "The browser could not be opened. Copy the address below into your browser and enter the one-time code above.":
+    "未能打开浏览器，请复制下方地址到浏览器，并输入上方的一次性授权码。",
+  "GitHub authorization address": "GitHub 授权地址",
+  "Could not change diagnostic upload settings. Try again.":
+    "无法修改日志上传设置，请重试。",
+  "Keeps up to 3 local log files (768 KB total), including previous launches.":
+    "最多保留 3 份日志（共 768 KB），重启后仍保留。",
+  "Local diagnostics are unavailable.": "本地日志暂时不可用。",
+  "Diagnostic log exported. You can send this file for debugging.":
+    "日志已导出，把这个文件发来即可协助排查。",
+  "Log folder opened.": "已打开日志文件夹。",
+  "Could not access diagnostic logs. Check the folder permissions and try again.":
+    "无法读取或导出日志，请检查文件夹权限后重试。",
+  "Internal diagnostics are disabled.": "内测诊断日志已关闭。",
+  "Diagnostic upload is disabled.": "日志上传已关闭。",
+  "Unknown diagnostic action.": "未知的诊断操作。",
 };
 
 const traditionalChinese = {
