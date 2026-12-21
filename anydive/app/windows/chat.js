@@ -1,6 +1,7 @@
 const { randomUUID } = require("node:crypto");
 const { normalizeBaseUrl } = require("../gateway-url");
-const { readMessage, DesktopFormatError } = require("../chat-stream");
+const { DesktopFormatError } = require("../chat-stream");
+const { startRequest, readChat } = require("../model-request");
 const { parse, tool, verbs, desktopFunction } = require("../pilot/dsl");
 const command = new RegExp("^(?:" + verbs.join("|") + ")(?:\\s|$)", "m");
 
@@ -199,11 +200,9 @@ class ChatTransport {
                 : { type: "text", text: p.text },
             ),
     }));
-    const limit = AbortSignal.any([signal, AbortSignal.timeout(90000)]);
     const start = performance.now();
     let request;
     const send = (tools) => {
-      limit.throwIfAborted();
       const format = question
         ? ""
         : tools
@@ -231,52 +230,60 @@ class ChatTransport {
         }),
       };
       this.configureRequest?.(request);
-      return this.request(this.url, {
-        method: "POST",
-        redirect: "error",
-        signal: limit,
-        headers: {
-          "Content-Type": "application/json",
-          ...(this.key ? { Authorization: "Bearer " + this.key } : {}),
-        },
-        body: JSON.stringify(request),
+      return startRequest({
+        url: this.url,
+        headers: this.key ? { Authorization: "Bearer " + this.key } : {},
+        body: request,
+        signal,
+        timeoutMs: 90000,
+        request: this.request,
       });
     };
     let tools =
       !question && (!this.textOnlyModel || this.textOnlyModel !== base.model);
-    let res = await send(tools);
-    if (!this.requireTools && tools && [400, 422].includes(res.status)) {
-      const detail = await res.json().catch(() => null);
+    let opened = await send(tools);
+    if (
+      !this.requireTools &&
+      tools &&
+      [400, 422].includes(opened.response.status)
+    ) {
+      const detail = await opened.response.json().catch(() => null);
       if (rejectsTools(detail)) {
         tools = false;
-        res = await send(false);
-        if (res.ok) this.textOnlyModel = base.model;
+        opened = await send(false);
+        if (opened.response.ok) this.textOnlyModel = base.model;
       }
     }
-    if (!res.ok)
+    if (!opened.response.ok)
       throw Error(
         (this.label ?? "Custom gateway") +
           " returned " +
-          res.status +
+          opened.response.status +
           ". Check your model and connection.",
       );
-    let usage;
-    const message = await readMessage(
-      res,
-      limit,
-      typeof hooks?.text === "function" ? (text) => hooks.text(text) : null,
-      this.label ?? "custom gateway",
-      (value) => (usage = value),
-      tools
+    const { message, usage, timing } = await readChat({
+      response: opened.response,
+      signal: opened.signal,
+      started: opened.started,
+      headersMs: opened.headersMs,
+      label: this.label ?? "custom gateway",
+      onText:
+        typeof hooks?.text === "function" ? (text) => hooks.text(text) : null,
+      // Chat transport reports token usage, so it waits for the final usage
+      // event before releasing the stream.
+      onUsage: () => {},
+      onToolDelta: tools
         ? (call) => {
             hooks?.tool?.();
             if (stream && this.feed)
               this.feed(call, stream, times, start, status);
           }
         : undefined,
-    );
-    limit.throwIfAborted();
+    });
     times.network = performance.now() - start;
+    times.headers = timing.headersMs;
+    if (timing.firstTokenMs !== undefined)
+      times.firstToken = timing.firstTokenMs;
     return {
       status: "completed",
       output: [

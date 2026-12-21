@@ -518,18 +518,22 @@ test("chat transport streams text and tool deltas to the supplied hooks", async 
     true,
   );
   const texts = [];
+  const times = {};
   let toolCalls = 0;
   const result = await wire.send(
     { model: "deepseek-flash", instructions: "noop" },
     [],
     () => [{ role: "user", content: "hi" }],
     new AbortController().signal,
-    {},
+    times,
     undefined,
     undefined,
     { text: (value) => texts.push(value), tool: () => toolCalls++ },
   );
   assert.deepEqual(texts, ["你好", "你好世界"]);
+  assert.ok(times.headers >= 0);
+  assert.ok(times.firstToken >= times.headers);
+  assert.ok(times.network >= times.firstToken);
   assert.equal(toolCalls, 0);
   assert.equal(result.output[0].content[0].text, "你好世界");
 });

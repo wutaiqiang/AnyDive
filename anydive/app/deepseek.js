@@ -1,7 +1,6 @@
 const ChatCompletions = require("./chat-completions");
 const { maxSteps, validate } = require("./commands");
 const { normalize } = require("./applications");
-const { readMessage } = require("./chat-stream");
 const model = "deepseek-flash";
 const gatewayBase = "https://apic1.ohmycdn.com/v1";
 const gatewayModel = "deepseek/deepseek-v4.1-flash-1214";
@@ -10,25 +9,10 @@ function taskModel(gateway, selected) {
   if (!gateway) return model;
   return selected === terraModel ? terraModel : gatewayModel;
 }
-const reasoning = require("./pilot/reasoning");
+const { completionOptions, chatCompletions } = require("./model-request");
 function parameters(id, route) {
-  const target = route ?? {
-    host: id === model ? "direct" : "gateway",
-    model: id,
-  };
-  const effort = reasoning.choice(target.host, id, target.effort);
-  const modern = /^(openai\/)?(gpt-[56]|o[134])/.test(id);
-  const limit = ["max", "xhigh", "high"].includes(effort)
-    ? 16384
-    : effort === "medium"
-      ? 8192
-      : modern || !["none", "auto"].includes(effort)
-        ? 4096
-        : 2048;
-  return {
-    ...reasoning.fields(target),
-    [modern ? "max_completion_tokens" : "max_tokens"]: limit,
-  };
+  const host = route?.host ?? (id === model ? "direct" : "gateway");
+  return completionOptions({ host, model: id, effort: route?.effort }, "task");
 }
 const endpoint = "https://api.deepseek.com/chat/completions";
 
@@ -200,6 +184,9 @@ async function query(
 ) {
   const id = route?.model ?? taskModel(gateway, selected);
   const label = route?.name ?? (gateway ? "OhMyGPT" : "DeepSeek");
+  const host = route?.host ?? (id === model ? "direct" : "gateway");
+  const base =
+    route?.base ?? (gateway ? gatewayBase : "https://api.deepseek.com");
   if (!key && !route?.optional) throw Error(label + " API key required.");
   const timeout = AbortSignal.any([signal, AbortSignal.timeout(45000)]);
   const metrics = {
@@ -212,7 +199,6 @@ async function query(
   let correction = "";
   for (;;) {
     timeout.throwIfAborted();
-    const start = performance.now();
     metrics.requests++;
     if (route?.host === "ollama")
       await require("./pilot/routes").checkLocal(
@@ -221,43 +207,36 @@ async function query(
         request,
         timeout,
       );
-    const response = await request(
-      route
-        ? route.base + "/chat/completions"
-        : gateway
-          ? gatewayBase + "/chat/completions"
-          : endpoint,
+    const temperature = route
+      ? route.host === "direct" && route.effort === "none"
+      : id !== terraModel;
+    const { message, timing } = await chatCompletions(
       {
-        method: "POST",
+        ...route,
+        host,
+        base,
+        model: id,
+        key: route?.host === "ollama" ? "" : key,
+      },
+      {
+        profile: "task",
+        messages: [
+          { role: "system", content: instructions + correction },
+          { role: "user", content: text },
+        ],
         signal: timeout,
-        redirect: "error",
-        headers: {
-          "Content-Type": "application/json",
-          ...(key &&
-            route?.host !== "ollama" && { Authorization: "Bearer " + key }),
-        },
-        body: JSON.stringify({
-          model: id,
-          ...parameters(id, route),
-          stream: route?.host !== "ollama",
-          ...((route
-            ? route.host === "direct" && route.effort === "none"
-            : id !== terraModel) && { temperature: 0 }),
-          response_format: { type: "json_object" },
-          messages: [
-            { role: "system", content: instructions + correction },
-            { role: "user", content: text },
-          ],
-        }),
+        timeoutMs: 0,
+        request,
+        label,
+        errorFor: (status) => Error(label + " HTTP " + status),
+        ...(temperature ? { temperature: 0 } : {}),
+        response_format: { type: "json_object" },
       },
     );
-    const headers = performance.now();
-    metrics.headers += headers - start;
-    if (!response.ok) throw Error(label + " HTTP " + response.status);
-    const message = await readMessage(response, timeout, undefined, label);
+    metrics.headers += timing.headersMs;
+    metrics.body += timing.bodyMs;
     timeout.throwIfAborted();
     const complete = performance.now();
-    metrics.body += complete - headers;
     try {
       return { ...decode(message), metrics };
     } catch (error) {

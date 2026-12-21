@@ -1,0 +1,221 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const {
+  isModernModel,
+  completionOptions,
+  chatEndpoint,
+  chatHeaders,
+  startRequest,
+  readChat,
+  chatCompletions,
+} = require("../app/model-request");
+
+const route = {
+  host: "direct",
+  base: "https://example.com/v1/",
+  model: "deepseek-flash",
+  key: "secret",
+};
+
+test("model request profiles centralize reasoning and output limits", () => {
+  assert.equal(isModernModel("openai/gpt-6.1-terra"), true);
+  assert.equal(isModernModel("deepseek-flash"), false);
+  assert.deepEqual(
+    completionOptions(
+      { host: "direct", model: "deepseek-flash", effort: "none" },
+      "task",
+    ),
+    { thinking: { type: "disabled" }, max_tokens: 2048 },
+  );
+  assert.deepEqual(
+    completionOptions({ host: "direct", model: "deepseek-flash" }, "fast"),
+    {
+      thinking: { type: "disabled" },
+      temperature: 0,
+      max_tokens: 512,
+    },
+  );
+  assert.deepEqual(
+    completionOptions(
+      { host: "gateway", model: "openai/gpt-6.1-terra", effort: "low" },
+      "task",
+    ),
+    { reasoning_effort: "low", max_completion_tokens: 4096 },
+  );
+  assert.deepEqual(
+    completionOptions(
+      { host: "gateway", model: "openai/gpt-6.1-terra" },
+      "fast",
+    ),
+    {
+      reasoning_effort: "none",
+      temperature: 0,
+      max_completion_tokens: 512,
+    },
+  );
+  assert.deepEqual(
+    completionOptions({ host: "custom", model: "local-model" }, "fast"),
+    { temperature: 0, max_tokens: 512 },
+  );
+  assert.throws(
+    () => completionOptions(route, "unknown"),
+    /Unknown model request profile/,
+  );
+});
+
+test("endpoint and headers share one route contract", () => {
+  assert.equal(chatEndpoint(route), "https://example.com/v1/chat/completions");
+  assert.deepEqual(chatHeaders(route), { Authorization: "Bearer secret" });
+  assert.deepEqual(
+    chatHeaders(route, { "X-Title": "AnyDive", Authorization: "override" }),
+    { Authorization: "override", "X-Title": "AnyDive" },
+  );
+  assert.deepEqual(
+    chatHeaders({ host: "ollama", base: "http://localhost/v1", key: "secret" }),
+    {},
+  );
+});
+
+test("chat completions apply a profile, stream partials and report timing", async () => {
+  let seen;
+  const encoder = new TextEncoder();
+  const response = new Response(
+    new ReadableStream({
+      start(controller) {
+        for (const line of [
+          'data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"你"}}]}\n\n',
+          'data: {"choices":[{"index":0,"delta":{"content":"好"},"finish_reason":"stop"}]}\n\n',
+          'data: {"choices":[],"usage":{"total_tokens":7}}\n\n',
+          "data: [DONE]\n\n",
+        ])
+          controller.enqueue(encoder.encode(line));
+        controller.close();
+      },
+    }),
+    { headers: { "Content-Type": "text/event-stream" } },
+  );
+  const partials = [];
+  let usage;
+  const result = await chatCompletions(route, {
+    profile: "fast",
+    messages: [
+      { role: "system", content: "Translate." },
+      { role: "user", content: "hello" },
+    ],
+    headers: { "X-Test": "1" },
+    request: async (url, init) => {
+      seen = { url, init, body: JSON.parse(init.body) };
+      return response;
+    },
+    onText: (text) => partials.push(text),
+    onUsage: (value) => (usage = value),
+  });
+  assert.equal(seen.url, "https://example.com/v1/chat/completions");
+  assert.equal(seen.init.method, "POST");
+  assert.equal(seen.init.redirect, "error");
+  assert.equal(seen.init.headers.Authorization, "Bearer secret");
+  assert.equal(seen.init.headers["X-Test"], "1");
+  assert.equal(seen.body.model, "deepseek-flash");
+  assert.equal(seen.body.stream, true);
+  assert.deepEqual(seen.body.thinking, { type: "disabled" });
+  assert.equal(seen.body.temperature, 0);
+  assert.equal(seen.body.max_tokens, 512);
+  assert.equal(result.message.content, "你好");
+  assert.equal(result.usage.total_tokens, 7);
+  assert.equal(usage.total_tokens, 7);
+  assert.deepEqual(partials, ["你", "你好"]);
+  assert.ok(result.timing.headersMs >= 0);
+  assert.ok(result.timing.bodyMs >= 0);
+  assert.ok(result.timing.totalMs >= result.timing.headersMs);
+  assert.ok(result.timing.firstTokenMs >= 0);
+});
+
+test("calls that do not request usage release a finished stream immediately", async () => {
+  let source;
+  let cancelled = 0;
+  const body = new ReadableStream({
+    start(controller) {
+      source = controller;
+    },
+    cancel() {
+      cancelled++;
+    },
+  });
+  const pending = chatCompletions(route, {
+    messages: [{ role: "user", content: "hello" }],
+    request: async () =>
+      new Response(body, { headers: { "Content-Type": "text/event-stream" } }),
+  });
+  source.enqueue(
+    Buffer.from(
+      'data: {"choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop"}]}\n\n',
+    ),
+  );
+  const result = await pending;
+  assert.equal(result.message.content, "done");
+  assert.equal(cancelled, 1);
+});
+
+test("startRequest combines caller cancellation and timeouts", async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  const request = (_, { signal }) => {
+    calls++;
+    return new Promise((resolve, reject) => {
+      if (signal.aborted) return reject(signal.reason);
+      signal.addEventListener("abort", () => reject(signal.reason), {
+        once: true,
+      });
+    });
+  };
+  controller.abort();
+  await assert.rejects(
+    startRequest({
+      url: "https://example.com",
+      body: {},
+      signal: controller.signal,
+      request,
+    }),
+    { name: "AbortError" },
+  );
+  assert.equal(calls, 0);
+  // AbortSignal.timeout uses an unref'd timer, so hold the test loop open.
+  const keepAlive = setTimeout(() => {}, 50);
+  try {
+    await assert.rejects(
+      startRequest({
+        url: "https://example.com",
+        body: {},
+        timeoutMs: 15,
+        request,
+      }),
+      { name: "TimeoutError" },
+    );
+  } finally {
+    clearTimeout(keepAlive);
+  }
+  assert.equal(calls, 1);
+});
+
+test("readChat keeps usage waiting opt-in and exposes provider errors", async () => {
+  const signal = new AbortController().signal;
+  const started = performance.now();
+  const { message, timing } = await readChat({
+    response: Response.json({
+      choices: [{ finish_reason: "stop", message: { content: "ok" } }],
+    }),
+    signal,
+    started,
+    headersMs: 1,
+  });
+  assert.equal(message.content, "ok");
+  assert.ok(timing.bodyMs >= 0);
+  await assert.rejects(
+    chatCompletions(route, {
+      messages: [{ role: "user", content: "hello" }],
+      request: async () => Response.json({ error: {} }, { status: 429 }),
+      errorFor: (status) => Error("provider rejected " + status),
+    }),
+    /provider rejected 429/,
+  );
+});

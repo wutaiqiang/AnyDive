@@ -102,6 +102,33 @@ function currentVision(c) {
     line: c.gatewayLine || "cdn",
   });
 }
+// Named route profiles let auxiliary calls reuse the configured endpoint.
+// "task" keeps the selected model; "fast" picks a low-latency sibling from the
+// same provider when the route has a known catalog. Unknown or already-fast
+// routes stay unchanged.
+const fastName = /(?:^|[-_.])(?:flash|mini|lite)(?:$|[-_.])/i;
+function isFastModel(id) {
+  return fastName.test(
+    String(id || "")
+      .split("/")
+      .at(-1),
+  );
+}
+function routeFor(route, profile = "task") {
+  if (profile === "task" || !route) return route;
+  if (profile !== "fast") throw Error("Unknown route profile: " + profile);
+  if (!Object.hasOwn(presets, route.host)) return route;
+  if (isFastModel(route.model)) return route;
+  const fast = presets[route.host].models.find(isFastModel);
+  if (!fast) return route;
+  const next = { ...route, model: fast };
+  try {
+    next.effort = reasoning.choice(route.host, fast);
+  } catch {
+    delete next.effort;
+  }
+  return next;
+}
 function sameEndpoint(a, b) {
   return a.host === b.host && a.base === b.base;
 }
@@ -173,6 +200,7 @@ module.exports = {
   presets,
   resolveVision,
   currentVision,
+  routeFor,
   sameEndpoint,
   recipient,
   catalog,

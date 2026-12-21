@@ -105,7 +105,7 @@ test("a newer subtitle supersedes the line being translated and stale output is 
   t.after(() => f.instance.stop());
   f.instance.start();
   await until(() => started.length === 1);
-  await until(() => f.instance.pending === "two");
+  await until(() => started.length === 2);
   assert.equal(firstSignal.aborted, true);
   release();
   await until(() => f.captions.length === 1);

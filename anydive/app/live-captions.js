@@ -1,4 +1,5 @@
 const { CaptionTrack } = require("./caption-track");
+const { LatestRun } = require("./latest-run");
 
 function sleep(ms, signal) {
   return new Promise((resolve) => {
@@ -38,18 +39,42 @@ class LiveCaptions {
     this.cacheSize = cacheSize;
     this.running = false;
     this.suspended = false;
-    this.pending = "";
-    this.draining = false;
-    this.translating = null;
     this.cache = new Map();
     this.stats = { ocrMs: 0, translateMs: 0 };
     this.track = new CaptionTrack({ stable });
+    // Newest subtitle wins: a superseded translation is cancelled and its late
+    // output is dropped instead of being shown ahead of the current line.
+    this.jobs = new LatestRun({
+      run: (source, { signal, partial }) =>
+        this.translateLine(source, signal, partial),
+      onPartial: (source, value) => {
+        if (
+          this.running &&
+          !this.suspended &&
+          typeof value === "string" &&
+          value.trim()
+        )
+          this.emit(source, value, true);
+      },
+      onResult: (source, translation) => {
+        if (!this.running || this.suspended || !translation) return;
+        this.remember(source, translation);
+        this.emit(source, translation);
+      },
+      onError: (error) => {
+        if (this.running && !this.suspended) this.fail(error);
+      },
+    });
   }
   get active() {
     return this.running;
   }
   get paused() {
     return this.suspended;
+  }
+  // Kept for callers that inspect whether a line is in flight.
+  get pending() {
+    return this.jobs.input ?? "";
   }
   start() {
     if (this.running) return;
@@ -63,9 +88,7 @@ class LiveCaptions {
     if (!this.running) return;
     this.running = false;
     this.suspended = false;
-    this.pending = "";
-    this.translating?.abort();
-    this.translating = null;
+    this.jobs.abort();
     this.controller?.abort();
     this.controller = null;
     this.track.reset();
@@ -73,8 +96,7 @@ class LiveCaptions {
   pause() {
     if (!this.running || this.suspended) return;
     this.suspended = true;
-    this.pending = "";
-    this.translating?.abort();
+    this.jobs.abort();
     this.track.reset();
   }
   resume() {
@@ -109,66 +131,20 @@ class LiveCaptions {
     if (line) this.surface(line);
   }
   surface(text) {
-    if (!text) return;
-    this.pending = text;
-    if (this.draining) {
-      // A newer subtitle supersedes the line currently being translated.
-      // Cancel that request instead of showing a stale line first.
-      const stale = this.translating;
-      if (stale) {
-        this.translating = null;
-        stale.abort();
-      }
-      return;
-    }
-    this.draining = true;
-    void this.drain();
+    if (text && this.running && !this.suspended) this.jobs.submit(text);
   }
-  async drain() {
-    try {
-      while (this.pending && this.running && !this.suspended) {
-        const source = this.pending;
-        this.pending = "";
-        const cached = this.cache.get(source);
-        if (cached) {
-          this.emit(source, cached);
-          continue;
-        }
-        const controller = (this.translating = new AbortController());
-        const started = performance.now();
-        try {
-          const translated = await this.translate(source, {
-            signal: controller.signal,
-            target: this.target,
-            onPartial: (value) => {
-              if (controller.signal.aborted || !this.running || this.suspended)
-                return;
-              if (typeof value === "string" && value.trim())
-                this.emit(source, value, true);
-            },
-          });
-          if (
-            !this.running ||
-            this.suspended ||
-            controller.signal.aborted ||
-            !translated
-          )
-            continue;
-          this.stats.translateMs = Math.round(performance.now() - started);
-          this.remember(source, translated);
-          this.emit(source, translated);
-        } catch (error) {
-          if (!controller.signal.aborted && this.running && !this.suspended)
-            this.fail(error);
-        } finally {
-          if (this.translating === controller) this.translating = null;
-        }
-      }
-    } finally {
-      this.draining = false;
-      if (this.pending && this.running && !this.suspended)
-        this.surface(this.pending);
-    }
+  async translateLine(source, signal, partial) {
+    const cached = this.cache.get(source);
+    if (cached) return cached;
+    const started = performance.now();
+    const translated = await this.translate(source, {
+      signal,
+      target: this.target,
+      onPartial: partial,
+    });
+    if (signal.aborted) return "";
+    this.stats.translateMs = Math.round(performance.now() - started);
+    return translated;
   }
   remember(source, translation) {
     this.cache.delete(source);

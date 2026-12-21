@@ -394,22 +394,18 @@ async function captionFrame(signal) {
 }
 function captionRoute() {
   if (pilotProfile()) {
-    const route = activeVision();
+    const route = routes.routeFor(activeVision(), "fast");
     const key = visionKey(route);
     if (route.host !== "ollama" && !key) return null;
-    // Captions are short translations: keep them on a flash model on the same
-    // endpoint even when a heavier reasoning model is selected for tasks.
-    let model = route.model;
-    if (route.host === "direct" && /pro|reasoner/i.test(model))
-      model = "deepseek-flash";
-    else if (route.host === "gateway" && !/flash/i.test(model))
-      model = gatewayModel;
-    return { base: route.base, model, key, host: route.host };
+    return { base: route.base, model: route.model, key, host: route.host };
   }
   const id = provider();
-  let model = modelSettings(config)[id];
-  if (id === "deepseek" && /pro|reasoner/i.test(model || ""))
-    model = "deepseek-flash";
+  const chosen = modelSettings(config)[id];
+  const host = { deepseek: "direct", gemini: "gemini" }[id];
+  const model =
+    chosen && host
+      ? routes.routeFor({ host, model: chosen }, "fast").model
+      : chosen;
   const base = {
     api: openAIBase,
     gemini: "https://generativelanguage.googleapis.com/v1beta/openai",

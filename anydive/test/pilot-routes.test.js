@@ -4,9 +4,11 @@ const { EventEmitter } = require("node:events");
 const {
   resolveVision,
   currentVision,
+  routeFor,
   recipient,
   catalog,
   sameEndpoint,
+  presets,
 } = require("../app/pilot/routes");
 const { DeepSeekTransport, query } = require("../app/deepseek");
 const {
@@ -43,6 +45,56 @@ test("Pilot migrations keep the original host until explicitly changed", () => {
       line: "https://example.com",
     }),
   );
+});
+
+test("route profiles reuse the configured endpoint and select low-latency models", () => {
+  const direct = resolveVision({
+    host: "direct",
+    model: "deepseek-v4-pro",
+  });
+  const fastDeepSeek = routeFor(direct, "fast");
+  assert.equal(fastDeepSeek.model, "deepseek-flash");
+  assert.equal(fastDeepSeek.base, direct.base);
+  assert.equal(fastDeepSeek.effort, "none");
+
+  const gateway = resolveVision({
+    host: "gateway",
+    model: "openai/gpt-6.1-terra",
+    line: "direct",
+  });
+  const fastGateway = routeFor(gateway, "fast");
+  assert.equal(fastGateway.model, presets.gateway.models[0]);
+  assert.equal(fastGateway.base, gateway.base);
+  assert.equal(fastGateway.effort, "none");
+
+  assert.equal(
+    routeFor(resolveVision({ host: "openai", model: "gpt-4.1" }), "fast").model,
+    "gpt-4.1-mini",
+  );
+  assert.equal(
+    routeFor(resolveVision({ host: "gemini", model: "gemini-2.5-pro" }), "fast")
+      .model,
+    "gemini-2.5-flash",
+  );
+  assert.equal(
+    routeFor(resolveVision({ host: "qwen", model: "qwen3-vl-plus" }), "fast")
+      .model,
+    "qwen3-vl-flash",
+  );
+
+  const alreadyFast = resolveVision({
+    host: "direct",
+    model: "deepseek-flash",
+  });
+  assert.equal(routeFor(alreadyFast, "fast"), alreadyFast);
+  assert.equal(routeFor(direct), direct);
+  const custom = resolveVision({
+    host: "compatible",
+    base: "https://example.org/v1",
+    model: "my-model",
+  });
+  assert.equal(routeFor(custom, "fast"), custom);
+  assert.throws(() => routeFor(direct, "unknown"), /route profile/);
 });
 test("custom endpoints are isolated by normalized root and cannot capture another provider's credentials", () => {
   const route = (base) =>

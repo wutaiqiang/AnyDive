@@ -1,5 +1,5 @@
 const { Speech } = require("./speech");
-const { readMessage } = require("./chat-stream");
+const { startRequest, readChat } = require("./model-request");
 const { instructions } = require("./realtime");
 const { tool, validate, LocalCommands } = require("./commands");
 
@@ -102,40 +102,36 @@ class ChatCompletions {
         ];
         messages.push({ role: "user", content });
         this.status("Thinking…");
-        const requestSignal = AbortSignal.any([
-          turn.signal,
-          AbortSignal.timeout(90000),
-        ]);
-        const res = await this.request(endpoint, {
-          method: "POST",
-          redirect: "error",
-          signal: requestSignal,
+        const body = responses
+          ? responses.body(this.model, messages, withScreen ? tool : null)
+          : {
+              model: this.model,
+              ...(this.constructor.stream ? { stream: true } : {}),
+              messages,
+              tools: [
+                {
+                  type: "function",
+                  function: {
+                    name: tool.name,
+                    description: tool.description,
+                    parameters: tool.parameters,
+                  },
+                },
+              ],
+              ...this.options?.(),
+            };
+        const opened = await startRequest({
+          url: endpoint,
           headers: {
             ...(this.key ? { Authorization: "Bearer " + this.key } : {}),
-            "Content-Type": "application/json",
             ...this.constructor.headers,
           },
-          body: JSON.stringify(
-            responses
-              ? responses.body(this.model, messages, withScreen ? tool : null)
-              : {
-                  model: this.model,
-                  ...(this.constructor.stream ? { stream: true } : {}),
-                  messages,
-                  tools: [
-                    {
-                      type: "function",
-                      function: {
-                        name: tool.name,
-                        description: tool.description,
-                        parameters: tool.parameters,
-                      },
-                    },
-                  ],
-                  ...this.options?.(),
-                },
-          ),
+          body,
+          signal: turn.signal,
+          timeoutMs: 90000,
+          request: this.request,
         });
+        const res = opened.response;
         if (!res.ok)
           throw Error(
             {
@@ -146,15 +142,19 @@ class ChatCompletions {
               label + " returned " + res.status + ". Check model availability.",
           );
         const message = responses
-          ? await responses.read(res, requestSignal)
-          : await readMessage(
-              res,
-              requestSignal,
-              (partial) => {
-                if (!turn.signal.aborted) this.status(partial);
-              },
-              label,
-            );
+          ? await responses.read(res, opened.signal)
+          : (
+              await readChat({
+                response: res,
+                signal: opened.signal,
+                started: opened.started,
+                headersMs: opened.headersMs,
+                label,
+                onText: (partial) => {
+                  if (!turn.signal.aborted) this.status(partial);
+                },
+              })
+            ).message;
         if (turn.signal.aborted) return;
         if (!message) throw Error("No response from " + label + ".");
         if (!message.tool_calls?.length) {
