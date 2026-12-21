@@ -86,6 +86,7 @@ module.exports = async ({
     "/app/dictation.js",
     "/app/native-dictation.js",
     "/app/mac-speech.js",
+    "/app/network.js",
     "/app/narrator.js",
     "/app/pilot/memory.js",
     "/app/speech-models.js",
@@ -117,6 +118,7 @@ module.exports = async ({
     "/node_modules/tesseract-wasm/dist/tesseract-core.wasm",
     "/node_modules/tesseract-wasm/dist/tesseract-core-fallback.wasm",
     "/node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz",
+    "/node_modules/undici/package.json",
   ]) {
     if (!entries.includes(file))
       throw Error("Missing application file: " + file);

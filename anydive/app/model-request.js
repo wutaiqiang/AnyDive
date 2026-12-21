@@ -6,6 +6,7 @@
 // call reports headers, first-token and total timing.
 const reasoning = require("./pilot/reasoning");
 const { readMessage } = require("./chat-stream");
+const { describeNetworkError } = require("./network");
 
 function unknownProfile(profile) {
   throw Error("Unknown model request profile: " + String(profile || ""));
@@ -85,13 +86,18 @@ async function startRequest({
   const limit = limitSignal(signal, timeoutMs);
   limit?.throwIfAborted?.();
   const started = performance.now();
-  const response = await request(url, {
-    method: "POST",
-    redirect: "error",
-    signal: limit,
-    headers: { "Content-Type": "application/json", ...headers },
-    body: typeof body === "string" ? body : JSON.stringify(body),
-  });
+  let response;
+  try {
+    response = await request(url, {
+      method: "POST",
+      redirect: "error",
+      signal: limit,
+      headers: { "Content-Type": "application/json", ...headers },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    });
+  } catch (error) {
+    throw describeNetworkError(url, error);
+  }
   return {
     response,
     signal: limit,

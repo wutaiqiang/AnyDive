@@ -197,6 +197,27 @@ test("startRequest combines caller cancellation and timeouts", async () => {
   assert.equal(calls, 1);
 });
 
+test("startRequest converts connection failures into an actionable host error", async () => {
+  const failure = Object.assign(TypeError("fetch failed"), {
+    cause: Object.assign(Error("connect timed out"), {
+      code: "UND_ERR_CONNECT_TIMEOUT",
+    }),
+  });
+  await assert.rejects(
+    startRequest({
+      url: "https://api.openai.com/v1/models",
+      body: {},
+      request: async () => {
+        throw failure;
+      },
+    }),
+    (error) =>
+      error.code === "UND_ERR_CONNECT_TIMEOUT" &&
+      /api\.openai\.com/.test(error.message) &&
+      /network, VPN or proxy/.test(error.message),
+  );
+});
+
 test("readChat keeps usage waiting opt-in and exposes provider errors", async () => {
   const signal = new AbortController().signal;
   const started = performance.now();

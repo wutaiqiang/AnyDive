@@ -267,6 +267,12 @@ test("task diagnostics distinguish preview, dispatch and HTTP failure without re
   assert.equal(report.records[2].reason, "http");
   assert.doesNotMatch(JSON.stringify(report), /private|secret/);
   assert.equal(errorFields({ cause: { code: "ENOTFOUND" } }).reason, "network");
+  assert.equal(
+    errorFields(
+      "Could not reach api.openai.com. Check your network, VPN or proxy. (UND_ERR_PRX_CONN)",
+    ).networkCode,
+    "UND_ERR_PRX_CONN",
+  );
   assert.equal(errorFields({ name: "TimeoutError" }).reason, "timeout");
 });
 

@@ -17,6 +17,23 @@ const {
   Menu,
   Tray,
 } = require("electron");
+const nativeFetch =
+  typeof globalThis.fetch === "function" ? globalThis.fetch : null;
+let activeFetch = nativeFetch;
+if (nativeFetch) globalThis.fetch = (...args) => activeFetch(...args);
+let networkPrepared = false;
+function prepareNetwork() {
+  if (networkPrepared || !nativeFetch) return;
+  networkPrepared = true;
+  const { createProxyFetch } = require("./network");
+  activeFetch = createProxyFetch({
+    directFetch: nativeFetch,
+    resolveProxy:
+      typeof session?.defaultSession?.resolveProxy === "function"
+        ? (url) => session.defaultSession.resolveProxy(url)
+        : undefined,
+  });
+}
 const playback = new (require("./narration-playback").NarrationPlayback)(
   (value) => ui("playback", value),
 );
@@ -2384,6 +2401,8 @@ if (mac) {
     try {
       return await routes.catalog(r, key);
     } catch (e) {
+      const network = require("./network").describeNetworkError(r.base, e);
+      if (network !== e) throw network;
       if (e.cause?.code)
         throw Error(new URL(r.base).host + " · " + e.cause.code);
       if (e instanceof SyntaxError)
@@ -3409,6 +3428,7 @@ if (supportsPilot && process.argv.includes("--check-local-settings")) {
   });
 } else if (mac && process.argv.includes("--test-openai-dsl")) {
   app.whenReady().then(async () => {
+    prepareNetwork();
     let result;
     try {
       config = JSON.parse(
@@ -3476,6 +3496,7 @@ if (supportsPilot && process.argv.includes("--check-local-settings")) {
   app.quit();
 else
   app.whenReady().then(async () => {
+    prepareNetwork();
     diagnostics = require("./diagnostics").createDiagnostics({
       directory: path.join(app.getPath("userData"), "diagnostics"),
       build: buildInfo,

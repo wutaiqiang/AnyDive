@@ -16,6 +16,11 @@ const enums = {
     "DEPTH_ZERO_SELF_SIGNED_CERT",
     "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
     "UND_ERR_CONNECT_TIMEOUT",
+    "UND_ERR_PRX_CONN",
+    "EAI_AGAIN",
+    "EHOSTUNREACH",
+    "ENETUNREACH",
+    "EPIPE",
   ],
   file: [
     "main.js",
@@ -359,7 +364,12 @@ function errorFields(error) {
   const message =
     typeof error === "string" ? error : String(error?.message || "");
   const httpStatus = Number(/\bHTTP\s+([45]\d\d)\b/i.exec(message)?.[1]);
-  const networkCode = error?.code || error?.cause?.code;
+  const networkCode =
+    error?.code ||
+    error?.cause?.code ||
+    /\b(UND_ERR_[A-Z_]+|E(?:CONNREFUSED|CONNRESET|NOTFOUND|TIMEDOUT|HOSTUNREACH|NETUNREACH|PIPE)|EAI_AGAIN)\b/.exec(
+      message,
+    )?.[1];
   const reason = httpStatus
     ? "http"
     : error?.name === "TimeoutError"
