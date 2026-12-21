@@ -157,6 +157,30 @@ class MacSpeech {
       120000,
     );
   }
+  // Keep an authorized recognizer warm between voice sessions without polling
+  // native events or holding a live recognition task.
+  suspend() {
+    if (this.closed) return;
+    this.onEvent = this.onWritable = null;
+    this.cancel();
+    clearInterval(this.poll);
+    clearTimeout(this.timeout);
+    this.poll = this.timeout = null;
+    try {
+      for (let i = 0; i < 128; i++) {
+        const size = this.native.read(this.id, this.buffer, this.buffer.length);
+        if (size === 0) break;
+        if (size < 0 || size > this.buffer.length) throw Error();
+      }
+    } catch {
+      this.close();
+    }
+  }
+  resume() {
+    if (this.closed || this.poll) return this.ready;
+    this.poll = setInterval(() => this.drain(), 25);
+    return this.ready;
+  }
   drain() {
     try {
       for (let i = 0; i < 128 && !this.closed; i++) {

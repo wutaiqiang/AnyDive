@@ -219,8 +219,8 @@ class ChatCompletions {
       if (!turn.signal.aborted) this.fail(e.message);
     }
   }
-  interrupt() {
-    this.pilot?.pause();
+  interrupt(options) {
+    this.pilot?.pause(options);
     this.turn?.abort();
     this.speech.reset();
     this.cancel();

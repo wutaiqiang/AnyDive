@@ -74,9 +74,13 @@ function decision(r) {
 // finished (for example “再点一下保存” or “换成第二个”). Long unrelated requests
 // still start a fresh goal.
 const supplementPrefix =
-  /^(?:还有|另外|顺便|补充|对了|不过|但是|而且|并且|然后|再|也|先别|不要|别|不对|不是|改成|改为|换成|换用|用|把|将|加|加上|去掉|删掉|删除|接着|以及|and\b|also\b|plus\b|then\b|but\b|actually\b|instead\b|use\b|change\b|make\b|add\b)/iu;
+  /^(?:还有|另外|顺便|补充|对了|不过|但是|而且|并且|然后|再|也|先别|不要|别|不对|不是|就是|我是说|我说的是|意思是|准确地说|更正|纠正|改成|改为|换成|换用|用|把|将|加|加上|去掉|删掉|删除|接着|以及|and\b|also\b|plus\b|then\b|but\b|actually\b|instead\b|i mean\b|use\b|change\b|make\b|add\b)/iu;
 const supplementaryReference =
   /(?:这个|那个|它|这里|那里|刚才|上面|前面|之前|当前|里面|下面|右边|左边)/u;
+const actionLike =
+  /(?:打开|进入|点击|双击|点一下|点开|搜索|查找|筛选|排序|关闭|保存|发送|删除|输入|滚动|切换|返回|刷新|open\b|go to\b|click\b|search\b|find\b|sort\b|filter\b|close\b|save\b|send\b|delete\b|type\b|scroll\b|switch\b)/iu;
+const clarificationPrefix =
+  /^(?:不对|不是|我是说|我说的是|意思是|准确地说|更正|纠正|只要|只说|只讲|只看|简短|再短|详细|具体|换成|改成|换用|用中文|用英文|英文|中文|总结|概括|解释|说明|补充|还有|另外|其实|就是|actually\b|i mean\b|instead\b)/iu;
 function supplement(text) {
   const value = String(text)
     .trim()
@@ -86,6 +90,19 @@ function supplement(text) {
   return (
     value.length <= 24 ||
     supplementPrefix.test(value) ||
+    supplementaryReference.test(value)
+  );
+}
+function questionClarification(text) {
+  const value = String(text)
+    .trim()
+    .replace(/[.。!！?？]+$/u, "")
+    .trim();
+  if (!value) return false;
+  if (actionLike.test(value)) return false;
+  return (
+    (interaction.readOnly(value) && supplement(value)) ||
+    clarificationPrefix.test(value) ||
     supplementaryReference.test(value)
   );
 }
@@ -134,6 +151,7 @@ class Pilot {
     this.calm = 0;
     this.holdUntil = 0;
     this.previewTurn = null;
+    this.active = null;
   }
   candidate(probability) {
     if (probability >= 0.6) {
@@ -186,14 +204,14 @@ class Pilot {
       })
       .catch(() => {});
   }
-  pause() {
+  pause(options = {}) {
     this.holdUntil = 0;
     this.voiced = false;
     this.calm = 0;
     this.abortPreview();
     this.run?.abort();
     this.wire.close();
-    this.clearSpeechFrame();
+    if (!options.preserveSpeech) this.clearSpeechFrame();
     if (!this.listening) this.env.capture.stop();
   }
   close() {
@@ -205,6 +223,7 @@ class Pilot {
     this.goal = "";
     this.pending = false;
     this.endedAt = 0;
+    this.active = null;
     this.seen.clear();
   }
   baseFor(question) {
@@ -410,7 +429,8 @@ class Pilot {
     const c = this.c,
       env = this.env,
       cap = env.capture;
-    if (this.run) this.pause();
+    const previous = this.active;
+    if (this.run) this.pause({ preserveSpeech: true });
     const run = (this.run = new AbortController());
     const signal = run.signal;
     const tr = c.translate;
@@ -449,17 +469,27 @@ class Pilot {
       });
     }
     if (local) {
+      this.active = null;
       this.run = null;
       env.voiceMetrics = env.submitted = env.clientWait = undefined;
       return c.done(local);
     }
     const wasPending = !!this.pending;
+    const activeQuestion =
+      !!previous?.question &&
+      !previous.executed &&
+      !resume &&
+      questionClarification(text);
     const question =
+      activeQuestion ||
       (!!c.askUser && interaction.readOnly(text)) ||
       (this.pending &&
         /^(为什么|现在是什么情况|你看到了什么|屏幕上有什么|进展如何|现在进度|还要多久|你刚才|what (did you|is on|do you see)|why |how (far|long) )/i.test(
           cmd,
         ));
+    const prompt = activeQuestion
+      ? excerpt(previous.text + "\nUser clarification: " + text, 12000)
+      : text;
     if (!this.pending) this.progress = 0;
     // A quick supplement right after a task finishes still refers to that
     // task. Keep the completed goal in context instead of replacing it.
@@ -476,6 +506,13 @@ class Pilot {
           ? excerpt(this.goal + "\nUser update: " + text, 12000)
           : text;
     if (!question) this.pending = true;
+    const active = (this.active = {
+      text: prompt,
+      question,
+      goal: this.goal,
+      wasPending,
+      executed: false,
+    });
     const started = env.submitted ?? performance.now();
 
     const clientWait = env.clientWait;
@@ -518,7 +555,8 @@ class Pilot {
       return true;
     };
     const finish = (answer) => {
-      this.memory.add(question ? text : this.goal || text, answer);
+      this.memory.add(question ? prompt : this.goal || prompt, answer);
+      if (this.run === run && this.active === active) this.active = null;
       const kind = question
         ? "answer"
         : interaction.replyKind(answer, { acted });
@@ -567,7 +605,7 @@ class Pilot {
         // A request started while the speaker paused is reused when the
         // finalized transcript and screen are unchanged.
         let preview =
-          i === 0 ? this.takePreview(text, question, wasPending) : null;
+          i === 0 ? this.takePreview(prompt, question, wasPending) : null;
         let frame;
         if (preview?.frame) frame = preview.frame;
         else
@@ -608,7 +646,7 @@ class Pilot {
           description,
           frame,
         );
-        const checkpoint = this.checkpointFor(text, question, image);
+        const checkpoint = this.checkpointFor(prompt, question, image);
         if (i % 12 === 0) this.wire.previous = null;
         c.status("Thinking…", "Thinking");
         const stream = new CommandStream(
@@ -650,7 +688,7 @@ class Pilot {
             state: "request",
             frame: description.frame,
             model: c.model,
-            detail: question ? text : this.goal,
+            detail: question ? prompt : this.goal,
           });
           if (preview) {
             r = await preview.response;
@@ -923,6 +961,7 @@ class Pilot {
         );
         const actionStart = performance.now();
         trace("running");
+        active.executed = true;
         // Stop can close the client before the executor's promise settles.
         const interrupted = () => trace("interrupted");
         if (env.trace || audit)

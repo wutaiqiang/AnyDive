@@ -256,6 +256,189 @@ const bleed = new BleedDetector();
 const ui = (name, data) =>
   bar && !bar.isDestroyed() && bar.webContents.send("ui", name, data);
 const status = (text) => ui("status", text);
+const SPEECH_CACHE_TTL = 60000;
+let cachedVad = null,
+  vadWarm = null,
+  cachedSpeech = null,
+  speechWarm = null,
+  voiceWarmAt = -Infinity,
+  voiceDisposed = false;
+function vadLease(vad, reusable) {
+  let closed = false;
+  return {
+    score: (bytes) => vad.score(bytes),
+    reset: () => vad.reset?.(),
+    close: async () => {
+      if (closed) return;
+      closed = true;
+      vad.reset?.();
+      if (reusable && !voiceDisposed && !cachedVad) cachedVad = vad;
+      else await vad.close();
+    },
+  };
+}
+async function warmVad() {
+  if (cachedVad) return cachedVad;
+  if (!vadWarm) {
+    const { Silero } = require("./silero");
+    vadWarm = Silero.create()
+      .then((vad) => {
+        if (voiceDisposed) {
+          void vad.close();
+          return null;
+        }
+        if (!cachedVad) cachedVad = vad;
+        else void vad.close();
+        return cachedVad;
+      })
+      .catch(() => null)
+      .finally(() => {
+        vadWarm = null;
+      });
+  }
+  return vadWarm;
+}
+async function acquireVad() {
+  if (!cachedVad && vadWarm) await vadWarm;
+  if (cachedVad) {
+    const vad = cachedVad;
+    cachedVad = null;
+    vad.reset?.();
+    return vadLease(vad, true);
+  }
+  const { Silero } = require("./silero");
+  return vadLease(await Silero.create(), false);
+}
+function closeCachedSpeech() {
+  const entry = cachedSpeech;
+  cachedSpeech = null;
+  if (!entry) return;
+  clearTimeout(entry.timer);
+  entry.speech.close();
+}
+function clearSpeechWarm() {
+  const pending = speechWarm;
+  speechWarm = null;
+  if (!pending) return;
+  pending.promise.then((speech) => speech?.close()).catch(() => {});
+}
+function speechKey(locale, allowOnline) {
+  return locale + "\0" + (allowOnline ? "1" : "0");
+}
+function recycleSpeech(speech, key) {
+  if (!speech || speech.closed) return;
+  if (voiceDisposed) {
+    speech.close();
+    return;
+  }
+  try {
+    speech.suspend?.();
+  } catch {
+    speech.close();
+    return;
+  }
+  closeCachedSpeech();
+  const entry = { speech, key, timer: null };
+  entry.timer = setTimeout(() => {
+    if (cachedSpeech === entry) closeCachedSpeech();
+  }, SPEECH_CACHE_TTL);
+  entry.timer.unref?.();
+  cachedSpeech = entry;
+}
+function speechHandle(speech, key) {
+  let finished = false;
+  return {
+    speech,
+    recycle() {
+      if (finished) return;
+      finished = true;
+      recycleSpeech(speech, key);
+    },
+    close() {
+      if (finished) return;
+      finished = true;
+      speech.close();
+    },
+  };
+}
+async function acquireRecognizer(locale, allowOnline, translate) {
+  const key = speechKey(locale, allowOnline);
+  if (cachedSpeech?.key === key) {
+    const { speech } = cachedSpeech;
+    clearTimeout(cachedSpeech.timer);
+    cachedSpeech = null;
+    speech.resume?.();
+    return speechHandle(speech, key);
+  }
+  closeCachedSpeech();
+  if (speechWarm?.key === key) {
+    const pending = speechWarm;
+    speechWarm = null;
+    const speech = await pending.promise.catch(() => null);
+    if (speech && !speech.closed) {
+      speech.resume?.();
+      return speechHandle(speech, key);
+    }
+  } else clearSpeechWarm();
+  const { MacSpeech } = require("./mac-speech");
+  const speech = new MacSpeech(locale, allowOnline, translate);
+  await speech.ready;
+  return speechHandle(speech, key);
+}
+function prewarmRecognizer(locale, allowOnline, translate) {
+  const key = speechKey(locale, allowOnline);
+  if (cachedSpeech?.key === key || speechWarm?.key === key) return;
+  closeCachedSpeech();
+  clearSpeechWarm();
+  const { MacSpeech } = require("./mac-speech");
+  const speech = new MacSpeech(locale, allowOnline, translate);
+  const pending = {
+    key,
+    speech,
+    promise: speech.ready.then(() => speech),
+  };
+  speechWarm = pending;
+  pending.promise
+    .then((ready) => {
+      if (speechWarm !== pending) return;
+      speechWarm = null;
+      recycleSpeech(ready, key);
+    })
+    .catch(() => {
+      if (speechWarm === pending) speechWarm = null;
+      speech.close();
+    });
+}
+function prewarmVoice() {
+  if (!mac || !config.onboarded || voice || busy) return;
+  const speech = configuredSpeech(config);
+  if (!speech.realtimeSpeech) return;
+  const now = performance.now();
+  if (now - voiceWarmAt < 5000) return;
+  voiceWarmAt = now;
+  void warmVad();
+  if (!config.appleSpeech) return;
+  try {
+    const locale = config.appleLocale || "auto";
+    const allowOnline = config.appleOnline === true;
+    const info = require("./mac-speech").macSpeechInfo(locale);
+    if (
+      info.authorization === 3 &&
+      info.supported &&
+      info.available &&
+      (allowOnline || info.onDeviceSupported)
+    )
+      prewarmRecognizer(locale, allowOnline, tr);
+  } catch {}
+}
+function disposeVoiceWarmup() {
+  voiceDisposed = true;
+  closeCachedSpeech();
+  clearSpeechWarm();
+  const vad = cachedVad;
+  cachedVad = null;
+  if (vad) void vad.close();
+}
 const questions = new (require("./questions").Questions)((prompt) => {
   ui("question", prompt);
   if (prompt) {
@@ -1044,6 +1227,7 @@ function show() {
   if (!bar.isFocused()) previous = driver.active?.();
   bar.show();
   bar.focus();
+  prewarmVoice();
   ui("focus");
 }
 async function release() {
@@ -2416,7 +2600,6 @@ ipcMain.handle("save", (_, prefs) => {
   else if (
     next.provider !== provider() ||
     nextKey !== sessionKey ||
-    nextVisionKey !== otherVisionKey ||
     (profile &&
       routes.recipient(newRoute) !== routes.recipient(activeVision())) ||
     next.deepseekGateway !== gatewayTask() ||
@@ -2581,10 +2764,9 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       speechKey === apiKey()
     )
       throw Error("Use a separate OpenAI key for Realtime.");
-    const { Silero } = require("./silero");
     const { Dictation } = require("./dictation");
     status(tr(apple ? "Preparing Apple Speech…" : "Preparing realtime voice…"));
-    const vad = await Silero.create();
+    const vad = await acquireVad();
     if (requested !== epoch || client !== live || voice) {
       await vad.close();
       return;
@@ -2672,7 +2854,8 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     };
     const callbacks = {
       onsetFrames: () => (speechTurn.protected ? 4 : 2),
-      settleMs: () => (questions.pending ? 1000 : 700),
+      settleMs: () => (questions.pending ? 650 : 400),
+      quietFrames: () => 12,
       ...(pilotProfile() &&
       config.earlyVoice !== false &&
       client.pilot &&
@@ -2687,7 +2870,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         : {}),
       model: speech.speechModel,
       longSpeech: pilotProfile(),
-      mergeMs: pilotProfile() ? 350 : undefined,
+      mergeMs: pilotProfile() ? 250 : undefined,
       line: config.gatewayLine,
       customVoice: custom,
       translate: tr,
@@ -2871,24 +3054,27 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       let recognizer;
       try {
         const allowOnline = config.appleOnline === true;
-        recognizer = new (require("./mac-speech").MacSpeech)(
+        const handle = await acquireRecognizer(
           config.appleLocale || "auto",
           allowOnline,
           tr,
         );
-        const ready = await recognizer.ready;
+        recognizer = handle;
+        const ready = await handle.speech.ready;
         if (requested !== epoch || client !== live || voice) {
-          recognizer.close();
+          handle.recycle();
           await vad.close();
           return;
         }
         if (!allowOnline && !ready.onDevice)
           throw Error(tr("On-device speech unavailable."));
         dictation = new (require("./native-dictation").NativeDictation)(
-          recognizer,
+          handle.speech,
           vad,
           callbacks,
+          { closeSpeech: () => handle.recycle() },
         );
+        recognizer = null;
       } catch (error) {
         diagnosticError("recognizer", error, {
           stage: "recognizer",
@@ -2964,6 +3150,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
   };
 });
 ipcMain.on("warm", async (event) => {
+  if (event.sender === bar?.webContents) prewarmVoice();
   if (usingPilot()) {
     if (event.sender !== bar?.webContents || busy || voice || live) return;
     const token = epoch;
@@ -3045,7 +3232,7 @@ async function submit(input, voiceMetrics, earlyResult) {
     return;
   }
   if (live?.pilot && !busy && !live.pilot.run) cancel();
-  else if (live) live.interrupt();
+  else if (live) live.interrupt({ preserveSpeech: !!voiceMetrics });
   else cancel();
   if (journal && pilotProfile() && !earlyResult) {
     const row = journal.start(
@@ -3175,6 +3362,7 @@ function cleanup() {
   clearTimeout(clearMarks);
   dictation?.close();
   dictation = null;
+  disposeVoiceWarmup();
   live?.close();
   live = null;
   stopCaptions();

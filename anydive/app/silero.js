@@ -18,9 +18,12 @@ class Silero {
   constructor(ort, session) {
     this.ort = ort;
     this.session = session;
+    this.reset();
+  }
+  reset() {
     this.samples = new Float32Array(512);
     this.n = 0;
-    this.h = this.c = new ort.Tensor(
+    this.h = this.c = new this.ort.Tensor(
       "float32",
       new Float32Array(128),
       [2, 1, 64],
@@ -49,6 +52,8 @@ class Silero {
     return prob;
   }
   close() {
+    if (this.closed) return;
+    this.closed = true;
     return this.session.release();
   }
 }

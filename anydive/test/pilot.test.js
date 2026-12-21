@@ -1862,6 +1862,56 @@ test("a quick supplement after a finished task keeps the earlier goal and record
   const turns = f.pilot.memory.context().previousTurns;
   assert.match(turns.at(-1).request, /把文件保存到桌面[\s\S]*再复制一份/);
 });
+test("a clarification while a read-only answer is in flight keeps the original question", async () => {
+  const f = setup([]);
+  f.pilot.c.askUser = () => {};
+  const started = Promise.withResolvers();
+  let sends = 0;
+  const answer = {
+    status: "completed",
+    output: [
+      {
+        type: "message",
+        role: "assistant",
+        content: [{ type: "output_text", text: "标题" }],
+      },
+    ],
+  };
+  f.pilot.wire.send = (base, items, checkpoint, signal) => {
+    f.requests.push([items, checkpoint()]);
+    if (++sends === 1) {
+      started.resolve();
+      return new Promise((_, reject) =>
+        signal.addEventListener(
+          "abort",
+          () => reject(Object.assign(Error("aborted"), { name: "AbortError" })),
+          { once: true },
+        ),
+      );
+    }
+    return Promise.resolve(answer);
+  };
+  const first = f.pilot.ask("这篇文章讲了什么？");
+  await started.promise;
+  f.pilot.pause({ preserveSpeech: true });
+  const second = f.pilot.ask("说标题就行");
+  await second;
+  await first;
+  const checkpoint = JSON.parse(f.requests[1][1][0].content);
+  assert.match(checkpoint.request, /这篇文章讲了什么/);
+  assert.match(checkpoint.request, /User clarification: 说标题就行/);
+  assert.deepEqual(f.messages, ["标题"]);
+  assert.deepEqual(f.errors, []);
+});
+test("voice interruption can preserve the captured onset frame for the replacement request", async () => {
+  const f = setup([batch(1, 'done "ok"')]);
+  f.pilot.speechFrame = { meta: { frame: 1 }, images: ["onset-image"] };
+  f.pilot.pause({ preserveSpeech: true });
+  assert.equal(f.pilot.speechFrame.images[0], "onset-image");
+  f.pilot.env.voiceMetrics = { start: 0, end: 1, endpointMs: 1 };
+  await f.pilot.ask("打开设置");
+  assert.match(JSON.stringify(f.requests[0][1]), /onset-image/);
+});
 test("an unrelated new task after a finished one starts a fresh goal", async () => {
   const f = setup([batch(1, 'done "ok"'), batch(2, 'done "ok"')]);
   await f.pilot.ask("打开设置");

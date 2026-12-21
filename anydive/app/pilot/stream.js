@@ -60,6 +60,7 @@ class CommandStream {
       }
       if (!this.started) {
         this.callId = id;
+        if (pilot.active) pilot.active.executed = true;
         pilot.log.push(this.receipt);
         pilot.log = pilot.log.slice(-12);
       }

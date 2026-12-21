@@ -1,11 +1,12 @@
 // A PCM speech adapter with the same begin/caption/final lifecycle as Dictation.
 // Partial results are replaceable snapshots, never executable instructions.
 class NativeDictation {
-  constructor(speech, vad, callbacks) {
+  constructor(speech, vad, callbacks, handlers = {}) {
     this.speech = speech;
     this.vad = vad;
     this.cb = callbacks;
     this.tr = callbacks.translate || ((s) => s);
+    this.releaseSpeech = handlers.closeSpeech || (() => speech.close());
     this.sequence = this.generation = this.depth = 0;
     this.audioFrames = this.vadFrames = 0;
     this.serial = Promise.resolve();
@@ -33,6 +34,12 @@ class NativeDictation {
   }
   get pending() {
     return !!this.group;
+  }
+  quietFrames() {
+    const value = Number(this.cb.quietFrames?.());
+    return Number.isFinite(value)
+      ? Math.max(4, Math.min(30, Math.round(value)))
+      : 12;
   }
   snapshot() {
     return {
@@ -63,7 +70,7 @@ class NativeDictation {
     if (this.closed) return;
     this.closed = true;
     this.generation++;
-    this.speech.close();
+    this.releaseSpeech();
     this.reset();
     return this.serial.then(() => this.vad.close()).catch(() => {});
   }
@@ -103,7 +110,7 @@ class NativeDictation {
       this.cb.level?.(probability);
     }
     if (this.suppress) {
-      if (this.quiet >= 18) {
+      if (this.quiet >= this.quietFrames()) {
         this.suppress = false;
         this.reset();
       }
@@ -145,7 +152,7 @@ class NativeDictation {
       this.reset();
       return;
     }
-    if (this.quiet >= 18 || part.frames >= 2250) {
+    if (this.quiet >= this.quietFrames() || part.frames >= 2250) {
       part.ended = true;
       this.active = false;
       this.group.end = performance.now();

@@ -548,3 +548,46 @@ test("a spoken control command is never speculated before it is confirmed", asyn
   t.mock.timers.tick(1300);
   assert.equal(f.finals[0].text, "取消");
 });
+test("native endpoint silence defaults to 384ms and can be tuned", async (t) => {
+  const f = fixture(t);
+  await f.feed(4, 0.9);
+  await f.feed(11, 0);
+  assert.equal(f.adapter.parts[0].ended, undefined);
+  await f.feed(1, 0);
+  assert.equal(f.adapter.parts[0].ended, true);
+  assert.equal(f.adapter.snapshot().quietMs, 384);
+  assert.equal(f.adapter.quietFrames(), 12);
+  const g = fixture(t);
+  g.adapter.cb.quietFrames = () => 6;
+  await g.feed(4, 0.9);
+  await g.feed(6, 0);
+  assert.equal(g.adapter.parts[0].ended, true);
+});
+test("a suspended Apple recognizer resumes without reopening the native session", async (t) => {
+  let opened = 0,
+    closed = 0,
+    cancelled = 0;
+  const events = [{ type: "ready", onDevice: true }];
+  const native = {
+    open: () => opened++,
+    close: () => closed++,
+    cancel: () => cancelled++,
+    read(_, out) {
+      const event = events.shift();
+      return event ? out.write(JSON.stringify(event)) : 0;
+    },
+  };
+  const speech = new MacSpeech("zh-Hans", false, (s) => s, native);
+  t.after(() => speech.close());
+  speech.drain();
+  await speech.ready;
+  speech.suspend();
+  assert.equal(opened, 1);
+  assert.equal(cancelled, 1);
+  assert.equal(speech.poll, null);
+  await speech.resume();
+  const poll = speech.poll;
+  speech.resume();
+  assert.equal(speech.poll, poll);
+  assert.equal(closed, 0);
+});
