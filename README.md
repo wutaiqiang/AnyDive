@@ -1,13 +1,25 @@
+<p align="center">
+  <strong>English</strong>&nbsp;·
+  <a href="README_zh.md">简体中文</a>&nbsp;·
+  <a href="README_ja.md">日本語</a>&nbsp;·
+  <a href="README_ko.md">한국어</a>&nbsp;·
+  <a href="README_de.md">Deutsch</a>&nbsp;·
+  <a href="README_es.md">Español</a>&nbsp;·
+  <a href="README_fr.md">Français</a>&nbsp;·
+  <a href="README_ru.md">Русский</a>
+</p>
+
 <h1 align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/media/anydive-dark.svg">
-    <img src="docs/media/anydive-light.svg" alt="AnyDive" width="320">
-  </picture>
+  <img src="docs/media/anydive-light.svg#gh-light-mode-only" alt="AnyDive" width="320">
+  <img src="docs/media/anydive-dark.svg#gh-dark-mode-only" alt="AnyDive" width="320">
 </h1>
 
 <p align="center">
-  <sub>A project by <strong>Joy Future Academy</strong><br>
-  <strong>English</strong> &nbsp;·&nbsp; <a href="README_zh.md">简体中文</a></sub>
+  <sub>A project by <strong>Joy Future Academy</strong></sub>
+</p>
+
+<p align="center">
+  <a href="https://github.com/jd-opensource/AnyDive/releases" title="Downloads of all GitHub release assets, including installers and checksum files"><img src="https://img.shields.io/github/downloads/jd-opensource/AnyDive/total?label=Release%20downloads&amp;logo=github&amp;logoColor=white&amp;labelColor=151C2C&amp;color=3454F5" alt="Release downloads"></a>
 </p>
 
 <p align="center">
@@ -17,15 +29,15 @@
 
 <p align="center">
   <a href="https://github.com/jd-opensource/AnyDive/releases/download/macos-v0.1.0-preview.5/AnyDive-mac-arm64.dmg"><img src="https://img.shields.io/badge/Download%20for%20macOS-151C2C?style=for-the-badge&amp;logo=apple&amp;logoColor=white" alt="Download AnyDive for macOS"></a>
-  <a href="https://github.com/jd-opensource/AnyDive/releases/download/windows-v0.1.0-preview.2/AnyDive-0.1.0-win-x64-Setup.exe"><img src="https://img.shields.io/badge/Windows%20x64%20Preview-2458B5?style=for-the-badge&amp;logoColor=white" alt="Download Windows x64 preview"></a>
-  <a href="https://github.com/jd-opensource/AnyDive/releases/download/android-v0.1.15-preview.1/AnyDive-0.1.15-android.apk"><img src="https://img.shields.io/badge/Android%20APK%20Preview-14764A?style=for-the-badge&amp;logo=android&amp;logoColor=white" alt="Download AnyDive Android preview APK"></a>
+  <a href="https://github.com/jd-opensource/AnyDive/releases/download/windows-v0.1.0-preview.4/AnyDive-0.1.0-preview.4-win-x64-Setup.exe"><img src="https://img.shields.io/badge/Windows%20x64%20Preview-2458B5?style=for-the-badge&amp;logoColor=white" alt="Download Windows x64 preview"></a>
+  <a href="https://github.com/jd-opensource/AnyDive/releases/download/android-v0.1.16-preview.1/AnyDive-0.1.16-android.apk"><img src="https://img.shields.io/badge/Android%20APK%20Preview-14764A?style=for-the-badge&amp;logo=android&amp;logoColor=white" alt="Download AnyDive Android preview APK"></a>
   <a href="#rua-setup"><img src="https://img.shields.io/badge/Robot%20demos-3454F5?style=for-the-badge" alt="Explore the robot demos"></a>
   <a href="#community"><img src="https://img.shields.io/badge/WeChat%20group-1F7853?style=for-the-badge&amp;logo=wechat&amp;logoColor=white" alt="Join the AnyDive WeChat group"></a>
 </p>
 
 https://github.com/user-attachments/assets/124c2957-7669-4ac8-a769-6c9ccf7e65ea
 
-[AnyDive project demo](docs/media/AnyDive-Full.mp4) · [Robot at the keyboard](https://drive.google.com/file/d/1ss8_llo8nzX8eKXD6pDH1stv-4O5nuXp/view) · [Verify the Mac installer](artifacts/anydive-macos-arm64/)
+[AnyDive project demo](docs/media/AnyDive-Full.mp4) · [Robot at the keyboard](https://drive.google.com/file/d/1ss8_llo8nzX8eKXD6pDH1stv-4O5nuXp/view) · [macOS Preview 5 release](https://github.com/jd-opensource/AnyDive/releases/tag/macos-v0.1.0-preview.5) · [Verify the Mac installer](artifacts/anydive-macos-arm64/README.md#en)
 
 ## Feature comparison
 
@@ -50,8 +62,8 @@ AnyDive brings **Computer-Use Agents (CUA)** and **Robot-Use Agents (RUA)** into
 
 | What you want to do | Start here | What you need |
 | --- | --- | --- |
-| **Control your computer by voice in real time**, from quick commands to tasks that span multiple apps | [macOS setup](#anydive-macos) · [Windows preview](https://github.com/jd-opensource/AnyDive/releases/tag/windows-v0.1.0-preview.2) | Apple silicon Mac or Windows 11 x64 |
-| **Control an Android phone by voice or text** | [Android preview](https://github.com/jd-opensource/AnyDive/releases/tag/android-v0.1.15-preview.1) · [Mac setup and pairing](mobile_anydive/PHONE_EN.md) | Android 13+ phone and a Mac |
+| **Control your computer by voice in real time**, from quick commands to tasks that span multiple apps | [macOS setup](#anydive-macos) · [Windows preview](https://github.com/jd-opensource/AnyDive/releases/tag/windows-v0.1.0-preview.4) | Apple silicon Mac or Windows 11 x64 |
+| **Control an Android phone by voice or text** | [Android preview](https://github.com/jd-opensource/AnyDive/releases/tag/android-v0.1.16-preview.1) · [Mac setup and pairing](mobile_anydive/PHONE_EN.md) | Android 13+ phone and a Mac |
 | **Guide simulated robots by voice** as they reach, grasp and move objects with one or two arms | [RUA ① · LIBERO and RoboDojo](#rua-manipulation) | Linux simulation host and a browser |
 | **Let a robot operate a computer** using a simulated mouse and keyboard, and change its instructions mid-task | [RUA ② · ROSWorld](#rua-computer) | NVIDIA GPU server and a browser |
 
@@ -61,7 +73,7 @@ Desktop builds are available for Apple silicon Macs and, as a preview, Windows 1
 
 ## AnyDive for Android
 
-1. Download the APK and `SHA256SUMS.txt` from the [Android preview](https://github.com/jd-opensource/AnyDive/releases/tag/android-v0.1.15-preview.1). Verify the checksum and install the APK on an Android 13+ test phone.
+1. Download the APK and `SHA256SUMS.txt` from the [Android preview](https://github.com/jd-opensource/AnyDive/releases/tag/android-v0.1.16-preview.1). Verify the checksum and install the APK on an Android 13+ test phone.
 2. Follow the [phone guide](mobile_anydive/PHONE_EN.md) to run the matching backend on a Mac. Connect both devices to the same trusted LAN and pair using the string generated on the Mac.
 3. Start in read-only mode and try “Describe this screen.” Enabling control allows gestures and messaging across apps. The Mac forwards screenshots, instructions and optional microphone audio to OpenAI.
 
@@ -70,8 +82,8 @@ Desktop builds are available for Apple silicon Macs and, as a preview, Windows 1
 ## AnyDive for Windows
 
 1. In **Releases**, open the Windows x64 preview. Download the file ending in `-win-x64-Setup.exe` and run it to install for your account. The preview is unsigned. Windows may display a publisher warning. Compare the file's SHA-256 hash with the checksum in the release before running it.
-2. Press **Ctrl + Space** to open the bar. Choose **Settings → Connection** to configure a vision provider. Keep **Preview** enabled for the first task.
-3. Open a blank document and select its window in **Entire desktop**. Try “Type Sample and check the result.” Preview sends the selected image to the provider and shows the plan. Switch to **Control** and resubmit to run it. Press **Esc** to pause.
+2. Press **Ctrl + Space** to open the bar and configure a vision model under **Settings → Connection**. Submitting a task sends the selected view to the provider and can immediately trigger clicks, typing, sending and deletion.
+3. Open a blank document and select its window under **Entire desktop**. Try “Type Sample and check the result.” To redirect the task, type a correction and press **Enter**. Press **Esc** to pause and type “continue” to resume.
 
 See the [Windows guide](anydive/docs/windows.md) for microphone setup, capture scope and build instructions.
 
@@ -79,7 +91,7 @@ See the [Windows guide](anydive/docs/windows.md) for microphone setup, capture s
 
 ## AnyDive for Mac
 
-1. Download [macOS Preview 5 for Apple silicon](https://github.com/jd-opensource/AnyDive/releases/download/macos-v0.1.0-preview.5/AnyDive-mac-arm64.dmg) and check the [SHA-256 checksum](https://github.com/jd-opensource/AnyDive/releases/download/macos-v0.1.0-preview.5/AnyDive-mac-arm64.dmg.sha256). Open the disk image and drag **AnyDive** into **Applications**. This development build uses an ad hoc signature and has no Apple notarization. macOS may ask for permissions again after an update.
+1. Download [macOS Preview 5 for Apple silicon](https://github.com/jd-opensource/AnyDive/releases/download/macos-v0.1.0-preview.5/AnyDive-mac-arm64.dmg) and the [matching SHA-256 file](https://github.com/jd-opensource/AnyDive/releases/download/macos-v0.1.0-preview.5/AnyDive-mac-arm64.dmg.sha256). [Verify the installer](artifacts/anydive-macos-arm64/README.md#en), then open the disk image and drag **AnyDive** into **Applications**. This development build uses an ad hoc signature and has no Apple notarization. macOS may ask for permissions again after an update.
 2. Open **Settings → Connection**. Choose **Pilot · Vision & voice** to configure vision and speech providers separately. Vision requires image input and tool calls. You can leave voice off and type commands. To use the OpenAI API, select **OpenAI-compatible API**, set the base URL to `https://api.openai.com/v1`, and enter your API key and the ID of a vision model you can access. Click **Save changes**. To switch to Simplified Chinese, go to **Preferences → Interface language**.
 3. Under **Permissions**, allow **Screen capture** so AnyDive can see the screen and **Accessibility** so it can use the keyboard and mouse. Click **Recheck**. Only voice commands need microphone access.
 4. Turn on **Vision** in the floating bar. **Preview** shows the plan. Switch to **Control** to run it. Try “Open Calculator and multiply 37 by 16.” You should see **592**.
@@ -255,7 +267,7 @@ Use the `.venv` created above from the repository root. The first command tests 
       <img src="https://cdn.simpleicons.org/apple/808890" width="36" height="36" alt=""><br>
       <strong>macOS</strong><br>
       <sub>✓ Available</sub><br>
-      <a href="artifacts/anydive-macos-arm64/">Apple silicon installer</a>
+      <a href="https://github.com/jd-opensource/AnyDive/releases/download/macos-v0.1.0-preview.5/AnyDive-mac-arm64.dmg">Apple silicon installer</a>
     </td>
     <td align="center" width="25%">
       <img src="https://cdn.jsdelivr.net/gh/devicons/devicon@v2.17.0/icons/android/android-original.svg" width="36" height="36" alt=""><br>
@@ -267,7 +279,7 @@ Use the `.venv` created above from the repository root. The first command tests 
       <img src="https://cdn.jsdelivr.net/gh/devicons/devicon@v2.17.0/icons/windows11/windows11-original.svg" width="36" height="36" alt=""><br>
       <strong>Windows</strong><br>
       <sub>Preview available</sub><br>
-      <a href="https://github.com/jd-opensource/AnyDive/releases/tag/windows-v0.1.0-preview.2">Windows 11 x64 preview</a>
+      <a href="https://github.com/jd-opensource/AnyDive/releases/tag/windows-v0.1.0-preview.4">Windows 11 x64 preview</a>
     </td>
     <td align="center" width="25%">
       <img src="https://cdn.jsdelivr.net/gh/devicons/devicon@v2.17.0/icons/linux/linux-original.svg" width="36" height="36" alt=""><br>
@@ -320,11 +332,12 @@ Thank you to the creators and contributors of [OpenSky](https://github.com/saadk
 
 *Contributors are listed alphabetically by last name.*
 
-Wenzheng Chang<sup>1,5</sup>, Shuai Dong<sup>1,2,3</sup>, Caoyuan Ma<sup>1,7</sup>, Wenqi Shao<sup>1</sup> (Lead), Haiyuan Wan<sup>1,4</sup>, Jiaqi Wang<sup>1</sup>, Xuehui Wang<sup>1</sup>, Taiqiang Wu<sup>1,4</sup>, Ji Zhao<sup>1,2,6</sup>, Yongfu Zhu<sup>1</sup>
+Wenzheng Chang<sup>1,5</sup>, Shuai Dong<sup>1,2,3</sup>, Caoyuan Ma<sup>1,7</sup>, Wenqi Shao<sup>1</sup> (Lead), Haiyuan Wan<sup>1,4</sup>, Jiaqi Wang<sup>1</sup>, Xuehui Wang<sup>1</sup>, Taiqiang Wu<sup>1,8</sup>, Ji Zhao<sup>1,2,6</sup>, Yongfu Zhu<sup>1</sup>
 
 <sup>1</sup> JD.com · <sup>2</sup> Shanghai Innovation Institute · <sup>3</sup> Fudan University<br>
 <sup>4</sup> Tsinghua University · <sup>5</sup> Shanghai Jiao Tong University<br>
-<sup>6</sup> University of Science and Technology of China · <sup>7</sup> The University of Tokyo
+<sup>6</sup> University of Science and Technology of China · <sup>7</sup> The University of Tokyo<br>
+<sup>8</sup> The University of Hong Kong
 
 Corresponding to: weqish@gmail.com (Wenqi Shao)
 
@@ -335,10 +348,10 @@ Thank you to everyone who contributes code, tests, and documentation to AnyDive.
   <tr>
     <td align="center"><a href="https://github.com/XD111ds"><img src="https://github.com/XD111ds.png?size=128" width="64" height="64" alt="XD111ds"><br><sub><b>XD111ds</b></sub></a></td>
     <td align="center"><a href="https://github.com/AmberHeart"><img src="https://github.com/AmberHeart.png?size=128" width="64" height="64" alt="AmberHeart"><br><sub><b>AmberHeart</b></sub></a></td>
-    <td align="center"><a href="https://github.com/Miles629"><img src="https://github.com/Miles629.png?size=128" width="64" height="64" alt="Miles629"><br><sub><b>Miles629</b></sub></a></td>
     <td align="center"><a href="https://github.com/haiyuanwan"><img src="https://github.com/haiyuanwan.png?size=128" width="64" height="64" alt="haiyuanwan"><br><sub><b>haiyuanwan</b></sub></a></td>
-    <td align="center"><a href="https://github.com/Nommie00"><img src="https://github.com/Nommie00.png?size=128" width="64" height="64" alt="Nommie00"><br><sub><b>Nommie00</b></sub></a></td>
+    <td align="center"><a href="https://github.com/Miles629"><img src="https://github.com/Miles629.png?size=128" width="64" height="64" alt="Miles629"><br><sub><b>Miles629</b></sub></a></td>
     <td align="center"><a href="https://github.com/JjjjjZzz"><img src="https://github.com/JjjjjZzz.png?size=128" width="64" height="64" alt="JjjjjZzz"><br><sub><b>JjjjjZzz</b></sub></a></td>
+    <td align="center"><a href="https://github.com/Nommie00"><img src="https://github.com/Nommie00.png?size=128" width="64" height="64" alt="Nommie00"><br><sub><b>Nommie00</b></sub></a></td>
     <td align="center"><a href="https://github.com/wqshao126"><img src="https://github.com/wqshao126.png?size=128" width="64" height="64" alt="wqshao126"><br><sub><b>wqshao126</b></sub></a></td>
     <td align="center"><a href="https://github.com/huiserwang"><img src="https://github.com/huiserwang.png?size=128" width="64" height="64" alt="huiserwang"><br><sub><b>huiserwang</b></sub></a></td>
   </tr>

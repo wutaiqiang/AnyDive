@@ -18,37 +18,17 @@ if (process.platform !== "win32") throw Error("Windows only");
 const dir = fs.mkdtempSync(path.join(app.getPath("temp"), "anydive-win32-"));
 app.setPath("userData", dir);
 async function exercise() {
+  const display = screen.getPrimaryDisplay();
+  console.log(
+    "Primary display (DIP)",
+    display.size,
+    "scale",
+    display.scaleFactor,
+  );
   const title = "AnyDive " + randomUUID();
   const child = spawn(
-    "powershell.exe",
-    [
-      "-NoLogo",
-      "-NoProfile",
-      "-NonInteractive",
-      "-STA",
-      "-Command",
-      `
-  Add-Type -AssemblyName System.Windows.Forms
-  $form=New-Object System.Windows.Forms.Form
-  $form.Text='${title}'
-  $form.TopMost=$true
-  $form.Width=580
-  $form.Height=340
-  $form.StartPosition='CenterScreen'
-  $box=New-Object System.Windows.Forms.TextBox
-  $box.Multiline=$true
-  $box.Dock='Fill'
-  $box.BackColor=[System.Drawing.Color]::LightBlue
-  $form.Controls.Add($box)
-  $timer=New-Object System.Windows.Forms.Timer
-  $timer.Interval=16000
-  $timer.Add_Tick({$form.Close()})
-  $timer.Start()
-  $box.Add_TextChanged({[Console]::WriteLine([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($box.Text)))})
-  $form.Add_Shown({$form.Hide(); $form.Show(); $form.Activate(); $box.Focus(); [Console]::WriteLine('READY')})
-  [System.Windows.Forms.Application]::Run($form)
-  `,
-    ],
+    process.execPath,
+    [path.join(__dirname, "window-fixture.js"), title],
     { windowsHide: true, stdio: ["ignore", "pipe", "inherit"] },
   );
   let reply = "";
@@ -58,11 +38,24 @@ async function exercise() {
     assert.match(reply, /READY/);
     await wait(300);
     const scope = new WindowScope(screen, desktopCapturer);
-    const id = (await scope.list()).find((w) => w.name === title)?.id;
+    let id;
+    for (let i = 0; i < 15 && !id; i++) {
+      const list = await scope.list();
+      id = list.find(
+        (w) =>
+          scope.choices.get(w.id)?.pid === child.pid && w.name.includes(title),
+      )?.id;
+      if (!id && !i)
+        console.log(
+          "Fixture windows",
+          list.filter((w) => scope.choices.get(w.id)?.pid === child.pid),
+        );
+      if (!id) await wait(150);
+    }
     assert(id, "Child missing from window picker");
     scope.select(id);
     assert.equal(scope.target.pid, child.pid);
-    console.log("Found private WinForms window and verified its owner.");
+    console.log("Found private Electron window and verified its owner.");
     const thumb = await scope.thumbnail(scope.target, scope.readBounds());
     const sample = thumb.resize({ width: 1, height: 1 }).toBitmap();
     console.log("Window thumbnail", thumb.getSize(), scope.readBounds());
@@ -70,7 +63,7 @@ async function exercise() {
     if (process.argv.includes("--capture-only")) {
       if (scope.api.active() !== scope.target.handle)
         assert.throws(() => scope.check(), /Selected window/);
-      console.log("WinForms capture passed. No desktop input requested.");
+      console.log("Electron capture passed. No desktop input requested.");
       return;
     }
     const driver = require("../app/native");
@@ -111,6 +104,24 @@ async function exercise() {
       bounds.width,
       bounds.height,
     );
+    const { controlHints } = require("../app/windows/grounding");
+    const hints = await controlHints(
+      process.env.ANYDIVE_SMOKE_ASAR
+        ? path.join(
+            path.dirname(process.env.ANYDIVE_SMOKE_ASAR),
+            "ControlHints.exe",
+          )
+        : path.join(__dirname, "../.build/ControlHints.exe"),
+      scope,
+      cap.display,
+      signal,
+    );
+    const button = hints.find(
+      ([role, x, y]) =>
+        role === "Button" && x > 700 && x < 900 && y > 100 && y < 400,
+    );
+    assert(button, "Missing UIA fixture button: " + JSON.stringify(hints));
+    console.log("Verified normalized UIA target", button);
     const receipt = { completed: 0 };
     const text = "AnyDive 测试";
     const point = () => screen.getCursorScreenPoint();
@@ -133,12 +144,19 @@ async function exercise() {
         },
       },
     };
-    await execute(
-      parse('click 500,500\ntype "' + text + '"'),
-      ctx,
-      signal,
-      receipt,
+    await execute(parse("click " + button.slice(1).join(",")), ctx, signal, {
+      completed: 0,
+    });
+    for (let i = 0; i < 20 && !reply.includes("HIT"); i++) await wait(50);
+    assert(reply.includes("HIT"), "UIA center missed the fixture button");
+    await execute(parse("click 500,500"), ctx, signal, receipt);
+    for (let i = 0; i < 20 && !reply.includes("FOCUSED"); i++) await wait(50);
+    assert(
+      reply.includes("FOCUSED"),
+      "The text box did not receive the second click",
     );
+    await cap.frame(null, signal);
+    await execute(parse('type "' + text + '"'), ctx, signal, receipt);
     for (
       let i = 0;
       i < 30 && !reply.includes(Buffer.from(text).toString("base64"));

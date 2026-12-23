@@ -89,6 +89,7 @@ module.exports = async ({
     "/app/network.js",
     "/app/narrator.js",
     "/app/pilot/memory.js",
+    "/app/pilot/task-memory.js",
     "/app/speech-models.js",
     "/app/silero.js",
     "/app/pilot/stream.js",
@@ -113,7 +114,6 @@ module.exports = async ({
     "/app/controls/review.css",
     "/app/controls/mac.js",
     "/app/controls/linux.js",
-    "/app/controls/windows.js",
     "/app/label-worker.js",
     "/node_modules/tesseract-wasm/dist/tesseract-core.wasm",
     "/node_modules/tesseract-wasm/dist/tesseract-core-fallback.wasm",
@@ -125,6 +125,7 @@ module.exports = async ({
   }
   if (electronPlatformName === "linux") return;
   if (electronPlatformName === "win32") {
+    require("./build-control-hints")(root);
     if (
       entries.some((s) =>
         /\/(?:preferences\.json|model-profile\.bin|\.env(?:\..*)?|[^/]+\.(?:key|pem|pfx|p12|log))$/i.test(
@@ -133,9 +134,24 @@ module.exports = async ({
       )
     )
       throw Error("Local settings or credentials found in Windows package.");
+    if (
+      entries.some((file) =>
+        [
+          "/app/controls/windows.js",
+          "/app/windows/launch.js",
+          "/app/windows/beta-trace.js",
+          "/app/windows/trace-store.js",
+          "/app/voice-prefix.js",
+        ].includes(file),
+      )
+    )
+      throw Error("Unexpected development or nonvisual Windows component.");
     for (const name of [
       "chat.js",
-      "launch.js",
+      "click-loop.js",
+      "grounding.js",
+      "visual.js",
+      "narration.js",
       "scope.js",
       "trace.js",
       "trace-view.js",

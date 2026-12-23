@@ -1,13 +1,25 @@
+<p align="center">
+  <a href="README.md">English</a>&nbsp;·
+  <strong>简体中文</strong>&nbsp;·
+  <a href="README_ja.md">日本語</a>&nbsp;·
+  <a href="README_ko.md">한국어</a>&nbsp;·
+  <a href="README_de.md">Deutsch</a>&nbsp;·
+  <a href="README_es.md">Español</a>&nbsp;·
+  <a href="README_fr.md">Français</a>&nbsp;·
+  <a href="README_ru.md">Русский</a>
+</p>
+
 <h1 align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/media/anydive-dark.svg">
-    <img src="docs/media/anydive-light.svg" alt="AnyDive" width="320">
-  </picture>
+  <img src="docs/media/anydive-light.svg#gh-light-mode-only" alt="AnyDive" width="320">
+  <img src="docs/media/anydive-dark.svg#gh-dark-mode-only" alt="AnyDive" width="320">
 </h1>
 
 <p align="center">
-  <sub><strong>京东探索研究院</strong>出品<br>
-  <a href="README.md">English</a> &nbsp;·&nbsp; <strong>简体中文</strong></sub>
+  <sub><strong>京东探索研究院</strong>出品</sub>
+</p>
+
+<p align="center">
+  <a href="https://github.com/jd-opensource/AnyDive/releases" title="GitHub 所有版本的发布文件下载总次数，含安装包和校验文件"><img src="https://img.shields.io/github/downloads/jd-opensource/AnyDive/total?label=%E5%8F%91%E5%B8%83%E6%96%87%E4%BB%B6%E4%B8%8B%E8%BD%BD%E9%87%8F&amp;logo=github&amp;logoColor=white&amp;labelColor=151C2C&amp;color=3454F5" alt="发布文件下载量"></a>
 </p>
 
 <p align="center">
@@ -17,15 +29,15 @@
 
 <p align="center">
   <a href="https://github.com/jd-opensource/AnyDive/releases/download/macos-v0.1.0-preview.5/AnyDive-mac-arm64.dmg"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%20macOS%20%E7%89%88-151C2C?style=for-the-badge&amp;logo=apple&amp;logoColor=white" alt="下载 AnyDive macOS 版"></a>
-  <a href="https://github.com/jd-opensource/AnyDive/releases/download/windows-v0.1.0-preview.2/AnyDive-0.1.0-win-x64-Setup.exe"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%20Windows%20x64%20%E9%A2%84%E8%A7%88%E7%89%88-2458B5?style=for-the-badge&amp;logoColor=white" alt="下载 Windows x64 预览版"></a>
-  <a href="https://github.com/jd-opensource/AnyDive/releases/download/android-v0.1.15-preview.1/AnyDive-0.1.15-android.apk"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%20Android%20%E9%A2%84%E8%A7%88%E7%89%88-14764A?style=for-the-badge&amp;logo=android&amp;logoColor=white" alt="下载 AnyDive Android 预览版 APK"></a>
+  <a href="https://github.com/jd-opensource/AnyDive/releases/download/windows-v0.1.0-preview.4/AnyDive-0.1.0-preview.4-win-x64-Setup.exe"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%20Windows%20x64%20%E9%A2%84%E8%A7%88%E7%89%88-2458B5?style=for-the-badge&amp;logoColor=white" alt="下载 Windows x64 预览版"></a>
+  <a href="https://github.com/jd-opensource/AnyDive/releases/download/android-v0.1.16-preview.1/AnyDive-0.1.16-android.apk"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%20Android%20%E9%A2%84%E8%A7%88%E7%89%88-14764A?style=for-the-badge&amp;logo=android&amp;logoColor=white" alt="下载 AnyDive Android 预览版 APK"></a>
   <a href="#rua-setup"><img src="https://img.shields.io/badge/%E6%9C%BA%E5%99%A8%E4%BA%BA%E6%BC%94%E7%A4%BA-3454F5?style=for-the-badge" alt="体验机器人演示"></a>
   <a href="#community"><img src="https://img.shields.io/badge/%E5%BE%AE%E4%BF%A1%E4%BA%A4%E6%B5%81%E7%BE%A4-1F7853?style=for-the-badge&amp;logo=wechat&amp;logoColor=white" alt="加入 AnyDive 微信交流群"></a>
 </p>
 
 https://github.com/user-attachments/assets/124c2957-7669-4ac8-a769-6c9ccf7e65ea
 
-[AnyDive 整体演示视频](docs/media/AnyDive-Full.mp4) · [机械臂操作电脑](https://drive.google.com/file/d/1ss8_llo8nzX8eKXD6pDH1stv-4O5nuXp/view) · [Mac 安装包校验](artifacts/anydive-macos-arm64/)
+[AnyDive 整体演示视频](docs/media/AnyDive-Full.mp4) · [机械臂操作电脑](https://drive.google.com/file/d/1ss8_llo8nzX8eKXD6pDH1stv-4O5nuXp/view) · [macOS Preview 5 发布页](https://github.com/jd-opensource/AnyDive/releases/tag/macos-v0.1.0-preview.5) · [Mac 安装包校验](artifacts/anydive-macos-arm64/README.md#zh)
 
 ## 功能对比
 
@@ -50,8 +62,8 @@ AnyDive 把 **CUA（Computer-Use Agent，电脑操作智能体）** 和 **RUA（
 
 | 想做什么 | 从哪里开始 | 运行环境 |
 | --- | --- | --- |
-| **用语音实时控制电脑**，从一句话的简单操作到跨多个应用的复杂任务，随时都能改口 | [macOS 安装指南](#anydive-macos) · [Windows 预览版](https://github.com/jd-opensource/AnyDive/releases/tag/windows-v0.1.0-preview.2) | Apple 芯片 Mac 或 Windows 11 x64 |
-| **通过语音或文字操作 Android 真机** | [Android 预览版](https://github.com/jd-opensource/AnyDive/releases/tag/android-v0.1.15-preview.1) · [Mac 后端与配对](mobile_anydive/PHONE.md) | Android 13 及以上手机和一台 Mac |
+| **用语音实时控制电脑**，从一句话的简单操作到跨多个应用的复杂任务，随时都能改口 | [macOS 安装指南](#anydive-macos) · [Windows 预览版](https://github.com/jd-opensource/AnyDive/releases/tag/windows-v0.1.0-preview.4) | Apple 芯片 Mac 或 Windows 11 x64 |
+| **通过语音或文字操作 Android 真机** | [Android 预览版](https://github.com/jd-opensource/AnyDive/releases/tag/android-v0.1.16-preview.1) · [Mac 后端与配对](mobile_anydive/PHONE.md) | Android 13 及以上手机和一台 Mac |
 | **用语音指挥仿真机器人**，让单臂或双臂抓取、移动和摆放物体 | [RUA ① · LIBERO 与 RoboDojo](#rua-manipulation) | Linux 仿真服务 + 浏览器 |
 | **让机器人操作电脑**，用仿真键鼠控制 Ubuntu，执行途中也能调整指令 | [RUA ② · ROSWorld](#rua-computer) | NVIDIA GPU 服务器 + 浏览器 |
 
@@ -61,7 +73,7 @@ AnyDive 把 **CUA（Computer-Use Agent，电脑操作智能体）** 和 **RUA（
 
 ## AnyDive Android 真机预览版
 
-1. 在 [Android 预览版发布页](https://github.com/jd-opensource/AnyDive/releases/tag/android-v0.1.15-preview.1)下载 APK 和 `SHA256SUMS.txt`，核对校验值后安装到 Android 13 及以上的测试手机。
+1. 在 [Android 预览版发布页](https://github.com/jd-opensource/AnyDive/releases/tag/android-v0.1.16-preview.1)下载 APK 和 `SHA256SUMS.txt`，核对校验值后安装到 Android 13 及以上的测试手机。
 2. 按[真机指南](mobile_anydive/PHONE.md)在 Mac 上运行同版本后端。手机和 Mac 连接同一可信局域网后，用 Mac 生成的配对串连接。
 3. 先保持只读，试试「描述当前屏幕」。开启自动操作后，应用可以跨应用执行手势和发送消息。屏幕画面、指令和启用语音后的音频会经 Mac 发往 OpenAI。
 
@@ -70,8 +82,8 @@ AnyDive 把 **CUA（Computer-Use Agent，电脑操作智能体）** 和 **RUA（
 ## AnyDive Windows
 
 1. 在 **Releases** 中打开 Windows x64 预览版。下载以 `-win-x64-Setup.exe` 结尾的安装程序，运行后为当前用户安装。预览版未签名，Windows 可能提示无法验证发布者。运行前请与发布页上的 SHA-256 校验值核对。
-2. 按 **Ctrl + Space** 打开悬浮栏，在 **Settings → Connection** 配置视觉模型。首次使用时建议保留 **Preview** 模式。
-3. 打开空白文档，在 **Entire desktop** 中选择该窗口，提交「输入 Sample 并检查结果」。预览模式会把所选窗口的截图发送给服务商，并显示操作计划。切换到 **Control** 后再次提交即可执行。按 **Esc** 暂停。
+2. 按 **Ctrl + Space** 打开悬浮栏，在 **Settings → Connection** 配置视觉模型。提交任务后，客户端会把所选画面发给服务商，并可立即执行点击、输入、发送和删除。
+3. 打开空白文档，在 **Entire desktop** 中选择该窗口，提交「输入 Sample 并检查结果」。执行中可输入新要求，按 **Enter** 提交后重新规划。按 **Esc** 暂停，输入「继续」恢复。
 
 麦克风配置、截图范围及源码构建步骤见 [Windows 客户端指南](anydive/docs/windows_zh.md)。
 
@@ -79,7 +91,7 @@ AnyDive 把 **CUA（Computer-Use Agent，电脑操作智能体）** 和 **RUA（
 
 ## AnyDive macOS
 
-1. 下载 [macOS Preview 5 安装包（Apple 芯片）](https://github.com/jd-opensource/AnyDive/releases/download/macos-v0.1.0-preview.5/AnyDive-mac-arm64.dmg)，核对 [SHA-256 校验值](https://github.com/jd-opensource/AnyDive/releases/download/macos-v0.1.0-preview.5/AnyDive-mac-arm64.dmg.sha256) 后打开磁盘映像并把 **AnyDive** 拖进「应用程序」。这份开发包采用临时签名，尚未经过 Apple 公证，更新后系统可能要求重新授权。
+1. 下载 [macOS Preview 5 安装包（Apple 芯片）](https://github.com/jd-opensource/AnyDive/releases/download/macos-v0.1.0-preview.5/AnyDive-mac-arm64.dmg)和[配套的 SHA-256 校验文件](https://github.com/jd-opensource/AnyDive/releases/download/macos-v0.1.0-preview.5/AnyDive-mac-arm64.dmg.sha256)。按[校验说明](artifacts/anydive-macos-arm64/README.md#zh)验证通过后，打开磁盘映像，把 **AnyDive** 拖进「应用程序」。这份开发包采用临时签名，尚未经过 Apple 公证，更新后系统可能要求重新授权。
 2. 进入 **Settings → Connection**。选择 **Pilot · Vision & voice**，分别配置视觉模型和语音服务。看屏需要模型支持图片和工具调用。也可以关闭语音，只用文字输入。使用 OpenAI 官方 API 时，选择 **OpenAI-compatible API**，基础地址填 `https://api.openai.com/v1`，输入自己的 API 密钥和可用的视觉模型 ID，点击 **Save changes**。在 **Preferences → Interface language** 可切换简体中文。
 3. 进入 **Permissions**，按需允许屏幕录制和辅助功能，再点 **Recheck**。前者用于看屏，后者用于键鼠操作。只有使用语音时才需要麦克风。
 4. 在悬浮栏开启 **Vision**。**Preview** 只显示计划，切到 **Control** 才会执行。试着输入「打开计算器，计算 37 × 16」，检查结果是否为 **592**。
@@ -255,7 +267,7 @@ curl -fsS -H "Origin: $base" -H 'Content-Type: application/json' \
       <img src="https://cdn.simpleicons.org/apple/808890" width="36" height="36" alt=""><br>
       <strong>macOS</strong><br>
       <sub>✓ 已发布</sub><br>
-      <a href="artifacts/anydive-macos-arm64/">Apple 芯片版安装包</a>
+      <a href="https://github.com/jd-opensource/AnyDive/releases/download/macos-v0.1.0-preview.5/AnyDive-mac-arm64.dmg">Apple 芯片版安装包</a>
     </td>
     <td align="center" width="25%">
       <img src="https://cdn.jsdelivr.net/gh/devicons/devicon@v2.17.0/icons/android/android-original.svg" width="36" height="36" alt=""><br>
@@ -267,7 +279,7 @@ curl -fsS -H "Origin: $base" -H 'Content-Type: application/json' \
       <img src="https://cdn.jsdelivr.net/gh/devicons/devicon@v2.17.0/icons/windows11/windows11-original.svg" width="36" height="36" alt=""><br>
       <strong>Windows</strong><br>
       <sub>预览版已发布</sub><br>
-      <a href="https://github.com/jd-opensource/AnyDive/releases/tag/windows-v0.1.0-preview.2">Windows 11 x64 预览版</a>
+      <a href="https://github.com/jd-opensource/AnyDive/releases/tag/windows-v0.1.0-preview.4">Windows 11 x64 预览版</a>
     </td>
     <td align="center" width="25%">
       <img src="https://cdn.jsdelivr.net/gh/devicons/devicon@v2.17.0/icons/linux/linux-original.svg" width="36" height="36" alt=""><br>
@@ -320,9 +332,9 @@ curl -fsS -H "Origin: $base" -H 'Content-Type: application/json' \
 
 *贡献者按姓氏的英文字母顺序排列。*
 
-Wenzheng Chang<sup>1,5</sup>、Shuai Dong<sup>1,2,3</sup>、Caoyuan Ma<sup>1,7</sup>、Wenqi Shao<sup>1</sup>（Lead）、Haiyuan Wan<sup>1,4</sup>、Jiaqi Wang<sup>1</sup>、Xuehui Wang<sup>1</sup>、Taiqiang Wu<sup>1,4</sup>、Ji Zhao<sup>1,2,6</sup>、Yongfu Zhu<sup>1</sup>
+Wenzheng Chang<sup>1,5</sup>、Shuai Dong<sup>1,2,3</sup>、Caoyuan Ma<sup>1,7</sup>、Wenqi Shao<sup>1</sup>（Lead）、Haiyuan Wan<sup>1,4</sup>、Jiaqi Wang<sup>1</sup>、Xuehui Wang<sup>1</sup>、Taiqiang Wu<sup>1,8</sup>、Ji Zhao<sup>1,2,6</sup>、Yongfu Zhu<sup>1</sup>
 
-<sup>1</sup> 京东 · <sup>2</sup> 上海创智学院 · <sup>3</sup> 复旦大学 · <sup>4</sup> 清华大学 · <sup>5</sup> 上海交通大学 · <sup>6</sup> 中国科学技术大学 · <sup>7</sup> 东京大学
+<sup>1</sup> 京东 · <sup>2</sup> 上海创智学院 · <sup>3</sup> 复旦大学 · <sup>4</sup> 清华大学 · <sup>5</sup> 上海交通大学 · <sup>6</sup> 中国科学技术大学 · <sup>7</sup> 东京大学 · <sup>8</sup> 香港大学
 
 通讯邮箱：weqish@gmail.com（Wenqi Shao）
 
@@ -333,10 +345,10 @@ Wenzheng Chang<sup>1,5</sup>、Shuai Dong<sup>1,2,3</sup>、Caoyuan Ma<sup>1,7</
   <tr>
     <td align="center"><a href="https://github.com/XD111ds"><img src="https://github.com/XD111ds.png?size=128" width="64" height="64" alt="XD111ds"><br><sub><b>XD111ds</b></sub></a></td>
     <td align="center"><a href="https://github.com/AmberHeart"><img src="https://github.com/AmberHeart.png?size=128" width="64" height="64" alt="AmberHeart"><br><sub><b>AmberHeart</b></sub></a></td>
-    <td align="center"><a href="https://github.com/Miles629"><img src="https://github.com/Miles629.png?size=128" width="64" height="64" alt="Miles629"><br><sub><b>Miles629</b></sub></a></td>
     <td align="center"><a href="https://github.com/haiyuanwan"><img src="https://github.com/haiyuanwan.png?size=128" width="64" height="64" alt="haiyuanwan"><br><sub><b>haiyuanwan</b></sub></a></td>
-    <td align="center"><a href="https://github.com/Nommie00"><img src="https://github.com/Nommie00.png?size=128" width="64" height="64" alt="Nommie00"><br><sub><b>Nommie00</b></sub></a></td>
+    <td align="center"><a href="https://github.com/Miles629"><img src="https://github.com/Miles629.png?size=128" width="64" height="64" alt="Miles629"><br><sub><b>Miles629</b></sub></a></td>
     <td align="center"><a href="https://github.com/JjjjjZzz"><img src="https://github.com/JjjjjZzz.png?size=128" width="64" height="64" alt="JjjjjZzz"><br><sub><b>JjjjjZzz</b></sub></a></td>
+    <td align="center"><a href="https://github.com/Nommie00"><img src="https://github.com/Nommie00.png?size=128" width="64" height="64" alt="Nommie00"><br><sub><b>Nommie00</b></sub></a></td>
     <td align="center"><a href="https://github.com/wqshao126"><img src="https://github.com/wqshao126.png?size=128" width="64" height="64" alt="wqshao126"><br><sub><b>wqshao126</b></sub></a></td>
     <td align="center"><a href="https://github.com/huiserwang"><img src="https://github.com/huiserwang.png?size=128" width="64" height="64" alt="huiserwang"><br><sub><b>huiserwang</b></sub></a></td>
   </tr>

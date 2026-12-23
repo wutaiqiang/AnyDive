@@ -6,13 +6,15 @@
 
 **先用测试账号。** 默认只读。开启「允许自动操作手机」后，系统可以跨应用点击、滑动、编辑和提交内容。普通导航优先使用最新截图中的坐标，页面切换时可能点偏。明确要求发送或持续自动回复后，普通消息可直接发出，可能覆盖已有草稿。停止共享无法撤回已执行的操作。
 
+**从 0.1.15 升级。** 官方预览包可以直接覆盖安装。请先停止共享，关闭旧后端，再按下文在新目录安装 0.1.16 的依赖、编译画面识别组件并重新配对。语音分段、收件人核对、草稿保护和短暂黑屏恢复需要配套的客户端和后端。
+
 ## 1. 准备 Mac
 
-使用 Python 3.11+、包含 Swift 编译器的 Xcode 命令行工具，以及支持 `req -addext` 的 OpenSSL。Mac 和手机需连接同一可信局域网。首次使用预览版时，先获取与 APK 配套的后端源码。
+使用 Python 3.11+、包含 Swift 编译器的 Xcode 命令行工具，以及支持 `req -addext` 的 OpenSSL。Mac 和手机需连接同一可信局域网。请获取与 APK 配套的后端源码。
 
 ```sh
-GIT_LFS_SKIP_SMUDGE=1 git clone --depth 1 --branch android-v0.1.15-preview.1 https://github.com/jd-opensource/AnyDive.git AnyDive-Phone
-cd AnyDive-Phone
+GIT_LFS_SKIP_SMUDGE=1 git clone --depth 1 --branch android-v0.1.16-preview.1 https://github.com/jd-opensource/AnyDive.git AnyDive-Phone-0.1.16
+cd AnyDive-Phone-0.1.16
 ```
 
 在仓库根目录运行以下命令。
@@ -30,7 +32,7 @@ make phone-vision
 
 ## 2. 安装 Android 客户端
 
-从 [Android 0.1.15 预览版 1](https://github.com/jd-opensource/AnyDive/releases/tag/android-v0.1.15-preview.1) 下载 `AnyDive-0.1.15-android.apk` 和 `SHA256SUMS.txt`。在 Mac 上将两个文件放到同一目录，在该目录执行 `shasum -a 256 -c SHA256SUMS.txt`。看到 `OK` 后，将 APK 传到测试手机并安装。
+从 [Android 0.1.16 预览版 1](https://github.com/jd-opensource/AnyDive/releases/tag/android-v0.1.16-preview.1) 下载 `AnyDive-0.1.16-android.apk` 和 `SHA256SUMS.txt`。在 Mac 上将两个文件放到同一目录，在该目录执行 `shasum -a 256 -c SHA256SUMS.txt`。看到 `OK` 后，将 APK 传到测试手机并安装。
 
 包名为 `app.anydive.phone`，与 AndroidWorld 客户端相互独立。若已安装同包名的本地测试版，因签名不同无法直接覆盖。请先备份所需数据，再卸载测试版，安装预览版并重新配对。
 
@@ -43,7 +45,7 @@ make phone-vision
 make phone-apk
 ```
 
-构建过程运行输入保护测试，生成并校验本地测试签名。测试包位于 `mobile_anydive/android_native/.build/AnyDive-Phone.apk`。可通过 `ANDROID_PLATFORM`、`ANDROID_BUILD_TOOLS` 指定其他已安装的兼容 SDK 版本。
+构建过程会测试输入保护、画面可见性和语音反馈，再生成并校验本地测试签名。测试包位于 `mobile_anydive/android_native/.build/AnyDive-Phone.apk`。可通过 `ANDROID_PLATFORM`、`ANDROID_BUILD_TOOLS` 指定其他已安装的兼容 SDK 版本。
 
 维护者发布时，将 `ANYDIVE_ANDROID_KEYSTORE` 指向仓库外的发行密钥库（别名 `anydive-phone`），运行 `make phone-release` 并按提示输入密码。仅上传 `mobile_anydive/android_native/.build/release/` 内本次生成的 APK 和 `SHA256SUMS.txt`。请勿上传密钥库、密码或本地测试包。
 
@@ -64,7 +66,11 @@ make phone ARGS="--host 192.168.1.20 --port 8877"
 
 ## 语音与画面
 
-说「点第二个」时，Realtime 会结合语音和最近的画面判断你指的是哪个选项。转写文字只用于显示字幕。开启「近似双工」后，控制器可以提前规划下一步，等 Realtime 返回完整指令后再决定是否执行。
+说「点第二个」时，Realtime 会结合语音和最近的画面判断你指的是哪个选项。开启「近似双工」后，控制器可以提前规划下一步。
+
+在持续会话中，控制器会用转写文字核对短暂停顿前后的指令和收件人。如果空白语音片段打断了上一条指令，Mac 可能额外请求一次模型来判断上一段是否为完整指令。恢复的私聊请求需要核对收件人，发送前还需确认。
+
+切换页面时如果共享画面短暂变黑，手机会暂停发送画面和音频，黑屏前的待执行动作随即失效。两秒内恢复时，控制器会使用新画面。持续黑屏会结束共享，需要手动重新开始。
 
 重新开口时，手机如何处理当前任务，取决于会话设置。
 
@@ -79,6 +85,8 @@ make phone ARGS="--host 192.168.1.20 --port 8877"
 ## 消息和持续监控
 
 - 「只写草稿，不要发」用于起草。「发送前让我确认」会要求在原对话画面 90 秒内单独说或输入「确认发送」。确认前不要切换对话。
+- 如果语音指令指定了微信私聊，或识别出的收件人有歧义，请在 60 秒内说或输入「收件人是」加完整姓名。候选人只来自当前共享画面。选择候选人后仍需核对草稿。
+- 按语音指令给指定联系人或群聊写消息时，如果无法确认输入框为空，手机会保留原草稿并暂停写入。确实要覆盖时，请把「替换原草稿，」放在指令开头。
 - 持续会话可用「持续监控当前画面，有变化只提醒我」。如明确要求自动回复，模型可根据可见对话拟稿并发送。不要让其他人或视频中的声音代你发出语音指令。
 - 登录、支付、授权等敏感操作请自行处理。
 

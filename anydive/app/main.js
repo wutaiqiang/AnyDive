@@ -40,7 +40,7 @@ const playback = new (require("./narration-playback").NarrationPlayback)(
 const narrator = new (require("./narrator").Narrator)(
   undefined,
   process.platform,
-  process.platform === "darwin"
+  ["darwin", "win32"].includes(process.platform)
     ? (audio, signal) => playback.play(audio, signal)
     : undefined,
 );
@@ -98,6 +98,8 @@ const {
   Vercel,
   CustomGateway,
   WindowsGateway,
+  WindowsVercel,
+  WindowsResponses,
   OpenAIResponses,
   gatewayModels,
 } = require("./vercel");
@@ -156,7 +158,20 @@ const { language, translate } = require("./i18n");
 let locale = "en";
 const tr = (text, values) => translate(locale, text, values);
 let visibility;
-const provider = () => config.provider || availableKey(config) || "chatgpt";
+const windowsProviders = [
+  "deepseek",
+  "custom",
+  "api",
+  "gemini",
+  "routerlive",
+  "openrouter",
+  "vercel",
+];
+const supported = (id) => !windows || windowsProviders.includes(id);
+const provider = () => {
+  const id = config.provider || availableKey(config);
+  return windows ? (supported(id) ? id : "deepseek") : id || "chatgpt";
+};
 let auth;
 async function account(login) {
   auth?.close("Sign-in cancelled.");
@@ -199,7 +214,8 @@ async function account(login) {
     if (auth === client) auth = null;
   }
 }
-ipcMain.handle("account", (_, login) => account(login));
+if (process.platform !== "win32")
+  ipcMain.handle("account", (_, login) => account(login));
 const { Capture } = require("./pilot/capture");
 const { LiveCaptions } = require("./live-captions");
 const { SystemSpeechGate } = require("./system-speech");
@@ -221,11 +237,13 @@ const linux = process.platform === "linux";
 const driver = linux ? require("./linux").linux() : require("./native");
 if (driver.hypr) app.commandLine.appendSwitch("ozone-platform", "x11");
 const { ControlHistory } = require("./control-history");
-const { openingClause } = require("./voice-prefix");
 const { replyKind, spokenReply, speechCommand } = require("./interaction");
 let journal;
 const mac = process.platform === "darwin";
+const openingClause = mac ? require("./voice-prefix").openingClause : null;
 const windows = process.platform === "win32";
+const windowsBeta =
+  windows && !app.isPackaged && process.argv.includes("--windows-beta");
 const supportsPilot = mac || windows;
 const {
   WindowScope,
@@ -234,11 +252,6 @@ const {
 } = require("./windows/scope");
 const scope = windows ? new WindowScope(screen, desktopCapturer) : null;
 const scoped = () => !!scope?.target;
-const {
-  requestedApp,
-  shortcutTarget,
-  activateApp,
-} = require("./windows/launch");
 let bar,
   overlay,
   tray,
@@ -456,8 +469,9 @@ function disposeVoiceWarmup() {
   cachedVad = null;
   if (vad) void vad.close();
 }
+let questionId = 0;
 const questions = new (require("./questions").Questions)((prompt) => {
-  ui("question", prompt);
+  ui("question", prompt ? { ...prompt, id: ++questionId } : null);
   if (prompt) {
     visibility?.restore();
     status("");
@@ -543,7 +557,7 @@ function armBargeIn() {
 }
 function readReply(text) {
   if (
-    !mac ||
+    !supportsPilot ||
     !voice ||
     !dictation ||
     !config.speakReplies ||
@@ -774,14 +788,21 @@ async function answerQuestion(input) {
     )
   )
     return stop();
-  await release();
+  try {
+    if (scoped()) await activateScope(epoch);
+    else await release();
+  } catch (e) {
+    if (questions.pending === pending && !pauseWindowsTask(e.message))
+      stop(e.message);
+    return;
+  }
   if (questions.pending !== pending) return;
   taskStatus?.start();
   questions.answer(input);
 }
 ipcMain.on("narrationState", (event, value) => {
   if (
-    mac &&
+    supportsPilot &&
     event.sender === bar?.webContents &&
     event.senderFrame === bar.webContents.mainFrame
   )
@@ -800,7 +821,7 @@ const keys = visionKeys(safeStorage);
 const windowsGateway = () =>
   windows && provider() === "custom" && !officialOpenAI();
 function speechSource(prefs) {
-  if (mac && prefs.provider === "deepseek") return "deepseekVoice";
+  if (supportsPilot && prefs.provider === "deepseek") return "deepseekVoice";
   return prefs.provider === "custom"
     ? realtimeCredential(
         process.platform,
@@ -811,13 +832,19 @@ function speechSource(prefs) {
 }
 function configuredSpeech(prefs) {
   const voice = voicePreferences(prefs);
-  if (mac && prefs.provider === "deepseek") {
+  if (supportsPilot && prefs.provider === "deepseek") {
     voice.realtimeSpeech = prefs.deepseekRealtime === true;
-    voice.speechModel = prefs.appleSpeech
-      ? "Apple Speech"
-      : deepSeekSpeechModel(prefs.deepseekSpeechModel ?? voice.speechModel);
+    voice.speechModel =
+      mac && prefs.appleSpeech
+        ? "Apple Speech"
+        : deepSeekSpeechModel(prefs.deepseekSpeechModel ?? voice.speechModel);
   }
-  if (windows && !prefs.speechModel && !prefs.qwen)
+  if (
+    windows &&
+    prefs.provider !== "deepseek" &&
+    !prefs.speechModel &&
+    !prefs.qwen
+  )
     voice.speechModel = speechModel(prefs.models?.api);
   return voice;
 }
@@ -825,7 +852,7 @@ function preloadKey() {
   if (usingPilot() && officialOpenAI()) void keys.read(config).catch(() => {});
 }
 const activeVision = () => routes.currentVision(config);
-const pilotProfile = () => mac && provider() === "deepseek";
+const pilotProfile = () => supportsPilot && provider() === "deepseek";
 const gatewayTask = () => pilotProfile() && activeVision().host === "gateway";
 const selectedGatewayModel = () =>
   gatewayTask()
@@ -862,7 +889,7 @@ const visionProvider = () =>
     : windowsGateway()
       ? "Custom gateway"
       : provider() === "deepseek"
-        ? mac
+        ? supportsPilot
           ? routes.recipient(activeVision())
           : "DeepSeek"
         : null;
@@ -872,17 +899,17 @@ const visionEnabled = () => {
   const recipient = visionProvider();
   return !!recipient && (windows || config.autoVisionProvider === recipient);
 };
-const visualInput = () => scoped() || visionEnabled();
+const visualInput = () => windows || scoped() || visionEnabled();
 const autonomous = () => pointerMode(config.pointerMode) === "autonomous";
 // Unlike epoch (explicit cancellation), a new display revision only invalidates
 // the coordinates of a frame. The next model turn keeps the original task.
 let displayRevision = 0;
 const usingPilot = () =>
   supportsPilot &&
-  (provider() === "custom" || (mac && provider() === "deepseek")) &&
+  (provider() === "custom" || (supportsPilot && provider() === "deepseek")) &&
   visionEnabled();
 function visionSettings() {
-  const enabled = visionEnabled();
+  const enabled = windows || visionEnabled();
   return {
     visionProvider: visionProvider(),
     visionEnabled: enabled,
@@ -941,15 +968,6 @@ function checkBar(event) {
   if (busy || voice || reviewing()) throw Error("Unavailable");
 }
 if (windows) {
-  ipcMain.handle("windows:apps", (event) => {
-    checkBar(event);
-    return [...new Set(installed.names.values())]
-      .flatMap(
-        (entry) =>
-          entry?.names.filter((name) => installed.find(name) === entry) || [],
-      )
-      .sort((a, b) => a.localeCompare(b));
-  });
   ipcMain.handle("windows:list", (event) => {
     checkBar(event);
     return scope.list();
@@ -991,15 +1009,23 @@ function openGuide(name) {
   const root = app.isPackaged ? process.resourcesPath : app.getAppPath();
   return shell.openPath(path.join(root, "docs", name));
 }
-const permissionState = () =>
-  permissions(process.platform, systemPreferences, driver.hypr);
+function permissionState() {
+  const state = permissions(process.platform, systemPreferences, driver.hypr);
+  // A non-interactive session may still provide thumbnails. Check desktop input separately.
+  if (windows && !driver.inputAvailable()) {
+    state.input = "restricted";
+    state.detail =
+      "Windows desktop input is unavailable. Return to the desktop and try again.";
+  }
+  return state;
+}
 ipcMain.handle("pointerMode", (_, mode) => {
   if (mode !== pointerMode(mode)) throw Error("Unknown pointer tolerance.");
   const next = { ...config, pointerMode: mode };
   fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
   config = next;
 });
-const previewing = () => config.dryRun !== false;
+const previewing = () => !windows && config.dryRun !== false;
 ipcMain.handle("interfaceLanguage", (_, value) => {
   if (value !== "en" && value !== "zh-Hans")
     throw Error("Unsupported interface language.");
@@ -1011,26 +1037,25 @@ ipcMain.handle("interfaceLanguage", (_, value) => {
     updateTrayMenu();
   }
 });
-ipcMain.handle("dryRun", (event, enabled) => {
-  if (
-    typeof enabled !== "boolean" ||
-    !bar ||
-    bar.isDestroyed() ||
-    event.sender !== bar.webContents ||
-    event.senderFrame !== bar.webContents.mainFrame
-  )
-    throw Error("Invalid preview preference.");
-  stop();
-  const next = { ...config, dryRun: enabled };
-  fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
-  config = next;
-});
+if (!windows)
+  ipcMain.handle("dryRun", (event, enabled) => {
+    checkBarSender(event);
+    if (typeof enabled !== "boolean")
+      throw Error("Invalid preview preference.");
+    stop();
+    const next = { ...config, dryRun: enabled };
+    fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
+    config = next;
+  });
 const replyControl = () =>
   Boolean(
-    mac && speechSource(config) && configuredSpeech(config).realtimeSpeech,
+    supportsPilot &&
+    speechSource(config) &&
+    configuredSpeech(config).realtimeSpeech,
   );
 function setTaskStatus(enabled) {
-  if (!mac || typeof enabled !== "boolean") throw Error("Unavailable");
+  if (!supportsPilot || typeof enabled !== "boolean")
+    throw Error("Unavailable");
   const next = { ...config, showTaskStatus: enabled };
   fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
   config = next;
@@ -1096,7 +1121,7 @@ function settings() {
     appleOnline: mac && config.appleOnline === true,
     appleLocale: config.appleLocale || "auto",
     speechRate: require("./mac-narration").speechRate(config.speechRate ?? 1),
-    earlyVoice: config.earlyVoice !== false,
+    earlyVoice: mac && config.earlyVoice !== false,
     version: app.getVersion(),
     selectedWindow: scope?.target?.name || "",
     dryRun: previewing(),
@@ -1104,6 +1129,7 @@ function settings() {
     pilot: pilotOptions(config.pilot),
     performance: summary(),
     provider: provider(),
+    windowsProviders: windows ? windowsProviders : undefined,
     locale,
     fallbackProvider: availableKey(config) || "gemini",
     defaults,
@@ -1150,14 +1176,17 @@ function settings() {
     languages: languageCatalog(),
     preferences: config.preferences || "",
     slow: !!config.slow,
-    shareControls: config.shareControls === true,
+    shareControls: !windows && config.shareControls === true,
     pointerMode: pointerMode(config.pointerMode),
     speed: config.speed || "",
     shortcut,
     autoListen:
-      !!config.autoListen && !(speechSource(config) && speech.realtimeSpeech),
+      !(windows && ["custom", "vercel", "deepseek"].includes(provider())) &&
+      !!config.autoListen &&
+      !(speechSource(config) && speech.realtimeSpeech),
     localVoice: !!config.localVoice,
-    onboarded: !!config.onboarded,
+    onboarded:
+      !!config.onboarded && supported(config.provider || availableKey(config)),
     platform: process.platform,
     hypr: !!driver.hypr,
     permissions: permissionState(),
@@ -1167,10 +1196,12 @@ function settings() {
 ipcMain.handle("gatewayModels", async (_, id) => {
   const [models, speech] = await Promise.all([
     id === "vercel" ? gatewayModels().catch(() => []) : [],
-    ready("whisper").then(
-      () => true,
-      () => false,
-    ),
+    windows
+      ? false
+      : ready("whisper").then(
+          () => true,
+          () => false,
+        ),
   ]);
   return { models, speech };
 });
@@ -1212,8 +1243,6 @@ ipcMain.handle("permissions", async (event, action) => {
   }
   if (action === "mic" && mac)
     await requestMicrophone(systemPreferences, openMicrophone);
-  if (action === "mic" && process.platform === "win32")
-    shell.openExternal("ms-settings:privacy-microphone");
   if (action === "help" && linux) openGuide("linux.md");
   diagnose("permissions", { ...permissionState(), action: action || "poll" });
   return permissionState();
@@ -1244,15 +1273,22 @@ function show() {
   if (!bar || bar.isDestroyed()) return;
   if (visibility) visibility.parked = false;
   if (!questions.pending && (!busy || !autonomous())) dictation?.invalidate();
-  if (!questions.pending && busy && live?.pilot && !autonomous()) {
+  if (
+    !questions.pending &&
+    busy &&
+    live?.pilot &&
+    !autonomous() &&
+    !(windows && monitor)
+  ) {
     live.interrupt();
     finish(tr("Paused · Add instructions or resume"));
   }
+  const opening = windows && !bar.isVisible();
   if (!bar.isFocused()) previous = driver.active?.();
   bar.show();
   bar.focus();
   prewarmVoice();
-  ui("focus");
+  ui("focus", opening);
 }
 async function release() {
   if (!bar || bar.isDestroyed() || !bar.isFocused()) return;
@@ -1280,6 +1316,21 @@ function clearStaleBarFocus() {
 async function activateScope(token) {
   await scope.activate();
   if (token === epoch) clearStaleBarFocus();
+}
+function pauseWindowsTask(message) {
+  if (!windows || !live?.pilot?.pending) return false;
+  dictation?.invalidate();
+  live.interrupt();
+  finish(message);
+  return true;
+}
+function hideBar() {
+  if (!windows) stop();
+  else if (voice) stop("", true);
+  else if (!live?.pilot && !suspended) stop();
+  else if (busy && !pauseWindowsTask(tr("Paused · Resume or add instructions")))
+    stop();
+  if (!bar.isDestroyed()) bar.hide();
 }
 function watchEscape() {
   if (!globalShortcut.isRegistered("Escape"))
@@ -1318,7 +1369,17 @@ function cancel() {
     overlay.webContents.send("clear");
   }
 }
-function stop(message = "") {
+let suspended;
+function clearIdleTaskTimer() {
+  clearTimeout(idleTimer);
+  idleTimer = null;
+}
+function stop(message = "", settings = false) {
+  driver.endKeyboardWatch?.();
+  suspended =
+    windows && settings
+      ? (live?.pilot?.suspendedTask(true) ?? suspended)
+      : null;
   cancelBargeIn();
   if (voice || dictation)
     diagnose("voice-stop", {
@@ -1346,6 +1407,11 @@ function stop(message = "") {
   tray?.setToolTip("AnyDive");
   globalShortcut.unregister("Escape");
   ui("reset");
+  if (windows) ui("resumable", !!suspended?.pending);
+  if (suspended?.pending) {
+    message = tr("Paused · Resume or add instructions");
+    clearIdleTaskTimer();
+  }
   status(message);
 }
 function updateTrayMenu() {
@@ -1354,10 +1420,14 @@ function updateTrayMenu() {
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: tr("Show AnyDive"), click: show },
-      ...(mac
+      ...(supportsPilot
         ? [
             {
-              label: tr("Show task status in menu bar"),
+              label: tr(
+                windows
+                  ? "Show task status in tray"
+                  : "Show task status in menu bar",
+              ),
               type: "checkbox",
               checked: config.showTaskStatus !== false,
               click: (item) => {
@@ -1369,6 +1439,10 @@ function updateTrayMenu() {
                 }
               },
             },
+          ]
+        : []),
+      ...(mac
+        ? [
             {
               label: tr("Desktop permissions…"),
               click: () => {
@@ -1390,6 +1464,7 @@ function listeningTip() {
     : tr("AnyDive · Listening");
 }
 function finish(message) {
+  driver.endKeyboardWatch?.();
   if (guard.unverified)
     message = tr("No visible change. Check the result before continuing.");
   const last = journal?.current?.events.at(-1)?.state;
@@ -1411,22 +1486,36 @@ function finish(message) {
   captions?.resume();
   taskStatus?.finish(voice, !!live?.pilot?.pending);
   status(message);
+  if (windows) ui("resumable", !!live?.pilot?.pending);
   ui("busy", false);
   if (!voice) {
     globalShortcut.unregister("Escape");
     ui("release");
-    clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => {
-      live?.close();
-      live = null;
-      taskStatus?.finish();
-    }, 90000);
+    clearIdleTaskTimer();
   }
 }
 const cursor = () =>
   driver.hypr ? driver.cursor() : screen.getCursorScreenPoint();
-const takeover = () => inputReason(driver, !autonomous() && bar.isFocused());
+// Chromium can retain local focus when another Windows app has the foreground.
+// Use the same check when yielding to the user and when clearing a click target.
+function barFocused() {
+  if (windows)
+    return driver.isForeground(bar.getNativeWindowHandle()) ?? bar.isFocused();
+  return bar.isFocused();
+}
+const takeover = () =>
+  inputReason(driver, (windows || !autonomous()) && barFocused());
 let monitor, waitingInput;
+// During inference the bar owns its own keystrokes. Once the user has
+// focused it, never let a late plan run against another foreground window.
+function editingCommand() {
+  if (!windows || !live?.pilot || !waitingInput) return false;
+  if (bar.isVisible() && barFocused()) waitingInput.editing = true;
+  return !!waitingInput.editing;
+}
+function holdingForCommand() {
+  return editingCommand() || !!waitingInput?.movementAt;
+}
 function disarm() {
   clearInterval(monitor);
   monitor = null;
@@ -1436,6 +1525,9 @@ function disarm() {
 }
 function arm() {
   disarm();
+  // A click may have temporarily moved the bar out of the way. Make the
+  // next thinking turn visible without taking focus from the target.
+  if (windows && live?.pilot) visibility?.restore();
   const mode = pointerMode(config.pointerMode);
   const moved = watchMovement(mode);
   // Carry the same click baseline into execution, even if the reply
@@ -1456,26 +1548,41 @@ function arm() {
       try {
         current = await cursor();
       } catch (e) {
-        if (id === monitor) stop(e.message);
+        if (id === monitor && !pauseWindowsTask(e.message)) stop(e.message);
         return;
       } finally {
         reading = false;
       }
       if (id !== monitor) return;
       if (bar.isDestroyed()) return disarm();
+      if (editingCommand()) {
+        if (bar.isVisible() && barFocused()) return;
+        dictation?.invalidate();
+        live.interrupt();
+        finish(tr("Paused · Add instructions or resume"));
+        return;
+      }
       if (scoped()) {
         try {
           scope.check();
         } catch (e) {
-          stop(tr(e.message));
+          if (!pauseWindowsTask(tr(e.message))) stop(tr(e.message));
           return;
         }
       }
       // Keep the original first input check clear of the submit keystroke.
-      const reason =
+      let reason =
         (clicks?.changed() && clickPause) ||
-        (performance.now() - armed >= 40 && takeover()) ||
-        (moved(current) && movementPause);
+        (performance.now() - armed >= 40 && takeover());
+      if (!reason && (waitingInput.movementAt || moved(current))) {
+        // A move toward the bar looks like desktop takeover before focus
+        // arrives. Block dispatch immediately, give focus a moment to catch up.
+        if (windows && live?.pilot) {
+          waitingInput.movementAt ??= performance.now();
+          if (performance.now() - waitingInput.movementAt < 450) return;
+        }
+        reason = movementPause;
+      }
       if (reason) {
         dictation?.invalidate();
         live?.interrupt();
@@ -1564,58 +1671,13 @@ function mark(s, bounds = scope?.target?.bounds || primary().bounds) {
     }
   }, 7000);
 }
-async function openInForeground(name, token) {
-  const entry = installed.find(name);
-  const target = shortcutTarget(entry, shell);
-  if (!target) return;
-  if (executing === token || reviewing())
-    throw Error("Paused · Another action is pending.");
-  const start = screen.getCursorScreenPoint();
-  const inspect = actionGuard({
-    mode: pointerMode(config.pointerMode),
-    point: cursor,
-    checkContext() {
-      if (token !== epoch) throw Error("Cancelled");
-    },
-    // The bar owns focus until Windows transfers it to the requested app.
-    taken: () => inputReason(driver, false),
-  });
-  const check = () => inspect(start);
-  status(tr("Open") + " · " + name);
-  const win = await activateApp(entry, target, shell, scope.api, check);
-  await check();
-  clearStaleBarFocus();
-  win.check();
-  return win;
-}
-function setLaunchTarget(pilot, win, name, submitted) {
-  win.check();
-  const bounds = screen.screenToDipRect(null, win.bounds);
-  const display = screen.getDisplayMatching(bounds);
-  const index = pilot.env.capture
-    .displays()
-    .findIndex((d) => d.id === display.id);
-  if (index < 0) throw Error("Display not available.");
-  pilot.screen = index + 1;
-  pilot.env.firstWindow = win;
-  pilot.log.push({ opened: name, foreground: true });
-  pilot.env.trace({
-    frame: "open",
-    state: "executed",
-    completed: 1,
-    requested: 1,
-    elapsed: Math.round(performance.now() - submitted),
-    model: tr("Local"),
-    commands: "open " + name,
-  });
-}
 async function openProgram(name, document) {
   if (folders.includes(name)) {
     const error = await shell.openPath(app.getPath(name));
     if (error) throw Error("Could not open the " + name + " folder.");
     return;
   }
-  await launch(installed.require(name), document, shell);
+  await launch(installed.require(name), document);
 }
 let executing;
 async function act(
@@ -1627,6 +1689,11 @@ async function act(
 ) {
   if (executing === epoch || reviewing())
     throw Error("Paused · Another action is pending.");
+  if (windows) {
+    require("./vision-desktop").validate(steps);
+    require("./windows/visual").validateWindows(steps);
+    localOnly = false;
+  }
   const token = (executing = epoch);
   const progress = { completed: 0 };
   const taskRow = journal?.current;
@@ -1960,21 +2027,35 @@ async function execute(steps, localOnly, metrics, revision, progress) {
 }
 async function approveDeletion(detail, acknowledge) {
   const token = epoch;
-  const { response } = await dialog.showMessageBox({
-    type: "warning",
-    message: tr("Confirm deletion?"),
-    detail: String(detail).slice(0, 500),
-    buttons: [tr("Cancel"), tr("Delete")],
-    defaultId: 0,
-    cancelId: 0,
-  });
-  if (response !== 1 || token !== epoch) return false;
+  if (!windows) {
+    const { response } = await dialog.showMessageBox({
+      type: "warning",
+      message: tr("Confirm deletion?"),
+      detail: String(detail).slice(0, 500),
+      buttons: [tr("Cancel"), tr("Delete")],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (response !== 1 || token !== epoch) return false;
+  }
   acknowledge?.();
   await release();
   await delay(100);
   return token === epoch;
 }
 function tracePointer(point, effect, dy) {
+  if (windowsBeta && journal?.enabled) {
+    try {
+      journal.pointer(
+        effect,
+        point,
+        screen.dipToScreenPoint(point),
+        driver.cursorPosition(),
+      );
+    } catch {
+      /* Diagnostics must never delay recovery or interrupt input. */
+    }
+  }
   const bounds = screen.getDisplayNearestPoint(point).bounds;
   mark(
     {
@@ -1987,10 +2068,9 @@ function tracePointer(point, effect, dy) {
     bounds,
   );
 }
-function windowsPilotDriver(firstWindow) {
+function windowsPilotDriver() {
   const checkPoint = (point) => {
     if (scoped()) scope.check(point);
-    firstWindow?.check(screen.dipToScreenPoint(point));
   };
   return {
     ...driver,
@@ -2053,14 +2133,17 @@ function pilotEnvironment(prepare) {
       if (mac && !systemPreferences.isTrustedAccessibilityClient(false))
         throw Error("Allow Accessibility in Settings to control apps.");
       return {
-        driver: windows ? windowsPilotDriver(this.firstWindow) : driver,
+        driver: windows ? windowsPilotDriver() : driver,
         postedMoves: mac,
         ...(mac && { progress: () => taskStatus?.update("Executing") }),
         ...(windows && {
           smoothClicks: true,
           validate: scoped() ? validateScope : undefined,
           checkTarget: scoped() ? () => scope.check() : undefined,
-          progress: (step) => ui("action", step.action),
+          progress: (step) => {
+            taskStatus?.update("Executing");
+            ui("action", step.action);
+          },
           beforePointer: (point) => visibility.park(point),
         }),
         bounds: display.bounds,
@@ -2075,7 +2158,8 @@ function pilotEnvironment(prepare) {
   };
 }
 function configured() {
-  return Boolean(config.provider || availableKey(config));
+  const id = config.provider || availableKey(config);
+  return Boolean(id && supported(id));
 }
 async function acquire(token) {
   if (live || !usingPilot() || !officialOpenAI()) return connect();
@@ -2109,7 +2193,11 @@ function connect(preparedKey) {
     !activeVision().optional
   )
     throw Error(activeVision().name + " · API key required.");
-  if (mode === "deepseek" && !key && (!mac || activeVision().host === "direct"))
+  if (
+    mode === "deepseek" &&
+    !key &&
+    (!supportsPilot || activeVision().host === "direct")
+  )
     throw Error(tr("Enter a DeepSeek key in Settings for this session."));
   if (mode === "vercel" && !key)
     throw Error(tr("Add your Vercel AI Gateway API key in Settings."));
@@ -2129,9 +2217,11 @@ function connect(preparedKey) {
     studio: LocalVision,
     minicpm: MiniCPM,
     openrouter: OpenRouter,
-    vercel: Vercel,
+    vercel: windows ? WindowsVercel : Vercel,
     custom: officialOpenAI()
-      ? OpenAIResponses
+      ? windows
+        ? WindowsResponses
+        : OpenAIResponses
       : windows
         ? WindowsGateway
         : CustomGateway,
@@ -2150,10 +2240,11 @@ function connect(preparedKey) {
     }
   }
   const client = new Client(key, {
+    visualOnly: windows,
     ...(usingPilot()
       ? {
+          askUser,
           ...(mac && {
-            askUser,
             macShortcuts: require("./mac-shortcuts").macShortcuts(shortcut),
           }),
           pilotEnv: {
@@ -2165,9 +2256,40 @@ function connect(preparedKey) {
             },
             ...((mac || windows) && { correctionLimit: 3 }),
             ...(windows && {
+              holdingForCommand,
+              recover(message) {
+                if (client !== live) return;
+                const detail = tr(redact(message, key));
+                finish(
+                  detail + " · " + tr("Paused · Resume or add instructions"),
+                );
+              },
+              foreground: () => scope.api.active(),
+              windowState: (handle) =>
+                JSON.stringify([
+                  scope.api.pid(handle),
+                  scope.api.bounds(handle),
+                ]),
+              controlHints: (display, signal, handle) =>
+                require("./windows/grounding").controlHints(
+                  path.join(
+                    app.isPackaged
+                      ? process.resourcesPath
+                      : path.join(__dirname, "../.build"),
+                    "ControlHints.exe",
+                  ),
+                  scope,
+                  display,
+                  signal,
+                  handle,
+                ),
+              beta: windowsBeta,
+              clickLoop: () =>
+                require("./windows/click-loop").clickLoop(sample),
               trace(row) {
-                if (live === client)
-                  ui("trace", require("./windows/trace").traceEntry(row, key));
+                if (live !== client) return;
+                const entry = require("./windows/trace").traceEntry(row, key);
+                ui("trace", entry);
               },
             }),
             ...(mode === "deepseek" && {
@@ -2222,11 +2344,11 @@ function connect(preparedKey) {
       // A continuous video provider can capture between tool calls. Bind its
       // plan to the observed frame, not the next background capture.
       frameRevision = capturedRevision;
-      return Client.visualDesktop
+      return windows || Client.visualDesktop
         ? guard.observePixels(frame, visualInput() && !previewing())
         : guard.observe(frame, share && config.shareControls === true);
     },
-    point: (text) => guard.point(text, config.language),
+    point: (text) => !windows && guard.point(text, config.language),
     act: (steps, localOnly, metrics) => {
       if (live !== client) throw Error("Cancelled");
       return act(
@@ -2265,7 +2387,7 @@ function connect(preparedKey) {
         cancelReplyStream();
         return;
       }
-      if (mac) readReply(message);
+      if (supportsPilot) readReply(message);
       else if (
         voice &&
         dictation &&
@@ -2312,7 +2434,8 @@ function connect(preparedKey) {
         let frame;
         try {
           frame =
-            (!Client.visualDesktop &&
+            (!windows &&
+              !Client.visualDesktop &&
               background !== true &&
               guard.takeFrame()) ||
             (await media("frame"));
@@ -2331,6 +2454,8 @@ function connect(preparedKey) {
     },
     arm,
   });
+  if (suspended && client.pilot) client.pilot.restoreTask(suspended);
+  suspended = null;
   live = client;
   return client;
 }
@@ -2399,9 +2524,10 @@ ipcMain.handle("diagnostics", async (event, action) => {
     throw error;
   }
 });
-if (mac) {
+if (supportsPilot) {
   ipcMain.handle("pilotCatalog", async (event, details) => {
     checkBar(event);
+    if (windows && details.host === "ollama") throw Error("Unavailable");
     const r = routes.resolveVision(details, true);
     const key = visionKey(r, details.key?.trim());
     if (!key && !r.optional) throw Error(r.name + " · API key required.");
@@ -2420,6 +2546,7 @@ if (mac) {
   ipcMain.handle("checkPilotVoice", async (event, d) => {
     checkBar(event);
     if (d.host === "apple") {
+      if (!mac) throw Error("Unavailable");
       if (!["auto", "zh-CN", "zh-TW", "zh-HK", "en-US"].includes(d.model))
         throw Error("Unsupported language");
       const { info, error } = require("./mac-speech").appleSpeechReadiness(
@@ -2466,9 +2593,11 @@ if (mac) {
     });
   });
 }
-ipcMain.handle("localModels", (_, id) => discover(id));
-ipcMain.handle("localSetup", () => localSetup());
-ipcMain.handle("localGuide", () => openGuide("local.md"));
+if (!windows) {
+  ipcMain.handle("localModels", (_, id) => discover(id));
+  ipcMain.handle("localSetup", () => localSetup());
+  ipcMain.handle("localGuide", () => openGuide("local.md"));
+}
 ipcMain.handle("getKey", (_, id) => {
   if (id === "deepseek")
     return shell.openExternal("https://platform.deepseek.com/api_keys");
@@ -2484,7 +2613,17 @@ ipcMain.handle("getKey", (_, id) => {
     return shell.openExternal("https://platform.openai.com/api-keys");
 });
 ipcMain.handle("save", (_, prefs) => {
+  if (
+    !supported(prefs.provider) ||
+    (windows && prefs.pilotVision?.host === "ollama")
+  )
+    throw Error("Unavailable");
   const next = saveConfig(config, prefs, safeStorage);
+  if (windows) {
+    delete next.dryRun;
+    next.shareControls = false;
+    next.earlyVoice = false;
+  }
   if (mac) next.earlyVoice = prefs.earlyVoice ?? config.earlyVoice !== false;
   const previousVoice = configuredSpeech(config);
   next.speakReplies =
@@ -2504,6 +2643,8 @@ ipcMain.handle("save", (_, prefs) => {
       typeof prefs.appleOnline === "boolean"
         ? prefs.appleOnline
         : config.appleOnline === true;
+  }
+  if (supportsPilot) {
     next.appleLocale = ["zh-CN", "zh-TW", "zh-HK", "en-US", "auto"].includes(
       prefs.appleLocale,
     )
@@ -2515,11 +2656,11 @@ ipcMain.handle("save", (_, prefs) => {
   }
   const useDeepSeekVoice =
     !next.appleSpeech &&
-    mac &&
+    supportsPilot &&
     next.provider === "deepseek" &&
     prefs.realtimeSpeech &&
     !prefs.remove;
-  const profile = mac && next.provider === "deepseek";
+  const profile = supportsPilot && next.provider === "deepseek";
   const newRoute = profile
     ? routes.resolveVision({ ...prefs.pilotVision, line: prefs.gatewayLine })
     : null;
@@ -2566,7 +2707,7 @@ ipcMain.handle("save", (_, prefs) => {
     useDeepSeekVoice && !useGateway && !custom
       ? prefs.deepseekSpeechKey?.trim() || deepSeekSpeechKey
       : "";
-  if (mac && next.provider === "deepseek") {
+  if (supportsPilot && next.provider === "deepseek") {
     next.deepseekRealtime = !!prefs.realtimeSpeech && !prefs.remove;
     next.deepseekSpeechModel = deepSeekSpeechModel(
       custom ? undefined : (prefs.speechModel ?? previousVoice.speechModel),
@@ -2622,6 +2763,22 @@ ipcMain.handle("save", (_, prefs) => {
     next.routerAudio = entry?.audio ?? prefs.model === defaults.openrouter;
     if (!next.routerAudio) next.autoListen = false;
   }
+  const sameConnection =
+    windows &&
+    !!suspended &&
+    next.provider === provider() &&
+    !prefs.remove &&
+    !prefs.key &&
+    !prefs.pilotKey &&
+    nextKey === sessionKey &&
+    nextVisionKey === otherVisionKey &&
+    nextGatewayKey === gatewaySpeechKey &&
+    (profile
+      ? routes.sameEndpoint(newRoute, activeVision()) &&
+        newRoute.model === activeVision().model
+      : next.customBaseUrl === config.customBaseUrl &&
+        next.customSecret === config.customSecret &&
+        next.models.custom === config.models?.custom);
   if (windows) delete next.autoVisionProvider;
   else if (
     next.provider !== provider() ||
@@ -2650,7 +2807,7 @@ ipcMain.handle("save", (_, prefs) => {
   sessionKey = nextKey;
   deepSeekSpeechKey = nextSpeechKey;
   gatewaySpeechKey = nextGatewayKey;
-  stop();
+  stop("", sameConnection);
   preloadKey();
   return settings();
 });
@@ -2677,11 +2834,8 @@ ipcMain.on("resize", (event, height, settings, mode) => {
   if (Object.keys(next).some((key) => next[key] !== bounds[key]))
     bar.setBounds(next);
 });
-ipcMain.on("stop", () => stop());
-ipcMain.on("hide", () => {
-  stop();
-  if (!bar.isDestroyed()) bar.hide();
-});
+ipcMain.on("stop", (_, reason) => stop("", reason === "settings"));
+ipcMain.on("hide", hideBar);
 ipcMain.on("audio", (_, bytes) => {
   if (voice && !reviewing()) {
     if (systemAudio?.running) {
@@ -2700,7 +2854,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
   const source = speechSource(config);
   const cloud = source && speech.realtimeSpeech;
   const apple =
-    cloud && source === "deepseekVoice" && config.appleSpeech === true;
+    mac && cloud && source === "deepseekVoice" && config.appleSpeech === true;
   const voiceSource = apple ? "macos" : "provider";
   diagnose("voice-start", {
     stage: "voice",
@@ -2713,8 +2867,15 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         }
       : {}),
   });
-  if (provider() === "deepseek" && !cloud) throw Error(tr("Text only"));
-  if (cloud && (automatic || voice || busy)) return;
+  if (
+    (provider() === "deepseek" ||
+      (windows && ["custom", "vercel"].includes(provider()))) &&
+    !cloud
+  )
+    throw Error(tr("Text only"));
+  // An explicit voice start is a barge-in request. Allow it while the model
+  // is thinking so the first spoken turn can interrupt the active task.
+  if (cloud && (automatic || voice)) return;
   if (
     !cloud &&
     (["studio", "ollama", "vercel", "custom"].includes(provider()) ||
@@ -2806,6 +2967,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     let captionRecorded = false;
     const model = custom?.model || speech.speechModel;
     const canOpen = () =>
+      mac &&
       client === live &&
       voice &&
       !busy &&
@@ -2853,7 +3015,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
             !info.path.endsWith(".app")
           )
             throw Error();
-          await launch({ path: info.path }, undefined, shell);
+          await launch({ path: info.path });
           result = "executed";
           if (!current()) return false;
           client.pilot.clearSpeechFrame();
@@ -2882,7 +3044,8 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       onsetFrames: () => (speechTurn.protected ? 4 : 2),
       settleMs: () => (questions.pending ? 650 : 400),
       quietFrames: () => 12,
-      ...(pilotProfile() &&
+      ...(mac &&
+      pilotProfile() &&
       config.earlyVoice !== false &&
       client.pilot &&
       !scoped() &&
@@ -2958,7 +3121,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         if (!text?.trim() || speechCommand(text)) return;
         if (shortcuts.match(text, config.language)) return;
         if (pointTarget(text, config.language)) return;
-        if (openingClause(text, true)) return;
+        if (openingClause?.(text, true)) return;
         client.pilot.speculate(text, metrics);
       },
       level(p) {
@@ -3185,13 +3348,7 @@ ipcMain.on("warm", async (event) => {
       if (!client || token !== epoch || client !== live || busy || voice)
         return;
       client.pilot.wire.warm();
-      clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => {
-        if (live === client && !busy && !voice) {
-          client.close();
-          live = null;
-        }
-      }, 90000);
+      clearIdleTaskTimer();
     } catch {}
     return;
   }
@@ -3222,8 +3379,15 @@ ipcMain.on("warm", async (event) => {
     if (/Codex CLI/.test(e.message)) ui("reconnect");
   }
 });
-ipcMain.on("command", (_, input) => {
+ipcMain.on("command", (event, input, id) => {
   if (typeof input !== "string" || !input.trim()) return;
+  if (
+    id !== undefined &&
+    (event.sender !== bar?.webContents ||
+      !questions.pending ||
+      questionId !== id)
+  )
+    return;
   dictation?.invalidate();
   if (questions.pending) return answerQuestion(input);
   return submit(input);
@@ -3236,7 +3400,8 @@ async function submit(input, voiceMetrics, earlyResult) {
     status(tr(spoken === "on" ? "Spoken replies on" : "Spoken replies off"));
     return;
   }
-  if (windows && !live?.pilot?.pending) ui("trace", null);
+  if (windows && !live?.pilot?.pending && !suspended?.pending)
+    ui("trace", null);
   const submitted = performance.now();
   taskStartedAt = submitted;
   const visual = visualInput();
@@ -3248,10 +3413,7 @@ async function submit(input, voiceMetrics, earlyResult) {
     visual,
     preview: previewing(),
   });
-  const local =
-    (!visual || (windows && !scoped() && !live?.pilot?.pending)) &&
-    shortcuts.match(input, config.language);
-  const step = !visual || local?.action === "open" ? local : null;
+  const step = !visual && shortcuts.match(input, config.language);
   const target = !visual && !step && pointTarget(input, config.language);
   if (!step && !configured() && !target) {
     ui("setup", input);
@@ -3260,18 +3422,7 @@ async function submit(input, voiceMetrics, earlyResult) {
   if (live?.pilot && !busy && !live.pilot.run) cancel();
   else if (live) live.interrupt({ preserveSpeech: !!voiceMetrics });
   else cancel();
-  if (journal && pilotProfile() && !earlyResult) {
-    const row = journal.start(
-      input,
-      activeVision().model,
-      voiceMetrics ? "voice" : "text",
-      "",
-      voiceMetrics
-        ? config.customPilotVoice?.model || configuredSpeech(config).speechModel
-        : "",
-    );
-    journal.voice(row, input, voiceMetrics);
-  }
+  driver.beginKeyboardWatch?.();
   watchEscape();
   clearTimeout(idleTimer);
   const token = epoch;
@@ -3281,27 +3432,32 @@ async function submit(input, voiceMetrics, earlyResult) {
   taskStatus?.start(step ? "Executing" : "Working");
   ui("busy", true);
   try {
-    let win, name;
+    if (
+      journal &&
+      (pilotProfile() || (windows && usingPilot())) &&
+      !earlyResult
+    ) {
+      const row = journal.start(
+        input,
+        pilotProfile()
+          ? activeVision().model
+          : modelSettings(config)[provider()],
+        voiceMetrics ? "voice" : "text",
+        apiKey() || "",
+        voiceMetrics
+          ? config.customPilotVoice?.model ||
+              configuredSpeech(config).speechModel
+          : "",
+      );
+      journal.voice(row, input, voiceMetrics);
+    }
     if (scoped()) {
       checkScope();
       if (voiceMetrics) scope.check();
       else await activateScope(token);
-    } else {
-      // Transfer focus while the bar still owns the foreground. Restoring
-      // the previous app first can cause Windows to refuse the next switch.
-      if (windows && !previewing() && !live?.pilot?.pending) {
-        name =
-          step?.action === "open"
-            ? step.text
-            : usingPilot() && requestedApp(input, config.language);
-        if (name && !folders.includes(name))
-          win = await openInForeground(name, token);
-      }
-      if (!win && token === epoch) await release();
-    }
+    } else if (token === epoch) await release();
     if (token !== epoch) return;
     if (step) {
-      if (win) return finish(tr("Opened") + " · " + step.text);
       if (!["label", "open", "record"].includes(step.action)) await delay(35);
       if (token !== epoch) return;
       const result = await act([step], true);
@@ -3328,9 +3484,6 @@ async function submit(input, voiceMetrics, earlyResult) {
       const client = await acquire(token);
       if (!client || token !== epoch || live !== client) return;
       if (client.pilot) {
-        if (windows && !client.pilot.pending)
-          client.pilot.env.firstWindow = null;
-        if (win) setLaunchTarget(client.pilot, win, name, submitted);
         client.pilot.env.voiceMetrics = voiceMetrics;
         client.pilot.env.submitted = submitted;
         client.pilot.env.clientWait = performance.now() - loading;
@@ -3343,7 +3496,10 @@ async function submit(input, voiceMetrics, earlyResult) {
     }
   } catch (e) {
     diagnosticError("model", e, { stage: "model", provider: provider() });
-    if (token === epoch) stop(tr(redact(e.message)));
+    if (token === epoch) {
+      const message = tr(redact(e.message));
+      if (!pauseWindowsTask(message)) stop(message);
+    }
   }
 }
 function windowFor(file, options) {
@@ -3544,9 +3700,10 @@ else
       revision: buildInfo.revision,
       version: app.getVersion(),
     });
-    await refresh().catch(() =>
-      console.warn("Application discovery unavailable"),
-    );
+    if (!windows)
+      await refresh().catch(() =>
+        console.warn("Application discovery unavailable"),
+      );
 
     configPath = path.join(app.getPath("userData"), "preferences.json");
     if (fs.existsSync(configPath)) {
@@ -3557,7 +3714,24 @@ else
         console.warn("Could not read preferences. Using defaults.");
       }
     }
-    if (mac)
+    if (windows) delete config.dryRun;
+    // Do not auto-connect an imported local-service or Apple speech profile.
+    if (
+      windows &&
+      (config.pilotVision?.host === "ollama" ||
+        config.appleSpeech ||
+        (config.provider && !supported(config.provider)))
+    ) {
+      config = {
+        ...config,
+        onboarded: false,
+        autoListen: false,
+        pilotVision: undefined,
+        appleSpeech: false,
+        deepseekRealtime: false,
+      };
+    }
+    if (supportsPilot)
       journal = new ControlHistory(
         path.join(app.getPath("userData"), "control-history.bin"),
         safeStorage,
@@ -3603,17 +3777,24 @@ else
       ...(mac ? { type: "panel" } : {}),
     });
     if (windows) bar.setContentProtection(true);
-    visibility = new Visibility(bar);
+    visibility = new Visibility(bar, barFocused);
     position(compact.height);
     if (process.platform === "win32")
       stopActiveWatch = watchActiveWindow(bar, () => {
         previous = driver.active();
       });
     const toggle = () => {
-      if (bar.isFocused()) {
-        stop();
-        bar.hide();
-      } else show();
+      if (
+        windows &&
+        (busy ||
+          live?.pilot?.pending ||
+          suspended?.pending ||
+          questions.pending)
+      ) {
+        // Repeated activation while composing must never cancel a task.
+        show();
+      } else if (barFocused()) hideBar();
+      else show();
     };
     shortcut = globalShortcut.register("Control+Space", toggle)
       ? "Ctrl + Space"
@@ -3626,9 +3807,19 @@ else
         .resize({ width: 18, height: 18 }),
     );
     tray.setToolTip("AnyDive");
-    if (mac) {
+    if (supportsPilot) {
       const { TaskStatus } = require("./task-status");
-      taskStatus = new TaskStatus(tray, tr, config.showTaskStatus !== false);
+      taskStatus = new TaskStatus(
+        windows
+          ? {
+              isDestroyed: () => tray.isDestroyed(),
+              setTitle: (title) =>
+                tray.setToolTip(title ? "AnyDive · " + title : "AnyDive"),
+            }
+          : tray,
+        tr,
+        config.showTaskStatus !== false,
+      );
     }
     updateTrayMenu();
     // macOS opens the native context menu. Focusing the bar would interrupt a task.
@@ -3662,10 +3853,10 @@ else
   });
 let savingHistory = false;
 app.on("before-quit", (event) => {
-  if (!journal?.durable || !journal.rows.length || savingHistory) return;
+  if (savingHistory || !journal?.durable || !journal.rows.length) return;
   event.preventDefault();
   savingHistory = true;
-  journal.finish("interrupted");
+  journal?.finish("interrupted");
   Promise.race([journal.flush(), delay(1200)]).finally(() => app.quit());
 });
 app.on("will-quit", () => {

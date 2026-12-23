@@ -48,7 +48,7 @@ function readOnly(text) {
 function resume(text) {
   return (
     typeof text === "string" &&
-    /^(?:继续(?:吧|啊|刚才的任务)?|接着做|continue|resume|go on)[。.!！?？]*$/iu.test(
+    /^(?:继续(?:吧|啊|执行|任务|刚才的任务)?|接着做|continue(?: task)?|resume|go on)[。.!！?？]*$/iu.test(
       text.trim(),
     )
   );

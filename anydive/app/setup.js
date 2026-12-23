@@ -48,21 +48,22 @@ const selected = () => $("provider").value;
 const modelId = () =>
   $("model").hidden ? $("modelList").value : $("model").value.trim();
 const chatWhisper = () => selected() === "chatgpt" && $("localVoice").checked;
-const deepSeekMac = () =>
-  selected() === "deepseek" && prefs?.platform === "darwin";
+const pilotProfile = () =>
+  selected() === "deepseek" && ["win32", "darwin"].includes(prefs?.platform);
 const cloudAvailable = () =>
-  deepSeekMac() ||
+  pilotProfile() ||
   (selected() === "custom" &&
     !!realtimeCredential(prefs?.platform, customRoot, prefs?.credentials.api));
-const appleSpeech = () => deepSeekMac() && $("voiceHost").value === "apple";
+const appleSpeech = () => pilotProfile() && $("voiceHost").value === "apple";
 const realtimeSpeech = () =>
-  deepSeekMac()
+  pilotProfile()
     ? $("voiceHost").value !== "off"
     : cloudAvailable() && $("realtimeSpeech").checked;
 const usesWhisper = () =>
-  chatWhisper() ||
-  (!realtimeSpeech() &&
-    ["studio", "ollama", "vercel", "custom"].includes(selected()));
+  prefs?.platform !== "win32" &&
+  (chatWhisper() ||
+    (!realtimeSpeech() &&
+      ["studio", "ollama", "vercel", "custom"].includes(selected())));
 const languageEntry = () =>
   prefs.languages.find(({ id }) => id === $("language").value);
 const speechBlocked = () => usesWhisper() && languageEntry()?.whisper === false;
@@ -154,7 +155,11 @@ function displayModel(provider, id) {
     (id || tr("Automatic model"));
 }
 function buttons() {
-  const next = first && page !== "Permissions" && selected() !== "deepseek";
+  const next =
+    prefs.platform !== "win32" &&
+    first &&
+    page !== "Permissions" &&
+    selected() !== "deepseek";
   $("save").textContent = next
     ? tr("Continue")
     : first && canSpeak()
@@ -268,16 +273,16 @@ $("realtimeSpeech").onchange = () => {
   refreshVoice();
 };
 const gatewaySelected = () =>
-  deepSeekMac() && $("voiceHost").value === "gateway";
+  pilotProfile() && $("voiceHost").value === "gateway";
 const useGatewayTask = () =>
-  deepSeekMac() && $("visionHost").value === "gateway";
+  pilotProfile() && $("visionHost").value === "gateway";
 const needsGateway = () => useGatewayTask() || gatewaySelected();
 const pilotZh = () => uiLanguage.startsWith("zh");
 const visionHost = () => $("visionHost").value;
 const customSpeech = () =>
-  deepSeekMac() && $("voiceHost").value === "compatible";
+  pilotProfile() && $("voiceHost").value === "compatible";
 const isOtherVision = () =>
-  deepSeekMac() && !["gateway", "direct", "ollama"].includes(visionHost());
+  pilotProfile() && !["gateway", "direct", "ollama"].includes(visionHost());
 const pilotID = () =>
   $("visionChoice").value === "*"
     ? $("visionManual").value.trim()
@@ -445,7 +450,7 @@ async function loadPilotCatalog(selected) {
               : "key",
         ).value.trim();
     const list = await anydive.invoke("pilotCatalog", { ...details, key });
-    if (version !== catalogVersion || !deepSeekMac()) return;
+    if (version !== catalogVersion || !pilotProfile()) return;
     populatePilotCatalog(list, selected);
     renderPilotModels();
     target.textContent =
@@ -720,6 +725,7 @@ function renderPilotModels() {
     $("earlyRow").hidden =
     $("pilotRead").hidden =
       !realtimeSpeech();
+  if (prefs.platform === "win32") $("earlyRow").hidden = true;
   $("earlyLabel").textContent = zh
     ? "控制模式下，听清首句就打开浏览器、日历、备忘录或计算器"
     : "Open a browser, Calendar, Notes or Calculator on a clear first clause in Control mode";
@@ -728,6 +734,8 @@ function renderPilotModels() {
       ? "语音、提前执行与朗读"
       : "Voice, early actions & playback"
     : tr("Command language");
+  if (prefs.platform === "win32" && realtimeSpeech())
+    $("pilotExtrasLabel").textContent = zh ? "语音与朗读" : "Voice & playback";
   const shared = useGatewayTask() && gatewaySelected();
   $("gatewayKeyLabel").textContent = zh
     ? "OhMyGPT 密钥" + (shared ? " · 语音与视觉共用" : "")
@@ -806,7 +814,7 @@ for (const id of [
   "key",
 ])
   $(id).addEventListener("input", () => {
-    if (!deepSeekMac()) return;
+    if (!pilotProfile()) return;
     if (id === "visionBase") {
       $("pilotKey").value = "";
       $("visionManual").value = "";
@@ -829,8 +837,8 @@ function speechHint() {
 }
 $("speechModel").onchange = refreshVoice;
 function refreshVoice() {
-  $("cloudVoice").hidden = deepSeekMac() || !cloudAvailable();
-  if (deepSeekMac()) renderPilotModels();
+  $("cloudVoice").hidden = pilotProfile() || !cloudAvailable();
+  if (pilotProfile()) renderPilotModels();
   $("speechModelRow").hidden = !realtimeSpeech();
   if (realtimeSpeech()) speechHint();
   if (cloudAvailable()) {
@@ -845,7 +853,7 @@ function refreshVoice() {
   updateLanguage();
   if (selected() === "custom") {
     const official = customRoot === openAIBase;
-    $("localPanel").hidden = realtimeSpeech();
+    $("localPanel").hidden = prefs.platform === "win32" || realtimeSpeech();
     $("notice").textContent = realtimeSpeech()
       ? uiLanguage.startsWith("zh")
         ? "边说边显示字幕，整句识别后再执行。文字和按需获取的截图发送至 OpenAI。"
@@ -855,7 +863,7 @@ function refreshVoice() {
       $("notice").textContent = tr(
         !official && realtimeSpeech()
           ? "OpenAI transcribes speech. Your gateway receives the transcript and screenshots."
-          : "Tasks send screenshots to the selected provider, including previews.",
+          : "Tasks send screenshots to the selected provider and can immediately operate your desktop.",
       );
     $("model").placeholder = official ? "gpt-6.1-sol" : "";
     $("keyLabel").textContent = official
@@ -942,7 +950,7 @@ function populate(list, custom = false, saved = prefs.models[selected()]) {
     ),
   );
   if (custom) menu.add(new Option(tr("Custom model…"), "custom"));
-  menu.hidden = manual || deepSeekMac();
+  menu.hidden = manual || pilotProfile();
   if (list.some((m) => m.id === saved)) menu.value = saved;
   else if (
     custom &&
@@ -1000,7 +1008,10 @@ async function loadProvider(login = false, detect = false, refresh = false) {
       prefs.autoListen &&
       (id !== "chatgpt" || chatWhisper() === !!prefs.localVoice);
   $("controlOptions").hidden =
-    id === "deepseek" || id === "minicpm" || prefs.hypr;
+    prefs.platform === "win32" ||
+    id === "deepseek" ||
+    id === "minicpm" ||
+    prefs.hypr;
   if (!refresh)
     $("shareControls").checked = prefs.provider === id && !!prefs.shareControls;
   $("getKey").hidden = !cred || !!cred.env || id === "custom";
@@ -1013,7 +1024,7 @@ async function loadProvider(login = false, detect = false, refresh = false) {
       $("deepseekSpeechKey").value =
         "";
     $("gatewaySpeechKey").value = "";
-    if (deepSeekMac()) initPilotModels();
+    if (pilotProfile()) initPilotModels();
     else $("speechModel").value = prefs.officialSpeechModel;
     if (id === "custom" && prefs.provider === "deepseek")
       $("realtimeSpeech").checked = false;
@@ -1025,20 +1036,20 @@ async function loadProvider(login = false, detect = false, refresh = false) {
   }
   warning();
   $("customBase").hidden = id !== "custom";
-  $("pilotModels").hidden = !deepSeekMac();
-  $("modelLabel").parentElement.hidden = $("notice").hidden = deepSeekMac();
-  $(deepSeekMac() ? "pilotExtras" : "languageHome").append(
+  $("pilotModels").hidden = !pilotProfile();
+  $("modelLabel").parentElement.hidden = $("notice").hidden = pilotProfile();
+  $(pilotProfile() ? "pilotExtras" : "languageHome").append(
     $("commandLanguage"),
   );
-  $(deepSeekMac() ? "visionCredential" : "defaultCredential").append($("api"));
+  $(pilotProfile() ? "visionCredential" : "defaultCredential").append($("api"));
   $("api").hidden = !cred;
   $("plan").hidden = id !== "chatgpt";
   $("chatVoice").hidden = id !== "chatgpt";
   $("localPanel").hidden = !localProviders.includes(id) && !usesWhisper();
   localSpeech = false;
   $("notice").textContent = tr(
-    id === "deepseek" && prefs.platform === "win32"
-      ? "Desktop tasks include screenshots. No audio. The key is kept only for this session."
+    ["vercel", "deepseek"].includes(id) && prefs.platform === "win32"
+      ? "Tasks send screenshots to the selected provider and can immediately operate your desktop."
       : descriptions[id],
   );
   $("fallback").hidden = true;
@@ -1095,8 +1106,7 @@ async function loadProvider(login = false, detect = false, refresh = false) {
       $("modelList").replaceChildren(
         new Option(tr("Loading vision models…"), ""),
       );
-    if (prefs.platform === "win32" && id === "custom" && realtimeSpeech())
-      return;
+    if (prefs.platform === "win32" && id === "custom") return;
     const result = await anydive.invoke("gatewayModels", id);
     if (ticket !== generation) return;
     localSpeech = result.speech;
@@ -1214,6 +1224,13 @@ async function refreshPermissions() {
   const mac = prefs.platform === "darwin";
   $("macAccess").hidden = !mac;
   $("checkAll").hidden = mac;
+  if (prefs.platform === "win32") {
+    const zh = uiLanguage.startsWith("zh");
+    $("intro").textContent = zh
+      ? "在已解锁的普通桌面上使用。截图测试仅在本机进行，语音和麦克风可选。"
+      : "Use an unlocked desktop and standard apps. Screen tests stay on this device. Voice and microphone access are optional.";
+    $("checkAll").textContent = zh ? "重新检查桌面" : "Recheck desktop";
+  }
   if (mac) {
     $("intro").textContent = tr(
       "Enable AnyDive in System Settings → Privacy & Security. Desktop permissions do not request microphone access. Reopen AnyDive if macOS asks.",
@@ -1226,9 +1243,12 @@ async function refreshPermissions() {
   $("inputName").textContent =
     prefs.platform === "darwin" ? tr("Accessibility") : tr("Desktop control");
   $("inputDetail").textContent = tr(p.detail);
-  $("screenDetail").textContent = tr(
-    p.screenDetail || "Read your screen to locate controls.",
-  );
+  $("screenDetail").textContent =
+    prefs.platform === "win32"
+      ? uiLanguage.startsWith("zh")
+        ? "提交任务时会向视觉模型发送截图，并可立即操作桌面。"
+        : "Tasks send screenshots to the vision model and can immediately operate your desktop."
+      : tr(p.screenDetail || "Read your screen to locate controls.");
   for (const name of ["input", "screen", "mic"]) {
     const ready = isReady(name, p[name]);
     const button = $(name + "Perm");
@@ -1274,8 +1294,6 @@ async function checkPermission(name) {
     sample.getTracks().forEach((t) => t.stop());
     tested.add(name);
   } catch (e) {
-    if (name === "mic" && prefs.platform === "win32")
-      await anydive.invoke("permissions", name);
     throw Error(
       tr("{permission} access failed. {error}", {
         permission: tr(name === "mic" ? "Microphone" : "Screen"),
@@ -1333,7 +1351,12 @@ for (const name of ["input", "screen", "mic"])
   $(name + "Perm").onclick = () => checkAccess([name]);
 $("desktopPerm").onclick = () => checkAccess(["desktop"]);
 $("refreshAccess").onclick = () => checkAccess([]);
-$("checkAll").onclick = () => checkAccess(["input", "screen", "mic"]);
+$("checkAll").onclick = () =>
+  checkAccess(
+    prefs.platform === "win32"
+      ? ["input", "screen"]
+      : ["input", "screen", "mic"],
+  );
 window.addEventListener("focus", () => {
   if (page === "Permissions" && !$("settings").hidden && !checking) {
     tested.clear();
@@ -1363,19 +1386,24 @@ async function desktopPermissions(request = false, saved) {
   if (request) await checkAccess(["desktop"]);
 }
 async function openSettings(saved, reconnect = false, permissionsOnly = false) {
-  anydive.send("stop");
+  anydive.send("stop", "settings");
   prefs = saved || (await anydive.invoke("settings"));
   tested.clear();
   first = !prefs.onboarded;
-  $("tabHistory").hidden = prefs.platform !== "darwin";
+  $("tabHistory").hidden = !["darwin", "win32"].includes(prefs.platform);
   $("tabHistory").textContent = tr("History");
   $("earlyVoice").checked = prefs.earlyVoice !== false;
   $("title").textContent = first
     ? tr("Welcome to AnyDive")
     : tr("AnyDive settings");
-  $("subtitle").textContent = first
-    ? tr("Choose a connection, then check access.")
-    : tr("Manage your connection and desktop access.");
+  $("subtitle").textContent =
+    prefs.platform === "win32"
+      ? uiLanguage.startsWith("zh")
+        ? "仅使用截图与键鼠。语音可选，无需管理员权限。"
+        : "Screenshots and pointer or keyboard input. Voice is optional. No administrator access needed."
+      : first
+        ? tr("Choose a connection, then check access.")
+        : tr("Manage your connection and desktop access.");
   $("command").hidden = $("identity").hidden = true;
   $("settings").hidden = false;
   $("shortcut").textContent = prefs.shortcut;
@@ -1400,7 +1428,16 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
         : " " + tr("Local diagnostics are unavailable."));
     renderDiagnosticUpload(prefs.diagnostics.upload || { enabled: false });
   }
-  if (prefs.platform === "darwin") {
+  if (prefs.platform === "win32") {
+    $("chooseSetup").hidden = true;
+    $("localShortcuts").hidden = true;
+    for (const option of $("provider").options)
+      option.hidden = !prefs.windowsProviders.includes(option.value);
+    $("provider").querySelector("optgroup").hidden = true;
+    $("voiceHost").querySelector('[value="apple"]').hidden = true;
+    $("visionHost").querySelector('[value="ollama"]').hidden = true;
+  }
+  if (["darwin", "win32"].includes(prefs.platform)) {
     const zh = uiLanguage.startsWith("zh");
     $("provider").querySelector('[value="deepseek"]').textContent = zh
       ? "Pilot · 自选视觉与语音"
@@ -1432,7 +1469,7 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
     !["darwin", "win32"].includes(prefs.platform) ||
     !(
       ["OpenAI", "Custom gateway"].includes(prefs.visionProvider) ||
-      (prefs.platform === "darwin" && prefs.provider === "deepseek")
+      prefs.provider === "deepseek"
     );
   const gateway = prefs.visionProvider !== "OpenAI";
   const [officialTitle, gatewayTitle] =
@@ -1567,7 +1604,7 @@ async function save(listen) {
   const cred = prefs.credentials[id];
   if (
     id !== "custom" &&
-    (!deepSeekMac() || visionHost() === "direct") &&
+    (!pilotProfile() || visionHost() === "direct") &&
     cred &&
     !cred.env &&
     !cred.saved &&
@@ -1600,11 +1637,16 @@ async function save(listen) {
     warning(tr("Choose a model first."));
     return;
   }
-  if (first && page !== "Permissions" && id !== "deepseek") {
+  if (
+    prefs.platform !== "win32" &&
+    first &&
+    page !== "Permissions" &&
+    id !== "deepseek"
+  ) {
     tabs("Permissions");
     return;
   }
-  if (deepSeekMac() && !remove) {
+  if (pilotProfile() && !remove) {
     const needKey =
       needsGateway() &&
       !prefs.gatewayVoiceReady &&
@@ -1645,7 +1687,7 @@ async function save(listen) {
       speed: $("speed").value,
       localVoice: chatWhisper(),
       realtimeSpeech: realtimeSpeech(),
-      ...(deepSeekMac() && {
+      ...(pilotProfile() && {
         pilotVision: visionSelection(),
         gatewayLine: $("gatewayLine").value,
         earlyVoice: $("earlyVoice").checked,
@@ -1663,21 +1705,21 @@ async function save(listen) {
         ? $("gatewaySpeechKey").value.trim()
         : "",
       deepseekSpeechKey:
-        deepSeekMac() &&
+        pilotProfile() &&
         realtimeSpeech() &&
         !gatewaySelected() &&
         !customSpeech() &&
         !appleSpeech()
           ? $("deepseekSpeechKey").value.trim()
           : "",
-      speechModel: deepSeekMac()
+      speechModel: pilotProfile()
         ? appleSpeech()
           ? prefs.deepseekSpeechModel
           : $("voiceChoice").value || prefs.deepseekSpeechModel
         : $("speechModel").value,
-      speakReplies: $(deepSeekMac() ? "pilotSpeak" : "speakReplies").checked,
+      speakReplies: $(pilotProfile() ? "pilotSpeak" : "speakReplies").checked,
       key:
-        cred && (!deepSeekMac() || visionHost() === "direct")
+        cred && (!pilotProfile() || visionHost() === "direct")
           ? $("key").value.trim()
           : "",
       remove,
@@ -1711,7 +1753,11 @@ $("settings").onsubmit = (e) => {
   save(first);
 };
 $("secondary").onclick = () =>
-  first && page === "Permissions" && canSpeak() ? save(false) : closeSettings();
+  first &&
+  (page === "Permissions" || prefs.platform === "win32" || pilotProfile()) &&
+  canSpeak()
+    ? save(false)
+    : closeSettings();
 anydive
   .invoke("settings")
   .then(async (saved) => {
@@ -1932,6 +1978,7 @@ $("pauseDiagnostics").onclick = () =>
 $("disconnectDiagnostics").onclick = () => uploadDiagnosticAction("disconnect");
 
 function showMode(preview) {
+  if (prefs?.platform === "win32") return;
   $("dryRun").checked = preview;
   $("modeBadge").textContent = tr(preview ? "Preview" : "Control");
   $("modeBadge").classList.toggle("control", !preview);

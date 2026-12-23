@@ -239,27 +239,39 @@ class ChatTransport {
         request: this.request,
       });
     };
-    let tools =
-      !question && (!this.textOnlyModel || this.textOnlyModel !== base.model);
-    let opened = await send(tools);
+    // A gateway may reject the tool envelope for one request because of a
+    // transient route or model capability response. Keep the fallback local
+    // to this request. Caching text-only mode here disables desktop control
+    // for every later task in the same session.
+    let toolRequest = !question;
+    let opened = await send(toolRequest);
+    times.httpStatus = opened.response.status;
     if (
       !this.requireTools &&
-      tools &&
+      toolRequest &&
       [400, 422].includes(opened.response.status)
     ) {
       const detail = await opened.response.json().catch(() => null);
       if (rejectsTools(detail)) {
-        tools = false;
-        opened = await send(false);
-        if (opened.response.ok) this.textOnlyModel = base.model;
+        times.toolRejection = opened.response.status;
+        toolRequest = false;
+        opened = await send(toolRequest);
+        times.httpStatus = opened.response.status;
       }
     }
     if (!opened.response.ok)
-      throw Error(
-        (this.label ?? "Custom gateway") +
-          " returned " +
-          opened.response.status +
-          ". Check your model and connection.",
+      throw Object.assign(
+        Error(
+          (this.label ?? "Custom gateway") +
+            " returned " +
+            opened.response.status +
+            ". Check your model and connection.",
+        ),
+        {
+          retryable:
+            [502, 503, 504].includes(opened.response.status) &&
+            !opened.response.headers?.get("retry-after"),
+        },
       );
     const { message, usage, timing } = await readChat({
       response: opened.response,
@@ -272,13 +284,13 @@ class ChatTransport {
       // Chat transport reports token usage, so it waits for the final usage
       // event before releasing the stream.
       onUsage: () => {},
-      onToolDelta: tools
-        ? (call) => {
-            hooks?.tool?.();
-            if (stream && this.feed)
+      onToolDelta:
+        toolRequest && stream && this.feed
+          ? (call) => {
+              hooks?.tool?.();
               this.feed(call, stream, times, start, status);
-          }
-        : undefined,
+            }
+          : undefined,
     });
     times.network = performance.now() - start;
     times.headers = timing.headersMs;
@@ -287,7 +299,13 @@ class ChatTransport {
     return {
       status: "completed",
       output: [
-        output(message, question, tools, stream?.started, base.allowQuestions),
+        output(
+          message,
+          question,
+          toolRequest,
+          stream?.started,
+          base.allowQuestions,
+        ),
       ],
       usage: tokenUsage(usage, request, message),
     };

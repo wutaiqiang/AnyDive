@@ -22,7 +22,6 @@ contextBridge.exposeInMainWorld("anydive", {
   invoke: (name, ...args) => {
     if (
       [
-        "windows:apps",
         "windows:list",
         "windows:select",
         "voice",
@@ -31,19 +30,23 @@ contextBridge.exposeInMainWorld("anydive", {
         "history",
         "taskStatus",
         "replyAudio",
-        "dryRun",
-        ...(process.platform === "win32" ? [] : ["vision"]),
+        ...(process.platform === "win32"
+          ? []
+          : [
+              "dryRun",
+              "vision",
+              "account",
+              "localModels",
+              "localSetup",
+              "localGuide",
+            ]),
         ...(process.platform === "darwin" ? ["captionTranslate"] : []),
         "pointerMode",
         "interfaceLanguage",
-        "account",
         "routerModels",
         "gatewayModels",
         "pilotCatalog",
         "checkPilotVoice",
-        "localModels",
-        "localSetup",
-        "localGuide",
         "permissions",
         "openDictationSettings",
         "testScreen",

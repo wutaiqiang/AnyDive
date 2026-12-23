@@ -6,13 +6,15 @@ Use an Android 13+ test phone on the same trusted LAN as your Mac. The phone sha
 
 **Start in read-only mode.** Once you enable device control, the agent can act across apps. Fast mode uses the latest screenshot for ordinary navigation and may miss a target while the screen changes. Explicit requests to send messages or monitor and reply can send without further confirmation and overwrite existing drafts. Use a test account. Stopping a task cannot undo actions already taken.
 
+**Upgrading from 0.1.15.** You can install this APK over the previous official preview. Stop sharing and shut down the old backend. Follow the steps below in a new directory to install the 0.1.16 dependencies, build the Vision helper and pair again. Speech segmentation, recipient review, draft protection and brief screen recovery require the matching app and backend.
+
 ## Set up the Mac
 
-Use Python 3.11+, Swift from Xcode Command Line Tools and OpenSSL with support for `req -addext`. For a new installation, get the backend source that matches the preview APK.
+Use Python 3.11+, Swift from Xcode Command Line Tools and OpenSSL with support for `req -addext`. Get the backend source that matches the preview APK.
 
 ```sh
-GIT_LFS_SKIP_SMUDGE=1 git clone --depth 1 --branch android-v0.1.15-preview.1 https://github.com/jd-opensource/AnyDive.git AnyDive-Phone
-cd AnyDive-Phone
+GIT_LFS_SKIP_SMUDGE=1 git clone --depth 1 --branch android-v0.1.16-preview.1 https://github.com/jd-opensource/AnyDive.git AnyDive-Phone-0.1.16
+cd AnyDive-Phone-0.1.16
 ```
 
 Run the following commands from the repository root.
@@ -28,7 +30,7 @@ Set `OPENAI_API_KEY` on the Mac or point `ANYDIVE_KEY_FILE` to a private key fil
 
 ## Install the Android app
 
-Download `AnyDive-0.1.15-android.apk` and `SHA256SUMS.txt` from [Android 0.1.15 Preview 1](https://github.com/jd-opensource/AnyDive/releases/tag/android-v0.1.15-preview.1). On the Mac, run `shasum -a 256 -c SHA256SUMS.txt` in the folder containing both files. After it reports `OK`, transfer the APK to your test phone and install it.
+Download `AnyDive-0.1.16-android.apk` and `SHA256SUMS.txt` from [Android 0.1.16 Preview 1](https://github.com/jd-opensource/AnyDive/releases/tag/android-v0.1.16-preview.1). On the Mac, run `shasum -a 256 -c SHA256SUMS.txt` in the folder containing both files. After it reports `OK`, transfer the APK to your test phone and install it.
 
 The package is `app.anydive.phone`, separate from the AndroidWorld client. If a local test build with this package name is already installed, its signature differs. Back up any data you need, uninstall the test build, install the preview and pair again.
 
@@ -56,7 +58,11 @@ make phone ARGS="--host 192.168.1.20 --port 8877"
 
 ## How voice and screen input work together
 
-When you say “tap the second one,” Realtime uses recent screenshots to identify the option you mean. The app uses transcripts only for captions. In duplex mode, the controller can plan the next step early. It waits for the complete instruction from Realtime before deciding whether to act.
+When you say “tap the second one,” Realtime uses recent screenshots to identify the option you mean. In duplex mode, the controller can plan the next step early.
+
+In continuous sessions, the controller uses transcripts to check instructions split by short pauses and to verify recipient names. If a silent segment interrupts a request, the Mac may make an additional model call to check whether the previous segment was a complete instruction. Recovered direct messages require recipient review and confirmation before sending.
+
+When the shared screen briefly goes black, the phone pauses screen and audio uploads and invalidates pending actions from earlier frames. If the screen returns within two seconds, the controller uses the fresh frame. Otherwise, sharing ends and you must restart it manually.
 
 What happens when you speak again depends on your session settings.
 
@@ -67,6 +73,13 @@ What happens when you speak again depends on your session settings.
 Say “stop” to cancel tasks and monitors. To stop sharing the screen and microphone immediately, tap **停止共享和收音**.
 
 The [Realtime session](realtime.py) sends speech and screen updates over one WebSocket. It keeps the three most recent screenshots to help interpret voice commands. The [phone session](native/live.py) routes commands to a separate [visual planner](native/model.py). For everyday navigation, the planner uses only the latest screenshot. Monitoring and messaging tasks can also use earlier frames.
+
+## Messages and monitoring
+
+- For a draft, say “只写草稿，不要发”. To review before sending, say “发送前让我确认”. Stay in the same conversation and confirm with “确认发送” within 90 seconds.
+- For a spoken WeChat direct chat request or an ambiguous name, say or type “收件人是” followed by the full name within 60 seconds. Suggestions come only from the shared screen. Choosing a suggestion still requires draft review.
+- For voice messages addressed to a specific person or group, writing pauses if the phone cannot verify an empty field. To replace a draft intentionally, start the instruction with “替换原草稿，”.
+- In a continuous session, say “持续监控当前画面，有变化只提醒我” for notifications only. Explicit auto-reply instructions can send messages directly.
 
 ## Diagnostics
 
