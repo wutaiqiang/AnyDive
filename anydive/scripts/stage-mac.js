@@ -1,5 +1,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
+const { execFileSync } = require("node:child_process");
 
 function cleanBuildPaths(file) {
   if (!fs.realpathSync(file).startsWith(path.resolve("dist") + path.sep))
@@ -18,6 +19,12 @@ function cleanBuildPaths(file) {
   if (file.endsWith(".wasm") && !WebAssembly.validate(data))
     throw Error("Invalid WebAssembly module");
   fs.writeFileSync(file, data);
+  // Rewriting strings inside a Mach-O image invalidates its ad hoc signature,
+  // and Apple silicon refuses to load modified code. Sign it again right away.
+  if (process.platform === "darwin" && /\.(?:node|dylib|so)$/.test(file))
+    execFileSync("codesign", ["--force", "--sign", "-", file], {
+      stdio: "inherit",
+    });
 }
 
 module.exports = (build) => {
