@@ -2,6 +2,7 @@ const questions = require("../questions");
 const interaction = require("../interaction");
 const { DesktopFormatError } = require("../chat-stream");
 const { Memory, excerpt } = require("./memory");
+const { WorkingMemory } = require("./working-memory");
 const { Transport } = require("./transport");
 const { planBatch, pilotInstructions } = require("./dsl");
 const { recordInputs, recordChoice, taskContext } = require("./task-memory");
@@ -148,6 +149,7 @@ class Pilot {
     this.sequence = 0;
     this.screen = 1;
     this.memory = new Memory();
+    this.workingMemory = new WorkingMemory();
     this.goal = "";
     this.pending = false;
     this.endedAt = 0;
@@ -234,18 +236,21 @@ class Pilot {
       log: structuredClone(this.log),
       conversation: this.memory.context(),
       screen: this.screen,
+      workingMemory: this.workingMemory.snapshot(),
     };
   }
   restoreTask(task) {
-    const { conversation, ...state } = task;
+    const { conversation, workingMemory, ...state } = task;
     Object.assign(this, state);
     this.memory.turns = conversation?.previousTurns ?? [];
     this.memory.summary = conversation?.olderExcerpts ?? [];
+    this.workingMemory.restore(workingMemory);
     this.wire.previous = null;
   }
   close() {
     this.listening = false;
     this.memory.clear();
+    this.workingMemory.clear();
     this.abortPreview();
     this.taskMemory = undefined;
     this.pause();
@@ -283,25 +288,36 @@ class Pilot {
   }
   checkpointFor(text, question, image, goal = this.goal) {
     const windows = (this.env.platform ?? process.platform) === "win32";
-    return () => [
-      {
-        role: "user",
-        content: JSON.stringify({
-          conversation: this.memory.context(),
-          history: this.log.slice(-12),
-          ...taskContext(this.taskMemory, this.log, this.clarification?.answer),
-          ...(windows &&
-            this.progress > 0 && { completedSteps: this.progress }),
-          clarification: this.clarification?.answer,
-          request: question ? text : goal,
-          pausedGoal: question ? this.goal : undefined,
-          instruction: question
-            ? "Only answer. Keep the task paused. Return only the final answer."
-            : "Prior turns are context only. Apply the latest user correction to the current goal. Resume from actual progress. Never replay completed actions. Return only the next desktop call.",
-        }),
-      },
-      image,
-    ];
+    return () => {
+      const recent = this.log.slice(-12);
+      const working = this.workingMemory.context(
+        recent.map((row) => row?.frame).filter(Number.isInteger),
+      );
+      return [
+        {
+          role: "user",
+          content: JSON.stringify({
+            conversation: this.memory.context(),
+            history: recent,
+            ...taskContext(
+              this.taskMemory,
+              this.log,
+              this.clarification?.answer,
+            ),
+            ...(working && { workingMemory: working }),
+            ...(windows &&
+              this.progress > 0 && { completedSteps: this.progress }),
+            clarification: this.clarification?.answer,
+            request: question ? text : goal,
+            pausedGoal: question ? this.goal : undefined,
+            instruction: question
+              ? "Only answer. Keep the task paused. Return only the final answer."
+              : "Prior turns are context only. Apply the latest user correction to the current goal. Resume from actual progress. Never replay completed actions. Return only the next desktop call.",
+          }),
+        },
+        image,
+      ];
+    };
   }
   imageFor(onset, voice, description, frame) {
     return {
@@ -517,6 +533,7 @@ class Pilot {
       this.log = [];
       this.taskMemory = undefined;
       this.memory.clear();
+      this.workingMemory.clear();
       this.wire.previous = null;
       local = tr("Task cancelled");
     } else if (confirm)
@@ -587,6 +604,12 @@ class Pilot {
         : (this.pending || followUp) && this.goal
           ? excerpt(this.goal + "\nUser update: " + text, 12000)
           : text;
+    if (!resume && !question) {
+      if ((wasPending || followUp) && priorGoal) {
+        if (!this.workingMemory.original) this.workingMemory.start(priorGoal);
+        this.workingMemory.updateGoal(text);
+      } else this.workingMemory.start(text);
+    }
     if (!question) this.pending = true;
     const active = (this.active = {
       text: prompt,
@@ -723,6 +746,7 @@ class Pilot {
               continue;
             throw error;
           }
+        if (frame.images?.[0]) this.workingMemory.observe(frame.images[0]);
         combined.throwIfAborted();
         if (revision !== env.displayRevision?.()) {
           preview?.controller.abort();
@@ -1398,6 +1422,7 @@ class Pilot {
           if (combined.aborted || receipt.remaining) receipt.interrupted = true;
           if (this.run === run && this.taskMemory)
             recordInputs(this.taskMemory, steps, receipt);
+          if (this.run === run) this.workingMemory.record({ steps, receipt });
           record();
         }
         const { commands, ...result } = receipt;
@@ -1431,6 +1456,7 @@ class Pilot {
             this.clarification = null;
             this.goal = "";
             this.log = [];
+            this.workingMemory.clear();
           }
           c.done(c.translate(message));
         } else if (windows && this.pending && env.recover) {

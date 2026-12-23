@@ -446,6 +446,58 @@ test("Windows compact progress survives long runs without retaining old typed te
   assert(!JSON.stringify(state).includes("sensitive"));
   assert.equal(state.history.length, 12);
 });
+test("working memory summarizes long runs and keeps milestones beyond history", async () => {
+  const f = setup([
+    batch(1, 'type "secret draft"'),
+    ...Array.from({ length: 30 }, (_, i) => batch(i + 2, "scroll -120")),
+    batch(32, 'done "scrolled"'),
+  ]);
+  await f.pilot.ask("scroll to the bottom");
+  const state = JSON.parse(f.requests.at(-1)[1][0].content);
+  assert.equal(state.history.length, 12);
+  assert.equal(state.workingMemory.progress.completed, 31);
+  assert.equal(state.workingMemory.progress.frame, 31);
+  assert.equal(state.workingMemory.steps.length, 12);
+  assert(
+    state.workingMemory.summary.some((row) =>
+      row.actions.includes("scroll -120"),
+    ),
+  );
+  assert(
+    state.workingMemory.milestones.some((row) =>
+      row.actions.includes("type [12 chars]"),
+    ),
+  );
+  assert(!JSON.stringify(state).includes("secret draft"));
+});
+test("working memory keeps the original goal and user updates separate", async () => {
+  const f = setup([batch(1, 'done "saved"'), batch(2, 'done "copied"')]);
+  await f.pilot.ask("把文件保存到桌面");
+  await f.pilot.ask("再复制一份");
+  const state = JSON.parse(f.requests[1][1][0].content);
+  assert.deepEqual(state.workingMemory.goal, {
+    original: "把文件保存到桌面",
+    updates: ["再复制一份"],
+  });
+});
+test("working memory survives a suspend and restore round trip", async () => {
+  const f = chatFixture(
+    "scroll -120",
+    new Response("", { status: 401 }),
+    'done "ok"',
+  );
+  Object.assign(f.pilot.env, { platform: "win32", recover: () => {} });
+  await f.pilot.ask("scroll the page");
+  const task = f.pilot.suspendedTask();
+  assert.equal(task.workingMemory.completed, 1);
+  f.pilot.close();
+  assert.equal(f.pilot.workingMemory.context([]), undefined);
+  f.pilot.restoreTask(task);
+  await f.pilot.ask("继续");
+  const state = JSON.parse(f.requests.at(-1)[1].content);
+  assert.equal(state.workingMemory.progress.completed, 1);
+  assert.equal(state.history[0].changed, true);
+});
 test("Windows 80 navigation batches, two choices, connection loss and a settings round trip", async () => {
   const ask = (question) =>
     Response.json({ choices: [{ message: { content: question } }] });
