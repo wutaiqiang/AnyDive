@@ -5,7 +5,9 @@ import AVFoundation
 // All state lives on one queue. JavaScript polls JSON; no foreign callbacks
 // cross into V8 from Speech's worker threads.
 private let queue = DispatchQueue(label: "app.anydive.speech")
-private var current: Listener?
+// One listener per session id so the microphone and the computer's own audio
+// (live caption translation) can be recognized at the same time.
+private var listeners: [UInt32: Listener] = [:]
 
 @_cdecl("anydive_speech_info")
 public func speechInfo(_ language: UnsafePointer<CChar>, _ out: UnsafeMutablePointer<UInt8>, _ capacity: Int32) -> Int32 {
@@ -62,11 +64,14 @@ public func speechOpen(_ id: UInt32, _ language: UnsafePointer<CChar>, _ localOn
     let name = String(cString: language)
     let locale = name.isEmpty ? Locale.current : Locale(identifier: name)
     let next = Listener(id, locale, localOnly)
-    queue.sync { current?.cancel(); current = next }
+    queue.sync {
+        listeners[id]?.cancel()
+        listeners[id] = next
+    }
     DispatchQueue.main.async {
         SFSpeechRecognizer.requestAuthorization { status in
             queue.async {
-                guard current === next else { return }
+                guard listeners[id] === next else { return }
                 guard status == .authorized else {
                     next.emit(["type": "error", "code": "permission"]); return
                 }
@@ -90,7 +95,7 @@ public func speechOpen(_ id: UInt32, _ language: UnsafePointer<CChar>, _ localOn
 @_cdecl("anydive_speech_begin")
 public func speechBegin(_ session: UInt32, _ id: UInt32) -> Bool {
     queue.sync {
-        guard let c = current, c.id == session, let recognizer = c.recognizer,
+        guard let c = listeners[session], c.id == session, let recognizer = c.recognizer,
               c.task == nil else { return false }
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
@@ -100,7 +105,7 @@ public func speechBegin(_ session: UInt32, _ id: UInt32) -> Bool {
         c.part = id; c.request = request
         c.task = recognizer.recognitionTask(with: request) { [weak c] result, error in
             queue.async {
-                guard let c = c, current === c, c.part == id else { return }
+                guard let c = c, listeners[c.id] === c, c.part == id else { return }
                 if let result = result {
                     let text = String(result.bestTranscription.formattedString.prefix(8000))
                     c.emit(["type": result.isFinal ? "final" : "partial", "id": id, "text": text])
@@ -150,7 +155,7 @@ public func speechContext(_ session: UInt32, _ json: UnsafePointer<CChar>) -> In
         $0.count >= 2 && $0.count <= 64 && $0.rangeOfCharacter(from: .controlCharacters) == nil
     }).array.compactMap { $0 as? String }.prefix(96))
     return queue.sync {
-        guard let c = current, c.id == session else { return -1 }
+        guard let c = listeners[session], c.id == session else { return -1 }
         c.context = terms
         return Int32(terms.count)
     }
@@ -178,7 +183,7 @@ public func speechRomanize(_ text: UnsafePointer<CChar>, _ out: UnsafeMutablePoi
 public func speechAudio(_ session: UInt32, _ id: UInt32, _ pcm: UnsafePointer<Int16>, _ count: Int32) -> Bool {
     guard count == 480 else { return false }
     return queue.sync {
-        guard let c = current, c.id == session, c.part == id, let request = c.request,
+        guard let c = listeners[session], c.id == session, c.part == id, let request = c.request,
               let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24000,
                                          channels: 1, interleaved: false),
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480),
@@ -193,7 +198,7 @@ public func speechAudio(_ session: UInt32, _ id: UInt32, _ pcm: UnsafePointer<In
 @_cdecl("anydive_speech_end")
 public func speechEnd(_ session: UInt32, _ id: UInt32) {
     queue.sync {
-        guard let c = current, c.id == session, c.part == id else { return }
+        guard let c = listeners[session], c.id == session, c.part == id else { return }
         c.request?.endAudio()
     }
 }
@@ -201,7 +206,7 @@ public func speechEnd(_ session: UInt32, _ id: UInt32) {
 @_cdecl("anydive_speech_cancel")
 public func speechCancel(_ session: UInt32) {
     queue.sync {
-        guard let c = current, c.id == session else { return }
+        guard let c = listeners[session], c.id == session else { return }
         c.cancel(); c.events.removeAll()
     }
 }
@@ -209,15 +214,15 @@ public func speechCancel(_ session: UInt32) {
 @_cdecl("anydive_speech_close")
 public func speechClose(_ session: UInt32) {
     queue.sync {
-        guard current?.id == session else { return }
-        current?.cancel(); current = nil
+        guard let c = listeners.removeValue(forKey: session) else { return }
+        c.cancel()
     }
 }
 
 @_cdecl("anydive_speech_read")
 public func speechRead(_ session: UInt32, _ out: UnsafeMutablePointer<UInt8>, _ capacity: Int32) -> Int32 {
     queue.sync {
-        guard let c = current, c.id == session, let first = c.events.first else { return 0 }
+        guard let c = listeners[session], c.id == session, let first = c.events.first else { return 0 }
         guard let data = try? JSONSerialization.data(withJSONObject: first),
               data.count <= Int(capacity) else { return -1 }
         data.copyBytes(to: out, count: data.count)

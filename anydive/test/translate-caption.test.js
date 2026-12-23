@@ -214,3 +214,47 @@ test("content arrays, local models and failures are handled", async () => {
   });
   await assert.rejects(translateCaption({}, IMAGE, {}), /vision model/);
 });
+
+test("audio text translation keeps the spoken source and honors SAME/NONE", async () => {
+  const { translateText } = require("../app/translate-caption");
+  const bodies = [];
+  const reply = (content) => async (url, options) => {
+    bodies.push(JSON.parse(options.body));
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ choices: [{ message: { content } }] }),
+    };
+  };
+  const route = {
+    base: "https://example.com/v1",
+    model: "fast-mini",
+    key: "k",
+  };
+  const translated = await translateText(route, "今天我们来聊聊模型", {
+    target: "English",
+    request: reply("TRANSLATION: Today we talk about models"),
+  });
+  assert.deepEqual(translated, {
+    source: "今天我们来聊聊模型",
+    translation: "Today we talk about models",
+  });
+  assert.equal(bodies[0].stream, true);
+  assert.equal(bodies[0].temperature, 0);
+  assert.match(bodies[0].messages[0].content, /English/);
+  assert.match(bodies[0].messages[1].content, /今天我们来聊聊模型/);
+  assert.deepEqual(
+    await translateText(route, "今天我们来聊聊模型", {
+      target: "English",
+      request: reply("SAME"),
+    }),
+    { source: "", translation: "", same: true },
+  );
+  assert.deepEqual(
+    await translateText(route, "今天我们来聊聊模型", {
+      target: "English",
+      request: reply("NONE"),
+    }),
+    { source: "", translation: "", none: true },
+  );
+});

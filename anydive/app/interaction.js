@@ -1,3 +1,10 @@
+// Verbs that ask for a desktop or media change. An utterance that names one of
+// these is an instruction even when it is phrased as a polite question
+// ("可以帮我暂停这个视频吗"), so it keeps the desktop tools instead of becoming
+// a read-only answer that is spoken back.
+const actionVerbs =
+  /(?:打开|开启|关闭|关掉|退出|进入|点击|双击|点一下|点开|搜索|查找|筛选|排序|保存|发送|删除|输入|滚动|切换|切到|返回|刷新|暂停|播放|停止播放|继续播放|停止|开始播放|翻译|转译|字幕|静音|取消静音|声音|音量|全屏|退出全屏|放大|缩小|快进|快退|上一(?:个|首|集|条)|下一(?:个|首|集|条)|朗读|读出来|念出来|\bopen\b|\bclose\b|\bclick\b|\bsearch\b|\bfind\b|\bsave\b|\bsend\b|\bdelete\b|\btype\b|\bscroll\b|\bswitch\b|\bpause\b|\bplay\b|\bstop\b|\btranslate\b|\bmute\b|\bunmute\b|\bvolume\b|\bsound\b|\bfullscreen\b|\bsubtitle\b|\bcaption\b|\bread\s+(?:it|this|aloud|out loud)\b)/iu;
+
 // Recognize explicit requests for an explanation before offering desktop tools.
 // Imperative actions keep their existing path, including polite questions such
 // as "can you open…?". Other wording is left to the model's intent instructions.
@@ -31,9 +38,8 @@ function readOnly(text) {
   )
     return true;
   if (
-    /^(?:打开|进入|点击|双击|搜索|查找|筛选|排序|按.{0,20}排序|关闭|保存|发送|删除|输入|滚动|切换|继续|返回|刷新|open\b|go to\b|click\b|search\b|find\b|sort\b|filter\b|close\b|save\b|send\b|delete\b|type\b|scroll\b|switch\b|continue\b|resume\b)/iu.test(
-      value,
-    )
+    /^(?:继续|resume\b|continue\b|go to\b|sort\b|filter\b)/iu.test(value) ||
+    actionVerbs.test(value)
   )
     return false;
   return (
@@ -44,6 +50,14 @@ function readOnly(text) {
       value,
     )
   );
+}
+// Whether the utterance asks the assistant to change the desktop or media.
+// Used to re-ask a model that answered an action request in prose.
+function actionRequest(text) {
+  if (typeof text !== "string") return false;
+  const value = text.trim();
+  if (!value) return false;
+  return actionVerbs.test(value) && !readOnly(value);
 }
 function resume(text) {
   return (
@@ -102,16 +116,87 @@ function speechCommand(text) {
     return "on";
   return null;
 }
+// Live caption translation is started and stopped by voice or text so the
+// assistant executes the request instead of answering it in prose. The target
+// language follows the spoken wording (for example "翻译成英文"), otherwise
+// the configured command language applies.
+const captionLanguages = [
+  [/繁体中文|繁體中文|traditional\s+chinese/iu, "zh-Hant"],
+  [/中文|汉语|漢語|普通话|华语|chinese|mandarin/iu, "zh-Hans"],
+  [/英文|英语|英語|english/iu, "en"],
+  [/日文|日语|日語|日本語|japanese/iu, "ja"],
+  [/韩文|韩语|韓語|한국어|korean/iu, "ko"],
+  [/法文|法语|法語|français|french/iu, "fr"],
+  [/德文|德语|德語|deutsch|german/iu, "de"],
+  [/西班牙文|西班牙语|spanish|español/iu, "es"],
+  [/俄文|俄语|russian/iu, "ru"],
+  [/意大利文|意大利语|italian/iu, "it"],
+  [/葡萄牙文|葡萄牙语|portuguese/iu, "pt"],
+];
+function captionTarget(text) {
+  const directed =
+    /(?:翻译成|翻译为|翻成|译成|译为|转成|translate(?:\s+it|\s+this|\s+that|\s+the\s+video|\s+the\s+subtitles)?\s+(?:in)?to|into)\s*([^\s。.!！?？,，]+)/iu.exec(
+      text,
+    );
+  const area = directed ? directed[1] : text;
+  for (const [pattern, code] of captionLanguages)
+    if (pattern.test(area)) return code;
+  return "";
+}
+function captionCommand(text) {
+  if (typeof text !== "string") return null;
+  let value = text
+    .trim()
+    .replace(/[。.!！?？,，、~～]+$/gu, "")
+    .trim();
+  if (!value) return null;
+  for (let i = 0; i < 3; i++)
+    value = value.replace(
+      /^(?:请你?|麻烦你?|帮我|能不能|能否|可以|你能|你可以|please\s+|(?:can|could|would) you\s+)\s*/iu,
+      "",
+    );
+  // Questions about the feature are answered by the model, not executed.
+  if (
+    readOnly(value) ||
+    /^(?:怎么|如何|为什么|什么|哪|谁|why\b|how\b|what\b)/iu.test(value) ||
+    /(?:是什么|什么意思|怎么用|怎么开|怎么关|能不能用|可以用吗|能用吗|能用不|支持吗|好用吗|正常吗|有没有|在哪)/u.test(
+      value,
+    )
+  )
+    return null;
+  if (
+    /^(?:(?:请|麻烦)?(?:停止|关闭|关掉|停掉|取消|别|不要|不用|把|将|关|停)(?:再)?(?:实时|同声|同步|字幕)?翻译(?:关掉|关闭|停止|停掉|关|停|一下)?|(?:实时|同声|同步|字幕)?翻译(?:关掉|关闭|停止|停掉|关|停|停一下))(?:了|啦)?(?:吧|就行|就可以)?$/iu.test(
+      value,
+    ) ||
+    /^(?:stop|quit|turn\s+off|disable|end)(?:\s+the)?(?:\s+live|\s+real[\s-]?time)?(?:\s+(?:caption|subtitle|video))?\s+translat(?:ion|ing)(?:\s+now)?$/iu.test(
+      value,
+    )
+  )
+    return { action: "stop" };
+  const live = /(?:实时|同声|同步|同传|live|real[\s-]?time|simultaneous)/iu;
+  const media =
+    /(?:视频|影片|电影|画面|字幕|台词|video|movie|caption|subtitle)/iu;
+  const translate = /(?:翻译|传译|转译|译成|译为|translate|translation)/iu;
+  if (
+    translate.test(value) &&
+    (live.test(value) || media.test(value)) &&
+    !/(?:翻译(?:一下)?(?:这|那)(?:句|段)|这句话)/u.test(value)
+  )
+    return { action: "start", target: captionTarget(value) || "" };
+  return null;
+}
 const instructions =
   " Voice and text can be conversation or an action request. For questions, explanations, summaries or comparisons about the current page or prior result, answer from the screenshot and conversation; do not click, type, navigate or resume an earlier task. If evidence is insufficient, say so briefly. Use desktop tools only when the latest request calls for an action. Return only the requested detail, with no plan, reasoning or extra commentary.";
 const answerOnly =
   "Answer the current question from the conversation and current screenshot when available. Return only the final answer in the user's language, with no plan, reasoning, Markdown fences or commentary; honor narrow follow-ups such as “说标题就行” with only that detail. This is a read-only conversation turn: do not operate the desktop or resume earlier actions; keep any unfinished task paused. If evidence is insufficient, say so briefly or ask one clarifying question.";
 module.exports = {
   readOnly,
+  actionRequest,
   resume,
   replyKind,
   spokenReply,
   speechCommand,
+  captionCommand,
   instructions,
   answerOnly,
 };

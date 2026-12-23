@@ -2460,7 +2460,9 @@ test("Pilot tags factual replies after clarification for narration in both text 
     f.pilot.c.askUser = async () => "是的";
     await f.pilot.ask("帮我查一下这位作者的任教城市");
     assert.deepEqual(f.errors, []);
-    assert.deepEqual(replies, [{ text: answer, details: { kind: "answer" } }]);
+    assert.deepEqual(replies, [
+      { text: answer, details: { kind: "answer", question: false } },
+    ]);
     assert.deepEqual(f.ctx.events, []);
   }
 });
@@ -2470,14 +2472,62 @@ test("Pilot narrates plain answers and keeps completed action batches silent", a
   direct.pilot.c.done = (text, details) => answers.push({ text, details });
   await direct.pilot.ask("页面细节");
   assert.deepEqual(answers, [
-    { text: "这是页面上的说明。", details: { kind: "answer" } },
+    {
+      text: "这是页面上的说明。",
+      details: { kind: "answer", question: false },
+    },
   ]);
 
   const acted = setup([batch(1, 'type "draft"'), batch(2, 'done "已保存"')]);
   const results = [];
   acted.pilot.c.done = (text, details) => results.push({ text, details });
   await acted.pilot.ask("输入 draft 并保存");
-  assert.deepEqual(results, [{ text: "已保存", details: { kind: "result" } }]);
+  assert.deepEqual(results, [
+    { text: "已保存", details: { kind: "result", question: false } },
+  ]);
+});
+test("a prose reply to an action request is re-asked once for the desktop call", async () => {
+  const prose = {
+    status: "completed",
+    output: [
+      {
+        type: "message",
+        role: "assistant",
+        content: [{ type: "output_text", text: "好的，我来帮你暂停视频。" }],
+      },
+    ],
+  };
+  const f = setup([
+    prose,
+    batch(1, "click 400,500"),
+    batch(2, 'done "已暂停视频"'),
+  ]);
+  await f.pilot.ask("帮我暂停视频");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(
+    f.ctx.events.filter(([name]) => name === "click"),
+    [["click", 400, 500, "left", 1]],
+  );
+  assert.equal(f.requests.length, 3);
+  assert.match(JSON.stringify(f.requests[1][1]), /No action was executed/);
+  assert.deepEqual(f.messages, ["已暂停视频"]);
+});
+test("a prose answer to a question is accepted without re-asking", async () => {
+  const f = setup([
+    {
+      status: "completed",
+      output: [
+        {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: "这是页面上的说明。" }],
+        },
+      ],
+    },
+  ]);
+  await f.pilot.ask("页面讲了什么");
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(f.messages, ["这是页面上的说明。"]);
 });
 test("model questions pause without completing the task and resume from action receipts with a fresh frame", async () => {
   const f = setup([

@@ -1,0 +1,132 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { AudioCaptions } = require("../app/audio-captions");
+
+function fixture(options = {}) {
+  const captions = [],
+    errors = [],
+    sent = [];
+  let probability = 0;
+  const speech = {
+    ready: Promise.resolve({ onDevice: true }),
+    begin: (id) => sent.push(["begin", id]),
+    audio: (id, data) => sent.push(["audio", id, data.length]),
+    end: (id) => sent.push(["end", id]),
+    cancel: () => sent.push(["cancel"]),
+    close: () => sent.push(["close"]),
+  };
+  const vad = { score: async () => probability, close: () => {} };
+  const audio = new AudioCaptions({
+    target: "English",
+    translate: async (text) => ({
+      source: text,
+      translation: "EN:" + text,
+    }),
+    createSpeech: () => speech,
+    createVad: async () => vad,
+    onCaption: (value) => captions.push(value),
+    onError: (error) => errors.push(error),
+    mergeMs: 0,
+    settleMs: 0,
+    quietFrames: 4,
+    ...options,
+  });
+  return {
+    audio,
+    speech,
+    sent,
+    captions,
+    errors,
+    setProbability: (value) => (probability = value),
+  };
+}
+
+async function speak(f, text) {
+  f.setProbability(0.9);
+  f.audio.push(new Int16Array(480 * 6));
+  await f.audio.dictation.serial;
+  f.setProbability(0);
+  f.audio.push(new Int16Array(480 * 6));
+  await f.audio.dictation.serial;
+  const id = f.audio.dictation.parts.at(-1)?.id;
+  f.speech.onEvent({ type: "final", id, text });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+}
+
+test("system audio is transcribed and translated into a caption line", async () => {
+  const f = fixture();
+  await f.audio.start();
+  await speak(f, "今天我们来聊聊模型");
+  assert.equal(f.captions.length, 1);
+  assert.deepEqual(f.captions[0], {
+    source: "今天我们来聊聊模型",
+    translation: "EN:今天我们来聊聊模型",
+  });
+  assert.equal(f.audio.active, true);
+  assert.equal(f.audio.snapshot().translated, 1);
+  assert.deepEqual(f.errors, []);
+  f.audio.stop();
+  assert.equal(f.audio.active, false);
+});
+
+test("media speech recognized by the microphone counts as echo, not a command", async () => {
+  const f = fixture({ translate: null });
+  await f.audio.start();
+  await speak(f, "今天我们来聊聊模型");
+  assert.equal(f.audio.echo("今天我们来聊聊模型"), true);
+  assert.equal(f.audio.echo("我们来聊聊模型"), true);
+  assert.equal(f.audio.echo("暂停视频"), false);
+  assert.equal(f.captions.length, 0);
+});
+
+test("the same video line is not translated twice and empty audio is ignored", async () => {
+  let calls = 0;
+  const f = fixture({
+    translate: async (text) => {
+      calls++;
+      return { source: text, translation: "EN:" + text };
+    },
+  });
+  await f.audio.start();
+  await speak(f, "hello world");
+  await speak(f, "hello world");
+  assert.equal(calls, 1);
+  assert.equal(f.captions.length, 1);
+  assert.equal(f.audio.snapshot().skipped, 1);
+  const empty = fixture();
+  await empty.audio.start();
+  await empty.audio.finalize("   ", new AbortController().signal);
+  assert.equal(empty.captions.length, 0);
+});
+
+test("enabling and disabling the translator keeps media echo detection", async () => {
+  const f = fixture({ translate: null });
+  await f.audio.start();
+  await speak(f, "one two three");
+  assert.equal(f.captions.length, 0);
+  f.audio.setTranslator(async (text) => ({
+    source: text,
+    translation: "EN:" + text,
+  }));
+  await speak(f, "four five six");
+  assert.equal(f.captions.length, 1);
+  assert.equal(f.audio.echo("one two three"), true);
+  assert.equal(f.audio.echo("four five six"), true);
+  f.audio.setTranslator(null);
+  await speak(f, "seven eight nine");
+  assert.equal(f.captions.length, 1);
+  assert.equal(f.audio.echo("seven eight nine"), true);
+});
+
+test("recognized media speech marks the audio path as flowing until it goes quiet", async () => {
+  let now = 1000;
+  const f = fixture({ translate: null, clock: () => now });
+  await f.audio.start();
+  assert.equal(f.audio.flowing, false);
+  await speak(f, "今天我们来聊聊模型");
+  assert.equal(f.audio.flowing, true);
+  now += 4001;
+  assert.equal(f.audio.flowing, false);
+  f.audio.stop();
+  assert.equal(f.audio.flowing, false);
+});

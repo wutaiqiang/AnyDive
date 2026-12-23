@@ -104,7 +104,7 @@ function questionClarification(text) {
     .replace(/[.。!！?？]+$/u, "")
     .trim();
   if (!value) return false;
-  if (actionLike.test(value)) return false;
+  if (actionLike.test(value) || interaction.actionRequest(value)) return false;
   return (
     (interaction.readOnly(value) && supplement(value)) ||
     clarificationPrefix.test(value) ||
@@ -636,7 +636,8 @@ class Pilot {
       region,
       guardedBatch,
       spent = 0,
-      corrections = 0;
+      corrections = 0,
+      answerRetries = 0;
     let retriedConnection = false;
     let acted = false,
       pointerReplanned = false;
@@ -692,7 +693,11 @@ class Pilot {
         this.goal = priorGoal;
         this.pending = wasPending;
         this.wire.previous = null;
-        return c.done(answer, { kind, ...(streamed && { streamed: true }) });
+        return c.done(answer, {
+          kind,
+          question,
+          ...(streamed && { streamed: true }),
+        });
       }
       this.pending = false;
       this.clarification = null;
@@ -703,7 +708,7 @@ class Pilot {
       });
       this.log = this.log.slice(-12);
       this.wire.previous = null;
-      c.done(answer, { kind, ...(streamed && { streamed: true }) });
+      c.done(answer, { kind, question, ...(streamed && { streamed: true }) });
     };
     try {
       this.wire.warm?.();
@@ -1110,6 +1115,33 @@ class Pilot {
           const followup = c.askUser && questions.fromReply(answer);
           if (followup) {
             if (!(await waitForAnswer(followup))) return;
+            continue;
+          }
+          // An action request answered in prose was never executed, so the
+          // user only hears the model describe the action it did not take.
+          // Give the model one more chance to return the desktop call (or
+          // ask_user when a choice blocks progress) before accepting prose.
+          if (
+            !question &&
+            !acted &&
+            answerRetries < 1 &&
+            interaction.actionRequest(text)
+          ) {
+            answerRetries++;
+            cancelSpeech();
+            trace("retry", Error("Answered an action request in prose."));
+            this.log.push({
+              error:
+                "No action was executed. If the latest request asks you to " +
+                "operate the desktop or media, call the desktop tool now " +
+                "with the next command batch; use ask_user only when a user " +
+                "choice blocks progress. Otherwise answer briefly. Never " +
+                "claim an action happened.",
+            });
+            this.log = this.log.slice(-12);
+            this.wire.previous = null;
+            output = undefined;
+            cap.fence();
             continue;
           }
           trace("answer");

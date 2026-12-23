@@ -1,0 +1,218 @@
+// Transcribe the sound this computer plays (a video, a call, music) with the
+// same Apple Speech pipeline as the microphone. Live caption translation can
+// use this audio text directly, so a video without on-screen subtitles still
+// gets translated. The same transcript also tells the microphone path that a
+// recognized sentence came from the media, not from the user.
+const { NativeDictation } = require("./native-dictation");
+const { key, similarity } = require("./text-match");
+
+const keepMs = 12000;
+
+class AudioCaptions {
+  constructor({
+    translate,
+    target = "English",
+    locale = "auto",
+    allowOnline = false,
+    createSpeech,
+    createVad,
+    onCaption,
+    onError,
+    same = 0.86,
+    echo = 0.72,
+    contextSize = 3,
+    quietFrames = 12,
+    settleMs = 400,
+    mergeMs = 250,
+    clock = () => Date.now(),
+  } = {}) {
+    this.translate = translate;
+    this.target = target;
+    this.locale = locale;
+    this.allowOnline = allowOnline;
+    this.createSpeech = createSpeech;
+    this.createVad = createVad;
+    this.onCaption = onCaption;
+    this.onError = onError;
+    this.same = same;
+    this.echoThreshold = echo;
+    this.contextSize = contextSize;
+    this.quietFrames = quietFrames;
+    this.settleMs = settleMs;
+    this.mergeMs = mergeMs;
+    this.clock = clock;
+    this.dictation = null;
+    this.controller = null;
+    this.history = [];
+    this.recent = [];
+    this.partialText = "";
+    this.lastSource = "";
+    this.lastVoice = -Infinity;
+    this.lastHeardAt = -Infinity;
+    this.stats = { segments: 0, translated: 0, skipped: 0, failed: 0 };
+  }
+  get active() {
+    return !!this.dictation;
+  }
+  // True while the audio recognizer is actually producing media speech, so
+  // live captions can prefer audio text over screenshot reads. OCR resumes
+  // when the audio path goes quiet.
+  get flowing() {
+    return this.active && this.clock() - this.lastHeardAt < 4000;
+  }
+  // True while the computer is playing speech right now. Used to avoid
+  // stopping narration or accepting a command on media audio alone.
+  get speaking() {
+    return this.clock() - this.lastVoice < 900;
+  }
+  setTranslator(translate, target) {
+    this.translate = translate;
+    if (target) this.target = target;
+    if (!translate) {
+      this.history = [];
+      this.lastSource = "";
+    }
+  }
+  async start() {
+    if (this.dictation) return;
+    const controller = new AbortController();
+    const rawVad = await this.createVad();
+    const vad = {
+      score: async (chunk) => {
+        const probability = await rawVad.score(chunk);
+        if (probability !== undefined && probability >= 0.55)
+          this.lastVoice = this.clock();
+        return probability;
+      },
+      close: () => rawVad.close?.(),
+      reset: () => rawVad.reset?.(),
+    };
+    let speech;
+    try {
+      speech = this.createSpeech(this.locale, this.allowOnline);
+      if (speech?.ready) await speech.ready;
+    } catch (error) {
+      await Promise.resolve(vad.close()).catch(() => {});
+      throw error;
+    }
+    if (controller.signal.aborted) {
+      speech?.close?.();
+      await Promise.resolve(vad.close()).catch(() => {});
+      return;
+    }
+    this.controller = controller;
+    this.dictation = new NativeDictation(
+      speech,
+      vad,
+      {
+        begin: () => {},
+        caption: (text) => {
+          this.partialText = text;
+        },
+        final: (text) => {
+          this.partialText = "";
+          void this.finalize(text, controller.signal);
+        },
+        clear: () => {
+          this.partialText = "";
+        },
+        error: (message) => this.onError?.(Error(message)),
+        quietFrames: () => this.quietFrames,
+        onsetFrames: () => 2,
+        settleMs: () => this.settleMs,
+        mergeMs: this.mergeMs,
+      },
+      { closeSpeech: () => speech?.close?.() },
+    );
+  }
+  stop() {
+    const dictation = this.dictation;
+    this.dictation = null;
+    this.controller?.abort();
+    this.controller = null;
+    this.partialText = "";
+    this.recent = [];
+    this.lastVoice = -Infinity;
+    this.lastHeardAt = -Infinity;
+    try {
+      void dictation?.close?.();
+    } catch {}
+  }
+  // ScreenCaptureKit delivers 24 kHz mono Int16 PCM.
+  push(pcm) {
+    const dictation = this.dictation;
+    if (!dictation || !pcm?.length) return;
+    for (let offset = 0; offset + 480 <= pcm.length; offset += 480) {
+      const chunk = Buffer.allocUnsafe(960);
+      for (let i = 0; i < 480; i++) chunk.writeInt16LE(pcm[offset + i], i * 2);
+      dictation.audio(chunk);
+    }
+  }
+  remember(text) {
+    const normalized = key(text);
+    if (!normalized) return;
+    const now = this.clock();
+    this.recent.push({ key: normalized, at: now });
+    const cutoff = now - keepMs;
+    while (this.recent.length && this.recent[0].at < cutoff)
+      this.recent.shift();
+    if (this.recent.length > 12) this.recent.shift();
+  }
+  async finalize(text, signal) {
+    const said = String(text || "").trim();
+    if (!said || signal.aborted) return;
+    this.stats.segments++;
+    this.lastHeardAt = this.clock();
+    this.remember(said);
+    if (!this.translate) return;
+    const normalized = key(said);
+    if (
+      this.lastSource &&
+      similarity(key(this.lastSource), normalized) >= this.same
+    ) {
+      this.stats.skipped++;
+      return;
+    }
+    try {
+      const outcome = await this.translate(said, {
+        target: this.target,
+        previousSource: this.lastSource || "",
+        context: this.history.slice(),
+        signal,
+      });
+      if (signal.aborted || !outcome || outcome.same || outcome.none) return;
+      const translation = outcome.translation;
+      if (!translation) return;
+      const source = outcome.source || said;
+      this.lastSource = source;
+      this.history.push({ source, translation });
+      if (this.history.length > this.contextSize) this.history.shift();
+      this.stats.translated++;
+      this.onCaption?.({ source, translation });
+    } catch (error) {
+      if (signal.aborted) return;
+      this.stats.failed++;
+      this.onError?.(error);
+    }
+  }
+  // Whether a microphone transcript repeats what the computer is playing
+  // (a video, music or another voice) rather than a spoken user command.
+  echo(text) {
+    const value = key(text);
+    if (!value || value.length < 2) return false;
+    const candidates = this.partialText
+      ? [this.partialText, ...this.recent.map((row) => row.key)]
+      : this.recent.map((row) => row.key);
+    for (const candidate of candidates) {
+      if (!candidate || candidate.length < 2) continue;
+      if (candidate.includes(value) || value.includes(candidate)) return true;
+      if (similarity(candidate, value) >= this.echoThreshold) return true;
+    }
+    return false;
+  }
+  snapshot() {
+    return { ...this.stats, active: this.active };
+  }
+}
+
+module.exports = { AudioCaptions };

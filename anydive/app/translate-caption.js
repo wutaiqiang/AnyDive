@@ -79,6 +79,58 @@ function promptText(context, previousSource) {
   return parts.join("\n\n");
 }
 
+function textInstructions(target) {
+  return (
+    "You translate one line of spoken video dialogue into " +
+    target +
+    ". " +
+    "Reply in exactly this format and nothing else:\n" +
+    "SOURCE: <the source line as heard>\n" +
+    "TRANSLATION: <the translation into " +
+    target +
+    ">\n" +
+    "Use previous lines only as context; translate only the new line. " +
+    "Keep names, numbers and technical terms accurate and consistent across " +
+    "lines. If the new line repeats the previous source line, reply exactly: " +
+    "SAME\n" +
+    "If there is no speech, reply exactly: NONE\n" +
+    "If the new line is already in " +
+    target +
+    ", repeat it unchanged."
+  );
+}
+
+function textPrompt(context, previousSource, text) {
+  const lines = (Array.isArray(context) ? context : [])
+    .slice(-3)
+    .filter(
+      (item) =>
+        typeof item?.source === "string" &&
+        typeof item?.translation === "string" &&
+        item.source.trim() &&
+        item.translation.trim(),
+    )
+    .map(
+      (item) =>
+        "- " +
+        item.source.trim().slice(0, 200) +
+        " => " +
+        item.translation.trim().slice(0, 200),
+    );
+  const parts = [];
+  if (lines.length)
+    parts.push(
+      "Previous lines for context only (do not repeat or translate them):\n" +
+        lines.join("\n"),
+    );
+  if (previousSource)
+    parts.push(
+      "Previous line:\n" + String(previousSource).trim().slice(0, 300),
+    );
+  parts.push("New spoken line:\n" + clean(text));
+  return parts.join("\n\n");
+}
+
 function clean(text) {
   return (
     String(text || "")
@@ -253,12 +305,59 @@ async function translateCaption(
   return parseCaptionReply(contentOf({ choices: [{ message }] }));
 }
 
+// Translate a line of speech produced by the audio ASR path instead of
+// reading subtitles from a screenshot. The source text is already known, so
+// the caller keeps it when the model only returns the translation.
+async function translateText(
+  route,
+  text,
+  {
+    signal,
+    target = "Simplified Chinese",
+    request = fetch,
+    onPartial,
+    context,
+    previousSource,
+  } = {},
+) {
+  const said = clean(text);
+  if (!said) return { source: "", translation: "", none: true };
+  if (!route?.base || !route?.model)
+    throw Error("Choose a model for live caption translation in Settings.");
+  let shown = "";
+  const { message } = await chatCompletions(route, {
+    profile: "fast",
+    messages: [
+      { role: "system", content: textInstructions(target) },
+      { role: "user", content: textPrompt(context, previousSource, said) },
+    ],
+    signal,
+    timeoutMs: 20000,
+    request,
+    label: "the caption model",
+    errorFor: (status) =>
+      Error("Caption translation request failed (" + status + ")."),
+    onText: (partial) => {
+      const value = parseCaptionPartial(partial);
+      if (!value || value.translation === shown) return;
+      shown = value.translation;
+      onPartial?.(value);
+    },
+  });
+  const reply = parseCaptionReply(contentOf({ choices: [{ message }] }));
+  if (reply.same || reply.none) return reply;
+  return { ...reply, source: reply.source || said };
+}
+
 module.exports = {
   captionLanguage,
   languageName,
   instructions,
+  textInstructions,
   promptText,
+  textPrompt,
   parseCaptionReply,
   parseCaptionPartial,
   translateCaption,
+  translateText,
 };

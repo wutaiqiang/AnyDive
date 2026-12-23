@@ -1,7 +1,13 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { readOnly } = require("../app/interaction");
-const { replyKind, spokenReply, speechCommand } = require("../app/interaction");
+const {
+  actionRequest,
+  captionCommand,
+  replyKind,
+  spokenReply,
+  speechCommand,
+} = require("../app/interaction");
 
 test("clarifying a lookup target does not turn its factual answer into an operation notice", () => {
   const text = "邵文琪目前的任教城市是**上海**。";
@@ -88,4 +94,45 @@ test("short spoken commands can turn replies on or off", () => {
     "把这段翻译成中文",
   ])
     assert.equal(speechCommand(text), null, text);
+});
+
+test("polite media commands keep the desktop tools instead of becoming spoken answers", () => {
+  for (const text of [
+    "可以帮我暂停这个视频吗",
+    "你能把视频暂停吗",
+    "能把视频暂停吗",
+    "可以把视频声音关掉吗",
+    "能帮我翻译一下这个视频吗",
+    "帮我把视频翻译成英文",
+    "把这个视频暂停一下",
+    "把实时翻译关掉",
+  ]) {
+    assert.equal(readOnly(text), false, text);
+    assert.equal(actionRequest(text), true, text);
+  }
+  for (const text of ["怎么暂停视频", "为什么视频没暂停", "这个视频讲什么"]) {
+    assert.equal(readOnly(text), true, text);
+    assert.equal(actionRequest(text), false, text);
+  }
+});
+
+test("live caption commands are recognized before the model and carry the target language", () => {
+  assert.deepEqual(captionCommand("实时翻译"), {
+    action: "start",
+    target: "",
+  });
+  assert.deepEqual(captionCommand("把视频翻译成英文"), {
+    action: "start",
+    target: "en",
+  });
+  assert.deepEqual(captionCommand("能帮我翻译一下这个视频吗"), {
+    action: "start",
+    target: "",
+  });
+  assert.deepEqual(captionCommand("停止实时翻译"), { action: "stop" });
+  assert.deepEqual(captionCommand("把实时翻译关掉"), { action: "stop" });
+  assert.deepEqual(captionCommand("别翻译了"), { action: "stop" });
+  assert.equal(captionCommand("翻译视频怎么用"), null);
+  assert.equal(captionCommand("这个视频讲了什么"), null);
+  assert.equal(captionCommand("暂停视频"), null);
 });

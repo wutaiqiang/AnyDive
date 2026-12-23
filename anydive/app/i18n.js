@@ -355,6 +355,8 @@ const korean = {
   "Stop live caption translation": "실시간 자막 번역 중지",
   "Live caption translation on · Click to stop":
     "실시간 자막 번역 켜짐 · 눌러서 중지",
+  "Live caption translation is on.": "실시간 자막 번역이 켜졌습니다.",
+  "Live caption translation is off.": "실시간 자막 번역이 꺼졌습니다.",
   "Live caption translation is available on macOS.":
     "실시간 자막 번역은 macOS에서만 사용할 수 있습니다.",
   "Choose a model in Settings to translate captions.":
@@ -1155,6 +1157,8 @@ const simplifiedChinese = {
   "Stop live caption translation": "停止实时字幕翻译",
   "Live caption translation on · Click to stop":
     "实时字幕翻译已开启 · 点击停止",
+  "Live caption translation is on.": "实时字幕翻译已开启。",
+  "Live caption translation is off.": "实时字幕翻译已关闭。",
   "Live caption translation is available on macOS.":
     "实时字幕翻译仅在 macOS 上可用。",
   "Choose a model in Settings to translate captions.":
@@ -1579,6 +1583,8 @@ const traditionalChinese = {
   "Stop live caption translation": "停止即時字幕翻譯",
   "Live caption translation on · Click to stop":
     "即時字幕翻譯已開啟 · 點一下停止",
+  "Live caption translation is on.": "即時字幕翻譯已開啟。",
+  "Live caption translation is off.": "即時字幕翻譯已關閉。",
   "Live caption translation is available on macOS.":
     "即時字幕翻譯僅在 macOS 上提供。",
   "Choose a model in Settings to translate captions.":
