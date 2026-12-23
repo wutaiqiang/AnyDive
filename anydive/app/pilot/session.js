@@ -163,11 +163,52 @@ function supplement(text) {
     .replace(/[.。!！?？]+$/u, "")
     .trim();
   if (!value) return false;
-  return (
-    value.length <= 24 ||
-    supplementPrefix.test(value) ||
-    supplementaryReference.test(value)
+  if (supplementPrefix.test(value)) return true;
+  // A separate instruction replaces the goal instead of rewriting it.
+  if (interaction.actionRequest(value)) return false;
+  return value.length <= 24 || supplementaryReference.test(value);
+}
+// While a task is paused or running, only an explicit correction or a very
+// short addition is merged into it. Other commands start a fresh goal.
+function correction(text) {
+  const value = String(text)
+    .trim()
+    .replace(/[.。!！?？]+$/u, "")
+    .trim();
+  if (!value) return false;
+  if (supplementPrefix.test(value)) return true;
+  if (interaction.actionRequest(value)) return false;
+  if (supplementaryReference.test(value)) return value.length <= 24;
+  return value.length <= 6;
+}
+// Keep the original goal and only the newest updates so a long session cannot
+// grow into one request that mixes unrelated instructions.
+const maxGoalUpdates = 3;
+function mergeGoal(goal, text) {
+  const [original, ...prior] = String(goal).split("\nUser update: ");
+  const updates = [...prior, text].slice(-maxGoalUpdates);
+  return excerpt(
+    [original, ...updates.map((value) => "User update: " + value)].join("\n"),
+    12000,
   );
+}
+// A quick addition or correction keeps the previous goal; a separate
+// instruction replaces it instead of piling up "User update" lines.
+function nextGoal({ goal, pending, endedAt, windows, resume, question, text }) {
+  const followUp =
+    !windows &&
+    !pending &&
+    !!goal &&
+    !!endedAt &&
+    performance.now() - endedAt <= 90000 &&
+    supplement(text);
+  const merging =
+    !!goal && ((pending && (windows || correction(text))) || followUp);
+  return {
+    merging,
+    redirected: pending && !resume && (windows || !merging),
+    goal: resume || question ? goal : merging ? mergeGoal(goal, text) : text,
+  };
 }
 function questionClarification(text) {
   const value = String(text)
@@ -473,18 +514,15 @@ class Pilot {
         /^(为什么|现在是什么情况|你看到了什么|屏幕上有什么|进展如何|现在进度|还要多久|你刚才|what (did you|is on|do you see)|why |how (far|long) )/i.test(
           cmd,
         ));
-    const followUp =
-      !this.pending &&
-      !!this.goal &&
-      !!this.endedAt &&
-      performance.now() - this.endedAt <= 90000 &&
-      supplement(text);
-    const goal =
-      resume || question
-        ? this.goal
-        : (this.pending || followUp) && this.goal
-          ? excerpt(this.goal + "\nUser update: " + text, 12000)
-          : text;
+    const goal = nextGoal({
+      goal: this.goal,
+      pending: wasPending,
+      endedAt: this.endedAt,
+      windows: (this.env.platform ?? process.platform) === "win32",
+      resume,
+      question,
+      text,
+    }).goal;
     this.abortPreview();
     const controller = new AbortController();
     const record = {
@@ -818,6 +856,17 @@ class Pilot {
     const priorTaskMemory = this.taskMemory
       ? structuredClone(this.taskMemory)
       : undefined;
+    const planned = nextGoal({
+      goal: this.goal,
+      pending: wasPending,
+      endedAt: this.endedAt,
+      windows,
+      resume,
+      question,
+      text,
+    });
+    const merging = planned.merging;
+    const redirected = planned.redirected;
     if (!this.pending) {
       this.clarification = null;
       this.progress = 0;
@@ -825,25 +874,19 @@ class Pilot {
       this.taskMemory = windows
         ? { edits: [], interactions: [], choices: [] }
         : undefined;
+    } else if (redirected && !question && !windows) {
+      // A new instruction while the previous one is paused or running starts
+      // a fresh goal with fresh progress.
+      this.clarification = null;
+      this.progress = 0;
+      this.log = [];
+      this.taskMemory = windows
+        ? { edits: [], interactions: [], choices: [] }
+        : undefined;
     }
-    const redirected = windows && wasPending && !resume;
-    // A quick supplement right after a task finishes still refers to that
-    // task. Keep the completed goal in context instead of replacing it.
-    const followUp =
-      !windows &&
-      !this.pending &&
-      !!this.goal &&
-      !!this.endedAt &&
-      performance.now() - this.endedAt <= 90000 &&
-      supplement(text);
-    this.goal =
-      resume || question
-        ? this.goal
-        : (this.pending || followUp) && this.goal
-          ? excerpt(this.goal + "\nUser update: " + text, 12000)
-          : text;
+    this.goal = planned.goal;
     if (!resume && !question) {
-      if ((wasPending || followUp) && priorGoal) {
+      if (merging && priorGoal) {
         if (!this.workingMemory.original) this.workingMemory.start(priorGoal);
         this.workingMemory.updateGoal(text);
       } else this.workingMemory.start(text);
@@ -930,6 +973,13 @@ class Pilot {
       if (question || aside) {
         this.goal = priorGoal;
         this.pending = wasPending;
+        if (aside && !question) {
+          this.workingMemory.restore(priorWorking);
+          this.clarification = priorClarification;
+          this.progress = priorProgress;
+          this.log = priorLog;
+          this.taskMemory = priorTaskMemory;
+        }
         this.wire.previous = null;
         return c.done(answer, {
           kind,

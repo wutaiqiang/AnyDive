@@ -97,6 +97,24 @@ test("quoted input is inert, complete batches are validated before dispatch", as
     assert.equal(ctx.events.length, 0);
   }
 });
+test("literal escaped newlines between commands become line breaks", () => {
+  assert.deepEqual(parse("click 865,900\\nobserve 1000"), [
+    { action: "click", x: 865, y: 900 },
+    { action: "observe", ms: 250 },
+  ]);
+  assert.deepEqual(parse("click 1,2\\r\\npress enter"), [
+    { action: "click", x: 1, y: 2 },
+    { action: "press", text: "enter" },
+  ]);
+  // Quoted text keeps its JSON escapes untouched.
+  assert.deepEqual(parse('type "hello\\nclick 2,1"'), [
+    { action: "type", text: "hello\nclick 2,1" },
+  ]);
+  assert.deepEqual(parse('type "x\\ny"\\npress enter'), [
+    { action: "type", text: "x\ny" },
+    { action: "press", text: "enter" },
+  ]);
+});
 test("manual approval only for marked deletion and deletion keys", async () => {
   const ctx = env();
   await run(
@@ -2953,6 +2971,58 @@ test("a quick supplement after a finished task keeps the earlier goal and record
   assert.match(checkpoint.request, /User update: 再复制一份/);
   const turns = f.pilot.memory.context().previousTurns;
   assert.match(turns.at(-1).request, /把文件保存到桌面[\s\S]*再复制一份/);
+});
+test("macOS replaces the goal for a separate instruction while a task is pending", async () => {
+  const f = setup([batch(1, 'done "ok"')]);
+  f.pilot.env.platform = "darwin";
+  f.pilot.pending = true;
+  f.pilot.goal = "整理页面";
+  await f.pilot.ask("播放郑志明");
+  assert.equal(f.pilot.goal, "播放郑志明");
+  assert.equal(checkpointContext(f.requests[0][1]).request, "播放郑志明");
+});
+test("macOS merges an explicit correction and keeps only the newest updates", async () => {
+  const f = setup([
+    batch(1, 'done "ok"'),
+    batch(2, 'done "ok"'),
+    batch(3, 'done "ok"'),
+    batch(4, 'done "ok"'),
+  ]);
+  f.pilot.env.platform = "darwin";
+  f.pilot.pending = true;
+  f.pilot.goal = "整理页面";
+  await f.pilot.ask("换成第二个");
+  assert.equal(f.pilot.goal, "整理页面\nUser update: 换成第二个");
+  for (const text of ["再加粗一点", "再保存一下", "再复制一份"]) {
+    f.pilot.pending = true;
+    await f.pilot.ask(text);
+  }
+  const updates = f.pilot.goal.split("\nUser update: ").slice(1);
+  assert.deepEqual(updates, ["再加粗一点", "再保存一下", "再复制一份"]);
+  assert.match(f.pilot.goal, /^整理页面\n/);
+});
+test("macOS keeps the paused task and its working memory after a prose side answer", async () => {
+  const f = setup([
+    {
+      status: "completed",
+      output: [
+        { type: "message", content: [{ text: "明天北京晴，气温 12 度。" }] },
+      ],
+    },
+  ]);
+  f.pilot.env.platform = "darwin";
+  f.pilot.pending = true;
+  f.pilot.goal = "整理页面";
+  f.pilot.workingMemory.start("整理页面");
+  f.pilot.workingMemory.updateGoal("先打开设置");
+  f.pilot.log.push({ completedTask: "先打开设置" });
+  const before = f.pilot.workingMemory.snapshot();
+  await f.pilot.ask("帮我查查今天北京天气");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.pilot.goal, "整理页面");
+  assert.equal(f.pilot.pending, true);
+  assert.deepEqual(f.pilot.workingMemory.snapshot(), before);
+  assert.deepEqual(f.pilot.log, [{ completedTask: "先打开设置" }]);
 });
 test("a clarification while a read-only answer is in flight keeps the original question", async () => {
   const f = setup([]);

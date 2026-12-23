@@ -456,6 +456,10 @@ function fields(value = {}, event = "") {
   if (timing) out.timing = timing;
   if (value.grounding && typeof value.grounding === "object") {
     const g = numericFields(value.grounding, groundingKeys) || {};
+    if (Number.isFinite(value.grounding.confidence))
+      g.confidence =
+        Math.round(Math.min(1, Math.max(0, value.grounding.confidence)) * 100) /
+        100;
     if (enums.groundSource.includes(value.grounding.source))
       g.source = value.grounding.source;
     const original = numericFields(value.grounding.original, ["x", "y"]);
@@ -468,7 +472,14 @@ function fields(value = {}, event = "") {
           ...(enums.cropState.includes(crop.state)
             ? { state: crop.state }
             : {}),
-          ...(numericFields(crop, ["x", "y", "confidence"]) || {}),
+          ...(numericFields(crop, ["x", "y"]) || {}),
+          ...(Number.isFinite(crop.confidence)
+            ? {
+                confidence:
+                  Math.round(Math.min(1, Math.max(0, crop.confidence)) * 100) /
+                  100,
+              }
+            : {}),
         };
         return Object.keys(row).length ? [row] : [];
       });

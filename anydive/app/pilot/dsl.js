@@ -114,9 +114,39 @@ function destructive(key) {
     /^(?=.*(?:cmd|primary|meta)\+).*backspace$/.test(key)
   );
 }
+// Models sometimes double-escape line breaks ("click 1,2\nobserve 500" with a
+// literal backslash-n). Treat those as line breaks outside quoted text so the
+// batch still parses; inside quotes they stay JSON escapes.
+function normalizeCommands(input) {
+  if (!input.includes("\\n") && !input.includes("\\r")) return input;
+  let out = "";
+  let quoted = false;
+  let escaped = false;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (quoted) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') quoted = false;
+      continue;
+    }
+    if (ch === '"') {
+      quoted = true;
+      out += ch;
+    } else if (ch === "\\" && (input[i + 1] === "n" || input[i + 1] === "r")) {
+      out += "\n";
+      if (input[i + 1] === "r" && input[i + 2] === "\\" && input[i + 3] === "n")
+        i += 2;
+      i++;
+    } else out += ch;
+  }
+  return out;
+}
 function parseAll(input, platform = process.platform) {
   if (typeof input !== "string" || !input.trim() || input.length > 16000)
     throw Error("Invalid command text");
+  input = normalizeCommands(input);
   const rows = input.trim().split(/\r?\n/);
   if (rows.length > 16) throw Error("Limit 16 lines");
   const steps = [],
@@ -340,6 +370,7 @@ function parse(input, platform = process.platform) {
   return parseAll(input, platform).steps;
 }
 function planBatch(input, platform = process.platform, verifyClick = false) {
+  input = normalizeCommands(input);
   const result = parseAll(input, platform);
   if (verifyClick && platform === "win32") {
     const rows = input.trim().split(/\r?\n/);

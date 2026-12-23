@@ -408,7 +408,9 @@ test("planner rounds carry sanitized commands, grounding and a screen thumbnail"
   });
   assert.equal(planner.grounding.source, "consensus");
   assert.deepEqual(planner.grounding.original, { x: 500, y: 300 });
+  assert.equal(planner.grounding.confidence, 0.9);
   assert.equal(planner.grounding.crops.length, 2);
+  assert.equal(planner.grounding.crops[0].confidence, 0.8);
   assert.deepEqual(planner.view.cursor, [10, 20]);
   assert.equal(planner.url, undefined);
   assert.equal(planner.grounding.detail, undefined);
