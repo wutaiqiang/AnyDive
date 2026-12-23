@@ -121,6 +121,7 @@ const traceView = (() => {
           consensus: "Consensus",
           single: "Single crop",
           refined: "Refined",
+          zoom: "Zoom refine",
           planner: "Planner fallback",
         }[g.source] || "",
       );

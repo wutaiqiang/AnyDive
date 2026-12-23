@@ -1204,9 +1204,11 @@ ipcMain.handle("pointerMode", (_, mode) => {
 });
 ipcMain.handle("groundRoutes", (_, value) => {
   const { normalizeRoutes } = require("./pilot/grounding");
-  const next = normalizeRoutes(value);
-  if (String(value) !== next && value !== "auto")
+  if (
+    !["refine", "auto", "off", "1", "2", "4", "6", "9"].includes(String(value))
+  )
     throw Error("Unsupported grounding routes.");
+  const next = normalizeRoutes(value);
   const updated = { ...config, groundRoutes: next };
   fs.writeFileSync(configPath, JSON.stringify(updated), { mode: 0o600 });
   config = updated;
@@ -2516,17 +2518,33 @@ function connect(preparedKey) {
                   if (source.isEmpty()) return null;
                   const {
                     groundScreenshot,
+                    groundRefine,
                     createCropAsk,
                     gridForRoutes,
+                    normalizeRoutes,
                   } = require("./pilot/grounding");
                   const size = source.getSize();
+                  const mode = normalizeRoutes(config.groundRoutes);
+                  if (mode === "off") return null;
+                  const crop = (_, region) => cropNativeImage(source, region);
+                  const ask = createCropAsk(
+                    { ...activeVision(), key },
+                    { request: fetch },
+                  );
+                  const imageSize = [size.width, size.height];
+                  if (mode === "refine" && !groundGrid) {
+                    const refined = await groundRefine({
+                      ...input,
+                      image,
+                      crop,
+                      ask,
+                      timeoutMs: groundDeadline,
+                    });
+                    return refined ? { ...refined, imageSize } : null;
+                  }
                   const grid = groundGrid
                     ? { columns: groundGrid, rows: groundGrid }
-                    : gridForRoutes(
-                        config.groundRoutes,
-                        size.width,
-                        size.height,
-                      );
+                    : gridForRoutes(mode, size.width, size.height);
                   const result = await groundScreenshot({
                     ...input,
                     image,
@@ -2536,17 +2554,14 @@ function connect(preparedKey) {
                     quorum: groundQuorum,
                     graceMs: groundGrace,
                     deadlineMs: groundDeadline,
-                    crop: (_, region) => cropNativeImage(source, region),
-                    ask: createCropAsk(
-                      { ...activeVision(), key },
-                      { request: fetch },
-                    ),
+                    crop,
+                    ask,
                   });
                   return result
                     ? {
                         ...result,
                         grid: [grid.columns, grid.rows],
-                        imageSize: [size.width, size.height],
+                        imageSize,
                       }
                     : null;
                 },

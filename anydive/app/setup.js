@@ -1411,7 +1411,7 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
   $("interfaceLanguage").value = prefs.locale;
   $("pointerMode").value = prefs.pointerMode;
   $("groundRoutesRow").hidden = prefs.platform !== "darwin";
-  $("groundRoutes").value = prefs.groundRoutes || "auto";
+  $("groundRoutes").value = prefs.groundRoutes || "refine";
   $("appVersion").textContent =
     "AnyDive " +
     prefs.version +
@@ -1801,7 +1801,7 @@ $("groundRoutes").onchange = async () => {
     await anydive.invoke("groundRoutes", select.value);
     prefs.groundRoutes = select.value;
   } catch (e) {
-    select.value = prefs.groundRoutes || "auto";
+    select.value = prefs.groundRoutes || "refine";
     warning(message(e));
   } finally {
     select.disabled = false;

@@ -59,7 +59,7 @@ function traceEntry(row, key) {
         }))
       : undefined;
     return {
-      source: ["consensus", "single", "refined", "planner"].includes(
+      source: ["consensus", "single", "refined", "zoom", "planner"].includes(
         value.source,
       )
         ? value.source

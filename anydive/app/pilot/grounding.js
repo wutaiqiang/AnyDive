@@ -59,10 +59,12 @@ function gridForSize(
   return { columns, rows, crops: columns * rows };
 }
 
-// The Settings option picks how many grounding crops run in parallel.
-// "auto" keeps the resolution-based grid; a fixed count uses the matching
-// rectangle (rotated for portrait displays). One route reads the whole screen
-// in a single call and still falls back to the planner's coordinate.
+// The Settings option picks how grounding reads the screen:
+//   "refine" — coarse-to-fine, one zoomed crop around the planner point.
+//   "auto"   — the resolution-based multi-crop grid.
+//   "off"    — keep the planner coordinate without a grounding request.
+// A fixed count 1/2/4/6/9 uses the matching rectangle (rotated for portrait
+// displays). Every mode falls back to the planner coordinate on a miss.
 const routeGrids = new Map([
   [1, [1, 1]],
   [2, [2, 1]],
@@ -71,8 +73,9 @@ const routeGrids = new Map([
   [9, [3, 3]],
 ]);
 function normalizeRoutes(value) {
+  if (value === "refine" || value === "auto" || value === "off") return value;
   const count = Number(value);
-  return routeGrids.has(count) ? String(count) : "auto";
+  return routeGrids.has(count) ? String(count) : "refine";
 }
 function gridForRoutes(value, width = 1600, height = 900) {
   const pair = routeGrids.get(Number(value));
@@ -431,6 +434,132 @@ async function groundScreenshot({
   };
 }
 
+// Coarse-to-fine grounding: the planner already proposed the click point, so
+// read one zoomed crop around it and let the model place the exact point in
+// that crop. A miss keeps the planner coordinate: there is no second widening
+// request, so grounding costs one parallel call instead of N.
+function zoomRegion(point, size = 400) {
+  const side = clamp(Math.round(Number(size) || 400), 100, 1000);
+  return {
+    x: Math.round(clamp(point.x - side / 2, 0, 1000 - side)),
+    y: Math.round(clamp(point.y - side / 2, 0, 1000 - side)),
+    w: side,
+    h: side,
+  };
+}
+
+async function groundRefine({
+  image,
+  goal,
+  commands,
+  fallback,
+  signal,
+  crop,
+  ask,
+  size = 400,
+  minConfidence = 0.5,
+  timeoutMs = 5000,
+}) {
+  if (!fallback || !Number.isFinite(fallback.x) || !Number.isFinite(fallback.y))
+    return null;
+  const planner = {
+    x: Math.round(clamp(fallback.x, 0, 1000)),
+    y: Math.round(clamp(fallback.y, 0, 1000)),
+  };
+  const region = zoomRegion(planner, size);
+  const base = {
+    cropCount: 1,
+    settled: 0,
+    answered: 0,
+    found: 0,
+    none: 0,
+    invalid: 0,
+    failed: 0,
+  };
+  const keep = (state, extra = {}) => ({
+    ...base,
+    ...planner,
+    confidence: 0,
+    source: "planner",
+    votes: 0,
+    crops: [{ crop: 1, region, state, ...extra }],
+  });
+  let url;
+  try {
+    url = crop(image, region);
+  } catch (error) {
+    return {
+      ...keep("error", { detail: error?.message }),
+      failed: 1,
+      settled: 1,
+    };
+  }
+  if (!url)
+    return { ...keep("error", { detail: "crop" }), failed: 1, settled: 1 };
+  const limit = new AbortController();
+  const timer =
+    Number(timeoutMs) > 0
+      ? setTimeout(() => limit.abort(), Number(timeoutMs))
+      : null;
+  const combined = signal
+    ? AbortSignal.any([signal, limit.signal])
+    : limit.signal;
+  let raw;
+  try {
+    raw = await ask({
+      crop: url,
+      region,
+      index: 1,
+      total: 1,
+      goal,
+      commands,
+      signal: combined,
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return {
+      ...keep(limit.signal.aborted ? "cancelled" : "error", {
+        detail: error?.message,
+      }),
+      failed: 1,
+      settled: 1,
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  const point = parsePoint(raw);
+  const output = typeof raw === "string" ? raw.slice(0, 300) : undefined;
+  if (!point) return { ...keep("invalid", { output }), invalid: 1, settled: 1 };
+  if (!point.found)
+    return { ...keep("none", { output }), none: 1, answered: 1, settled: 1 };
+  const global = localToGlobal(region, point);
+  const result = {
+    x: Math.round(global.x),
+    y: Math.round(global.y),
+    confidence: point.confidence,
+    output,
+  };
+  if (point.confidence < minConfidence)
+    return {
+      ...keep("point", result),
+      found: 1,
+      answered: 1,
+      settled: 1,
+    };
+  return {
+    ...base,
+    x: result.x,
+    y: result.y,
+    confidence: result.confidence,
+    source: "zoom",
+    votes: 1,
+    found: 1,
+    answered: 1,
+    settled: 1,
+    crops: [{ crop: 1, region, state: "point", ...result }],
+  };
+}
+
 function createCropAsk(route, { request = fetch, timeoutMs = 12000 } = {}) {
   return async ({ crop, index, total, goal, commands, signal }) => {
     const result = await chatCompletions(route, {
@@ -476,5 +605,7 @@ module.exports = {
   commandContext,
   fuse,
   groundScreenshot,
+  zoomRegion,
+  groundRefine,
   createCropAsk,
 };

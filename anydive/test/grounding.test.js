@@ -5,6 +5,8 @@ const {
   gridForSize,
   gridForRoutes,
   normalizeRoutes,
+  zoomRegion,
+  groundRefine,
   localToGlobal,
   parsePoint,
   commandContext,
@@ -91,10 +93,81 @@ test("the routes setting picks a fixed crop grid and auto keeps resolution scali
     crops: 9,
   });
   assert.deepEqual(gridForRoutes("auto", 2560, 1440), gridForSize(2560, 1440));
+  assert.equal(normalizeRoutes("refine"), "refine");
   assert.equal(normalizeRoutes("auto"), "auto");
+  assert.equal(normalizeRoutes("off"), "off");
   assert.equal(normalizeRoutes("6"), "6");
-  assert.equal(normalizeRoutes("3"), "auto");
-  assert.equal(normalizeRoutes(undefined), "auto");
+  assert.equal(normalizeRoutes("3"), "refine");
+  assert.equal(normalizeRoutes(undefined), "refine");
+});
+
+test("coarse-to-fine zooms around the planner point and clamps at screen edges", () => {
+  assert.deepEqual(zoomRegion({ x: 500, y: 500 }, 400), {
+    x: 300,
+    y: 300,
+    w: 400,
+    h: 400,
+  });
+  assert.deepEqual(zoomRegion({ x: 10, y: 990 }, 400), {
+    x: 0,
+    y: 600,
+    w: 400,
+    h: 400,
+  });
+});
+
+test("coarse-to-fine refine reads one zoom crop and keeps the planner on a miss", async () => {
+  const regions = [];
+  const run = async (reply) =>
+    groundRefine({
+      image: "frame",
+      goal: "click save",
+      commands: "click 500,500",
+      fallback: { x: 500, y: 500 },
+      crop: (_image, region) => {
+        regions.push(region);
+        return "zoom";
+      },
+      ask: async ({ crop, index, total }) => {
+        assert.equal(crop, "zoom");
+        assert.equal(index, 1);
+        assert.equal(total, 1);
+        return reply;
+      },
+    });
+  const hit = await run('{"found":true,"x":250,"y":250,"confidence":0.9}');
+  assert.equal(hit.source, "zoom");
+  assert.deepEqual([hit.x, hit.y], [400, 400]);
+  assert.equal(hit.cropCount, 1);
+  assert.deepEqual(regions[0], { x: 300, y: 300, w: 400, h: 400 });
+
+  const miss = await run('{"found":false}');
+  assert.equal(miss.source, "planner");
+  assert.deepEqual([miss.x, miss.y], [500, 500]);
+  assert.equal(miss.none, 1);
+
+  const invalid = await run("not json");
+  assert.equal(invalid.source, "planner");
+  assert.equal(invalid.invalid, 1);
+
+  const unsure = await run('{"found":true,"x":250,"y":250,"confidence":0.2}');
+  assert.equal(unsure.source, "planner");
+  assert.equal(unsure.found, 1);
+
+  const failed = await groundRefine({
+    image: "frame",
+    goal: "click save",
+    commands: "click 500,500",
+    fallback: { x: 500, y: 500 },
+    crop: () => "zoom",
+    ask: async () => {
+      throw Error("network");
+    },
+  });
+  assert.equal(failed.source, "planner");
+  assert.deepEqual([failed.x, failed.y], [500, 500]);
+  assert.equal(failed.failed, 1);
+  assert.equal(failed.crops[0].state, "error");
 });
 
 test("a single grounding route reads the whole screen and falls back to the planner", async () => {
