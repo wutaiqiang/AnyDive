@@ -73,7 +73,9 @@ const controlTargets = [
 function controlIntent(value) {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new DesktopFormatError("Invalid assistant control.");
-  const { action, enabled, target = "" } = value;
+  const { action, enabled, target = "", speak = false } = value;
+  if (typeof speak !== "boolean")
+    throw new DesktopFormatError("Invalid assistant control.");
   if (action === "reply_voice") {
     if (typeof enabled !== "boolean" || target !== "")
       throw new DesktopFormatError("Invalid assistant control.");
@@ -82,7 +84,7 @@ function controlIntent(value) {
   if (action === "live_translation") {
     if (typeof enabled !== "boolean" || !controlTargets.includes(target))
       throw new DesktopFormatError("Invalid assistant control.");
-    return { action, enabled, target };
+    return { action, enabled, target, speak };
   }
   throw new DesktopFormatError("Invalid assistant control.");
 }
@@ -1022,6 +1024,11 @@ class Pilot {
           ...frame.metrics,
         };
         const description = { frame: ++this.sequence, ...frame.meta };
+        if (typeof env.screen === "function")
+          env.screen(description.frame, frame.images?.[0], {
+            ...description,
+            images: frame.images?.length,
+          });
         if (assisted) {
           const hints = await env.controlHints(
             cap.display,
@@ -1074,6 +1081,7 @@ class Pilot {
             requested: receipt.requested,
             partial: receipt.partialCharacters,
             line: error?.line,
+            changed: this.workingMemory.lastChanged,
             win32Error:
               error instanceof WindowsInputError ? error.win32Error : undefined,
             detail: error?.hint || error?.message,

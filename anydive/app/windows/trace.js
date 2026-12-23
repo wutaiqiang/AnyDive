@@ -138,6 +138,7 @@ function traceEntry(row, key) {
     requested: row.requested,
     partial: row.partial,
     line: row.line,
+    changed: typeof row.changed === "boolean" ? row.changed : undefined,
     detail: clean(row.detail).slice(0, 500),
     commands: clean(row.commands).trim().slice(0, 16000),
     discarded: clean(row.discarded).slice(0, 16000),

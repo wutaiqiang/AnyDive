@@ -129,6 +129,11 @@ test("live caption commands are recognized before the model and carry the target
     action: "start",
     target: "",
   });
+  assert.deepEqual(captionCommand("把屏幕上的字幕翻译成中文并播放出来"), {
+    action: "start",
+    target: "zh-Hans",
+    speak: true,
+  });
   assert.deepEqual(captionCommand("停止实时翻译"), { action: "stop" });
   assert.deepEqual(captionCommand("把实时翻译关掉"), { action: "stop" });
   assert.deepEqual(captionCommand("别翻译了"), { action: "stop" });

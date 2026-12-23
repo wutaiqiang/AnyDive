@@ -176,12 +176,18 @@ function captionCommand(text) {
   const media =
     /(?:视频|影片|电影|画面|字幕|台词|video|movie|caption|subtitle)/iu;
   const translate = /(?:翻译|传译|转译|译成|译为|translate|translation)/iu;
+  const speak =
+    /(?:朗读|念出来|读出来|播报|播放出来|放出来|出声|语音|speak|read\s+(?:it\s+)?aloud|narrate)/iu;
   if (
     translate.test(value) &&
     (live.test(value) || media.test(value)) &&
     !/(?:翻译(?:一下)?(?:这|那)(?:句|段)|这句话)/u.test(value)
   )
-    return { action: "start", target: captionTarget(value) || "" };
+    return {
+      action: "start",
+      target: captionTarget(value) || "",
+      ...(speak.test(value) && { speak: true }),
+    };
   return null;
 }
 const instructions =

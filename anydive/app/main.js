@@ -356,6 +356,62 @@ function clearModelDebug() {
   modelDebugPending = null;
   ui("trace", null);
 }
+let plannerView = null;
+// Internal builds upload a small screen thumbnail per planner round so a bad
+// turn can be replayed without reproducing the exact page.
+function recordScreen(frame, image, meta) {
+  if (!diagnostics?.enabled || typeof image !== "string" || !image) return;
+  try {
+    const source = nativeImage.createFromDataURL(image);
+    if (source.isEmpty()) return;
+    const size = source.getSize();
+    let thumb = source.resize({ width: 480, quality: "good" });
+    let jpeg = thumb.toJPEG(50);
+    if (jpeg.length > 28000) {
+      thumb = source.resize({ width: 360, quality: "good" });
+      jpeg = thumb.toJPEG(42);
+    }
+    plannerView = {
+      frame,
+      display: meta?.display,
+      cursor: meta?.cursor,
+      frameTime: meta?.frameTime,
+      images: meta?.images,
+      imageWidth: size.width,
+      imageHeight: size.height,
+    };
+    diagnostics.frame?.({
+      frame,
+      image: "data:image/jpeg;base64," + jpeg.toString("base64"),
+    });
+  } catch {}
+}
+function recordPlanner(entry, key) {
+  if (!diagnostics?.enabled || !entry) return;
+  try {
+    const t = require("./windows/trace").traceEntry(entry, key);
+    if (!t) return;
+    diagnose("planner", {
+      stage: "model",
+      frame: t.frame,
+      state: t.state,
+      intent: t.intent,
+      modelName: t.model,
+      completed: t.completed,
+      requested: t.requested,
+      changed: t.changed,
+      commands: t.commands,
+      answer: t.answer,
+      detail: t.detail,
+      speculate: t.speculate,
+      prefill: t.prefill,
+      timing: t.timing,
+      grounding: t.grounding,
+      view:
+        plannerView && plannerView.frame === t.frame ? plannerView : undefined,
+    });
+  } catch {}
+}
 function cropNativeImage(image, region) {
   const { width, height } = image.getSize();
   const x = Math.max(
@@ -796,18 +852,21 @@ async function captionAction(command) {
   if (command.action === "stop") {
     stopCaptions();
     status(tr("Live caption translation is off."));
-    return;
+    return true;
   }
+  if (command.speak) setSpeakReplies(true);
   if (captions && (!command.target || command.target === captionCode)) {
     status(tr("Live caption translation is on."));
-    return;
+    return true;
   }
   if (captions) stopCaptions();
   try {
     await startCaptions(command.target || undefined);
     status(tr("Live caption translation is on."));
+    return true;
   } catch (error) {
     captionError(error);
+    return false;
   }
 }
 async function startCaptions(targetOverride) {
@@ -993,6 +1052,33 @@ let otherVisionKey = "",
   sessionKey = "",
   deepSeekSpeechKey = "",
   gatewaySpeechKey = "";
+// Manually entered Pilot keys used to live only in memory, so every relaunch
+// or reinstall asked for them again. Keep them encrypted with the system key
+// store in preferences and restore them on start.
+function sealSecret(value) {
+  if (typeof value !== "string" || !value) return "";
+  try {
+    return safeStorage.isEncryptionAvailable()
+      ? safeStorage.encryptString(value).toString("base64")
+      : "";
+  } catch {
+    return "";
+  }
+}
+function unsealSecret(value) {
+  if (typeof value !== "string" || !value) return "";
+  try {
+    return safeStorage.decryptString(Buffer.from(value, "base64"));
+  } catch {
+    return "";
+  }
+}
+function pilotSecrets() {
+  const stored = config.pilotSecrets;
+  return stored && typeof stored === "object" && !Array.isArray(stored)
+    ? stored
+    : {};
+}
 const officialOpenAI = () =>
   provider() === "custom" && config.customBaseUrl === openAIBase;
 const keys = visionKeys(safeStorage);
@@ -2352,14 +2438,25 @@ function pilotEnvironment(prepare) {
         return tr(control.enabled ? "Spoken replies on" : "Spoken replies off");
       }
       if (control.action === "live_translation") {
-        await captionAction({
-          action: control.enabled ? "start" : "stop",
+        if (!control.enabled) {
+          await captionAction({ action: "stop", target: "" });
+          return tr("Live caption translation is off.");
+        }
+        const ok = await captionAction({
+          action: "start",
           target: control.target || "",
+          speak: control.speak === true,
         });
+        if (!ok)
+          throw Error(
+            tr(
+              "Live caption translation failed. Check the model key and connection.",
+            ),
+          );
         return tr(
-          control.enabled
-            ? "Live caption translation is on."
-            : "Live caption translation is off.",
+          control.speak
+            ? "Live caption translation is on and spoken."
+            : "Live caption translation is on.",
         );
       }
       throw Error("Unsupported assistant control.");
@@ -2491,10 +2588,16 @@ function connect(preparedKey) {
           pilotEnv: {
             audit() {
               const row = journal?.current;
-              return row
-                ? (entry) => journal.event(row, entry, key)
-                : undefined;
+              return (entry) => {
+                if (row) journal.event(row, entry, key);
+                recordPlanner(entry, key);
+              };
             },
+            screen(frame, image, meta) {
+              recordScreen(frame, image, meta);
+            },
+            // Same-screen repeat clicks are a miss/loop signal on every platform.
+            clickLoop: () => require("./windows/click-loop").clickLoop(sample),
             ...((mac || windows) && { correctionLimit: 3 }),
             ...(windows && {
               holdingForCommand,
@@ -2525,8 +2628,6 @@ function connect(preparedKey) {
                   handle,
                 ),
               beta: windowsBeta,
-              clickLoop: () =>
-                require("./windows/click-loop").clickLoop(sample),
               trace(row) {
                 if (live !== client) return;
                 const entry = require("./windows/trace").traceEntry(row, key);
@@ -3117,6 +3218,27 @@ ipcMain.handle("save", (_, prefs) => {
   ) {
     next.autoVisionProvider = null;
   }
+  const secrets = { ...pilotSecrets() };
+  const rememberSecret = (name, value) => {
+    const sealed = sealSecret(value);
+    if (sealed) secrets[name] = sealed;
+  };
+  if (prefs.remove) {
+    delete secrets.deepseek;
+    delete secrets.deepseekSpeech;
+    delete secrets.gateway;
+    delete secrets.customVoice;
+  } else {
+    rememberSecret("deepseek", nextKey);
+    rememberSecret("vision", nextVisionKey);
+    rememberSecret("deepseekSpeech", nextSpeechKey);
+    rememberSecret("gateway", nextGatewayKey);
+    rememberSecret("customVoice", nextCustomKey);
+    if (!windows && profile && !routes.sameEndpoint(newRoute, activeVision()))
+      delete secrets.vision;
+  }
+  if (Object.keys(secrets).length) next.pilotSecrets = secrets;
+  else delete next.pilotSecrets;
   fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
   config = next;
   if (locale !== language(config.interfaceLanguage)) {
@@ -3518,6 +3640,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           stage: "voice",
           source: voiceSource,
           state: "completed",
+          text: redact(text, speechKey),
         });
         ui("caption", { text, final: true });
         if (questions.pending) return answerQuestion(text);
@@ -4075,6 +4198,15 @@ else
         console.warn("Could not read preferences. Using defaults.");
       }
     }
+    const restoredSecrets = pilotSecrets();
+    if (!sessionKey) sessionKey = unsealSecret(restoredSecrets.deepseek);
+    if (!otherVisionKey) otherVisionKey = unsealSecret(restoredSecrets.vision);
+    if (!deepSeekSpeechKey)
+      deepSeekSpeechKey = unsealSecret(restoredSecrets.deepseekSpeech);
+    if (!gatewaySpeechKey)
+      gatewaySpeechKey = unsealSecret(restoredSecrets.gateway);
+    if (!customVoiceKey)
+      customVoiceKey = unsealSecret(restoredSecrets.customVoice);
     if (windows) delete config.dryRun;
     // Do not auto-connect an imported local-service or Apple speech profile.
     if (

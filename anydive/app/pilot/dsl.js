@@ -46,7 +46,7 @@ const desktopFunction = {
 const assistantFunction = {
   name: "assistant",
   description:
-    'Control AnyDive itself without touching the desktop. Use only when the user wants to change AnyDive\'s spoken replies or live caption translation, not to click a visible app control. Use action "reply_voice" with enabled true/false when the user asks to read replies aloud, stop reading, mute narration, use text only, or any paraphrase. Use action "live_translation" with enabled true/false to start or stop live caption translation for video or screen audio; target is an optional language code ("" uses the configured language), for example "en", "zh-Hans", or "ja". Do not use desktop for these controls.',
+    'Control AnyDive itself without touching the desktop. Use only when the user wants to change AnyDive\'s spoken replies or live caption translation, not to click a visible app control. Use action "reply_voice" with enabled true/false when the user asks to read replies aloud, stop reading, mute narration, use text only, or any paraphrase. Use action "live_translation" with enabled true/false to start or stop live caption translation for video or screen audio; target is an optional language code ("" uses the configured language), for example "en", "zh-Hans", or "ja". Set speak true when the user also wants the translated captions played aloud (for example "translate the screen and play it"), and false when not mentioned. Do not use desktop for these controls.',
   strict: true,
   parameters: {
     type: "object",
@@ -73,8 +73,9 @@ const assistantFunction = {
           "pt",
         ],
       },
+      speak: { type: "boolean" },
     },
-    required: ["action", "enabled", "target"],
+    required: ["action", "enabled", "target", "speak"],
     additionalProperties: false,
   },
 };
@@ -101,6 +102,7 @@ function pilotInstructions(assisted = false) {
       ? " End the batch at the first click and check focus on the next frame before typing."
       : " For a known target and focus, combine click, typing and requested submit when no further check is needed.") +
     " Verify the app, target, focus, recipient and content before input; stop before uncertain targets or changed context. Each batch returns a fresh screenshot; end at inspect, observe or display when a new decision is needed. Avoid sleeps between ordinary inputs and never stack sleep and observe; prefer one short observe, using sleep or wait only for real timing. Inspect after uncertain navigation. Do not ask routine confirmation for explicitly requested actions. For deletion, put the delete marker immediately before the action and never split them. Never replay completed actions or claim success without evidence. Observe when asked to monitor." +
+    " When the user names one item among several similar controls (for example one post in a feed with many Like buttons), act only on that named item: read its surrounding text first, and if you cannot identify it, inspect or scroll and use ask_user instead of clicking several candidates. Never click multiple similar controls to try them, and never repeat a click on the same spot after the screen stayed unchanged." +
     " Output only the result: the next desktop batch for actions with no prose, plan, reasoning or Markdown; the final answer only for questions."
   );
 }

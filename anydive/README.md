@@ -77,7 +77,7 @@ The official connection defaults to `gpt-realtime-2.1` for speech. Using the mic
 
 Select **Pilot · Vision & voice** in Settings → Connection. Choose a task provider independently of voice. Use **Load models** or enter a model ID. Vision needs both image input and tool calls. Presets cover DeepSeek, OhMyGPT, OpenAI, Google Gemini and Qwen. **Custom URL** accepts an OpenAI-compatible Chat Completions base URL. Ollama lists installed local models only. Text-only models work with Vision off.
 
-For voice, choose Apple Speech, OpenAI, OhMyGPT, a compatible Realtime WebSocket base URL, or Off. **Test voice** opens a session without using your microphone. Both OhMyGPT roles use the selected route and one session key. Manual Pilot keys expire on quit. Save the connection, then enable Vision.
+For voice, choose Apple Speech, OpenAI, OhMyGPT, a compatible Realtime WebSocket base URL, or Off. **Test voice** opens a session without using your microphone. Both OhMyGPT roles use the selected route and one session key. Manually entered Pilot keys are stored encrypted in the system key store and restored on launch. Save the connection, then enable Vision.
 
 **Apple Speech on Mac.** Choose Apple Speech under Voice input, select a language and check support. Grant microphone and speech recognition access when prompted. Offline recognition needs Dictation and the matching language pack in System Settings → Keyboard; **Open Dictation Settings** takes you there. Recognition stays on device by default. If a language pack is unavailable, you can explicitly allow Apple online recognition, which sends audio to Apple. The selected vision provider still receives transcripts and screen images when Vision is enabled.
 

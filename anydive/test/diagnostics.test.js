@@ -336,3 +336,85 @@ test("caption, system audio and speaker-bleed diagnostics never carry subtitle t
   const uploaded = JSON.parse(gunzipSync(sanitizeBundle(d.bundle())));
   assert.deepEqual(uploaded.records, report.records);
 });
+
+test("planner rounds carry sanitized commands, grounding and a screen thumbnail", (t) => {
+  const d = fixture(t);
+  d.record("voice-final", {
+    stage: "voice",
+    source: "macos",
+    state: "completed",
+    text: "给这条点赞",
+  });
+  d.record("planner", {
+    stage: "model",
+    state: "executed",
+    frame: 3,
+    modelName: "deepseek-chat",
+    completed: 1,
+    requested: 1,
+    changed: false,
+    commands: "click 500,300",
+    detail: "给这条点赞",
+    timing: {
+      capture: 40,
+      network: 600,
+      firstToken: 300,
+      total: 900,
+      tokens: 512,
+      cached: 256,
+    },
+    grounding: {
+      source: "consensus",
+      x: 512,
+      y: 305,
+      confidence: 0.9,
+      votes: 3,
+      cropCount: 4,
+      original: { x: 500, y: 300 },
+      crops: [
+        { crop: 1, state: "point", x: 510, y: 300, confidence: 0.8 },
+        { crop: 2, state: "none" },
+      ],
+      detail: "private detail",
+    },
+    view: {
+      display: 1,
+      cursor: [10, 20],
+      frameTime: 100,
+      imageWidth: 1440,
+      imageHeight: 900,
+      images: 2,
+    },
+    url: "https://private.example",
+  });
+  d.frame({
+    frame: 3,
+    image:
+      "data:image/jpeg;base64," + Buffer.from("fake-jpeg").toString("base64"),
+  });
+  const report = unpack(d);
+  assert.equal(report.records[0].text, "给这条点赞");
+  const planner = report.records[1];
+  assert.equal(planner.commands, "click 500,300");
+  assert.equal(planner.detail, "给这条点赞");
+  assert.equal(planner.changed, false);
+  assert.deepEqual(planner.timing, {
+    capture: 40,
+    network: 600,
+    firstToken: 300,
+    total: 900,
+    tokens: 512,
+    cached: 256,
+  });
+  assert.equal(planner.grounding.source, "consensus");
+  assert.deepEqual(planner.grounding.original, { x: 500, y: 300 });
+  assert.equal(planner.grounding.crops.length, 2);
+  assert.deepEqual(planner.view.cursor, [10, 20]);
+  assert.equal(planner.url, undefined);
+  assert.equal(planner.grounding.detail, undefined);
+  assert.equal(report.frames.length, 1);
+  assert.equal(report.frames[0].frame, 3);
+  const uploaded = JSON.parse(gunzipSync(sanitizeBundle(d.bundle())));
+  assert.deepEqual(uploaded.frames, report.frames);
+  assert.deepEqual(uploaded.records, report.records);
+});

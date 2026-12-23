@@ -109,7 +109,22 @@ const enums = {
     "planned",
     "preview",
     "completed",
+    "running",
+    "executed",
+    "replan",
+    "rejected",
+    "interrupted",
+    "retry",
+    "answer",
+    "streaming",
+    "paused",
+    "request",
   ],
+  intent: ["task", "redirect"],
+  speculate: ["partial", "final"],
+  prefill: ["warm", "miss", "off"],
+  groundSource: ["consensus", "single", "refined", "zoom", "planner"],
+  cropState: ["point", "none", "error", "invalid", "cancelled"],
   stage: [
     "main",
     "startup",
@@ -316,6 +331,7 @@ const events = new Set([
   "export",
   "task",
   "action",
+  "planner",
   "diagnostic-auth",
 ]);
 const domains = [
@@ -327,9 +343,62 @@ const domains = [
   "AVFoundationErrorDomain",
 ];
 
-// No arbitrary strings: vendor error messages, paths, URLs, window titles,
-// transcripts, configuration and request bodies never enter the log.
-function fields(value = {}) {
+function boundedText(value, limit) {
+  if (typeof value !== "string") return undefined;
+  const text = value
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+/g, " ")
+    .trim();
+  return text ? text.slice(0, limit) : undefined;
+}
+
+function numericFields(value, keys) {
+  if (!value || typeof value !== "object") return undefined;
+  const out = {};
+  for (const key of keys)
+    if (Number.isSafeInteger(value[key]) && Math.abs(value[key]) <= 1e9)
+      out[key] = value[key];
+  return Object.keys(out).length ? out : undefined;
+}
+
+const timingKeys = [
+  "capture",
+  "encode",
+  "headers",
+  "firstToken",
+  "firstAction",
+  "network",
+  "cached",
+  "grounding",
+  "execution",
+  "total",
+  "tokens",
+];
+const groundingKeys = [
+  "x",
+  "y",
+  "confidence",
+  "votes",
+  "cropCount",
+  "found",
+  "none",
+  "answered",
+  "settled",
+  "failed",
+  "invalid",
+];
+const viewKeys = [
+  "display",
+  "frameTime",
+  "imageWidth",
+  "imageHeight",
+  "images",
+];
+
+// Vendor error messages, paths, URLs, window titles, configuration and
+// request bodies never enter the log. Planner rounds keep bounded, sanitized
+// command text and the speech transcript that produced an action request so
+// internal builds can replay a bad turn; both are redacted before they get here.
+function fields(value = {}, event = "") {
   const out = {};
   if (/^internal-(?:macos|voice)-[0-9]{8}(?:\.[0-9]+)?$/.test(value.tag))
     out.tag = value.tag;
@@ -348,6 +417,8 @@ function fields(value = {}) {
     "preview",
     "visual",
     "hasCaption",
+    "changed",
+    "streamed",
   ])
     if (typeof value[key] === "boolean") out[key] = value[key];
   for (const key of [
@@ -373,9 +444,63 @@ function fields(value = {}) {
     "gatedSkips",
     "translateFailed",
     "captionChars",
+    "frame",
+    "completed",
+    "requested",
+    "imageWidth",
+    "imageHeight",
   ])
     if (Number.isSafeInteger(value[key]) && Math.abs(value[key]) <= 1e9)
       out[key] = value[key];
+  const timing = numericFields(value.timing, timingKeys);
+  if (timing) out.timing = timing;
+  if (value.grounding && typeof value.grounding === "object") {
+    const g = numericFields(value.grounding, groundingKeys) || {};
+    if (enums.groundSource.includes(value.grounding.source))
+      g.source = value.grounding.source;
+    const original = numericFields(value.grounding.original, ["x", "y"]);
+    if (original) g.original = original;
+    if (Array.isArray(value.grounding.crops))
+      g.crops = value.grounding.crops.slice(0, 16).flatMap((crop) => {
+        if (!crop || typeof crop !== "object") return [];
+        const row = {
+          ...(Number.isInteger(crop.crop) ? { crop: crop.crop } : {}),
+          ...(enums.cropState.includes(crop.state)
+            ? { state: crop.state }
+            : {}),
+          ...(numericFields(crop, ["x", "y", "confidence"]) || {}),
+        };
+        return Object.keys(row).length ? [row] : [];
+      });
+    if (Object.keys(g).length) out.grounding = g;
+  }
+  if (value.view && typeof value.view === "object") {
+    const v = numericFields(value.view, viewKeys) || {};
+    if (
+      Array.isArray(value.view.cursor) &&
+      value.view.cursor.length === 2 &&
+      value.view.cursor.every(
+        (n) => Number.isSafeInteger(n) && n >= 0 && n <= 1000,
+      )
+    )
+      v.cursor = value.view.cursor;
+    if (Object.keys(v).length) out.view = v;
+  }
+  if (event === "planner") {
+    for (const [key, limit] of [
+      ["commands", 800],
+      ["answer", 400],
+      ["detail", 400],
+      ["modelName", 120],
+    ]) {
+      const text = boundedText(value[key], limit);
+      if (text) out[key] = text;
+    }
+  }
+  if (event === "voice-final") {
+    const text = boundedText(value.text, 400);
+    if (text) out.text = text;
+  }
   if (Array.isArray(value.details))
     out.details = value.details
       .slice(0, 4)
@@ -442,8 +567,41 @@ function cleanRecords(records) {
       !/^[a-f0-9-]{36}$/.test(r.session)
     )
       return [];
-    return [{ time: r.time, session: r.session, event: r.event, ...fields(r) }];
+    return [
+      {
+        time: r.time,
+        session: r.session,
+        event: r.event,
+        ...fields(r, r.event),
+      },
+    ];
   });
+}
+
+const maxFrameBytes = 40000;
+const maxFrames = 8;
+const framePattern = /^[A-Za-z0-9+/]+={0,2}$/;
+
+function cleanFrames(frames) {
+  return (Array.isArray(frames) ? frames : [])
+    .slice(-maxFrames)
+    .flatMap((f) => {
+      if (!f || typeof f.image !== "string") return [];
+      if (f.image.length > maxFrameBytes || !framePattern.test(f.image))
+        return [];
+      const frame =
+        Number.isInteger(f.frame) && f.frame >= 0 ? f.frame : undefined;
+      return [
+        {
+          time: /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(f.time)
+            ? f.time
+            : undefined,
+          session: /^[a-f0-9-]{36}$/.test(f.session) ? f.session : undefined,
+          frame,
+          image: f.image,
+        },
+      ];
+    });
 }
 
 // Persisted outbox files are untrusted too. Rebuild a report from the same
@@ -469,6 +627,7 @@ function sanitizeBundle(buffer) {
         ? report.osVersion
         : "",
       records: cleanRecords(report.records),
+      frames: cleanFrames(report.frames),
     }),
   );
 }
@@ -486,6 +645,8 @@ function createDiagnostics({
   const session = randomUUID();
   const file = path.join(directory, "diagnostics.jsonl");
   const files = [file + ".2", file + ".1", file];
+  const frameFile = path.join(directory, "frames.jsonl");
+  let frames = [];
   let available = false;
   const metadata = {
     schema: 1,
@@ -501,6 +662,23 @@ function createDiagnostics({
     try {
       fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
       fs.chmodSync(directory, 0o700);
+      if (fs.existsSync(frameFile)) {
+        try {
+          const stored = fs.readFileSync(frameFile, "utf8");
+          frames = cleanFrames(
+            stored
+              .split("\n")
+              .filter(Boolean)
+              .flatMap((line) => {
+                try {
+                  return [JSON.parse(line)];
+                } catch {
+                  return [];
+                }
+              }),
+          );
+        } catch {}
+      }
       available = true;
     } catch {}
   }
@@ -512,7 +690,7 @@ function createDiagnostics({
           time: new Date().toISOString(),
           session,
           event,
-          ...fields(value),
+          ...fields(value, event),
         }) + "\n";
       if (
         fs.existsSync(file) &&
@@ -527,6 +705,29 @@ function createDiagnostics({
     } catch {
       available = false;
     }
+  }
+  function frame(value) {
+    if (!available || !value || typeof value.image !== "string") return;
+    const image = value.image.startsWith("data:image/jpeg;base64,")
+      ? value.image.slice("data:image/jpeg;base64,".length)
+      : value.image;
+    const row = {
+      time: new Date().toISOString(),
+      session,
+      frame: Number.isInteger(value.frame) ? value.frame : undefined,
+      image,
+    };
+    const [clean] = cleanFrames([row]);
+    if (!clean) return;
+    frames.push(clean);
+    if (frames.length > maxFrames) frames.splice(0, frames.length - maxFrames);
+    try {
+      fs.writeFileSync(
+        frameFile,
+        frames.map((item) => JSON.stringify(item)).join("\n") + "\n",
+        { mode: 0o600 },
+      );
+    } catch {}
   }
   function bundle() {
     if (!enabled || !available)
@@ -551,14 +752,19 @@ function createDiagnostics({
             time: r.time,
             session: r.session,
             event: r.event,
-            ...fields(r),
+            ...fields(r, r.event),
           });
         } catch {}
       }
     }
     return gzipSync(
       JSON.stringify(
-        { ...metadata, exportedAt: new Date().toISOString(), records },
+        {
+          ...metadata,
+          exportedAt: new Date().toISOString(),
+          records,
+          frames: cleanFrames(frames),
+        },
         null,
         2,
       ),
@@ -568,6 +774,7 @@ function createDiagnostics({
     enabled,
     directory,
     record,
+    frame,
     bundle,
     info: () => ({ enabled, available, build }),
   };

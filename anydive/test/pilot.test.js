@@ -1244,13 +1244,40 @@ test("assistant controls generalize paraphrased voice and translation requests",
   assert.equal(bases[0].allowAssistant, true);
   assert.deepEqual(controls, [
     { action: "reply_voice", enabled: false },
-    { action: "live_translation", enabled: true, target: "en" },
+    { action: "live_translation", enabled: true, target: "en", speak: false },
   ]);
   assert.deepEqual(f.ctx.events, []);
   assert.deepEqual(f.messages, ["controlled", "controlled"]);
   assert.equal(f.pilot.pending, false);
   assert.equal(f.pilot.workingMemory.original, "");
   assert.equal(f.pilot.memory.context(), undefined);
+});
+test("live translation control can also ask for spoken captions", async () => {
+  const f = setup([
+    assistantCall(
+      {
+        action: "live_translation",
+        enabled: true,
+        target: "zh-Hans",
+        speak: true,
+      },
+      "translation-2",
+    ),
+  ]);
+  const controls = [];
+  f.pilot.env.assistantControl = async (value) => {
+    controls.push(value);
+    return "controlled";
+  };
+  await f.pilot.ask("把屏幕上的字幕翻译成中文并播放出来");
+  assert.deepEqual(controls, [
+    {
+      action: "live_translation",
+      enabled: true,
+      target: "zh-Hans",
+      speak: true,
+    },
+  ]);
 });
 test("assistant controls preserve a paused task and its working memory", async () => {
   const f = setup([
