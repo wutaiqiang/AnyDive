@@ -16,9 +16,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
+          - runner: macos-26
             arch: arm64
-          - runner: macos-15-intel
+          - runner: macos-26-intel
             arch: x64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -75,8 +75,14 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
           GH_REPO: ${{ github.repository }}
         run: |
+          shopt -s nullglob
+          assets=(release-assets/*)
+          if [ ${#assets[@]} -eq 0 ]; then
+            echo "No build artifacts were produced; skipping release."
+            exit 0
+          fi
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" release-assets/* --clobber
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
           else
-            gh release create "$RELEASE_TAG" release-assets/* --verify-tag --prerelease --title "AnyDive macOS 内测 · $RELEASE_TAG" --notes-file anydive/docs/internal-test_zh.md
+            gh release create "$RELEASE_TAG" "${assets[@]}" --verify-tag --prerelease --title "AnyDive macOS 内测 · $RELEASE_TAG" --notes-file anydive/docs/internal-test_zh.md
           fi
