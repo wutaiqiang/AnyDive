@@ -6,6 +6,7 @@ const { Memory, excerpt } = require("./memory");
 const { WorkingMemory } = require("./working-memory");
 const { Transport } = require("./transport");
 const { planBatch, pilotInstructions } = require("./dsl");
+const { embeddedCall, looksLikeMarkup } = require("./embedded");
 const { recordInputs, recordChoice, taskContext } = require("./task-memory");
 const { CommandStream } = require("./stream");
 const { execute, sendsInput } = require("./execute");
@@ -126,7 +127,45 @@ function decision(r) {
       continue;
     }
     if (o.type === "message") {
-      for (const p of o.content) answers.push(p.text || p.refusal || "");
+      for (const [n, p] of o.content.entries()) {
+        const text = p.text || p.refusal || "";
+        const embedded = embeddedCall(text);
+        if (
+          embedded?.name === "desktop" &&
+          typeof embedded.args.commands === "string" &&
+          embedded.args.commands.trim()
+        ) {
+          calls.push({
+            type: "function_call",
+            name: "desktop",
+            call_id:
+              "embedded-" +
+              createHash("sha1")
+                .update(text + "\0" + (o.id || "") + "\0" + n)
+                .digest("hex")
+                .slice(0, 16),
+            input: embedded.args.commands,
+          });
+        } else if (embedded?.name === "assistant") {
+          if (controlResult)
+            throw new DesktopFormatError("Invalid assistant control.");
+          controlResult = controlIntent(embedded.args);
+        } else if (embedded?.name === "ask_user")
+          calls.push({
+            type: "function_call",
+            name: "ask_user",
+            call_id:
+              "embedded-" +
+              createHash("sha1")
+                .update(text + "\0" + (o.id || "") + "\0" + n)
+                .digest("hex")
+                .slice(0, 16),
+            question: questions.validate(embedded.args),
+          });
+        else if (embedded) {
+          if (embedded.rest) answers.push(embedded.rest);
+        } else answers.push(text);
+      }
     } else if (
       o.type === "custom_tool_call" &&
       o.name === "desktop" &&
@@ -913,6 +952,7 @@ class Pilot {
     const base = this.baseFor(question, assisted);
     const correctionLimit = env.correctionLimit ?? 1;
     let checkClicks = env.clickLoop?.();
+    const guard = env.batchGuard?.();
     let output,
       region,
       guardedBatch,
@@ -940,6 +980,8 @@ class Pilot {
     const speakPartial = (partial) => {
       if (!voice || typeof c.streamReply !== "function") return;
       if (typeof partial !== "string" || !partial.trim()) return;
+      // Never narrate tool markup a model wrote instead of a tool call.
+      if (looksLikeMarkup(partial)) return;
       if (!speechTried) {
         speechTried = true;
         speechStarted = c.streamReply(partial) === true;
@@ -1685,6 +1727,29 @@ class Pilot {
           this.wire.previous = null;
           output = undefined;
           region = loop.region;
+          cap.fence();
+          continue;
+        }
+        const repeat = !stream.started && guard?.(steps, digest);
+        if (repeat) {
+          const reason =
+            "The same action batch already ran on an unchanged screen. This repeat was skipped. Inspect the current screen and take a different approach, or report what blocks progress instead of repeating.";
+          trace(repeat.pause ? "interrupted" : "replan", Error(reason));
+          record();
+          if (repeat.pause) {
+            this.pause();
+            return c.done(
+              tr("Paused · Repeated actions without visible progress"),
+            );
+          }
+          this.log.push({
+            frame: description.frame,
+            completed: 0,
+            error: reason,
+          });
+          this.log = this.log.slice(-12);
+          this.wire.previous = null;
+          output = undefined;
           cap.fence();
           continue;
         }

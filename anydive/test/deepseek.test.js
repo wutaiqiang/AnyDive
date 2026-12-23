@@ -691,3 +691,45 @@ test("chat transport reports tool deltas so streamed narration can stop", async 
   );
   assert.equal(result.output[0].type, "custom_tool_call");
 });
+test("a model that writes a desktop call as text still produces a tool call", async () => {
+  const { DeepSeekTransport } = require("../app/deepseek");
+  const encoder = new TextEncoder();
+  const markup =
+    '<tool_result>{"name":"desktop","parameters":{"commands":"scroll 200"}}</tool_result>';
+  const lines = [
+    "data: " +
+      JSON.stringify({
+        choices: [{ index: 0, delta: { role: "assistant", content: markup } }],
+      }) +
+      "\n\n",
+    "data: " +
+      JSON.stringify({
+        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+      }) +
+      "\n\n",
+    "data: [DONE]\n\n",
+  ];
+  const wire = new DeepSeekTransport(
+    "fixture",
+    async () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            for (const line of lines) controller.enqueue(encoder.encode(line));
+            controller.close();
+          },
+        }),
+        { headers: { "Content-Type": "text/event-stream" } },
+      ),
+    true,
+  );
+  const result = await wire.send(
+    { model: "deepseek-flash", instructions: "noop" },
+    [],
+    () => [{ role: "user", content: "hi" }],
+    new AbortController().signal,
+    {},
+  );
+  assert.equal(result.output[0].type, "custom_tool_call");
+  assert.equal(result.output[0].input, "scroll 200");
+});

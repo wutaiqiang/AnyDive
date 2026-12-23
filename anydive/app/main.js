@@ -2598,6 +2598,8 @@ function connect(preparedKey) {
             },
             // Same-screen repeat clicks are a miss/loop signal on every platform.
             clickLoop: () => require("./windows/click-loop").clickLoop(sample),
+            // Repeating any batch on an unchanged screen is a loop signal too.
+            batchGuard: () => require("./pilot/loop-guard").batchGuard(),
             ...((mac || windows) && { correctionLimit: 3 }),
             ...(windows && {
               holdingForCommand,

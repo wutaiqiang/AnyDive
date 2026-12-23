@@ -9,6 +9,7 @@ const {
   desktopFunction,
   assistantFunction,
 } = require("../pilot/dsl");
+const { embeddedCall } = require("../pilot/embedded");
 const command = new RegExp("^(?:" + verbs.join("|") + ")(?:\\s|$)", "m");
 
 // A chat reply can contain several predicted turns and a closing sentence.
@@ -107,6 +108,40 @@ function output(
   if (typeof text !== "string" || !text.trim() || text.length > 16000)
     invalid();
   if (!streamed) text = text.trim();
+  // Some models write the tool call as prose markup instead of a tool call.
+  // Run the batch it names rather than reading the markup aloud.
+  if (!id) {
+    const embedded = embeddedCall(text);
+    if (embedded) {
+      if (
+        embedded.name === "desktop" &&
+        typeof embedded.args.commands === "string" &&
+        embedded.args.commands.trim()
+      )
+        return {
+          type: "custom_tool_call",
+          name: "desktop",
+          call_id: randomUUID(),
+          ...currentTurn(embedded.args.commands.trim()),
+        };
+      if (embedded.name === "ask_user" && allowQuestions && !streamed)
+        return {
+          type: "function_call",
+          name: "ask_user",
+          call_id: randomUUID(),
+          arguments: JSON.stringify(embedded.args),
+        };
+      if (embedded.name === "assistant" && allowAssistant)
+        return {
+          type: "function_call",
+          name: "assistant",
+          call_id: randomUUID(),
+          arguments: JSON.stringify(embedded.args),
+        };
+      text = embedded.rest;
+      if (!text) invalid();
+    }
+  }
   // In tool mode even a verbatim transcript of commands is just an answer.
   if (question || (tools && !id))
     return { type: "message", content: [{ type: "output_text", text }] };

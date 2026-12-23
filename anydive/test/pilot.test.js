@@ -3024,6 +3024,65 @@ test("macOS keeps the paused task and its working memory after a prose side answ
   assert.deepEqual(f.pilot.workingMemory.snapshot(), before);
   assert.deepEqual(f.pilot.log, [{ completedTask: "先打开设置" }]);
 });
+test("a model that writes a desktop call as text still runs the batch", async () => {
+  const f = setup([
+    {
+      status: "completed",
+      output: [
+        {
+          type: "message",
+          content: [
+            {
+              type: "output_text",
+              text: '<tool_result>{"name":"desktop","parameters":{"commands":"click 10,20"}}</tool_result>',
+            },
+          ],
+        },
+      ],
+    },
+    batch(2, 'done "ok"'),
+  ]);
+  await f.pilot.ask("scroll down");
+  assert.deepEqual(
+    f.ctx.events.filter(([name]) => name === "click"),
+    [["click", 10, 20, "left", 1]],
+  );
+  assert.deepEqual(f.messages, ["ok"]);
+});
+test("a repeated batch on an unchanged screen is skipped once and then pauses", async () => {
+  const { batchGuard } = require("../app/pilot/loop-guard");
+  const f = setup([
+    batch(1, "click 500,500"),
+    batch(2, "click 505,495"),
+    batch(3, "click 496,503"),
+  ]);
+  f.pilot.env.batchGuard = () => batchGuard();
+  await f.pilot.ask("open the menu");
+  assert.deepEqual(
+    f.ctx.events.filter(([name]) => name === "click"),
+    [["click", 500, 500, "left", 1]],
+  );
+  assert.match(f.messages[0], /Repeated actions/);
+  assert(f.pilot.pending);
+  assert.deepEqual(f.errors, []);
+});
+test("a repeated batch after the screen changed still runs", async () => {
+  const { batchGuard } = require("../app/pilot/loop-guard");
+  const f = setup([
+    batch(1, "click 500,500"),
+    batch(2, "click 500,500"),
+    batch(3, 'done "ok"'),
+  ]);
+  f.pilot.env.batchGuard = () => batchGuard();
+  let n = 0;
+  f.pilot.env.capture.frame = async () => ({
+    meta: {},
+    images: ["data:image/jpeg;base64," + "img" + ++n],
+  });
+  await f.pilot.ask("next page");
+  assert.equal(f.ctx.events.filter(([name]) => name === "click").length, 2);
+  assert.deepEqual(f.messages, ["ok"]);
+});
 test("a clarification while a read-only answer is in flight keeps the original question", async () => {
   const f = setup([]);
   f.pilot.c.askUser = () => {};

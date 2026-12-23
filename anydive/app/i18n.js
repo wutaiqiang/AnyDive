@@ -660,6 +660,8 @@ const simplifiedChinese = {
   "Send your instructions to continue": "正在等你发送，按回车继续",
   "Paused · Repeated clicks without visible progress":
     "已暂停 · 重复点击后画面未见进展",
+  "Paused · Repeated actions without visible progress":
+    "已暂停 · 重复动作后画面未见进展",
   "DeepSeek receives typed requests. Vision also sends main display images during tasks, including previews. No audio. The key stays in memory until you switch providers or quit.":
     "DeepSeek 接收文字指令。开启「看屏」后，任务和预览还会发送主屏幕截图。不会发送音频。密钥仅保留在内存中，切换服务商或退出时清除。",
   "Enter the OhMyGPT key in Settings.":
