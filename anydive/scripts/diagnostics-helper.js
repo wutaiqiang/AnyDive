@@ -12,13 +12,18 @@ const hashes = {
   x64: "6cbee34b495083414c5d24539741b1cd0628ac96f8ee1007ca205f1a4a3f50c4",
 };
 
-async function installHelper(resources, arch) {
-  if (process.platform !== "darwin" || !hashes[arch])
-    throw Error("Unsupported diagnostic helper platform.");
+async function readArchive(arch) {
+  const local = process.env.ANYDIVE_GH_ARCHIVE;
+  if (local) {
+    const data = fs.readFileSync(local);
+    if (data.length > 20 * 1024 * 1024)
+      throw Error("Unexpected GitHub CLI archive size.");
+    return data;
+  }
   const name = `gh_${version}_macOS_${arch === "x64" ? "amd64" : arch}`;
   const response = await fetch(
     `https://github.com/cli/cli/releases/download/v${version}/${name}.zip`,
-    { signal: AbortSignal.timeout(120000) },
+    { signal: AbortSignal.timeout(600000) },
   );
   if (
     !response.ok ||
@@ -33,7 +38,14 @@ async function installHelper(resources, arch) {
       throw Error("Unexpected GitHub CLI archive size.");
     chunks.push(chunk);
   }
-  const archive = Buffer.concat(chunks);
+  return Buffer.concat(chunks);
+}
+
+async function installHelper(resources, arch) {
+  if (process.platform !== "darwin" || !hashes[arch])
+    throw Error("Unsupported diagnostic helper platform.");
+  const name = `gh_${version}_macOS_${arch === "x64" ? "amd64" : arch}`;
+  const archive = await readArchive(arch);
   if (createHash("sha256").update(archive).digest("hex") !== hashes[arch])
     throw Error("GitHub CLI checksum mismatch.");
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "anydive-gh-"));
