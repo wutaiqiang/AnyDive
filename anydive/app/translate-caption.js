@@ -31,14 +31,11 @@ function instructions(target) {
     ". The subtitle is usually centered near the bottom of the video, often " +
     "white text with a dark outline or a dark background bar. Ignore browser " +
     "chrome, player controls, page titles, channel names, comments, logos, " +
-    "signs and unrelated text elsewhere in the video picture. Reply in exactly " +
-    "this format and nothing else:\n" +
-    "SOURCE: <the subtitle text exactly as shown>\n" +
-    "TRANSLATION: <the translation into " +
+    "signs and unrelated text elsewhere in the video picture. Reply with only " +
+    "the translated subtitle in " +
     target +
-    ">\n" +
-    "If the subtitle is the same as the previous subtitle provided below, reply " +
-    "exactly: SAME\n" +
+    ", with no source line, labels, quotes, explanation or Markdown. " +
+    "If the subtitle is unchanged from the previous one provided below, reply exactly: SAME\n" +
     "If no subtitle is visible, reply exactly: NONE\n" +
     "Use previous subtitles only as context; never repeat or translate them " +
     "again. Keep names, numbers and technical terms accurate and consistent " +
@@ -48,34 +45,39 @@ function instructions(target) {
   );
 }
 
-function promptText(context, previousSource) {
+function promptText(context, previousSource, previousTranslation) {
   const lines = (Array.isArray(context) ? context : [])
     .slice(-3)
     .filter(
       (item) =>
-        typeof item?.source === "string" &&
-        typeof item?.translation === "string" &&
-        item.source.trim() &&
-        item.translation.trim(),
+        typeof item?.translation === "string" && item.translation.trim(),
     )
-    .map(
-      (item) =>
+    .map((item) => {
+      const source = typeof item.source === "string" ? item.source.trim() : "";
+      return (
         "- " +
-        item.source.trim().slice(0, 200) +
-        " => " +
-        item.translation.trim().slice(0, 200),
-    );
+        (source ? source.slice(0, 200) + " => " : "") +
+        item.translation.trim().slice(0, 200)
+      );
+    });
   const parts = [];
   if (lines.length)
     parts.push(
-      "Previous subtitles for context only (do not repeat or translate them):\n" +
+      "Previous translated lines for context only (do not repeat them):\n" +
         lines.join("\n"),
     );
   if (previousSource)
     parts.push(
       "Previous subtitle:\n" + String(previousSource).trim().slice(0, 300),
     );
-  parts.push("Read the subtitle in this screenshot and translate it.");
+  if (previousTranslation)
+    parts.push(
+      "Previous translation:\n" +
+        String(previousTranslation).trim().slice(0, 300),
+    );
+  parts.push(
+    "Read the subtitle in this screenshot and reply with only its translation.",
+  );
   return parts.join("\n\n");
 }
 
@@ -84,11 +86,9 @@ function textInstructions(target) {
     "You translate one line of spoken video dialogue into " +
     target +
     ". " +
-    "Reply in exactly this format and nothing else:\n" +
-    "SOURCE: <the source line as heard>\n" +
-    "TRANSLATION: <the translation into " +
+    "Reply with only the translated line in " +
     target +
-    ">\n" +
+    ", with no source line, labels, explanation or Markdown. " +
     "Use previous lines only as context; translate only the new line. " +
     "Keep names, numbers and technical terms accurate and consistent across " +
     "lines. If the new line repeats the previous source line, reply exactly: " +
@@ -100,34 +100,41 @@ function textInstructions(target) {
   );
 }
 
-function textPrompt(context, previousSource, text) {
+function textPrompt(context, previousSource, text, previousTranslation) {
   const lines = (Array.isArray(context) ? context : [])
     .slice(-3)
     .filter(
       (item) =>
-        typeof item?.source === "string" &&
-        typeof item?.translation === "string" &&
-        item.source.trim() &&
-        item.translation.trim(),
+        typeof item?.translation === "string" && item.translation.trim(),
     )
-    .map(
-      (item) =>
+    .map((item) => {
+      const source = typeof item.source === "string" ? item.source.trim() : "";
+      return (
         "- " +
-        item.source.trim().slice(0, 200) +
-        " => " +
-        item.translation.trim().slice(0, 200),
-    );
+        (source ? source.slice(0, 200) + " => " : "") +
+        item.translation.trim().slice(0, 200)
+      );
+    });
   const parts = [];
   if (lines.length)
     parts.push(
-      "Previous lines for context only (do not repeat or translate them):\n" +
+      "Previous translated lines for context only (do not repeat them):\n" +
         lines.join("\n"),
     );
   if (previousSource)
     parts.push(
       "Previous line:\n" + String(previousSource).trim().slice(0, 300),
     );
-  parts.push("New spoken line:\n" + clean(text));
+  if (previousTranslation)
+    parts.push(
+      "Previous translation:\n" +
+        String(previousTranslation).trim().slice(0, 300),
+    );
+  parts.push(
+    "New spoken line:\n" +
+      clean(text) +
+      "\nReply with only the translation of this new line.",
+  );
   return parts.join("\n\n");
 }
 
@@ -208,6 +215,54 @@ function statusOf(text) {
     return "none";
   return "";
 }
+const statusPrefixes = [
+  "same",
+  "unchanged",
+  "none",
+  "no subtitle",
+  "no subtitles",
+];
+const labelHeaders = [
+  "source:",
+  "source：",
+  "original:",
+  "original：",
+  "subtitle:",
+  "subtitle：",
+  "translation:",
+  "translation：",
+  "translated:",
+  "translated：",
+  "原文:",
+  "原文：",
+  "字幕:",
+  "字幕：",
+  "译文:",
+  "译文：",
+  "翻译:",
+  "翻译：",
+];
+function statusPrefix(text) {
+  const value = String(text || "")
+    .trim()
+    .replace(/^```[a-z]*\s*/i, "")
+    .toLowerCase();
+  if (!value) return true;
+  const first = value.split("\n")[0].replace(/[.。!！\s]+$/u, "");
+  if (statusPrefixes.includes(first)) return true;
+  if (
+    statusPrefixes.some(
+      (word) => word.startsWith(value) || word.startsWith(first),
+    )
+  )
+    return true;
+  // Legacy SOURCE/TRANSLATION replies are still accepted. Keep a bare or
+  // partially streamed label ("SOUR", "TRANSLATION:") out of the caption.
+  const head = value.split("\n")[0].trim();
+  if (head.includes(":") || head.includes("："))
+    return labelHeaders.includes(head);
+  return labelHeaders.some((header) => header.startsWith(head));
+}
 
 // Parses the model's final reply into { source, translation, same, none }.
 function parseCaptionReply(raw) {
@@ -233,17 +288,19 @@ function parseCaptionReply(raw) {
   return { source: "", translation: clean(text) };
 }
 
-// Extracts the part of a streamed reply that is already usable. Nothing is
-// shown until the SOURCE line is complete and the translation has started.
+// Extracts the part of a streamed reply that is already usable. A direct
+// translation can be shown immediately; legacy SOURCE/TRANSLATION replies are
+// still accepted so older prompts and gateway habits keep working.
 function parseCaptionPartial(raw) {
   const text = String(raw || "");
   if (!text.trim()) return null;
-  if (/^\s*(?:SAME|UNCHANGED|NONE|NO SUBTITLES?)\b/i.test(text)) return null;
+  if (statusPrefix(text)) return null;
   const labeled = parseLabeled(text);
+  if (labeled.source && !labeled.translation) return null;
   if (labeled.translation) return labeled;
   const delimited = parseDelimited(text);
   if (delimited.translation) return delimited;
-  return null;
+  return { source: "", translation: clean(text) };
 }
 
 function contentOf(data) {
@@ -266,6 +323,7 @@ async function translateCaption(
     onPartial,
     context,
     previousSource,
+    previousTranslation,
   } = {},
 ) {
   const picture = (
@@ -284,7 +342,10 @@ async function translateCaption(
       {
         role: "user",
         content: [
-          { type: "text", text: promptText(context, previousSource) },
+          {
+            type: "text",
+            text: promptText(context, previousSource, previousTranslation),
+          },
           { type: "image_url", image_url: { url: picture } },
         ],
       },
@@ -318,6 +379,7 @@ async function translateText(
     onPartial,
     context,
     previousSource,
+    previousTranslation,
   } = {},
 ) {
   const said = clean(text);
@@ -329,7 +391,10 @@ async function translateText(
     profile: "fast",
     messages: [
       { role: "system", content: textInstructions(target) },
-      { role: "user", content: textPrompt(context, previousSource, said) },
+      {
+        role: "user",
+        content: textPrompt(context, previousSource, said, previousTranslation),
+      },
     ],
     signal,
     timeoutMs: 20000,
@@ -341,7 +406,10 @@ async function translateText(
       const value = parseCaptionPartial(partial);
       if (!value || value.translation === shown) return;
       shown = value.translation;
-      onPartial?.(value);
+      onPartial?.({
+        source: value.source || said,
+        translation: value.translation,
+      });
     },
   });
   const reply = parseCaptionReply(contentOf({ choices: [{ message }] }));

@@ -177,8 +177,17 @@ class AudioCaptions {
       const outcome = await this.translate(said, {
         target: this.target,
         previousSource: this.lastSource || "",
+        previousTranslation: this.history.at(-1)?.translation || "",
         context: this.history.slice(),
         signal,
+        onPartial: (partial) => {
+          if (!partial?.translation) return;
+          this.onCaption?.({
+            source: partial.source || said,
+            translation: partial.translation,
+            partial: true,
+          });
+        },
       });
       if (signal.aborted || !outcome || outcome.same || outcome.none) return;
       const translation = outcome.translation;

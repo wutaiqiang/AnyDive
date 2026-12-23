@@ -58,13 +58,14 @@ class LiveCaptions {
     const outcome = await this.read(image, {
       signal,
       target: this.target,
-      previousSource: previous?.key || "",
+      previousSource: previous?.value?.source || "",
+      previousTranslation: previous?.value?.translation || "",
       context: (history || [])
         .map((item) => ({
-          source: item.key,
-          translation: item.value?.translation || "",
+          source: item.value?.source || "",
+          translation: item.value?.translation || item.key || "",
         }))
-        .filter((item) => item.source && item.translation),
+        .filter((item) => item.translation),
       onPartial: (partial) => {
         if (!partial?.translation) return;
         const source = partial.source || "";

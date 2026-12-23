@@ -109,6 +109,26 @@ test("recent subtitles and the previous source are passed to the reader", async 
   ]);
 });
 
+test("plain translated replies carry context without a source line", async (t) => {
+  const f = harness({
+    reads: [
+      { source: "", translation: "第一行" },
+      { source: "", translation: "第二行" },
+      { same: true },
+    ],
+  });
+  t.after(() => f.instance.stop());
+  f.instance.start();
+  await until(() => f.captions.length === 2);
+  assert.deepEqual(f.captions, [
+    { source: "", translation: "第一行" },
+    { source: "", translation: "第二行" },
+  ]);
+  assert.equal(f.calls[1].previousSource, "");
+  assert.equal(f.calls[1].previousTranslation, "第一行");
+  assert.deepEqual(f.calls[1].context, [{ source: "", translation: "第一行" }]);
+});
+
 test("pause aborts the in-flight read and resumes afterwards", async (t) => {
   let aborted = false;
   let calls = 0;

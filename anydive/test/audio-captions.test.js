@@ -130,3 +130,23 @@ test("recognized media speech marks the audio path as flowing until it goes quie
   f.audio.stop();
   assert.equal(f.audio.flowing, false);
 });
+
+test("streamed translation text reaches the caption before the final reply", async () => {
+  const f = fixture({
+    translate: async (text, options) => {
+      options.onPartial({ source: "", translation: "Today" });
+      options.onPartial({ source: "", translation: "Today we talk" });
+      return { source: "", translation: "Today we talk" };
+    },
+  });
+  await f.audio.start();
+  await speak(f, "今天我们来聊聊");
+  assert.deepEqual(f.captions, [
+    { source: "今天我们来聊聊", translation: "Today", partial: true },
+    { source: "今天我们来聊聊", translation: "Today we talk", partial: true },
+    { source: "今天我们来聊聊", translation: "Today we talk" },
+  ]);
+  assert.equal(f.audio.snapshot().translated, 1);
+  assert.equal(f.audio.snapshot().failed, 0);
+  f.audio.stop();
+});

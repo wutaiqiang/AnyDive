@@ -58,6 +58,11 @@ test("caption translation sends the cropped image and parses the labeled reply",
   assert.equal(body.max_tokens, 512);
   assert.match(body.messages[0].content, /Simplified Chinese/);
   assert.match(body.messages[0].content, /Ignore browser chrome/);
+  assert.match(
+    body.messages[0].content,
+    /Reply with only the translated subtitle/,
+  );
+  assert.doesNotMatch(body.messages[0].content, /SOURCE:/);
   assert.ok(Array.isArray(body.messages[1].content));
   assert.equal(body.messages[1].content[0].type, "text");
   assert.deepEqual(body.messages[1].content[1], {
@@ -148,6 +153,21 @@ test("SAME, NONE and alternative caption formats are parsed", () => {
     source: "hello",
     translation: "你",
   });
+  assert.deepEqual(parseCaptionPartial("你好"), {
+    source: "",
+    translation: "你好",
+  });
+  assert.equal(parseCaptionPartial("SA"), null);
+  assert.equal(parseCaptionPartial("SOURCE"), null);
+  assert.equal(parseCaptionPartial("SOURCE: hello world"), null);
+  assert.equal(parseCaptionPartial("TRANSLATION:"), null);
+  assert.deepEqual(
+    parseCaptionPartial("SOURCE: hello world\nTRANSLATION: 你好世界"),
+    {
+      source: "hello world",
+      translation: "你好世界",
+    },
+  );
 });
 
 test("previous subtitles and the current source are included in the prompt", () => {
@@ -257,4 +277,56 @@ test("audio text translation keeps the spoken source and honors SAME/NONE", asyn
     }),
     { source: "", translation: "", none: true },
   );
+});
+
+test("audio translation streams model output directly into translation", async () => {
+  const { translateText } = require("../app/translate-caption");
+  const encoder = new TextEncoder();
+  const chunks = ["Today", " we talk about models"];
+  const response = new Response(
+    new ReadableStream({
+      start(controller) {
+        for (const chunk of chunks)
+          controller.enqueue(
+            encoder.encode(
+              'data: {"choices":[{"index":0,"delta":{"content":' +
+                JSON.stringify(chunk) +
+                "}}]}\n\n",
+            ),
+          );
+        controller.enqueue(
+          encoder.encode(
+            'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+          ),
+        );
+        controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+        controller.close();
+      },
+    }),
+    { headers: { "Content-Type": "text/event-stream" } },
+  );
+  let body;
+  const partials = [];
+  const result = await translateText(
+    { base: "https://example.com/v1", model: "fast-mini", key: "k" },
+    "今天我们来聊聊模型",
+    {
+      target: "English",
+      onPartial: (value) => partials.push(value),
+      request: async (_, options) => {
+        body = JSON.parse(options.body);
+        return response;
+      },
+    },
+  );
+  assert.deepEqual(partials, [
+    { source: "今天我们来聊聊模型", translation: "Today" },
+    { source: "今天我们来聊聊模型", translation: "Today we talk about models" },
+  ]);
+  assert.deepEqual(result, {
+    source: "今天我们来聊聊模型",
+    translation: "Today we talk about models",
+  });
+  assert.match(body.messages[0].content, /Reply with only the translated line/);
+  assert.doesNotMatch(body.messages[0].content, /SOURCE:/);
 });
