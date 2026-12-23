@@ -243,6 +243,26 @@ const mac = process.platform === "darwin";
 const debugModel =
   mac &&
   (buildInfo.channel === "internal" || process.env.ANYDIVE_DEBUG_MODEL === "1");
+const groundClicks =
+  mac &&
+  process.env.ANYDIVE_MULTI_GROUND !== "0" &&
+  (buildInfo.channel === "internal" ||
+    process.env.ANYDIVE_MULTI_GROUND === "1");
+const groundGrid = [2, 3, 4].includes(Number(process.env.ANYDIVE_GROUND_GRID))
+  ? Number(process.env.ANYDIVE_GROUND_GRID)
+  : 0;
+const groundQuorum =
+  Number(process.env.ANYDIVE_GROUND_QUORUM) > 0
+    ? Number(process.env.ANYDIVE_GROUND_QUORUM)
+    : 0.8;
+const groundGrace =
+  Number(process.env.ANYDIVE_GROUND_GRACE_MS) >= 0
+    ? Number(process.env.ANYDIVE_GROUND_GRACE_MS)
+    : 600;
+const groundDeadline =
+  Number(process.env.ANYDIVE_GROUND_DEADLINE_MS) > 0
+    ? Number(process.env.ANYDIVE_GROUND_DEADLINE_MS)
+    : 5000;
 const openingClause = mac ? require("./voice-prefix").openingClause : null;
 const windows = process.platform === "win32";
 const windowsBeta =
@@ -324,6 +344,30 @@ function clearModelDebug() {
   modelDebugTimer = 0;
   modelDebugPending = null;
   ui("trace", null);
+}
+function cropNativeImage(image, region) {
+  const { width, height } = image.getSize();
+  const x = Math.max(
+    0,
+    Math.min(width - 1, Math.round((region.x * width) / 1000)),
+  );
+  const y = Math.max(
+    0,
+    Math.min(height - 1, Math.round((region.y * height) / 1000)),
+  );
+  const w = Math.max(
+    1,
+    Math.min(width - x, Math.round((region.w * width) / 1000)),
+  );
+  const h = Math.max(
+    1,
+    Math.min(height - y, Math.round((region.h * height) / 1000)),
+  );
+  if (w < 32 || h < 32) return null;
+  return (
+    "data:image/jpeg;base64," +
+    image.crop({ x, y, width: w, height: h }).toJPEG(88).toString("base64")
+  );
 }
 const SPEECH_CACHE_TTL = 60000;
 let cachedVad = null,
@@ -2342,6 +2386,58 @@ function connect(preparedKey) {
                 publishModelDebug(row, key);
               },
             }),
+            ...(groundClicks &&
+              pilotProfile() && {
+                async ground(payload) {
+                  if (live !== client || previewing() || !payload?.image)
+                    return null;
+                  const { capture, ...input } = payload;
+                  let image = input.image;
+                  if (capture?.display && typeof capture.image === "function") {
+                    try {
+                      const native = await capture.image(
+                        { x: 0, y: 0, w: 1000, h: 1000 },
+                        input.signal,
+                      );
+                      if (native?.url) image = native.url;
+                    } catch {}
+                  }
+                  if (input.signal?.aborted) return null;
+                  const source = nativeImage.createFromDataURL(image);
+                  if (source.isEmpty()) return null;
+                  const {
+                    groundScreenshot,
+                    createCropAsk,
+                    gridForSize,
+                  } = require("./pilot/grounding");
+                  const size = source.getSize();
+                  const grid = groundGrid
+                    ? { columns: groundGrid, rows: groundGrid }
+                    : gridForSize(size.width, size.height);
+                  const result = await groundScreenshot({
+                    ...input,
+                    image,
+                    columns: grid.columns,
+                    rows: grid.rows,
+                    overlap: 0.2,
+                    quorum: groundQuorum,
+                    graceMs: groundGrace,
+                    deadlineMs: groundDeadline,
+                    crop: (_, region) => cropNativeImage(source, region),
+                    ask: createCropAsk(
+                      { ...activeVision(), key },
+                      { request: fetch },
+                    ),
+                  });
+                  return result
+                    ? {
+                        ...result,
+                        grid: [grid.columns, grid.rows],
+                        imageSize: [size.width, size.height],
+                      }
+                    : null;
+                },
+              }),
             ...(mode === "deepseek" && {
               wire: new DeepSeekTransport(
                 key,

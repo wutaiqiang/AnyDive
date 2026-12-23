@@ -32,8 +32,30 @@ test("display trace omits credentials, URLs, images and unrelated response field
         capture: 12.6,
         headers: 180,
         firstToken: Number.NaN,
+        grounding: 40.4,
         total: 900,
         extra: 999,
+      },
+      grounding: {
+        source: "consensus",
+        x: 620,
+        y: 300,
+        confidence: 0.9,
+        answered: 3,
+        found: 2,
+        none: 1,
+        cropCount: 4,
+        settled: 3,
+        crops: [
+          {
+            crop: 1,
+            state: "point",
+            x: 620,
+            y: 300,
+            confidence: 0.9,
+            output: "Bearer " + extra + " data:image/png;base64,private",
+          },
+        ],
       },
     },
     key,
@@ -51,7 +73,14 @@ test("display trace omits credentials, URLs, images and unrelated response field
     assert(!text.includes(value));
   assert.equal(row.commands.split("\n").length, 3);
   assert.equal(row.line, 3);
-  assert.deepEqual(row.timing, { capture: 13, headers: 180, total: 900 });
+  assert.deepEqual(row.timing, {
+    capture: 13,
+    headers: 180,
+    grounding: 40,
+    total: 900,
+  });
+  assert.equal(row.grounding.found, 2);
+  assert.equal(row.grounding.crops.length, 1);
 });
 
 async function fixture() {

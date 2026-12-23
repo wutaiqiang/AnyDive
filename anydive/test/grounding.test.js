@@ -1,0 +1,394 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const {
+  layout,
+  gridForSize,
+  localToGlobal,
+  parsePoint,
+  commandContext,
+  fuse,
+  groundScreenshot,
+  createCropAsk,
+} = require("../app/pilot/grounding");
+
+test("crop layout covers the display with overlap and stays in normalized bounds", () => {
+  for (const count of [2, 3]) {
+    const regions = layout(count, count, 0.2);
+    assert.equal(regions.length, count * count);
+    for (const region of regions) {
+      assert(Number.isInteger(region.x + region.y + region.w + region.h));
+      assert(region.x >= 0 && region.y >= 0);
+      assert(region.x + region.w <= 1000);
+      assert(region.y + region.h <= 1000);
+      assert(region.w > 0 && region.h > 0);
+    }
+    assert.equal(regions[0].x, 0);
+    assert.equal(regions[0].y, 0);
+    assert.equal(regions.at(-1).x + regions.at(-1).w, 1000);
+    assert.equal(regions.at(-1).y + regions.at(-1).h, 1000);
+    assert(regions[0].x + regions[0].w > regions[1].x);
+  }
+});
+
+test("grid size follows the captured resolution and caps total routes", () => {
+  assert.deepEqual(gridForSize(1920, 1080), { columns: 2, rows: 2, crops: 4 });
+  assert.deepEqual(gridForSize(2560, 1440), { columns: 3, rows: 2, crops: 6 });
+  assert.deepEqual(gridForSize(3840, 2160), { columns: 4, rows: 2, crops: 8 });
+  const large = gridForSize(5120, 2880);
+  assert.equal(large.crops, 9);
+  for (const [width, height] of [
+    [1920, 1080],
+    [2560, 1440],
+    [3840, 2160],
+    [5120, 2880],
+  ]) {
+    const grid = gridForSize(width, height);
+    const regions = layout(grid.columns, grid.rows, 0.2);
+    assert.equal(regions.length, grid.crops);
+    assert(
+      regions.every(
+        (region) =>
+          region.x >= 0 &&
+          region.y >= 0 &&
+          region.x + region.w <= 1000 &&
+          region.y + region.h <= 1000,
+      ),
+    );
+  }
+});
+
+test("local crop coordinates map back to the full display", () => {
+  assert.deepEqual(
+    localToGlobal({ x: 400, y: 500, w: 600, h: 500 }, { x: 500, y: 500 }),
+    { x: 700, y: 750 },
+  );
+  assert.deepEqual(
+    parsePoint('{"found":true,"x":250,"y":750,"confidence":0.8}'),
+    {
+      found: true,
+      x: 250,
+      y: 750,
+      confidence: 0.8,
+    },
+  );
+  assert.deepEqual(parsePoint('{"found":false}'), { found: false });
+  assert.deepEqual(parsePoint('```json\n{"none":true}\n```'), {
+    found: false,
+  });
+  assert.deepEqual(parsePoint('Result: {"x":0,"y":1000}'), {
+    found: true,
+    x: 0,
+    y: 1000,
+    confidence: 0.5,
+  });
+  assert.equal(parsePoint('{"x":1001,"y":0}'), null);
+  assert.equal(parsePoint("not json"), null);
+});
+
+test("grounding context hides typed values and the planner coordinate", () => {
+  const context = commandContext('type "secret"\nclick 420,510\npaste "more"');
+  assert.deepEqual(context, {
+    beforeClick: ['type "[text]"'],
+    nextAction: "click",
+  });
+  const text = JSON.stringify(context);
+  assert.doesNotMatch(text, /secret|420|510|more/);
+});
+
+test("fusion trusts one positive while three crops report no target", () => {
+  const result = fuse(
+    [
+      { state: "none" },
+      { state: "none" },
+      { state: "none" },
+      { state: "point", x: 300, y: 400, confidence: 0.9 },
+    ],
+    { x: 100, y: 100 },
+  );
+  assert.equal(result.source, "single");
+  assert.deepEqual([result.x, result.y], [300, 400]);
+  assert.equal(result.cropCount, 4);
+  assert.equal(result.answered, 4);
+  assert.equal(result.found, 1);
+  assert.equal(result.none, 3);
+});
+
+test("fusion clusters agreeing crops without averaging distant outliers", () => {
+  const consensus = fuse(
+    [
+      { state: "point", x: 610, y: 310, confidence: 0.8 },
+      { state: "point", x: 620, y: 315, confidence: 0.8 },
+      { state: "point", x: 100, y: 100, confidence: 0.9 },
+      { state: "none" },
+    ],
+    { x: 500, y: 500 },
+  );
+  assert.equal(consensus.source, "consensus");
+  assert.equal(consensus.votes, 2);
+  assert(consensus.x >= 610 && consensus.x <= 620);
+  assert(consensus.y >= 310 && consensus.y <= 315);
+  assert(!(consensus.x < 200 || consensus.y < 200));
+});
+
+test("fusion refines or falls back when agreement is weak", () => {
+  const refined = fuse([{ state: "point", x: 520, y: 505, confidence: 0.7 }], {
+    x: 500,
+    y: 500,
+  });
+  assert.equal(refined.source, "refined");
+  assert.deepEqual([refined.x, refined.y], [520, 505]);
+
+  const single = fuse([{ state: "point", x: 800, y: 800, confidence: 0.9 }], {
+    x: 200,
+    y: 200,
+  });
+  assert.equal(single.source, "single");
+
+  const planner = fuse([{ state: "point", x: 800, y: 800, confidence: 0.5 }], {
+    x: 200,
+    y: 200,
+  });
+  assert.equal(planner.source, "planner");
+  assert.deepEqual([planner.x, planner.y], [200, 200]);
+
+  const ambiguous = fuse(
+    [
+      { state: "point", x: 100, y: 100, confidence: 0.8 },
+      { state: "point", x: 800, y: 800, confidence: 0.8 },
+      { state: "none" },
+      { state: "none" },
+    ],
+    { x: 500, y: 500 },
+  );
+  assert.equal(ambiguous.source, "planner");
+});
+
+test("fusion falls back to the planner when every crop reports no target", () => {
+  const result = fuse(
+    [
+      { state: "none" },
+      { state: "none" },
+      { state: "none" },
+      { state: "none" },
+    ],
+    { x: 420, y: 610 },
+  );
+  assert.equal(result.source, "planner");
+  assert.deepEqual([result.x, result.y], [420, 610]);
+  assert.equal(result.none, 4);
+  assert.equal(result.answered, 4);
+});
+
+test("groundScreenshot runs crops concurrently and maps a local point to the full screen", async () => {
+  let calls = 0;
+  const result = await groundScreenshot({
+    image: "frame",
+    goal: "click the save button",
+    commands: 'type "draft"\nclick 500,500',
+    fallback: { x: 500, y: 500 },
+    columns: 2,
+    rows: 2,
+    crop: (_image, region) =>
+      "crop:" + [region.x, region.y, region.w, region.h].join(","),
+    ask: async ({ crop, index }) => {
+      calls++;
+      assert.match(crop, /^crop:/);
+      return index === 4
+        ? '{"found":true,"x":460,"y":281,"confidence":0.9}'
+        : '{"found":false}';
+    },
+  });
+  assert.equal(calls, 4);
+  assert.equal(result.source, "single");
+  assert.equal(result.x, 700);
+  assert.equal(result.y, 600);
+  assert.equal(result.cropCount, 4);
+  assert.equal(result.answered, 4);
+  assert.equal(result.found, 1);
+  assert.equal(result.none, 3);
+  assert.equal(result.crops.length, 4);
+});
+
+test("groundScreenshot stops at quorum once a positive answer is stored", async () => {
+  let slowAborted = false;
+  const result = await groundScreenshot({
+    image: "frame",
+    goal: "click the save button",
+    commands: "click 500,500",
+    fallback: { x: 100, y: 100 },
+    columns: 2,
+    rows: 2,
+    crop: () => "crop",
+    ask: async ({ index, signal }) => {
+      if (index === 1) return '{"found":true,"x":899,"y":899,"confidence":0.8}';
+      if (index === 2) return '{"found":true,"x":101,"y":899,"confidence":0.8}';
+      if (index === 3) return '{"found":false}';
+      return new Promise((_, reject) => {
+        signal.addEventListener(
+          "abort",
+          () => {
+            slowAborted = true;
+            reject(Error("aborted"));
+          },
+          { once: true },
+        );
+      });
+    },
+  });
+  assert(slowAborted);
+  assert.equal(result.source, "consensus");
+  assert.deepEqual([result.x, result.y], [500, 500]);
+  assert.equal(result.cropCount, 4);
+  assert.equal(result.settled, 3);
+  assert.equal(result.answered, 3);
+  assert.equal(result.crops.length, 3);
+});
+
+test("groundScreenshot waits for the last crop while every returned crop says none", async () => {
+  const result = await groundScreenshot({
+    image: "frame",
+    goal: "click the save button",
+    commands: "click 500,500",
+    fallback: { x: 100, y: 100 },
+    columns: 2,
+    rows: 2,
+    graceMs: 200,
+    crop: () => "crop",
+    ask: async ({ index }) => {
+      if (index < 4) return '{"found":false}';
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return '{"found":true,"x":460,"y":281,"confidence":0.9}';
+    },
+  });
+  assert.equal(result.source, "single");
+  assert.deepEqual([result.x, result.y], [700, 600]);
+  assert.equal(result.cropCount, 4);
+  assert.equal(result.answered, 4);
+  assert.equal(result.none, 3);
+});
+
+test("groundScreenshot gives up after the grace window when every returned crop says none", async () => {
+  let slowAborted = false;
+  const result = await groundScreenshot({
+    image: "frame",
+    goal: "click the save button",
+    commands: "click 500,500",
+    fallback: { x: 100, y: 100 },
+    columns: 2,
+    rows: 2,
+    graceMs: 20,
+    crop: () => "crop",
+    ask: async ({ index, signal }) => {
+      if (index < 4) return '{"found":false}';
+      return new Promise((_, reject) => {
+        signal.addEventListener(
+          "abort",
+          () => {
+            slowAborted = true;
+            reject(Error("aborted"));
+          },
+          { once: true },
+        );
+      });
+    },
+  });
+  assert(slowAborted);
+  assert.equal(result.source, "planner");
+  assert.deepEqual([result.x, result.y], [100, 100]);
+  assert.equal(result.cropCount, 4);
+  assert.equal(result.settled, 3);
+  assert.equal(result.answered, 3);
+  assert.equal(result.none, 3);
+});
+
+test("groundScreenshot bounds the total wait when crops stall below quorum", async () => {
+  let slowAborted = false;
+  const started = performance.now();
+  const result = await groundScreenshot({
+    image: "frame",
+    goal: "click the save button",
+    commands: "click 500,500",
+    fallback: { x: 900, y: 900 },
+    columns: 2,
+    rows: 2,
+    deadlineMs: 30,
+    crop: () => "crop",
+    ask: async ({ index, signal }) => {
+      if (index === 1) return '{"found":true,"x":460,"y":281,"confidence":0.9}';
+      return new Promise((_, reject) => {
+        signal.addEventListener(
+          "abort",
+          () => {
+            slowAborted = true;
+            reject(Error("aborted"));
+          },
+          { once: true },
+        );
+      });
+    },
+  });
+  assert(slowAborted);
+  assert(performance.now() - started < 2000);
+  assert.equal(result.source, "single");
+  assert.deepEqual([result.x, result.y], [256, 156]);
+  assert.equal(result.settled, 4);
+  assert.equal(result.answered, 1);
+  assert.equal(result.failed, 3);
+  assert.equal(result.cropCount, 4);
+  assert.equal(result.crops.length, 4);
+});
+
+test("crop requests send only local coordinates and the cropped image", async () => {
+  const ask = createCropAsk(
+    {
+      base: "https://example.test/v1",
+      model: "vision",
+      host: "gateway",
+      key: "k",
+    },
+    {
+      request: async (url, init) => {
+        assert.equal(url, "https://example.test/v1/chat/completions");
+        const body = JSON.parse(init.body);
+        assert.equal(body.stream, false);
+        assert.match(body.messages[0].content, /normalized_1000/);
+        assert(
+          body.messages[0].content.indexOf('{"found":false}') <
+            body.messages[0].content.indexOf('"x":0'),
+        );
+        const fields = JSON.parse(body.messages[1].content[0].text);
+        assert.equal(fields.crop, 2);
+        assert.equal(fields.cropCount, 4);
+        assert(fields.find.includes("first click"));
+        assert.equal(
+          body.messages[1].content[1].image_url.url,
+          "data:image/jpeg;base64,AA",
+        );
+        assert(!init.body.includes("secret"));
+        return Response.json({
+          choices: [
+            {
+              message: {
+                content: '{"found":true,"x":500,"y":500,"confidence":0.9}',
+              },
+            },
+          ],
+        });
+      },
+    },
+  );
+  const raw = await ask({
+    crop: "data:image/jpeg;base64,AA",
+    index: 2,
+    total: 4,
+    goal: "click save",
+    commands: 'type "secret"\nclick 500,500',
+    signal: new AbortController().signal,
+  });
+  assert.deepEqual(parsePoint(raw), {
+    found: true,
+    x: 500,
+    y: 500,
+    confidence: 0.9,
+  });
+});

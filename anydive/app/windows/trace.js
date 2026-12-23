@@ -7,6 +7,7 @@ const timingKeys = [
   "firstToken",
   "firstAction",
   "network",
+  "grounding",
   "execution",
   "total",
   "tokens",
@@ -32,6 +33,94 @@ function traceEntry(row, key) {
         /((?:password|passwd|secret|token|api[_ -]?key)["']?\s*[:=]\s*["']?)[^\r\n"']+/gi,
         "$1[redacted]",
       );
+  const coordinate = (value) =>
+    Number.isFinite(value) && value >= 0 && value <= 1000
+      ? Math.round(value)
+      : undefined;
+  const confidence = (value) =>
+    Number.isFinite(value)
+      ? Math.round(Math.min(1, Math.max(0, value)) * 100) / 100
+      : undefined;
+  const grounding = (value) => {
+    if (!value || typeof value !== "object") return;
+    const crops = Array.isArray(value.crops)
+      ? value.crops.slice(0, 16).map((item) => ({
+          crop: Number.isInteger(item?.crop) ? item.crop : undefined,
+          state: ["point", "none", "error", "invalid", "cancelled"].includes(
+            item?.state,
+          )
+            ? item.state
+            : undefined,
+          x: coordinate(item?.x),
+          y: coordinate(item?.y),
+          confidence: confidence(item?.confidence),
+          output: clean(item?.output).slice(0, 300),
+          detail: clean(item?.detail).slice(0, 160),
+        }))
+      : undefined;
+    return {
+      source: ["consensus", "single", "refined", "planner"].includes(
+        value.source,
+      )
+        ? value.source
+        : undefined,
+      x: coordinate(value.x),
+      y: coordinate(value.y),
+      confidence: confidence(value.confidence),
+      votes:
+        Number.isInteger(value.votes) && value.votes >= 0
+          ? value.votes
+          : undefined,
+      found:
+        Number.isInteger(value.found) && value.found >= 0
+          ? value.found
+          : undefined,
+      none:
+        Number.isInteger(value.none) && value.none >= 0
+          ? value.none
+          : undefined,
+      answered:
+        Number.isInteger(value.answered) && value.answered >= 0
+          ? value.answered
+          : undefined,
+      settled:
+        Number.isInteger(value.settled) && value.settled >= 0
+          ? value.settled
+          : undefined,
+      cropCount:
+        Number.isInteger(value.cropCount) && value.cropCount >= 0
+          ? value.cropCount
+          : undefined,
+      failed:
+        Number.isInteger(value.failed) && value.failed >= 0
+          ? value.failed
+          : undefined,
+      invalid:
+        Number.isInteger(value.invalid) && value.invalid >= 0
+          ? value.invalid
+          : undefined,
+      grid:
+        Array.isArray(value.grid) &&
+        value.grid.length === 2 &&
+        value.grid.every((n) => Number.isInteger(n) && n > 0)
+          ? value.grid
+          : undefined,
+      imageSize:
+        Array.isArray(value.imageSize) &&
+        value.imageSize.length === 2 &&
+        value.imageSize.every((n) => Number.isInteger(n) && n > 0)
+          ? value.imageSize
+          : undefined,
+      original: value.original
+        ? {
+            x: coordinate(value.original.x),
+            y: coordinate(value.original.y),
+          }
+        : undefined,
+      detail: clean(value.detail).slice(0, 300),
+      crops,
+    };
+  };
   return {
     frame: row.frame,
     win32Error:
@@ -53,6 +142,7 @@ function traceEntry(row, key) {
     discarded: clean(row.discarded).slice(0, 16000),
     answer: clean(row.answer).slice(0, 16000),
     output: clean(row.output).slice(0, 16000),
+    grounding: grounding(row.grounding),
     timing: timing(row.timing),
   };
 }

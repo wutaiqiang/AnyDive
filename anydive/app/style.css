@@ -258,6 +258,10 @@ html.internal:has(#settings:not([hidden])) #trace {
 #traceRows pre.stream-output {
   color: var(--blue);
 }
+#traceRows pre.grounding {
+  color: var(--muted);
+  font-size: 11px;
+}
 #traceRows .timing {
   color: var(--muted);
   font-size: 11px;

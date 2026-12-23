@@ -777,7 +777,7 @@ class Pilot {
           description.frame,
           revision,
         );
-        let r, call, answer;
+        let r, call, answer, grounding;
         // Keep the display trace separate from checkpoints, memory and stats.
         // A superseded turn must never update the replacement task's UI.
         const trace = (state, error) => {
@@ -800,6 +800,7 @@ class Pilot {
             win32Error:
               error instanceof WindowsInputError ? error.win32Error : undefined,
             detail: error?.hint || error?.message,
+            ...(grounding && { grounding }),
             timing: {
               capture: times.capture,
               encode: times.encode,
@@ -807,6 +808,7 @@ class Pilot {
               firstToken: times.firstToken ?? times.first,
               firstAction: times.firstAction,
               network: times.network,
+              grounding: times.grounding,
               execution: times.execution,
               total,
               tokens: r?.usage?.total_tokens ?? times.tokens,
@@ -1208,6 +1210,63 @@ class Pilot {
               )
               .join("\n");
           return finish(preview);
+        }
+        if (!question && env.ground && frame.images?.[0]) {
+          const targetIndex = steps.findIndex(
+            (step, index) =>
+              index >= stream.receipt.completed &&
+              ["click", "double", "right"].includes(step.action) &&
+              Number.isInteger(step.x) &&
+              Number.isInteger(step.y),
+          );
+          if (targetIndex >= 0) {
+            const original = {
+              x: steps[targetIndex].x,
+              y: steps[targetIndex].y,
+            };
+            const groundStart = performance.now();
+            try {
+              const result = await env.ground({
+                image: frame.images[0],
+                capture: cap,
+                goal: this.goal || text,
+                commands: call.input,
+                fallback: original,
+                signal: combined,
+              });
+              times.grounding = performance.now() - groundStart;
+              if (result) {
+                const x = Number(result.x),
+                  y = Number(result.y);
+                grounding = {
+                  ...result,
+                  original,
+                };
+                if (
+                  Number.isFinite(x) &&
+                  Number.isFinite(y) &&
+                  x >= 0 &&
+                  x <= 1000 &&
+                  y >= 0 &&
+                  y <= 1000
+                ) {
+                  steps[targetIndex].x = Math.round(x);
+                  steps[targetIndex].y = Math.round(y);
+                }
+              }
+            } catch (error) {
+              times.grounding = performance.now() - groundStart;
+              if (combined.aborted) throw error;
+              grounding = {
+                ...original,
+                confidence: 0,
+                source: "planner",
+                votes: 0,
+                cropCount: 0,
+                detail: error?.message,
+              };
+            }
+          }
         }
         if (stream.started) checkClicks = env.clickLoop?.();
         const loop = !stream.started && checkClicks?.(steps, frame.images[0]);

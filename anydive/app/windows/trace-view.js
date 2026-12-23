@@ -105,12 +105,59 @@ const traceView = (() => {
         parts.push("headers " + duration(row.timing.headers));
       if (row.timing.firstToken != null)
         parts.push("TTFT " + duration(row.timing.firstToken));
+      if (row.timing.grounding != null)
+        parts.push("ground " + duration(row.timing.grounding));
       if (row.timing.execution != null)
         parts.push("execute " + duration(row.timing.execution));
       if (row.timing.total != null)
         parts.push("total " + duration(row.timing.total));
       if (row.timing.tokens != null) parts.push(row.timing.tokens + " tok");
       if (parts.length) append("p", parts.join(" · ")).className = "timing";
+    }
+    if (row.grounding) {
+      const g = row.grounding;
+      const source = tr(
+        {
+          consensus: "Consensus",
+          single: "Single crop",
+          refined: "Refined",
+          planner: "Planner fallback",
+        }[g.source] || "",
+      );
+      const parts = [tr("Grounding"), source];
+      if (g.x != null && g.y != null) parts.push(g.x + "," + g.y);
+      if (g.original) parts.push("was " + g.original.x + "," + g.original.y);
+      if (g.confidence != null)
+        parts.push("conf " + Number(g.confidence).toFixed(2));
+      if (g.cropCount != null)
+        parts.push(
+          (g.answered ?? g.found ?? 0) + "/" + g.cropCount + " answered",
+        );
+      if (g.found != null) parts.push(g.found + " found");
+      if (g.none != null) parts.push(g.none + " none");
+      if (g.failed != null) parts.push(g.failed + " failed");
+      if (g.grid) parts.push(g.grid[0] + "x" + g.grid[1] + " grid");
+      if (g.imageSize) parts.push(g.imageSize[0] + "x" + g.imageSize[1]);
+      append("p", parts.filter(Boolean).join(" · ")).className = "timing";
+      if (g.crops?.length) {
+        const code = append("pre", "");
+        code.classList.add("grounding");
+        for (const crop of g.crops) {
+          const line = document.createElement("span");
+          line.dataset.number = crop.crop ?? "";
+          const result =
+            crop.state === "point"
+              ? crop.x +
+                "," +
+                crop.y +
+                (crop.confidence != null
+                  ? " (" + Number(crop.confidence).toFixed(2) + ")"
+                  : "")
+              : crop.state || "error";
+          line.textContent = result + (crop.output ? " · " + crop.output : "");
+          code.append(line);
+        }
+      }
     }
     if (update) previous.replaceWith(entry);
     else list.append(entry);

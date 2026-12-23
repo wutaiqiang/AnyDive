@@ -2117,6 +2117,61 @@ test("internal debug receives live decoded commands and final timing", async () 
   assert(trace.at(-1).timing);
   assert.equal(typeof trace.at(-1).timing.total, "number");
 });
+test("multi-crop grounding replaces the first click and keeps the planner fallback", async () => {
+  const f = setup([batch(1, "click 400,500"), batch(2, 'done "ok"')]);
+  const trace = [];
+  f.pilot.env.trace = (row) => trace.push(row);
+  let request;
+  f.pilot.env.ground = async (value) => {
+    request = value;
+    return {
+      x: 620,
+      y: 300,
+      confidence: 0.9,
+      source: "consensus",
+      votes: 3,
+      cropCount: 4,
+      crops: [
+        {
+          crop: 1,
+          state: "point",
+          x: 620,
+          y: 300,
+          confidence: 0.9,
+          output: '{"x":1,"y":2}',
+        },
+      ],
+    };
+  };
+  await f.pilot.ask("click the save button");
+  assert.equal(request.goal, "click the save button");
+  assert.deepEqual(request.fallback, { x: 400, y: 500 });
+  assert.equal(request.capture, f.pilot.env.capture);
+  assert.deepEqual(
+    f.ctx.events.filter(([name]) => name === "click"),
+    [["click", 620, 300, "left", 1]],
+  );
+  const executed = trace.find((row) => row.state === "executed");
+  assert.equal(executed.grounding.x, 620);
+  assert.deepEqual(executed.grounding.original, { x: 400, y: 500 });
+});
+test("a grounding failure keeps the planner click", async () => {
+  const f = setup([batch(1, "click 400,500"), batch(2, 'done "ok"')]);
+  const trace = [];
+  f.pilot.env.trace = (row) => trace.push(row);
+  f.pilot.env.ground = async () => {
+    throw Error("grounding unavailable");
+  };
+  await f.pilot.ask("click the save button");
+  assert.deepEqual(
+    f.ctx.events.filter(([name]) => name === "click"),
+    [["click", 400, 500, "left", 1]],
+  );
+  assert.equal(
+    trace.find((row) => row.state === "executed").grounding.source,
+    "planner",
+  );
+});
 test("DeepSeek Pilot preview never sends streamed inputs", async () => {
   const f = deepSeekFixture();
   f.pilot.env.preview = () => true;
