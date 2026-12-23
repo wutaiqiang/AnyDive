@@ -3,6 +3,8 @@ const assert = require("node:assert/strict");
 const {
   layout,
   gridForSize,
+  gridForRoutes,
+  normalizeRoutes,
   localToGlobal,
   parsePoint,
   commandContext,
@@ -55,6 +57,69 @@ test("grid size follows the captured resolution and caps total routes", () => {
       ),
     );
   }
+});
+
+test("the routes setting picks a fixed crop grid and auto keeps resolution scaling", () => {
+  assert.deepEqual(gridForRoutes("1", 1920, 1080), {
+    columns: 1,
+    rows: 1,
+    crops: 1,
+  });
+  assert.deepEqual(gridForRoutes("2", 1920, 1080), {
+    columns: 2,
+    rows: 1,
+    crops: 2,
+  });
+  assert.deepEqual(gridForRoutes("2", 1080, 1920), {
+    columns: 1,
+    rows: 2,
+    crops: 2,
+  });
+  assert.deepEqual(gridForRoutes("4", 1920, 1080), {
+    columns: 2,
+    rows: 2,
+    crops: 4,
+  });
+  assert.deepEqual(gridForRoutes("6", 1920, 1080), {
+    columns: 3,
+    rows: 2,
+    crops: 6,
+  });
+  assert.deepEqual(gridForRoutes("9", 1920, 1080), {
+    columns: 3,
+    rows: 3,
+    crops: 9,
+  });
+  assert.deepEqual(gridForRoutes("auto", 2560, 1440), gridForSize(2560, 1440));
+  assert.equal(normalizeRoutes("auto"), "auto");
+  assert.equal(normalizeRoutes("6"), "6");
+  assert.equal(normalizeRoutes("3"), "auto");
+  assert.equal(normalizeRoutes(undefined), "auto");
+});
+
+test("a single grounding route reads the whole screen and falls back to the planner", async () => {
+  const fallback = { x: 420, y: 610 };
+  const run = (reply) =>
+    groundScreenshot({
+      image: "frame",
+      goal: "click save",
+      commands: "click 500,500",
+      fallback,
+      columns: 1,
+      rows: 1,
+      crop: () => "whole",
+      ask: async () => reply,
+    });
+  const missing = await run('{"found":false}');
+  assert.equal(missing.source, "planner");
+  assert.deepEqual([missing.x, missing.y], [420, 610]);
+  assert.equal(missing.cropCount, 1);
+  const unsure = await run('{"found":true,"x":100,"y":200,"confidence":0.4}');
+  assert.equal(unsure.source, "planner");
+  assert.deepEqual([unsure.x, unsure.y], [420, 610]);
+  const sure = await run('{"found":true,"x":100,"y":200,"confidence":0.9}');
+  assert.equal(sure.source, "single");
+  assert.deepEqual([sure.x, sure.y], [100, 200]);
 });
 
 test("local crop coordinates map back to the full display", () => {

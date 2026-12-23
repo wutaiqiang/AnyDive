@@ -59,6 +59,28 @@ function gridForSize(
   return { columns, rows, crops: columns * rows };
 }
 
+// The Settings option picks how many grounding crops run in parallel.
+// "auto" keeps the resolution-based grid; a fixed count uses the matching
+// rectangle (rotated for portrait displays). One route reads the whole screen
+// in a single call and still falls back to the planner's coordinate.
+const routeGrids = new Map([
+  [1, [1, 1]],
+  [2, [2, 1]],
+  [4, [2, 2]],
+  [6, [3, 2]],
+  [9, [3, 3]],
+]);
+function normalizeRoutes(value) {
+  const count = Number(value);
+  return routeGrids.has(count) ? String(count) : "auto";
+}
+function gridForRoutes(value, width = 1600, height = 900) {
+  const pair = routeGrids.get(Number(value));
+  if (!pair) return gridForSize(width, height);
+  const [columns, rows] = width < height ? [pair[1], pair[0]] : pair;
+  return { columns, rows, crops: columns * rows };
+}
+
 function localToGlobal(region, point) {
   return {
     x: clamp(region.x + (point.x * region.w) / 1000, 0, 1000),
@@ -446,6 +468,8 @@ module.exports = {
   instructions,
   layout,
   gridForSize,
+  gridForRoutes,
+  normalizeRoutes,
   localToGlobal,
   parsePoint,
   contentText,

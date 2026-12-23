@@ -96,6 +96,15 @@ const korean = {
   "Execution mode": "실행 모드",
   "Autonomous · Default": "자율 실행 · 기본값",
   "Smart takeover": "스마트 제어권 전환",
+  "Screenshot grounding": "스크린샷 그라운딩",
+  "Auto · by resolution": "자동 · 해상도 기준",
+  "1 route · whole screen": "1개 · 전체 화면",
+  "2 routes · split in half": "2개 · 반으로 나누기",
+  "4 routes · 2×2": "4개 · 2×2",
+  "6 routes · 3×2": "6개 · 3×2",
+  "9 routes · 3×3": "9개 · 3×3",
+  "How many screenshot crops are sent to the vision model in parallel for each click. One route reads the whole screen and still falls back to the planner's coordinate.":
+    "클릭할 때마다 비전 모델에 병렬로 보내는 스크린샷 분할 수입니다. 1개를 선택하면 전체 화면을 한 번에 인식하며, 실패하거나 확신도가 낮으면 planner 좌표로 대체합니다.",
   "Autonomous and Smart ignore brief pointer bumps. Large or sustained movements, clicks and typing pause the task.":
     "자율 실행과 스마트 모드는 짧은 포인터 움직임을 무시합니다. 크게 또는 계속 움직이거나 클릭하거나 키보드를 입력하면 일시 정지합니다.",
   "Paused · Pointer moved": "일시 정지 · 포인터 이동 감지",
@@ -751,6 +760,15 @@ const simplifiedChinese = {
   "Execution mode": "执行模式",
   "Autonomous · Default": "自主执行 · 默认",
   "Smart takeover": "智能接管",
+  "Screenshot grounding": "截图定位分片",
+  "Auto · by resolution": "自动 · 按分辨率",
+  "1 route · whole screen": "1 路 · 整屏",
+  "2 routes · split in half": "2 路 · 二分屏",
+  "4 routes · 2×2": "4 路 · 2×2",
+  "6 routes · 3×2": "6 路 · 3×2",
+  "9 routes · 3×3": "9 路 · 3×3",
+  "How many screenshot crops are sent to the vision model in parallel for each click. One route reads the whole screen and still falls back to the planner's coordinate.":
+    "每次点击前并发发给视觉模型的截图分片数。选 1 时整屏一次识别，失败或置信度不足仍会回退到 planner 的坐标。",
   "Autonomous and Smart ignore brief pointer bumps. Large or sustained movements, clicks and typing pause the task.":
     "自主执行和智能接管都会忽略短暂误触。大幅或持续移动鼠标、点击或键盘输入会暂停任务。",
   "Paused · Pointer moved": "已暂停 · 检测到鼠标移动",
@@ -1269,6 +1287,15 @@ const traditionalChinese = {
   "Execution mode": "執行模式",
   "Autonomous · Default": "自主執行 · 預設",
   "Smart takeover": "智慧接管",
+  "Screenshot grounding": "截圖定位分片",
+  "Auto · by resolution": "自動 · 依解析度",
+  "1 route · whole screen": "1 路 · 整螢幕",
+  "2 routes · split in half": "2 路 · 二分螢幕",
+  "4 routes · 2×2": "4 路 · 2×2",
+  "6 routes · 3×2": "6 路 · 3×2",
+  "9 routes · 3×3": "9 路 · 3×3",
+  "How many screenshot crops are sent to the vision model in parallel for each click. One route reads the whole screen and still falls back to the planner's coordinate.":
+    "每次點擊前並行送給視覺模型的截圖分片數。選 1 時整螢幕一次辨識，失敗或信心不足仍會回退到 planner 的座標。",
   "Autonomous and Smart ignore brief pointer bumps. Large or sustained movements, clicks and typing pause the task.":
     "自主執行和智慧接管都會忽略短暫誤觸。大幅或持續移動滑鼠、點擊或鍵盤輸入會暫停任務。",
   "Paused · Pointer moved": "已暫停 · 偵測到滑鼠移動",

@@ -1410,6 +1410,8 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
   showMode(prefs.dryRun);
   $("interfaceLanguage").value = prefs.locale;
   $("pointerMode").value = prefs.pointerMode;
+  $("groundRoutesRow").hidden = prefs.platform !== "darwin";
+  $("groundRoutes").value = prefs.groundRoutes || "auto";
   $("appVersion").textContent =
     "AnyDive " +
     prefs.version +
@@ -1787,6 +1789,19 @@ $("pointerMode").onchange = async () => {
     prefs.pointerMode = select.value;
   } catch (e) {
     select.value = prefs.pointerMode;
+    warning(message(e));
+  } finally {
+    select.disabled = false;
+  }
+};
+$("groundRoutes").onchange = async () => {
+  const select = $("groundRoutes");
+  select.disabled = true;
+  try {
+    await anydive.invoke("groundRoutes", select.value);
+    prefs.groundRoutes = select.value;
+  } catch (e) {
+    select.value = prefs.groundRoutes || "auto";
     warning(message(e));
   } finally {
     select.disabled = false;

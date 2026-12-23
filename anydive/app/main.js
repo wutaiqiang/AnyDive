@@ -1202,6 +1202,15 @@ ipcMain.handle("pointerMode", (_, mode) => {
   fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
   config = next;
 });
+ipcMain.handle("groundRoutes", (_, value) => {
+  const { normalizeRoutes } = require("./pilot/grounding");
+  const next = normalizeRoutes(value);
+  if (String(value) !== next && value !== "auto")
+    throw Error("Unsupported grounding routes.");
+  const updated = { ...config, groundRoutes: next };
+  fs.writeFileSync(configPath, JSON.stringify(updated), { mode: 0o600 });
+  config = updated;
+});
 const previewing = () => !windows && config.dryRun !== false;
 ipcMain.handle("interfaceLanguage", (_, value) => {
   if (value !== "en" && value !== "zh-Hans")
@@ -1356,6 +1365,9 @@ function settings() {
     slow: !!config.slow,
     shareControls: !windows && config.shareControls === true,
     pointerMode: pointerMode(config.pointerMode),
+    groundRoutes: require("./pilot/grounding").normalizeRoutes(
+      config.groundRoutes,
+    ),
     speed: config.speed || "",
     shortcut,
     autoListen:
@@ -2505,12 +2517,16 @@ function connect(preparedKey) {
                   const {
                     groundScreenshot,
                     createCropAsk,
-                    gridForSize,
+                    gridForRoutes,
                   } = require("./pilot/grounding");
                   const size = source.getSize();
                   const grid = groundGrid
                     ? { columns: groundGrid, rows: groundGrid }
-                    : gridForSize(size.width, size.height);
+                    : gridForRoutes(
+                        config.groundRoutes,
+                        size.width,
+                        size.height,
+                      );
                   const result = await groundScreenshot({
                     ...input,
                     image,

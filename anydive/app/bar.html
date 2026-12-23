@@ -628,6 +628,24 @@
             Autonomous and Smart ignore brief pointer bumps. Large or sustained
             movements, clicks and typing pause the task.
           </p>
+          <div id="groundRoutesRow" hidden>
+            <label class="row" for="groundRoutes">
+              Screenshot grounding
+              <select id="groundRoutes" aria-describedby="groundRoutesHint">
+                <option value="auto">Auto · by resolution</option>
+                <option value="1">1 route · whole screen</option>
+                <option value="2">2 routes · split in half</option>
+                <option value="4">4 routes · 2×2</option>
+                <option value="6">6 routes · 3×2</option>
+                <option value="9">9 routes · 3×3</option>
+              </select>
+            </label>
+            <p id="groundRoutesHint">
+              How many screenshot crops are sent to the vision model in parallel
+              for each click. One route reads the whole screen and still falls
+              back to the planner's coordinate.
+            </p>
+          </div>
           <p id="appVersion"></p>
           <details id="diagnosticsPanel" hidden>
             <summary>Internal test diagnostics</summary>

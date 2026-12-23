@@ -42,6 +42,7 @@ contextBridge.exposeInMainWorld("anydive", {
             ]),
         ...(process.platform === "darwin" ? ["captionTranslate"] : []),
         "pointerMode",
+        "groundRoutes",
         "interfaceLanguage",
         "routerModels",
         "gatewayModels",
