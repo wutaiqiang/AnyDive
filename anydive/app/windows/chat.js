@@ -204,15 +204,16 @@ class ChatTransport {
     let request;
     const send = (tools) => {
       const format = question
-        ? ""
+        ? "\nReturn only the final answer."
         : tools
-          ? "\nCall desktop once for the next batch only. Answer directly when verified."
+          ? "\nOutput only one desktop tool call for the next batch. No prose, plan, reasoning, or Markdown."
           : "\n" +
             tool.description +
-            '\nReply only with command lines. No Markdown or commentary. Send done "answer" alone for a verified result.';
-      const rules = question
-        ? ""
-        : " Verify the requested app is visible and focused before searching or typing. Stop after switching apps or searching. A new screenshot follows automatically. End immediately at the first observe, inspect or display. Never predict later actions or repeat completed actions.";
+            '\nTools are unavailable. Output only command lines, with no prose or Markdown. Use done "answer" alone for the final result.';
+      const rules =
+        question || tools
+          ? ""
+          : " End at the first observe, inspect, or display.";
       request = {
         model: base.model,
         messages: [
@@ -280,15 +281,32 @@ class ChatTransport {
       headersMs: opened.headersMs,
       label: this.label ?? "custom gateway",
       onText:
-        typeof hooks?.text === "function" ? (text) => hooks.text(text) : null,
+        typeof hooks?.text === "function" || typeof hooks?.stream === "function"
+          ? (text) => {
+              hooks?.text?.(text);
+              hooks?.stream?.({
+                kind: "text",
+                text,
+                elapsed: performance.now() - start,
+              });
+            }
+          : null,
       // Chat transport reports token usage, so it waits for the final usage
       // event before releasing the stream.
       onUsage: () => {},
       onToolDelta:
-        toolRequest && stream && this.feed
+        toolRequest &&
+        (typeof hooks?.stream === "function" || (stream && this.feed))
           ? (call) => {
               hooks?.tool?.();
-              this.feed(call, stream, times, start, status);
+              hooks?.stream?.({
+                kind: "tool",
+                name: call.function?.name,
+                text: call.function?.arguments || "",
+                elapsed: performance.now() - start,
+              });
+              if (stream && this.feed)
+                this.feed(call, stream, times, start, status);
             }
           : undefined,
     });

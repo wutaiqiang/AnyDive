@@ -3,6 +3,10 @@ const input = $("prompt");
 const defaultPrompt = input.placeholder;
 let commandDone;
 function applyLanguage(settings) {
+  document.documentElement.classList.toggle(
+    "internal",
+    settings.modelDebug === true || settings.build?.channel === "internal",
+  );
   showMode(settings.dryRun);
   if (settings.platform === "win32") {
     windowsBar.init();
@@ -284,7 +288,11 @@ input.oninput = (event) => {
 };
 $("dismiss").onclick = () => {
   status("");
-  if (prefs?.platform === "win32") traceView.clear();
+  if (
+    prefs?.platform === "win32" ||
+    document.documentElement.classList.contains("internal")
+  )
+    traceView.clear();
 };
 function release() {
   version++;

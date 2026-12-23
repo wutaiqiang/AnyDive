@@ -240,6 +240,9 @@ const { ControlHistory } = require("./control-history");
 const { replyKind, spokenReply, speechCommand } = require("./interaction");
 let journal;
 const mac = process.platform === "darwin";
+const debugModel =
+  mac &&
+  (buildInfo.channel === "internal" || process.env.ANYDIVE_DEBUG_MODEL === "1");
 const openingClause = mac ? require("./voice-prefix").openingClause : null;
 const windows = process.platform === "win32";
 const windowsBeta =
@@ -286,6 +289,42 @@ const bleed = new BleedDetector();
 const ui = (name, data) =>
   bar && !bar.isDestroyed() && bar.webContents.send("ui", name, data);
 const status = (text) => ui("status", text);
+let modelDebugTimer = 0,
+  modelDebugPending = null;
+function flushModelDebug() {
+  if (modelDebugTimer) {
+    clearTimeout(modelDebugTimer);
+    modelDebugTimer = 0;
+  }
+  const pending = modelDebugPending;
+  modelDebugPending = null;
+  if (pending)
+    ui(
+      "trace",
+      require("./windows/trace").traceEntry(pending.row, pending.key),
+    );
+}
+function publishModelDebug(row, key, immediate = false) {
+  if (!debugModel) return;
+  if (immediate) {
+    if (modelDebugTimer) clearTimeout(modelDebugTimer);
+    modelDebugTimer = 0;
+    modelDebugPending = null;
+    ui("trace", require("./windows/trace").traceEntry(row, key));
+    return;
+  }
+  modelDebugPending = { row, key };
+  if (modelDebugTimer) return;
+  flushModelDebug();
+  modelDebugTimer = setTimeout(flushModelDebug, 80);
+  modelDebugTimer.unref?.();
+}
+function clearModelDebug() {
+  if (modelDebugTimer) clearTimeout(modelDebugTimer);
+  modelDebugTimer = 0;
+  modelDebugPending = null;
+  ui("trace", null);
+}
 const SPEECH_CACHE_TTL = 60000;
 let cachedVad = null,
   vadWarm = null,
@@ -1112,6 +1151,7 @@ function settings() {
   const speech = configuredSpeech(config);
   return {
     build: buildInfo,
+    ...(debugModel ? { modelDebug: true } : {}),
     diagnostics: {
       ...(diagnostics?.info() || { enabled: false }),
       upload: diagnosticUpload?.status() || { enabled: false },
@@ -2292,6 +2332,16 @@ function connect(preparedKey) {
                 ui("trace", entry);
               },
             }),
+            ...(debugModel && {
+              trace(row) {
+                if (live !== client) return;
+                publishModelDebug(row, key, true);
+              },
+              debugOutput(row) {
+                if (live !== client) return;
+                publishModelDebug(row, key);
+              },
+            }),
             ...(mode === "deepseek" && {
               wire: new DeepSeekTransport(
                 key,
@@ -3400,8 +3450,10 @@ async function submit(input, voiceMetrics, earlyResult) {
     status(tr(spoken === "on" ? "Spoken replies on" : "Spoken replies off"));
     return;
   }
-  if (windows && !live?.pilot?.pending && !suspended?.pending)
-    ui("trace", null);
+  if ((windows || debugModel) && !live?.pilot?.pending && !suspended?.pending) {
+    if (debugModel) clearModelDebug();
+    else ui("trace", null);
+  }
   const submitted = performance.now();
   taskStartedAt = submitted;
   const visual = visualInput();

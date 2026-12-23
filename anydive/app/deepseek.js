@@ -115,7 +115,8 @@ Then plan the ENTIRE task in one ordered batch of 1 to ${maxSteps} steps. Emit o
 {"action":"type","text":"literal text"}
 {"action":"press","text":"primary+space"} sends one key with optional primary, meta, ctrl, alt, shift modifiers joined by +. Use enter, escape, space, tab or left/right/up/down for special keys.
 {"action":"scroll","dy":integer from -3000 to 3000}
-{"action":"wait"}`;
+{"action":"wait"}
+Return only one JSON object matching these shapes. No Markdown, commentary or extra text.`;
 
 class PlanError extends Error {}
 function decode(message) {

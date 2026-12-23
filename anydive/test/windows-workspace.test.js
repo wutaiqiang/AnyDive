@@ -24,9 +24,17 @@ test("display trace omits credentials, URLs, images and unrelated response field
       commands: 'click 2,3\ntype "' + base + '/private"\ntype ' + key,
       discarded: base + "/private\n" + key,
       answer: "Bearer " + extra + " data:image/png;base64,private",
+      output: "Bearer " + extra + " data:image/png;base64,private",
       detail: "password=" + extra,
       reasoning: extra,
       images: [extra],
+      timing: {
+        capture: 12.6,
+        headers: 180,
+        firstToken: Number.NaN,
+        total: 900,
+        extra: 999,
+      },
     },
     key,
   );
@@ -43,6 +51,7 @@ test("display trace omits credentials, URLs, images and unrelated response field
     assert(!text.includes(value));
   assert.equal(row.commands.split("\n").length, 3);
   assert.equal(row.line, 3);
+  assert.deepEqual(row.timing, { capture: 13, headers: 180, total: 900 });
 });
 
 async function fixture() {

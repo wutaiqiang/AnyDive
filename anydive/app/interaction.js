@@ -103,9 +103,9 @@ function speechCommand(text) {
   return null;
 }
 const instructions =
-  " When a user narrows an answer (for example, “说标题就行”), use the prior answer and reply only with the requested detail. Voice and text can be either conversation or a request to act. For questions, explanations, summaries or comparisons about the current page or previous result, answer using the current screenshot and conversation. Do not click, type, navigate or continue an earlier task just to answer. Explain when the visible evidence is insufficient. Only use desktop tools when the latest user request calls for an action.";
+  " Voice and text can be conversation or an action request. For questions, explanations, summaries or comparisons about the current page or prior result, answer from the screenshot and conversation; do not click, type, navigate or resume an earlier task. If evidence is insufficient, say so briefly. Use desktop tools only when the latest request calls for an action. Return only the requested detail, with no plan, reasoning or extra commentary.";
 const answerOnly =
-  "Honor concise follow-ups such as “说标题就行” by returning only the requested title. Answer the user's current question using the conversation and current screenshot when available. This is a read-only conversation turn: do not operate the desktop or resume earlier actions. Keep any unfinished task paused. If the visible evidence is insufficient, say so or ask one clarifying question. Use the user's language.";
+  "Answer the current question from the conversation and current screenshot when available. Return only the final answer in the user's language, with no plan, reasoning, Markdown fences or commentary; honor narrow follow-ups such as “说标题就行” with only that detail. This is a read-only conversation turn: do not operate the desktop or resume earlier actions; keep any unfinished task paused. If evidence is insufficient, say so briefly or ask one clarifying question.";
 module.exports = {
   readOnly,
   resume,

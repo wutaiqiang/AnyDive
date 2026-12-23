@@ -72,7 +72,7 @@ class Transport {
       signal.addEventListener("abort", failed, { once: true });
     });
   }
-  exchange(body, signal, times, status, stream) {
+  exchange(body, signal, times, status, stream, hooks) {
     const ws = this.ws;
     return new Promise((resolve, reject) => {
       const start = performance.now();
@@ -89,7 +89,9 @@ class Transport {
       let id,
         item,
         first = false,
-        partial = "";
+        partial = "",
+        text = "",
+        args = "";
       function message(data) {
         let e;
         try {
@@ -112,6 +114,17 @@ class Transport {
           first = true;
         }
         if (
+          e.type === "response.output_text.delta" &&
+          typeof e.delta === "string"
+        ) {
+          text += e.delta;
+          hooks?.stream?.({
+            kind: "text",
+            text,
+            elapsed: performance.now() - start,
+          });
+        }
+        if (
           e.type === "response.output_item.added" &&
           e.item?.type === "custom_tool_call" &&
           e.item.name === "desktop"
@@ -124,6 +137,12 @@ class Transport {
             return lost();
           partial += e.delta;
           if (partial.length > 16000) return end(err("tool size"));
+          hooks?.stream?.({
+            kind: "tool",
+            name: "desktop",
+            text: partial,
+            elapsed: performance.now() - start,
+          });
           const lines = partial.split("\n").length;
           if (lines > 1 && e.delta.includes("\n"))
             status("Generating actions · {count}", { count: lines - 1 });
@@ -136,6 +155,18 @@ class Transport {
               return end(error);
             }
           }
+        }
+        if (
+          e.type === "response.function_call_arguments.delta" &&
+          typeof e.delta === "string"
+        ) {
+          args += e.delta;
+          hooks?.stream?.({
+            kind: "tool",
+            name: "desktop",
+            text: args,
+            elapsed: performance.now() - start,
+          });
         }
         if (
           e.type === "response.custom_tool_call_input.done" ||
@@ -163,7 +194,7 @@ class Transport {
       }
     });
   }
-  async send(base, input, checkpoint, signal, times, status, stream) {
+  async send(base, input, checkpoint, signal, times, status, stream, hooks) {
     const start = performance.now();
     const timeout = AbortSignal.any([signal, AbortSignal.timeout(90000)]);
     for (let i = 0; i < 4; i++) {
@@ -202,6 +233,7 @@ class Transport {
             times,
             status,
             stream,
+            hooks,
           );
           this.previous = result.id;
         } else {

@@ -13,7 +13,7 @@ const tool = {
   },
 };
 const instructions =
-  " When a missing user choice prevents safe progress, call ask_user with one clear question and zero to four short options. Include enough context to choose in the spoken question. The app shows options as buttons. Never put a question awaiting the user's answer in a final answer or desktop done command. Wait for the actual answer before any further action. A question is not task completion. After the answer, inspect the current screen and continue the original task without repeating completed actions. Spoken answers may include self-corrections: use the user's final explicit choice (for example 'A, no, B' means B). Ask again if the final choice remains unclear.";
+  " When a missing user choice blocks safe progress, call ask_user once with one concise question and zero to four short options, and output nothing else. Include enough context in the spoken question; the app shows options as buttons. Never put a pending question in a final answer or done command. Wait for the actual answer before acting; a question is not task completion. After the answer, inspect the current screen and continue without repeating completed actions. Use the final self-corrected choice (for example 'A, no, B' means B); ask again if unclear.";
 
 // Some compatible models ignore ask_user and finish with a direct question.
 // Inspect only the completed assistant reply, never screen text, tool output

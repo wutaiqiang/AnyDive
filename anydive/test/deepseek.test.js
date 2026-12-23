@@ -518,6 +518,7 @@ test("chat transport streams text and tool deltas to the supplied hooks", async 
     true,
   );
   const texts = [];
+  const streamed = [];
   const times = {};
   let toolCalls = 0;
   const result = await wire.send(
@@ -528,9 +529,20 @@ test("chat transport streams text and tool deltas to the supplied hooks", async 
     times,
     undefined,
     undefined,
-    { text: (value) => texts.push(value), tool: () => toolCalls++ },
+    {
+      text: (value) => texts.push(value),
+      tool: () => toolCalls++,
+      stream: (value) => streamed.push(value),
+    },
   );
   assert.deepEqual(texts, ["你好", "你好世界"]);
+  assert.deepEqual(
+    streamed.map((value) => [value.kind, value.text]),
+    [
+      ["text", "你好"],
+      ["text", "你好世界"],
+    ],
+  );
   assert.ok(times.headers >= 0);
   assert.ok(times.firstToken >= times.headers);
   assert.ok(times.network >= times.firstToken);
@@ -599,6 +611,7 @@ test("chat transport reports tool deltas so streamed narration can stop", async 
     true,
   );
   let tools = 0;
+  const streamed = [];
   const stream = {
     started: false,
     prefix: "",
@@ -612,8 +625,13 @@ test("chat transport reports tool deltas so streamed narration can stop", async 
     {},
     undefined,
     stream,
-    { tool: () => tools++ },
+    { tool: () => tools++, stream: (value) => streamed.push(value) },
   );
   assert(tools > 0);
+  assert(streamed.some((value) => value.kind === "tool"));
+  assert.equal(
+    require("../app/pilot/output").readable(streamed.at(-1)),
+    "move 10,10\ninspect",
+  );
   assert.equal(result.output[0].type, "custom_tool_call");
 });

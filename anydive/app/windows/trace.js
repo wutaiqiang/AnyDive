@@ -1,5 +1,26 @@
 const { redact } = require("../freefall/redact");
 
+const timingKeys = [
+  "capture",
+  "encode",
+  "headers",
+  "firstToken",
+  "firstAction",
+  "network",
+  "execution",
+  "total",
+  "tokens",
+];
+function timing(value) {
+  if (!value || typeof value !== "object") return;
+  const result = {};
+  for (const key of timingKeys) {
+    const n = value[key];
+    if (Number.isFinite(n) && n >= 0) result[key] = Math.round(n);
+  }
+  return Object.keys(result).length ? result : undefined;
+}
+
 // Only send display fields to the bar. Neither the request nor the provider
 // response object belongs in the renderer.
 function traceEntry(row, key) {
@@ -31,6 +52,8 @@ function traceEntry(row, key) {
     commands: clean(row.commands).trim().slice(0, 16000),
     discarded: clean(row.discarded).slice(0, 16000),
     answer: clean(row.answer).slice(0, 16000),
+    output: clean(row.output).slice(0, 16000),
+    timing: timing(row.timing),
   };
 }
 module.exports = { traceEntry };

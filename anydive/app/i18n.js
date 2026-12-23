@@ -225,6 +225,7 @@ const korean = {
   Thinking: "생각 중",
   Executing: "실행 중",
   Paused: "일시 정지",
+  "Model output": "모델 출력",
   "Paused · Listening": "일시 정지 · 듣는 중",
   "Could not save settings.": "설정을 저장할 수 없습니다.",
   "Custom instructions": "사용자 지정 지침",
@@ -361,6 +362,7 @@ const korean = {
 
 const simplifiedChinese = {
   Trace: "执行轨迹",
+  "Model output": "模型输出",
   "Last 32 shown": "仅显示最近 32 轮",
   Answer: "回复",
   Rejected: "未执行",
@@ -1154,6 +1156,8 @@ const simplifiedChinese = {
 };
 
 const traditionalChinese = {
+  Trace: "執行軌跡",
+  "Model output": "模型輸出",
   "Desktop permissions\u2026": "桌面權限…",
   "Desktop permissions": "桌面權限",
   "Request desktop permissions": "申請輔助使用和螢幕錄製",

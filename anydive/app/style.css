@@ -247,6 +247,22 @@ i:last-child {
   overflow: auto;
   padding-top: 3px;
 }
+html.internal #trace {
+  border-top: 1px solid var(--line);
+  margin: 0 14px;
+  padding: 2px 0 8px;
+}
+html.internal:has(#settings:not([hidden])) #trace {
+  display: none;
+}
+#traceRows pre.stream-output {
+  color: var(--blue);
+}
+#traceRows .timing {
+  color: var(--muted);
+  font-size: 11px;
+  margin-top: 2px;
+}
 #dismiss {
   font-size: 19px;
   padding: 0 6px;

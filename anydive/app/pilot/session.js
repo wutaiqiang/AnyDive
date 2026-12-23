@@ -7,6 +7,7 @@ const { planBatch, pilotInstructions } = require("./dsl");
 const { recordInputs, recordChoice, taskContext } = require("./task-memory");
 const { CommandStream } = require("./stream");
 const { execute, sendsInput } = require("./execute");
+const { readable } = require("./output");
 const {
   Reobserve,
   Takeover,
@@ -295,8 +296,8 @@ class Pilot {
           request: question ? text : goal,
           pausedGoal: question ? this.goal : undefined,
           instruction: question
-            ? "Only answer. Keep the task paused."
-            : "Prior turns are context only. Apply the latest user correction to the current goal. Resume from actual progress. Never replay completed actions.",
+            ? "Only answer. Keep the task paused. Return only the final answer."
+            : "Prior turns are context only. Apply the latest user correction to the current goal. Resume from actual progress. Never replay completed actions. Return only the next desktop call.",
         }),
       },
       image,
@@ -782,6 +783,7 @@ class Pilot {
         const trace = (state, error) => {
           if (!audit && (!env.trace || this.run !== run)) return;
           const receipt = stream.receipt;
+          const total = times.total ?? performance.now() - begin;
           const entry = {
             frame: description.frame,
             intent: redirected ? "redirect" : "task",
@@ -798,6 +800,17 @@ class Pilot {
             win32Error:
               error instanceof WindowsInputError ? error.win32Error : undefined,
             detail: error?.hint || error?.message,
+            timing: {
+              capture: times.capture,
+              encode: times.encode,
+              headers: times.headers,
+              firstToken: times.firstToken ?? times.first,
+              firstAction: times.firstAction,
+              network: times.network,
+              execution: times.execution,
+              total,
+              tokens: r?.usage?.total_tokens ?? times.tokens,
+            },
           };
           audit?.({
             ...entry,
@@ -827,6 +840,27 @@ class Pilot {
             r = await preview.response;
             times.network = preview.network || 0;
           } else {
+            const hooks = {};
+            if (voice && typeof c.streamReply === "function") {
+              hooks.text = speakPartial;
+              hooks.tool = cancelSpeech;
+            }
+            if (typeof env.debugOutput === "function") {
+              hooks.stream = (update) => {
+                if (this.run !== run) return;
+                const output = readable(update);
+                if (!output.trim()) return;
+                env.debugOutput({
+                  frame: description.frame,
+                  intent: redirected ? "redirect" : "task",
+                  model: c.model,
+                  elapsed: Math.round(performance.now() - begin),
+                  state: "streaming",
+                  phase: update.kind,
+                  output,
+                });
+              };
+            }
             r = await this.wire.send(
               base,
               output ? [output, image] : [],
@@ -835,9 +869,7 @@ class Pilot {
               times,
               (message, values) => c.status(tr(message, values)),
               question ? undefined : stream,
-              ...(voice && typeof c.streamReply === "function"
-                ? [{ text: speakPartial, tool: cancelSpeech }]
-                : []),
+              ...(Object.keys(hooks).length ? [hooks] : []),
             );
           }
           combined.throwIfAborted();

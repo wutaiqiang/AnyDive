@@ -536,8 +536,7 @@ test("Pilot chat sends the upstream gateway instructions and scroll tool across 
     assert.equal(
       request[0].content,
       instructions +
-        "\n\nCall desktop once for the next batch only. Answer directly when verified." +
-        " Verify the requested app is visible and focused before searching or typing. Stop after switching apps or searching. A new screenshot follows automatically. End immediately at the first observe, inspect or display. Never predict later actions or repeat completed actions.",
+        "\n\nOutput only one desktop tool call for the next batch. No prose, plan, reasoning, or Markdown.",
     );
     assert.equal(
       request.at(-1).content.at(-1).image_url.url,
@@ -2092,6 +2091,31 @@ test("DeepSeek Pilot streams complete allowed lines, holds keys and resumes afte
     3,
   );
   assert.deepEqual(f.messages, ["done"]);
+});
+test("internal debug receives live decoded commands and final timing", async () => {
+  const f = deepSeekFixture();
+  const live = [],
+    trace = [];
+  f.pilot.env.debugOutput = (row) => live.push(row);
+  f.pilot.env.trace = (row) => trace.push(row);
+  const run = f.pilot.ask("start");
+  const push = await f.push;
+  push('{"commands":"clear\\n', true);
+  await new Promise(setImmediate);
+  push('inspect"}', false, true);
+  await run;
+  assert.deepEqual(f.errors, []);
+  assert(
+    live.some(
+      (row) =>
+        row.state === "streaming" &&
+        row.phase === "tool" &&
+        row.output.includes("clear"),
+    ),
+  );
+  assert.equal(live.at(-1).output, "clear\ninspect");
+  assert(trace.at(-1).timing);
+  assert.equal(typeof trace.at(-1).timing.total, "number");
 });
 test("DeepSeek Pilot preview never sends streamed inputs", async () => {
   const f = deepSeekFixture();
