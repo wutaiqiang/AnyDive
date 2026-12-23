@@ -40,28 +40,30 @@ async function verify(executable) {
     );
     assert.ok(destinations.includes("github.com:443"));
     assert.equal(client.ready(), false);
-    const live = createGitHubClient({
-      executable,
-      directory: path.join(directory, "device-code"),
-    });
-    const controller = new AbortController();
     let received = false;
-    await assert.rejects(
-      live.login({
-        signal: AbortSignal.any([
-          controller.signal,
-          AbortSignal.timeout(60000),
-        ]),
-        onCode(code) {
-          assert.match(code, /^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
-          received = true;
-          controller.abort();
-        },
-      }),
-      (error) => error.code === "cancelled" && received,
-    );
-    assert.equal(received, true);
-    assert.equal(live.ready(), false);
+    if (process.env.ANYDIVE_HELPER_SKIP_LIVE !== "1") {
+      const live = createGitHubClient({
+        executable,
+        directory: path.join(directory, "device-code"),
+      });
+      const controller = new AbortController();
+      await assert.rejects(
+        live.login({
+          signal: AbortSignal.any([
+            controller.signal,
+            AbortSignal.timeout(60000),
+          ]),
+          onCode(code) {
+            assert.match(code, /^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+            received = true;
+            controller.abort();
+          },
+        }),
+        (error) => error.code === "cancelled" && received,
+      );
+      assert.equal(received, true);
+      assert.equal(live.ready(), false);
+    }
     console.log(
       JSON.stringify({
         result: "passed",
@@ -69,8 +71,8 @@ async function verify(executable) {
         noninteractiveStartup: true,
         systemProxy: true,
         networkFailureClassified: true,
-        realDeviceCodeReceived: true,
-        cancelledBeforeAuthorization: true,
+        realDeviceCodeReceived: received,
+        cancelledBeforeAuthorization: received,
       }),
     );
   } finally {
