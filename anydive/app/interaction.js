@@ -94,8 +94,8 @@ function spokenReply(text, kind) {
   if (kind === "answer") return true;
   return replyKind(text) === "answer";
 }
-// The user can turn replies on or off with a short spoken or typed command
-// instead of digging through Settings.
+// Zero-latency shortcut for common short phrasings. Arbitrary paraphrases are
+// handled by the planner's assistant control tool, not by expanding this list.
 function speechCommand(text) {
   if (typeof text !== "string") return null;
   const value = text
@@ -116,10 +116,9 @@ function speechCommand(text) {
     return "on";
   return null;
 }
-// Live caption translation is started and stopped by voice or text so the
-// assistant executes the request instead of answering it in prose. The target
-// language follows the spoken wording (for example "翻译成英文"), otherwise
-// the configured command language applies.
+// Fast path for common live-caption commands. The planner's assistant control
+// tool handles other paraphrases. The target language follows the spoken
+// wording when supplied, otherwise the configured command language applies.
 const captionLanguages = [
   [/繁体中文|繁體中文|traditional\s+chinese/iu, "zh-Hant"],
   [/中文|汉语|漢語|普通话|华语|chinese|mandarin/iu, "zh-Hans"],

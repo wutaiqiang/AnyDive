@@ -46,7 +46,7 @@ const desktopFunction = {
 const assistantFunction = {
   name: "assistant",
   description:
-    'Control AnyDive itself without touching the desktop. Use action "reply_voice" with enabled true/false when the user asks to read replies aloud, stop reading, mute narration, use text only, or any paraphrase. Use action "live_translation" with enabled true/false to start or stop live caption translation for video or screen audio; target is an optional language code ("" uses the configured language), for example "en", "zh-Hans", or "ja". Do not use desktop for these controls.',
+    'Control AnyDive itself without touching the desktop. Use only when the user wants to change AnyDive\'s spoken replies or live caption translation, not to click a visible app control. Use action "reply_voice" with enabled true/false when the user asks to read replies aloud, stop reading, mute narration, use text only, or any paraphrase. Use action "live_translation" with enabled true/false to start or stop live caption translation for video or screen audio; target is an optional language code ("" uses the configured language), for example "en", "zh-Hans", or "ja". Do not use desktop for these controls.',
   strict: true,
   parameters: {
     type: "object",
