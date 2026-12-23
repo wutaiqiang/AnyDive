@@ -55,9 +55,10 @@ class DeepSeekTransport extends require("./windows/chat").ChatTransport {
       request.stream_options = { include_usage: true };
     Object.assign(request, parameters(this.model, this.route));
     delete request.parallel_tool_calls;
-    if (request.tools) {
-      const { strict, ...fn } = request.tools[0].function;
-      request.tools[0].function = fn;
+    for (const item of request.tools || []) {
+      if (!item?.function?.strict) continue;
+      const { strict, ...fn } = item.function;
+      item.function = fn;
     }
   }
   configurePrefill(request) {

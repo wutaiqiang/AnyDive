@@ -2346,6 +2346,24 @@ function pilotEnvironment(prepare) {
       !reviewing() &&
       !previewing() &&
       (!mac || permissionState().screen === "ready"),
+    async assistantControl(control) {
+      if (control.action === "reply_voice") {
+        setSpeakReplies(control.enabled);
+        return tr(control.enabled ? "Spoken replies on" : "Spoken replies off");
+      }
+      if (control.action === "live_translation") {
+        await captionAction({
+          action: control.enabled ? "start" : "stop",
+          target: control.target || "",
+        });
+        return tr(
+          control.enabled
+            ? "Live caption translation is on."
+            : "Live caption translation is off.",
+        );
+      }
+      throw Error("Unsupported assistant control.");
+    },
     async prepare() {
       if (mac && permissionState().screen !== "ready")
         throw Error("Allow screen recording for AnyDive in System Settings.");

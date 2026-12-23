@@ -2,7 +2,13 @@ const { randomUUID } = require("node:crypto");
 const { normalizeBaseUrl } = require("../gateway-url");
 const { DesktopFormatError } = require("../chat-stream");
 const { startRequest, readChat, isModernModel } = require("../model-request");
-const { parse, tool, verbs, desktopFunction } = require("../pilot/dsl");
+const {
+  parse,
+  tool,
+  verbs,
+  desktopFunction,
+  assistantFunction,
+} = require("../pilot/dsl");
 const command = new RegExp("^(?:" + verbs.join("|") + ")(?:\\s|$)", "m");
 
 // A chat reply can contain several predicted turns and a closing sentence.
@@ -44,6 +50,7 @@ function output(
   tools,
   streamed = false,
   allowQuestions = false,
+  allowAssistant = false,
 ) {
   const invalid = () => {
     throw Error("Invalid response from custom gateway.");
@@ -60,7 +67,8 @@ function output(
       typeof call.id !== "string" ||
       !call.id.trim() ||
       (call.function?.name !== "desktop" &&
-        !(allowQuestions && !streamed && call.function?.name === "ask_user")) ||
+        !(allowQuestions && !streamed && call.function?.name === "ask_user") &&
+        !(allowAssistant && call.function?.name === "assistant")) ||
       typeof call.function.arguments !== "string"
     )
       invalid();
@@ -68,6 +76,13 @@ function output(
       return {
         type: "function_call",
         name: "ask_user",
+        call_id: call.id,
+        arguments: call.function.arguments,
+      };
+    if (call.function.name === "assistant")
+      return {
+        type: "function_call",
+        name: "assistant",
         call_id: call.id,
         arguments: call.function.arguments,
       };
@@ -175,6 +190,9 @@ function toolList(base) {
     { type: "function", function: desktopFunction },
     ...(base.allowQuestions
       ? [{ type: "function", function: require("../questions").tool }]
+      : []),
+    ...(base.allowAssistant
+      ? [{ type: "function", function: assistantFunction }]
       : []),
   ];
 }
@@ -401,6 +419,7 @@ class ChatTransport {
           toolRequest,
           stream?.started,
           base.allowQuestions,
+          base.allowAssistant,
         ),
       ],
       usage: tokenUsage(usage, request, message),

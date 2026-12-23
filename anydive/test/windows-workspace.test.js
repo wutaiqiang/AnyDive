@@ -282,6 +282,55 @@ test("chat accepts one desktop function, preserves its ID and keeps answers sepa
   calls = [call];
   await assert.rejects(send(), /Invalid response/);
 });
+test("chat exposes assistant controls and preserves them for the planner", async () => {
+  const request = {
+    model: "fixture",
+    instructions: "Windows",
+    allowQuestions: true,
+    allowAssistant: true,
+  };
+  const call = {
+    id: randomUUID(),
+    type: "function",
+    function: {
+      name: "assistant",
+      arguments: JSON.stringify({
+        action: "reply_voice",
+        enabled: false,
+        target: "",
+      }),
+    },
+  };
+  let body;
+  const wire = new ChatTransport(base, "", async (_, opts) => {
+    body = JSON.parse(opts.body);
+    return Response.json({
+      choices: [
+        {
+          finish_reason: "tool_calls",
+          message: { tool_calls: [call], content: null },
+        },
+      ],
+      usage: { total_tokens: 10 },
+    });
+  });
+  const result = await wire.send(
+    request,
+    [],
+    () => [{ role: "user", content: "screen" }],
+    new AbortController().signal,
+    {},
+  );
+  assert.deepEqual(
+    body.tools.map((item) => item.function.name),
+    ["desktop", "ask_user", "assistant"],
+  );
+  assert.equal(result.output[0].name, "assistant");
+  assert.deepEqual(decision(result).control, {
+    action: "reply_voice",
+    enabled: false,
+  });
+});
 test("chat retries in text mode only on unsupported tool options", async () => {
   const request = { model: "fixture", instructions: "Windows" },
     sent = [];

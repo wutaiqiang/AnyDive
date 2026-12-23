@@ -207,6 +207,17 @@ const batch = (id, input) => ({
     },
   ],
 });
+const assistantCall = (value, id = "assistant-1") => ({
+  status: "completed",
+  output: [
+    {
+      type: "function_call",
+      name: "assistant",
+      call_id: id,
+      arguments: JSON.stringify(value),
+    },
+  ],
+});
 function setup(outputs) {
   const requests = [],
     messages = [],
@@ -1205,6 +1216,60 @@ test("partial speculation is reused and records its source in Trace", async () =
   assert.equal(sends, 1);
   assert.equal(trace.at(-1).speculate, "partial");
   assert.deepEqual(f.messages, ["ok"]);
+});
+test("assistant controls generalize paraphrased voice and translation requests", async () => {
+  const f = setup([
+    assistantCall(
+      { action: "reply_voice", enabled: false, target: "" },
+      "voice-1",
+    ),
+    assistantCall(
+      { action: "live_translation", enabled: true, target: "en" },
+      "translation-1",
+    ),
+  ]);
+  const controls = [],
+    bases = [];
+  f.pilot.env.assistantControl = async (value) => {
+    controls.push(value);
+    return "controlled";
+  };
+  const send = f.pilot.wire.send;
+  f.pilot.wire.send = (...args) => {
+    bases.push(args[0]);
+    return send(...args);
+  };
+  await f.pilot.ask("先别念了，我自己看文字就行");
+  await f.pilot.ask("把这个视频实时翻译成英文");
+  assert.equal(bases[0].allowAssistant, true);
+  assert.deepEqual(controls, [
+    { action: "reply_voice", enabled: false },
+    { action: "live_translation", enabled: true, target: "en" },
+  ]);
+  assert.deepEqual(f.ctx.events, []);
+  assert.deepEqual(f.messages, ["controlled", "controlled"]);
+  assert.equal(f.pilot.pending, false);
+  assert.equal(f.pilot.workingMemory.original, "");
+  assert.equal(f.pilot.memory.context(), undefined);
+});
+test("assistant controls preserve a paused task and its working memory", async () => {
+  const f = setup([
+    assistantCall(
+      { action: "reply_voice", enabled: false, target: "" },
+      "voice-1",
+    ),
+  ]);
+  f.pilot.env.assistantControl = async () => "controlled";
+  f.pilot.pending = true;
+  f.pilot.goal = "整理页面";
+  f.pilot.workingMemory.start("整理页面");
+  f.pilot.workingMemory.updateGoal("先打开设置");
+  const before = f.pilot.workingMemory.snapshot();
+  await f.pilot.ask("先别念了，我自己看文字");
+  assert.equal(f.pilot.pending, true);
+  assert.equal(f.pilot.goal, "整理页面");
+  assert.deepEqual(f.pilot.workingMemory.snapshot(), before);
+  assert.deepEqual(f.ctx.events, []);
 });
 test("the stable screen prefix is identical across frames and comes before variable context", async () => {
   const f = setup([batch(1, 'done "ok"'), batch(2, 'done "ok"')]);

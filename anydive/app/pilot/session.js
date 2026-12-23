@@ -56,18 +56,49 @@ function options(p = {}) {
     tokens: integer(p.tokens, 200000, 5000000),
   };
 }
+const controlTargets = [
+  "",
+  "zh-Hans",
+  "zh-Hant",
+  "en",
+  "ja",
+  "ko",
+  "fr",
+  "de",
+  "es",
+  "ru",
+  "it",
+  "pt",
+];
+function controlIntent(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new DesktopFormatError("Invalid assistant control.");
+  const { action, enabled, target = "" } = value;
+  if (action === "reply_voice") {
+    if (typeof enabled !== "boolean" || target !== "")
+      throw new DesktopFormatError("Invalid assistant control.");
+    return { action, enabled };
+  }
+  if (action === "live_translation") {
+    if (typeof enabled !== "boolean" || !controlTargets.includes(target))
+      throw new DesktopFormatError("Invalid assistant control.");
+    return { action, enabled, target };
+  }
+  throw new DesktopFormatError("Invalid assistant control.");
+}
 function decision(r) {
   if (r?.status !== "completed" || r.error || !Array.isArray(r.output))
     throw Error("Incomplete OpenAI response.");
   const calls = [],
     answers = [];
+  let controlResult;
   for (const o of r.output) {
     if (o.status && o.status !== "completed")
       throw Error("Incomplete OpenAI output.");
     if (o.type === "reasoning") continue;
     if (
       o.type === "function_call" &&
-      ["desktop", "ask_user"].includes(o.name) &&
+      ["desktop", "ask_user", "assistant"].includes(o.name) &&
       o.call_id &&
       typeof o.arguments === "string"
     ) {
@@ -76,6 +107,12 @@ function decision(r) {
         args = JSON.parse(o.arguments);
       } catch {
         throw new DesktopFormatError("Invalid tool response.");
+      }
+      if (o.name === "assistant") {
+        if (controlResult)
+          throw new DesktopFormatError("Invalid assistant control.");
+        controlResult = controlIntent(args);
+        continue;
       }
       if (o.name === "ask_user") {
         calls.push({ ...o, question: questions.validate(args) });
@@ -97,6 +134,11 @@ function decision(r) {
     )
       calls.push(o);
     else throw Error("Unexpected OpenAI output.");
+  }
+  if (controlResult) {
+    if (calls.length || answers.join("").trim())
+      throw Error("Expected one assistant control or action.");
+    return { call: null, answer: "", control: controlResult };
   }
   if (calls.length > 1 || (!calls.length && !answers.join("").trim()))
     throw Error("Expected one desktop batch or an answer.");
@@ -313,6 +355,7 @@ class Pilot {
       model: c.model,
       ...(question ? { tool_choice: "none" } : {}),
       ...(c.askUser && !question && { allowQuestions: true }),
+      ...(this.env.assistantControl && !question && { allowAssistant: true }),
       store: false,
       max_output_tokens: 2048,
       parallel_tool_calls: false,
@@ -766,6 +809,13 @@ class Pilot {
       ? excerpt(previous.text + "\nUser clarification: " + text, 12000)
       : text;
     const priorGoal = this.goal;
+    const priorClarification = this.clarification;
+    const priorProgress = this.progress;
+    const priorLog = this.log;
+    const priorWorking = this.workingMemory.snapshot();
+    const priorTaskMemory = this.taskMemory
+      ? structuredClone(this.taskMemory)
+      : undefined;
     if (!this.pending) {
       this.clarification = null;
       this.progress = 0;
@@ -1004,7 +1054,7 @@ class Pilot {
           description.frame,
           revision,
         );
-        let r, call, answer, grounding;
+        let r, call, answer, grounding, control;
         // Keep the display trace separate from checkpoints, memory and stats.
         // A superseded turn must never update the replacement task's UI.
         const trace = (state, error) => {
@@ -1114,11 +1164,29 @@ class Pilot {
             );
           }
           combined.throwIfAborted();
-          ({ call, answer } = decision(r));
-          if (question && call) {
+          ({ call, answer, control } = decision(r));
+          if (question && (call || control)) {
             trace("rejected");
             cancelSpeech();
             return finish(tr("Task still paused. No actions taken."));
+          }
+          if (control) {
+            cancelSpeech();
+            if (typeof env.assistantControl !== "function")
+              throw Error(tr("Assistant control is unavailable."));
+            const message = await env.assistantControl(control);
+            combined.throwIfAborted();
+            trace("executed");
+            this.workingMemory.restore(priorWorking);
+            this.taskMemory = priorTaskMemory;
+            this.goal = priorGoal;
+            this.clarification = priorClarification;
+            this.progress = priorProgress;
+            this.log = priorLog;
+            this.pending = wasPending;
+            this.wire.previous = null;
+            if (this.run === run && this.active === active) this.active = null;
+            return c.done(message || tr("Done"), { kind: "result" });
           }
           await stream.finish(call);
           combined.throwIfAborted();

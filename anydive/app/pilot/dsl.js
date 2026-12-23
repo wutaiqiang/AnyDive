@@ -43,6 +43,41 @@ const desktopFunction = {
     additionalProperties: false,
   },
 };
+const assistantFunction = {
+  name: "assistant",
+  description:
+    'Control AnyDive itself without touching the desktop. Use action "reply_voice" with enabled true/false when the user asks to read replies aloud, stop reading, mute narration, use text only, or any paraphrase. Use action "live_translation" with enabled true/false to start or stop live caption translation for video or screen audio; target is an optional language code ("" uses the configured language), for example "en", "zh-Hans", or "ja". Do not use desktop for these controls.',
+  strict: true,
+  parameters: {
+    type: "object",
+    properties: {
+      action: {
+        type: "string",
+        enum: ["reply_voice", "live_translation"],
+      },
+      enabled: { type: "boolean" },
+      target: {
+        type: "string",
+        enum: [
+          "",
+          "zh-Hans",
+          "zh-Hant",
+          "en",
+          "ja",
+          "ko",
+          "fr",
+          "de",
+          "es",
+          "ru",
+          "it",
+          "pt",
+        ],
+      },
+    },
+    required: ["action", "enabled", "target"],
+    additionalProperties: false,
+  },
+};
 const coordinates = [
   "Coordinate system: normalized_1000. Use integers 0..1000 on EACH axis of the full selected view. X increases rightward, Y downward.",
   "Top left = 0,0. Center = 500,500. Bottom right = 1000,1000. For a target 80% across and 90% down, use click 800,900.",
@@ -345,6 +380,7 @@ module.exports = {
   parse,
   tool,
   desktopFunction,
+  assistantFunction,
   verbs,
   instructions,
   pilotInstructions,

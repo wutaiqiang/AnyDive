@@ -1,6 +1,6 @@
 const WebSocket = require("ws");
 const questions = require("../questions");
-const { tool, desktopFunction } = require("./dsl");
+const { tool, desktopFunction, assistantFunction } = require("./dsl");
 const { openAIBase } = require("../gateway-url");
 const url = openAIBase + "/responses";
 const auth = (key) => ({ Authorization: "Bearer " + key });
@@ -210,9 +210,13 @@ class Transport {
           ...(base.allowQuestions
             ? [{ type: "function", ...questions.tool, strict: true }]
             : []),
+          ...(base.allowAssistant
+            ? [{ type: "function", ...assistantFunction }]
+            : []),
         ],
       };
       delete options.allowQuestions;
+      delete options.allowAssistant;
       if (base.tool_choice === "none") {
         delete options.tools;
         delete options.parallel_tool_calls;
