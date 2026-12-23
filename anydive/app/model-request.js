@@ -21,6 +21,8 @@ function isModernModel(id) {
 //   "fast" — latency first: thinking off where supported, deterministic and
 //            capped output for short auxiliary calls (captions, classification,
 //            quick spoken answers).
+//   "prefill" — same prompt prefix as a task request, capped to one output
+//               token so an idle screen can warm provider-side prefix caching.
 function completionOptions(route, profile = "task") {
   const host = route?.host || "compatible";
   const model = String(route?.model || "");
@@ -38,7 +40,7 @@ function completionOptions(route, profile = "task") {
       [modern ? "max_completion_tokens" : "max_tokens"]: 512,
     };
   }
-  if (profile !== "task") unknownProfile(profile);
+  if (!["task", "prefill"].includes(profile)) unknownProfile(profile);
   const effort = reasoning.choice(host, model, route?.effort);
   const limit = ["max", "xhigh", "high"].includes(effort)
     ? 16384
@@ -49,7 +51,8 @@ function completionOptions(route, profile = "task") {
         : 2048;
   return {
     ...reasoning.fields({ host, model, effort }),
-    [modern ? "max_completion_tokens" : "max_tokens"]: limit,
+    [modern ? "max_completion_tokens" : "max_tokens"]:
+      profile === "prefill" ? 1 : limit,
   };
 }
 

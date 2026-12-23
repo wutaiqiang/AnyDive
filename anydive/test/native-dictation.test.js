@@ -533,6 +533,54 @@ test("a finalized transcript is speculated once while the pause window is open",
   assert.equal(speculations.length, 1);
 });
 
+test("a stable partial starts speculation early and a changed partial aborts it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  const speculations = [],
+    aborts = [];
+  f.adapter.cb.speculate = (text, metrics) =>
+    speculations.push({ text, metrics });
+  f.adapter.cb.abortSpeculate = () => aborts.push(true);
+  f.adapter.cb.partialSpeculateMs = () => 250;
+  f.adapter.cb.settleMs = () => 1200;
+  await f.feed(4, 0.9);
+  f.emit("partial", "打开设置");
+  t.mock.timers.tick(249);
+  assert.equal(speculations.length, 0);
+  t.mock.timers.tick(1);
+  assert.equal(speculations.length, 1);
+  assert.equal(speculations[0].text, "打开设置");
+  assert.equal(speculations[0].metrics.partial, true);
+  f.emit("partial", "打开设置并点击");
+  assert.equal(aborts.length, 1);
+  t.mock.timers.tick(250);
+  assert.equal(speculations.length, 2);
+  assert.equal(speculations[1].text, "打开设置并点击");
+  await f.feed(18, 0);
+  f.emit("final", "打开设置并点击。");
+  assert.equal(speculations.length, 2);
+  assert.equal(aborts.length, 1);
+});
+
+test("short fragments and control commands are never speculated from partial speech", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  const speculations = [];
+  f.adapter.cb.speculate = (text) => speculations.push(text);
+  f.adapter.cb.partialSpeculateMs = () => 250;
+  await f.feed(4, 0.9);
+  f.emit("partial", "停");
+  t.mock.timers.tick(250);
+  f.emit("partial", "取消");
+  t.mock.timers.tick(250);
+  f.emit("partial", "打开");
+  t.mock.timers.tick(250);
+  assert.deepEqual(speculations, []);
+  f.emit("partial", "打开设置");
+  t.mock.timers.tick(250);
+  assert.deepEqual(speculations, ["打开设置"]);
+});
+
 test("a spoken control command is never speculated before it is confirmed", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const f = fixture(t);

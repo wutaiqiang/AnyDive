@@ -105,6 +105,9 @@ const traceView = (() => {
         parts.push("headers " + duration(row.timing.headers));
       if (row.timing.firstToken != null)
         parts.push("TTFT " + duration(row.timing.firstToken));
+      if (row.speculate) parts.push("speculate " + row.speculate);
+      if (row.prefill) parts.push("prefill " + row.prefill);
+      if (row.timing.cached) parts.push("cache " + row.timing.cached + " tok");
       if (row.timing.grounding != null)
         parts.push("ground " + duration(row.timing.grounding));
       if (row.timing.execution != null)

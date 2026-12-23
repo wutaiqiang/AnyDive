@@ -1412,6 +1412,8 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
   $("pointerMode").value = prefs.pointerMode;
   $("groundRoutesRow").hidden = prefs.platform !== "darwin";
   $("groundRoutes").value = prefs.groundRoutes || "refine";
+  $("voicePlanRow").hidden = prefs.platform !== "darwin";
+  $("voicePlanMode").value = prefs.voicePlanMode || "both";
   $("appVersion").textContent =
     "AnyDive " +
     prefs.version +
@@ -1486,95 +1488,116 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
   const ms = (n) => (n === undefined ? "—" : Math.round(n) + " ms");
   $("pilotStats").textContent =
     prefs.performance
-      .map(({ key, count, p50, p95, actions, tokens, last: r, lastVoice: v }) =>
-        [
-          key + " · " + count + tr(" turns"),
-          "P50 " + ms(p50) + " · P95 " + ms(p95),
-          tr("Actions per turn ") +
-            (actions / count).toFixed(1) +
-            tr(" · Total ") +
-            tokens +
-            " tokens",
-          tr("Last turn ") +
-            r.transport +
-            " · " +
-            r.source +
-            " · " +
-            Math.round(r.bytes / 1024) +
-            " KB",
-          tr("Startup ") +
-            ms(r.startup) +
-            tr(" · Client wait ") +
-            ms(r.clientWait),
-          tr("Capture ") +
-            ms(r.capture) +
-            tr(" · Frame age ") +
-            ms(r.age) +
-            tr(" · Encode ") +
-            ms(r.encode),
-          tr("Connect ") +
-            ms(r.connect) +
-            tr(" · Write ") +
-            ms(r.write) +
-            tr(" · First output ") +
-            ms(r.first),
-          ...(v
-            ? [
-                tr("Speech ") +
-                  ms(v.speechMs) +
-                  tr(" · Final transcript ") +
-                  ms(v.finalMs),
-                tr("Onset ") +
-                  ms(v.onsetMs) +
-                  tr(" · First caption ") +
-                  ms(v.firstCaptionMs),
-                tr("Endpoint ") +
-                  ms(v.endpointMs) +
-                  tr(" · Merge ") +
-                  ms(v.mergeMs),
-                tr("Segments ") +
-                  v.segments +
-                  tr(" · Reconnects ") +
-                  v.reconnects,
-                tr("Speech to submit ") +
-                  ms(v.totalMs) +
-                  tr(" · Frame offset ") +
-                  ms(v.onsetFrameMs),
-                tr("Last word to result ") + ms(v.afterSpeechMs),
-              ]
-            : []),
-          ...(r.streamed
-            ? [
-                tr("First action ") +
-                  ms(r.firstAction) +
-                  tr(" · Streamed ") +
-                  r.streamed,
-              ]
-            : []),
-          tr("Action ready ") +
-            ms(r.actionReady) +
-            tr(" · Request ") +
-            ms(r.response),
-          tr("Execution ") +
-            ms(r.execution) +
-            tr(" · Turn ") +
-            ms(r.total) +
-            tr(" · Elapsed ") +
-            ms(r.task),
-          tr("Input ") +
-            r.input +
-            tr(" · Cached ") +
-            r.cached +
-            tr(" · Output ") +
-            r.output,
-          ...(r.cost === undefined
-            ? []
-            : [
-                tr("Estimated standard cost $") +
-                  r.cost.toFixed(5) +
-                  tr(" (excludes cache write surcharges)"),
-              ]),
-        ].join("\n"),
+      .map(
+        ({
+          key,
+          count,
+          p50,
+          p95,
+          actions,
+          tokens,
+          partial,
+          warm,
+          voice,
+          last: r,
+          lastVoice: v,
+        }) =>
+          [
+            key + " · " + count + tr(" turns"),
+            "P50 " + ms(p50) + " · P95 " + ms(p95),
+            tr("Actions per turn ") +
+              (actions / count).toFixed(1) +
+              tr(" · Total ") +
+              tokens +
+              " tokens",
+            tr("Last turn ") +
+              r.transport +
+              " · " +
+              r.source +
+              " · " +
+              Math.round(r.bytes / 1024) +
+              " KB",
+            tr("Startup ") +
+              ms(r.startup) +
+              tr(" · Client wait ") +
+              ms(r.clientWait),
+            tr("Capture ") +
+              ms(r.capture) +
+              tr(" · Frame age ") +
+              ms(r.age) +
+              tr(" · Encode ") +
+              ms(r.encode),
+            tr("Connect ") +
+              ms(r.connect) +
+              tr(" · Write ") +
+              ms(r.write) +
+              tr(" · First output ") +
+              ms(r.first),
+            ...(v
+              ? [
+                  tr("Speech ") +
+                    ms(v.speechMs) +
+                    tr(" · Final transcript ") +
+                    ms(v.finalMs),
+                  tr("Onset ") +
+                    ms(v.onsetMs) +
+                    tr(" · First caption ") +
+                    ms(v.firstCaptionMs),
+                  tr("Endpoint ") +
+                    ms(v.endpointMs) +
+                    tr(" · Merge ") +
+                    ms(v.mergeMs),
+                  tr("Segments ") +
+                    v.segments +
+                    tr(" · Reconnects ") +
+                    v.reconnects,
+                  tr("Speech to submit ") +
+                    ms(v.totalMs) +
+                    tr(" · Frame offset ") +
+                    ms(v.onsetFrameMs),
+                  tr("Last word to result ") + ms(v.afterSpeechMs),
+                ]
+              : []),
+            ...(r.streamed
+              ? [
+                  tr("First action ") +
+                    ms(r.firstAction) +
+                    tr(" · Streamed ") +
+                    r.streamed,
+                ]
+              : []),
+            tr("Action ready ") +
+              ms(r.actionReady) +
+              tr(" · Request ") +
+              ms(r.response),
+            tr("Execution ") +
+              ms(r.execution) +
+              tr(" · Turn ") +
+              ms(r.total) +
+              tr(" · Elapsed ") +
+              ms(r.task),
+            tr("Input ") +
+              r.input +
+              tr(" · Cached ") +
+              r.cached +
+              tr(" · Output ") +
+              r.output,
+            ...(voice
+              ? [
+                  tr(
+                    "Partial speculate {partial}/{voice} · Prefill warm {warm}/{voice}",
+                    { partial, voice, warm },
+                  ),
+                ]
+              : []),
+            ...(r.cost === undefined
+              ? []
+              : [
+                  tr("Estimated standard cost $") +
+                    r.cost.toFixed(5) +
+                    tr(" (excludes cache write surcharges)"),
+                ]),
+          ].join("\n"),
       )
       .join("\n\n") || tr("Complete a vision task to see statistics.");
   $("autoListen").checked = prefs.autoListen;
@@ -1802,6 +1825,18 @@ $("groundRoutes").onchange = async () => {
     prefs.groundRoutes = select.value;
   } catch (e) {
     select.value = prefs.groundRoutes || "refine";
+    warning(message(e));
+  } finally {
+    select.disabled = false;
+  }
+};
+$("voicePlanMode").onchange = async () => {
+  const select = $("voicePlanMode");
+  select.disabled = true;
+  try {
+    prefs.voicePlanMode = await anydive.invoke("voicePlanMode", select.value);
+  } catch (e) {
+    select.value = prefs.voicePlanMode || "both";
     warning(message(e));
   } finally {
     select.disabled = false;

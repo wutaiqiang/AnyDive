@@ -231,6 +231,7 @@ const {
   options: pilotOptions,
   summary,
   clearStats,
+  normalizePlanMode,
 } = require("./pilot/session");
 const { destructive } = require("./pilot/dsl");
 const shortcuts = new LocalCommands();
@@ -1213,6 +1214,18 @@ ipcMain.handle("groundRoutes", (_, value) => {
   fs.writeFileSync(configPath, JSON.stringify(updated), { mode: 0o600 });
   config = updated;
 });
+const voicePlanMode = () => normalizePlanMode(config.voicePlanMode);
+const partialPlanning = () => ["both", "speculate"].includes(voicePlanMode());
+const idlePlanning = () => ["both", "prefill"].includes(voicePlanMode());
+ipcMain.handle("voicePlanMode", (_, value) => {
+  if (!["both", "speculate", "prefill", "off"].includes(String(value)))
+    throw Error("Unsupported planning acceleration.");
+  const next = normalizePlanMode(String(value));
+  const updated = { ...config, voicePlanMode: next };
+  fs.writeFileSync(configPath, JSON.stringify(updated), { mode: 0o600 });
+  config = updated;
+  return next;
+});
 const previewing = () => !windows && config.dryRun !== false;
 ipcMain.handle("interfaceLanguage", (_, value) => {
   if (value !== "en" && value !== "zh-Hans")
@@ -1370,6 +1383,7 @@ function settings() {
     groundRoutes: require("./pilot/grounding").normalizeRoutes(
       config.groundRoutes,
     ),
+    voicePlanMode: voicePlanMode(),
     speed: config.speed || "",
     shortcut,
     autoListen:
@@ -2318,6 +2332,20 @@ function pilotEnvironment(prepare) {
     capture: scoped() ? new WindowCapture(scope) : sharedCapture(),
     preview: previewing,
     disarm,
+    prefill: idlePlanning,
+    canPrefill: () =>
+      voice &&
+      !busy &&
+      !questions.pending &&
+      !captions &&
+      !audioCaptions?.flowing &&
+      !dictation?.group &&
+      !speechTurn.speaking &&
+      !speechTurn.candidate &&
+      !replySpeaking &&
+      !reviewing() &&
+      !previewing() &&
+      (!mac || permissionState().screen === "ready"),
     async prepare() {
       if (mac && permissionState().screen !== "ready")
         throw Error("Allow screen recording for AnyDive in System Settings.");
@@ -3319,6 +3347,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       onsetFrames: () => (speechTurn.protected ? 4 : 2),
       settleMs: () => (questions.pending ? 650 : 400),
       quietFrames: () => 12,
+      partialSpeculateMs: () => (partialPlanning() ? 250 : 0),
       ...(mac &&
       pilotProfile() &&
       config.earlyVoice !== false &&
@@ -3390,9 +3419,20 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       // Called when the recognizer finished the words but the pause window is
       // still open. The request starts now; main submits it only if the final
       // transcript is unchanged.
+      abortSpeculate() {
+        if (client === live && !busy) client.pilot?.abortPreview();
+      },
       speculate(text, metrics) {
         if (client !== live || !voice || busy || questions.pending) return;
         if (!client.pilot || client.pilot.run || previewing() || scoped())
+          return;
+        if (metrics?.partial && !partialPlanning()) return;
+        if (speakerBleed() || audioCaptions?.echo(text)) return;
+        if (
+          speechTurn.candidate &&
+          typeof speechTurn.candidate.reply === "string" &&
+          require("./speech-turn").echo(text, speechTurn.candidate.reply)
+        )
           return;
         if (!text?.trim() || speechCommand(text)) return;
         if (captionCommand(text)) return;
@@ -3428,6 +3468,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         // the words came from this computer and must not become a command.
         if (speakerBleed()) {
           client.pilot?.abortPreview();
+          client.pilot?.clearSpeechFrame();
           speechTurn.candidate = null;
           diagnose("voice-bleed", {
             stage: "voice",
@@ -3441,6 +3482,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         // system-audio recognizer just heard, it is media, not a command.
         if (audioCaptions?.echo(text)) {
           client.pilot?.abortPreview();
+          client.pilot?.clearSpeechFrame();
           speechTurn.candidate = null;
           diagnose("voice-echo", {
             stage: "voice",
@@ -3451,6 +3493,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         }
         if (!speechTurn.final(text)) {
           client.pilot?.abortPreview();
+          client.pilot?.clearSpeechFrame();
           return ui("caption", { text: "", final: false });
         }
         diagnose("voice-final", {

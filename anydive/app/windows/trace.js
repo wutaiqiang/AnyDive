@@ -7,6 +7,7 @@ const timingKeys = [
   "firstToken",
   "firstAction",
   "network",
+  "cached",
   "grounding",
   "execution",
   "total",
@@ -142,6 +143,12 @@ function traceEntry(row, key) {
     discarded: clean(row.discarded).slice(0, 16000),
     answer: clean(row.answer).slice(0, 16000),
     output: clean(row.output).slice(0, 16000),
+    speculate: ["partial", "final"].includes(row.speculate)
+      ? row.speculate
+      : undefined,
+    prefill: ["warm", "miss", "off"].includes(row.prefill)
+      ? row.prefill
+      : undefined,
     grounding: grounding(row.grounding),
     timing: timing(row.timing),
   };

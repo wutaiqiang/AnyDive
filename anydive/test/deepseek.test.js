@@ -450,6 +450,62 @@ test("Same-gateway mode explicitly routes both text and Pilot to the pinned Flas
   );
   assert.equal(count, 2);
 });
+test("DeepSeek prefill mirrors the action prefix with a one-token non-stream cap", async () => {
+  const { DeepSeekTransport } = require("../app/deepseek");
+  let request;
+  const wire = new DeepSeekTransport("fixture", async (url, init) => {
+    assert.equal(url, "https://api.deepseek.com/chat/completions");
+    request = JSON.parse(init.body);
+    return Response.json({
+      choices: [{ message: { content: ".", finish_reason: "length" } }],
+      usage: {
+        prompt_tokens: 100,
+        completion_tokens: 1,
+        total_tokens: 101,
+        prompt_cache_hit_tokens: 70,
+      },
+    });
+  });
+  const base = {
+    model: "deepseek-flash",
+    instructions: "Follow instructions.",
+    allowQuestions: true,
+  };
+  const checkpoint = () => [
+    {
+      role: "user",
+      content: [
+        { type: "input_text", text: "Latest screen" },
+        { type: "input_image", image_url: "data:image/jpeg;base64,a" },
+      ],
+    },
+  ];
+  const times = {};
+  const result = await wire.prefill(
+    base,
+    checkpoint,
+    new AbortController().signal,
+    times,
+  );
+  assert.equal(request.model, "deepseek-flash");
+  assert.equal(request.stream, false);
+  assert.equal(request.max_tokens, 1);
+  assert.deepEqual(request.thinking, { type: "disabled" });
+  assert.equal(
+    request.messages[0].content,
+    "Follow instructions.\nOutput only one desktop tool call for the next batch. No prose, plan, reasoning, or Markdown.",
+  );
+  assert.equal(request.messages[1].content[0].text, "Latest screen");
+  assert.deepEqual(request.messages[1].content[1], {
+    type: "image_url",
+    image_url: { url: "data:image/jpeg;base64,a" },
+  });
+  assert.equal(request.messages.at(-1).role, "user");
+  assert.equal(request.tools[0].function.name, "desktop");
+  assert.equal(request.tools[1].function.name, "ask_user");
+  assert.equal(result.usage.input_tokens_details.cached_tokens, 70);
+  assert(times.network >= 0);
+});
 test("Terra is gateway-only for Pilot and text tasks", async () => {
   const {
     DeepSeekTransport,

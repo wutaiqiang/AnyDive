@@ -107,6 +107,15 @@ const korean = {
   "Off · planner only": "끄기 · planner 좌표만 사용",
   "Coarse to fine zooms around the planner's point with one extra request. Multi-route sends several crops in parallel and fuses the votes. Every mode falls back to the planner's coordinate.":
     "거친 위치 → 확대는 planner 지점 주변을 한 번 더 확대해 요청합니다. 다중 경로는 여러 분할을 병렬로 보내 투표를 합칩니다. 모든 모드는 실패 시 planner 좌표로 대체합니다.",
+  "Planning acceleration": "계획 가속",
+  "Both · Default": "모두 사용 · 기본값",
+  "Partial speculate": "부분 발화 미리 계획",
+  "Screen prefill": "화면 프리필",
+  Off: "끄기",
+  "Partial speculate starts planning once recognized speech is stable. Screen prefill warms the provider cache for a stable screen while idle. Switch modes to compare latency in Trace.":
+    "부분 발화 미리 계획은 인식된 문장이 안정되면 바로 계획을 시작합니다. 화면 프리필은 유휴 시간에 안정된 화면의 공급자 캐시를 준비합니다. Trace에서 지연 시간을 비교하세요.",
+  "Partial speculate {partial}/{voice} · Prefill warm {warm}/{voice}":
+    "부분 발화 미리 계획 {partial}/{voice} · 화면 프리필 {warm}/{voice}",
   "Autonomous and Smart ignore brief pointer bumps. Large or sustained movements, clicks and typing pause the task.":
     "자율 실행과 스마트 모드는 짧은 포인터 움직임을 무시합니다. 크게 또는 계속 움직이거나 클릭하거나 키보드를 입력하면 일시 정지합니다.",
   "Paused · Pointer moved": "일시 정지 · 포인터 이동 감지",
@@ -776,6 +785,15 @@ const simplifiedChinese = {
   "Off · planner only": "关闭 · 只用规划坐标",
   "Coarse to fine zooms around the planner's point with one extra request. Multi-route sends several crops in parallel and fuses the votes. Every mode falls back to the planner's coordinate.":
     "粗到细会以规划坐标为圆心再放大请求一次。多路并发会并行切分多张截图并融合投票。所有模式失败时都回退到规划坐标。",
+  "Planning acceleration": "规划加速",
+  "Both · Default": "两者都开 · 默认",
+  "Partial speculate": "稳定部分提前规划",
+  "Screen prefill": "空闲画面预热",
+  Off: "关闭",
+  "Partial speculate starts planning once recognized speech is stable. Screen prefill warms the provider cache for a stable screen while idle. Switch modes to compare latency in Trace.":
+    "稳定部分提前规划会在识别文本不再变化时先发规划请求。空闲画面预热会在监听空闲且画面稳定时提前写入模型前缀缓存。可在 Trace 中切换模式对比延迟。",
+  "Partial speculate {partial}/{voice} · Prefill warm {warm}/{voice}":
+    "稳定部分提前规划 {partial}/{voice} · 画面预热命中 {warm}/{voice}",
   "Autonomous and Smart ignore brief pointer bumps. Large or sustained movements, clicks and typing pause the task.":
     "自主执行和智能接管都会忽略短暂误触。大幅或持续移动鼠标、点击或键盘输入会暂停任务。",
   "Paused · Pointer moved": "已暂停 · 检测到鼠标移动",
@@ -1305,6 +1323,15 @@ const traditionalChinese = {
   "Off · planner only": "關閉 · 只用規劃座標",
   "Coarse to fine zooms around the planner's point with one extra request. Multi-route sends several crops in parallel and fuses the votes. Every mode falls back to the planner's coordinate.":
     "粗到細會以規劃座標為中心再放大請求一次。多路並發會並行切分多張截圖並融合投票。所有模式失敗時都回退到規劃座標。",
+  "Planning acceleration": "規劃加速",
+  "Both · Default": "兩者都開 · 預設",
+  "Partial speculate": "穩定部分提前規劃",
+  "Screen prefill": "閒置畫面預熱",
+  Off: "關閉",
+  "Partial speculate starts planning once recognized speech is stable. Screen prefill warms the provider cache for a stable screen while idle. Switch modes to compare latency in Trace.":
+    "穩定部分提前規劃會在辨識文字不再變動時先送出規劃請求。閒置畫面預熱會在聆聽閒置且畫面穩定時提前寫入模型前綴快取。可在 Trace 中切換模式比較延遲。",
+  "Partial speculate {partial}/{voice} · Prefill warm {warm}/{voice}":
+    "穩定部分提前規劃 {partial}/{voice} · 畫面預熱命中 {warm}/{voice}",
   "Autonomous and Smart ignore brief pointer bumps. Large or sustained movements, clicks and typing pause the task.":
     "自主執行和智慧接管都會忽略短暫誤觸。大幅或持續移動滑鼠、點擊或鍵盤輸入會暫停任務。",
   "Paused · Pointer moved": "已暫停 · 偵測到滑鼠移動",

@@ -648,6 +648,22 @@
               votes. Every mode falls back to the planner's coordinate.
             </p>
           </div>
+          <div id="voicePlanRow" hidden>
+            <label class="row" for="voicePlanMode">
+              Planning acceleration
+              <select id="voicePlanMode" aria-describedby="voicePlanHint">
+                <option value="both">Both · Default</option>
+                <option value="speculate">Partial speculate</option>
+                <option value="prefill">Screen prefill</option>
+                <option value="off">Off</option>
+              </select>
+            </label>
+            <p id="voicePlanHint">
+              Partial speculate starts planning once recognized speech is
+              stable. Screen prefill warms the provider cache for a stable
+              screen while idle. Switch modes to compare latency in Trace.
+            </p>
+          </div>
           <p id="appVersion"></p>
           <details id="diagnosticsPanel" hidden>
             <summary>Internal test diagnostics</summary>

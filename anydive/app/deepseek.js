@@ -10,9 +10,9 @@ function taskModel(gateway, selected) {
   return selected === terraModel ? terraModel : gatewayModel;
 }
 const { completionOptions, chatCompletions } = require("./model-request");
-function parameters(id, route) {
+function parameters(id, route, profile = "task") {
   const host = route?.host ?? (id === model ? "direct" : "gateway");
-  return completionOptions({ host, model: id, effort: route?.effort }, "task");
+  return completionOptions({ host, model: id, effort: route?.effort }, profile);
 }
 const endpoint = "https://api.deepseek.com/chat/completions";
 
@@ -59,6 +59,12 @@ class DeepSeekTransport extends require("./windows/chat").ChatTransport {
       const { strict, ...fn } = request.tools[0].function;
       request.tools[0].function = fn;
     }
+  }
+  configurePrefill(request) {
+    this.configureRequest(request);
+    request.stream = false;
+    delete request.stream_options;
+    Object.assign(request, parameters(this.model, this.route, "prefill"));
   }
   feed(call, stream, times, start, status) {
     if (stream.blocked || !call.id.trim() || call.function.name !== "desktop")

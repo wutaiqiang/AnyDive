@@ -1,5 +1,18 @@
 // A PCM speech adapter with the same begin/caption/final lifecycle as Dictation.
 // Partial results are replaceable snapshots, never executable instructions.
+const spokenControl =
+  /^(停|暂停|停一下|等一下|先别动|取消|取消任务|停止|停止任务|stop|cancel|cancel task|pause|wait|hold on)[.。!！?？]*$/i;
+const enoughPartial = (text) =>
+  String(text || "")
+    .trim()
+    .replace(/\s+/g, "").length >= 3 || /\S+\s+\S+/.test(String(text || ""));
+const sameSpeech = (left, right) =>
+  String(left || "")
+    .trim()
+    .replace(/[.。!！?？,，、;；:：]+$/u, "") ===
+  String(right || "")
+    .trim()
+    .replace(/[.。!！?？,，、;；:：]+$/u, "");
 class NativeDictation {
   constructor(speech, vad, callbacks, handlers = {}) {
     this.speech = speech;
@@ -22,12 +35,14 @@ class NativeDictation {
   }
   reset() {
     clearTimeout(this.mergeTimer);
+    clearTimeout(this.specTimer);
     for (const part of this.parts || []) clearTimeout(part.timer);
     this.parts = [];
     this.roll = [];
     this.on = this.quiet = this.frames = 0;
     this.active = false;
     this.group = null;
+    this.partialText = "";
   }
   get committed() {
     return this.parts.some((p) => p.ended && !p.done);
@@ -203,6 +218,72 @@ class NativeDictation {
       .join(" ")
       .trim();
   }
+  speculatable(text, partial = false) {
+    if (!text || (partial && !enoughPartial(text))) return false;
+    return !this.parts.some((part) => spokenControl.test(part.text));
+  }
+  metricsFor(group, extra = {}) {
+    const now = performance.now();
+    const end = group.end ?? now;
+    return {
+      start: group.start,
+      end,
+      segments: this.parts.length,
+      speechMs: end - group.start,
+      endpointMs: group.endpointMs ?? 0,
+      onsetMs: group.onsetMs,
+      firstCaptionMs: (group.firstCaption ?? group.final ?? now) - group.start,
+      finalMs: group.final ? Math.max(0, group.final - group.end) : 0,
+      totalMs: now - group.start,
+      source: this.speech.source || "macos",
+      ...extra,
+    };
+  }
+  emitSpeculation(text, metrics, partial = false) {
+    if (
+      !this.cb.speculate ||
+      !this.group ||
+      !text ||
+      sameSpeech(this.group.speculatedText, text) ||
+      !this.speculatable(text, partial)
+    )
+      return false;
+    this.group.speculated = true;
+    this.group.speculatedText = text;
+    this.cb.speculate(text, metrics);
+    return true;
+  }
+  schedulePartialSpeculation(text) {
+    clearTimeout(this.specTimer);
+    this.specTimer = null;
+    const wait = Number(this.cb.partialSpeculateMs?.());
+    if (
+      !this.cb.speculate ||
+      !Number.isFinite(wait) ||
+      wait <= 0 ||
+      !text ||
+      sameSpeech(this.group.speculatedText, text) ||
+      !this.speculatable(text, true)
+    )
+      return;
+    const generation = this.generation;
+    this.specTimer = setTimeout(() => {
+      this.specTimer = null;
+      if (
+        this.closed ||
+        generation !== this.generation ||
+        !this.group ||
+        this.group.final ||
+        this.transcript() !== text
+      )
+        return;
+      this.emitSpeculation(
+        text,
+        this.metricsFor(this.group, { partial: true }),
+        true,
+      );
+    }, wait);
+  }
   receive(event) {
     if (this.closed) return;
     if (event.type === "error") return this.fail(event.message);
@@ -215,13 +296,19 @@ class NativeDictation {
     if (!part || part.done || !part.started) return;
     part.text = event.text.slice(0, 8000).trim();
     this.group.firstCaption ??= performance.now();
-    this.cb.caption(
-      this.parts
-        .map((p) => p.text)
-        .filter(Boolean)
-        .join(" "),
-    );
+    const text = this.parts
+      .map((p) => p.text)
+      .filter(Boolean)
+      .join(" ");
+    this.cb.caption(text);
     if (event.type === "final") {
+      clearTimeout(this.specTimer);
+      this.specTimer = null;
+      if (
+        this.group.speculatedText &&
+        !sameSpeech(this.group.speculatedText, text)
+      )
+        this.cb.abortSpeculate?.();
       clearTimeout(part.timer);
       part.done = true;
       if (part.pcm.length) {
@@ -242,6 +329,14 @@ class NativeDictation {
       } catch (error) {
         this.fail(error.message);
       }
+    } else if (text !== this.partialText) {
+      this.partialText = text;
+      if (
+        this.group.speculatedText &&
+        !sameSpeech(this.group.speculatedText, text)
+      )
+        this.cb.abortSpeculate?.();
+      this.schedulePartialSpeculation(text);
     }
   }
   flush() {
@@ -261,48 +356,16 @@ class NativeDictation {
       // The transcript is already final, only the pause window is still open.
       // Start the model request now so a short pause overlaps the round trip.
       // If the user continues speaking, main discards this request.
-      if (this.cb.speculate && !this.group.speculated && this.on !== 1) {
-        this.group.speculated = true;
-        const text = this.transcript();
-        const control =
-          /^(停|暂停|停一下|等一下|先别动|取消|取消任务|停止|停止任务|stop|cancel|cancel task|pause|wait|hold on)[.。!！?？]*$/i;
-        if (text && !this.parts.some((part) => control.test(part.text))) {
-          const g = this.group;
-          this.cb.speculate(text, {
-            start: g.start,
-            end: g.end,
-            segments: this.parts.length,
-            speechMs: g.end - g.start,
-            endpointMs: g.endpointMs ?? 0,
-            onsetMs: g.onsetMs,
-            firstCaptionMs: (g.firstCaption ?? g.final) - g.start,
-            finalMs: Math.max(0, g.final - g.end),
-            totalMs: performance.now() - g.start,
-            source: this.speech.source || "macos",
-          });
-        }
-      }
+      if (this.cb.speculate && this.on !== 1)
+        this.emitSpeculation(this.transcript(), this.metricsFor(this.group));
       this.mergeTimer = setTimeout(() => this.flush(), Math.max(35, remaining));
       return;
     }
     let text = this.transcript();
-    const control =
-      /^(停|暂停|停一下|等一下|先别动|取消|取消任务|停止|停止任务|stop|cancel|cancel task|pause|wait|hold on)[.。!！?？]*$/i;
-    const stop = this.parts.find((part) => control.test(part.text));
+    const stop = this.parts.find((part) => spokenControl.test(part.text));
     if (stop) text = stop.text;
     const g = this.group;
-    const metrics = {
-      start: g.start,
-      end: g.end,
-      segments: this.parts.length,
-      speechMs: g.end - g.start,
-      endpointMs: g.endpointMs ?? 0,
-      onsetMs: g.onsetMs,
-      firstCaptionMs: (g.firstCaption ?? g.final) - g.start,
-      finalMs: Math.max(0, g.final - g.end),
-      totalMs: performance.now() - g.start,
-      source: this.speech.source || "macos",
-    };
+    const metrics = this.metricsFor(g);
     const { roll, on, quiet } = this;
     this.reset();
     Object.assign(this, { roll, on, quiet });

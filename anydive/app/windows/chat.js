@@ -1,7 +1,7 @@
 const { randomUUID } = require("node:crypto");
 const { normalizeBaseUrl } = require("../gateway-url");
 const { DesktopFormatError } = require("../chat-stream");
-const { startRequest, readChat } = require("../model-request");
+const { startRequest, readChat, isModernModel } = require("../model-request");
 const { parse, tool, verbs, desktopFunction } = require("../pilot/dsl");
 const command = new RegExp("^(?:" + verbs.join("|") + ")(?:\\s|$)", "m");
 
@@ -124,12 +124,19 @@ function tokenUsage(usage, request, message) {
   const input = valid(usage?.prompt_tokens);
   const output = valid(usage?.completion_tokens);
   const reported = valid(usage?.total_tokens);
+  const cached =
+    valid(usage?.prompt_tokens_details?.cached_tokens) ??
+    valid(usage?.prompt_cache_hit_tokens) ??
+    valid(usage?.input_tokens_details?.cached_tokens);
   const parts = (input ?? 0) + (output ?? 0);
   if (reported || (input != null && output != null && parts > 0))
     return {
       total_tokens: Math.max(reported ?? 0, parts),
       input_tokens: input,
       output_tokens: output,
+      ...(cached != null && {
+        input_tokens_details: { cached_tokens: cached },
+      }),
     };
 
   // Without a usable total, reserve one token per UTF-8 byte of text and
@@ -147,6 +154,40 @@ function tokenUsage(usage, request, message) {
     output_tokens: output,
     estimated: true,
   };
+}
+
+function chatHistory(checkpoint) {
+  return checkpoint().map(({ role, content }) => ({
+    role,
+    content:
+      typeof content === "string"
+        ? content
+        : content.map((p) =>
+            p.type === "input_image"
+              ? { type: "image_url", image_url: { url: p.image_url } }
+              : { type: "text", text: p.text },
+          ),
+  }));
+}
+
+function toolList(base) {
+  return [
+    { type: "function", function: desktopFunction },
+    ...(base.allowQuestions
+      ? [{ type: "function", function: require("../questions").tool }]
+      : []),
+  ];
+}
+
+function formatPrompt(question, tools) {
+  if (question) return "\nReturn only the final answer.";
+  if (tools)
+    return "\nOutput only one desktop tool call for the next batch. No prose, plan, reasoning, or Markdown.";
+  return (
+    "\n" +
+    tool.description +
+    '\nTools are unavailable. Output only command lines, with no prose or Markdown. Use done "answer" alone for the final result.'
+  );
 }
 
 // Chat endpoints don't implement Responses checkpoints or grammar tools.
@@ -187,29 +228,68 @@ class ChatTransport {
       });
   }
   close() {}
+  configurePrefill(request) {
+    this.configureRequest?.(request);
+    request.stream = false;
+    delete request.stream_options;
+    const key = isModernModel(request.model)
+      ? "max_completion_tokens"
+      : "max_tokens";
+    request[key] = 1;
+  }
+  // Warm the provider's prompt cache with the exact stable prefix that the
+  // next task request will begin with. The trailing prompt and the one-token
+  // cap only exist to make the request valid; they are ignored.
+  async prefill(base, checkpoint, signal, times = {}) {
+    const start = performance.now();
+    const request = {
+      model: base.model,
+      messages: [
+        {
+          role: "system",
+          content: base.instructions + formatPrompt(false, true),
+        },
+        ...chatHistory(checkpoint),
+        {
+          role: "user",
+          content:
+            "Warm the current screen context only. Reply with one period.",
+        },
+      ],
+      tools: toolList(base),
+      parallel_tool_calls: false,
+    };
+    this.configurePrefill(request);
+    const opened = await startRequest({
+      url: this.url,
+      headers: this.key ? { Authorization: "Bearer " + this.key } : {},
+      body: request,
+      signal,
+      timeoutMs: 90000,
+      request: this.request,
+    });
+    const text = await opened.response.text();
+    times.headers = performance.now() - start;
+    if (!opened.response.ok)
+      throw Error(
+        (this.label ?? "Custom gateway") +
+          " returned " +
+          opened.response.status +
+          ".",
+      );
+    let usage;
+    try {
+      usage = JSON.parse(text)?.usage;
+    } catch {}
+    times.network = performance.now() - start;
+    return { usage: tokenUsage(usage, request, {}) };
+  }
   async send(base, _input, checkpoint, signal, times, status, stream, hooks) {
     const question = base.tool_choice === "none";
-    const history = checkpoint().map(({ role, content }) => ({
-      role,
-      content:
-        typeof content === "string"
-          ? content
-          : content.map((p) =>
-              p.type === "input_image"
-                ? { type: "image_url", image_url: { url: p.image_url } }
-                : { type: "text", text: p.text },
-            ),
-    }));
+    const history = chatHistory(checkpoint);
     const start = performance.now();
     let request;
     const send = (tools) => {
-      const format = question
-        ? "\nReturn only the final answer."
-        : tools
-          ? "\nOutput only one desktop tool call for the next batch. No prose, plan, reasoning, or Markdown."
-          : "\n" +
-            tool.description +
-            '\nTools are unavailable. Output only command lines, with no prose or Markdown. Use done "answer" alone for the final result.';
       const rules =
         question || tools
           ? ""
@@ -217,16 +297,14 @@ class ChatTransport {
       request = {
         model: base.model,
         messages: [
-          { role: "system", content: base.instructions + format + rules },
+          {
+            role: "system",
+            content: base.instructions + formatPrompt(question, tools) + rules,
+          },
           ...history,
         ],
         ...(tools && {
-          tools: [
-            { type: "function", function: desktopFunction },
-            ...(base.allowQuestions
-              ? [{ type: "function", function: require("../questions").tool }]
-              : []),
-          ],
+          tools: toolList(base),
           parallel_tool_calls: false,
         }),
       };

@@ -1,3 +1,4 @@
+const { createHash } = require("node:crypto");
 const questions = require("../questions");
 const interaction = require("../interaction");
 const { DesktopFormatError } = require("../chat-stream");
@@ -16,6 +17,32 @@ const {
   WindowsPointerStalled,
   PointerAlignmentError,
 } = require("../input-guard");
+const planModes = ["both", "speculate", "prefill", "off"];
+function normalizePlanMode(value) {
+  return planModes.includes(value) ? value : "both";
+}
+const imageDigest = (image) =>
+  createHash("sha256")
+    .update(String(image || ""))
+    .digest("hex")
+    .slice(0, 24);
+const simplifySpeech = (text) =>
+  String(text || "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(/[.。!！?？,，、;；:：]+$/u, "")
+    .trim();
+const sleep = (ms, signal) =>
+  new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    }
+    signal?.addEventListener("abort", done, { once: true });
+  });
 function options(p = {}) {
   const integer = (v, d, max) =>
     Number.isInteger(v) && v >= 1 && v <= max ? v : d;
@@ -126,6 +153,7 @@ function summary() {
     const samples = list.map((t) => t.total).sort((a, b) => a - b);
     const pct = (p) => Math.round(samples[Math.ceil(samples.length * p) - 1]);
     const sum = (k) => list.reduce((n, t) => n + (t[k] || 0), 0);
+    const voice = list.filter((row) => row.voice);
     return {
       key,
       count: list.length,
@@ -133,6 +161,10 @@ function summary() {
       p95: pct(0.95),
       actions: sum("actions"),
       tokens: sum("tokens"),
+      partial: voice.filter((row) => row.speculate === "partial").length,
+      warm: voice.filter((row) => row.prefill === "warm").length,
+      voice: voice.length,
+      cached: sum("cached"),
       last: list.at(-1),
       lastVoice: list.findLast((row) => row.voice)?.voice,
     };
@@ -158,6 +190,11 @@ class Pilot {
     this.holdUntil = 0;
     this.previewTurn = null;
     this.active = null;
+    this.prefillController = null;
+    this.prefillRequest = null;
+    this.prefillDigest = "";
+    this.prefillAt = 0;
+    this.lastPrefill = null;
   }
   candidate(probability) {
     if (probability >= 0.6) {
@@ -190,6 +227,7 @@ class Pilot {
     if (this.listening) return;
     this.env.capture.select(this.screen);
     this.listening = true;
+    this.startIdlePrefill();
   }
   clearSpeechFrame() {
     this.onset?.abort();
@@ -197,6 +235,8 @@ class Pilot {
     this.speechFrame = null;
   }
   speaking() {
+    this.prefillRequest?.abort();
+    this.prefillRequest = null;
     this.wire.warm?.();
     if (!this.listening) return;
     this.clearSpeechFrame();
@@ -249,6 +289,10 @@ class Pilot {
   }
   close() {
     this.listening = false;
+    this.stopIdlePrefill();
+    this.prefillDigest = "";
+    this.prefillAt = 0;
+    this.lastPrefill = null;
     this.memory.clear();
     this.workingMemory.clear();
     this.abortPreview();
@@ -286,65 +330,75 @@ class Pilot {
         : {}),
     };
   }
-  checkpointFor(text, question, image, goal = this.goal) {
+  checkpointFor(text, question, snapshot, goal = this.goal) {
     const windows = (this.env.platform ?? process.platform) === "win32";
     return () => {
       const recent = this.log.slice(-12);
       const working = this.workingMemory.context(
         recent.map((row) => row?.frame).filter(Number.isInteger),
       );
+      const context = JSON.stringify({
+        conversation: this.memory.context(),
+        history: recent,
+        ...taskContext(this.taskMemory, this.log, this.clarification?.answer),
+        ...(working && { workingMemory: working }),
+        ...(windows && this.progress > 0 && { completedSteps: this.progress }),
+        clarification: this.clarification?.answer,
+        request: question ? text : goal,
+        pausedGoal: question ? this.goal : undefined,
+        instruction: question
+          ? "Only answer. Keep the task paused. Return only the final answer."
+          : "Prior turns are context only. Apply the latest user correction to the current goal. Resume from actual progress. Never replay completed actions. Return only the next desktop call.",
+      });
       return [
+        snapshot.screen,
         {
           role: "user",
-          content: JSON.stringify({
-            conversation: this.memory.context(),
-            history: recent,
-            ...taskContext(
-              this.taskMemory,
-              this.log,
-              this.clarification?.answer,
-            ),
-            ...(working && { workingMemory: working }),
-            ...(windows &&
-              this.progress > 0 && { completedSteps: this.progress }),
-            clarification: this.clarification?.answer,
-            request: question ? text : goal,
-            pausedGoal: question ? this.goal : undefined,
-            instruction: question
-              ? "Only answer. Keep the task paused. Return only the final answer."
-              : "Prior turns are context only. Apply the latest user correction to the current goal. Resume from actual progress. Never replay completed actions. Return only the next desktop call.",
-          }),
+          content: [
+            ...snapshot.observation,
+            { type: "input_text", text: context },
+          ],
         },
-        image,
       ];
     };
   }
-  imageFor(onset, voice, description, frame) {
+  screenFor(frame) {
     return {
       role: "user",
       content: [
-        ...(onset && onset.images?.[0]
-          ? [
-              {
-                type: "input_text",
-                text: JSON.stringify({
-                  referenceOnly:
-                    "Past screen near speech onset. Resolve references here, act only on the latest screen.",
-                  speechStart: voice.start,
-                  speechEnd: voice.end,
-                  ...onset.meta,
-                }),
-              },
-              { type: "input_image", image_url: onset.images[0] },
-            ]
-          : []),
-        { type: "input_text", text: JSON.stringify(description) },
-        ...frame.images.map((image_url) => ({
+        {
+          type: "input_text",
+          text: JSON.stringify({
+            screen:
+              "Latest screen for the request that follows. Act only on these images. Coordinates are normalized_1000 relative to the full screen image.",
+          }),
+        },
+        ...(frame.images || []).map((image_url) => ({
           type: "input_image",
           image_url,
         })),
       ],
     };
+  }
+  observationFor(onset, voice, description) {
+    return [
+      { type: "input_text", text: JSON.stringify(description) },
+      ...(onset && onset.images?.[0]
+        ? [
+            {
+              type: "input_text",
+              text: JSON.stringify({
+                referenceOnly:
+                  "Past screen near speech onset. Resolve references here, act only on the latest screen.",
+                speechStart: voice?.start,
+                speechEnd: voice?.end,
+                ...onset.meta,
+              }),
+            },
+            { type: "input_image", image_url: onset.images[0] },
+          ]
+        : []),
+    ];
   }
   // Start the request for an utterance whose pause window is still open.
   // Nothing is executed or announced until ask() confirms the final text.
@@ -393,6 +447,7 @@ class Pilot {
       question,
       goal,
       wasPending,
+      speculative: metrics?.partial ? "partial" : "final",
       logLength: this.log.length,
       memoryLength: this.memory.turns.length,
       screen: this.screen,
@@ -421,15 +476,16 @@ class Pilot {
     this.previewTurn = null;
     const fresh =
       current.frame &&
-      current.text === text &&
+      simplifySpeech(current.text) === simplifySpeech(text) &&
       current.question === question &&
-      current.goal === this.goal &&
+      simplifySpeech(current.goal) === simplifySpeech(this.goal) &&
       current.wasPending === wasPending &&
       this.log.length === current.logLength &&
       this.memory.turns.length === current.memoryLength &&
       this.screen === current.screen &&
       this.env.displayRevision?.() === current.revision &&
-      performance.now() - current.time < 15000;
+      performance.now() - current.time <
+        (current.speculative === "partial" ? 4000 : 15000);
     if (!fresh) {
       current.controller.abort();
       this.env.restoreVisibility?.();
@@ -471,13 +527,24 @@ class Pilot {
       )
         description.controlCenters = hints;
     }
-    const image = this.imageFor(
-      voice ? onset : null,
-      voice,
-      description,
-      frame,
-    );
-    const checkpoint = this.checkpointFor(text, question, image, goal);
+    const digest = imageDigest(frame.images?.[0]);
+    record.prefill =
+      typeof this.env.prefill === "function"
+        ? !this.env.prefill()
+          ? "off"
+          : this.lastPrefill?.ok && this.lastPrefill.digest === digest
+            ? "warm"
+            : "miss"
+        : undefined;
+    const snapshot = {
+      screen: this.screenFor(frame),
+      observation: this.observationFor(
+        voice ? onset : null,
+        voice,
+        description,
+      ),
+    };
+    const checkpoint = this.checkpointFor(text, question, snapshot, goal);
     const times = {};
     // ask() resets the response chain on its first request too.
     this.wire.previous = null;
@@ -491,7 +558,124 @@ class Pilot {
       undefined,
     );
     record.network = times.network || 0;
+    record.firstToken = times.firstToken ?? times.first;
+    record.prefill = record.prefill || undefined;
     return result;
+  }
+  prefillAllowed() {
+    return (
+      this.listening &&
+      !this.run &&
+      !this.active &&
+      !this.previewTurn &&
+      !this.speechFrame &&
+      typeof this.wire.prefill === "function" &&
+      this.env.prefill?.() === true &&
+      (!this.env.canPrefill || this.env.canPrefill())
+    );
+  }
+  startIdlePrefill() {
+    if (
+      !this.listening ||
+      this.prefillController ||
+      typeof this.wire.prefill !== "function"
+    )
+      return;
+    const controller = new AbortController();
+    this.prefillController = controller;
+    void this.idlePrefillLoop(controller.signal);
+  }
+  stopIdlePrefill() {
+    const controller = this.prefillController;
+    this.prefillController = null;
+    controller?.abort();
+    this.prefillRequest?.abort();
+    this.prefillRequest = null;
+  }
+  // Warm one screen's stable prefix. The call is best-effort: a provider that
+  // rejects a one-token request must not affect listening or a later task.
+  async prefillNow(signal, providedFrame) {
+    if (!this.prefillAllowed() || signal?.aborted) return null;
+    const frame = providedFrame || (await this.env.capture.frame(null, signal));
+    if (!frame?.images?.[0] || signal?.aborted) return null;
+    const digest = imageDigest(frame.images[0]);
+    const screen = this.screenFor(frame);
+    const windows = (this.env.platform ?? process.platform) === "win32";
+    const assisted =
+      windows &&
+      !!this.env.controlHints &&
+      require("../windows/grounding").assistedModel(this.c.model);
+    const times = {};
+    try {
+      const result = await this.wire.prefill(
+        this.baseFor(false, assisted),
+        () => [screen],
+        signal,
+        times,
+      );
+      this.prefillDigest = digest;
+      this.prefillAt = performance.now();
+      this.lastPrefill = {
+        digest,
+        at: this.prefillAt,
+        ok: true,
+        usage: result?.usage,
+        timing: times,
+      };
+      return this.lastPrefill;
+    } catch (error) {
+      if (!signal?.aborted) {
+        this.prefillAt = performance.now();
+        this.lastPrefill = {
+          digest,
+          at: this.prefillAt,
+          ok: false,
+          detail: error?.message,
+        };
+      }
+      return null;
+    }
+  }
+  async idlePrefillLoop(signal) {
+    const interval = Number(this.env.prefillIntervalMs?.());
+    const gap = Number(this.env.prefillGapMs?.());
+    const waitMs = Number.isFinite(interval) && interval > 0 ? interval : 2000;
+    const minGap = Number.isFinite(gap) && gap >= 0 ? gap : 5000;
+    let candidate = "";
+    while (this.listening && !signal.aborted) {
+      await sleep(waitMs, signal);
+      if (signal.aborted || !this.listening) break;
+      if (!this.prefillAllowed()) {
+        candidate = "";
+        continue;
+      }
+      const frame = await this.env.capture
+        .frame(null, signal)
+        .catch(() => null);
+      const image = frame?.images?.[0];
+      if (!image || signal.aborted) continue;
+      const digest = imageDigest(image);
+      if (digest === this.prefillDigest) {
+        candidate = digest;
+        continue;
+      }
+      // Require two consecutive stable captures so a playing video or
+      // animation does not create a continuous stream of warm requests.
+      if (digest !== candidate) {
+        candidate = digest;
+        continue;
+      }
+      if (performance.now() - this.prefillAt < minGap) continue;
+      if (!this.prefillAllowed()) continue;
+      const request = new AbortController();
+      this.prefillRequest = request;
+      const combined = AbortSignal.any([signal, request.signal]);
+      try {
+        await this.prefillNow(combined, frame);
+      } finally {
+        if (this.prefillRequest === request) this.prefillRequest = null;
+      }
+    }
   }
   async ask(text) {
     const c = this.c,
@@ -499,6 +683,8 @@ class Pilot {
       cap = env.capture;
     const previous = this.active;
     if (this.run) this.pause({ preserveSpeech: true });
+    this.prefillRequest?.abort();
+    this.prefillRequest = null;
     const run = (this.run = new AbortController());
     const signal = run.signal;
     const tr = c.translate;
@@ -766,6 +952,15 @@ class Pilot {
           if (guardedBatch === env.firstWindow) env.firstWindow = null;
         }
         region = null;
+        const digest = imageDigest(frame.images?.[0]);
+        const prefillState =
+          typeof env.prefill === "function"
+            ? !env.prefill()
+              ? "off"
+              : this.lastPrefill?.ok && this.lastPrefill.digest === digest
+                ? "warm"
+                : "miss"
+            : undefined;
         const times = {
           model: c.model,
           startup,
@@ -773,6 +968,7 @@ class Pilot {
           voice: i === 0 ? voice : undefined,
           effort: c.pilotRoute?.effort ?? settings.effort,
           tier: settings.tier,
+          ...(prefillState && { prefill: prefillState }),
           ...frame.metrics,
         };
         const description = { frame: ++this.sequence, ...frame.meta };
@@ -790,13 +986,15 @@ class Pilot {
           )
             description.controlCenters = hints;
         }
-        const image = this.imageFor(
-          i === 0 ? onset : null,
-          voice,
-          description,
-          frame,
-        );
-        const checkpoint = this.checkpointFor(prompt, question, image);
+        const snapshot = {
+          screen: this.screenFor(frame),
+          observation: this.observationFor(
+            i === 0 ? onset : null,
+            voice,
+            description,
+          ),
+        };
+        const checkpoint = this.checkpointFor(prompt, question, snapshot);
         if (i % 12 === 0) this.wire.previous = null;
         c.status("Thinking…", "Thinking");
         const stream = new CommandStream(
@@ -830,6 +1028,8 @@ class Pilot {
               error instanceof WindowsInputError ? error.win32Error : undefined,
             detail: error?.hint || error?.message,
             ...(grounding && { grounding }),
+            ...(times.speculate && { speculate: times.speculate }),
+            ...(times.prefill && { prefill: times.prefill }),
             timing: {
               capture: times.capture,
               encode: times.encode,
@@ -837,6 +1037,7 @@ class Pilot {
               firstToken: times.firstToken ?? times.first,
               firstAction: times.firstAction,
               network: times.network,
+              cached: times.cached,
               grounding: times.grounding,
               execution: times.execution,
               total,
@@ -858,7 +1059,7 @@ class Pilot {
             detail: question ? prompt : this.goal,
             ...(env.beta && {
               diagnostics: {
-                context: JSON.parse(checkpoint()[0].content),
+                context: JSON.parse(checkpoint()[1].content.at(-1).text),
                 view: description,
                 bounds: cap.display?.bounds,
                 scale: cap.display?.scaleFactor,
@@ -870,6 +1071,9 @@ class Pilot {
           if (preview) {
             r = await preview.response;
             times.network = preview.network || 0;
+            times.firstToken = preview.firstToken;
+            times.speculate = preview.speculative;
+            times.prefill = preview.prefill;
           } else {
             const hooks = {};
             if (voice && typeof c.streamReply === "function") {
@@ -894,7 +1098,13 @@ class Pilot {
             }
             r = await this.wire.send(
               base,
-              output ? [output, image] : [],
+              output
+                ? [
+                    output,
+                    snapshot.screen,
+                    { role: "user", content: snapshot.observation },
+                  ]
+                : [],
               checkpoint,
               stream.signal,
               times,
@@ -1005,7 +1215,10 @@ class Pilot {
         times.tokens = r.usage?.total_tokens || 0;
         times.input = r.usage?.input_tokens || 0;
         times.output = r.usage?.output_tokens || 0;
-        times.cached = r.usage?.input_tokens_details?.cached_tokens || 0;
+        times.cached =
+          r.usage?.input_tokens_details?.cached_tokens ??
+          r.usage?.prompt_cache_hit_tokens ??
+          0;
         if (
           c.model === "gpt-6.1-sol" &&
           times.tier === "default" &&
@@ -1509,4 +1722,11 @@ class Pilot {
     }
   }
 }
-module.exports = { Pilot, summary, options, decision, clearStats };
+module.exports = {
+  Pilot,
+  summary,
+  options,
+  decision,
+  clearStats,
+  normalizePlanMode,
+};

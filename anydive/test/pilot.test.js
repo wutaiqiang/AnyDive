@@ -13,6 +13,17 @@ const {
 const { endpoint } = require("../app/local-services");
 const { OpenAIResponses } = require("../app/vercel");
 const bounds = { x: 0, y: 0, width: 1000, height: 1000 };
+const checkpointContext = (checkpoint) =>
+  JSON.parse(checkpoint[1].content.at(-1).text);
+const checkpointView = (checkpoint) =>
+  JSON.parse(checkpoint[1].content[0].text);
+const checkpointScreen = (checkpoint) =>
+  checkpoint[0].content.find((part) => part.type === "input_image").image_url;
+const chatContext = (messages) => JSON.parse(messages[2].content.at(-1).text);
+const chatView = (messages) => JSON.parse(messages[2].content[0].text);
+const chatScreen = (messages) =>
+  messages[1].content.find((part) => part.type === "image_url").image_url.url;
+const chatText = (messages) => JSON.stringify(messages.slice(1));
 function env() {
   let pointer = { x: 20, y: 20 };
   const events = [];
@@ -349,16 +360,16 @@ test("Windows DeepSeek and Kimi use current centers and inspect focus before mor
     await f.pilot.ask("Select the button");
     assert.deepEqual(f.errors, []);
     assert.equal(f.requests.length, 2);
-    const view = (i) => JSON.parse(f.requests[i].at(-1).content[0].text);
+    const view = (i) => chatView(f.requests[i]);
     assert.deepEqual(view(0).controlCenters, [["Button", 820, 230]]);
     assert(!view(1).controlCenters);
-    assert.equal(f.requests[1].at(-1).content[1].image_url.url, "frame-2");
+    assert.equal(chatScreen(f.requests[1]), "frame-2");
     assert.deepEqual(
       f.ctx.events.filter(([name]) => name !== "move"),
       [["click", 820, 230, "left", 1]],
     );
-    assert.doesNotMatch(f.requests[1][1].content, /private/);
-    assert.match(f.requests[1][1].content, /Stopped after the click/);
+    assert.doesNotMatch(chatText(f.requests[1]), /private/);
+    assert.match(chatText(f.requests[1]), /Stopped after the click/);
   }
 });
 test("Windows assisted clicks with a stale foreground are withheld", async () => {
@@ -377,7 +388,7 @@ test("Windows assisted clicks with a stale foreground are withheld", async () =>
   assert.deepEqual(f.errors, []);
   assert(!f.ctx.events.some(([name]) => name === "click"));
   assert.equal(f.requests.length, 2);
-  assert.match(f.requests[1][1].content, /Foreground window changed/);
+  assert.match(chatText(f.requests[1]), /Foreground window changed/);
 });
 test("Assisted click checks window bounds again after inference", async () => {
   const f = chatFixture("click 20,20", 'done "moved"');
@@ -391,7 +402,7 @@ test("Assisted click checks window bounds again after inference", async () => {
   await f.pilot.ask("click");
   assert.deepEqual(f.errors, []);
   assert(!f.ctx.events.some(([op]) => op === "click"));
-  assert.match(f.requests[1][1].content, /Foreground window changed/);
+  assert.match(chatText(f.requests[1]), /Foreground window changed/);
 });
 test("Windows transient gateway failures retry once then pause and resume with receipts", async () => {
   const failure = () => new Response("", { status: 503 });
@@ -410,13 +421,10 @@ test("Windows transient gateway failures retry once then pause and resume with r
   assert.deepEqual(f.messages, ["ok"]);
   assert.deepEqual(f.ctx.events, [["key", "tab"]]);
   for (let i = 1; i < 4; i++) {
-    const state = JSON.parse(f.requests[i][1].content);
+    const state = chatContext(f.requests[i]);
     assert.equal(state.request, "Check focus");
     assert.equal(state.history.at(-1).completed, 1);
-    assert.equal(
-      f.requests[i].at(-1).content[1].image_url.url,
-      "frame-" + (i + 1),
-    );
+    assert.equal(chatScreen(f.requests[i]), "frame-" + (i + 1));
   }
 });
 test("Windows authentication errors pause without retry; cancel removes the checkpoint", async () => {
@@ -441,7 +449,7 @@ test("Windows compact progress survives long runs without retaining old typed te
   );
   f.pilot.env.platform = "win32";
   await f.pilot.ask("check");
-  const state = JSON.parse(f.requests.at(-1)[1].content);
+  const state = chatContext(f.requests.at(-1));
   assert.deepEqual(state.earlierActions, [{ frame: 1, actions: ["type"] }]);
   assert(!JSON.stringify(state).includes("sensitive"));
   assert.equal(state.history.length, 12);
@@ -453,7 +461,7 @@ test("working memory summarizes long runs and keeps milestones beyond history", 
     batch(32, 'done "scrolled"'),
   ]);
   await f.pilot.ask("scroll to the bottom");
-  const state = JSON.parse(f.requests.at(-1)[1][0].content);
+  const state = checkpointContext(f.requests.at(-1)[1]);
   assert.equal(state.history.length, 12);
   assert.equal(state.workingMemory.progress.completed, 31);
   assert.equal(state.workingMemory.progress.frame, 31);
@@ -474,7 +482,7 @@ test("working memory keeps the original goal and user updates separate", async (
   const f = setup([batch(1, 'done "saved"'), batch(2, 'done "copied"')]);
   await f.pilot.ask("把文件保存到桌面");
   await f.pilot.ask("再复制一份");
-  const state = JSON.parse(f.requests[1][1][0].content);
+  const state = checkpointContext(f.requests[1][1]);
   assert.deepEqual(state.workingMemory.goal, {
     original: "把文件保存到桌面",
     updates: ["再复制一份"],
@@ -494,7 +502,7 @@ test("working memory survives a suspend and restore round trip", async () => {
   assert.equal(f.pilot.workingMemory.context([]), undefined);
   f.pilot.restoreTask(task);
   await f.pilot.ask("继续");
-  const state = JSON.parse(f.requests.at(-1)[1].content);
+  const state = chatContext(f.requests.at(-1));
   assert.equal(state.workingMemory.progress.completed, 1);
   assert.equal(state.history[0].changed, true);
 });
@@ -527,7 +535,7 @@ test("Windows 80 navigation batches, two choices, connection loss and a settings
   f.pilot.restoreTask(task);
   await f.pilot.ask("Leave the filename unchanged");
   assert.deepEqual(f.errors, []);
-  const state = JSON.parse(f.requests.at(-1)[1].content);
+  const state = chatContext(f.requests.at(-1));
   assert.equal(state.history.length, 12);
   assert(
     state.history.every(
@@ -547,7 +555,7 @@ test("Windows 80 navigation batches, two choices, connection loss and a settings
   );
   assert.equal(state.completedSteps, 83);
   await f.pilot.ask("another task");
-  const next = JSON.parse(f.requests.at(-1)[1].content);
+  const next = chatContext(f.requests.at(-1));
   assert.deepEqual(next.history, []);
   assert.equal(next.earlierActions, undefined);
   assert.equal(next.earlierChoices, undefined);
@@ -590,10 +598,7 @@ test("Pilot chat sends the upstream gateway instructions and scroll tool across 
       instructions +
         "\n\nOutput only one desktop tool call for the next batch. No prose, plan, reasoning, or Markdown.",
     );
-    assert.equal(
-      request.at(-1).content.at(-1).image_url.url,
-      "frame-" + (i + 1),
-    );
+    assert.equal(chatScreen(request), "frame-" + (i + 1));
   }
 });
 test("Windows Start splits the original Notepad batch and requires new visual decisions", async () => {
@@ -618,12 +623,12 @@ test("Windows Start splits the original Notepad batch and requires new visual de
     [3, "enter"],
     [4, "Sample text", "ctrl+s"],
   ]);
-  const receipt = JSON.parse(f.requests[1][1].content).history.at(-1);
+  const receipt = chatContext(f.requests[1]).history.at(-1);
   assert.equal(receipt.commands, "press META");
   assert.equal(receipt.completed, 1);
   assert.equal(receipt.requested, 1);
   assert.match(receipt.screenCheck, /Verify the visible target/);
-  assert.equal(f.requests[1].at(-1).content.at(-1).image_url.url, "frame-2");
+  assert.equal(chatScreen(f.requests[1]), "frame-2");
   assert.equal(f.trace[1].discarded.trim(), 'type "Notepad"');
   assert.equal(f.trace.at(-1).state, "answer");
 });
@@ -746,8 +751,8 @@ test("Windows chat executes only the current screen's commands and replans from 
     assert.equal(f.trace[1].discarded, tail);
     assert.equal(f.trace[1].commands, first);
     assert.equal(f.requests.length, 2);
-    assert.equal(f.requests[1].at(-1).content.at(-1).image_url.url, "frame-2");
-    const receipt = JSON.parse(f.requests[1][1].content).history.at(-1);
+    assert.equal(chatScreen(f.requests[1]), "frame-2");
+    const receipt = chatContext(f.requests[1]).history.at(-1);
     assert.equal(receipt.commands, first);
     assert.equal(receipt.completed, 4);
     assert(!JSON.stringify(f.requests[1]).includes("446,214"));
@@ -790,7 +795,7 @@ test("trace preserves rejected line 3, correction and actual execution separatel
   assert.equal(trace[0].line, 3);
   assert.equal(trace[0].commands, bad);
   assert.match(trace[0].detail, /done alone/);
-  assert.match(f.requests[1][1][0].content, /done alone/);
+  assert.match(chatText(f.requests[1]), /done alone/);
   assert.deepEqual(
     trace.map((r) => [r.state, r.completed]),
     [
@@ -846,10 +851,10 @@ test("Windows replans from fresh frames after two format errors and a missed cli
   assert.equal(fences, 5);
   assert.equal(f.pilot.progress, 3);
   assert.deepEqual(
-    f.requests.map((r) => r.at(-1).content.at(-1).image_url.url),
+    f.requests.map((r) => chatScreen(r)),
     Array.from({ length: 6 }, (_, i) => "frame-" + (i + 1)),
   );
-  const miss = JSON.parse(f.requests[4][1].content).history.at(-1);
+  const miss = chatContext(f.requests[4]).history.at(-1);
   assert.match(miss.error, /before the click/);
   assert.equal(miss.completed, 0);
   assert.equal(miss.remaining, 2);
@@ -906,8 +911,8 @@ test("an accepted but stationary Windows move discards the click and tail and re
   await f.pilot.ask("check for updates");
   assert.deepEqual(f.errors, []);
   assert.deepEqual(f.messages, ["checked"]);
-  assert.equal(f.requests[1].at(-1).content.at(-1).image_url.url, "frame-2");
-  const checkpoint = JSON.parse(f.requests[1][1].content);
+  assert.equal(chatScreen(f.requests[1]), "frame-2");
+  const checkpoint = chatContext(f.requests[1]);
   assert.equal(checkpoint.request, "check for updates");
   const receipt = checkpoint.history.at(-1);
   assert.equal(receipt.completed, 0);
@@ -929,7 +934,7 @@ test("streaming and final batches share one stationary-pointer replan, then paus
   await f.pilot.ask("check");
   assert.equal(f.frames(), 2);
   assert.match(
-    JSON.parse(f.requests[0][1][0].content).history[0].error,
+    checkpointContext(f.requests[0][1]).history[0].error,
     /pointer stayed/,
   );
   assert(f.pilot.pending);
@@ -995,7 +1000,7 @@ test("a Windows pointer failure pauses before click and paste, then resumes from
   assert.match(f.messages[0], /pointer/);
   await f.pilot.ask("继续");
   assert.equal(f.frames(), 3);
-  const context = JSON.parse(f.requests[2][1][0].content);
+  const context = checkpointContext(f.requests[2][1]);
   assert.equal(context.request, "check the selected item");
   assert.equal(context.history[0].completed, 1);
   assert.match(context.history[1].error, /Do not replay/);
@@ -1179,6 +1184,134 @@ test("a speculative request is dropped when the speaker continues the sentence",
   assert.equal(f.pilot.goal, "打开设置并点击确定");
   assert.deepEqual(f.messages, ["second"]);
 });
+test("partial speculation is reused and records its source in Trace", async () => {
+  const f = setup([batch(1, 'done "ok"')]);
+  const trace = [];
+  const send = f.pilot.wire.send.bind(f.pilot.wire);
+  let sends = 0;
+  f.pilot.env.trace = (row) => trace.push(row);
+  f.pilot.wire.send = (...args) => {
+    sends++;
+    return send(...args);
+  };
+  f.pilot.speculate("打开设置", {
+    start: 1,
+    end: 2,
+    endpointMs: 10,
+    partial: true,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  await f.pilot.ask("打开设置。");
+  assert.equal(sends, 1);
+  assert.equal(trace.at(-1).speculate, "partial");
+  assert.deepEqual(f.messages, ["ok"]);
+});
+test("the stable screen prefix is identical across frames and comes before variable context", async () => {
+  const f = setup([batch(1, 'done "ok"'), batch(2, 'done "ok"')]);
+  let time = 0;
+  f.pilot.env.capture.frame = async () => ({
+    meta: { time: ++time, frameTime: time, cursor: [time, time] },
+    images: ["data:image/jpeg;base64,a"],
+  });
+  await f.pilot.ask("first");
+  await f.pilot.ask("please rebuild the full report from scratch");
+  const first = f.requests[0][1];
+  const second = f.requests[1][1];
+  assert.equal(first[0].content[0].text, second[0].content[0].text);
+  assert.match(first[0].content[0].text, /Latest screen/);
+  assert.equal(first[0].content[1].image_url, "data:image/jpeg;base64,a");
+  assert.equal(checkpointContext(first).request, "first");
+  assert.equal(
+    checkpointContext(second).request,
+    "please rebuild the full report from scratch",
+  );
+  assert.notEqual(
+    checkpointView(first).frameTime,
+    checkpointView(second).frameTime,
+  );
+  assert.equal(
+    first[1].content.at(-1).text,
+    JSON.stringify(checkpointContext(first)),
+  );
+});
+test("ChatTransport sends the stable screen message before the variable task message", async () => {
+  const f = chatFixture('done "ok"');
+  await f.pilot.ask("open the settings page");
+  assert.equal(f.requests[0][0].role, "system");
+  assert.equal(f.requests[0][1].role, "user");
+  assert.match(f.requests[0][1].content[0].text, /Latest screen/);
+  assert.equal(f.requests[0][2].role, "user");
+  assert.equal(chatContext(f.requests[0]).request, "open the settings page");
+});
+test("idle prefill warms the stable screen prefix for the next task", async () => {
+  const f = setup([
+    {
+      ...batch(1, 'done "ok"'),
+      usage: {
+        total_tokens: 12,
+        input_tokens_details: { cached_tokens: 900 },
+      },
+    },
+  ]);
+  const trace = [],
+    prefills = [];
+  f.pilot.env.prefill = () => true;
+  f.pilot.env.trace = (row) => trace.push(row);
+  f.pilot.wire.prefill = async (base, checkpoint) => {
+    prefills.push([base, checkpoint()[0]]);
+    return { usage: { input_tokens_details: { cached_tokens: 0 } } };
+  };
+  f.pilot.listen();
+  const warm = await f.pilot.prefillNow(new AbortController().signal);
+  assert.equal(warm?.ok, true);
+  assert.equal(prefills.length, 1);
+  assert.equal(prefills[0][0].model, "gpt-6.1-sol");
+  const prefix = prefills[0][1];
+  assert.match(prefix.content[0].text, /Latest screen/);
+  assert.equal(prefix.content[1].image_url, "data:image/jpeg;base64,a");
+  await f.pilot.ask("click");
+  assert.equal(f.requests[0][1][0].content[0].text, prefix.content[0].text);
+  assert.equal(
+    f.requests[0][1][0].content[1].image_url,
+    prefix.content[1].image_url,
+  );
+  assert.equal(trace.at(-1).prefill, "warm");
+  assert.equal(trace.at(-1).timing.cached, 900);
+  f.pilot.close();
+});
+test("idle prefill ignores changing frames until one screen is stable", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = setup([]),
+    images = ["A", "A", "A", "B", "B"],
+    prefills = [];
+  f.pilot.env.prefill = () => true;
+  f.pilot.env.prefillIntervalMs = () => 10;
+  f.pilot.env.prefillGapMs = () => 0;
+  f.pilot.env.capture.frame = async () => ({
+    meta: {},
+    images: [images.shift() || "B"],
+  });
+  f.pilot.wire.prefill = async (base, checkpoint) => {
+    prefills.push(checkpoint()[0].content[0].text);
+    return {};
+  };
+  f.pilot.listen();
+  const step = async () => {
+    t.mock.timers.tick(10);
+    await new Promise(setImmediate);
+  };
+  await step();
+  assert.equal(prefills.length, 0);
+  await step();
+  assert.equal(prefills.length, 1);
+  await step();
+  assert.equal(prefills.length, 1);
+  await step();
+  assert.equal(prefills.length, 1);
+  await step();
+  assert.equal(prefills.length, 2);
+  f.pilot.close();
+});
 test("user update supersedes an old decision, preserves goal and ignores late input", async () => {
   const f = setup([batch(2, 'done "updated"')]);
   const deferred = Promise.withResolvers(),
@@ -1195,7 +1328,10 @@ test("user update supersedes an old decision, preserves goal and ignores late in
   await f.pilot.ask("change");
   deferred.resolve(batch(1, "press enter"));
   await first;
-  assert.match(f.requests[0][1][0].content, /original.*change/);
+  assert.match(
+    checkpointContext(f.requests[0][1]).request,
+    /original.*change/s,
+  );
   assert.deepEqual(f.ctx.events, []);
   assert.deepEqual(f.messages, ["updated"]);
 });
@@ -1227,14 +1363,13 @@ test("Windows holds streamed and final desktop commands until the draft supersed
   f.pilot.wire.send = send;
   await f.pilot.ask("change");
   await first;
-  const [context, screen] = f.requests[1][1];
-  const checkpoint = JSON.parse(context.content);
+  const checkpoint = checkpointContext(f.requests[1][1]);
   assert.match(checkpoint.request, /original.*change/s);
   assert.match(checkpoint.instruction, /Apply the latest user correction/);
   assert.equal(checkpoint.history.length, 1);
   assert.equal(checkpoint.history[0].completed, 1);
   assert.equal(checkpoint.history[0].commands, 'type "draft"');
-  assert.equal(JSON.parse(screen.content[0].text).frame, 3);
+  assert.equal(checkpointView(f.requests[1][1]).frame, 3);
   assert.deepEqual(f.ctx.events, [
     ["type", "draft"],
     ["key", "tab"],
@@ -1258,7 +1393,10 @@ test("Windows rechecks a repeated target with a crop and never clicks unchanged 
   await f.pilot.ask("check the accounts");
   assert.equal(f.ctx.events.filter((e) => e[0] === "click").length, 2);
   assert.deepEqual(regions.at(-1), { x: 0, y: 0, w: 250, h: 250 });
-  assert.match(f.requests[3][1][0].content, /batch was skipped/);
+  assert.match(
+    checkpointContext(f.requests[3][1]).history.at(-1).error,
+    /batch was skipped/,
+  );
   assert.match(f.messages[0], /Repeated clicks/);
   assert(f.pilot.pending);
   assert.deepEqual(f.errors, []);
@@ -1623,7 +1761,7 @@ test("Windows can act on a mixed follow-up after a completed task, a question an
     assert.deepEqual(choices, [undefined, undefined, undefined, undefined]);
     assert.equal(intents[1], paused ? "redirect" : "task");
     assert.equal(intents.at(-1), paused ? "redirect" : "task");
-    const context = JSON.parse(f.requests[2][1][0].content);
+    const context = checkpointContext(f.requests[2][1]);
     assert.equal(
       context.request,
       paused ? "整理页面\nUser update: " + update : update,
@@ -1659,7 +1797,7 @@ test("Windows keeps the desktop tool available for every phrasing and a follow-u
     assert.equal(base.allowQuestions, true);
     assert(stream);
     assert.doesNotMatch(base.instructions, /read-only conversation/);
-    const checkpoint = JSON.parse(snapshot()[0].content);
+    const checkpoint = checkpointContext(snapshot());
     assert.equal(checkpoint.request, inputs[calls++]);
     assert(!checkpoint.pausedGoal);
     return {
@@ -1718,17 +1856,17 @@ test("microphone keeps local capture open; only an actual visual request sends o
   };
   await f.pilot.ask("read here");
   const imgs = (i) =>
-    f.requests[i][1][1].content
+    [...f.requests[i][1][0].content, ...f.requests[i][1][1].content]
       .filter((p) => p.type === "input_image")
       .map((p) => p.image_url);
-  assert.deepEqual(imgs(0), ["image1", "image2"]);
+  assert.deepEqual(imgs(0), ["image2", "image1"]);
   assert.equal(stopped, 0);
   f.pilot.speaking();
   f.pilot.pause();
   await Promise.resolve();
   await f.pilot.ask("what did I say?");
   assert.deepEqual(imgs(1), ["image4"]);
-  assert.match(f.requests[1][1][0].content, /read here/);
+  assert.match(checkpointContext(f.requests[1][1]).request, /read here/);
   assert(!JSON.stringify(summary()).includes("image1"));
   f.pilot.close();
   assert.equal(stopped, 1);
@@ -1929,7 +2067,7 @@ test("Autonomous Pilot replans from a fresh display without replaying the first 
   assert.deepEqual(f.messages, ["updated"]);
   assert.deepEqual(f.ctx.events, ["tab"]);
   assert.equal(f.frames(), 2);
-  const checkpoint = JSON.parse(f.requests[1][1][0].content);
+  const checkpoint = checkpointContext(f.requests[1][1]);
   assert.equal(checkpoint.history[0].completed, 1);
   assert.match(checkpoint.history[0].error, /Display changed/);
 });
@@ -2131,17 +2269,13 @@ test("DeepSeek Pilot streams complete allowed lines, holds keys and resumes afte
   assert.equal(f.sent.length, 2);
   assert.equal(f.sent[0].stream, true);
   assert.equal(f.sent[0].tools[0].function.name, "desktop");
-  assert.deepEqual(
-    JSON.parse(f.sent[0].messages.at(-1).content[0].text).controlCenters,
-    [["Button", 401, 312]],
-  );
+  assert.deepEqual(chatView(f.sent[0].messages).controlCenters, [
+    ["Button", 401, 312],
+  ]);
   assert.equal(f.sent[0].model, "deepseek-flash");
   assert.deepEqual(f.sent[0].thinking, { type: "disabled" });
-  assert.equal(f.sent[0].messages.at(-1).content.at(-1).type, "image_url");
-  assert.equal(
-    JSON.parse(f.sent[1].messages[1].content).history[0].completed,
-    3,
-  );
+  assert.match(chatScreen(f.sent[0].messages), /^data:image\/jpeg/);
+  assert.equal(chatContext(f.sent[1].messages).history[0].completed, 3);
   assert.deepEqual(f.messages, ["done"]);
 });
 test("internal debug receives live decoded commands and final timing", async () => {
@@ -2247,7 +2381,7 @@ test("DeepSeek Pilot barge-in aborts the active SSE reader and keeps the receipt
   assert.deepEqual(f.ctx.events, [["clear"]]);
   assert.equal(f.pilot.log[0].interrupted, true);
   await f.pilot.ask("继续");
-  const progress = JSON.parse(f.sent[1].messages[1].content);
+  const progress = chatContext(f.sent[1].messages);
   assert.equal(progress.request, "start");
   assert.equal(progress.history[0].completed, 1);
   assert.deepEqual(f.errors, []);
@@ -2282,7 +2416,7 @@ test("Pilot feeds the failed line back through both transports and runs the corr
   const [item, checkpoint] = f.requests[1];
   assert.match(item[0].output, /line 1.*scroll down.*scroll -500/);
   assert.equal(
-    JSON.parse(checkpoint[0].content).history.at(-1).error,
+    checkpointContext(checkpoint).history.at(-1).error,
     item[0].output,
   );
   assert.deepEqual(f.ctx.events, [["scroll", -500, 0]]);
@@ -2329,8 +2463,8 @@ test("Terra and Flash recover malformed desktop arguments, then stop after three
     );
     await f.pilot.ask("scroll");
     assert.equal(requests.length, 4);
-    assert.match(requests[1].messages[1].content, /Invalid desktop arguments/);
-    assert.match(requests[2].messages[1].content, /scroll down/);
+    assert.match(chatText(requests[1].messages), /Invalid desktop arguments/);
+    assert.match(chatText(requests[2].messages), /scroll down/);
     assert.equal(f.errors.length, 1);
     assert.deepEqual(f.ctx.events, []);
   }
@@ -2392,9 +2526,10 @@ test("Pilot sends the same normalized grid for speech onset, fresh frames and de
   assert.match(system, /0\.\.1000/);
   assert.match(system, /click 800,900/);
   assert.equal(req.tools[0].function.name, "desktop");
-  const frames = req.messages
-    .at(-1)
-    .content.filter((p) => p.type === "text")
+  const dynamic = req.messages.at(-1).content;
+  const frames = dynamic
+    .slice(0, -1)
+    .filter((p) => p.type === "text")
     .map((p) => JSON.parse(p.text));
   assert.equal(frames.length, 2);
   for (const meta of frames) {
@@ -2405,7 +2540,7 @@ test("Pilot sends the same normalized grid for speech onset, fresh frames and de
   }
   assert.deepEqual(
     frames.map((m) => m.cursor),
-    [[500, 500], null],
+    [null, [500, 500]],
   );
 });
 test("Clearing Pilot session data releases memory, receipts, references and usage stats", async () => {
@@ -2580,7 +2715,7 @@ test("Windows keeps the answer and completed inputs if interrupted immediately a
   g.pilot.restoreTask(saved);
   await g.pilot.ask("继续吧");
   assert.deepEqual(g.errors, []);
-  const next = JSON.parse(g.requests[0][1][0].content);
+  const next = checkpointContext(g.requests[0][1]);
   assert.equal(next.request, "打开网易邮箱");
   assert.equal(next.history[0].completed, 1);
   assert.equal(next.history.at(-1).userAnswer, "确认");
@@ -2721,7 +2856,7 @@ test("a quick supplement after a finished task keeps the earlier goal and record
   await f.pilot.ask("把文件保存到桌面");
   assert.equal(f.pilot.pending, false);
   await f.pilot.ask("再复制一份");
-  const checkpoint = JSON.parse(f.requests[1][1][0].content);
+  const checkpoint = checkpointContext(f.requests[1][1]);
   assert.match(checkpoint.request, /把文件保存到桌面/);
   assert.match(checkpoint.request, /User update: 再复制一份/);
   const turns = f.pilot.memory.context().previousTurns;
@@ -2762,7 +2897,7 @@ test("a clarification while a read-only answer is in flight keeps the original q
   const second = f.pilot.ask("说标题就行");
   await second;
   await first;
-  const checkpoint = JSON.parse(f.requests[1][1][0].content);
+  const checkpoint = checkpointContext(f.requests[1][1]);
   assert.match(checkpoint.request, /这篇文章讲了什么/);
   assert.match(checkpoint.request, /User clarification: 说标题就行/);
   assert.deepEqual(f.messages, ["标题"]);
@@ -2782,7 +2917,7 @@ test("an unrelated new task after a finished one starts a fresh goal", async () 
   await f.pilot.ask("打开设置");
   const next = "帮我把桌面上的三个文档合并整理成一个新的文件然后保存到下载目录";
   await f.pilot.ask(next);
-  const checkpoint = JSON.parse(f.requests[1][1][0].content);
+  const checkpoint = checkpointContext(f.requests[1][1]);
   assert.equal(checkpoint.request, next);
   assert.doesNotMatch(checkpoint.request, /打开设置/);
 });
