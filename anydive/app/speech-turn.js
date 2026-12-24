@@ -7,7 +7,31 @@ const normalized = (text) =>
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]/gu, "");
 const stopCommand =
-  /^(?:停|停止|停下|停一下|停止播放|停止朗读|取消|算了|别说了|闭嘴|stop|wait|pause|cancel)$/u;
+  /^(?:停|停止|停下|停一下|停止播放|停止朗读|取消|算了|别说了|闭嘴|不对|错了|等一下|等下|stop|wait|pause|cancel)$/u;
+// Backchannels keep the current narration; only an exact whole utterance is
+// exempt. "继续发送" or "嗯，选第二个" must still interrupt.
+function speechFeedback(text) {
+  if (typeof text !== "string") return false;
+  const feedback = (part) =>
+    filler(part) ||
+    /^(?:继续(?:说|讲|吧)?|(?:请)?(?:你)?(?:接着|继续)(?:说|讲)(?:吧)?|请继续|你说我听着|别停|不要停|goon|keepgoing|keeptalking|continue(?:speaking)?|carryon|uhhuh|mhm|yeah|yes|right|gotit|sure)$/iu.test(
+      normalized(part),
+    );
+  if (feedback(text)) return true;
+  const parts = text.split(/[，,。.!！?？;；]+/u).filter((part) => part.trim());
+  return parts.length > 0 && parts.every(feedback);
+}
+function questionAnswer(text, question) {
+  if (!question) return false;
+  const value = normalized(text);
+  return (
+    !!value &&
+    (question.options?.some((option) => normalized(option) === value) ||
+      /^(?:好|好的|是|是的|对|可以|确认|继续|不|不是|不要|否|yes|no|ok|okay)$/iu.test(
+        value,
+      ))
+  );
+}
 function echo(text, reply) {
   const value = normalized(text);
   if (!value) return true;
@@ -35,14 +59,14 @@ class SpeechTurn {
   get protected() {
     return this.speaking || this.clock.now() < this.until;
   }
-  async say(text, rate, language) {
+  async say(text, rate, language, voice) {
     this.stop();
     if (!text?.trim()) return;
     const run = (this.current = {});
     this.reply = normalized(text);
     this.changed(true);
     try {
-      await this.narrator.say(text, rate, { language });
+      await this.narrator.say(text, rate, { language, voice });
     } finally {
       if (this.current === run) this.end();
     }
@@ -103,24 +127,30 @@ class SpeechTurn {
     this.candidate = this.protected ? { reply: this.reply } : null;
     return !!this.candidate;
   }
-  caption(text) {
+  caption(text, { question } = {}) {
     const candidate = this.candidate;
     if (!candidate) return true;
-    if (echo(text, candidate.reply)) return false;
-    // A filler word is not an interruption of the spoken reply.
-    if (filler(text)) return false;
+    if (!question && speechFeedback(text)) return false;
+    if (!questionAnswer(text, question) && echo(text, candidate.reply))
+      return false;
     // Ignore an unstable first syllable. A final answer can still be one word.
-    if (normalized(text).length >= 2 || stopCommand.test(normalized(text)))
+    if (
+      normalized(text).length >= 2 ||
+      stopCommand.test(normalized(text)) ||
+      questionAnswer(text, question)
+    )
       this.stop();
     return true;
   }
-  final(text) {
+  final(text, { question } = {}) {
     const candidate = this.candidate;
     this.candidate = null;
     if (!candidate) return true;
-    if (echo(text, candidate.reply)) return false;
+    if (!question && speechFeedback(text)) return false;
+    if (!questionAnswer(text, question) && echo(text, candidate.reply))
+      return false;
     this.stop();
     return true;
   }
 }
-module.exports = { SpeechTurn, echo };
+module.exports = { SpeechTurn, echo, speechFeedback };

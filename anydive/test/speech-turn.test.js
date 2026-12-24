@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { SpeechTurn } = require("../app/speech-turn");
+const { SpeechTurn, speechFeedback } = require("../app/speech-turn");
 const { shortcutHint } = require("../app/mac-shortcuts");
 const { readOnly } = require("../app/interaction");
 function setup() {
@@ -122,4 +122,40 @@ test("Mac hints use configured bindings, exclude unrelated settings, skip unknow
     ),
     "",
   );
+});
+
+test("backchannels keep narration, but corrections and compound instructions do not", async () => {
+  const { t, finish } = setup();
+  const spoken = t.say("我会继续解释这幅画面。");
+  for (const text of [
+    "嗯",
+    "对",
+    "嗯，是的",
+    "对，你继续说",
+    "继续说",
+    "你继续讲吧",
+    "go on",
+    "别停",
+  ]) {
+    assert.equal(speechFeedback(text), true);
+    t.begin();
+    assert.equal(t.caption(text), false);
+    assert.equal(t.final(text), false);
+    assert.equal(t.speaking, true);
+  }
+  for (const text of ["嗯，选第二个", "继续发送", "不对", "停止朗读"])
+    assert.equal(speechFeedback(text), false);
+  finish();
+  await spoken;
+});
+
+test("short answers to a pending question are not confused with feedback or echo", async () => {
+  const { t } = setup();
+  const spoken = t.say("好的，要继续吗？");
+  const question = { question: "继续吗？", options: ["好的", "取消"] };
+  t.begin();
+  assert.equal(t.caption("好的", { question }), true);
+  assert.equal(t.speaking, false);
+  assert.equal(t.final("好的", { question }), true);
+  await spoken;
 });

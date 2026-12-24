@@ -654,6 +654,7 @@ function initPilotModels() {
   $("appleOnline").checked = prefs.appleOnline === true;
   $("speechRate").value = String(prefs.speechRate || 1);
   $("rateLabel").textContent = zh ? "朗读速度" : "Reading speed";
+  void loadSystemVoices();
   $("voiceHost").value = !prefs.deepseekRealtime
     ? "off"
     : prefs.appleSpeech
@@ -677,6 +678,65 @@ function restoreVisionBase() {
         ? prefs.pilotVision.base || ""
         : "";
 }
+
+let systemVoicesGeneration = 0;
+async function loadSystemVoices(refresh = false) {
+  const token = ++systemVoicesGeneration;
+  $("systemVoiceRow").hidden = prefs.platform !== "darwin";
+  if (prefs.platform !== "darwin") return;
+  const zh = uiLanguage.startsWith("zh");
+  const select = $("speechVoice");
+  const preferred = select.dataset.loaded
+    ? select.value
+    : prefs.speechVoice || "";
+  $("systemVoiceLabel").textContent = zh ? "系统朗读音色" : "System voice";
+  $("previewSystemVoice").textContent = zh ? "试听" : "Preview";
+  $("stopSystemVoice").textContent = zh ? "停止试听" : "Stop preview";
+  $("refreshSystemVoices").textContent = zh ? "刷新音色" : "Refresh voices";
+  $("systemVoiceHint").textContent = zh
+    ? "仅使用本机已安装音色。可在 macOS 系统设置下载更多音色；温柔程度请试听选择。不同语言会自动匹配，未安装的选择会回退。"
+    : "Installed voices only. Download more in macOS Settings and preview to choose. Other languages use a matching voice; missing voices fall back automatically.";
+  try {
+    const voices = await anydive.invoke("systemVoices", { refresh });
+    if (token !== systemVoicesGeneration) return;
+    select.replaceChildren(
+      new Option(zh ? "自动（按回复语言）" : "Automatic (reply language)", ""),
+    );
+    for (const voice of voices)
+      select.add(new Option(voice.name + " · " + voice.locale, voice.name));
+    // Preserve a preference if its voice was removed; runtime falls back.
+    if (preferred && !voices.some((voice) => voice.name === preferred))
+      select.add(
+        new Option(
+          preferred +
+            (zh ? "（未安装，自动回退）" : " (missing; automatic fallback)"),
+          preferred,
+        ),
+      );
+    select.value = preferred;
+    select.dataset.loaded = "true";
+  } catch (error) {
+    if (token === systemVoicesGeneration)
+      $("systemVoiceHint").textContent = String(error.message || error);
+  }
+}
+$("previewSystemVoice").onclick = async () => {
+  const button = $("previewSystemVoice");
+  button.disabled = true;
+  try {
+    await anydive.invoke("previewVoice", {
+      voice: $("speechVoice").value,
+      rate: Number($("speechRate").value),
+    });
+  } catch (error) {
+    $("systemVoiceHint").textContent = String(error.message || error);
+  } finally {
+    button.disabled = false;
+  }
+};
+$("stopSystemVoice").onclick = () =>
+  void anydive.invoke("previewVoice", { stop: true }).catch(() => {});
+$("refreshSystemVoices").onclick = () => void loadSystemVoices(true);
 function directKeyMatchesBase() {
   try {
     return (
@@ -1665,6 +1725,9 @@ window.addEventListener("focus", () => {
   }
 });
 function closeSettings() {
+  systemVoicesGeneration++;
+  if (prefs.platform === "darwin")
+    void anydive.invoke("previewVoice", { stop: true }).catch(() => {});
   stopVoiceprintCapture();
   generation++;
   $("settings").hidden = true;
@@ -1695,6 +1758,7 @@ async function openSettings(
 ) {
   anydive.send("stop", "settings");
   prefs = saved || (await anydive.invoke("settings"));
+  delete $("speechVoice").dataset.loaded;
   tested.clear();
   first = !prefs.onboarded;
   $("tabHistory").hidden = !["darwin", "win32"].includes(prefs.platform);
@@ -2055,6 +2119,7 @@ async function save(listen) {
         appleOnline: $("appleOnline").checked,
         appleLocale: appleSpeech() ? $("voiceChoice").value : prefs.appleLocale,
         speechRate: Number($("speechRate").value),
+        speechVoice: $("speechVoice").value,
         pilotKey: isOtherVision() ? $("pilotKey").value.trim() : "",
         customPilotVoice: customSpeech() ? customSpeechSelection() : null,
         customPilotKey: customSpeech() ? $("customPilotKey").value.trim() : "",

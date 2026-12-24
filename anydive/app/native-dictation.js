@@ -216,6 +216,11 @@ class NativeDictation {
     const part = this.parts.find((p) => !p.done);
     if (!part) return this.flush();
     if (!part.started) {
+      // Optional recognition hints, never a command or an action authority.
+      // Older native adapters may not support them; audio must still start.
+      try {
+        this.speech.setContext?.(this.cb.context?.() || []);
+      } catch {}
       this.speech.begin(part.id);
       part.started = true;
       part.timer = setTimeout(

@@ -65,6 +65,8 @@ contextBridge.exposeInMainWorld("anydive", {
               "voiceprintStatus",
               "voiceprintEnroll",
               "voiceprintReset",
+              "systemVoices",
+              "previewVoice",
             ]
           : []),
         "pointerMode",

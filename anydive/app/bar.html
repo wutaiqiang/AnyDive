@@ -643,6 +643,24 @@
                   <option value="2">2×</option>
                 </select></label
               >
+              <div id="systemVoiceRow" hidden>
+                <label class="row"
+                  ><span id="systemVoiceLabel">System voice</span>
+                  <select id="speechVoice">
+                    <option value="">Automatic</option>
+                  </select>
+                </label>
+                <div class="row">
+                  <button type="button" id="previewSystemVoice">Preview</button>
+                  <button type="button" id="stopSystemVoice">
+                    Stop preview
+                  </button>
+                  <button type="button" id="refreshSystemVoices">
+                    Refresh voices
+                  </button>
+                </div>
+                <p id="systemVoiceHint"></p>
+              </div>
             </details>
           </div>
           <div id="cloudVoice" hidden>

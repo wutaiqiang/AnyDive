@@ -73,6 +73,22 @@ test("quiet speech starts at the shared threshold but protected playback keeps i
   assert.equal(protectedCall.begins.length, 1);
 });
 
+test("Apple context hints are applied before begin without making them mandatory", async (t) => {
+  const f = fixture(t);
+  f.adapter.cb.context = () => ["微信", "小明"];
+  f.speech.setContext = (terms) => f.sent.push(["context", ...terms]);
+  await f.feed(2, 0.9);
+  assert.deepEqual(f.sent[0], ["context", "微信", "小明"]);
+  assert.equal(f.sent[1][0], "begin");
+  const older = fixture(t);
+  older.speech.setContext = () => {
+    throw Error("Unavailable");
+  };
+  await older.feed(2, 0.9);
+  assert(older.sent.some(([type]) => type === "begin"));
+  assert.deepEqual(older.errors, []);
+});
+
 test("native partial captions replace revisions; only the final sentence submits once", async (t) => {
   const f = fixture(t);
   await f.feed(4, 0.9);

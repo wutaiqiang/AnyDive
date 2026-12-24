@@ -44,6 +44,7 @@ const narrator = new (require("./narrator").Narrator)(
     ? (audio, signal) => playback.play(audio, signal)
     : undefined,
 );
+narrator.voicePreference = () => config.speechVoice || "";
 const fs = require("node:fs");
 const path = require("node:path");
 const { applyEnvironment, useExistingStorage } = require("./compatibility");
@@ -952,6 +953,7 @@ function prewarmVoice() {
   if (now - voiceWarmAt < 5000) return;
   voiceWarmAt = now;
   void warmVad();
+  if (mac) void narrator.availableVoices().catch(() => {});
   if (!config.appleSpeech) return;
   try {
     const locale = config.appleLocale || "auto";
@@ -1070,8 +1072,8 @@ function cancelReplyStream(token) {
   current.turn.cancel();
   if (current.generation === replyGeneration) replySpeaking = false;
 }
-// VAD is only a candidate. Stop without waiting for final ASR once the owner
-// and echo gates admit it; the timer alone is not an end-to-end latency claim.
+// VAD/identity alone cannot distinguish "keep going" from "stop". Recheck
+// the newest partial after identity warms; never stop on an empty onset.
 let bargeTimer = 0;
 function cancelBargeIn() {
   clearTimeout(bargeTimer);
@@ -1082,11 +1084,16 @@ function armBargeIn() {
   bargeTimer = setTimeout(() => {
     bargeTimer = 0;
     if (!speechTurn.speaking) return;
+    const text = speechTurn.candidate?.text;
+    if (!text) return;
+    if (speechTurn.candidate.question !== (questions.pending || null)) return;
     const owner = ownerGate().sync();
-    if (!micDecision("", owner, "interrupt").accept) return;
-    resetGesture();
-    cancelReplyStream();
-    speechTurn.stop();
+    if (!micDecision(text, owner, "interrupt").accept) return;
+    speechTurn.caption(text, { question: questions.pending });
+    if (!speechTurn.speaking) {
+      resetGesture();
+      cancelReplyStream();
+    }
   }, BUDGETS.bargeInMs);
 }
 function readReply(text) {
@@ -2656,6 +2663,7 @@ function settings() {
     appleOnline: mac && config.appleOnline === true,
     appleLocale: config.appleLocale || "auto",
     speechRate: require("./mac-narration").speechRate(config.speechRate ?? 1),
+    speechVoice: config.speechVoice || "",
     earlyVoice: mac && config.earlyVoice !== false,
     version: app.getVersion(),
     selectedWindow: scope?.target?.name || "",
@@ -3001,6 +3009,54 @@ ipcMain.handle("openDictationSettings", async (event) => {
   checkBar(event);
   if (!mac) throw Error("Unavailable");
   return openDictationSettings();
+});
+ipcMain.handle("systemVoices", async (event, value = {}) => {
+  checkBarSender(event);
+  if (!mac) throw Error("Unavailable");
+  if (value.refresh === true) narrator.voicesAt = 0;
+  return narrator.availableVoices();
+});
+let voicePreview = null;
+ipcMain.handle("previewVoice", async (event, value = {}) => {
+  checkBarSender(event);
+  if (!mac) throw Error("Unavailable");
+  if (value.stop === true) {
+    if (voicePreview && speechTurn.current === voicePreview) speechTurn.stop();
+    voicePreview = null;
+    return;
+  }
+  if (busy || questions.pending || speechTurn.speaking)
+    throw Error("Finish the current speech before previewing a voice.");
+  const voices = await narrator.availableVoices();
+  if (busy || questions.pending || speechTurn.speaking)
+    throw Error("Finish the current speech before previewing a voice.");
+  const name = require("./mac-narration").voiceName(value.voice);
+  const voice = name
+    ? voices.find((item) => item.name === name)
+    : require("./mac-narration").selectVoice(
+        voices,
+        config.appleLocale && config.appleLocale !== "auto"
+          ? config.appleLocale
+          : /^zh/u.test(config.language || locale)
+            ? "zh-CN"
+            : "en-US",
+      );
+  if (!voice) throw Error("No installed system voice matches this reply.");
+  const sample = /^zh/u.test(voice.locale)
+    ? "你好，我在这里。你可以慢慢说，我们一步一步来。"
+    : "Hello. Take your time. We can work through this together.";
+  const reading = speechTurn.say(
+    sample,
+    require("./mac-narration").speechRate(value.rate ?? config.speechRate ?? 1),
+    voice.locale,
+    voice.name,
+  );
+  const run = (voicePreview = speechTurn.current);
+  try {
+    await reading;
+  } finally {
+    if (voicePreview === run) voicePreview = null;
+  }
 });
 ipcMain.handle("voiceprintStatus", (event) => {
   checkBarSender(event);
@@ -5208,6 +5264,10 @@ ipcMain.handle("save", (event, prefs) => {
         : config.appleOnline === true;
   }
   if (supportsPilot) {
+    if (mac)
+      next.speechVoice = require("./mac-narration").voiceName(
+        prefs.speechVoice ?? config.speechVoice ?? "",
+      );
     next.appleLocale = ["zh-CN", "zh-TW", "zh-HK", "en-US", "auto"].includes(
       prefs.appleLocale,
     )
@@ -5659,6 +5719,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       return;
     }
     let turn = 0;
+    let utteranceQuestion;
     let captionRecorded = false;
     const model = custom?.model || speech.speechModel;
     const canOpen = () =>
@@ -5741,6 +5802,11 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     // Pilot only prepares the screen and connection at voice onset. All
     // launches go through the same screenshot-driven task as typed commands.
     const callbacks = {
+      context: () =>
+        require("./asr-context").asrContext({
+          ownerName: config.ownerName,
+          options: questions.pending?.options,
+        }),
       speechThreshold: () =>
         speechTurn.protected || mediaPlaying() ? 0.6 : 0.5,
       onsetFrames: () => (speechTurn.protected ? 4 : 2),
@@ -5778,9 +5844,12 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         client.pilot?.abortPreview();
         if (first) {
           turn++;
+          utteranceQuestion = questions.pending || null;
           captionRecorded = false;
           ownerGate().beginUtterance(preRollMs);
           speechTurn.begin();
+          if (speechTurn.candidate)
+            speechTurn.candidate.question = utteranceQuestion;
           noteMedia();
           // Lower speaker playback while the owner talks over it so the
           // microphone hears the command; restored when the utterance ends.
@@ -5875,17 +5944,39 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         ui("level", p);
       },
       caption(text) {
+        if (client !== live || !voice) return;
+        if (
+          questions.pending &&
+          utteranceQuestion !== undefined &&
+          questions.pending !== utteranceQuestion
+        )
+          return;
         duck.touch();
+        if (speechTurn.protected && !speechTurn.candidate) {
+          speechTurn.begin();
+          if (speechTurn.candidate)
+            speechTurn.candidate.question = questions.pending || null;
+        }
+        if (speechTurn.candidate) speechTurn.candidate.text = text;
         ownerGate().start();
         const owner = ownerGate().sync();
         if (!micDecision(text, owner).accept) {
           client.pilot?.abortPreview();
           client.pilot?.clearSpeechFrame();
-          speechTurn.candidate = null;
+          // Keep the echo reference while identity is still warming. This
+          // partial may be re-admitted, but can never stop speech by itself.
           ui("caption", { text: "", final: false });
           return;
         }
-        if (client === live && speechTurn.caption(text)) {
+        const wasSpeaking = speechTurn.speaking;
+        const accepted = speechTurn.caption(text, {
+          question: questions.pending,
+        });
+        if (wasSpeaking && !speechTurn.speaking) {
+          resetGesture();
+          cancelReplyStream();
+        }
+        if (accepted) {
           if (!captionRecorded) {
             captionRecorded = true;
             diagnose("voice-caption", {
@@ -5916,10 +6007,22 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           epoch !== token
         )
           return;
+        if (
+          questions.pending &&
+          utteranceQuestion !== undefined &&
+          questions.pending !== utteranceQuestion
+        ) {
+          speechTurn.candidate = null;
+          return ui("caption", { text: "", final: false });
+        }
         // Even when other voices are admitted, keep identifying who is
         // speaking so each participant has their own goal and context.
         const speaker = speakerDirectory.identify(owner);
-        const gate = micDecision(text, owner);
+        const gate = micDecision(
+          text,
+          owner,
+          speechTurn.candidate ? "interrupt" : undefined,
+        );
         void harness
           ?.publish?.(
             "audio.gate",
@@ -5968,7 +6071,12 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         // A filler word ("嗯", "OK", "然后", "而且") is not a new goal and
         // must not interrupt the task or stop TTS. Pending questions still
         // accept short answers such as "好".
-        if (!questions.pending && filler(text)) {
+        if (
+          !questions.pending &&
+          (filler(text) ||
+            ((speechTurn.speaking || speechTurn.candidate) &&
+              require("./speech-turn").speechFeedback(text)))
+        ) {
           client.pilot?.abortPreview();
           client.pilot?.clearSpeechFrame();
           speechTurn.candidate = null;
@@ -5990,10 +6098,15 @@ ipcMain.handle("voice", async (_, automatic = false) => {
             score: owner.score,
             reason: owner.reason,
           });
-        if (!speechTurn.final(text)) {
+        const wasSpeaking = speechTurn.speaking;
+        if (!speechTurn.final(text, { question: questions.pending })) {
           client.pilot?.abortPreview();
           client.pilot?.clearSpeechFrame();
           return ui("caption", { text: "", final: false });
+        }
+        if (wasSpeaking && !speechTurn.speaking) {
+          resetGesture();
+          cancelReplyStream();
         }
         if (!questions.pending) {
           const voiceTurn = voiceTurnGate.accept(text);

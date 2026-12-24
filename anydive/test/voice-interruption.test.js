@@ -123,6 +123,14 @@ function desktop(t, { probability = 0.9 } = {}) {
         tray = { setToolTip() {}, setContextMenu() {} };
       },
       setBusy(value) { busy = value; },
+      sender() { return { sender: bar.webContents, senderFrame: bar.webContents.mainFrame }; },
+      question(value) { return questions.ask(value); },
+      cancelQuestion() { questions.cancel(); },
+      pendingQuestion() { return questions.pending; },
+      stubSystemVoices(say) {
+        narrator.availableVoices = async () => [{ name: "Tingting", locale: "zh-CN" }, { name: "Samantha", locale: "en-US" }];
+        narrator.say = async (text, rate, options) => say({ text, rate, options });
+      },
       setBleed(value) {
         bleed.measure = () => ({ bleed: value, score: value ? 1 : 0, playing: value });
         systemAudio = value ? { running: true, now: () => 0 } : null;
@@ -331,7 +339,7 @@ test("video sound heard through the speakers is not executed as a command", asyn
   assert.deepEqual(f.calls, ["interrupt", ["ask", "暂停视频"]]);
 });
 
-test("a confirmed owner stops narration after a short VAD confirmation", async (t) => {
+test("owner onset alone keeps narration, an admitted meaningful partial interrupts", async (t) => {
   const f = desktop(t);
   await f.voice();
   const cb = f.harness.callbacks();
@@ -341,6 +349,12 @@ test("a confirmed owner stops narration after a short VAD confirmation", async (
   assert.equal(f.harness.speaking(), true);
   cb.begin({ first: true });
   await new Promise((resolve) => setTimeout(resolve, 170));
+  assert.equal(
+    f.harness.speaking(),
+    true,
+    "identity without semantics is not a stop command",
+  );
+  cb.caption("选第二个");
   assert.equal(f.harness.speaking(), false);
   assert.equal(f.harness.state().voice, true);
 });
@@ -475,4 +489,80 @@ test("main admits stable VLM choices only for current conversational questions",
     "B",
     "a pending conversational choice may arm gestures",
   );
+});
+
+test("owner feedback keeps streaming narration and does not submit a replacement goal", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const cb = f.harness.callbacks();
+  f.harness.setOwner({ known: true, owner: true, score: 0.9 });
+  for (const text of ["嗯", "对", "继续说", "你接着讲", "go on"]) {
+    f.harness.setSpeaking(true);
+    cb.begin({ first: true });
+    cb.caption(text);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(f.harness.speaking(), true, text);
+    await cb.final(text, {});
+    assert.equal(f.harness.speaking(), true, text + " final");
+  }
+  assert(!f.calls.some((call) => call === "interrupt" || Array.isArray(call)));
+});
+
+test("a partial waiting for owner identity can interrupt later but a feedback partial cannot", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const cb = f.harness.callbacks();
+  f.harness.setSpeaking(true);
+  f.harness.setOwner({ known: false, owner: true, score: 0, reason: "short" });
+  cb.begin({ first: true });
+  cb.caption("选第二个");
+  assert.equal(f.harness.speaking(), true);
+  f.harness.setOwner({ known: true, owner: true, score: 0.9 });
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(f.harness.speaking(), false);
+});
+
+test("installed voice list and preview are sender-gated and never interrupt active speech", async (t) => {
+  const f = desktop(t);
+  const spoken = [];
+  f.harness.stubSystemVoices((row) => spoken.push(row));
+  const sender = f.harness.sender();
+  assert.equal((await f.handlers.get("systemVoices")(sender)).length, 2);
+  await assert.rejects(f.handlers.get("systemVoices")({}), /Unavailable/);
+  await f.handlers.get("previewVoice")(sender, { voice: "Tingting", rate: 1 });
+  assert.equal(spoken[0].options.voice, "Tingting");
+  assert.match(spoken[0].text, /你好/);
+  await assert.rejects(
+    f.handlers.get("previewVoice")(sender, { voice: "not-installed" }),
+    /No installed/,
+  );
+  f.harness.setSpeaking(true);
+  await assert.rejects(
+    f.handlers.get("previewVoice")(sender, { voice: "Samantha" }),
+    /Finish the current/,
+  );
+  await f.handlers.get("previewVoice")(sender, { stop: true });
+  assert.equal(
+    f.harness.speaking(),
+    true,
+    "stop preview must not stop another producer",
+  );
+});
+
+test("an utterance begun before a new question cannot silently answer that new question", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  f.harness.setOwner({ known: true, owner: true, score: 0.9 });
+  f.harness.setSpeaking(true);
+  const cb = f.harness.callbacks();
+  cb.begin({ first: true });
+  const waiting = f.harness
+    .question({ question: "继续吗？", options: ["好的", "取消"] })
+    .catch(() => {});
+  cb.caption("好的");
+  await cb.final("好的", {});
+  assert.equal(f.harness.speaking(), true);
+  assert(f.harness.pendingQuestion());
+  f.harness.cancelQuestion();
+  await waiting;
 });

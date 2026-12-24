@@ -23,7 +23,15 @@ function narrationLanguage(text, preferred = "auto") {
   return locale;
 }
 
-function selectVoice(voices, locale) {
+function voiceName(value) {
+  return typeof value === "string" &&
+    value.trim().length <= 160 &&
+    !/[\p{Cc}]/u.test(value)
+    ? value.trim()
+    : "";
+}
+
+function selectVoice(voices, locale, preferred = "") {
   const language = locale.split("-")[0];
   const match = voices.filter((voice) => {
     if (voice.locale === locale) return true;
@@ -41,7 +49,10 @@ function selectVoice(voices, locale) {
         ? 10
         : 0) +
     (/^(Tingting|Meijia|Sinji|Samantha)(?:\s|$)/.test(voice.name) ? 5 : 0);
-  return match.sort((a, b) => score(b) - score(a))[0];
+  return (
+    match.find((voice) => voice.name === voiceName(preferred)) ||
+    match.sort((a, b) => score(b) - score(a))[0]
+  );
 }
 
 function listVoices(signal, spawn = require("node:child_process").spawn) {
@@ -106,7 +117,7 @@ function boundary(text, i) {
 function takeChunk(text, first = true, complete = true) {
   if (typeof text !== "string" || !text) return null;
   const limit = first ? 100 : 180;
-  const min = first ? 6 : 24;
+  const min = first ? (/^\s*\p{Script=Han}/u.test(text) ? 2 : 6) : 24;
   let end = 0;
   for (let i = min; i < text.length && i < limit; i++) {
     if (!boundary(text, i)) continue;
@@ -261,5 +272,6 @@ module.exports = {
   parseVoices,
   narrationLanguage,
   selectVoice,
+  voiceName,
   listVoices,
 };

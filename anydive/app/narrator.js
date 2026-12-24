@@ -128,21 +128,51 @@ class Narrator {
       if (this.synthesis === controller) this.synthesis = null;
     }
   }
-  async voiceFor(signal, language, options) {
-    const { selectVoice, listVoices } = require("./mac-narration");
-    if (!this.voices || Date.now() - this.voicesAt > 600000) {
-      try {
-        const voices = await listVoices(signal, this.spawn);
-        signal.throwIfAborted();
-        if (voices.length || !this.voices) this.voices = voices;
-      } catch (error) {
-        // A transient discovery failure must not silence a reply while a
-        // previously discovered voice list is still available.
-        if (signal.aborted || !this.voices) throw error;
-      }
-      this.voicesAt = Date.now();
+  async availableVoices(signal = new AbortController().signal) {
+    signal.throwIfAborted();
+    if (this.voices && Date.now() - this.voicesAt < 600000) return this.voices;
+    // Discovery is shared by settings, warm-up and narration, not by a turn's
+    // lifetime. Cancelling one speaker must not cancel another caller's list.
+    if (!this.voiceDiscovery) {
+      this.voiceDiscovery = require("./mac-narration")
+        .listVoices(new AbortController().signal, this.spawn)
+        .then((voices) => {
+          if (voices.length || !this.voices) this.voices = voices;
+          this.voicesAt = Date.now();
+          return this.voices;
+        })
+        .catch((error) => {
+          if (this.voices) {
+            this.voicesAt = Date.now();
+            return this.voices;
+          }
+          throw error;
+        })
+        .finally(() => {
+          this.voiceDiscovery = null;
+        });
     }
-    const voice = selectVoice(this.voices, language);
+    let aborted;
+    const cancelled = new Promise((_, reject) => {
+      aborted = () => reject(signal.reason);
+      signal.addEventListener("abort", aborted, { once: true });
+    });
+    try {
+      const voices = await Promise.race([this.voiceDiscovery, cancelled]);
+      signal.throwIfAborted();
+      return voices;
+    } finally {
+      signal.removeEventListener("abort", aborted);
+    }
+  }
+  async voiceFor(signal, language, options) {
+    const { selectVoice } = require("./mac-narration");
+    const voices = await this.availableVoices(signal);
+    const voice = selectVoice(
+      voices,
+      language,
+      options?.voice ?? this.voicePreference?.(),
+    );
     options?.onVoice?.({
       locale: voice?.locale || language,
       supported: !!voice,

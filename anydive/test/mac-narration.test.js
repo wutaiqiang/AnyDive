@@ -177,6 +177,53 @@ test("Chinese narration chooses an installed Mandarin voice even when macOS defa
   );
 });
 
+test("selected installed voice is honored only for a compatible reply language", async () => {
+  const voices = parseVoices(installedVoices);
+  assert.equal(selectVoice(voices, "zh-CN", "Tingting").name, "Tingting");
+  assert.equal(
+    selectVoice(voices, "zh-CN", "Samantha").name,
+    "Tingting (Enhanced)",
+  );
+  assert.equal(
+    selectVoice(voices, "zh-CN", "Sinji").name,
+    "Tingting (Enhanced)",
+  );
+  assert.equal(
+    selectVoice(voices, "zh-CN", "removed voice").name,
+    "Tingting (Enhanced)",
+  );
+  assert.equal(require("../app/mac-narration").voiceName("evil\nvoice"), "");
+  const f = fixture();
+  const narrator = new Narrator(f.spawn, "darwin", async () => {});
+  narrator.voicePreference = () => "Tingting";
+  await narrator.say("你好，我们开始。", 1);
+  assert.equal(f.calls.at(-1).args[1], "Tingting");
+  const streamed = narrator.sayStream(1);
+  streamed.push("好的。后面我们再继续。");
+  await streamed.end();
+  assert.equal(f.calls.at(-1).args[1], "Tingting");
+});
+
+test("warm-up and voice selection share one discovery without sharing cancellation", async () => {
+  const f = fixture();
+  const narrator = new Narrator(f.spawn, "darwin", async () => {});
+  const controller = new AbortController();
+  const warm = narrator.availableVoices();
+  const cancelled = narrator.availableVoices(controller.signal);
+  controller.abort();
+  await assert.rejects(cancelled);
+  assert.equal((await warm).length, 6);
+  assert.equal(f.calls.length, 1);
+});
+
+test("a complete short Chinese opening sentence can stream without waiting for a longer block", () => {
+  assert.deepEqual(takeChunk("好的。", true, false), {
+    chunk: "好的。",
+    rest: "",
+  });
+  assert.equal(takeChunk("你好", true, false), null);
+});
+
 test("long mixed replies keep one Chinese voice across chunks and refresh voice discovery", async () => {
   const f = fixture();
   const reports = [];
@@ -227,8 +274,14 @@ test("interrupting while voices are being discovered cannot start stale playback
   narrator.stop();
   await reading;
   assert.equal(f.calls.length, 1);
-  assert.equal(f.calls[0].killed, true);
+  assert.equal(
+    f.calls[0].killed,
+    undefined,
+    "shared discovery survives a cancelled speaker",
+  );
   assert.equal(narrator.speaking, false);
+  assert.equal((await narrator.availableVoices()).length, 6);
+  assert.equal(f.calls.length, 1, "warm-up result is reused");
 });
 
 test("system narration starts with a short opening chunk and bounds later chunks", () => {
