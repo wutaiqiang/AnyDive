@@ -141,10 +141,14 @@ class Transport {
           const reason = e.error || e.response?.error || e;
           return end(rejected(reason.code || "response_failed", reason.param));
         }
-        if (e.type === "response.incomplete")
-          return end(
-            rejected("incomplete", e.response?.incomplete_details?.reason),
+        if (e.type === "response.incomplete") {
+          const failure = rejected(
+            "incomplete",
+            e.response?.incomplete_details?.reason,
           );
+          failure.response = e.response;
+          return end(failure);
+        }
         if (e.type === "response.cancelled") return end(rejected("cancelled"));
         if (e.type?.endsWith(".delta") && !first) {
           times.first = performance.now() - start;
@@ -182,7 +186,7 @@ class Transport {
           });
           const lines = partial.split("\n").length;
           if (lines > 1 && e.delta.includes("\n"))
-            status("Generating actions · {count}", { count: lines - 1 });
+            status?.("Generating actions · {count}", { count: lines - 1 });
           if (id && item?.id && item.call_id && e.delta.includes("\n")) {
             try {
               stream?.feed(item.call_id, partial);
@@ -231,35 +235,90 @@ class Transport {
       }
     });
   }
+  requestOptions(base, times = {}) {
+    const options = {
+      ...base,
+      ...((times.taskId || times.cache) && {
+        prompt_cache_key: this.cacheKey,
+      }),
+      tools: [
+        this.wrapped
+          ? { type: "function", ...desktopFunction }
+          : this.grammar
+            ? tool
+            : { ...tool, format: { type: "text" } },
+        ...(base.allowQuestions
+          ? [{ type: "function", ...questions.tool, strict: true }]
+          : []),
+        ...(base.allowAssistant
+          ? [{ type: "function", ...assistantFunction }]
+          : []),
+      ],
+    };
+    delete options.allowQuestions;
+    delete options.allowAssistant;
+    if (base.tool_choice === "none") {
+      delete options.tools;
+      delete options.parallel_tool_calls;
+    }
+    return options;
+  }
+  // Warm the Responses prompt cache with the exact instructions, tools and
+  // checkpoint preface the next task will send, capped to a single output
+  // token. It never advances the interactive response chain.
+  async prefill(base, checkpoint, signal, times = {}) {
+    const start = performance.now();
+    const timeout = AbortSignal.any([signal, AbortSignal.timeout(90000)]);
+    const options = this.requestOptions(base, { cache: true });
+    const body = {
+      ...options,
+      input: checkpoint(),
+      max_output_tokens: 16,
+    };
+    if (!this.http) {
+      try {
+        await this.connect(timeout);
+        timeout.throwIfAborted();
+        times.connect = performance.now() - start;
+        times.transport = "WS";
+        const result = await this.exchange(body, timeout, times, () => {});
+        times.network = times.response = performance.now() - start;
+        return { status: result?.status, usage: result?.usage };
+      } catch (error) {
+        if (error?.code === "incomplete") {
+          times.network = times.response = performance.now() - start;
+          return {
+            status: "incomplete",
+            usage: error.response?.usage,
+          };
+        }
+        signal.throwIfAborted();
+      }
+    }
+    times.transport = "HTTPS";
+    const payload = JSON.stringify({ ...body, stream: false });
+    times.bytes = Buffer.byteLength(payload);
+    const response = await this.request(url, {
+      method: "POST",
+      redirect: "error",
+      headers: { ...auth(this.key), "Content-Type": "application/json" },
+      body: payload,
+      signal: timeout,
+    });
+    times.headers = performance.now() - start;
+    times.received?.();
+    const json = await response.json();
+    if (!response.ok) throw rejected(response.status, json?.error?.param);
+    times.network = times.response = performance.now() - start;
+    return { status: json?.status, usage: json?.usage };
+  }
   async send(base, input, checkpoint, signal, times, status, stream, hooks) {
     const start = performance.now();
     const timeout = AbortSignal.any([signal, AbortSignal.timeout(90000)]);
     for (let i = 0; i < 4; i++) {
       timeout.throwIfAborted();
       times.attempts = (times.attempts || 0) + 1;
-      const options = {
-        ...base,
-        ...(times.taskId && { prompt_cache_key: this.cacheKey }),
-        tools: [
-          this.wrapped
-            ? { type: "function", ...desktopFunction }
-            : this.grammar
-              ? tool
-              : { ...tool, format: { type: "text" } },
-          ...(base.allowQuestions
-            ? [{ type: "function", ...questions.tool, strict: true }]
-            : []),
-          ...(base.allowAssistant
-            ? [{ type: "function", ...assistantFunction }]
-            : []),
-        ],
-      };
-      delete options.allowQuestions;
-      delete options.allowAssistant;
-      if (base.tool_choice === "none") {
-        delete options.tools;
-        delete options.parallel_tool_calls;
-      }
+      const options = this.requestOptions(base, times);
       try {
         let result;
         if (!this.http) {

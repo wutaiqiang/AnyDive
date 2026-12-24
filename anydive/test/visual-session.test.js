@@ -140,6 +140,20 @@ test("macOS click hints reach both paths before click three and never block inpu
   );
   assert.doesNotMatch(JSON.stringify(t.saved), /mock-|128,970/);
 });
+test("a plan that keeps sending input without visible change pauses", async () => {
+  const t = setup(
+    "click 100,100",
+    "click 300,300",
+    "click 500,500",
+    "click 700,700",
+    "click 900,900",
+  );
+  await t.pilot.ask("do it");
+  assert.deepEqual(t.errors, []);
+  assert(t.pilot.pending);
+  assert.equal(t.actions.length, 4);
+  assert.match(t.messages[0], /No visible progress/);
+});
 test("streamed move plus implicit click uses actual landing and preserves prefix", async () => {
   const t = setup(
     "click 128,967",

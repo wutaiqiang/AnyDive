@@ -62,15 +62,6 @@ function batchGuard() {
         entry.view &&
         view.length === entry.view.length &&
         diffScore(view, entry.view) < 1.5);
-    // Retyping a search field or repeating a multi-step batch can produce a
-    // different text payload every round. Treat nearby clicks on a similar
-    // screen as the same attempt, even when the typed text changes.
-    const similarScreen = (entry) =>
-      entry.digest === digest ||
-      (view &&
-        entry.view &&
-        view.length === entry.view.length &&
-        diffScore(view, entry.view) < 8);
     const remember = (entry) => {
       history.push(entry);
       if (history.length > 8) history.shift();
@@ -101,33 +92,12 @@ function batchGuard() {
       });
       return result;
     }
-    // A click plus typing/observe that returns to the same control without a
-    // meaningful screen change is a blind retry. Changing the typed spelling
-    // does not make it a new attempt.
-    if (next.length > 1 && click) {
-      const near = history.filter(
-        (entry) => nearClick(entry.click, click) && similarScreen(entry),
-      );
-      if (near.length >= 2) return { pause: true, nearby: true };
-      if (near.length === 1) {
-        remember({ keys: next, digest, view, repeats: 0, click });
-        return { replan: true, nearby: true };
-      }
-    }
-    // A single click that keeps landing near the same spot across batches is
-    // also a loop, even when the screen (for example a playing video) moves.
-    const single = !!view && next.length === 1 && next[0].action === "click";
-    if (single && next[0].x !== undefined) {
-      const near = history.filter(
-        (entry) =>
-          entry.keys.length === 1 &&
-          entry.keys[0].action === "click" &&
-          entry.keys[0].x !== undefined &&
-          nearClick(
-            { x: entry.keys[0].x, y: entry.keys[0].y },
-            { x: next[0].x, y: next[0].y },
-          ),
-      );
+    // The same target clicked again in a later batch: the screen may have
+    // changed in between (a search field opened, text was typed), so pixel
+    // similarity is not enough. Count nearby clicks across the recent
+    // batches and stop retrying one control, whatever else the batch says.
+    if (view && click) {
+      const near = history.filter((entry) => nearClick(entry.click, click));
       if (near.length >= 2) return { pause: true, nearby: true };
       if (near.length === 1) {
         remember({ keys: next, digest, view, repeats: 0, click });

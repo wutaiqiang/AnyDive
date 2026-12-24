@@ -242,6 +242,7 @@ const { SystemAudio } = require("./system-audio");
 const { BleedDetector, rms, samples } = require("./bleed");
 const { HarnessBus } = require("./harness/bus");
 const { ScreenDigest } = require("./harness/screen-digest");
+const { ScreenSemantic } = require("./harness/screen-semantic");
 const { WebDigest } = require("./harness/web-digest");
 const {
   browserFor,
@@ -391,6 +392,8 @@ let systemAudioWatch = null;
 const bleed = new BleedDetector();
 const harness = new HarnessBus();
 const screenDigest = new ScreenDigest();
+let screenSemantic = null;
+let semanticAccessInstance = null;
 const webDigest = new WebDigest({
   fetchHtml: (url, options) => fetchWebHtml(url, options),
   maxAge: 45000,
@@ -493,11 +496,65 @@ function currentWebPage() {
   if (!browserFor("", bundlePath)) return null;
   return webDigest.latest({ maxAge: 60000 });
 }
-async function analyzeScreen(image) {
-  const result = await require("./pointing").readWords(image);
-  return result
-    ? { words: result.words, width: result.width, height: result.height }
-    : {};
+function semanticAccess() {
+  return (semanticAccessInstance ??= mac ? platformAccess() : null);
+}
+function activeAppName() {
+  if (!mac) return "";
+  const active = driver.active?.();
+  const pid = active && active !== process.pid ? active : previous;
+  const bundle = pid && pid !== process.pid ? driver.bundlePath?.(pid) : "";
+  return bundle ? path.basename(bundle, ".app") : "";
+}
+function screenSummary(controls, words) {
+  if (controls?.length)
+    return controls
+      .slice(0, 32)
+      .map(([role, label, x, y]) => `${role}: ${label} @${x},${y}`)
+      .join(" | ")
+      .slice(0, 1200);
+  if (!words?.length) return "";
+  return words
+    .slice(0, 80)
+    .map((word) => word.text)
+    .filter(Boolean)
+    .join(" ")
+    .slice(0, 1200);
+}
+async function analyzeScreen(image, { signal } = {}) {
+  let controls = [];
+  if (mac) {
+    try {
+      const snapshot = await semanticAccess()?.snapshot({ signal });
+      if (snapshot) {
+        controls = require("./controls/map")
+          .controlMap(snapshot, primary().bounds)
+          .slice(0, 48)
+          .map(({ role, name, x, y }) => [role, name, x, y]);
+      }
+    } catch {}
+  }
+  // AX labels already carry the active window's semantic control names
+  // (including Chinese). Only pay for pixel OCR when the AX tree is empty.
+  let words = null,
+    width,
+    height;
+  if (!controls.length) {
+    const result = await require("./pointing").readWords(image, signal);
+    if (result) {
+      words = result.words;
+      width = result.width;
+      height = result.height;
+    }
+  }
+  return {
+    controls,
+    words,
+    width,
+    height,
+    app: activeAppName(),
+    summary: screenSummary(controls, words),
+  };
 }
 const ui = (name, data) =>
   bar && !bar.isDestroyed() && bar.webContents.send("ui", name, data);
@@ -908,8 +965,13 @@ function armBargeIn() {
   clearTimeout(bargeTimer);
   bargeTimer = setTimeout(() => {
     bargeTimer = 0;
-    if (speechTurn.speaking && !speakerBleed() && !audioCaptions?.speaking)
-      speechTurn.stop();
+    if (!speechTurn.speaking || speakerBleed() || audioCaptions?.speaking)
+      return;
+    // A known non-owner voice (another person in the room) must not stop the
+    // reply. Before the voiceprint is ready this stays permissive so the
+    // owner's barge-in is immediate.
+    if (!mediaPlaying() && !ownerAllows()) return;
+    speechTurn.stop();
   }, 120);
 }
 function readReply(text) {
@@ -944,6 +1006,41 @@ const sharedCapture = () =>
     screen,
     capturer: desktopCapturer,
   }));
+// One resident semantic reader per listening session. It samples only while
+// the owner is idle and the screen is not already being driven by a task, so
+// it can warm the digest before the next instruction without competing with
+// live execution.
+function screenSemanticReader() {
+  return (screenSemantic ??= new ScreenSemantic({
+    digest: screenDigest,
+    active: () =>
+      mac &&
+      !!voice &&
+      !scoped() &&
+      !busy &&
+      !captions &&
+      !audioCaptions?.flowing &&
+      !questions.pending &&
+      !replySpeaking &&
+      !speechTurn.speaking &&
+      !dictation?.group &&
+      !live?.pilot?.run &&
+      !live?.pilot?.previewTurn &&
+      permissionState().screen === "ready",
+    grab: async (signal) => {
+      const capture = sharedCapture();
+      if (!capture.display) capture.select(1);
+      capture.fence();
+      const frame = await capture.frame(null, signal);
+      if (!frame?.images?.[0] || signal?.aborted) return null;
+      return {
+        image: frame.images[0],
+        description: { ...frame.meta, app: activeAppName() },
+      };
+    },
+    analyze: analyzeScreen,
+  }));
+}
 // The subtitle band of a video. ScreenCaptureKit crops it before encoding, so
 // no full screenshot is decoded for every sample.
 const captionRegion = { x: 0, y: 520, w: 1000, h: 460 };
@@ -3238,11 +3335,31 @@ function pilotEnvironment(prepare) {
       if (!image) return;
       screenDigest.update(image, description, {
         visualCenters: description.visualCenters,
-        ...(description.stage === "prefill" && { analyze: analyzeScreen }),
+        controls: description.controls,
+        ...(["prefill", "preview"].includes(description.stage) && {
+          analyze: analyzeScreen,
+        }),
       });
       scheduleWebPrewarm();
     },
-    screenDigest: () => screenDigest.get(),
+    screenDigest: () => {
+      const digest = screenDigest.get();
+      return digest?.analyzed ? digest : null;
+    },
+    localPreselect: (text) => {
+      const digest = screenDigest.get();
+      if (!digest?.analyzed) return null;
+      return require("./harness/screen-fast-path").preselectTarget(
+        text,
+        digest.controls,
+      );
+    },
+    screenSemantic: {
+      start: () => screenSemanticReader().start(),
+      stop: () => screenSemantic?.stop(),
+      pause: () => screenSemantic?.pause(),
+      resume: () => screenSemantic?.resume(),
+    },
     webDigest: () => currentWebPage(),
     ...(mac && {
       visualSession: true,
@@ -4631,6 +4748,16 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       caption(text) {
         if (audioCaptions?.echo(text)) return;
         ownerGate().start();
+        // A known different speaker must not stop the spoken reply or show
+        // up as a command caption. During playback the voiceprint is mixed
+        // with speaker audio and stays permissive.
+        if (!mediaPlaying() && !ownerAllows()) {
+          client.pilot?.abortPreview();
+          client.pilot?.clearSpeechFrame();
+          speechTurn.candidate = null;
+          ui("caption", { text: "", final: false });
+          return;
+        }
         if (client === live && speechTurn.caption(text)) {
           if (!captionRecorded) {
             captionRecorded = true;
@@ -5174,6 +5301,8 @@ function cleanup() {
   disposeVoiceWarmup();
   live?.close();
   live = null;
+  screenSemantic?.stop();
+  semanticAccessInstance?.close?.();
   stopCaptions();
   audioCaptions?.stop();
   audioCaptions = null;

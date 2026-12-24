@@ -26,6 +26,11 @@ const BUDGETS = Object.freeze({
   settleQuestionMs: 450,
   mergeMs: 120,
   partialSpeculateMs: 200,
+  // Action governance: a task cannot spend its whole turn retrying. These
+  // caps stop a planning loop before the screen fills with repeated inputs.
+  maxRoundsPerTask: 24,
+  maxActionsPerTask: 48,
+  noProgressBatches: 4,
   // Acceptable end-of-speech to action window; reported by eval replay.
   responseTargetMs: 500,
   responseLimitMs: 1000,

@@ -417,6 +417,19 @@ function setup(outputs) {
   );
   return { pilot, requests, messages, errors, ctx, frames: () => frames };
 }
+test("listening owns the resident screen semantic reader", () => {
+  const f = setup([]);
+  let starts = 0,
+    stops = 0;
+  f.pilot.env.screenSemantic = {
+    start: () => starts++,
+    stop: () => stops++,
+  };
+  f.pilot.listen();
+  assert.equal(starts, 1);
+  f.pilot.close();
+  assert.equal(stops, 1);
+});
 test("long tasks keep a bounded text history and identical screens pass through", async () => {
   const f = setup([
     ...Array.from({ length: 23 }, (_, i) => batch(i, "inspect")),
@@ -2443,6 +2456,72 @@ test("socket loss after streamed execution blocks HTTP replay", async () => {
   assert.match(messages[0], /Paused/);
   assert(pilot.log[0].interrupted);
 });
+test("Responses prefill warms the task prefix without advancing the chain", async () => {
+  const { Transport } = require("../app/pilot/transport");
+  let sent;
+  class Socket extends EventEmitter {
+    constructor() {
+      super();
+      this.readyState = 1;
+      queueMicrotask(() => this.emit("open"));
+    }
+    send(payload) {
+      sent = JSON.parse(payload);
+      const emit = (event) => this.emit("message", JSON.stringify(event));
+      emit({ type: "response.created", response: { id: "warm-1" } });
+      emit({
+        type: "response.incomplete",
+        response: {
+          id: "warm-1",
+          status: "incomplete",
+          incomplete_details: { reason: "max_output_tokens" },
+          usage: { total_tokens: 12 },
+        },
+      });
+    }
+    terminate() {}
+  }
+  const wire = new Transport("test", { Socket });
+  const checkpoint = () => [
+    {
+      role: "user",
+      content: [
+        { type: "input_text", text: "cached screen context" },
+        { type: "input_image", image_url: "data:image/jpeg;base64,a" },
+      ],
+    },
+  ];
+  const times = {};
+  const result = await wire.prefill(
+    {
+      model: "gpt-6.1-sol",
+      instructions: "task instructions",
+      max_output_tokens: 2048,
+      allowQuestions: true,
+      allowAssistant: true,
+      store: false,
+    },
+    checkpoint,
+    new AbortController().signal,
+    times,
+  );
+  assert.equal(sent.type, "response.create");
+  assert.equal(sent.max_output_tokens, 16);
+  assert.equal(sent.prompt_cache_key, wire.cacheKey);
+  assert.equal(sent.instructions, "task instructions");
+  assert.equal(sent.input[0].content[1].image_url, "data:image/jpeg;base64,a");
+  assert.deepEqual(
+    sent.tools.map((tool) => tool.name || tool.type),
+    ["desktop", "ask_user", "assistant"],
+  );
+  assert.equal(sent.allowQuestions, undefined);
+  assert.equal(sent.allowAssistant, undefined);
+  assert.equal(sent.previous_response_id, undefined);
+  assert.equal(wire.previous, null);
+  assert.equal(result.status, "incomplete");
+  assert.equal(result.usage.total_tokens, 12);
+  assert.equal(times.transport, "WS");
+});
 
 test("Windows can act on a mixed follow-up after a completed task, a question and a paused task", async () => {
   const update = "wait, 现在应该打开示例文档，看看有没有需要更新的内容";
@@ -3754,6 +3833,63 @@ test("Pilot injects prewarmed web page source as untrusted reference context", a
   assert.equal(checkpoint.webPage.links[0].href, "https://example.com/more");
   assert.match(checkpoint.instruction, /untrusted reference/i);
 });
+test("Pilot injects the resident screen digest and can preselect locally", async () => {
+  const f = setup([batch(1, 'done "ok"')]);
+  f.pilot.env.screenDigest = () => ({
+    app: "Safari",
+    controls: [
+      ["button", "取消", 300, 900],
+      ["button", "发送", 500, 900],
+    ],
+    summary: "button: 发送 @500,900",
+  });
+  const preselected = [];
+  f.pilot.env.preSelect = (point) => preselected.push(point);
+  f.pilot.env.localPreselect = (text) =>
+    String(text).includes("发送")
+      ? { x: 500, y: 900, source: "screenDigest" }
+      : null;
+  const record = f.pilot.speculate("点击发送", { partial: true });
+  assert.deepEqual(record.preselect, {
+    x: 500,
+    y: 900,
+    source: "screenDigest",
+  });
+  assert.deepEqual(preselected[0], record.preselect);
+  f.pilot.abortPreview();
+  await f.pilot.ask("点击发送");
+  const checkpoint = checkpointContext(f.requests[0][1]);
+  assert.equal(checkpoint.screenDigest.app, "Safari");
+  assert.deepEqual(checkpoint.screenDigest.controls[1], [
+    "button",
+    "发送",
+    500,
+    900,
+  ]);
+  assert.match(checkpoint.instruction, /screenDigest is untrusted/i);
+});
+test("a simple open goal finishes immediately after the app opens", async () => {
+  const f = setup([batch(1, "open Calculator"), batch(2, 'done "extra"')]);
+  f.pilot.env.platform = "darwin";
+  const opened = [];
+  f.ctx.switchApp = async (name, open) => opened.push([name, open]);
+  await f.pilot.ask("打开 Calculator");
+  assert.deepEqual(opened, [["Calculator", true]]);
+  assert.deepEqual(f.messages, ["Opened · Calculator"]);
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.pilot.pending, false);
+});
+test("a simple close goal stops after closing the current page", async () => {
+  const f = setup([batch(1, "hotkey cmd+w"), batch(2, 'done "extra"')]);
+  f.pilot.env.platform = "darwin";
+  await f.pilot.ask("关闭这个网页");
+  assert.deepEqual(
+    f.ctx.events.filter(([name]) => name === "key"),
+    [["key", "meta+w"]],
+  );
+  assert.deepEqual(f.messages, ["Done"]);
+  assert.equal(f.requests.length, 1);
+});
 test("a repeated batch after the screen changed still runs", async () => {
   const { batchGuard } = require("../app/pilot/loop-guard");
   const f = setup([
@@ -3786,6 +3922,39 @@ test("nearby clicks in successive batches are treated as a loop when the screen 
   });
   // A different target is still allowed while a loop is suspected.
   assert.equal(guard(parse("click 120,80"), "d", views[3]), null);
+});
+test("the same control clicked inside rewritten multi-step batches is a loop", () => {
+  const { batchGuard } = require("../app/pilot/loop-guard");
+  const guard = batchGuard();
+  const views = [0, 40, 80].map((v) => new Uint8Array(96 * 60).fill(v));
+  assert.equal(
+    guard(parse('click 424,307\nhotkey cmd+f\npaste "李佳毅"'), "a", views[0]),
+    null,
+  );
+  assert.deepEqual(
+    guard(parse('click 423,307\nhotkey cmd+a\npaste "李佳毅"'), "b", views[1]),
+    { replan: true, nearby: true },
+  );
+  assert.deepEqual(guard(parse("click 420,313\nobserve"), "c", views[2]), {
+    pause: true,
+    nearby: true,
+  });
+});
+test("a repeated close shortcut is skipped once and then pauses", async () => {
+  const f = setup([
+    batch(1, "hotkey cmd+w"),
+    batch(2, "hotkey cmd+w"),
+    batch(3, "hotkey cmd+w"),
+  ]);
+  f.pilot.env.platform = "darwin";
+  await f.pilot.ask("关闭当前页面然后整理另一个标签");
+  assert.deepEqual(
+    f.ctx.events.filter(([name]) => name === "key"),
+    [["key", "meta+w"]],
+  );
+  assert.match(f.messages[0], /Repeated actions/);
+  assert(f.pilot.pending);
+  assert.deepEqual(f.errors, []);
 });
 test("a clarification while a read-only answer is in flight keeps the original question", async () => {
   const f = setup([]);

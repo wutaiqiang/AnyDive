@@ -28,7 +28,11 @@ class ScreenDigest {
       this.current.at = this.clock();
       if (options.visualCenters)
         this.current.digest.visualCenters = options.visualCenters;
+      if (options.controls) this.current.digest.controls = options.controls;
+      if (options.summary) this.current.digest.summary = options.summary;
       if (description.app) this.current.digest.app = description.app;
+      if (!this.current.digest.analyzed)
+        this.analyzeEntry(this.current, image, description, options);
       return this.current.digest;
     }
     const entry = {
@@ -40,36 +44,43 @@ class ScreenDigest {
         app: description.app ?? null,
         visualCenters: options.visualCenters ?? null,
         words: options.words ?? null,
+        controls: options.controls ?? null,
         summary: options.summary ?? null,
         analyzed: false,
+        analyzedAt: null,
       },
       pending: null,
     };
     this.current = entry;
-    const analyze = options.analyze ?? this.analyze;
-    if (analyze) {
-      entry.pending = Promise.resolve()
-        .then(() => analyze(image, description, options))
-        .then((result) => {
-          if (this.current !== entry) return entry.digest;
-          if (result && typeof result === "object") {
-            if (result.words) entry.digest.words = result.words;
-            if (result.width) entry.digest.width = result.width;
-            if (result.height) entry.digest.height = result.height;
-            if (result.summary) entry.digest.summary = result.summary;
-            if (result.app && !entry.digest.app) entry.digest.app = result.app;
-            if (result.visualCenters)
-              entry.digest.visualCenters = result.visualCenters;
-          }
-          entry.digest.analyzed = true;
-          return entry.digest;
-        })
-        .catch(() => entry.digest)
-        .finally(() => {
-          if (entry.pending) entry.pending = null;
-        });
-    }
+    this.analyzeEntry(entry, image, description, options);
     return entry.digest;
+  }
+  analyzeEntry(entry, image, description, options) {
+    const analyze = options.analyze ?? this.analyze;
+    if (!analyze || entry.pending) return entry;
+    entry.pending = Promise.resolve()
+      .then(() => analyze(image, description, options))
+      .then((result) => {
+        if (this.current !== entry) return entry.digest;
+        if (result && typeof result === "object") {
+          if (result.words) entry.digest.words = result.words;
+          if (result.width) entry.digest.width = result.width;
+          if (result.height) entry.digest.height = result.height;
+          if (result.summary) entry.digest.summary = result.summary;
+          if (result.app && !entry.digest.app) entry.digest.app = result.app;
+          if (result.visualCenters)
+            entry.digest.visualCenters = result.visualCenters;
+          if (result.controls) entry.digest.controls = result.controls;
+        }
+        entry.digest.analyzed = true;
+        entry.digest.analyzedAt = this.clock();
+        return entry.digest;
+      })
+      .catch(() => entry.digest)
+      .finally(() => {
+        if (entry.pending) entry.pending = null;
+      });
+    return entry;
   }
   get({ maxAge = this.maxAge } = {}) {
     const entry = this.current;
