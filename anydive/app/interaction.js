@@ -57,7 +57,16 @@ function actionRequest(text) {
   if (typeof text !== "string") return false;
   const value = text.trim();
   if (!value) return false;
+  // "不要发送" is a constraint, not a request to send.
+  const negated =
+    /(?:不要|别|不用|先别|不需要|勿|don't|do not|never)\s*(?:再)?(?:帮我)?\s*(?:打开|开启|关闭|关掉|退出|进入|点击|双击|点一下|点开|搜索|查找|筛选|排序|保存|发送|删除|输入|滚动|切换|切到|返回|刷新|暂停|播放|停止|开始|翻译|转译|静音|取消静音|全屏|放大|缩小|快进|快退|朗读|读出来|念出来|\bopen\b|\bclose\b|\bclick\b|\bsearch\b|\bfind\b|\bsave\b|\bsend\b|\bdelete\b|\btype\b|\bscroll\b|\bswitch\b|\bpause\b|\bplay\b|\bstop\b|\btranslate\b|\bmute\b|\bunmute\b|\bvolume\b|\bsound\b|\bfullscreen\b|\bsubtitle\b|\bcaption\b)/giu;
+  if (negated.test(value)) return false;
   return actionVerbs.test(value) && !readOnly(value);
+}
+// Whether a prose reply mentions the action it was asked to perform. A bare
+// acknowledgement does not describe anything to retry.
+function describesAction(text) {
+  return typeof text === "string" && actionVerbs.test(text);
 }
 function resume(text) {
   return (
@@ -197,6 +206,7 @@ const answerOnly =
 module.exports = {
   readOnly,
   actionRequest,
+  describesAction,
   resume,
   replyKind,
   spokenReply,

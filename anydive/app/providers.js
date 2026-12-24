@@ -2,6 +2,7 @@ const { languageCode } = require("./languages");
 const { localModel, studioId } = require("./local-services");
 const { normalizeBaseUrl, openAIBase } = require("./gateway-url");
 const names = {
+  deepseek: "DeepSeek",
   api: "OpenAI",
   vercel: "Vercel AI Gateway",
   custom: "OpenAI-compatible API",
@@ -10,6 +11,7 @@ const names = {
   gemini: "Google Gemini",
 };
 const slots = {
+  deepseek: "deepseekSecret",
   api: "secret",
   vercel: "gatewaySecret",
   custom: "customSecret",
@@ -17,7 +19,11 @@ const slots = {
   routerlive: "routerSecret",
   gemini: "geminiSecret",
 };
+const credentialSlots = [...new Set(Object.values(slots))];
+const credentialStorage = (storage, slot) =>
+  storage.scoped?.("provider/" + slot) ?? storage;
 const variables = {
+  deepseek: "DEEPSEEK_API_KEY",
   api: "OPENAI_API_KEY",
   vercel: "AI_GATEWAY_API_KEY",
   custom: "ANYDIVE_CUSTOM_API_KEY",
@@ -42,6 +48,7 @@ const defaults = {
   minicpm: "MiniCPM-o 4.5",
   chatgpt: "",
 };
+const deepseekBase = "https://api.deepseek.com";
 
 function availableKey(config, env = process.env) {
   return ["gemini", "api", "openrouter", "vercel"].find(
@@ -65,6 +72,15 @@ function customEnvRoot(env) {
   }
 }
 function activeVariable(id, config, env) {
+  if (id === "deepseek") {
+    let base;
+    try {
+      base = normalizeBaseUrl(config.deepseekBaseUrl || deepseekBase);
+    } catch {
+      return null;
+    }
+    if (base !== deepseekBase) return null;
+  }
   if (
     id === "custom" &&
     (!config.customBaseUrl || config.customBaseUrl !== customEnvRoot(env))
@@ -83,6 +99,7 @@ function credentials(config, env = process.env) {
     ]),
   );
   result.custom.envBaseUrl = customEnvRoot(env);
+  result.deepseek.baseUrl = config.deepseekBaseUrl || deepseekBase;
   return result;
 }
 function readKey(id, config, storage, env = process.env) {
@@ -91,8 +108,17 @@ function readKey(id, config, storage, env = process.env) {
   if (variable) return env[variable];
   const value = config[slots[id]];
   if (!value) return "";
-  const secret = storage.decryptString(Buffer.from(value, "base64"));
+  const secret = credentialStorage(storage, slots[id]).decryptString(
+    Buffer.from(value, "base64"),
+  );
   return boundKey(id, config, secret);
+}
+function safeReadKey(id, config, storage, env = process.env) {
+  try {
+    return readKey(id, config, storage, env);
+  } catch {
+    return "";
+  }
 }
 // Never reuse the DeepSeek or arbitrary gateway credential for speech.
 function deepSeekVoiceKey(config, storage, temporary, env = process.env) {
@@ -104,8 +130,12 @@ function deepSeekVoiceKey(config, storage, temporary, env = process.env) {
     : "";
 }
 function boundKey(id, config, secret) {
-  if (id !== "custom") return secret;
-  const prefix = config.customBaseUrl + "\n";
+  if (id !== "custom" && id !== "deepseek") return secret;
+  const base =
+    id === "custom"
+      ? config.customBaseUrl
+      : config.deepseekBaseUrl || deepseekBase;
+  const prefix = base + "\n";
   return secret.startsWith(prefix) ? secret.slice(prefix.length) : "";
 }
 
@@ -128,9 +158,10 @@ function visionKeys(storage, env = process.env) {
     current = entry;
     entry.promise = (async () => {
       try {
-        const { result } = await storage.decryptStringAsync(
-          Buffer.from(value, "base64"),
-        );
+        const { result } = await credentialStorage(
+          storage,
+          slots.custom,
+        ).decryptStringAsync(Buffer.from(value, "base64"));
         if (entry !== current) throw Error("Cancelled");
         expiry = setTimeout(clear, 90000);
         expiry.unref();
@@ -197,6 +228,17 @@ function saveConfig(config, prefs, storage, env = process.env) {
       if (config.customBaseUrl) next.autoListen = false;
     }
   }
+  if (id === "deepseek") {
+    const base = normalizeBaseUrl(
+      prefs.baseUrl || config.deepseekBaseUrl || deepseekBase,
+    );
+    const oldBase = normalizeBaseUrl(config.deepseekBaseUrl || deepseekBase);
+    next.deepseekBaseUrl = base;
+    if (oldBase !== base) {
+      delete next[slots.deepseek];
+      next.autoListen = false;
+    }
+  }
   if (slots[id]) {
     const slot = slots[id];
     if (remove) delete next[slot];
@@ -225,10 +267,23 @@ function saveConfig(config, prefs, storage, env = process.env) {
             ? "Unlock the system key store or set both ANYDIVE_CUSTOM_BASE_URL and ANYDIVE_CUSTOM_API_KEY."
             : "Unlock the system key store or set " + variables[id] + ".",
         );
-      const secret = id === "custom" ? next.customBaseUrl + "\n" + key : key;
-      next[slot] = storage.encryptString(secret).toString("base64");
+      const secret =
+        id === "custom"
+          ? next.customBaseUrl + "\n" + key
+          : id === "deepseek"
+            ? next.deepseekBaseUrl + "\n" + key
+            : key;
+      next[slot] = credentialStorage(storage, slot)
+        .encryptString(secret)
+        .toString("base64");
     }
-    if (id !== "custom" && !env[variables[id]] && !next[slot] && !remove)
+    if (
+      id !== "custom" &&
+      !env[variables[id]] &&
+      !next[slot] &&
+      !remove &&
+      prefs.requireKey !== false
+    )
       throw Error("Enter your " + names[id] + " API key.");
     if (remove && !key) next.autoListen = false;
   }
@@ -268,11 +323,14 @@ function routerModels(data) {
     );
 }
 module.exports = {
+  credentialStorage,
+  credentialSlots,
   deepSeekVoiceKey,
   availableKey,
   modelSettings,
   credentials,
   readKey,
+  safeReadKey,
   visionKeys,
   saveConfig,
   codexModels,

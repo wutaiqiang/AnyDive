@@ -101,7 +101,7 @@ let desktopFrames = 0,
 let clarify = 0;
 let draftRequest;
 let pointerFailure = false;
-const mixedUpdate = "wait, 现在应该打开 wegame，看看我游戏有没有需要更新的";
+const mixedUpdate = "wait, 现在应该打开示例文档，看看有没有需要更新的内容";
 let desktopTest = false,
   invalidBatch = false;
 // Return synthetic desktop pixels. Once a window is selected, reject any display capture.
@@ -195,7 +195,7 @@ global.fetch = async (url, options) => {
                     function: {
                       name: "ask_user",
                       arguments: JSON.stringify({
-                        question: "确认打开网易邮箱吗？",
+                        question: "确认打开示例文档吗？",
                         options: ["取消", "确认"],
                       }),
                     },
@@ -208,7 +208,7 @@ global.fetch = async (url, options) => {
       }
       if (clarify === 2) {
         const context = JSON.parse(request.messages[1].content);
-        assert.equal(context.request, "打开网易邮箱");
+        assert.equal(context.request, "打开示例文档");
         assert.equal(context.history.at(-1).userAnswer, "确认");
         clarify = 0;
       }
@@ -554,7 +554,7 @@ app
         assert.equal(desktopFrames, 2);
         assert.equal(carried, undefined);
         assert(!bar.isFocused() && bar.isVisible());
-        await run('input.value="打开网易邮箱";refresh();$("runTask").click()');
+        await run('input.value="打开示例文档";refresh();$("runTask").click()');
         await until(() => desktopRequests === 3);
         assert(carried.has(0x69));
         driver.typing = () => true;
@@ -590,7 +590,7 @@ app
       assert(await run('$("settings").hidden'));
       await run('input.value="继续";refresh();$("runTask").click()');
     } else
-      await run('input.value="打开网易邮箱";refresh();$("runTask").click()');
+      await run('input.value="打开示例文档";refresh();$("runTask").click()');
     await until(() =>
       run(
         'waiting && panel.dataset.mode==="composer" && $("clarifyOptions").children.length===2 && $("scope").disabled',
@@ -682,13 +682,15 @@ app
         // Reproduce the same wording after the preceding turn has finished.
         const beforeUpdate = desktopRequests;
         await run(
-          "input.value=" +
+          '$("dismiss").click();input.value=' +
             JSON.stringify(mixedUpdate) +
             ';refresh();$("runTask").click()',
         );
         await until(() => desktopRequests > beforeUpdate);
         await until(() =>
-          run('!busy && $("answer").textContent==="Desktop seen"'),
+          run(
+            '!busy && !$("scope").disabled && $("answer").textContent==="Desktop seen"',
+          ),
         );
         console.log(
           "Editing preserved inference. Enter and Send replanned with context and blocked late input.",
@@ -699,6 +701,24 @@ app
         );
         await until(() =>
           run('!busy && $("answer").textContent.includes("401")'),
+        );
+        assert(await run('$("scope").disabled'));
+        assert(
+          await run(
+            'anydive.invoke("windows:select", null).then(()=>false,()=>true)',
+          ),
+          "Selecting a window should not discard a paused task",
+        );
+        require("electron").powerMonitor.emit("lock-screen");
+        await until(() =>
+          run(
+            '$("scope").disabled && $("runTask").textContent==="Resume" && !$("answer").textContent.includes("401")',
+          ),
+        );
+        assert(
+          await run(
+            'anydive.invoke("windows:select", null).then(()=>false,()=>true)',
+          ),
         );
         await run('anydive.send("hide")');
         await until(() => !bar.isVisible());
@@ -715,7 +735,7 @@ app
         );
         assert.equal(disconnect, false);
         console.log(
-          "Gateway error, hide and shortcut preserved the original request.",
+          "Gateway error, scope protection, simulated lock and shortcut preserved the original request.",
         );
         const { move, click, type, active } = driver;
         const { WindowsInputError } = loadApp("input-guard");
@@ -827,6 +847,9 @@ app
     await snapshot(bar, "trace-error");
     await run('$("dismiss").click()');
     assert(await run('$("trace").hidden && !$("traceRows").childElementCount'));
+    assert(await run('!$("endTask").hidden && $("scope").disabled'));
+    await run('$("endTask").click()');
+    await until(() => run('$("endTask").hidden && !$("scope").disabled'));
     desktopTest = invalidBatch = false;
     const initialFrames = desktopFrames;
     await run("openSettings()");
@@ -898,15 +921,6 @@ app
     await run('tabs("History")');
     await until(() => run('$("historyRows").querySelector("details")!==null'));
     await snapshot(bar, "history");
-    const rows = (await run('anydive.invoke("history")')).rows;
-    const diagnostics = rows
-      .flatMap((row) => row.events)
-      .filter((e) => e.diagnostics);
-    assert.equal(
-      diagnostics.length > 0,
-      process.argv.includes("--windows-beta"),
-    );
-    assert(!JSON.stringify(diagnostics).includes("data:image/"));
     await run("showControlHistory(false)");
     assert(!(await run('anydive.invoke("history")')).enabled);
     await run("showControlHistory(true)");

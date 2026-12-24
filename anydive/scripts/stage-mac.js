@@ -21,10 +21,16 @@ function cleanBuildPaths(file) {
   fs.writeFileSync(file, data);
   // Rewriting strings inside a Mach-O image invalidates its ad hoc signature,
   // and Apple silicon refuses to load modified code. Sign it again right away.
-  if (process.platform === "darwin" && /\.(?:node|dylib|so)$/.test(file))
-    execFileSync("codesign", ["--force", "--sign", "-", file], {
-      stdio: "inherit",
-    });
+  if (process.platform === "darwin" && /\.(?:node|dylib|so)$/.test(file)) {
+    execFileSync("codesign", [
+      "--force",
+      "--sign",
+      "-",
+      "--timestamp=none",
+      file,
+    ]);
+    execFileSync("codesign", ["--verify", "--strict", file]);
+  }
 }
 
 module.exports = (build) => {

@@ -10,6 +10,9 @@ function bridge() {
       start: lib.func("void anydive_start(uint32_t)"),
       stop: lib.func("void anydive_stop(void)"),
       time: lib.func("double anydive_time(void)"),
+      pair: lib.func(
+        "int anydive_pair(uint32_t, double, int, int, int, int, void *, int)",
+      ),
       read: lib.func(
         "int anydive_read(uint32_t, double, int, int, int, int, void *, int)",
       ),
@@ -47,16 +50,17 @@ class Capture {
     if (this.display) this.api?.stop();
     this.display = null;
   }
-  async image(region, signal) {
+  async image(region, signal, detail, analyze) {
     signal.throwIfAborted();
     const d = this.display,
       started = performance.now();
-    const { x = 0, y = 0, w = 0, h = 0 } = region || {};
+    const pair = !!detail?.w && !!this.api?.pair;
+    const { x = 0, y = 0, w = 0, h = 0 } = (pair ? detail : region) || {};
     if (this.api) {
       const data = Buffer.allocUnsafe((w ? 24 : 4) * 1024 * 1024);
       const fence = this.after;
       const count = await new Promise((resolve, reject) =>
-        this.api.read.async(
+        (pair ? this.api.pair : this.api.read).async(
           d.id,
           fence,
           x,
@@ -69,17 +73,32 @@ class Capture {
         ),
       );
       signal.throwIfAborted();
-      if (count > 0 && count <= data.length - 16) {
+      const offset = pair ? 20 : 16;
+      const split = pair && count > 0 ? data.readUInt32LE(16) : count;
+      if (
+        count > 0 &&
+        count <= data.length - offset &&
+        split > 0 &&
+        (!pair || split < count)
+      ) {
         const age = this.api.time() - data.readDoubleLE(0);
         return {
-          url: jpeg(data.subarray(16, 16 + count)),
+          url: jpeg(data.subarray(offset, offset + split)),
+          ...(pair && {
+            cropUrl: jpeg(data.subarray(offset + split, offset + count)),
+          }),
           age,
           encode: data.readDoubleLE(8),
           source: "stream",
         };
       }
     }
-    const scale = w
+    const image = await this.snapshot(!!w || !!detail?.w, signal);
+    return this.encode(image, region, detail, analyze, started, "snapshot");
+  }
+  async snapshot(high, signal) {
+    const d = this.display;
+    const scale = high
       ? d.scaleFactor
       : Math.min(
           d.scaleFactor,
@@ -93,32 +112,58 @@ class Capture {
       },
     });
     signal.throwIfAborted();
-    let image = primarySource(sources, d)?.thumbnail;
+    const image = primarySource(sources, d)?.thumbnail;
     if (!image || image.isEmpty())
       throw Error("Could not capture the main display.");
-    if (w) {
+    return image;
+  }
+  // Encode the overview and optional detail from one snapshot. Only pass
+  // uncompressed overview pixels to the local visual analyzer.
+  encode(image, region, detail, analyze, started, source) {
+    const t = performance.now();
+    const crop = ({ x, y, w, h }) => {
       const size = image.getSize();
-      image = image.crop({
+      return image.crop({
         x: Math.floor((x * size.width) / 1000),
         y: Math.floor((y * size.height) / 1000),
         width: Math.max(1, Math.floor((w * size.width) / 1000)),
         height: Math.max(1, Math.floor((h * size.height) / 1000)),
       });
+    };
+    let view = region?.w ? crop(region) : image;
+    let cropUrl;
+    if (detail?.w) {
+      const { width, height } = image.getSize();
+      if (Math.max(width, height) > 1440)
+        view = image.resize(
+          width > height ? { width: 1440 } : { height: 1440 },
+        );
+      cropUrl = jpeg(crop(detail).toJPEG(93));
     }
-    const t = performance.now(),
-      url = jpeg(image.toJPEG(w ? 93 : 78));
+    const analysis = analyze?.(view);
+    const url = jpeg(
+      view.toJPEG(region?.w ? 93 : source === "window" ? 88 : 78),
+    );
     return {
       url,
+      cropUrl,
+      analysis,
       age: performance.now() - started,
       encode: performance.now() - t,
-      source: "snapshot",
+      source,
     };
   }
-  async frame(region, signal) {
+  async frame(region, signal, analyze) {
     const t = performance.now();
-    const full = await this.image(null, signal);
+    const full = await this.image(
+      null,
+      signal,
+      this.api && !this.api.pair ? null : region,
+      analyze,
+    );
     const images = [full.url];
-    if (region?.w) {
+    if (full.cropUrl) images.push(full.cropUrl);
+    else if (region?.w) {
       const before = performance.now();
       const crop = await this.image(region, signal);
       images.push(crop.url);
@@ -141,6 +186,7 @@ class Capture {
     const displayIds = this.displays().map((_, i) => i + 1);
     return {
       images,
+      ...(full.analysis && { analysis: full.analysis }),
       meta: {
         time,
         frameTime: Math.round(time - full.age),

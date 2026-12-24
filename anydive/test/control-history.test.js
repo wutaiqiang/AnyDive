@@ -16,30 +16,6 @@ function fixture(t, storage = fake) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return new ControlHistory(path.join(dir, "journal.bin"), storage);
 }
-test("beta checkpoints mask literal input and credentials and honor history opt-out", async (t) => {
-  const h = fixture(t);
-  await h.ready;
-  const row = h.start("task", "model");
-  const diagnostics = {
-    context: {
-      history: [{ commands: 'paste "secret text"\npress enter' }],
-      request: "https://test.invalid token=123456",
-    },
-    view: { controlCenters: [["Edit", 1, 2]] },
-  };
-  h.event(row, { state: "request", diagnostics });
-  const point = { x: 5, y: 7 };
-  for (let i = 0; i < 100; i++) h.pointer("move", point, point, point);
-  h.enabled = false;
-  h.pointer("click", point, point, point);
-  assert.equal(row.events[0].diagnostics.pointer.length, 96);
-  assert.equal(row.events[0].diagnostics.pointer.at(-1).effect, "move");
-  h.event(row, { state: "request", diagnostics });
-  assert.equal(row.events.length, 1);
-  assert.doesNotMatch(JSON.stringify(row), /secret text|test.invalid|123456/);
-  assert.deepEqual(row.events[0].diagnostics.view, diagnostics.view);
-  h.clear();
-});
 test("History persists bounded, redacted rows and handles interrupted runs", async (t) => {
   const h = fixture(t);
   await h.ready;
@@ -136,4 +112,46 @@ test("Malformed and discarded input is masked in new and older histories", async
   await restored.ready;
   assert.equal(restored.rows.length, 1);
   assert.doesNotMatch(JSON.stringify(restored.snapshot()), /sampleXYZ/);
+});
+test("memory diagnostics are bounded to their original row, even after finish, disable, restart and clear", async (t) => {
+  const h = fixture(t);
+  await h.ready;
+  const first = h.start("first", "model", "voice");
+  h.memory(first, "context", { references: 2, notes: 3, raw: "private" });
+  h.finish("done", "ok");
+  const next = h.start("second", "model");
+  h.memory(first, "references", {
+    status: "success",
+    elapsed: 52,
+    count: 1,
+    tokens: 140,
+    estimated: true,
+    quote: "private",
+    error: "private",
+  });
+  h.memory(first, "summary", { status: "private" });
+  assert.deepEqual(first.memory, {
+    context: { references: 2, notes: 3 },
+    references: {
+      status: "success",
+      elapsed: 52,
+      count: 1,
+      tokens: 140,
+      estimated: true,
+    },
+  });
+  assert.equal(next.memory, undefined);
+  h.enabled = false;
+  h.memory(first, "summary", { status: "running" });
+  assert(!first.memory.summary);
+  h.enabled = true;
+  h.memory(first, "summary", { status: "running" });
+  await h.flush();
+  const loaded = new ControlHistory(h.file, fake);
+  await loaded.ready;
+  assert.equal(loaded.rows[1].memory.summary.status, "interrupted");
+  h.clear();
+  h.memory(first, "summary", { status: "success", count: 3 });
+  assert.equal(first.memory.summary.status, "running");
+  assert.equal(h.rows.length, 0);
 });

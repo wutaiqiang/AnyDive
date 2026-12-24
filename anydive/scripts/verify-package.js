@@ -1,4 +1,4 @@
-const { existsSync } = require("node:fs");
+const { existsSync, readdirSync } = require("node:fs");
 const { join } = require("node:path");
 module.exports = async ({
   appOutDir,
@@ -17,7 +17,7 @@ module.exports = async ({
         )
       : join(appOutDir, "resources");
   if (electronPlatformName === "darwin") {
-    for (const name of ["Screen", "Speech"]) {
+    for (const name of ["Screen", "Speech", "Vault"]) {
       require("node:child_process").execFileSync(
         "xcrun",
         [
@@ -125,7 +125,8 @@ module.exports = async ({
   }
   if (electronPlatformName === "linux") return;
   if (electronPlatformName === "win32") {
-    require("./build-control-hints")(root);
+    if (readdirSync(root).some((file) => /\.exe$/i.test(file)))
+      throw Error("Unexpected executable in Windows resources.");
     if (
       entries.some((s) =>
         /\/(?:preferences\.json|model-profile\.bin|\.env(?:\..*)?|[^/]+\.(?:key|pem|pfx|p12|log))$/i.test(
@@ -135,14 +136,15 @@ module.exports = async ({
     )
       throw Error("Local settings or credentials found in Windows package.");
     if (
-      entries.some((file) =>
-        [
-          "/app/controls/windows.js",
-          "/app/windows/launch.js",
-          "/app/windows/beta-trace.js",
-          "/app/windows/trace-store.js",
-          "/app/voice-prefix.js",
-        ].includes(file),
+      entries.some(
+        (file) =>
+          /^\/app\/windows\/.*-trace\.js$/i.test(file) ||
+          [
+            "/app/controls/windows.js",
+            "/app/windows/launch.js",
+            "/app/windows/trace-store.js",
+            "/app/voice-prefix.js",
+          ].includes(file),
       )
     )
       throw Error("Unexpected development or nonvisual Windows component.");
@@ -151,6 +153,7 @@ module.exports = async ({
       "click-loop.js",
       "grounding.js",
       "visual.js",
+      "visual-centers.js",
       "narration.js",
       "scope.js",
       "trace.js",

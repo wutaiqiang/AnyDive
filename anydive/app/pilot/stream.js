@@ -17,6 +17,8 @@ class CommandStream {
   constructor(pilot, signal, times, frame, revision) {
     this.revision = revision;
     this.pilot = pilot;
+    this.seen = pilot.seen;
+    this.earlySteps = [];
     this.abort = new AbortController();
     this.signal = AbortSignal.any([signal, this.abort.signal]);
     this.times = times;
@@ -34,7 +36,7 @@ class CommandStream {
       this.blocked ||
       pilot.env.holdingForCommand?.() ||
       pilot.env.preview() ||
-      pilot.seen.has(id)
+      this.seen.has(id)
     )
       return;
     if (this.started && this.callId !== id)
@@ -55,6 +57,7 @@ class CommandStream {
         break;
       }
       const step = steps.at(-1);
+      this.times.commandAt ??= performance.now();
       if (!early.has(step.action) || step.deletion) {
         this.blocked = true;
         break;
@@ -62,9 +65,13 @@ class CommandStream {
       if (!this.started) {
         this.callId = id;
         if (pilot.active) pilot.active.executed = true;
+        if (pilot.taskMemory)
+          pilot.activeBatch = { receipt: this.receipt, callId: id };
+        this.onEarly?.();
         pilot.log.push(this.receipt);
         pilot.log = pilot.log.slice(-12);
       }
+      this.earlySteps.push(step);
       this.prefix += line + "\n";
       Object.assign(this.receipt, {
         requested: steps.length,
@@ -79,7 +86,12 @@ class CommandStream {
           const inputWatch = env.disarm();
           await (env.execute || execute)(
             [step],
-            pilot.controls(env.capture.display, inputWatch, this.revision),
+            pilot.controls(
+              env.capture.display,
+              inputWatch,
+              this.revision,
+              this.times,
+            ),
             signal,
             this.receipt,
           );
@@ -109,7 +121,10 @@ class CommandStream {
     if (this.started) {
       this.receipt.interrupted = true;
       this.receipt.remaining = this.receipt.requested - this.receipt.completed;
-      this.pilot.seen.add(this.callId);
+      // A superseded stream can settle after the next task has started.
+      this.seen.add(this.callId);
+      if (this.pilot.activeBatch?.receipt === this.receipt)
+        this.pilot.activeBatch = undefined;
     }
   }
 }

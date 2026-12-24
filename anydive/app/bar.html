@@ -123,6 +123,7 @@
             <span>Entire desktop</span
             ><svg viewBox="0 0 24 24"><path d="m5 9 7 7 7-7" /></svg>
           </button>
+          <button type="button" id="endTask" hidden>End task</button>
         </div>
         <button type="button" id="runTask" hidden>Run</button>
       </form>
@@ -183,6 +184,27 @@
             <button type="button" id="clearHistory"></button>
           </div>
           <p id="historyNote"></p>
+          <details id="memoryPanel" hidden>
+            <summary>
+              <span id="memoryLabel"></span><span id="memoryCount"></span>
+            </summary>
+            <label for="memoryMinutes"
+              ><span id="minutesLabel"></span>
+              <select id="memoryMinutes">
+                <option value="30">30 min</option>
+                <option value="60">60 min</option>
+              </select>
+            </label>
+            <label
+              ><span id="summaryLabel"></span
+              ><input type="checkbox" id="memorySummary"
+            /></label>
+            <label
+              ><span id="restoreLabel"></span
+              ><input type="checkbox" id="memoryRestore"
+            /></label>
+            <p id="memoryInfo"></p>
+          </details>
           <div id="cachePanel" hidden>
             <strong id="cacheTitle"></strong>
             <p id="cacheInfo"></p>
@@ -303,8 +325,9 @@
                   ><select id="visionChoice"></select
                 ></label>
               </div>
+              <select class="savedEndpoint" id="visionSaved" hidden></select>
               <label class="pilotKey" id="visionBaseRow"
-                ><span>Base URL · Chat Completions</span
+                ><span id="visionBaseLabel">Base URL · Chat Completions</span
                 ><input
                   id="visionBase"
                   placeholder="https://example.com/v1"
@@ -330,6 +353,15 @@
                 ><span>API key</span
                 ><input type="password" autocomplete="off" id="pilotKey"
               /></label>
+              <div class="keyOptions" id="visionKeyOptions" hidden>
+                <label
+                  ><input type="checkbox" id="visionRemember" checked /><span
+                    id="visionRememberText"
+                  ></span
+                ></label>
+                <button type="button" id="visionForget" hidden></button>
+              </div>
+              <p class="keyNotice" id="visionNotice" hidden></p>
               <div class="pilotCheck">
                 <span id="visionURL"></span
                 ><button id="getPilotModels" type="button">Load models</button>
@@ -361,6 +393,7 @@
                   ><select id="voiceChoice"></select
                 ></label>
               </div>
+              <select class="savedEndpoint" id="voiceSaved" hidden></select>
               <div id="customVoiceFields">
                 <label class="pilotKey"
                   ><span>Base URL · Realtime</span
@@ -413,6 +446,23 @@
                   autocomplete="off"
                   spellcheck="false"
               /></label>
+              <label id="gatewayVoiceKeyRow" class="pilotKey"
+                ><span id="gatewayKeyLabel">OhMyGPT API key</span
+                ><input
+                  type="password"
+                  id="gatewaySpeechKey"
+                  autocomplete="off"
+                  spellcheck="false"
+              /></label>
+              <div class="keyOptions" id="voiceKeyOptions" hidden>
+                <label
+                  ><input type="checkbox" id="voiceRemember" checked /><span
+                    id="voiceRememberText"
+                  ></span
+                ></label>
+                <button type="button" id="voiceForget" hidden></button>
+              </div>
+              <p class="keyNotice" id="voiceNotice" hidden></p>
               <div class="pilotCheck" id="voiceCheckRow">
                 <span id="voiceURL"></span
                 ><button id="checkPilotVoice" type="button">Test voice</button>
@@ -427,14 +477,6 @@
                   <option value="cdn">CDN · apic1.ohmycdn.com</option>
                 </select>
               </div>
-              <label class="pilotKey"
-                ><span id="gatewayKeyLabel">OhMyGPT API key</span
-                ><input
-                  type="password"
-                  id="gatewaySpeechKey"
-                  autocomplete="off"
-                  spellcheck="false"
-              /></label>
             </div>
             <details id="pilotExtras">
               <summary id="pilotExtrasLabel">Language & playback</summary>
@@ -550,6 +592,21 @@
           </div>
           <p id="notice"></p>
           <p id="fallback" hidden></p>
+          <div id="localKeys" hidden>
+            <div class="row">
+              <strong id="localKeysTitle"></strong>
+              <button
+                type="button"
+                id="forgetAllKeys"
+                aria-describedby="localKeysNote"
+              ></button>
+            </div>
+            <p id="localKeysNote" role="status"></p>
+            <div class="row" id="confirmKeyRemoval" hidden>
+              <button type="button" id="keepKeys"></button>
+              <button type="button" id="removeAllKeys"></button>
+            </div>
+          </div>
         </section>
         <section id="permissionPage" hidden>
           <p id="intro">
@@ -835,6 +892,7 @@
     <script src="windows/bar.js"></script>
     <script src="pilot/reasoning.js"></script>
     <script src="history-view.js"></script>
+    <script src="pilot/account-ui.js"></script>
     <script src="setup.js"></script>
     <script src="setup-guide.js"></script>
   </body>

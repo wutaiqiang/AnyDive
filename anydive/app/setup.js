@@ -13,7 +13,7 @@ const names = {
 };
 const descriptions = {
   deepseek:
-    "DeepSeek receives typed requests. Vision also sends main display images during tasks, including previews. No audio. The key stays in memory until you switch providers or quit.",
+    "DeepSeek receives typed requests. Vision also sends main display images during tasks, including previews. No audio. The API key is encrypted on this computer and sent only to the saved DeepSeek API URL.",
   chatgpt:
     "Uses your Codex sign-in and ChatGPT plan limits. Selected screen images and voice clips go to ChatGPT.",
   api: "OpenAI bills Realtime separately from ChatGPT. While listening, audio streams to OpenAI along with selected screen images.",
@@ -50,6 +50,7 @@ const modelId = () =>
 const chatWhisper = () => selected() === "chatgpt" && $("localVoice").checked;
 const pilotProfile = () =>
   selected() === "deepseek" && ["win32", "darwin"].includes(prefs?.platform);
+const macPilot = () => pilotProfile() && prefs.platform === "darwin";
 const cloudAvailable = () =>
   pilotProfile() ||
   (selected() === "custom" &&
@@ -180,6 +181,7 @@ function buttons() {
 }
 function tabs(name) {
   page = name;
+  if (name === "Connection") pilotAccountsUI.localKeys();
   $("historyPage").hidden = name !== "History";
   $("tabHistory").setAttribute("aria-pressed", String(name === "History"));
   if (name === "History") showControlHistory();
@@ -282,7 +284,9 @@ const visionHost = () => $("visionHost").value;
 const customSpeech = () =>
   pilotProfile() && $("voiceHost").value === "compatible";
 const isOtherVision = () =>
-  pilotProfile() && !["gateway", "direct", "ollama"].includes(visionHost());
+  pilotProfile() &&
+  (macPilot() || !useGatewayTask()) &&
+  !["direct", "ollama"].includes(visionHost());
 const pilotID = () =>
   $("visionChoice").value === "*"
     ? $("visionManual").value.trim()
@@ -301,7 +305,9 @@ const thinkingKey = () =>
   JSON.stringify([
     visionHost(),
     pilotID(),
-    visionHost() === "compatible" ? $("visionBase").value.trim() : "",
+    ["compatible", "direct"].includes(visionHost())
+      ? $("visionBase").value.trim()
+      : "",
   ]);
 function selectedEffort() {
   if ($("thinkingControls").hidden) return "auto";
@@ -324,6 +330,7 @@ function renderThinking() {
     old = prefs.pilotVision;
   const local = $("visionChoice").selectedOptions[0]?.localThinking ?? false;
   const rule = pilotReasoning.describe(host, id, local);
+  const inkling = rule.format === "inkling";
   const mode = $("thinkMode"),
     level = $("thinkLevel");
   $("thinkingControls").hidden = !rule.levels.length;
@@ -332,25 +339,58 @@ function renderThinking() {
   const saved =
     old.host === host &&
     old.model === id &&
-    (host !== "compatible" || $("visionBase").value.trim() === old.base)
+    (!["compatible", "direct"].includes(host) ||
+      $("visionBase").value.trim() ===
+        (old.base || prefs.credentials.deepseek.baseUrl))
       ? old.effort
       : undefined;
-  const value = thinkingDrafts.get(thinkingKey()) ?? saved ?? rule.initial;
+  const profile = macPilot() && pilotAccountsUI.current("vision");
+  const value =
+    thinkingDrafts.get(thinkingKey()) ??
+    saved ??
+    (profile?.model === id ? profile.effort : undefined) ??
+    rule.initial;
   const current = pilotReasoning.allowed(rule, value) ? value : rule.initial;
   $("thinkTitle").textContent = zh ? "思考模式" : "Thinking";
   $("thinkLevelTitle").textContent = zh ? "强度" : "Level";
   mode.replaceChildren(
     new Option(zh ? "模型默认" : "Default", "auto"),
-    ...(rule.off ? [new Option(zh ? "关闭思考" : "Non-think", "none")] : []),
+    ...(rule.off
+      ? [
+          new Option(
+            inkling
+              ? zh
+                ? "最低档 (None)"
+                : "None"
+              : zh
+                ? "关闭思考"
+                : "Non-think",
+            "none",
+          ),
+        ]
+      : []),
     new Option(zh ? "开启思考" : "Think", "think"),
   );
   level.replaceChildren(
-    ...rule.levels.map((k) => new Option(effortLabels[k][zh ? 0 : 1], k)),
+    ...rule.levels.map(
+      (k) =>
+        new Option(
+          inkling && k === "minimal" && zh
+            ? "极低 (Minimal)"
+            : effortLabels[k][zh ? 0 : 1],
+          k,
+        ),
+    ),
   );
   mode.value = rule.levels.includes(current) ? "think" : current;
   if (mode.value === "think") level.value = current;
   syncThinkLevel();
-  if (rule.format === "compatible") {
+  if (inkling) {
+    $("thinkNote").textContent = zh
+      ? "AnyDive 默认使用 Minimal。选择 None 也可能产生推理 token。"
+      : "AnyDive defaults to Minimal. None may still use reasoning tokens.";
+    $("thinkNote").hidden = false;
+  } else if (rule.format === "compatible") {
     $("thinkNote").textContent = zh
       ? "自定义强度需要接口支持 reasoning_effort。"
       : "Custom levels require reasoning_effort support.";
@@ -366,7 +406,10 @@ const visionSelection = () => ({
   effort: selectedEffort(),
   host: visionHost(),
   model: pilotID(),
-  base: $("visionBase").value.trim(),
+  base:
+    visionHost() === "direct"
+      ? normalizeBaseUrl($("visionBase").value)
+      : $("visionBase").value.trim(),
   line: $("gatewayLine").value,
 });
 const customSpeechSelection = () => ({
@@ -415,13 +458,18 @@ function populatePilotCatalog(models, selected) {
   if (selected && options.some((o) => o.value === selected))
     menu.value = selected;
 }
-function fillVision() {
+function fillVision(preferred) {
   clearPilotCheck();
   const host = visionHost(),
     old = prefs.pilotVision,
     ids = [...prefs.pilotPresets[host].models];
   $("visionManual").value = "";
-  const selected = host === old.host ? old.model : "";
+  const selected =
+    preferred ??
+    (host === old.host &&
+    (host !== "compatible" || $("visionBase").value.trim() === old.base)
+      ? old.model
+      : "");
   if (selected && !ids.includes(selected) && host !== "ollama")
     ids.push(selected);
   populatePilotCatalog(
@@ -443,10 +491,10 @@ async function loadPilotCatalog(selected) {
     const key = local
       ? ""
       : $(
-          useGatewayTask()
-            ? "gatewaySpeechKey"
-            : isOtherVision()
-              ? "pilotKey"
+          isOtherVision()
+            ? "pilotKey"
+            : useGatewayTask()
+              ? "gatewaySpeechKey"
               : "key",
         ).value.trim();
     const list = await anydive.invoke("pilotCatalog", { ...details, key });
@@ -563,6 +611,8 @@ function fillVoice() {
 }
 function initPilotModels() {
   thinkingDrafts.clear();
+  if (macPilot()) pilotAccountsUI.reset();
+  else $("gatewayVoiceField").append($("gatewayVoiceKeyRow"));
   const zh = uiLanguage.startsWith("zh");
   $("visionTitle").textContent = zh ? "视觉与操作" : "Vision & actions";
   $("visionInfo").textContent = zh
@@ -591,8 +641,7 @@ function initPilotModels() {
     (zh ? "直连" : "Direct") + " · api.ohmygpt.com";
   $("gatewayLine").value = prefs.gatewayLine;
   $("visionHost").value = prefs.pilotVision.host;
-  $("visionBase").value =
-    prefs.pilotVision.host === "compatible" ? prefs.pilotVision.base : "";
+  restoreVisionBase();
   $("voiceBase").value = prefs.customPilotVoice?.base || "";
   $("voiceManual").value = prefs.customPilotVoice?.model || "";
   $("voiceHost").querySelector('[value="apple"]').textContent = zh
@@ -615,6 +664,25 @@ function initPilotModels() {
   fillVision();
   fillVoice();
 }
+function restoreVisionBase() {
+  const host = visionHost();
+  $("visionBase").value =
+    host === "direct"
+      ? prefs.credentials.deepseek.baseUrl
+      : host === "compatible" && prefs.pilotVision.host === host
+        ? prefs.pilotVision.base || ""
+        : "";
+}
+function directKeyMatchesBase() {
+  try {
+    return (
+      normalizeBaseUrl($("visionBase").value) ===
+      prefs.credentials.deepseek.baseUrl
+    );
+  } catch {
+    return false;
+  }
+}
 function renderPilotModels() {
   renderThinking();
   const zh = uiLanguage.startsWith("zh");
@@ -623,7 +691,15 @@ function renderPilotModels() {
     preset = prefs.pilotPresets[host];
   $("api").hidden = host !== "direct";
   $("pilotKeyRow").hidden = !isOtherVision();
-  $("visionBaseRow").hidden = host !== "compatible";
+  $("visionBaseRow").hidden = !["compatible", "direct"].includes(host);
+  $("visionBaseLabel").textContent =
+    host === "direct"
+      ? zh
+        ? "DeepSeek API 地址"
+        : "DeepSeek API URL"
+      : zh
+        ? "接口地址 · Chat Completions"
+        : "Base URL · Chat Completions";
   $("visionManualRow").hidden = $("visionChoice").value !== "*";
   $("customVoiceFields").hidden = !customSpeech();
   $("voiceCheckRow").hidden = !realtimeSpeech();
@@ -651,9 +727,11 @@ function renderPilotModels() {
       : "Local · Installed only"
     : useGatewayTask()
       ? line
-      : host === "compatible"
-        ? "Chat Completions"
-        : preset.base;
+      : host === "direct"
+        ? $("visionBase").value.trim() || prefs.credentials.deepseek.baseUrl
+        : host === "compatible"
+          ? "Chat Completions"
+          : preset.base;
   $("visionURL").title = $("visionURL").textContent;
   $("voiceModelLabel").textContent = appleSpeech()
     ? zh
@@ -691,23 +769,48 @@ function renderPilotModels() {
     optionalText = zh ? "可选，仅本次有效" : "Optional for this session";
   const same =
     prefs.pilotVision.host === host &&
-    (host !== "compatible" ||
-      $("visionBase").value.trim() === prefs.pilotVision.base);
-  $("pilotKey").placeholder =
-    same && prefs.pilotKeyReady
+    (!["compatible", "direct"].includes(host) ||
+      $("visionBase").value.trim() ===
+        (prefs.pilotVision.base || prefs.credentials.deepseek.baseUrl));
+  const deepseekCredential = prefs.credentials.deepseek;
+  const directMatch = host === "direct" && directKeyMatchesBase();
+  const directReady = directMatch && deepseekCredential.available && !remove;
+  if (host === "direct") {
+    const fromEnv = directMatch && !!deepseekCredential.env;
+    $("key").disabled = fromEnv;
+    $("key").placeholder = fromEnv
+      ? tr("Using {variable}", { variable: deepseekCredential.env })
+      : directReady
+        ? tr("Saved in your key store")
+        : remove
+          ? tr("Key will be removed on save")
+          : "sk-…";
+    $("remove").hidden =
+      !directMatch || !deepseekCredential.saved || fromEnv || remove;
+  }
+  $("pilotKey").placeholder = directReady
+    ? deepseekCredential.env
+      ? `${deepseekCredential.env} is active`
+      : readyText
+    : same && host !== "direct" && prefs.pilotKeyReady
       ? readyText
       : host === "compatible"
         ? optionalText
-        : zh
-          ? "仅本次会话有效"
-          : "For this session";
+        : host === "direct"
+          ? zh
+            ? "输入与此 API 地址对应的密钥，保存后将在本机加密保存"
+            : "Enter the key for this API URL. It will be encrypted on this computer."
+          : zh
+            ? "仅本次会话有效"
+            : "For this session";
   $("pilotKeyRow").firstElementChild.textContent =
-    preset.name + (zh ? " 密钥" : " API key");
-  $("customPilotKey").placeholder =
-    prefs.customVoiceReady &&
-    prefs.customPilotVoice?.base === $("voiceBase").value.trim()
-      ? readyText
-      : optionalText;
+    preset.name + (zh ? " 视觉密钥" : " vision API key");
+  if (!macPilot())
+    $("customPilotKey").placeholder =
+      prefs.customVoiceReady &&
+      prefs.customPilotVoice?.base === $("voiceBase").value.trim()
+        ? readyText
+        : optionalText;
   $("voiceInfo").textContent = appleSpeech()
     ? tr(appleOnline ? "Live captions · online allowed" : "Local live captions")
     : !realtimeSpeech()
@@ -721,60 +824,79 @@ function renderPilotModels() {
   $("visionChoice").title = pilotID();
   $("officialVoiceField").hidden = $("voiceHost").value !== "official";
   $("gatewayVoiceField").hidden = !needsGateway();
-  $("rateRow").hidden =
-    $("earlyRow").hidden =
-    $("pilotRead").hidden =
-      !realtimeSpeech();
-  if (prefs.platform === "win32") $("earlyRow").hidden = true;
+  $("gatewayVoiceKeyRow").hidden = macPilot()
+    ? !gatewaySelected()
+    : !needsGateway();
+  $("rateRow").hidden = $("pilotRead").hidden = !realtimeSpeech();
+  $("earlyRow").hidden = true; // Pilot never launches an app via a native shortcut.
   $("earlyLabel").textContent = zh
     ? "控制模式下，听清首句就打开浏览器、日历、备忘录或计算器"
     : "Open a browser, Calendar, Notes or Calculator on a clear first clause in Control mode";
   $("pilotExtrasLabel").textContent = realtimeSpeech()
     ? zh
-      ? "语音、提前执行与朗读"
-      : "Voice, early actions & playback"
+      ? "语音与朗读"
+      : "Voice & playback"
     : tr("Command language");
   if (prefs.platform === "win32" && realtimeSpeech())
     $("pilotExtrasLabel").textContent = zh ? "语音与朗读" : "Voice & playback";
-  const shared = useGatewayTask() && gatewaySelected();
+  if (!macPilot()) {
+    const shared = useGatewayTask() && gatewaySelected();
+    $("gatewayKeyLabel").textContent = zh
+      ? "OhMyGPT 密钥" + (shared ? " · 语音与视觉共用" : "")
+      : "OhMyGPT key" + (shared ? " · Shared by voice and vision" : "");
+    $("officialVoiceField").firstElementChild.textContent = zh
+      ? "OpenAI 密钥"
+      : "OpenAI API key";
+    $("gatewaySpeechKey").placeholder = prefs.gatewayVoiceReady
+      ? zh
+        ? "本次会话已配置"
+        : "Ready for this session"
+      : zh
+        ? "粘贴网关密钥，仅本次有效"
+        : "Paste key for this session";
+    $("deepseekSpeechKey").placeholder = prefs.deepseekVoiceReady
+      ? zh
+        ? "已配置，可留空"
+        : "Already configured"
+      : zh
+        ? "粘贴官方密钥，仅本次有效"
+        : "Paste key for this session";
+    return;
+  }
   $("gatewayKeyLabel").textContent = zh
-    ? "OhMyGPT 密钥" + (shared ? " · 语音与视觉共用" : "")
-    : "OhMyGPT key" + (shared ? " · Shared by voice and vision" : "");
+    ? "OhMyGPT 语音密钥"
+    : "OhMyGPT voice API key";
   $("officialVoiceField").firstElementChild.textContent = zh
-    ? "OpenAI 密钥"
-    : "OpenAI API key";
-  $("gatewaySpeechKey").placeholder = prefs.gatewayVoiceReady
-    ? zh
-      ? "本次会话已配置"
-      : "Ready for this session"
-    : zh
-      ? "粘贴网关密钥，仅本次有效"
-      : "Paste key for this session";
-  $("deepseekSpeechKey").placeholder = prefs.deepseekVoiceReady
-    ? zh
-      ? "已配置，可留空"
-      : "Already configured"
-    : zh
-      ? "粘贴官方密钥，仅本次有效"
-      : "Paste key for this session";
+    ? "OpenAI 语音密钥"
+    : "OpenAI voice API key";
+  if (
+    !directMatch ||
+    !deepseekCredential.saved ||
+    pilotAccountsUI.current("vision")
+  )
+    $("remove").hidden = true;
+  pilotAccountsUI.render("vision");
+  pilotAccountsUI.render("voice");
 }
 $("visionHost").onchange = () => {
+  restoreVisionBase();
   $("pilotKey").value = "";
   $("key").value = "";
   remove = false;
-  if (!needsGateway()) $("gatewaySpeechKey").value = "";
-  fillVision();
+  if (macPilot()) pilotAccountsUI.restore("vision");
+  else {
+    if (!needsGateway()) $("gatewaySpeechKey").value = "";
+    fillVision();
+  }
   refreshVoice();
 };
 $("voiceHost").onchange = () => {
-  voiceVersion++;
-  $("voiceResult").textContent = "";
-  $("checkPilotVoice").disabled = false;
-  $("customPilotKey").value = "";
-  $("deepseekSpeechKey").value = "";
-  if (!needsGateway()) $("gatewaySpeechKey").value = "";
+  clearPilotCheck();
+  $("customPilotKey").value = $("deepseekSpeechKey").value = "";
+  if (macPilot() || !needsGateway()) $("gatewaySpeechKey").value = "";
   $("autoListen").checked = false;
-  fillVoice();
+  if (macPilot()) pilotAccountsUI.restore("voice");
+  else fillVoice();
   refreshVoice();
 };
 $("appleOnline").onchange = () => {
@@ -798,15 +920,45 @@ $("openDictationSettings").onclick = async () => {
   }
 };
 $("visionChoice").onchange = renderPilotModels;
-for (const id of ["gatewayLine", "voiceChoice"])
-  $(id).onchange = () => {
+$("gatewayLine").onchange = () => {
+  if (macPilot() && useGatewayTask()) {
+    $("pilotKey").value = "";
+    pilotAccountsUI.restore("vision");
+  }
+  if (macPilot() && gatewaySelected()) {
+    $("gatewaySpeechKey").value = "";
+    pilotAccountsUI.restore("voice");
+  }
+  clearPilotCheck();
+  renderPilotModels();
+};
+$("voiceChoice").onchange = () => {
+  clearPilotCheck();
+  renderPilotModels();
+};
+for (const role of ["vision", "voice"]) {
+  const field = $(role + "Base");
+  field.oninput = () => {
+    if (!pilotProfile()) return;
     clearPilotCheck();
+    if (role === "vision") remove = false;
+    if (macPilot()) {
+      pilotAccountsUI.changed(role);
+      return;
+    }
+    if (role === "vision") {
+      if (visionHost() === "direct") $("key").value = "";
+      $("pilotKey").value = "";
+      fillVision();
+      populatePilotCatalog([]);
+    } else $("customPilotKey").value = "";
     renderPilotModels();
   };
+}
+// Only invalidate old test results. Never replace other form fields on key input.
 for (const id of [
-  "visionBase",
-  "voiceBase",
   "voiceManual",
+  "visionManual",
   "pilotKey",
   "customPilotKey",
   "gatewaySpeechKey",
@@ -815,14 +967,8 @@ for (const id of [
 ])
   $(id).addEventListener("input", () => {
     if (!pilotProfile()) return;
-    if (id === "visionBase") {
-      $("pilotKey").value = "";
-      $("visionManual").value = "";
-      populatePilotCatalog([]);
-    }
-    if (id === "voiceBase") $("customPilotKey").value = "";
     clearPilotCheck();
-    renderPilotModels();
+    if (!macPilot()) renderPilotModels();
   });
 function speechHint() {
   $("speechModelDetail").textContent = prefs.speechModels.realtime.includes(
@@ -1078,8 +1224,6 @@ async function loadProvider(login = false, detect = false, refresh = false) {
     $("remove").hidden = !cred.saved || !!cred.env;
   }
   if (id === "deepseek") {
-    if (cred.saved && !cred.env && !remove)
-      $("key").placeholder = tr("In memory for this session");
     populate([{ id: prefs.defaults.deepseek }]);
     return;
   }
@@ -1385,7 +1529,12 @@ async function desktopPermissions(request = false, saved) {
   else if (page !== "Permissions") tabs("Permissions");
   if (request) await checkAccess(["desktop"]);
 }
-async function openSettings(saved, reconnect = false, permissionsOnly = false) {
+async function openSettings(
+  saved,
+  reconnect = false,
+  permissionsOnly = false,
+  preferredProvider = "",
+) {
   anydive.send("stop", "settings");
   prefs = saved || (await anydive.invoke("settings"));
   tested.clear();
@@ -1450,7 +1599,10 @@ async function openSettings(saved, reconnect = false, permissionsOnly = false) {
       ? "连接方式"
       : "Connection";
   }
-  $("provider").value = prefs.provider;
+  $("provider").value =
+    preferredProvider && prefs.windowsProviders?.includes(preferredProvider)
+      ? preferredProvider
+      : prefs.provider;
   $("localVoice").checked = !!prefs.localVoice;
   $("realtimeSpeech").checked = !!prefs.realtimeSpeech;
   $("speechModel").replaceChildren();
@@ -1627,12 +1779,26 @@ async function save(listen) {
     return;
   const id = selected();
   const cred = prefs.credentials[id];
+  const directKeyMatches =
+    !pilotProfile() || visionHost() !== "direct" || directKeyMatchesBase();
+  if (pilotProfile() && visionHost() === "direct") {
+    try {
+      normalizeBaseUrl($("visionBase").value);
+    } catch (error) {
+      tabs("Connection");
+      warning(tr(error.message));
+      $("visionBase").focus();
+      return;
+    }
+  }
   if (
     id !== "custom" &&
+    !remove &&
     (!pilotProfile() || visionHost() === "direct") &&
     cred &&
-    !cred.env &&
-    !cred.saved &&
+    !(cred.env && directKeyMatches) &&
+    (!(id === "deepseek" ? cred.available : cred.saved) || !directKeyMatches) &&
+    !(macPilot() && pilotAccountsUI.has("vision")) &&
     !$("key").value.trim()
   ) {
     tabs("Connection");
@@ -1673,15 +1839,16 @@ async function save(listen) {
   }
   if (pilotProfile() && !remove) {
     const needKey =
-      needsGateway() &&
-      !prefs.gatewayVoiceReady &&
+      (macPilot()
+        ? gatewaySelected() && !pilotAccountsUI.has("voice")
+        : needsGateway() && !prefs.gatewayVoiceReady) &&
       !$("gatewaySpeechKey").value.trim();
     const needOfficial =
       !appleSpeech() &&
       !customSpeech() &&
       realtimeSpeech() &&
       !gatewaySelected() &&
-      !prefs.deepseekVoiceReady &&
+      !pilotAccountsUI.has("voice") &&
       !$("deepseekSpeechKey").value.trim();
     if (needKey || needOfficial) {
       tabs("Connection");
@@ -1706,7 +1873,13 @@ async function save(listen) {
     prefs = await anydive.invoke("save", {
       provider: id,
       model: modelId(),
-      baseUrl: id === "custom" ? customRoot : undefined,
+      baseUrl:
+        id === "custom"
+          ? customRoot
+          : pilotProfile() && visionHost() === "direct"
+            ? $("visionBase").value.trim()
+            : undefined,
+      requireKey: !pilotProfile() || visionHost() === "direct",
       interfaceLanguage: $("interfaceLanguage").value,
       language: $("language").value,
       speed: $("speed").value,
@@ -1714,6 +1887,8 @@ async function save(listen) {
       realtimeSpeech: realtimeSpeech(),
       ...(pilotProfile() && {
         pilotVision: visionSelection(),
+        rememberVision: $("visionRemember").checked,
+        rememberVoice: $("voiceRemember").checked,
         gatewayLine: $("gatewayLine").value,
         earlyVoice: $("earlyVoice").checked,
         appleSpeech: appleSpeech(),
@@ -1726,7 +1901,7 @@ async function save(listen) {
       }),
       deepseekGateway: useGatewayTask(),
       gatewayTaskModel: useGatewayTask() ? $("visionChoice").value : undefined,
-      gatewaySpeechKey: needsGateway()
+      gatewaySpeechKey: (macPilot() ? gatewaySelected() : needsGateway())
         ? $("gatewaySpeechKey").value.trim()
         : "",
       deepseekSpeechKey:

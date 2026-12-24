@@ -1,21 +1,35 @@
 const { createHash } = require("node:crypto");
+const { VisualSession, policy, settle } = require("./visual-session");
+const { watch, recovery, counts } = require("./recovery");
+const { setTimeout: delay } = require("node:timers/promises");
 const questions = require("../questions");
 const interaction = require("../interaction");
 const { DesktopFormatError } = require("../chat-stream");
 const { Memory, excerpt } = require("./memory");
 const { WorkingMemory } = require("./working-memory");
+const { Conversation } = require("./conversation");
 const { Transport } = require("./transport");
 const { planBatch, pilotInstructions } = require("./dsl");
 const { embeddedCall, looksLikeMarkup } = require("./embedded");
-const { recordInputs, recordChoice, taskContext } = require("./task-memory");
+const {
+  newTaskMemory,
+  recordUpdate,
+  answeredAside,
+  recordInputs,
+  recordChoice,
+  taskContext,
+} = require("./task-memory");
 const { CommandStream } = require("./stream");
 const { execute, sendsInput } = require("./execute");
 const { readable } = require("./output");
+const { diffScore } = require("../freefall/change");
 const {
   Reobserve,
   Takeover,
   WindowsInputError,
   WindowsPointerStalled,
+  keyboardPause,
+  watchKeyboard,
   PointerAlignmentError,
 } = require("../input-guard");
 const planModes = ["both", "speculate", "prefill", "off"];
@@ -54,7 +68,7 @@ function options(p = {}) {
       ? p.speed
       : "balanced",
     minutes: integer(p.minutes, 15, 180),
-    tokens: integer(p.tokens, 200000, 5000000),
+    tokens: integer(p.tokens, 250000, 5000000),
   };
 }
 const controlTargets = [
@@ -207,6 +221,21 @@ function supplement(text) {
   if (interaction.actionRequest(value)) return false;
   return value.length <= 24 || supplementaryReference.test(value);
 }
+// After a finished task only an explicit continuation or a reference to the
+// previous context reuses it. A short standalone command starts fresh.
+function continuation(text) {
+  const value = String(text)
+    .trim()
+    .replace(/[.。!！?？]+$/u, "")
+    .trim();
+  if (!value) return false;
+  if (supplementPrefix.test(value)) return true;
+  if (interaction.actionRequest(value)) return false;
+  return (
+    value.length <= 24 &&
+    (interaction.readOnly(value) || supplementaryReference.test(value))
+  );
+}
 // While a task is paused or running, only an explicit correction or a very
 // short addition is merged into it. Other commands start a fresh goal.
 function correction(text) {
@@ -240,7 +269,7 @@ function nextGoal({ goal, pending, endedAt, windows, resume, question, text }) {
     !!goal &&
     !!endedAt &&
     performance.now() - endedAt <= 90000 &&
-    supplement(text);
+    continuation(text);
   const merging =
     !!goal && ((pending && (windows || correction(text))) || followUp);
   return {
@@ -304,7 +333,11 @@ class Pilot {
     this.seen = new Set();
     this.sequence = 0;
     this.screen = 1;
-    this.memory = new Memory();
+    this.dialogue = env.visualSession
+      ? (env.dialogue ?? new Conversation())
+      : undefined;
+    this.memory = this.dialogue ?? new Memory();
+    this.memorySession = this.dialogue?.session;
     this.workingMemory = new WorkingMemory();
     this.goal = "";
     this.pending = false;
@@ -320,7 +353,9 @@ class Pilot {
     this.prefillAt = 0;
     this.lastPrefill = null;
   }
-  candidate(probability) {
+  candidate(probability, busy = true) {
+    if (probability >= 0.6) this.dialogue?.cancelBackground("preempted");
+    if (!busy) return;
     if (probability >= 0.6) {
       if (this.voiced) return;
       this.voiced = true;
@@ -334,13 +369,55 @@ class Pilot {
       this.calm = probability < 0.35 ? Math.min(15, this.calm + 1) : 0;
     }
   }
-  controls(display, input, revision) {
+  // The last tasks' screenshots and executable command queues never survive
+  // a restart. Only an explicit local resume command can restore this state.
+  restore(snapshot, owner) {
+    if (
+      !this.env.visualSession ||
+      !snapshot ||
+      (this.run && owner !== this.run) ||
+      this.pending
+    )
+      return false;
+    this.session = new VisualSession("", snapshot);
+    this.goal = this.session.goal();
+    this.pending = true;
+    this.progress = snapshot.progress || 0;
+    this.sequence = Math.max(this.sequence, snapshot.frame || 0);
+    this.wire.previous = null;
+    this.seen = new Set();
+    this.log = [];
+    this.clearSpeechFrame();
+    return true;
+  }
+  controls(display, input, revision, times) {
     const ctx = this.env.controls(display);
     const checkWindow = ctx.checkTarget ?? this.env.firstWindow?.check;
+    const keyboard =
+      input?.keyboard ??
+      (this.env.visualSession ? watchKeyboard(ctx.driver) : undefined);
     return {
       ...ctx,
       ...input,
+      taken: () => {
+        const reason = keyboard?.() || ctx.taken();
+        if (reason === keyboardPause && times) {
+          times.keyAgeMs = ctx.driver.keyAgeMs?.();
+          if (times.lastAutoKey != null)
+            times.sinceAutoKeyMs = Math.round(
+              performance.now() - times.lastAutoKey,
+            );
+        }
+        return reason;
+      },
+      ...(this.env.visualSession && { visualTiming: times }),
       checkTarget: () => {
+        if (
+          times?.taskId &&
+          (times.taskId !== this.session?.id ||
+            times.revision !== this.session?.revision)
+        )
+          throw new Reobserve();
         checkWindow?.();
         if (revision !== this.env.displayRevision?.()) throw new Reobserve();
       },
@@ -350,6 +427,7 @@ class Pilot {
   listen() {
     if (this.listening) return;
     this.env.capture.select(this.screen);
+    this.dialogue?.cancelBackground();
     this.listening = true;
     this.startIdlePrefill();
   }
@@ -359,6 +437,7 @@ class Pilot {
     this.speechFrame = null;
   }
   speaking() {
+    this.dialogue?.cancelBackground("preempted");
     this.prefillRequest?.abort();
     this.prefillRequest = null;
     this.wire.warm?.();
@@ -375,21 +454,37 @@ class Pilot {
       .catch(() => {});
   }
   pause(options = {}) {
+    this.dialogue?.cancelBackground("preempted");
     this.holdUntil = 0;
     this.voiced = false;
     this.calm = 0;
     this.abortPreview();
     this.run?.abort();
+    this.session?.resetView();
     this.wire.close();
     if (!options.preserveSpeech) this.clearSpeechFrame();
     if (!this.listening) this.env.capture.stop();
+  }
+  // A lock or immediate correction can precede the executor's finally block.
+  // Settle the dispatched prefix on the snapshot or the replacement turn.
+  // The old executor must not credit the replacement turn a second time.
+  captureInterrupted(task) {
+    const batch = this.activeBatch;
+    if (!batch || !task.taskMemory) return;
+    const receipt = task.log.at(-1);
+    if (receipt?.frame !== batch.receipt.frame) return;
+    if (batch.callId) task.seen.add(batch.callId);
+    receipt.interrupted = true;
+    receipt.remaining = receipt.requested - receipt.completed;
+    task.progress += receipt.completed;
+    if (batch.steps) recordInputs(task.taskMemory, batch.steps, receipt);
   }
   // A settings round trip closes the transport and capture. Only retain
   // conversational state. Never transfer a frame or a proposed input batch.
   suspendedTask(includeConversation = false) {
     if (!this.pending && !(includeConversation && this.memory.context()))
       return;
-    return {
+    const task = {
       goal: this.goal,
       pending: !!this.pending,
       progress: this.progress,
@@ -402,6 +497,8 @@ class Pilot {
       screen: this.screen,
       workingMemory: this.workingMemory.snapshot(),
     };
+    this.captureInterrupted(task);
+    return task;
   }
   restoreTask(task) {
     const { conversation, workingMemory, ...state } = task;
@@ -413,15 +510,18 @@ class Pilot {
   }
   close() {
     this.listening = false;
+    this.dialogue?.cancelBackground();
     this.stopIdlePrefill();
     this.prefillDigest = "";
     this.prefillAt = 0;
     this.lastPrefill = null;
-    this.memory.clear();
     this.workingMemory.clear();
     this.abortPreview();
-    this.taskMemory = undefined;
     this.pause();
+    if (!this.env.dialogue) this.memory.clear();
+    this.session = undefined;
+    this.taskMemory = this.activeBatch = undefined;
+    this.run = null;
     this.log = [];
     this.goal = "";
     this.clarification = null;
@@ -430,7 +530,7 @@ class Pilot {
     this.active = null;
     this.seen.clear();
   }
-  baseFor(question, assisted = false) {
+  baseFor(question, assisted = false, { task, visualHints } = {}) {
     const c = this.c;
     const settings = this.settings;
     return {
@@ -443,7 +543,8 @@ class Pilot {
       parallel_tool_calls: false,
       instructions: question
         ? interaction.answerOnly + "\n" + c.preferences
-        : pilotInstructions(assisted) +
+        : pilotInstructions(assisted, visualHints) +
+          (task ? "\n" + policy : "") +
           (c.macShortcuts ? "\n" + c.macShortcuts : "") +
           (c.askUser ? interaction.instructions : "") +
           (c.askUser ? questions.instructions : "") +
@@ -455,49 +556,28 @@ class Pilot {
         : {}),
     };
   }
-  checkpointFor(text, question, snapshot, goal = this.goal) {
-    const windows = (this.env.platform ?? process.platform) === "win32";
-    return () => {
-      const recent = this.log.slice(-12);
-      const working = this.workingMemory.context(
-        recent.map((row) => row?.frame).filter(Number.isInteger),
-      );
-      const context = JSON.stringify({
-        conversation: this.memory.context(),
-        history: recent,
-        ...taskContext(this.taskMemory, this.log, this.clarification?.answer),
-        ...(working && { workingMemory: working }),
-        ...(windows && this.progress > 0 && { completedSteps: this.progress }),
-        clarification: this.clarification?.answer,
-        request: question ? text : goal,
-        pausedGoal: question ? this.goal : undefined,
-        instruction: question
-          ? "Only answer. Keep the task paused. Return only the final answer."
-          : "Prior turns are context only. Apply the latest user correction to the current goal. Resume from actual progress. Never replay completed actions. Return only the next desktop call.",
-      });
-      return [
-        snapshot.screen,
-        {
-          role: "user",
-          content: [
-            ...snapshot.observation,
-            { type: "input_text", text: context },
-          ],
-        },
-      ];
-    };
-  }
-  screenFor(frame) {
+  // One user message per frame: optional speech-onset reference, the frame
+  // description and the images in display order.
+  frameFor(frame, description, onset, voice) {
     return {
       role: "user",
       content: [
-        {
-          type: "input_text",
-          text: JSON.stringify({
-            screen:
-              "Latest screen for the request that follows. Act only on these images. Coordinates are normalized_1000 relative to the full screen image.",
-          }),
-        },
+        ...(onset && onset.images?.[0]
+          ? [
+              {
+                type: "input_text",
+                text: JSON.stringify({
+                  referenceOnly:
+                    "Past screen near speech onset. Resolve references here, act only on the latest screen.",
+                  speechStart: voice?.start,
+                  speechEnd: voice?.end,
+                  ...onset.meta,
+                }),
+              },
+              { type: "input_image", image_url: onset.images[0] },
+            ]
+          : []),
+        { type: "input_text", text: JSON.stringify(description) },
         ...(frame.images || []).map((image_url) => ({
           type: "input_image",
           image_url,
@@ -505,25 +585,35 @@ class Pilot {
       ],
     };
   }
-  observationFor(onset, voice, description) {
-    return [
-      { type: "input_text", text: JSON.stringify(description) },
-      ...(onset && onset.images?.[0]
-        ? [
-            {
-              type: "input_text",
-              text: JSON.stringify({
-                referenceOnly:
-                  "Past screen near speech onset. Resolve references here, act only on the latest screen.",
-                speechStart: voice?.start,
-                speechEnd: voice?.end,
-                ...onset.meta,
-              }),
-            },
-            { type: "input_image", image_url: onset.images[0] },
-          ]
-        : []),
-    ];
+  // Context first, frame second. Chat endpoints, Inkling and the Responses
+  // checkpoint all share this shape.
+  checkpointFor(text, question, image, goal = this.goal, extra = {}) {
+    const windows = (this.env.platform ?? process.platform) === "win32";
+    return () => {
+      const recent = this.log.slice(-12);
+      const working = this.workingMemory.context(
+        recent.map((row) => row?.frame).filter(Number.isInteger),
+      );
+      const context = JSON.stringify({
+        conversation: extra.conversation ?? this.memory.context(),
+        ...(extra.turn && { turn: extra.turn }),
+        history: extra.history ?? recent,
+        ...taskContext(this.taskMemory, this.log, this.clarification?.answer),
+        ...(working && { workingMemory: working }),
+        ...(windows &&
+          extra.screenProgress && { screenProgress: extra.screenProgress }),
+        ...(windows && this.progress > 0 && { completedSteps: this.progress }),
+        ...(extra.task && { task: extra.task.context() }),
+        clarification: this.clarification?.answer,
+        request: question ? text : goal,
+        pausedGoal: question ? this.goal : undefined,
+        instruction: question
+          ? "Only answer. Keep the task paused. Return only the final answer."
+          : (extra.instruction ??
+            "Prior turns are context only. Apply the latest user correction to the current goal. Resume from actual progress. Never replay completed actions."),
+      });
+      return [{ role: "user", content: context }, image];
+    };
   }
   // Start the request for an utterance whose pause window is still open.
   // Nothing is executed or announced until ask() confirms the final text.
@@ -621,11 +711,8 @@ class Pilot {
     const { text, question, goal } = record;
     const windows = (env.platform ?? process.platform) === "win32";
     const assisted =
-      windows &&
-      !!env.controlHints &&
-      require("../windows/grounding").assistedModel(this.c.model);
-    const foreground = assisted ? env.foreground?.() : undefined;
-    const windowState = foreground && env.windowState?.(foreground);
+      windows && require("../windows/grounding").assistedModel(this.c.model);
+    const visualHints = assisted && !!env.analyzeView;
     // Read the onset frame before ask() clears it.
     const onset = this.speechFrame;
     this.wire.warm?.();
@@ -634,21 +721,18 @@ class Pilot {
     cap.select(this.screen);
     if (voice) cap.fence();
     const revision = env.displayRevision?.();
-    const frame = await cap.frame(null, signal);
+    const frame = await cap.frame(
+      null,
+      signal,
+      visualHints ? env.analyzeView : undefined,
+    );
     signal.throwIfAborted();
     if (revision !== env.displayRevision?.()) throw Error("Display changed");
     record.frame = frame;
     record.metrics = frame.metrics || {};
     const description = { frame: this.sequence + 1, ...frame.meta };
-    if (assisted) {
-      const hints = await env.controlHints(cap.display, signal, foreground);
-      signal.throwIfAborted();
-      if (
-        hints.length &&
-        (!foreground || env.windowState?.(foreground) === windowState)
-      )
-        description.controlCenters = hints;
-    }
+    if (visualHints && frame.analysis?.centers.length)
+      description.visualCenters = frame.analysis.centers;
     const digest = imageDigest(frame.images?.[0]);
     record.prefill =
       typeof this.env.prefill === "function"
@@ -658,20 +742,18 @@ class Pilot {
             ? "warm"
             : "miss"
         : undefined;
-    const snapshot = {
-      screen: this.screenFor(frame),
-      observation: this.observationFor(
-        voice ? onset : null,
-        voice,
-        description,
-      ),
-    };
-    const checkpoint = this.checkpointFor(text, question, snapshot, goal);
+    const image = this.frameFor(
+      frame,
+      description,
+      voice ? onset : null,
+      voice,
+    );
+    const checkpoint = this.checkpointFor(text, question, image, goal);
     const times = {};
     // ask() resets the response chain on its first request too.
     this.wire.previous = null;
     const result = await this.wire.send(
-      this.baseFor(question, assisted),
+      this.baseFor(question, assisted, { visualHints }),
       [],
       checkpoint,
       signal,
@@ -721,17 +803,16 @@ class Pilot {
     const frame = providedFrame || (await this.env.capture.frame(null, signal));
     if (!frame?.images?.[0] || signal?.aborted) return null;
     const digest = imageDigest(frame.images[0]);
-    const screen = this.screenFor(frame);
+    const description = { frame: this.sequence + 1, ...frame.meta };
+    const image = this.frameFor(frame, description, null, null);
     const windows = (this.env.platform ?? process.platform) === "win32";
     const assisted =
-      windows &&
-      !!this.env.controlHints &&
-      require("../windows/grounding").assistedModel(this.c.model);
+      windows && require("../windows/grounding").assistedModel(this.c.model);
     const times = {};
     try {
       const result = await this.wire.prefill(
         this.baseFor(false, assisted),
-        () => [screen],
+        this.checkpointFor("", false, image),
         signal,
         times,
       );
@@ -804,13 +885,35 @@ class Pilot {
       env = this.env,
       cap = env.capture;
     const previous = this.active;
-    if (this.run) this.pause({ preserveSpeech: true });
+    if (this.run) {
+      this.pause({ preserveSpeech: true });
+      this.captureInterrupted(this);
+      this.activeBatch = undefined;
+    }
     this.prefillRequest?.abort();
     this.prefillRequest = null;
     const run = (this.run = new AbortController());
     const signal = run.signal;
+    const dialogue = this.dialogue;
+    dialogue?.cancelBackground("preempted");
+    if (dialogue?.ready) {
+      await dialogue.ready;
+      if (signal.aborted || this.run !== run) {
+        if (this.run === run) this.run = null;
+        return;
+      }
+    }
+    dialogue?.check();
+    if (dialogue && this.memorySession !== dialogue.session) {
+      this.memorySession = dialogue.session;
+      this.pending = false;
+      this.session = undefined;
+      this.goal = "";
+      this.log = [];
+      this.wire.previous = null;
+    }
     const tr = c.translate;
-    const audit = env.audit?.();
+    const audit = env.audit?.(text);
     const voice = env.voiceMetrics;
     const onset = voice ? this.speechFrame : null;
     this.clearSpeechFrame();
@@ -821,13 +924,13 @@ class Pilot {
       .replace(/[.。!！?？,，]+$/u, "");
     const windows = (env.platform ?? process.platform) === "win32";
     const assisted =
-      windows &&
-      !!env.controlHints &&
-      require("../windows/grounding").assistedModel(c.model);
+      windows && require("../windows/grounding").assistedModel(c.model);
+    const visualHints = assisted && !!env.analyzeView;
     const confirm = windows && /^(?:确认|确认执行|确定|confirm)$/u.test(cmd);
     const resume =
       interaction.resume(cmd) &&
       (!windows || !!this.pending || !this.memory.context());
+    if (!this.pending && dialogue?.paused) this.restore(dialogue.paused, run);
     let local;
     if (/^(停|暂停|停一下|等一下|先别动|pause|wait|hold on)$/.test(cmd))
       local = tr("Paused · Resume or add instructions");
@@ -835,13 +938,21 @@ class Pilot {
       /^(取消|取消任务|停止|停止任务|stop|cancel|cancel task)$/.test(cmd)
     ) {
       this.pending = false;
+      this.session = undefined;
+      env.clearCheckpoint?.();
       this.goal = "";
       this.endedAt = 0;
       this.clarification = null;
       this.log = [];
       this.taskMemory = undefined;
-      this.memory.clear();
       this.workingMemory.clear();
+      if (windows) this.seen.clear();
+      if (dialogue)
+        dialogue.finish(dialogue.start(), text, "", "cancelled", {
+          paused: null,
+          key: c.key,
+        });
+      else this.memory.clear();
       this.wire.previous = null;
       local = tr("Task cancelled");
     } else if (confirm)
@@ -868,6 +979,10 @@ class Pilot {
       env.voiceMetrics = env.submitted = env.clientWait = undefined;
       return c.done(local);
     }
+    const turn = dialogue?.start();
+    const observations = [];
+    let lastScreen;
+    let remembered, rememberedDisplay;
     const wasPending = !!this.pending;
     // Windows uses one visual session. Wording never changes desktop access.
     const activeQuestion =
@@ -909,28 +1024,79 @@ class Pilot {
     if (!this.pending) {
       this.clarification = null;
       this.progress = 0;
-      if (windows) this.log = [];
-      this.taskMemory = windows
-        ? { edits: [], interactions: [], choices: [] }
-        : undefined;
-    } else if (redirected && !question && !windows) {
+      if (windows) {
+        this.log = [];
+        // Compatible gateways may reuse call IDs across independent tasks.
+        this.seen = new Set();
+      }
+      this.taskMemory = windows ? newTaskMemory() : undefined;
+    } else if (redirected && !question && !windows && !env.visualSession) {
       // A new instruction while the previous one is paused or running starts
       // a fresh goal with fresh progress.
       this.clarification = null;
       this.progress = 0;
       this.log = [];
-      this.taskMemory = windows
-        ? { edits: [], interactions: [], choices: [] }
-        : undefined;
+      this.taskMemory = undefined;
     }
-    this.goal = planned.goal;
+    if (windows && redirected)
+      this.goal = recordUpdate(
+        (this.taskMemory ??= newTaskMemory()),
+        this.goal,
+        text,
+        this.sequence,
+      );
+    else if (!resume && !question) this.goal = planned.goal;
+    if (env.visualSession && !question) {
+      if (!wasPending || !this.session) {
+        this.session = new VisualSession(this.goal);
+        this.seen = new Set();
+        this.log = [];
+      } else {
+        // Retire all executable content on every utterance. A bounded
+        // partial receipt can still prevent a duplicate submission.
+        const prior = this.log.at(-1);
+        this.log = prior?.interrupted
+          ? [
+              {
+                frame: prior.frame,
+                completed: prior.completed,
+                remaining: prior.remaining,
+                effect: "unknown",
+              },
+            ]
+          : [];
+        if (!resume) this.session.correct(this.goal);
+        else this.session.resetView();
+      }
+      this.goal = this.session.goal();
+    }
     if (!resume && !question) {
       if (merging && priorGoal) {
         if (!this.workingMemory.original) this.workingMemory.start(priorGoal);
         this.workingMemory.updateGoal(text);
-      } else this.workingMemory.start(text);
+      } else this.workingMemory.start(this.goal);
     }
+    const task = env.visualSession && !question ? this.session : undefined;
+    if (task) dialogue?.retirePause();
+    if (task && !wasPending) env.clearCheckpoint?.();
+    const revisionId = task?.revision;
+    const save = (uncertain = false) => {
+      if (
+        task &&
+        task === this.session &&
+        revisionId === task.revision &&
+        this.run === run &&
+        this.pending
+      )
+        audit?.checkpoint?.({
+          ...task.snapshot(),
+          progress: this.progress,
+          frame: this.sequence,
+          uncertain: uncertain || task.uncertain,
+        });
+    };
     if (!question) this.pending = true;
+    if (task) save(task.resumed);
     const active = (this.active = {
       text: prompt,
       question,
@@ -949,7 +1115,7 @@ class Pilot {
     let activeSince = performance.now();
     let timer = setTimeout(() => budget.abort(), remaining);
     const combined = AbortSignal.any([signal, deadline]);
-    const base = this.baseFor(question, assisted);
+    const base = this.baseFor(question, assisted, { task, visualHints });
     const correctionLimit = env.correctionLimit ?? 1;
     let checkClicks = env.clickLoop?.();
     const guard = env.batchGuard?.();
@@ -959,7 +1125,10 @@ class Pilot {
       spent = 0,
       corrections = 0,
       answerRetries = 0;
+    let staleClicks = 0;
     let retriedConnection = false;
+    let passiveBaseline;
+    let screenProgress;
     let acted = false,
       pointerReplanned = false;
     // One fresh decision per request, shared by streamed moves and final batches.
@@ -998,14 +1167,81 @@ class Pilot {
       c.finishReply?.(answer);
       return true;
     };
-    const finish = (answer, aside = false) => {
+    let retryInkling = false,
+      networkRetried = false,
+      attempt = 0;
+    let round = 0,
+      activeBatch;
+    // An interruption can run ahead of the executor's finally block.
+    // Credit the same receipt only once, including an early streamed prefix.
+    const credited = new WeakSet();
+    const credit = (receipt) => {
+      if (this.run !== run || credited.has(receipt)) return;
+      this.progress += receipt.completed;
+      credited.add(receipt);
+    };
+    const settleActive = () => {
+      if (!task || !activeBatch) return;
+      const { stream, view } = activeBatch;
+      const receipt = stream.receipt;
+      if (!receipt.requested || receipt.settled) return;
+      receipt.interrupted = true;
+      receipt.remaining = receipt.requested - receipt.completed;
+      receipt.effect = "unknown";
+      credit(receipt);
+      task.complete(receipt, activeBatch.steps ?? stream.earlySteps, view);
+      if (stream.callId) stream.seen.add(stream.callId);
+      save(true);
+    };
+    const remember = (status, answer = "") => {
+      if (!dialogue || dialogue.active !== turn) return;
+      const paused = question
+        ? undefined
+        : status === "paused" && task && this.pending
+          ? {
+              ...task.snapshot(),
+              frame: this.sequence,
+              progress: this.progress,
+              uncertain: task.uncertain,
+            }
+          : null;
+      dialogue.finish(turn, text, answer, status, {
+        key: c.key,
+        observations,
+        screen: lastScreen,
+        dispatched: !!task?.milestones.length,
+        paused,
+        uncertain: task?.uncertain,
+      });
+      if (status === "answered")
+        dialogue.schedule(this.wire, c.model, {
+          voice: this.listening || env.voiceActive?.(),
+          speaking: env.transcribing,
+          report: audit?.memory,
+        });
+    };
+    const onAbort = () => {
+      settleActive();
+      remember("paused");
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    const finish = (answer, prose = false) => {
+      // Gateways can answer an interruption in text or with desktop done.
+      // Both leave the task resumable until a new action or clarification.
+      const aside =
+        redirected &&
+        !acted &&
+        (this.clarification ?? null) === (priorClarification ?? null) &&
+        (windows || (prose && !task));
       const request = question
         ? prompt
         : resume || (redirected && !aside)
           ? this.goal
           : this.goal || text || prompt;
-      this.memory.add(request, answer);
       if (this.run === run && this.active === active) this.active = null;
+      if (dialogue)
+        remember(env.preview() && !question ? "preview" : "answered", answer);
+      else this.memory.add(request, answer);
       const kind = question
         ? "answer"
         : interaction.replyKind(answer, { acted });
@@ -1013,9 +1249,13 @@ class Pilot {
         ? finishSpeech(answer)
         : (cancelSpeech(), false);
       if (question || aside) {
-        this.goal = priorGoal;
+        if (question || !windows) this.goal = priorGoal;
+        // A text-only acknowledgement must not undo instructions like
+        // "don't send". Answered side questions stay in task context.
+        else if (this.taskMemory && interaction.readOnly(text))
+          this.goal = answeredAside(this.taskMemory);
         this.pending = wasPending;
-        if (aside && !question) {
+        if (aside && !question && !windows) {
           this.workingMemory.restore(priorWorking);
           this.clarification = priorClarification;
           this.progress = priorProgress;
@@ -1030,8 +1270,14 @@ class Pilot {
         });
       }
       this.pending = false;
+      this.taskMemory = undefined;
       this.clarification = null;
       this.endedAt = performance.now();
+      if (task) {
+        env.clearCheckpoint?.();
+        task.resetView();
+        this.session = undefined;
+      }
       this.log.push({
         completedTask: this.goal.slice(-500),
         answer: answer.slice(-500),
@@ -1041,17 +1287,22 @@ class Pilot {
       c.done(answer, { kind, question, ...(streamed && { streamed: true }) });
     };
     try {
+      if (windows && !voice && env.activateTarget) {
+        await env.activateTarget();
+        combined.throwIfAborted();
+      }
       this.wire.warm?.();
       await env.prepare();
       combined.throwIfAborted();
       cap.select(this.screen);
-      if (voice || redirected) cap.fence();
+      if (voice || redirected || task) cap.fence();
       const startup = performance.now() - started;
       for (let i = 0; ; i++) {
         if (spent >= settings.tokens)
           throw Error(tr("Task token budget reached."));
         combined.throwIfAborted();
         const begin = performance.now();
+        const observedAt = dialogue?.now();
         if (!question) c.arm();
         c.status("Looking…", "Looking");
         const revision = env.displayRevision?.();
@@ -1062,6 +1313,9 @@ class Pilot {
             cap.stop();
             cap.select(this.screen);
             region = null;
+            task?.resetView();
+            this.wire.previous = null;
+            output = undefined;
           }
           this.captureRevision = revision;
         }
@@ -1071,16 +1325,32 @@ class Pilot {
           i === 0 ? this.takePreview(prompt, question, wasPending) : null;
         const foreground = assisted ? env.foreground?.() : undefined;
         const windowState = foreground && env.windowState?.(foreground);
-        let frame;
+        let frame, view;
         if (preview?.frame) frame = preview.frame;
         else
           try {
-            frame = await cap.frame(region, combined);
+            frame = await cap.frame(
+              region,
+              combined,
+              visualHints ? env.analyzeView : undefined,
+            );
+            if (task) {
+              ({ frame, view } = await settle(
+                cap,
+                frame,
+                task.last?.view,
+                env.sample,
+                region ? 0 : task.until,
+                combined,
+                () => revision === env.displayRevision?.(),
+              ));
+            }
           } catch (error) {
             if (!combined.aborted && revision !== env.displayRevision?.())
               continue;
             throw error;
           }
+        if (task && !view) view = env.sample?.(frame.images?.[0]);
         if (frame.images?.[0]) this.workingMemory.observe(frame.images[0]);
         combined.throwIfAborted();
         if (revision !== env.displayRevision?.()) {
@@ -1115,36 +1385,134 @@ class Pilot {
           ...(prefillState && { prefill: prefillState }),
           ...frame.metrics,
         };
-        const description = { frame: ++this.sequence, ...frame.meta };
+        const feedback = task?.feedback(view);
+        const displayKey =
+          cap.display?.id == null
+            ? undefined
+            : JSON.stringify([cap.display.id, cap.display.bounds, revision]);
+        const priorPoint = task?.last?.singleClick
+          ? task.last.point
+          : undefined;
+        const priorFrame = task?.last?.frame;
+        if (task) {
+          if (!networkRetried) {
+            round = ++task.round;
+            attempt = 0;
+          }
+          Object.assign(times, {
+            taskId: task.id,
+            revision: revisionId,
+            round,
+            attempt: ++attempt,
+            screen: this.screen,
+            displayRevision: revision,
+            capture: performance.now() - begin,
+          });
+        }
+        const description = {
+          frame: ++this.sequence,
+          ...frame.meta,
+          ...(feedback && { visualFeedback: feedback }),
+        };
         if (typeof env.screen === "function")
           env.screen(description.frame, frame.images?.[0], {
             ...description,
             images: frame.images?.length,
           });
-        if (assisted) {
-          const hints = await env.controlHints(
-            cap.display,
-            combined,
-            foreground,
-          );
-          combined.throwIfAborted();
-          if (revision !== env.displayRevision?.()) continue;
-          if (
-            hints.length &&
-            (!foreground || env.windowState?.(foreground) === windowState)
-          )
-            description.controlCenters = hints;
+        if (passiveBaseline && env.sample && frame.images?.[0]) {
+          try {
+            const score = diffScore(
+              passiveBaseline.sample,
+              env.sample(frame.images[0]),
+            );
+            const noObviousChange = score < 1.5;
+            const currentFrameTime = Number.isFinite(description.frameTime)
+              ? description.frameTime
+              : performance.now();
+            const baselineFrameTime = Number.isFinite(passiveBaseline.frameTime)
+              ? passiveBaseline.frameTime
+              : passiveBaseline.sampledAt;
+            const comparisonIntervalMs = Math.max(
+              0,
+              Math.round(currentFrameTime - baselineFrameTime),
+            );
+            const continuingNoChange =
+              noObviousChange && screenProgress?.noObviousChange === true;
+            screenProgress = {
+              afterFrame: description.frame,
+              lastPassiveActionDurationMs: passiveBaseline.actionDurationMs,
+              comparisonIntervalMs,
+              consecutiveNoObviousChange: noObviousChange
+                ? (screenProgress?.consecutiveNoObviousChange ?? 0) + 1
+                : 0,
+              totalPassiveActionDurationMs: noObviousChange
+                ? (continuingNoChange
+                    ? screenProgress.totalPassiveActionDurationMs
+                    : 0) + passiveBaseline.actionDurationMs
+                : 0,
+              totalLowDifferenceComparisonIntervalMs: noObviousChange
+                ? (continuingNoChange
+                    ? screenProgress.totalLowDifferenceComparisonIntervalMs
+                    : 0) + comparisonIntervalMs
+                : 0,
+              meanPixelDifference: Math.round(score * 100) / 100,
+              noObviousChange,
+              measurement: "96x60 grayscale thumbnail comparison",
+            };
+          } catch {
+            screenProgress = undefined;
+          }
+          passiveBaseline = undefined;
         }
-        const snapshot = {
-          screen: this.screenFor(frame),
-          observation: this.observationFor(
-            i === 0 ? onset : null,
-            voice,
-            description,
-          ),
+        if (visualHints) {
+          if (frame.analysis?.centers.length)
+            description.visualCenters = frame.analysis.centers;
+          if (description.crop)
+            description.imageOrder = [
+              "full view for coordinates",
+              "detail only",
+            ];
+        }
+        const image = this.frameFor(
+          frame,
+          description,
+          i === 0 ? onset : null,
+          voice,
+        );
+        // The prior turns are immutable during a request. Avoid matching
+        // all 30 exchanges again on each visual frame.
+        if (dialogue && (!remembered || rememberedDisplay !== displayKey)) {
+          remembered = dialogue.context(resume ? this.goal : text, displayKey);
+          rememberedDisplay = displayKey;
+        }
+        const context = this.checkpointFor(
+          question ? prompt : text,
+          question,
+          image,
+          this.goal,
+          {
+            conversation: dialogue ? remembered : this.memory.context(),
+            turn: turn?.id,
+            history: dialogue && question ? [] : this.log.slice(-12),
+            screenProgress,
+            task,
+            instruction: dialogue
+              ? "Act only on request. Resolve omitted app, workspace and pronouns from workingContext and recent turns unless contradicted by the user. Distinguish the intended destination from the currently visible app. Verify focus, target and prior effects on the latest screen before input. Never replay prior submissions."
+              : undefined,
+          },
+        );
+        const checkpoint = () => {
+          if (dialogue)
+            audit?.memory?.("context", {
+              references: remembered?.workingContext?.references?.length ?? 0,
+              notes: remembered?.earlierNotes?.length ?? 0,
+            });
+          return context();
         };
-        const checkpoint = this.checkpointFor(prompt, question, snapshot);
-        if (i % 12 === 0) this.wire.previous = null;
+        if (i % 12 === 0) {
+          this.wire.previous = null;
+          if (i) times.chain = "periodic";
+        }
         c.status("Thinking…", "Thinking");
         const stream = new CommandStream(
           this,
@@ -1153,7 +1521,15 @@ class Pilot {
           description.frame,
           revision,
         );
+        if (task) {
+          activeBatch = { stream, view };
+          // Persist a possible in-flight prefix even if the app exits before EOF.
+          stream.onEarly = () => save(true);
+        }
         let r, call, answer, grounding, control;
+        let actionStart, calledAt, returnedAt;
+        const fallback = retryInkling;
+        retryInkling = false;
         // Keep the display trace separate from checkpoints, memory and stats.
         // A superseded turn must never update the replacement task's UI.
         const trace = (state, error) => {
@@ -1172,6 +1548,7 @@ class Pilot {
             completed: receipt.completed,
             requested: receipt.requested,
             partial: receipt.partialCharacters,
+            ...(screenProgress && { screenProgress }),
             line: error?.line,
             changed: this.workingMemory.lastChanged,
             win32Error:
@@ -1194,10 +1571,59 @@ class Pilot {
               tokens: r?.usage?.total_tokens ?? times.tokens,
             },
           };
+          const usage = r?.usage ?? times.inklingUsage;
+          const now = performance.now();
+          const ms = (v) =>
+            Number.isFinite(v) ? Math.max(0, Math.round(v)) : undefined;
+          const timing = env.visualSession
+            ? {
+                round: times.round,
+                attempt: times.attempt,
+                revision: revisionId,
+                capture: ms(times.capture),
+                encode: ms(times.encode),
+                settle: ms(times.settleMs),
+                firstPacket: ms(times.firstPacket),
+                firstCommand: ms(times.commandAt - calledAt),
+                modelMs: ms((returnedAt ?? now) - calledAt),
+                execution: actionStart
+                  ? ms(now - actionStart + (times.streamingMs || 0))
+                  : ms(times.streamingMs),
+                overlap: ms(times.overlap),
+                firstInput: ms(times.firstInputAt - begin),
+                firstEffect: ms(times.firstEffectAt - begin),
+                keyAgeMs: times.keyAgeMs,
+                sinceAutoKeyMs: times.sinceAutoKeyMs,
+                transport: times.transport,
+                chain: times.chain,
+                bytes: times.bytes,
+                attempts: times.attempts,
+                retryMs: times.retryMs,
+                afterFrame: feedback?.afterFrame,
+                changeScore: feedback?.changeScore,
+                screenChanged: feedback?.screenChanged,
+                repeatedCycles: feedback?.repeatedCycles,
+                similarClicks: feedback?.similarClicks,
+                overlappingCrops: feedback?.overlappingCrops,
+                dispatch:
+                  state === "executed"
+                    ? (receipt.dispatch ?? "sent")
+                    : receipt.partialCharacters ||
+                        receipt.completed ||
+                        (state === "interrupted" && actionStart)
+                      ? "unknown"
+                      : "none",
+              }
+            : undefined;
           audit?.({
             ...entry,
-            tokens: r?.usage?.total_tokens ?? 0,
-            estimated: r?.usage?.estimated,
+            tokens: usage?.total_tokens ?? 0,
+            estimated: usage?.estimated,
+            ...(env.visualSession && { timing }),
+            ...((this.wire.inkling || env.visualSession) && counts(usage)),
+            ...(this.wire.inkling && {
+              inklingMode: fallback ? "fallback" : "stream",
+            }),
           });
           if (this.run === run) env.trace?.(entry);
         };
@@ -1209,7 +1635,7 @@ class Pilot {
             detail: question ? prompt : this.goal,
             ...(env.beta && {
               diagnostics: {
-                context: JSON.parse(checkpoint()[1].content.at(-1).text),
+                context: JSON.parse(checkpoint()[0].content),
                 view: description,
                 bounds: cap.display?.bounds,
                 scale: cap.display?.scaleFactor,
@@ -1218,12 +1644,25 @@ class Pilot {
               },
             }),
           });
+          calledAt = performance.now();
+          const slow =
+            env.localModel || ["high", "xhigh", "max"].includes(times.effort);
+          const watcher = env.visualSession
+            ? watch(
+                stream.signal,
+                times,
+                slow ? 80000 : 30000,
+                slow ? 60000 : 20000,
+              )
+            : undefined;
           if (preview) {
             r = await preview.response;
             times.network = preview.network || 0;
             times.firstToken = preview.firstToken;
             times.speculate = preview.speculative;
             times.prefill = preview.prefill;
+            returnedAt = performance.now();
+            watcher?.close();
           } else {
             const hooks = {};
             if (voice && typeof c.streamReply === "function") {
@@ -1246,25 +1685,33 @@ class Pilot {
                 });
               };
             }
-            r = await this.wire.send(
-              base,
-              output
-                ? [
-                    output,
-                    snapshot.screen,
-                    { role: "user", content: snapshot.observation },
-                  ]
-                : [],
-              checkpoint,
-              stream.signal,
-              times,
-              (message, values) => c.status(tr(message, values)),
-              question ? undefined : stream,
-              ...(Object.keys(hooks).length ? [hooks] : []),
-            );
+            try {
+              r = await this.wire.send(
+                fallback ? { ...base, inklingFallback: true } : base,
+                output ? [output, image] : [],
+                checkpoint,
+                watcher?.signal ?? stream.signal,
+                times,
+                (message, values) => {
+                  if (this.run === run && !combined.aborted)
+                    c.status(tr(message, values));
+                },
+                question ? undefined : stream,
+                ...(Object.keys(hooks).length ? [hooks] : []),
+              );
+              watcher?.signal.throwIfAborted();
+            } catch (error) {
+              if (watcher?.signal.aborted && !stream.signal.aborted)
+                throw watcher.signal.reason;
+              throw error;
+            } finally {
+              returnedAt = performance.now();
+              watcher?.close();
+            }
           }
           combined.throwIfAborted();
           ({ call, answer, control } = decision(r));
+          if (call && !call.question) times.commandAt ??= performance.now();
           if (question && (call || control)) {
             trace("rejected");
             cancelSpeech();
@@ -1289,6 +1736,36 @@ class Pilot {
             return c.done(message || tr("Done"), { kind: "result" });
           }
           await stream.finish(call);
+          if (
+            turn &&
+            !combined.aborted &&
+            revision === env.displayRevision?.() &&
+            !env.preview()
+          ) {
+            if (call?.observation) observations.push(call.observation);
+            if (observations.length > 3) observations.shift();
+            const app = call?.focusedApp;
+            if (app)
+              lastScreen = {
+                app,
+                display: displayKey,
+                time: observedAt,
+              };
+            if (
+              app &&
+              this.goal?.toLowerCase().includes(app.toLowerCase()) &&
+              feedback?.screenChanged &&
+              priorPoint &&
+              feedback.afterFrame === priorFrame &&
+              !task?.uncertain
+            )
+              dialogue.rememberApp(app, priorPoint, displayKey);
+          }
+          if (times.streamingMs)
+            times.overlap = Math.max(
+              0,
+              times.streamingMs - (performance.now() - returnedAt),
+            );
           combined.throwIfAborted();
           if (!question && env.holdingForCommand?.()) {
             // Allow inference to finish while the user types. Submission,
@@ -1301,12 +1778,48 @@ class Pilot {
         } catch (error) {
           await stream.cancel();
           cancelSpeech();
+          spent += times.inklingUsage?.total_tokens ?? 0;
+          if (task && stream.started && this.run === run) {
+            credit(stream.receipt);
+            task.complete(stream.receipt, stream.earlySteps, view);
+            save(true);
+          }
+          const plan = recovery(error, stream, {
+            aborted: combined.aborted,
+            retried: networkRetried,
+            inkling: this.wire.inkling,
+            fallback,
+          });
+          if (plan && (task || plan.fallback) && spent < settings.tokens) {
+            if (stream.started) {
+              credit(stream.receipt);
+              acted = true;
+            }
+            times.retryMs = plan.wait;
+            trace(plan.mode, error);
+            this.log.push({
+              error: stream.started
+                ? "Stream interrupted. The completed prefix in history already ran. Check the new screen. Do not repeat completed actions."
+                : "Stream interrupted before any actions. Use the new full screen to continue.",
+            });
+            this.log = this.log.slice(-12);
+            this.wire.close?.();
+            this.wire.previous = null;
+            output = undefined;
+            networkRetried = true;
+            retryInkling = plan.fallback;
+            save(stream.started);
+            if (plan.wait) await delay(plan.wait, null, { signal: combined });
+            combined.throwIfAborted();
+            cap.fence();
+            continue;
+          }
           if (
             !combined.aborted &&
             (stream.error instanceof Reobserve ||
               replanPointer(stream.error, stream.receipt))
           ) {
-            this.progress += stream.receipt.completed;
+            credit(stream.receipt);
             stream.receipt.error =
               stream.error.recovery || stream.error.message;
             trace("replan", stream.error);
@@ -1363,12 +1876,12 @@ class Pilot {
           if (question && !combined.aborted)
             return finish(tr("Could not answer. Task still paused."));
           if (stream.started && combined.aborted && this.run === run)
-            this.progress += stream.receipt.completed;
+            credit(stream.receipt);
           if (stream.started && !combined.aborted) {
             if (stream.error instanceof WindowsInputError)
               stream.receipt.error = stream.error.message;
             this.pause();
-            this.progress += stream.receipt.completed;
+            credit(stream.receipt);
             return c.done(
               tr("Paused · Actions completed {count}", {
                 count: stream.receipt.completed,
@@ -1379,6 +1892,7 @@ class Pilot {
           }
           throw error;
         }
+        networkRetried = false;
         times.tier = r.service_tier || settings.tier;
         times.tokens = r.usage?.total_tokens || 0;
         times.input = r.usage?.input_tokens || 0;
@@ -1455,7 +1969,10 @@ class Pilot {
           env.disarm?.();
           const reply = await c.askUser(value, combined);
           combined.throwIfAborted();
-          const answer = { question: value.question, userAnswer: reply };
+          const choice = { question: value.question, userAnswer: reply };
+          const answer = this.taskMemory
+            ? recordChoice(this.taskMemory, choice, description.frame)
+            : choice;
           checkClicks = env.clickLoop?.();
           if (windows && !question)
             this.clarification = {
@@ -1464,8 +1981,6 @@ class Pilot {
               progress: this.progress,
               goal: this.goal,
             };
-          if (this.taskMemory)
-            recordChoice(this.taskMemory, answer, description.frame);
           this.log.push(answer);
           this.log = this.log.slice(-12);
           acted = false;
@@ -1473,6 +1988,8 @@ class Pilot {
           combined.throwIfAborted();
           activeSince = performance.now();
           timer = setTimeout(() => budget.abort(), Math.max(1, remaining));
+          if (turn)
+            observations.push("Clarification: " + excerpt(String(reply), 110));
           output = call
             ? {
                 type:
@@ -1506,7 +2023,8 @@ class Pilot {
             !question &&
             !acted &&
             answerRetries < 1 &&
-            interaction.actionRequest(text)
+            interaction.actionRequest(text) &&
+            interaction.describesAction(answer)
           ) {
             answerRetries++;
             cancelSpeech();
@@ -1527,9 +2045,7 @@ class Pilot {
           }
           trace("answer");
           record();
-          // A direct reply during an interrupted task can be a side question.
-          // Keep the previous goal resumable when no new operation was issued.
-          return finish(answer, redirected && i === 0);
+          return finish(answer, true);
         }
         if (this.seen.has(call.call_id)) {
           const error = Error("Paused · Duplicate tool request.");
@@ -1560,9 +2076,14 @@ class Pilot {
         } catch (error) {
           if (stream.started) {
             await stream.cancel();
+            if (task && this.run === run) {
+              credit(stream.receipt);
+              task.complete(stream.receipt, stream.earlySteps, view);
+              save(true);
+            }
             trace("interrupted", error);
             if (combined.aborted) return;
-            this.progress += stream.receipt.completed;
+            credit(stream.receipt);
             this.pause();
             return c.done(
               tr("Paused · Invalid instructions after {count} actions.", {
@@ -1705,6 +2226,22 @@ class Pilot {
             }
           }
         }
+        const passiveWait = steps.every((step) =>
+          ["observe", "sleep", "wait"].includes(step.action),
+        );
+        let passiveSample;
+        let passiveFrameTime;
+        if (windows && passiveWait && env.sample && frame.images?.[0]) {
+          try {
+            passiveSample = env.sample(frame.images[0]);
+            passiveFrameTime = Number.isFinite(description.frameTime)
+              ? description.frameTime
+              : performance.now();
+          } catch {
+            passiveSample = undefined;
+            passiveFrameTime = undefined;
+          }
+        }
         if (stream.started) checkClicks = env.clickLoop?.();
         const loop = !stream.started && checkClicks?.(steps, frame.images[0]);
         if (loop?.region || loop?.pause) {
@@ -1760,11 +2297,16 @@ class Pilot {
         });
         if (!stream.started) this.log.push(receipt);
         this.log = this.log.slice(-12);
+        if (windows) this.activeBatch = { receipt, steps };
         c.status(
           tr("Executing actions · {count}", { count: steps.length }),
           "Executing",
         );
-        const actionStart = performance.now();
+        actionStart = performance.now();
+        if (task) {
+          activeBatch.steps = steps;
+          save(true);
+        }
         trace("running");
         active.executed = true;
         // Stop can close the client before the executor's promise settles.
@@ -1772,8 +2314,13 @@ class Pilot {
         if (env.trace || audit)
           signal.addEventListener("abort", interrupted, { once: true });
         try {
-          const controls = this.controls(cap.display, inputWatch, revision);
-          if (description.controlCenters && foreground) {
+          const controls = this.controls(
+            cap.display,
+            inputWatch,
+            revision,
+            times,
+          );
+          if (assisted && foreground) {
             controls.verifyClick = () => {
               if (
                 env.foreground() !== foreground ||
@@ -1781,6 +2328,23 @@ class Pilot {
               )
                 throw new Reobserve("Foreground window changed");
             };
+            if (visualHints && frame.analysis) {
+              controls.recheckCenter = async ({ x, y }) => {
+                controls.verifyClick();
+                const fresh = await cap.snapshot(false, combined);
+                combined.throwIfAborted();
+                controls.verifyClick();
+                if (
+                  require("../windows/visual-centers").changedAt(
+                    frame.analysis,
+                    env.analyzeView(fresh),
+                    x,
+                    y,
+                  )
+                )
+                  throw new Reobserve("Visual target changed");
+              };
+            }
           }
           await (env.execute || execute)(
             steps.slice(receipt.completed),
@@ -1799,9 +2363,20 @@ class Pilot {
           if (env.firstWindow && steps.some(sendsInput))
             guardedBatch = env.firstWindow;
           corrections = 0;
+          staleClicks = 0;
           acted = true;
+          if (task) {
+            receipt.dispatch = steps.some(sendsInput) ? "sent" : "none";
+            if (receipt.dispatch === "sent") receipt.effect = "unverified";
+            task.complete(receipt, steps, view);
+            if (task.cycles >= 2) region = null;
+          }
           trace("executed");
         } catch (error) {
+          // A takeover can arrive during the final settle even when the
+          // entire batch was already dispatched. Its effect remains unknown.
+          if (receipt.completed || receipt.partialCharacters)
+            receipt.interrupted = true;
           if (
             !combined.aborted &&
             (error instanceof Reobserve ||
@@ -1810,6 +2385,12 @@ class Pilot {
           ) {
             // Preserve partial receipts. Never run the remainder on the new screen.
             receipt.error = error.recovery || error.message;
+            if (error instanceof Reobserve && ++staleClicks > 2) {
+              trace("interrupted", error);
+              throw Error(
+                tr("The target keeps changing. Resume when it is stable."),
+              );
+            }
             trace("replan", error);
             cap.fence();
             this.wire.previous = null;
@@ -1849,7 +2430,8 @@ class Pilot {
           if (env.trace || audit)
             signal.removeEventListener("abort", interrupted);
           if (this.run === run) {
-            this.progress += receipt.completed;
+            this.activeBatch = undefined;
+            credit(receipt);
           }
           times.actions = receipt.completed;
           times.execution =
@@ -1859,6 +2441,33 @@ class Pilot {
           if (this.run === run && this.taskMemory)
             recordInputs(this.taskMemory, steps, receipt);
           if (this.run === run) this.workingMemory.record({ steps, receipt });
+          if (windows) {
+            if (
+              passiveSample &&
+              passiveWait &&
+              receipt.completed === steps.length &&
+              !receipt.interrupted
+            ) {
+              passiveBaseline = {
+                sample: passiveSample,
+                frameTime: passiveFrameTime,
+                sampledAt: passiveFrameTime,
+                actionDurationMs: (receipt.durations ?? []).reduce(
+                  (total, duration) => total + duration,
+                  0,
+                ),
+              };
+            } else {
+              passiveBaseline = undefined;
+              screenProgress = undefined;
+            }
+          }
+          if (task && this.run === run) {
+            if (receipt.interrupted) receipt.effect = "unknown";
+            task.complete(receipt, steps, view);
+            save(!!receipt.interrupted);
+            activeBatch = undefined;
+          }
           record();
         }
         const { commands, ...result } = receipt;
@@ -1890,6 +2499,8 @@ class Pilot {
             this.pending = false;
             this.taskMemory = undefined;
             this.clarification = null;
+            this.session = undefined;
+            env.clearCheckpoint?.();
             this.goal = "";
             this.log = [];
             this.workingMemory.clear();
@@ -1905,6 +2516,8 @@ class Pilot {
       }
     } finally {
       cancelSpeech();
+      signal.removeEventListener("abort", onAbort);
+      remember(this.pending ? "paused" : "cancelled");
       clearTimeout(timer);
       if (this.run === run) {
         this.run = null;

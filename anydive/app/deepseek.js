@@ -28,6 +28,10 @@ class DeepSeekTransport extends require("./windows/chat").ChatTransport {
     );
     if (route) {
       this.route = route;
+      if (require("./inkling").matches(route)) {
+        this.inkling = require("./inkling");
+        this.allowCommandArray = true;
+      }
       this.model = route.model;
       this.label = route.name;
       return;
@@ -45,7 +49,7 @@ class DeepSeekTransport extends require("./windows/chat").ChatTransport {
       );
     return super.send(...args);
   }
-  configureRequest(request) {
+  configureRequest(request, base) {
     request.model = this.model;
     request.stream = this.route?.host !== "ollama";
     if (
@@ -60,6 +64,11 @@ class DeepSeekTransport extends require("./windows/chat").ChatTransport {
       const { strict, ...fn } = item.function;
       item.function = fn;
     }
+    if (base?.memoryOnly) {
+      // No desktop policy or tool deltas for an idle, text-only summary.
+      request.stream = false;
+      delete request.stream_options;
+    } else this.inkling?.configure(request, base?.inklingFallback);
   }
   configurePrefill(request) {
     this.configureRequest(request);

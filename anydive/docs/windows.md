@@ -33,17 +33,19 @@ The preview is unsigned. Windows may display a publisher warning. Once you have 
 
 **Selected window**. Visual tasks send only the selected window image. Closing, minimizing, moving, resizing, losing focus or covering the click target stops the action. Select separate dialogs explicitly. Restarting restores desktop scope.
 
+If Windows returns an empty image, the task pauses and capture stays limited to the selected window. Bring the window to the foreground, keep it visible and choose **Resume**. Some applications may still be unavailable.
+
 Window selection limits capture and input. The application itself can still access files and the network. Use a regular application on an unlocked interactive desktop. Protected content or elevated windows may be unavailable.
 
 ### Pause and resume
 
-Press **Esc** to pause. Choose **Resume**, type “continue” or add instructions. A second **Esc** within one second ends the session. Reopening the bar keeps the current task. In the default mode, large pointer movements can pause the task. Small bumps are tolerated. Drags and held modifiers use stricter checks. Paused tasks have no idle timeout. Check progress before stopping, quitting or switching targets. Completed actions cannot be undone automatically.
+Press **Esc** to pause. Choose **Resume**, type “continue” or add instructions. A second **Esc** within one second ends the session. Reopening the bar keeps the current task. In the default mode, large pointer movements can pause the task. Small bumps are tolerated. Drags and held modifiers use stricter checks. Resume or choose **End task** before switching targets. Locking Windows stops input. Resume manually after unlocking. Quitting or changing connection settings can discard the pending task. Completed actions cannot be undone automatically.
 
 Before clicking, AnyDive checks the pointer position in physical pixels. If the pointer fails to reach the target, the client withholds the click and can take a new screenshot or pause. Some windows reject simulated input. Repeated clicks without visible progress can trigger closer inspection or a pause. The model can still select the wrong location in long tasks. Check the result before resuming, especially after submitting something.
 
 After a connection failure, check the last visible result before resuming. The client can retry a transient request once with a fresh screenshot if no commands started streaming into execution. It keeps recent receipts, selected earlier inputs and short answers in memory. An input receipt cannot prove that a form was submitted. Changing the connection, clearing context or quitting can discard progress.
 
-For DeepSeek and Kimi models recognized by name, Pilot can send up to 48 foreground control roles and center coordinates alongside the screenshot. The Windows UI Automation helper skips password controls and requests no labels or values. If unavailable, Pilot continues with screenshots. After a click the model sees the screen again before typing. This may require additional model calls.
+For DeepSeek and Kimi models recognized by name, Pilot detects up to 24 rectangular areas in the screenshot before compression. A center is a visual suggestion in the full view's 0–1000 coordinate system. It can miss borderless buttons or pick a decorative box. Pilot does not snap the pointer to the nearest suggestion. It checks for changes near an absolute click target before moving and observes the result before typing. This may require extra captures and model calls. If the first attempt to focus the target fails, restore the window and resume the same task.
 
 ## Trace
 
@@ -69,8 +71,6 @@ The in-memory trace shows the last 32 turns. Dismissing the answer or starting a
 
 AnyDive keeps the last 50 tasks in encrypted local history by default. It falls back to memory if encryption is unavailable. History includes instructions, actions and replies. Screenshots and audio are excluded. Pause recording or clear saved history under **Settings → History**.
 
-Developers can run `npm.cmd run beta:windows` from source to include filtered checkpoint text and view geometry in local history. Use test data. Diagnostics may contain private instructions and answers. History limits and recording controls still apply. The packaged preview disables this mode.
-
 ## Voice and connections
 
 Text works without a microphone. For voice input, configure realtime speech in connection settings and allow microphone access for desktop apps. Audio goes to your speech provider. Transcripts and screenshots go to your vision provider, including custom gateways. Pausing may leave the microphone active. Use **Stop** to end listening.
@@ -91,5 +91,5 @@ npm.cmd run pack:win:preview
 
 - `npm.cmd start` runs the source. `dist` produces an unpacked folder, ZIP and installer under `dist`. Close any previous build using that output directory first. Without a signing certificate, artifacts are unsigned.
 - `check` verifies formatting and runs automated tests. `smoke:windows` simulates services or input to test settings, task control, capture, trace and file readback. It cannot establish cloud authorization or microphone quality.
-- `smoke:win32 -- --capture-only` verifies the process and capture of an isolated Electron window. Omitting `--capture-only` moves the real pointer, checks a UI Automation button click, clicks the test box, types English and Chinese and verifies that closing the target blocks further input. Use an idle interactive desktop.
-- `dist\windows-preview.5\win-unpacked\AnyDive.exe --check-local-settings` checks local settings and credential readability. Provider access requires an actual request.
+- `smoke:win32 -- --capture-only` verifies the process and capture of an isolated Electron window. Omitting `--capture-only` moves the real pointer, clicks a button located from pixels, clicks the test box, types English and Chinese and verifies that closing the target blocks further input. Use an idle interactive desktop.
+- `dist\windows-preview.7\win-unpacked\AnyDive.exe --check-local-settings` checks local settings and credential readability. Provider access requires an actual request.

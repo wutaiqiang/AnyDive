@@ -9,7 +9,7 @@ const {
   session,
   powerMonitor,
   systemPreferences,
-  safeStorage,
+  safeStorage: electronStorage,
   clipboard,
   ClipboardItem,
   nativeImage,
@@ -111,6 +111,7 @@ const {
   modelSettings,
   credentials,
   readKey,
+  safeReadKey,
   visionKeys,
   saveConfig,
   codexModels,
@@ -139,6 +140,7 @@ const {
   Reobserve,
   actionGuard,
   inputReason,
+  watchKeyboard,
   clickPause,
   watchClicks,
   movementPause,
@@ -246,7 +248,46 @@ const {
   captionCommand,
 } = require("./interaction");
 const { key: textKey, similarity } = require("./text-match");
-let journal;
+let journal, conversation;
+const {
+  Conversation,
+  options: memoryOptions,
+} = require("./pilot/conversation");
+const idleClientMs = 90000;
+const memoryFile = () =>
+  path.join(app.getPath("userData"), "pilot-conversation.bin");
+function memorySettings() {
+  const settings = memoryOptions(config.conversation);
+  if (config.recordHistory === false) settings.restore = false;
+  return settings;
+}
+function clearConversation() {
+  if (conversation) conversation.clear();
+  else if (mac) {
+    for (const file of [memoryFile(), memoryFile() + ".tmp"])
+      try {
+        fs.rmSync(file, { force: true });
+      } catch {
+        console.warn("Could not remove conversation cache");
+      }
+  }
+}
+function conversationFor(key) {
+  const scope = require("node:crypto")
+    .createHash("sha256")
+    .update(JSON.stringify([visualRoute(), key || ""]))
+    .digest("hex");
+  if (conversation?.scope !== scope) {
+    conversation?.clear();
+    conversation = new Conversation({
+      scope,
+      settings: memorySettings(),
+      file: memoryFile(),
+      storage: safeStorage.scoped?.("conversation") ?? safeStorage,
+    });
+  }
+  return conversation;
+}
 const mac = process.platform === "darwin";
 const debugModel =
   mac &&
@@ -275,6 +316,7 @@ const openingClause = mac ? require("./voice-prefix").openingClause : null;
 const windows = process.platform === "win32";
 const windowsBeta =
   windows && !app.isPackaged && process.argv.includes("--windows-beta");
+const appTitle = "AnyDive";
 const supportsPilot = mac || windows;
 const {
   WindowScope,
@@ -1047,6 +1089,7 @@ ipcMain.on("narrationState", (event, value) => {
 });
 
 const primary = () => screen.getPrimaryDisplay();
+const accounts = require("./pilot/accounts");
 let otherVisionKey = "",
   customVoiceKey = "",
   sessionKey = "",
@@ -1081,6 +1124,10 @@ function pilotSecrets() {
 }
 const officialOpenAI = () =>
   provider() === "custom" && config.customBaseUrl === openAIBase;
+const safeStorage =
+  mac && app.isPackaged
+    ? require("./mac-vault").createVault(electronStorage)
+    : electronStorage;
 const keys = visionKeys(safeStorage);
 const windowsGateway = () =>
   windows && provider() === "custom" && !officialOpenAI();
@@ -1122,30 +1169,105 @@ const selectedGatewayModel = () =>
   gatewayTask()
     ? activeVision().model
     : config.deepseekGatewayModel || gatewayModel;
+function directEnvironment(r) {
+  return (
+    r.host === "direct" &&
+    r.base === routes.presets.direct.base &&
+    !!process.env.DEEPSEEK_API_KEY
+  );
+}
 function visionKey(r, entered) {
   if (r.host === "ollama") return "";
-  if (r.host === "direct")
-    return process.env.DEEPSEEK_API_KEY || entered || sessionKey;
-  if (r.host === "gateway") return entered || gatewaySpeechKey;
-  return (
-    entered ||
-    (pilotProfile() && routes.sameEndpoint(activeVision(), r)
-      ? otherVisionKey
-      : "")
-  );
+  if (!mac) {
+    if (r.host === "direct") {
+      const configuredBase =
+        config.deepseekBaseUrl || routes.presets.direct.base;
+      const sameBase = r.base === configuredBase;
+      return (
+        (sameBase && safeReadKey("deepseek", config, safeStorage)) ||
+        entered ||
+        (sameBase && sessionKey) ||
+        ""
+      );
+    }
+    if (r.host === "gateway") return entered || gatewaySpeechKey;
+    return (
+      entered ||
+      (pilotProfile() && routes.sameEndpoint(activeVision(), r)
+        ? otherVisionKey
+        : "")
+    );
+  }
+  if (directEnvironment(r)) return process.env.DEEPSEEK_API_KEY;
+  if (entered) return entered;
+  if (pilotProfile() && routes.sameEndpoint(activeVision(), r)) {
+    const current = r.host === "direct" ? sessionKey : otherVisionKey;
+    if (current) return current;
+  }
+  const saved = accounts.get(config, accounts.vision(r), safeStorage);
+  if (
+    !saved &&
+    r.host === "direct" &&
+    r.base === (config.deepseekBaseUrl || routes.presets.direct.base)
+  )
+    return safeReadKey("deepseek", config, safeStorage, {}) || "";
+  return saved;
+}
+function voiceCredential(target, entered) {
+  if (!mac && !entered) {
+    if (target?.host === "gateway") return gatewaySpeechKey;
+    if (target?.host === "compatible")
+      return target.base === config.customPilotVoice?.base
+        ? customVoiceKey
+        : "";
+    return deepSeekSpeechKey;
+  }
+  if (entered || !target) return entered || "";
+  if (
+    pilotProfile() &&
+    accounts.id(target) === accounts.id(accounts.currentVoice(config))
+  ) {
+    const current =
+      target.host === "gateway"
+        ? gatewaySpeechKey
+        : target.host === "compatible"
+          ? customVoiceKey
+          : deepSeekSpeechKey;
+    if (current) return current;
+  }
+  return accounts.get(config, target, safeStorage);
 }
 function officialVoiceKey(entered) {
   return require("./providers").deepSeekVoiceKey(
     config,
     safeStorage,
-    entered || deepSeekSpeechKey,
+    voiceCredential(accounts.voice("official"), entered),
   );
 }
 function customCredential(route, entered) {
-  return (
-    entered ||
-    (route.base === config.customPilotVoice?.base ? customVoiceKey : "")
-  );
+  return voiceCredential(accounts.voice("compatible", null, route), entered);
+}
+function restorePilotKeys() {
+  if (!mac || !pilotProfile()) return;
+  const restore = (t) => {
+    try {
+      return accounts.get(config, t, safeStorage);
+    } catch {
+      console.warn("Saved Pilot credential unavailable");
+      return "";
+    }
+  };
+  const r = activeVision(),
+    s = accounts.currentVoice(config);
+  if (r.host === "direct")
+    sessionKey = directEnvironment(r)
+      ? process.env.DEEPSEEK_API_KEY
+      : restore(accounts.vision(r)) ||
+        safeReadKey("deepseek", config, safeStorage, {});
+  else otherVisionKey = restore(accounts.vision(r));
+  if (s?.host === "compatible") customVoiceKey = restore(s);
+  if (s?.host === "official") deepSeekSpeechKey = restore(s);
+  if (s?.host === "gateway") gatewaySpeechKey = restore(s);
 }
 const visionProvider = () =>
   officialOpenAI()
@@ -1238,8 +1360,12 @@ if (windows) {
   });
   ipcMain.handle("windows:select", (event, id) => {
     checkBar(event);
+    // Never discard a suspended task or transfer its context across windows.
+    if (live?.pilot?.pending || suspended?.pending || questions.pending)
+      throw Error(tr("Paused · Resume or add instructions"));
+    const selected = scope.select(id);
     stop();
-    return scope.select(id);
+    return selected;
   });
 }
 const apiKey = () =>
@@ -1247,7 +1373,7 @@ const apiKey = () =>
     ? pilotProfile()
       ? visionKey(activeVision())
       : process.env.DEEPSEEK_API_KEY || sessionKey
-    : readKey(provider(), config, safeStorage);
+    : safeReadKey(provider(), config, safeStorage);
 const guard = new Guard({
   access: platformAccess(),
   bounds: () => {
@@ -1384,15 +1510,46 @@ ipcMain.handle("history", (event, operation) => {
     // Close even a warmed client, including its model memory, screenshots and response chain.
     stop();
     clearStats();
+    clearConversation();
+    journal.forget();
     if (operation === "clear") journal.clear();
   }
   if (typeof operation === "boolean") {
-    const next = { ...config, recordHistory: operation };
+    const next = {
+      ...config,
+      recordHistory: operation,
+      ...(!operation && {
+        conversation: { ...memorySettings(), restore: false },
+      }),
+    };
     fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
     config = next;
+    if (!operation) journal.forget();
     journal.enabled = operation;
+    if (!operation) {
+      if (conversation) conversation.configure(memorySettings());
+      else clearConversation();
+    }
   }
-  return journal.snapshot();
+  if (operation?.memory) {
+    const { minutes, summarize, restore } = operation.memory;
+    if (
+      ![30, 60].includes(minutes) ||
+      typeof summarize !== "boolean" ||
+      typeof restore !== "boolean" ||
+      (restore && (!journal.enabled || !journal.durable))
+    )
+      throw Error("Unavailable");
+    const next = { ...config, conversation: { minutes, summarize, restore } };
+    fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
+    config = next;
+    if (conversation) conversation.configure(memorySettings());
+    else if (!restore) clearConversation();
+  }
+  return {
+    ...journal.snapshot(),
+    memory: conversation?.info() ?? memorySettings(),
+  };
 });
 function settings() {
   const creds = credentials(config);
@@ -1426,15 +1583,30 @@ function settings() {
     credentials: {
       ...creds,
       deepseek: {
-        env: process.env.DEEPSEEK_API_KEY ? "DEEPSEEK_API_KEY" : null,
-        saved: !!sessionKey,
+        ...creds.deepseek,
+        available:
+          !!safeReadKey("deepseek", config, safeStorage) ||
+          !!(
+            mac &&
+            pilotProfile() &&
+            activeVision().host === "direct" &&
+            sessionKey
+          ),
+        ...(mac && { officialEnv: !!process.env.DEEPSEEK_API_KEY }),
       },
     },
     speechModels,
     pilotPresets: routes.presets,
+    pilotLines: routes.lines,
     pilotVision: activeVision(),
     gatewayLine: config.gatewayLine || "cdn",
     pilotKeyReady: !!otherVisionKey,
+    pilotAccounts: mac ? accounts.metadata(config) : [],
+    localKeysUnavailable:
+      mac &&
+      app.isPackaged &&
+      (!safeStorage.isEncryptionAvailable() ||
+        accounts.hasLegacyKeys(config, safeStorage)),
     customPilotVoice: config.customPilotVoice,
     customVoiceReady: !!customVoiceKey,
     gatewayVoices,
@@ -1698,7 +1870,7 @@ function stop(message = "", settings = false) {
   voice = busy = false;
   taskStatus?.finish();
   visibility?.restore();
-  tray?.setToolTip("AnyDive");
+  tray?.setToolTip(appTitle);
   globalShortcut.unregister("Escape");
   ui("reset");
   if (windows) ui("resumable", !!suspended?.pending);
@@ -1774,7 +1946,7 @@ function finish(message) {
   );
   guard.reset();
   visibility?.restore();
-  tray?.setToolTip(voice ? listeningTip() : "AnyDive");
+  tray?.setToolTip(voice ? listeningTip() : appTitle);
   disarm();
   busy = false;
   captions?.resume();
@@ -1786,6 +1958,12 @@ function finish(message) {
     globalShortcut.unregister("Escape");
     ui("release");
     clearIdleTaskTimer();
+    if (mac)
+      idleTimer = setTimeout(() => {
+        live?.close();
+        live = null;
+        taskStatus?.finish();
+      }, idleClientMs);
   }
 }
 const cursor = () =>
@@ -1827,7 +2005,9 @@ function arm() {
   // Carry the same click baseline into execution, even if the reply
   // arrives before the first timer tick.
   const clicks = watchClicks(driver);
+  const keyboard = mac && usingPilot() ? watchKeyboard(driver) : undefined;
   waitingInput = {
+    keyboard,
     motion: usesSmartMovement(mode) ? moved : undefined,
     clicks,
   };
@@ -1867,6 +2047,7 @@ function arm() {
       // Keep the original first input check clear of the submit keystroke.
       let reason =
         (clicks?.changed() && clickPause) ||
+        keyboard?.() ||
         (performance.now() - armed >= 40 && takeover());
       if (!reason && (waitingInput.movementAt || moved(current))) {
         // A move toward the bar looks like desktop takeover before focus
@@ -2339,18 +2520,6 @@ async function approveDeletion(detail, acknowledge) {
   return token === epoch;
 }
 function tracePointer(point, effect, dy) {
-  if (windowsBeta && journal?.enabled) {
-    try {
-      journal.pointer(
-        effect,
-        point,
-        screen.dipToScreenPoint(point),
-        driver.cursorPosition(),
-      );
-    } catch {
-      /* Diagnostics must never delay recovery or interrupt input. */
-    }
-  }
   const bounds = screen.getDisplayNearestPoint(point).bounds;
   mark(
     {
@@ -2411,9 +2580,28 @@ function windowsPilotDriver() {
     },
   };
 }
+function visualRoute() {
+  const vision = pilotProfile()
+    ? activeVision()
+    : { base: config.customBaseUrl, model: modelSettings(config)[provider()] };
+  return require("node:crypto")
+    .createHash("sha256")
+    .update(
+      JSON.stringify([provider(), vision.host, vision.base, vision.model]),
+    )
+    .digest("hex");
+}
 function pilotEnvironment(prepare) {
   return {
     options: config.pilot,
+    sample,
+    ...(mac && {
+      visualSession: true,
+      voiceActive: () => voice,
+      transcribing: () => !!dictation?.group,
+      localModel: pilotProfile() && activeVision().host === "ollama",
+      clearCheckpoint: () => journal?.forget(),
+    }),
     displayRevision: () => displayRevision,
     capture: scoped() ? new WindowCapture(scope) : sharedCapture(),
     preview: previewing,
@@ -2586,12 +2774,25 @@ function connect(preparedKey) {
             macShortcuts: require("./mac-shortcuts").macShortcuts(shortcut),
           }),
           pilotEnv: {
-            audit() {
-              const row = journal?.current;
-              return (entry) => {
+            ...(mac && { dialogue: conversationFor(key) }),
+            audit(text) {
+              // Local Whisper submits directly through the Pilot client.
+              const row =
+                journal?.current ??
+                (mac && voice && !dictation && client === live
+                  ? journal?.start(text, client.model, "voice", key, "Whisper")
+                  : undefined);
+              const audit = (entry) => {
                 if (row) journal.event(row, entry, key);
                 recordPlanner(entry, key);
               };
+              const route = visualRoute();
+              if (mac)
+                audit.memory = (kind, stats) =>
+                  journal?.memory(row, kind, stats);
+              audit.checkpoint = (state) =>
+                journal.remember(row, state, route, key);
+              return audit;
             },
             screen(frame, image, meta) {
               recordScreen(frame, image, meta);
@@ -2602,6 +2803,10 @@ function connect(preparedKey) {
             batchGuard: () => require("./pilot/loop-guard").batchGuard(),
             ...((mac || windows) && { correctionLimit: 3 }),
             ...(windows && {
+              // Activate only after Pilot has retained the goal. A rejected
+              // foreground request must leave the first turn resumable.
+              activateTarget: () =>
+                scoped() ? activateScope(epoch) : release(),
               holdingForCommand,
               recover(message) {
                 if (client !== live) return;
@@ -2616,19 +2821,7 @@ function connect(preparedKey) {
                   scope.api.pid(handle),
                   scope.api.bounds(handle),
                 ]),
-              controlHints: (display, signal, handle) =>
-                require("./windows/grounding").controlHints(
-                  path.join(
-                    app.isPackaged
-                      ? process.resourcesPath
-                      : path.join(__dirname, "../.build"),
-                    "ControlHints.exe",
-                  ),
-                  scope,
-                  display,
-                  signal,
-                  handle,
-                ),
+              analyzeView: require("./windows/visual-centers").analyzeView,
               beta: windowsBeta,
               trace(row) {
                 if (live !== client) return;
@@ -2948,6 +3141,42 @@ ipcMain.handle("diagnostics", async (event, action) => {
     throw error;
   }
 });
+if (mac) {
+  ipcMain.handle("forgetAllKeys", (event) => {
+    checkBar(event);
+    const next = accounts.withoutKeys(config);
+    accounts.write(configPath, next);
+    config = next;
+    sessionKey =
+      otherVisionKey =
+      customVoiceKey =
+      deepSeekSpeechKey =
+      gatewaySpeechKey =
+        "";
+    stop();
+    clearConversation();
+    journal?.forget();
+    return settings();
+  });
+  ipcMain.handle("forgetPilotKey", (event, scope) => {
+    checkBar(event);
+    const next = { ...config };
+    accounts.forget(next, scope);
+    const visual = accounts.id(accounts.vision(activeVision())) === scope;
+    const speech = accounts.id(accounts.currentVoice(config)) === scope;
+    if (visual && pilotProfile()) next.autoVisionProvider = null;
+    accounts.write(configPath, next);
+    config = next;
+    if (visual) otherVisionKey = sessionKey = "";
+    if (speech) customVoiceKey = deepSeekSpeechKey = gatewaySpeechKey = "";
+    if (visual || speech) stop();
+    if (visual) {
+      clearConversation();
+      journal?.forget();
+    }
+    return settings();
+  });
+}
 if (supportsPilot) {
   ipcMain.handle("pilotCatalog", async (event, details) => {
     checkBar(event);
@@ -2993,7 +3222,10 @@ if (supportsPilot) {
     const key = custom
       ? customCredential(custom, entered)
       : gw
-        ? entered || gatewaySpeechKey
+        ? voiceCredential(
+            accounts.voice("gateway", d.line, null, d.model),
+            entered,
+          )
         : officialVoiceKey(entered);
     if (!key && !custom) throw Error("Voice API key required.");
     const { Dictation } = require("./dictation");
@@ -3036,13 +3268,22 @@ ipcMain.handle("getKey", (_, id) => {
   if (id === "api")
     return shell.openExternal("https://platform.openai.com/api-keys");
 });
-ipcMain.handle("save", (_, prefs) => {
+ipcMain.handle("save", (event, prefs) => {
+  if (mac) checkBarSender(event);
+  const previousRoute = mac && usingPilot() ? visualRoute() : null;
   if (
     !supported(prefs.provider) ||
     (windows && prefs.pilotVision?.host === "ollama")
   )
     throw Error("Unavailable");
-  const next = saveConfig(config, prefs, safeStorage);
+  // On Mac the account store owns the Pilot key, including session-only mode.
+  // Avoid a second encrypted copy in the legacy single-endpoint slot.
+  const macPilot = mac && prefs.provider === "deepseek";
+  const next = saveConfig(
+    config,
+    macPilot ? { ...prefs, key: "", requireKey: false } : prefs,
+    safeStorage,
+  );
   if (windows) {
     delete next.dryRun;
     next.shareControls = false;
@@ -3086,8 +3327,21 @@ ipcMain.handle("save", (_, prefs) => {
     !prefs.remove;
   const profile = supportsPilot && next.provider === "deepseek";
   const newRoute = profile
-    ? routes.resolveVision({ ...prefs.pilotVision, line: prefs.gatewayLine })
+    ? routes.resolveVision({
+        ...prefs.pilotVision,
+        line: prefs.gatewayLine,
+        ...(prefs.baseUrl &&
+          prefs.pilotVision.host === "direct" && {
+            base: prefs.baseUrl,
+          }),
+      })
     : null;
+  if (
+    macPilot &&
+    newRoute.host === "direct" &&
+    newRoute.base !== next.deepseekBaseUrl
+  )
+    throw Error("DeepSeek endpoint mismatch.");
   const custom =
     useDeepSeekVoice && prefs.customPilotVoice
       ? customVoiceRoute(
@@ -3102,7 +3356,9 @@ ipcMain.handle("save", (_, prefs) => {
     ? customCredential(custom, prefs.customPilotKey?.trim())
     : "";
   const nextVisionKey =
-    profile && !["direct", "gateway", "ollama"].includes(newRoute.host)
+    profile &&
+    (mac || newRoute.host !== "gateway") &&
+    !["direct", "ollama"].includes(newRoute.host)
       ? visionKey(newRoute, prefs.pilotKey?.trim())
       : "";
   if (profile) {
@@ -3112,7 +3368,9 @@ ipcMain.handle("save", (_, prefs) => {
       host: newRoute.host,
       model: newRoute.model,
       effort: newRoute.effort,
-      ...(newRoute.host === "compatible" && { base: newRoute.base }),
+      ...(["compatible", "direct"].includes(newRoute.host) && {
+        base: newRoute.base,
+      }),
     };
     if (next.deepseekGateway) next.deepseekGatewayModel = newRoute.model;
     next.customPilotVoice = custom || undefined;
@@ -3124,12 +3382,18 @@ ipcMain.handle("save", (_, prefs) => {
       throw Error(newRoute.name + " · API key required.");
   }
   const nextGatewayKey =
-    useGateway || next.deepseekGateway
-      ? prefs.gatewaySpeechKey?.trim() || gatewaySpeechKey
+    useGateway || (!mac && next.deepseekGateway)
+      ? voiceCredential(
+          accounts.voice("gateway", prefs.gatewayLine, null, prefs.speechModel),
+          prefs.gatewaySpeechKey?.trim(),
+        )
       : "";
   const nextSpeechKey =
     useDeepSeekVoice && !useGateway && !custom
-      ? prefs.deepseekSpeechKey?.trim() || deepSeekSpeechKey
+      ? voiceCredential(
+          accounts.voice("official"),
+          prefs.deepseekSpeechKey?.trim(),
+        )
       : "";
   if (supportsPilot && next.provider === "deepseek") {
     next.deepseekRealtime = !!prefs.realtimeSpeech && !prefs.remove;
@@ -3137,7 +3401,10 @@ ipcMain.handle("save", (_, prefs) => {
       custom ? undefined : (prefs.speechModel ?? previousVoice.speechModel),
     );
     next.autoListen = false;
-    if ((useGateway || next.deepseekGateway) && !nextGatewayKey)
+    if (
+      (useGateway && !nextGatewayKey) ||
+      (next.deepseekGateway && !(mac ? nextVisionKey : nextGatewayKey))
+    )
       throw Error("Enter the OhMyGPT API key.");
     if (
       nextGatewayKey &&
@@ -3148,7 +3415,7 @@ ipcMain.handle("save", (_, prefs) => {
         deepSeekSpeechKey,
         nextSpeechKey,
         nextCustomKey,
-        nextVisionKey,
+        ...(!next.deepseekGateway ? [nextVisionKey] : []),
         process.env.OPENAI_API_KEY,
       ].includes(nextGatewayKey)
     )
@@ -3172,16 +3439,23 @@ ipcMain.handle("save", (_, prefs) => {
   next.pilot = pilotOptions(prefs.pilot ?? config.pilot);
   const nextKey =
     prefs.provider === "deepseek" && (!profile || newRoute.host === "direct")
-      ? prefs.key || (prefs.remove ? "" : sessionKey)
+      ? mac && profile
+        ? prefs.remove
+          ? ""
+          : visionKey(newRoute, prefs.key?.trim())
+        : safeReadKey("deepseek", next, safeStorage) ||
+          (prefs.remove ||
+          (newRoute && !routes.sameEndpoint(newRoute, activeVision()))
+            ? ""
+            : sessionKey)
       : "";
   if (
     prefs.provider === "deepseek" &&
     (!profile || newRoute.host === "direct") &&
-    !process.env.DEEPSEEK_API_KEY &&
     !nextKey &&
     !prefs.remove
   )
-    throw Error(tr("Enter a DeepSeek key in Settings for this session."));
+    throw Error(tr("Enter your DeepSeek API key in Settings."));
   if (prefs.provider === "openrouter") {
     const entry = routerList?.find((m) => m.id === prefs.model);
     next.routerAudio = entry?.audio ?? prefs.model === defaults.openrouter;
@@ -3189,12 +3463,12 @@ ipcMain.handle("save", (_, prefs) => {
   }
   const sameConnection =
     windows &&
-    !!suspended &&
+    !!(suspended || live?.pilot?.pending || questions.pending) &&
     next.provider === provider() &&
     !prefs.remove &&
     !prefs.key &&
     !prefs.pilotKey &&
-    nextKey === sessionKey &&
+    (!profile || newRoute.host !== "direct" || nextKey === sessionKey) &&
     nextVisionKey === otherVisionKey &&
     nextGatewayKey === gatewaySpeechKey &&
     (profile
@@ -3211,7 +3485,7 @@ ipcMain.handle("save", (_, prefs) => {
       routes.recipient(newRoute) !== routes.recipient(activeVision())) ||
     next.deepseekGateway !== gatewayTask() ||
     (next.deepseekGateway &&
-      (nextGatewayKey !== gatewaySpeechKey ||
+      ((!mac && nextGatewayKey !== gatewaySpeechKey) ||
         next.deepseekGatewayModel !== selectedGatewayModel())) ||
     next.customBaseUrl !== config.customBaseUrl ||
     next.customSecret !== config.customSecret ||
@@ -3220,28 +3494,49 @@ ipcMain.handle("save", (_, prefs) => {
   ) {
     next.autoVisionProvider = null;
   }
-  const secrets = { ...pilotSecrets() };
-  const rememberSecret = (name, value) => {
-    const sealed = sealSecret(value);
-    if (sealed) secrets[name] = sealed;
-  };
-  if (prefs.remove) {
-    delete secrets.deepseek;
-    delete secrets.deepseekSpeech;
-    delete secrets.gateway;
-    delete secrets.customVoice;
+  if (macPilot) {
+    if (newRoute.host === "direct" && !directEnvironment(newRoute))
+      delete next.deepseekSecret;
+    if (!directEnvironment(newRoute))
+      accounts.put(
+        next,
+        accounts.vision(newRoute),
+        newRoute.host === "direct" ? nextKey : nextVisionKey,
+        prefs.rememberVision,
+        safeStorage,
+      );
+    accounts.put(
+      next,
+      accounts.currentVoice(next),
+      nextCustomKey || nextGatewayKey || nextSpeechKey,
+      prefs.rememberVoice,
+      safeStorage,
+    );
+    accounts.write(configPath, next);
   } else {
-    rememberSecret("deepseek", nextKey);
-    rememberSecret("vision", nextVisionKey);
-    rememberSecret("deepseekSpeech", nextSpeechKey);
-    rememberSecret("gateway", nextGatewayKey);
-    rememberSecret("customVoice", nextCustomKey);
-    if (!windows && profile && !routes.sameEndpoint(newRoute, activeVision()))
-      delete secrets.vision;
+    const secrets = { ...pilotSecrets() };
+    const rememberSecret = (name, value) => {
+      const sealed = sealSecret(value);
+      if (sealed) secrets[name] = sealed;
+    };
+    if (prefs.remove) {
+      delete secrets.deepseek;
+      delete secrets.deepseekSpeech;
+      delete secrets.gateway;
+      delete secrets.customVoice;
+    } else {
+      rememberSecret("deepseek", nextKey);
+      rememberSecret("vision", nextVisionKey);
+      rememberSecret("deepseekSpeech", nextSpeechKey);
+      rememberSecret("gateway", nextGatewayKey);
+      rememberSecret("customVoice", nextCustomKey);
+      if (!windows && profile && !routes.sameEndpoint(newRoute, activeVision()))
+        delete secrets.vision;
+    }
+    if (Object.keys(secrets).length) next.pilotSecrets = secrets;
+    else delete next.pilotSecrets;
+    fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
   }
-  if (Object.keys(secrets).length) next.pilotSecrets = secrets;
-  else delete next.pilotSecrets;
-  fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
   config = next;
   if (locale !== language(config.interfaceLanguage)) {
     locale = language(config.interfaceLanguage);
@@ -3253,9 +3548,33 @@ ipcMain.handle("save", (_, prefs) => {
   deepSeekSpeechKey = nextSpeechKey;
   gatewaySpeechKey = nextGatewayKey;
   stop("", sameConnection);
+  if (
+    mac &&
+    (prefs.remove ||
+      (previousRoute && (!usingPilot() || previousRoute !== visualRoute())))
+  ) {
+    clearConversation();
+    journal?.forget();
+  }
   preloadKey();
   return settings();
 });
+// A non-activating macOS panel can leave the previous app owning keyboard
+// input even after Chromium selected the next text field.
+if (mac)
+  ipcMain.on("settings-edit-focus", (event) => {
+    if (
+      !showingSettings ||
+      !bar ||
+      bar.isDestroyed() ||
+      !bar.isVisible() ||
+      event.sender !== bar.webContents ||
+      event.senderFrame !== bar.webContents.mainFrame
+    )
+      return;
+    if (!bar.isFocused()) bar.focus();
+    if (!bar.webContents.isFocused()) bar.webContents.focus();
+  });
 ipcMain.on("resize", (event, height, settings, mode) => {
   if (
     !bar ||
@@ -3429,6 +3748,8 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       pilotProfile()
         ? journal?.start(text, activeVision().model, "voice", speechKey, model)
         : undefined;
+    // A simple "open <app>" can launch before the transcript is final. The
+    // remaining clause still goes through the normal screenshot-driven task.
     const early = (text, paused) => {
       if (!canOpen()) return;
       const command = openingClause(text, paused);
@@ -3485,6 +3806,8 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       })();
       return { opening, current, row, openedLabel, name: command.name };
     };
+    // Pilot only prepares the screen and connection at voice onset. All
+    // launches go through the same screenshot-driven task as typed commands.
     const callbacks = {
       onsetFrames: () => (speechTurn.protected ? 4 : 2),
       settleMs: () => (questions.pending ? 650 : 400),
@@ -3512,7 +3835,6 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       begin({ first }) {
         client.pilot?.abortPreview();
         if (first) {
-          turn++;
           speechTurn.begin();
           if (
             speechTurn.speaking &&
@@ -3585,7 +3907,8 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       },
       level(p) {
         if (bargeTimer && p < 0.5) cancelBargeIn();
-        if (busy) client.pilot?.candidate(p);
+        if (client === live && (busy || (mac && p >= 0.6)))
+          client.pilot?.candidate(p, busy);
         ui("level", p);
       },
       caption(text) {
@@ -3827,6 +4150,13 @@ ipcMain.on("warm", async (event) => {
         return;
       client.pilot.wire.warm();
       clearIdleTaskTimer();
+      if (mac)
+        idleTimer = setTimeout(() => {
+          if (live === client && !busy && !voice) {
+            client.close();
+            live = null;
+          }
+        }, idleClientMs);
     } catch {}
     return;
   }
@@ -3852,7 +4182,7 @@ ipcMain.on("warm", async (event) => {
         candidate.close();
         live = null;
       }
-    }, 90000);
+    }, idleClientMs);
   } catch (e) {
     if (/Codex CLI/.test(e.message)) ui("reconnect");
   }
@@ -3890,6 +4220,19 @@ async function submit(input, voiceMetrics, earlyResult) {
   const submitted = performance.now();
   taskStartedAt = submitted;
   const visual = visualInput();
+  let saved;
+  if (mac && /^(恢复上次任务|resume last task)[。.!！]?$/i.test(input.trim())) {
+    if (busy || !usingPilot() || previewing() || !journal)
+      return status(tr("No task is paused."));
+    if (!live?.pilot?.pending) {
+      const token = epoch;
+      await journal.ready;
+      if (epoch !== token || busy || !usingPilot() || previewing()) return;
+      saved = journal.recovery(visualRoute());
+      if (!saved) return status(tr("No task is paused."));
+    }
+    input = "resume";
+  }
   diagnose("task", {
     stage: "model",
     state: "started",
@@ -3904,6 +4247,7 @@ async function submit(input, voiceMetrics, earlyResult) {
     ui("setup", input);
     return;
   }
+  live?.pilot?.dialogue?.cancelBackground("preempted");
   if (live?.pilot && !busy && !live.pilot.run) cancel();
   else if (live) live.interrupt({ preserveSpeech: !!voiceMetrics });
   else cancel();
@@ -3916,30 +4260,28 @@ async function submit(input, voiceMetrics, earlyResult) {
   taskStatus?.start(step ? "Executing" : "Working");
   ui("busy", true);
   try {
-    if (
-      journal &&
-      (pilotProfile() || (windows && usingPilot())) &&
-      !earlyResult
-    ) {
+    if (journal && (pilotProfile() || usingPilot()) && !earlyResult) {
+      const historyKey = apiKey() || "";
       const row = journal.start(
-        input,
+        saved?.updates.at(-1)?.text ?? input,
         pilotProfile()
           ? activeVision().model
           : modelSettings(config)[provider()],
         voiceMetrics ? "voice" : "text",
-        apiKey() || "",
+        historyKey,
         voiceMetrics
           ? config.customPilotVoice?.model ||
               configuredSpeech(config).speechModel
           : "",
       );
-      journal.voice(row, input, voiceMetrics);
+      journal.voice(row, input, voiceMetrics, historyKey);
     }
     if (scoped()) {
       checkScope();
       if (voiceMetrics) scope.check();
-      else await activateScope(token);
-    } else if (token === epoch) await release();
+      else if (!usingPilot()) await activateScope(token);
+    } else if (token === epoch && !(windows && usingPilot() && !voiceMetrics))
+      await release();
     if (token !== epoch) return;
     if (step) {
       if (!["label", "open", "record"].includes(step.action)) await delay(35);
@@ -3967,6 +4309,11 @@ async function submit(input, voiceMetrics, earlyResult) {
       const loading = performance.now();
       const client = await acquire(token);
       if (!client || token !== epoch || live !== client) return;
+      if (
+        saved &&
+        (visualRoute() !== saved.route || !client.pilot?.restore(saved))
+      )
+        return finish(tr("No task is paused."));
       if (client.pilot) {
         client.pilot.env.voiceMetrics = voiceMetrics;
         client.pilot.env.submitted = submitted;
@@ -4062,6 +4409,16 @@ if (supportsPilot && process.argv.includes("--check-local-settings")) {
         ),
       );
       result.configured = !!prefs.onboarded;
+      if (mac && prefs.provider === "deepseek") {
+        const target = accounts.vision(routes.currentVision(prefs));
+        result.credentialReady =
+          !!accounts.get(prefs, target, safeStorage) ||
+          !!(
+            target.host === "direct" &&
+            safeReadKey("deepseek", prefs, safeStorage)
+          );
+        result.effort = target.effort;
+      }
       if (windows && speechSource(prefs) === "api") {
         result.realtimeEnabled = configuredSpeech(prefs).realtimeSpeech;
         result.realtimeKeyReady = !!readKey("api", prefs, safeStorage);
@@ -4200,8 +4557,24 @@ else
         console.warn("Could not read preferences. Using defaults.");
       }
     }
+    if (mac) {
+      try {
+        const migrated = accounts.migrate(config, safeStorage);
+        if (migrated !== config) {
+          accounts.write(configPath, migrated);
+          config = migrated;
+        }
+      } catch {
+        console.warn(
+          "Saved credentials could not be migrated. Original settings retained.",
+        );
+      }
+    }
     const restoredSecrets = pilotSecrets();
-    if (!sessionKey) sessionKey = unsealSecret(restoredSecrets.deepseek);
+    if (!sessionKey)
+      sessionKey =
+        safeReadKey("deepseek", config, safeStorage) ||
+        unsealSecret(restoredSecrets.deepseek);
     if (!otherVisionKey) otherVisionKey = unsealSecret(restoredSecrets.vision);
     if (!deepSeekSpeechKey)
       deepSeekSpeechKey = unsealSecret(restoredSecrets.deepseekSpeech);
@@ -4226,13 +4599,57 @@ else
         deepseekRealtime: false,
       };
     }
-    if (supportsPilot)
+    if (supportsPilot) {
       journal = new ControlHistory(
-        path.join(app.getPath("userData"), "control-history.bin"),
-        safeStorage,
+        path.join(path.dirname(configPath), "control-history.bin"),
+        safeStorage.scoped?.("history") ?? safeStorage,
         config.recordHistory !== false,
       );
-    // Optional one-shot session credential via a private pipe, never argv or preferences.
+      if (safeStorage.endMigration) {
+        // Resolve all legacy reads at startup, never during a desktop action.
+        await journal.ready;
+        try {
+          if (memorySettings().restore)
+            await require("./mac-vault").migrateSnapshot(
+              memoryFile(),
+              safeStorage.scoped("conversation"),
+            );
+        } catch {
+          console.warn("Previous conversation retained but unavailable.");
+        }
+        safeStorage.endMigration();
+      }
+    }
+    restorePilotKeys();
+    // A private pipe is session-only unless the local user explicitly opts in.
+    if (
+      mac &&
+      pilotProfile() &&
+      process.argv.includes("--inkling-key-stdin") &&
+      !process.stdin.isTTY
+    ) {
+      otherVisionKey = require("./inkling").sessionKey(
+        activeVision(),
+        fs.readFileSync(0, "utf8"),
+      );
+      if (!otherVisionKey) return app.exit(1);
+      if (process.argv.includes("--remember-inkling")) {
+        try {
+          accounts.put(
+            config,
+            accounts.vision(activeVision()),
+            otherVisionKey,
+            true,
+            safeStorage,
+          );
+          accounts.write(configPath, config);
+        } catch {
+          return app.exit(2);
+        }
+      }
+      config.autoListen = false;
+      process.stdout.write("Inkling session ready\n");
+    }
     if (
       mac &&
       config.provider === "deepseek" &&
@@ -4241,7 +4658,13 @@ else
     ) {
       const secret = fs.readFileSync(0, "utf8").trim();
       if (secret && !/\s/.test(secret) && secret.length <= 4096) {
-        gatewaySpeechKey = secret;
+        if (gatewayTask() && activeVision().base === routes.gatewayLine("cdn"))
+          otherVisionKey = secret;
+        if (
+          accounts.currentVoice(config)?.host === "gateway" &&
+          (config.gatewayLine || "cdn") === "cdn"
+        )
+          gatewaySpeechKey = secret;
         config.autoListen = false;
       }
     }
@@ -4269,9 +4692,32 @@ else
     if (windows) overlay.setContentProtection(true);
     bar = windowFor("bar", {
       ...compact,
-      ...(mac ? { type: "panel" } : {}),
+      ...(mac ? { type: "panel", acceptFirstMouse: true } : {}),
     });
     if (windows) bar.setContentProtection(true);
+    // Keep editing shortcuts within the active settings panel.
+    if (mac)
+      bar.webContents.on("before-input-event", (event, input) => {
+        if (
+          !showingSettings ||
+          input.type !== "keyDown" ||
+          !input.meta ||
+          input.isComposing ||
+          input.alt ||
+          input.control ||
+          input.shift
+        )
+          return;
+        const action = new Map([
+          ["KeyV", "paste"],
+          ["KeyC", "copy"],
+          ["KeyX", "cut"],
+          ["KeyA", "selectAll"],
+        ]).get(input.code);
+        if (!action) return;
+        event.preventDefault();
+        bar.webContents[action]();
+      });
     visibility = new Visibility(bar, barFocused);
     position(compact.height);
     if (process.platform === "win32")
@@ -4301,7 +4747,7 @@ else
         .createFromPath(path.join(__dirname, "../assets/tray.png"))
         .resize({ width: 18, height: 18 }),
     );
-    tray.setToolTip("AnyDive");
+    tray.setToolTip(appTitle);
     if (supportsPilot) {
       const { TaskStatus } = require("./task-status");
       taskStatus = new TaskStatus(
@@ -4309,7 +4755,7 @@ else
           ? {
               isDestroyed: () => tray.isDestroyed(),
               setTitle: (title) =>
-                tray.setToolTip(title ? "AnyDive · " + title : "AnyDive"),
+                tray.setToolTip(appTitle + (title ? " · " + title : "")),
             }
           : tray,
         tr,
@@ -4319,7 +4765,12 @@ else
     updateTrayMenu();
     // macOS opens the native context menu. Focusing the bar would interrupt a task.
     if (!mac) tray.on("click", show);
-    if (windows) powerMonitor.on("lock-screen", () => stop());
+    if (windows)
+      powerMonitor.on("lock-screen", () => {
+        // Drop the transport, input, pending plan and captured images. Keep a
+        // text-only checkpoint for an explicit resume after unlocking.
+        stop("", !!(live?.pilot?.pending || suspended?.pending));
+      });
     app.on("activate", show);
     app.on("second-instance", (_, argv) => {
       if (argv.includes("--stop")) {
@@ -4348,11 +4799,21 @@ else
   });
 let savingHistory = false;
 app.on("before-quit", (event) => {
-  if (savingHistory || !journal?.durable || !journal.rows.length) return;
+  if (savingHistory) return;
+  const flushHistory = journal?.durable && journal.rows.length;
+  if (!flushHistory && !conversation?.settings.restore) return;
   event.preventDefault();
   savingHistory = true;
+  live?.pilot?.pause();
+  conversation?.cancelBackground();
   journal?.finish("interrupted");
-  Promise.race([journal.flush(), delay(1200)]).finally(() => app.quit());
+  Promise.race([
+    Promise.allSettled([
+      flushHistory && journal.flush(),
+      conversation?.writing,
+    ]),
+    delay(1200),
+  ]).finally(() => app.quit());
 });
 app.on("will-quit", () => {
   diagnose("quit");

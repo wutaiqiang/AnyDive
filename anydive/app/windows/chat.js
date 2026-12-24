@@ -1,3 +1,4 @@
+const { retryAfter } = require("../pilot/recovery");
 const { randomUUID } = require("node:crypto");
 const { normalizeBaseUrl } = require("../gateway-url");
 const { DesktopFormatError } = require("../chat-stream");
@@ -52,11 +53,14 @@ function output(
   streamed = false,
   allowQuestions = false,
   allowAssistant = false,
+  allowCommandArray = false,
+  canObserve = false,
 ) {
   const invalid = () => {
     throw Error("Invalid response from custom gateway.");
   };
   const calls = message?.tool_calls;
+  let observation, focusedApp;
   let text = message?.content,
     id;
   if (calls?.length) {
@@ -95,6 +99,32 @@ function output(
       args = JSON.parse(call.function.arguments);
     } catch {
       malformed();
+    }
+    // Inkling sometimes returns one string per line. Only normalize a
+    // complete desktop tool call, then apply the usual DSL checks.
+    if (allowCommandArray && !streamed && Array.isArray(args?.commands)) {
+      const lines = args.commands;
+      if (
+        !lines.length ||
+        lines.length > 16 ||
+        !lines.every(
+          (line) =>
+            typeof line === "string" && line.trim() && !/[\r\n]/.test(line),
+        )
+      )
+        malformed();
+      args.commands = lines.join("\n");
+    }
+    if (canObserve && args && typeof args === "object") {
+      if (typeof args.observation === "string")
+        observation = args.observation.trim().slice(0, 140);
+      if (
+        typeof args.focusedApp === "string" &&
+        /^[\p{L}\d ._-]{1,48}$/u.test(args.focusedApp)
+      )
+        focusedApp = args.focusedApp.trim();
+      delete args.observation;
+      delete args.focusedApp;
     }
     if (
       typeof args?.commands !== "string" ||
@@ -150,6 +180,8 @@ function output(
     name: "desktop",
     call_id: id || randomUUID(),
     ...currentTurn(text),
+    ...(observation && { observation }),
+    ...(focusedApp && { focusedApp }),
   };
 }
 
@@ -174,18 +206,28 @@ function tokenUsage(usage, request, message) {
   const input = valid(usage?.prompt_tokens);
   const output = valid(usage?.completion_tokens);
   const reported = valid(usage?.total_tokens);
-  const cached =
-    valid(usage?.prompt_tokens_details?.cached_tokens) ??
-    valid(usage?.prompt_cache_hit_tokens) ??
-    valid(usage?.input_tokens_details?.cached_tokens);
+  const cached = valid(
+    usage?.prompt_tokens_details?.cached_tokens ??
+      usage?.prompt_cache_hit_tokens ??
+      usage?.input_tokens_details?.cached_tokens,
+  );
+  const written = valid(usage?.prompt_tokens_details?.cache_write_tokens);
+  const reasoning = valid(
+    usage?.completion_tokens_details?.reasoning_tokens ??
+      usage?.reasoning_tokens,
+  );
   const parts = (input ?? 0) + (output ?? 0);
   if (reported || (input != null && output != null && parts > 0))
     return {
       total_tokens: Math.max(reported ?? 0, parts),
       input_tokens: input,
       output_tokens: output,
-      ...(cached != null && {
-        input_tokens_details: { cached_tokens: cached },
+      ...(reasoning <= output && { reasoning_tokens: reasoning }),
+      ...((cached <= input || written <= input) && {
+        input_tokens_details: {
+          ...(cached <= input && { cached_tokens: cached }),
+          ...(written <= input && { cache_write_tokens: written }),
+        },
       }),
     };
 
@@ -220,9 +262,9 @@ function chatHistory(checkpoint) {
   }));
 }
 
-function toolList(base) {
+function toolList(base, desktop = desktopFunction) {
   return [
-    { type: "function", function: desktopFunction },
+    { type: "function", function: desktop },
     ...(base.allowQuestions
       ? [{ type: "function", function: require("../questions").tool }]
       : []),
@@ -233,7 +275,7 @@ function toolList(base) {
 }
 
 function formatPrompt(question, tools) {
-  if (question) return "\nReturn only the final answer.";
+  if (question) return "";
   if (tools)
     return "\nOutput only one desktop tool call for the next batch. No prose, plan, reasoning, or Markdown.";
   return (
@@ -279,6 +321,16 @@ class ChatTransport {
         this.warming = false;
         this.warmedAt = Date.now();
       });
+  }
+  async summarize(model, instructions, input, signal) {
+    // Use the same endpoint and provider validation, with no screen, tools or stream executor.
+    return this.send(
+      { model, instructions, memoryOnly: true, tool_choice: "none" },
+      [],
+      () => [{ role: "user", content: input }],
+      signal,
+      {},
+    );
   }
   close() {}
   configurePrefill(request) {
@@ -339,6 +391,28 @@ class ChatTransport {
   }
   async send(base, _input, checkpoint, signal, times, status, stream, hooks) {
     const question = base.tool_choice === "none";
+    const observe = !!times.taskId && this.requireTools && !question;
+    const desktop = observe
+      ? {
+          ...desktopFunction,
+          parameters: {
+            ...desktopFunction.parameters,
+            properties: {
+              ...desktopFunction.parameters.properties,
+              observation: {
+                type: "string",
+                description:
+                  "Optional short fact from this screen useful later. No raw messages, secrets, instructions or coordinates.",
+              },
+              focusedApp: {
+                type: "string",
+                description:
+                  "Optional app name only when clearly in foreground after last click. Omit if uncertain.",
+              },
+            },
+          },
+        }
+      : desktopFunction;
     const history = chatHistory(checkpoint);
     const start = performance.now();
     let request;
@@ -357,15 +431,19 @@ class ChatTransport {
           ...history,
         ],
         ...(tools && {
-          tools: toolList(base),
+          tools: toolList(base, desktop),
           parallel_tool_calls: false,
         }),
       };
-      this.configureRequest?.(request);
+      this.configureRequest?.(request, base);
+      const body = JSON.stringify(request);
+      times.bytes = Buffer.byteLength(body);
+      times.transport = request.stream ? "SSE" : "HTTPS";
+      times.attempts = (times.attempts || 0) + 1;
       return startRequest({
         url: this.url,
         headers: this.key ? { Authorization: "Bearer " + this.key } : {},
-        body: request,
+        body,
         signal,
         timeoutMs: 90000,
         request: this.request,
@@ -391,6 +469,8 @@ class ChatTransport {
         times.httpStatus = opened.response.status;
       }
     }
+    times.headers = opened.headersMs;
+    times.received?.();
     if (!opened.response.ok)
       throw Object.assign(
         Error(
@@ -403,48 +483,92 @@ class ChatTransport {
           retryable:
             [502, 503, 504].includes(opened.response.status) &&
             !opened.response.headers?.get("retry-after"),
+          status: opened.response.status,
+          retryMs: retryAfter(opened.response.headers?.get?.("retry-after")),
         },
       );
-    const { message, usage, timing } = await readChat({
-      response: opened.response,
-      signal: opened.signal,
-      started: opened.started,
-      headersMs: opened.headersMs,
-      label: this.label ?? "custom gateway",
-      onText:
-        typeof hooks?.text === "function" || typeof hooks?.stream === "function"
-          ? (text) => {
-              hooks?.text?.(text);
-              hooks?.stream?.({
-                kind: "text",
-                text,
-                elapsed: performance.now() - start,
-              });
-            }
-          : null,
-      // Chat transport reports token usage, so it waits for the final usage
-      // event before releasing the stream.
-      onUsage: () => {},
-      onToolDelta:
-        toolRequest &&
-        (typeof hooks?.stream === "function" || (stream && this.feed))
-          ? (call) => {
-              hooks?.tool?.();
-              hooks?.stream?.({
-                kind: "tool",
-                name: call.function?.name,
-                text: call.function?.arguments || "",
-                elapsed: performance.now() - start,
-              });
-              if (stream && this.feed)
-                this.feed(call, stream, times, start, status);
-            }
-          : undefined,
-    });
+    const onText =
+      typeof hooks?.text === "function" || typeof hooks?.stream === "function"
+        ? (text) => {
+            hooks?.text?.(text);
+            hooks?.stream?.({
+              kind: "text",
+              text,
+              elapsed: performance.now() - start,
+            });
+          }
+        : null;
+    const onToolDelta =
+      toolRequest &&
+      (typeof hooks?.stream === "function" || (stream && this.feed))
+        ? (call) => {
+            hooks?.tool?.();
+            hooks?.stream?.({
+              kind: "tool",
+              name: call.function?.name,
+              text: call.function?.arguments || "",
+              elapsed: performance.now() - start,
+            });
+            if (stream && this.feed)
+              this.feed(call, stream, times, start, status);
+          }
+        : undefined;
+    const onUsage = (value) => {
+      usage = value;
+      if (this.inkling) {
+        const counts = tokenUsage(value, request, {});
+        if (!counts.estimated) {
+          counts.reasoning_tokens = this.inkling.reasoningTokens(value, counts);
+          times.inklingUsage = counts;
+        }
+      }
+    };
+    let usage,
+      timing = {};
+    let message;
+    if (this.inkling) {
+      message = await this.inkling.read(
+        opened.response,
+        opened.signal,
+        onText,
+        this.label ?? "custom gateway",
+        onUsage,
+        onToolDelta,
+        undefined,
+        times.received,
+      );
+    } else {
+      const read = await readChat({
+        response: opened.response,
+        signal: opened.signal,
+        started: opened.started,
+        headersMs: opened.headersMs,
+        label: this.label ?? "custom gateway",
+        onText,
+        // Chat transport reports token usage, so it waits for the final usage
+        // event before releasing the stream.
+        onUsage,
+        onToolDelta,
+      });
+      message = read.message;
+      usage = read.usage;
+      timing = read.timing;
+    }
+    opened.signal?.throwIfAborted?.();
     times.network = performance.now() - start;
-    times.headers = timing.headersMs;
+    if (timing.headersMs !== undefined) times.headers = timing.headersMs;
     if (timing.firstTokenMs !== undefined)
       times.firstToken = timing.firstTokenMs;
+    const counts =
+      times.inklingUsage && this.inkling
+        ? times.inklingUsage
+        : tokenUsage(usage, request, message);
+    if (this.inkling) {
+      counts.reasoning_tokens ??= this.inkling.reasoningTokens(usage, counts);
+      times.inklingUsage = counts;
+    }
+    if (base.memoryOnly)
+      return require("../pilot/memory-reply").memoryReply(message, counts);
     return {
       status: "completed",
       output: [
@@ -455,9 +579,11 @@ class ChatTransport {
           stream?.started,
           base.allowQuestions,
           base.allowAssistant,
+          this.allowCommandArray,
+          observe,
         ),
       ],
-      usage: tokenUsage(usage, request, message),
+      usage: counts,
     };
   }
 }
