@@ -5386,6 +5386,10 @@ async function submit(input, voiceMetrics, earlyResult) {
     }
     input = "resume";
   }
+  const step =
+    (!visual && shortcuts.match(input, config.language)) ||
+    (visual && systemMedia(input, process.platform));
+  const target = !visual && !step && pointTarget(input, config.language);
   diagnose("task", {
     stage: "model",
     state: "started",
@@ -5393,11 +5397,9 @@ async function submit(input, voiceMetrics, earlyResult) {
     model: modelSettings(config)[provider()],
     visual,
     preview: previewing(),
+    ...(step && { fastPath: "shortcut" }),
+    ...(target && { fastPath: "point" }),
   });
-  const step =
-    (!visual && shortcuts.match(input, config.language)) ||
-    (visual && systemMedia(input, process.platform));
-  const target = !visual && !step && pointTarget(input, config.language);
   if (!step && !configured() && !target) {
     ui("setup", input);
     return;

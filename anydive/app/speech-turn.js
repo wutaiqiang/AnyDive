@@ -6,11 +6,12 @@ const normalized = (text) =>
     .normalize("NFKC")
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]/gu, "");
+const stopCommand =
+  /^(?:停|停止|停下|停一下|停止播放|停止朗读|取消|算了|别说了|闭嘴|stop|wait|pause|cancel)$/u;
 function echo(text, reply) {
   const value = normalized(text);
   if (!value) return true;
-  if (/^(?:停|暂停|停一下|停止|取消|stop|wait|pause|cancel)$/u.test(value))
-    return false;
+  if (stopCommand.test(value)) return false;
   if (reply.includes(value)) return true;
   // Allow small recognition differences in longer pieces of our own speech.
   if (value.length < 5)
@@ -109,7 +110,8 @@ class SpeechTurn {
     // A filler word is not an interruption of the spoken reply.
     if (filler(text)) return false;
     // Ignore an unstable first syllable. A final answer can still be one word.
-    if (normalized(text).length >= 2) this.stop();
+    if (normalized(text).length >= 2 || stopCommand.test(normalized(text)))
+      this.stop();
     return true;
   }
   final(text) {

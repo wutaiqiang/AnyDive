@@ -573,6 +573,10 @@ function fields(value = {}, event = "") {
     const text = boundedText(value.text, 400);
     if (text) out.text = text;
   }
+  if (event === "task") {
+    const fastPath = boundedText(value.fastPath, 32);
+    if (fastPath) out.fastPath = fastPath;
+  }
   if (event === "voiceprint") {
     if (typeof value.owner === "boolean") out.owner = value.owner;
     if (Number.isFinite(value.score))

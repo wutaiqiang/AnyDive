@@ -226,6 +226,11 @@ function captionCommand(text, context = {}) {
   const media = captionMedia.test(value);
   const page = captionPage.test(value);
   if (!translate && !(subtitle && live)) {
+    // "关掉字幕 / 停止字幕" has no 翻译 word but clearly stops the active
+    // caption session. Only intercept it while captions are on; otherwise
+    // it belongs to the player's own subtitle menu.
+    if (context.active && subtitle && captionStop.test(value))
+      return { action: "stop" };
     // While live translation is running, a short bare "停"/"停一下" is about
     // the active translation rather than an arbitrary planner task.
     if (context.active && captionBareStop.test(value))

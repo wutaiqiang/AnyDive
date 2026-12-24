@@ -212,3 +212,18 @@ test("while live translation is active a short bare stop stops it", () => {
   assert.equal(captionCommand("停", { active: false }), null);
   assert.equal(captionCommand("停一下", { active: false }), null);
 });
+
+test("subtitle-only stop phrases stop an active caption session", () => {
+  for (const text of [
+    "关掉字幕",
+    "把字幕关掉",
+    "停止字幕",
+    "字幕不要了",
+    "停止视频字幕",
+  ])
+    assert.deepEqual(captionCommand(text, { active: true }), {
+      action: "stop",
+    });
+  // Without an active caption session it belongs to the player's subtitle menu.
+  assert.equal(captionCommand("关掉字幕", { active: false }), null);
+});

@@ -52,6 +52,15 @@ test("Delayed echo cannot run, explicit stop and subsequent independent instruct
   assert(!t.begin());
   assert(t.final("打开浏览器"));
 });
+test("a single-syllable stop interrupts narration before the transcript finalizes", async () => {
+  const { t, finish } = setup();
+  const speaking = t.say("这是一段正在播放的翻译字幕。");
+  assert(t.begin());
+  assert(t.caption("停"));
+  assert(!t.speaking);
+  finish();
+  await speaking;
+});
 test("Replacing speech does not let the previous completion clear the new state", async () => {
   const { t, events } = setup();
   const a = t.say("A");
