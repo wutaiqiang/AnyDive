@@ -112,6 +112,7 @@ const enums = {
     "running",
     "executed",
     "replan",
+    "fallback",
     "rejected",
     "interrupted",
     "retry",
@@ -352,6 +353,7 @@ const events = new Set([
   "task",
   "action",
   "planner",
+  "switch",
   "diagnostic-auth",
   "ui",
 ]);
@@ -576,6 +578,16 @@ function fields(value = {}, event = "") {
   if (event === "task") {
     const fastPath = boundedText(value.fastPath, 32);
     if (fastPath) out.fastPath = fastPath;
+  }
+  if (event === "switch") {
+    for (const [key, limit] of [
+      ["target", 48],
+      ["app", 48],
+      ["method", 32],
+    ]) {
+      const text = boundedText(value[key], limit);
+      if (text) out[key] = text;
+    }
   }
   if (event === "voiceprint") {
     if (typeof value.owner === "boolean") out.owner = value.owner;

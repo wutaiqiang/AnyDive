@@ -3040,7 +3040,6 @@ async function switchProgram(name) {
     state: "fallback",
     method: "launchservices",
     app: activeAppName(),
-    ...(spotlightError?.message && { error: spotlightError.message }),
   });
   if (await activateProgram(name)) {
     diagnose("switch", {

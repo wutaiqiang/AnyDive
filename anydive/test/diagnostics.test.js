@@ -111,6 +111,54 @@ test("narration omission reasons and reply kinds survive export without model wo
   assert(!JSON.stringify(report).includes("private reply"));
 });
 
+test("app switch diagnostics keep method, target and app without free text", (t) => {
+  const d = fixture(t);
+  d.record("switch", {
+    state: "started",
+    method: "spotlight",
+    target: "微信",
+    app: "Microsoft Edge",
+  });
+  d.record("switch", {
+    state: "fallback",
+    method: "launchservices",
+    target: "微信",
+    app: "Microsoft Edge",
+    transcript: "private words",
+  });
+  d.record("switch", {
+    state: "completed",
+    method: "spotlight",
+    target: "微信",
+    app: "微信",
+  });
+  const report = unpack(d);
+  assert.deepEqual(
+    report.records.map(({ state, method, target, app }) => ({
+      state,
+      method,
+      target,
+      app,
+    })),
+    [
+      {
+        state: "started",
+        method: "spotlight",
+        target: "微信",
+        app: "Microsoft Edge",
+      },
+      {
+        state: "fallback",
+        method: "launchservices",
+        target: "微信",
+        app: "Microsoft Edge",
+      },
+      { state: "completed", method: "spotlight", target: "微信", app: "微信" },
+    ],
+  );
+  assert(!JSON.stringify(report).includes("private words"));
+});
+
 test("diagnostics persist across launches and export only allowlisted fields and Apple error codes", (t) => {
   const d = fixture(t);
   const secret = "private-token-and-dictated-words";
