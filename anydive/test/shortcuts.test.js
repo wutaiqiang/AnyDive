@@ -315,3 +315,33 @@ test("normalize common keyboard names without permitting compound commands", () 
     );
   }
 });
+
+test("volume commands use native media keys", () => {
+  for (const [input, key] of [
+    ["volume up", "volumeup"],
+    ["turn the volume up", "volumeup"],
+    ["louder", "volumeup"],
+    ["Volume up!", "volumeup"],
+    ["音量调大", "volumeup"],
+    ["把音量调大一点", "volumeup"],
+    ["调大声音", "volumeup"],
+    ["volume down", "volumedown"],
+    ["quieter", "volumedown"],
+    ["把音量调小", "volumedown"],
+    ["调小声音", "volumedown"],
+    ["mute", "mute"],
+    ["mute volume", "mute"],
+    ["静音", "mute"],
+    ["关闭声音", "mute"],
+  ])
+    assert.deepEqual(
+      local(input, "en", "darwin"),
+      { action: "press", text: key },
+      input,
+    );
+  assert.deepEqual(validate([{ action: "press", text: "Cmd + Volume Up" }]), [
+    { action: "press", text: "meta+volumeup" },
+  ]);
+  for (const text of ["volumeup", "volumedown", "mute", "meta+mute"])
+    assert.doesNotThrow(() => validate([{ action: "press", text }]), text);
+});

@@ -386,6 +386,27 @@ const korean = {
     "실시간 자막 번역에 실패했습니다. 모델 키와 연결을 확인하세요.",
   "Spoken replies on": "음성 답변 켜짐",
   "Spoken replies off": "음성 답변 꺼짐",
+  "Owner voiceprint": "소유자 성문",
+  "Recognize only your voice when deciding whether to interrupt. Enrolled audio stays on this computer.":
+    "끼어들지 여부를 판단할 때 내 목소리만 구분합니다. 등록한 음성은 이 컴퓨터에만 저장됩니다.",
+  "Record voiceprint": "성문 등록",
+  "Re-record voiceprint": "성문 다시 등록",
+  "Recording…": "녹음 중…",
+  "Recording voiceprint… {seconds}s": "성문 녹음 중… {seconds}초",
+  "Voiceprint enrolled": "성문이 등록되었습니다",
+  "Voiceprint not enrolled": "성문이 등록되지 않았습니다",
+  "Recording was too short. Try again.":
+    "녹음이 너무 짧습니다. 다시 시도하세요.",
+  "Saving voiceprint…": "성문 저장 중…",
+  "Could not start voiceprint recording.": "성문 녹음을 시작하지 못했습니다.",
+  "Could not save the voiceprint.": "성문을 저장하지 못했습니다.",
+  "Could not delete the voiceprint.": "성문을 삭제하지 못했습니다.",
+  "Switch app": "앱 전환",
+  "Switched to": "전환됨",
+  "switch…": "전환 중…",
+  "Voiceprint recording must be 2–15 seconds.":
+    "성문 녹음은 2–15초여야 합니다.",
+  "Voiceprint recording is too quiet.": "성문 녹음 소리가 너무 작습니다.",
 };
 
 const simplifiedChinese = {
@@ -1216,6 +1237,25 @@ const simplifiedChinese = {
     "实时字幕翻译失败，请检查模型密钥和网络连接。",
   "Spoken replies on": "已开启语音回复",
   "Spoken replies off": "已关闭语音回复",
+  "Owner voiceprint": "主人声纹",
+  "Recognize only your voice when deciding whether to interrupt. Enrolled audio stays on this computer.":
+    "判断是否打断时只识别你的声音。已录入的音频仅保存在本机。",
+  "Record voiceprint": "录入声纹",
+  "Re-record voiceprint": "重新录入声纹",
+  "Recording…": "录音中…",
+  "Recording voiceprint… {seconds}s": "正在录入声纹… {seconds} 秒",
+  "Voiceprint enrolled": "声纹已录入",
+  "Voiceprint not enrolled": "尚未录入声纹",
+  "Recording was too short. Try again.": "录音太短，请重试。",
+  "Saving voiceprint…": "正在保存声纹…",
+  "Could not start voiceprint recording.": "无法开始声纹录音。",
+  "Could not save the voiceprint.": "无法保存声纹。",
+  "Could not delete the voiceprint.": "无法删除声纹。",
+  "Switch app": "切换应用",
+  "Switched to": "已切换到",
+  "switch…": "正在切换…",
+  "Voiceprint recording must be 2–15 seconds.": "声纹录音需为 2–15 秒。",
+  "Voiceprint recording is too quiet.": "声纹录音声音太小。",
 };
 
 const traditionalChinese = {
@@ -1662,6 +1702,25 @@ const traditionalChinese = {
     "即時字幕翻譯失敗，請檢查模型金鑰與網路連線。",
   "Spoken replies on": "已開啟語音回覆",
   "Spoken replies off": "已關閉語音回覆",
+  "Owner voiceprint": "主人聲紋",
+  "Recognize only your voice when deciding whether to interrupt. Enrolled audio stays on this computer.":
+    "判斷是否打斷時只辨識你的聲音。已錄入的音訊僅保存在本機。",
+  "Record voiceprint": "錄入聲紋",
+  "Re-record voiceprint": "重新錄入聲紋",
+  "Recording…": "錄音中…",
+  "Recording voiceprint… {seconds}s": "正在錄入聲紋… {seconds} 秒",
+  "Voiceprint enrolled": "聲紋已錄入",
+  "Voiceprint not enrolled": "尚未錄入聲紋",
+  "Recording was too short. Try again.": "錄音太短，請重試。",
+  "Saving voiceprint…": "正在儲存聲紋…",
+  "Could not start voiceprint recording.": "無法開始聲紋錄音。",
+  "Could not save the voiceprint.": "無法儲存聲紋。",
+  "Could not delete the voiceprint.": "無法刪除聲紋。",
+  "Switch app": "切換應用",
+  "Switched to": "已切換到",
+  "switch…": "正在切換…",
+  "Voiceprint recording must be 2–15 seconds.": "聲紋錄音需為 2–15 秒。",
+  "Voiceprint recording is too quiet.": "聲紋錄音聲音太小。",
 };
 
 const translations = {

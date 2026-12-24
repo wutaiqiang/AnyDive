@@ -4,7 +4,13 @@ const { randomUUID } = require("node:crypto");
 const fs = require("node:fs/promises"),
   os = require("node:os"),
   path = require("node:path");
-const { installed, Catalog, discover } = require("../app/applications");
+const {
+  installed,
+  Catalog,
+  discover,
+  preferredQuery,
+  spotlight,
+} = require("../app/applications");
 const { local, validate } = require("../app/commands");
 const { createText } = require("../app/documents");
 const temp = async (t) => {
@@ -50,6 +56,79 @@ test("discovery reads desktop entry names without executing files", async (t) =>
   );
   assert.equal(apps.require(name), apps.require("模拟"));
   assert(!apps.find("unrelated"));
+});
+test("common app aliases resolve across spoken languages", () => {
+  installed.names = new Catalog([
+    { names: ["WeChat", "微信"], path: "wechat" },
+    { names: ["小红书"], path: "rednote" },
+  ]).names;
+  assert.equal(installed.require("weixin").path, "wechat");
+  assert.equal(installed.require("wechat").path, "wechat");
+  assert.equal(installed.require("微信").path, "wechat");
+  assert.equal(installed.require("xhs").path, "rednote");
+  assert.equal(preferredQuery("weixin"), "微信");
+  assert.deepEqual(local("切换到微信", "zh-Hans", "darwin"), {
+    action: "open",
+    text: "微信",
+  });
+  assert.deepEqual(local("switch to weixin", "en", "darwin"), {
+    action: "open",
+    text: "weixin",
+  });
+  assert.deepEqual(local("切换到抖音", "zh-Hans", "darwin"), {
+    action: "switch",
+    text: "抖音",
+  });
+  assert.equal(local("切换到抖音", "zh-Hans", "linux"), undefined);
+});
+test("switch steps reject paths and normalize app names", () => {
+  assert.deepEqual(validate([{ action: "switch", text: "Weixin" }]), [
+    { action: "switch", text: "weixin" },
+  ]);
+  for (const text of ["/tmp", "https://example.com", "a:b", ""])
+    assert.throws(
+      () => validate([{ action: "switch", text }]),
+      /Invalid text|Unsupported app/,
+      text,
+    );
+});
+test("spotlight opens search, types the app name and confirms", async () => {
+  const calls = [];
+  let front = 10;
+  await spotlight("weixin", {
+    driver: {
+      press: async (chord) => calls.push(["press", chord]),
+      type: async (text) => calls.push(["type", text]),
+    },
+    frontmost: () => front,
+    delay: async (ms) => {
+      calls.push(["delay", ms]);
+      front = 99;
+    },
+  });
+  assert.deepEqual(
+    calls.filter(([kind]) => kind !== "delay"),
+    [
+      ["press", "meta+space"],
+      ["type", "微信"],
+      ["press", "enter"],
+    ],
+  );
+});
+test("spotlight does not type when search does not open", async () => {
+  const calls = [];
+  await assert.rejects(
+    spotlight("微信", {
+      driver: {
+        press: async (chord) => calls.push(["press", chord]),
+        type: async () => calls.push(["type"]),
+      },
+      frontmost: () => 10,
+      delay: async () => {},
+    }),
+    /Spotlight/,
+  );
+  assert.deepEqual(calls, [["press", "meta+space"]]);
 });
 test("documents have unique generated names and verified literal content", async (t) => {
   const dir = await temp(t),

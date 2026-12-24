@@ -4,6 +4,7 @@ const { needsReview } = require("../controls/guard");
 const { inspect } = require("./safety");
 const titles = {
   open: "Open",
+  switch: "Switch app",
   create_text: "Create text file",
   move: "Move pointer",
   click: "Click",
@@ -30,6 +31,8 @@ function describe(step, tr) {
         step.text +
         (step.document ? " · " + tr("New document") : "")
       );
+    case "switch":
+      return title + " · " + step.text;
     case "click":
       return step.text ? title + " · " + step.text : title;
     case "press":

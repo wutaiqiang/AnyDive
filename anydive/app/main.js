@@ -66,8 +66,9 @@ const diagnosticError = (stage, error, context = {}) =>
 process.on("uncaughtExceptionMonitor", (error) =>
   diagnosticError("main", error),
 );
-const { installed, refresh, launch } = require("./applications");
+const { installed, refresh, launch, spotlight } = require("./applications");
 const { createText } = require("./documents");
+const { VoiceprintModel, VoiceprintStore } = require("./voiceprint");
 const { screenFrame } = require("./screen-frame");
 const { setTimeout: delay } = require("node:timers/promises");
 const {
@@ -1128,6 +1129,49 @@ const safeStorage =
   mac && app.isPackaged
     ? require("./mac-vault").createVault(electronStorage)
     : electronStorage;
+let voiceprintStorage;
+function voiceprintStore() {
+  if (!voiceprintStorage) {
+    voiceprintStorage = new VoiceprintStore(
+      path.join(app.getPath("userData"), "voiceprint.dat"),
+      safeStorage?.scoped?.("voiceprint") ?? safeStorage,
+    );
+  }
+  return voiceprintStorage;
+}
+let voiceprintModel;
+let voiceprintBusy = false;
+const voiceprints = () => (voiceprintModel ??= new VoiceprintModel());
+function voiceprintStatus() {
+  if (!mac) return { supported: false, enrolled: false };
+  try {
+    return { supported: true, ...voiceprintStore().status() };
+  } catch {
+    return { supported: true, enrolled: false };
+  }
+}
+function voiceprintSamples(value) {
+  if (value instanceof Int16Array || value instanceof Float32Array)
+    return value;
+  if (value instanceof ArrayBuffer) return new Int16Array(value);
+  if (ArrayBuffer.isView(value))
+    return new Int16Array(
+      value.buffer,
+      value.byteOffset,
+      Math.floor(value.byteLength / 2),
+    );
+  throw Error("Invalid voiceprint audio.");
+}
+function voiceprintLevel(samples) {
+  if (!samples.length) return 0;
+  const scale = samples instanceof Float32Array ? 1 : 32768;
+  let total = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const value = samples[i] / scale;
+    total += value * value;
+  }
+  return Math.sqrt(total / samples.length);
+}
 const keys = visionKeys(safeStorage);
 const windowsGateway = () =>
   windows && provider() === "custom" && !officialOpenAI();
@@ -1716,6 +1760,39 @@ ipcMain.handle("openDictationSettings", async (event) => {
   if (!mac) throw Error("Unavailable");
   return openDictationSettings();
 });
+ipcMain.handle("voiceprintStatus", (event) => {
+  checkBarSender(event);
+  return voiceprintStatus();
+});
+ipcMain.handle("voiceprintEnroll", async (event, payload) => {
+  checkBar(event);
+  if (!mac) throw Error("Unavailable");
+  if (voiceprintBusy) throw Error("Voiceprint enrollment is already running.");
+  const samples = voiceprintSamples(payload?.samples);
+  const sampleRate = Number(payload?.sampleRate);
+  if (!Number.isFinite(sampleRate) || sampleRate < 8000 || sampleRate > 48000)
+    throw Error("Unsupported audio.");
+  const seconds = samples.length / sampleRate;
+  if (seconds < 2 || seconds > 15)
+    throw Error(tr("Voiceprint recording must be 2–15 seconds."));
+  if (voiceprintLevel(samples) < 0.004)
+    throw Error(tr("Voiceprint recording is too quiet."));
+  voiceprintBusy = true;
+  try {
+    const embedding = await voiceprints().embedWindowed(samples, sampleRate);
+    return {
+      supported: true,
+      ...voiceprintStore().save(embedding, { durationSec: seconds }),
+    };
+  } finally {
+    voiceprintBusy = false;
+  }
+});
+ipcMain.handle("voiceprintReset", (event) => {
+  checkBar(event);
+  if (!mac) throw Error("Unavailable");
+  return { supported: true, ...voiceprintStore().reset() };
+});
 ipcMain.handle("testScreen", async () => {
   if (driver.hypr) {
     const output = await driver.monitor();
@@ -2146,13 +2223,43 @@ function mark(s, bounds = scope?.target?.bounds || primary().bounds) {
     }
   }, 7000);
 }
+function spotlightFrontmost() {
+  try {
+    return driver.escapeTarget?.() || 0;
+  } catch {
+    return 0;
+  }
+}
+async function spotlightProgram(name) {
+  if (!mac) throw Error("Unsupported app");
+  if (!systemPreferences.isTrustedAccessibilityClient(false))
+    throw Error("Allow Accessibility in Settings to control apps.");
+  await spotlight(name, { driver, frontmost: spotlightFrontmost });
+}
+async function switchProgram(name) {
+  const folder = name.replace(/ folder$/, "");
+  if (folders.includes(folder)) return openProgram(folder);
+  const entry = installed.find(name);
+  if (entry?.path) {
+    try {
+      await launch(entry);
+      return;
+    } catch {}
+  }
+  await spotlightProgram(name);
+}
 async function openProgram(name, document) {
   if (folders.includes(name)) {
     const error = await shell.openPath(app.getPath(name));
     if (error) throw Error("Could not open the " + name + " folder.");
     return;
   }
-  await launch(installed.require(name), document);
+  try {
+    await launch(installed.require(name), document);
+  } catch (error) {
+    if (!mac || document) throw error;
+    await spotlightProgram(name);
+  }
 }
 let executing;
 async function act(
@@ -2302,7 +2409,17 @@ async function execute(steps, localOnly, metrics, revision, progress) {
       throw new Reobserve();
     diagnose("action", { action: a, provider: provider(), state: "started" });
     const pointerInput = a.includes("click") || a === "scroll";
-    if (!["label", "line", "box", "open", "create_text", "record"].includes(a))
+    if (
+      ![
+        "label",
+        "line",
+        "box",
+        "open",
+        "switch",
+        "create_text",
+        "record",
+      ].includes(a)
+    )
       await check();
     status(tr(a.replaceAll("_", " ") + "…"));
     if (windows) ui("action", a);
@@ -2394,6 +2511,22 @@ async function execute(steps, localOnly, metrics, revision, progress) {
       )
         await delay(220);
       result = [result, tr("Requested open") + " · " + s.text]
+        .filter(Boolean)
+        .join("\n");
+      await verify();
+      if (guard.unverified) break;
+      continue;
+    }
+    if (a === "switch") {
+      await switchProgram(s.text);
+      if (token !== epoch) throw Error("Cancelled");
+      if (
+        !localOnly &&
+        (guard.observation ||
+          (index + 1 < steps.length && steps[index + 1].action !== "switch"))
+      )
+        await delay(220);
+      result = [result, tr("Switched to") + " · " + s.text]
         .filter(Boolean)
         .join("\n");
       await verify();
@@ -4284,7 +4417,8 @@ async function submit(input, voiceMetrics, earlyResult) {
       await release();
     if (token !== epoch) return;
     if (step) {
-      if (!["label", "open", "record"].includes(step.action)) await delay(35);
+      if (!["label", "open", "switch", "record"].includes(step.action))
+        await delay(35);
       if (token !== epoch) return;
       const result = await act([step], true);
       if (token === epoch) {

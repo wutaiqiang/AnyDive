@@ -20,6 +20,9 @@ const keys = {
   end: [119, 35],
   pageup: [116, 33],
   pagedown: [121, 34],
+  volumeup: [72, 175],
+  volumedown: [73, 174],
+  mute: [74, 173],
   primary: [55, 17],
   ctrl: [59, 17],
   shift: [56, 16],
@@ -177,7 +180,9 @@ function windows() {
   const injected = new Set();
   let carried;
   let dragging = false;
-  const extended = new Set([33, 34, 35, 36, 37, 38, 39, 40, 46, 91]);
+  const extended = new Set([
+    33, 34, 35, 36, 37, 38, 39, 40, 46, 91, 173, 174, 175,
+  ]);
   // INPUT uses a pointer-aligned union on x64 and ARM64.
   const size = process.arch === "ia32" ? 28 : 40;
   const offset = size === 28 ? 4 : 8;

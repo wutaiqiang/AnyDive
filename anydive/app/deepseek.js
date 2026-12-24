@@ -114,6 +114,7 @@ class DeepSeekVision extends ChatCompletions {
 
 const fields = {
   open: ["text", "document"],
+  switch: ["text"],
   create_text: ["text"],
   press: ["text"],
   type: ["text"],
@@ -123,9 +124,10 @@ const fields = {
 };
 const instructions = `Translate natural language into a JSON desktop action plan for a local executor on ${process.platform}. Your output is a proposed plan. The executor handles local permissions and review after planning.
 For action requests always plan all feasible requested steps. Application launch and file operations are native APIs independent of screen state. Paths are automatically generated. Never guess recipients, controls or input focus, or run scripts. For questions or a required clarification only, return {"answer":"..."} in the user's language.
-For actions return {"targets":[],"steps":[]}. First enumerate ALL explicitly requested launch targets in order as strings in targets, preserving the user's spelling and language. Include repeated launches. If no launches are requested use [].
-Then plan the ENTIRE task in one ordered batch of 1 to ${maxSteps} steps. Emit one open step per launch target. Do not omit later steps. Use only these shapes:
-{"action":"open","text":"exact application display name","document":false} opens an application. Set document to true to pass the latest new file from this batch. Never use paths or URLs for applications.
+For actions return {"targets":[],"steps":[]}. First enumerate ALL explicitly requested launch targets in order as strings in targets, preserving the user's spelling and language. Include repeated launches. If no launches are requested use []. targets lists only the text of open steps; never list switch steps there.
+Then plan the ENTIRE task in one ordered batch of 1 to ${maxSteps} steps. Emit one open step per launch target. Use switch when the user asks to switch to an app or the app may be named by an alias or pinyin. Do not omit later steps. Use only these shapes:
+{"action":"open","text":"exact application display name","document":false} opens an installed application. Set document to true to pass the latest new file from this batch. Never use paths or URLs for applications.
+{"action":"switch","text":"application name, alias or pinyin such as 微信, WeChat or weixin"} switches to an application, using system search on macOS when it cannot launch directly. Never use paths or URLs.
 {"action":"create_text","text":"literal full file contents"} creates a new plain text file.
 {"action":"click","text":"exact visible control label given by user"}
 {"action":"type","text":"literal text"}

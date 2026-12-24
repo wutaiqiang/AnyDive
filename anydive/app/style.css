@@ -520,6 +520,10 @@ nav [aria-pressed="true"] {
   color: light-dark(#057253, #80e8c5);
   background: transparent;
 }
+.permissionActions {
+  display: flex;
+  gap: 6px;
+}
 button:disabled {
   opacity: 0.65;
   cursor: default;

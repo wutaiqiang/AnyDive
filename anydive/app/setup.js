@@ -42,7 +42,10 @@ let prefs,
   choices = [],
   remove = false,
   first = false,
-  checking = false;
+  checking = false,
+  permissionsOnlyView = false,
+  voiceprintCapture = null,
+  voiceprintState = { enrolled: false };
 const tested = new Set();
 const selected = () => $("provider").value;
 const modelId = () =>
@@ -180,6 +183,7 @@ function buttons() {
   $("secondary").disabled = checking;
 }
 function tabs(name) {
+  if (name !== "Permissions") stopVoiceprintCapture();
   page = name;
   if (name === "Connection") pilotAccountsUI.localKeys();
   $("historyPage").hidden = name !== "History";
@@ -1409,6 +1413,153 @@ async function refreshPermissions() {
               ? tr("Allow ↗")
               : tr("Test");
   }
+  refreshVoiceprint();
+}
+function renderVoiceprint() {
+  const recording = voiceprintCapture;
+  const enrolled = !!voiceprintState.enrolled;
+  $("voiceprintEnroll").textContent = recording
+    ? tr("Recording…")
+    : tr(enrolled ? "Re-record voiceprint" : "Record voiceprint");
+  $("voiceprintEnroll").disabled = checking || !!recording;
+  $("voiceprintReset").hidden = !enrolled || !!recording;
+  $("voiceprintReset").disabled = checking || !!recording;
+  $("voiceprintStatus").textContent = recording
+    ? tr("Recording voiceprint… {seconds}s", {
+        seconds: Math.max(0, Math.ceil(recording.remaining / 1000)),
+      })
+    : enrolled
+      ? tr("Voiceprint enrolled")
+      : tr("Voiceprint not enrolled");
+}
+async function refreshVoiceprint() {
+  if (prefs?.platform !== "darwin" || permissionsOnlyView) {
+    $("voiceprintRow").hidden = true;
+    return;
+  }
+  $("voiceprintRow").hidden = false;
+  if (voiceprintCapture) return renderVoiceprint();
+  try {
+    voiceprintState = await anydive.invoke("voiceprintStatus");
+  } catch {
+    voiceprintState = { enrolled: false };
+  }
+  if (!voiceprintCapture) renderVoiceprint();
+}
+function stopVoiceprintCapture() {
+  const capture = voiceprintCapture;
+  if (!capture) return;
+  voiceprintCapture = null;
+  capture.stop();
+}
+async function enrollVoiceprint() {
+  if (voiceprintCapture || checking || prefs?.platform !== "darwin") return;
+  warning();
+  let mic, context, processor;
+  try {
+    mic = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+      },
+    });
+    context = new AudioContext({ sampleRate: 16000 });
+    await context.audioWorklet.addModule("audio.js");
+    processor = new AudioWorkletNode(context, "pcm");
+  } catch (e) {
+    mic?.getTracks().forEach((t) => t.stop());
+    context?.close().catch(() => {});
+    warning(tr("Could not start voiceprint recording.") + " " + message(e));
+    return;
+  }
+  const rate = context.sampleRate;
+  const chunks = [];
+  const duration = 5000;
+  let timer = null,
+    countdown = null,
+    resolve = null;
+  const cleanup = () => {
+    clearTimeout(timer);
+    clearInterval(countdown);
+    processor.port.onmessage = null;
+    try {
+      processor.disconnect();
+    } catch {}
+    mic.getTracks().forEach((t) => t.stop());
+    context.close().catch(() => {});
+  };
+  const capture = {
+    remaining: duration,
+    stop() {
+      cleanup();
+      resolve?.(false);
+    },
+  };
+  voiceprintCapture = capture;
+  processor.port.onmessage = (event) => chunks.push(new Int16Array(event.data));
+  context
+    .createMediaStreamSource(mic)
+    .connect(processor)
+    .connect(context.destination);
+  try {
+    await context.resume();
+  } catch (e) {
+    voiceprintCapture = null;
+    cleanup();
+    warning(tr("Could not start voiceprint recording.") + " " + message(e));
+    return;
+  }
+  if (voiceprintCapture !== capture) {
+    cleanup();
+    return;
+  }
+  renderVoiceprint();
+  const done = new Promise((ok) => (resolve = ok));
+  const started = performance.now();
+  countdown = setInterval(() => {
+    capture.remaining = Math.max(0, duration - (performance.now() - started));
+    renderVoiceprint();
+  }, 200);
+  timer = setTimeout(() => resolve(true), duration);
+  const keep = await done;
+  cleanup();
+  if (voiceprintCapture === capture) voiceprintCapture = null;
+  renderVoiceprint();
+  if (!keep || $("settings").hidden) return;
+  const total = chunks.reduce((n, chunk) => n + chunk.length, 0);
+  if (total < rate * 1.5) {
+    warning(tr("Recording was too short. Try again."));
+    return;
+  }
+  const pcm = new Int16Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    pcm.set(chunk, offset);
+    offset += chunk.length;
+  }
+  $("voiceprintStatus").textContent = tr("Saving voiceprint…");
+  $("voiceprintEnroll").disabled = $("voiceprintReset").disabled = true;
+  try {
+    voiceprintState = await anydive.invoke("voiceprintEnroll", {
+      samples: pcm,
+      sampleRate: rate,
+    });
+  } catch (e) {
+    warning(tr("Could not save the voiceprint.") + " " + message(e));
+  }
+  renderVoiceprint();
+}
+async function resetVoiceprint() {
+  if (checking || voiceprintCapture) return;
+  warning();
+  $("voiceprintEnroll").disabled = $("voiceprintReset").disabled = true;
+  try {
+    voiceprintState = await anydive.invoke("voiceprintReset");
+  } catch (e) {
+    warning(tr("Could not delete the voiceprint.") + " " + message(e));
+  }
+  renderVoiceprint();
 }
 async function checkPermission(name) {
   if (prefs.permissions[name] === "help") {
@@ -1448,6 +1599,7 @@ async function checkPermission(name) {
 }
 async function checkAccess(names) {
   if (checking) return;
+  stopVoiceprintCapture();
   checking = true;
   buttons();
   warning();
@@ -1495,6 +1647,8 @@ for (const name of ["input", "screen", "mic"])
   $(name + "Perm").onclick = () => checkAccess([name]);
 $("desktopPerm").onclick = () => checkAccess(["desktop"]);
 $("refreshAccess").onclick = () => checkAccess([]);
+$("voiceprintEnroll").onclick = () => enrollVoiceprint();
+$("voiceprintReset").onclick = () => resetVoiceprint();
 $("checkAll").onclick = () =>
   checkAccess(
     prefs.platform === "win32"
@@ -1508,6 +1662,7 @@ window.addEventListener("focus", () => {
   }
 });
 function closeSettings() {
+  stopVoiceprintCapture();
   generation++;
   $("settings").hidden = true;
   $("command").hidden = false;
@@ -1563,6 +1718,8 @@ async function openSettings(
   $("groundRoutes").value = prefs.groundRoutes || "refine";
   $("voicePlanRow").hidden = prefs.platform !== "darwin";
   $("voicePlanMode").value = prefs.voicePlanMode || "both";
+  permissionsOnlyView = permissionsOnly;
+  $("voiceprintRow").hidden = prefs.platform !== "darwin" || permissionsOnly;
   $("appVersion").textContent =
     "AnyDive " +
     prefs.version +

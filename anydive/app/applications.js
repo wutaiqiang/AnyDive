@@ -18,6 +18,64 @@ function normalize(name) {
     .replace(/\s+/gu, " ")
     .toLowerCase();
 }
+// Spoken and written aliases for common apps. The first entry is also the
+// preferred Spotlight query. Keep each group to a single application.
+const aliasGroups = [
+  ["微信", "wechat", "weixin"],
+  ["企业微信", "wecom", "qiye weixin"],
+  ["小红书", "xiaohongshu", "xhs", "rednote"],
+  ["抖音", "douyin"],
+  ["qq", "腾讯qq"],
+  ["钉钉", "dingtalk", "dingding"],
+  ["飞书", "feishu", "lark"],
+  ["支付宝", "alipay"],
+  ["淘宝", "taobao"],
+  ["哔哩哔哩", "bilibili", "b站", "b zhan"],
+  ["网易云音乐", "netease cloud music", "neteasemusic", "cloudmusic"],
+  ["高德地图", "amap", "gaode", "gaode maps"],
+  ["百度地图", "baidu maps", "baidumap"],
+  ["备忘录", "notes"],
+  ["提醒事项", "reminders"],
+  ["日历", "calendar"],
+  ["音乐", "music"],
+  ["终端", "terminal"],
+  ["访达", "finder"],
+  ["系统设置", "system settings", "system preferences"],
+  ["信息", "messages", "imessage"],
+  ["邮件", "mail"],
+  ["照片", "photos"],
+  ["计算器", "calculator"],
+  ["微信读书", "weread", "wechat read"],
+  ["腾讯会议", "tencent meeting"],
+  ["腾讯视频", "tencent video"],
+  ["爱奇艺", "iqiyi"],
+  ["优酷", "youku"],
+  ["百度网盘", "baidu netdisk"],
+  ["safari", "safari浏览器"],
+  ["chrome", "google chrome", "谷歌浏览器", "chrome浏览器"],
+  ["vscode", "visual studio code", "vs code"],
+];
+const aliases = new Map();
+const preferred = new Map();
+for (const group of aliasGroups) {
+  const names = group.map(normalize).filter(Boolean);
+  if (!names.length) continue;
+  for (const name of names) {
+    aliases.set(
+      name,
+      names.filter((other) => other !== name),
+    );
+    if (!preferred.has(name)) preferred.set(name, names[0]);
+  }
+}
+function aliasesOf(name) {
+  const key = normalize(name);
+  return key ? aliases.get(key) || [] : [];
+}
+function preferredQuery(name) {
+  const key = normalize(name);
+  return key ? preferred.get(key) || key : "";
+}
 class Catalog {
   constructor(entries = []) {
     this.names = new Map();
@@ -32,7 +90,12 @@ class Catalog {
     }
   }
   find(name) {
-    return this.names.get(normalize(name));
+    const key = normalize(name);
+    if (!key) return undefined;
+    if (this.names.has(key)) return this.names.get(key);
+    for (const alias of aliases.get(key) || [])
+      if (this.names.has(alias)) return this.names.get(alias);
+    return undefined;
   }
   require(name) {
     const match = this.find(name);
@@ -192,4 +255,44 @@ async function launch(entry, document) {
     });
   }
 }
-module.exports = { Catalog, installed, normalize, refresh, launch, discover };
+// Opens system search (Cmd+Space on macOS), types the app name and confirms
+// the top result. frontmost() reports the frontmost application id so we can
+// avoid typing into the previous app if search did not open.
+async function spotlight(
+  query,
+  {
+    driver,
+    frontmost,
+    delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  } = {},
+) {
+  const name = preferredQuery(query);
+  if (!name) throw Error("Unsupported app");
+  if (!driver) throw Error("Application switching unavailable.");
+  const before = frontmost ? frontmost() : 0;
+  await driver.press("meta+space");
+  if (frontmost) {
+    let focused = false;
+    for (let attempt = 0; attempt < 12 && !focused; attempt++) {
+      await delay(60);
+      const current = frontmost();
+      focused = !!current && current !== before;
+    }
+    if (!focused) throw Error("Could not open Spotlight.");
+    await delay(120);
+  } else await delay(380);
+  await driver.type(name);
+  await delay(260);
+  await driver.press("enter");
+}
+module.exports = {
+  Catalog,
+  installed,
+  normalize,
+  aliasesOf,
+  preferredQuery,
+  refresh,
+  launch,
+  discover,
+  spotlight,
+};

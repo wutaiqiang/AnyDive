@@ -29,6 +29,24 @@ const keys = {
   "underline the selection": "primary+u",
   "underline selected text": "primary+u",
 };
+const media = {
+  "volume up": "volumeup",
+  "turn volume up": "volumeup",
+  "turn the volume up": "volumeup",
+  "increase volume": "volumeup",
+  "increase the volume": "volumeup",
+  louder: "volumeup",
+  "volume down": "volumedown",
+  "turn volume down": "volumedown",
+  "turn the volume down": "volumedown",
+  "decrease volume": "volumedown",
+  "decrease the volume": "volumedown",
+  quieter: "volumedown",
+  mute: "mute",
+  "mute volume": "mute",
+  "mute the volume": "mute",
+  "mute sound": "mute",
+};
 const navigation = {
   "go back": ["primary+[", "alt+left"],
   "go forward": ["primary+]", "alt+right"],
@@ -47,6 +65,31 @@ function shortcut(text, platform) {
   if (Object.hasOwn(navigation, text))
     return press(navigation[text][platform === "darwin" ? 0 : 1]);
   if (Object.hasOwn(keys, text)) return press(keys[text]);
+  if (platform !== "linux") {
+    if (Object.hasOwn(media, text)) return press(media[text]);
+    const suffix = "[。.!！?？]?$";
+    if (
+      new RegExp(
+        "^(?:请|请把|把|帮我)?(?:音量|声音|外放)?(?:调大|调高|开大|增大|加大|大一点|大点|大声一点|大声点)(?:音量|声音|外放)?(?:一点|一些|点)?" +
+          suffix,
+      ).test(text)
+    )
+      return press("volumeup");
+    if (
+      new RegExp(
+        "^(?:请|请把|把|帮我)?(?:音量|声音|外放)?(?:调小|调低|开小|减小|降低|小一点|小点|小声一点|小声点)(?:音量|声音|外放)?(?:一点|一些|点)?" +
+          suffix,
+      ).test(text)
+    )
+      return press("volumedown");
+    if (
+      new RegExp(
+        "^(?:请|请把|把|帮我)?(?:音量|声音|外放)?(?:静音|关掉|关闭)(?:音量|声音|外放)?" +
+          suffix,
+      ).test(text)
+    )
+      return press("mute");
+  }
   const relative =
     /^(?:go|switch) to (?:the )?((?:next|previous|last) tab)$/.exec(text);
   if (relative) return press(keys[relative[1]]);

@@ -56,7 +56,14 @@ contextBridge.exposeInMainWorld("anydive", {
               "localSetup",
               "localGuide",
             ]),
-        ...(process.platform === "darwin" ? ["captionTranslate"] : []),
+        ...(process.platform === "darwin"
+          ? [
+              "captionTranslate",
+              "voiceprintStatus",
+              "voiceprintEnroll",
+              "voiceprintReset",
+            ]
+          : []),
         "pointerMode",
         "groundRoutes",
         "voicePlanMode",

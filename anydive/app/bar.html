@@ -634,6 +634,20 @@
             </div>
             <button type="button" id="micPerm"></button>
           </div>
+          <div class="permission" id="voiceprintRow" hidden>
+            <div>
+              <b>Owner voiceprint</b>
+              <p>
+                Recognize only your voice when deciding whether to interrupt.
+                Enrolled audio stays on this computer.
+              </p>
+              <p id="voiceprintStatus" role="status"></p>
+            </div>
+            <div class="permissionActions">
+              <button type="button" id="voiceprintEnroll"></button>
+              <button type="button" id="voiceprintReset" hidden></button>
+            </div>
+          </div>
           <div id="macAccess" hidden>
             <button type="button" id="desktopPerm">
               Request desktop permissions

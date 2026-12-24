@@ -3,7 +3,7 @@ const { shortcut } = require("./shortcuts");
 const folders = ["desktop", "downloads", "documents", "pictures", "videos"];
 const { installed, normalize } = require("./applications");
 const chordPattern =
-  "(?:(?:primary|ctrl|alt|shift|meta)\\s*\\+\\s*){0,4}(?:[a-z0-9,./=[\\]-]|space|enter|tab|escape|backspace|delete|home|end|left|right|up|down|pageup|pagedown)";
+  "(?:(?:primary|ctrl|alt|shift|meta)\\s*\\+\\s*){0,4}(?:[a-z0-9,./=[\\]-]|space|enter|tab|escape|backspace|delete|home|end|left|right|up|down|pageup|pagedown|volumeup|volumedown|mute)";
 const chordOnly = new RegExp("^" + chordPattern + "$", "i");
 
 const keyAliases = new Map([
@@ -15,6 +15,11 @@ const keyAliases = new Map([
   ["return", "enter"],
   ["esc", "escape"],
   ["spacebar", "space"],
+  ["volume up", "volumeup"],
+  ["vol up", "volumeup"],
+  ["volume down", "volumedown"],
+  ["vol down", "volumedown"],
+  ["volume mute", "mute"],
   ["↵", "enter"],
   ["⌘", "meta"],
   ["⇧", "shift"],
@@ -84,6 +89,21 @@ function local(input, language, platform = process.platform) {
     };
   const step = shortcut(text, platform);
   if (step) return step;
+  const sw =
+    /^(?:(?:switch|go|jump|take me|bring me)(?: back)? to|back to) (?:the )?(.+?)(?: app)?$/.exec(
+      text,
+    );
+  const zhSw =
+    /^(?:请|請)?(?:切换|切換|切回|回到|转到|轉到|换到|換到|切到|跳到)(?:到|至)?\s*(.+?)(?:应用|應用|app)?[。.!！?？]?$/i.exec(
+      text,
+    );
+  if (sw || zhSw) {
+    const name = normalize((sw || zhSw)[1]);
+    if (name) {
+      if (installed.find(name)) return { action: "open", text: name };
+      if (platform === "darwin") return { action: "switch", text: name };
+    }
+  }
   for (const phrase of [input.trim(), text]) {
     const key = /^press (.+)$/i.exec(phrase);
     const chord = key && normalizeChord(key[1]);
@@ -131,6 +151,7 @@ class LocalCommands {
 }
 const actions = [
   "open",
+  "switch",
   "create_text",
   "move",
   "click",
@@ -172,7 +193,7 @@ const tool = {
             text: {
               type: "string",
               description:
-                "Literal text, shortcut, or exact installed application display name as supplied by the user. create_text saves a new private plain text file. No paths or URLs.",
+                "Literal text, shortcut, or application name as supplied by the user. open accepts installed apps; switch activates or opens an app and can use Spotlight on macOS. create_text saves a new private plain text file. No paths or URLs.",
             },
             document: {
               type: "boolean",
@@ -201,7 +222,7 @@ function validate(steps) {
     if (!s || !actions.includes(s.action)) throw Error("Unsupported action");
     const { action: a, x, y, w, h } = s;
     if (
-      ["open", "create_text", "type", "press", "label"].includes(a) &&
+      ["open", "switch", "create_text", "type", "press", "label"].includes(a) &&
       (typeof s.text !== "string" || !s.text || s.text.length > 5000)
     )
       throw Error("Invalid text");
@@ -222,6 +243,11 @@ function validate(steps) {
       )
         throw Error("Invalid document reference.");
       if (!folders.includes(name)) installed.require(name);
+      s.text = name;
+    }
+    if (a === "switch") {
+      const name = normalize(s.text);
+      if (!name) throw Error("Unsupported app");
       s.text = name;
     }
     if (a === "press") {
