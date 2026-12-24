@@ -26,6 +26,19 @@
   max-height: 100%;
   max-width: 86%;
 }
+.festiveArt.text svg {
+  width: min(86vw, 900px);
+  height: auto;
+  max-height: 72vh;
+}
+.festiveArt.text.compact svg {
+  width: 94%;
+  height: auto;
+  max-height: 100%;
+}
+.festiveArt.text .festiveHalo {
+  transform-origin: 360px 190px;
+}
 .festiveHalo {
   transform-box: view-box;
   transform-origin: 210px 220px;
@@ -196,6 +209,31 @@
   transform-origin: center;
   animation: festiveHeartAura 2.9s 1s ease-in-out infinite;
 }
+.nameCard {
+  transform-box: view-box;
+  transform-origin: 360px 190px;
+  animation: festiveNameCard 480ms cubic-bezier(0.2, 0.85, 0.3, 1) both;
+}
+.nameChar {
+  font-family:
+    "Kaiti SC", "STKaiti", "Songti SC", "PingFang SC", "Helvetica Neue",
+    sans-serif;
+  font-weight: 700;
+  fill: url(#nameGold);
+  stroke: #4a2600;
+  stroke-width: 2.2px;
+  paint-order: stroke fill;
+  filter: url(#nameGlow);
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: festiveNameChar 580ms cubic-bezier(0.2, 0.9, 0.3, 1.15) both;
+}
+.nameUnderline {
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  animation: festiveDraw 900ms 560ms cubic-bezier(0.35, 0, 0.2, 1) forwards;
+}
 @keyframes festiveSceneIn {
   from {
     opacity: 0;
@@ -351,6 +389,26 @@
     opacity: 1;
   }
 }
+@keyframes festiveNameCard {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes festiveNameChar {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.78) rotate(-4deg);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .festiveArt,
   .festiveHalo,
@@ -373,6 +431,11 @@
   .heartAura {
     animation: none !important;
   }
+  .nameCard,
+  .nameChar,
+  .nameUnderline {
+    animation: none !important;
+  }
   .treeGarland,
   .heartOutline {
     stroke-dashoffset: 0;
@@ -383,5 +446,11 @@
   .heartGloss,
   .miniHeart {
     opacity: 1;
+  }
+  .nameChar {
+    opacity: 1;
+  }
+  .nameUnderline {
+    stroke-dashoffset: 0;
   }
 }

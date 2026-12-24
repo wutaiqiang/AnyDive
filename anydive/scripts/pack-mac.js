@@ -69,6 +69,7 @@ for (const file of [
   path.join(bundle, "Contents/Resources/Screen.dylib"),
   path.join(bundle, "Contents/Resources/Speech.dylib"),
   path.join(bundle, "Contents/Resources/Vault.dylib"),
+  path.join(bundle, "Contents/Resources/Gesture.dylib"),
   ...(require("./build-info").buildInfo().upload
     ? [path.join(bundle, "Contents/Resources/gh")]
     : []),

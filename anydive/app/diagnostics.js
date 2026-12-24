@@ -125,6 +125,17 @@ const enums = {
     "hidden",
     "parked",
     "restored",
+    "camera-denied",
+    "camera-on",
+    "camera-off",
+    "others-on",
+    "others-off",
+    "assist-on",
+    "assist-off",
+    "gesture-on",
+    "gesture-off",
+    "speaker-renamed",
+    "detected",
   ],
   intent: ["task", "redirect"],
   speculate: ["partial", "final"],
@@ -153,6 +164,7 @@ const enums = {
     "captions",
     "system-audio",
     "web",
+    "call",
   ],
   errorKind: [
     "Error",
@@ -306,6 +318,24 @@ const enums = {
     "done",
     "copy_region",
     "record",
+    "draw",
+    "ask",
+  ],
+  shape: ["tree", "heart", "text"],
+  surface: ["auto", "screen", "call"],
+  gesture: [
+    "none",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "ok",
+    "thumbUp",
+    "thumbDown",
+    "pointLeft",
+    "pointRight",
+    "fist",
   ],
   locale: [
     "zh-CN",
@@ -356,6 +386,9 @@ const events = new Set([
   "planner",
   "switch",
   "goal",
+  "call",
+  "gesture",
+  "art",
   "diagnostic-auth",
   "ui",
 ]);
@@ -454,6 +487,9 @@ function fields(value = {}, event = "") {
     "hasCaption",
     "changed",
     "streamed",
+    "call",
+    "camera",
+    "assist",
   ])
     if (typeof value[key] === "boolean") out[key] = value[key];
   for (const key of [
@@ -485,6 +521,8 @@ function fields(value = {}, event = "") {
     "requested",
     "imageWidth",
     "imageHeight",
+    "textLength",
+    "options",
   ])
     if (Number.isSafeInteger(value[key]) && Math.abs(value[key]) <= 1e9)
       out[key] = value[key];
@@ -613,6 +651,9 @@ function fields(value = {}, event = "") {
       out.score =
         Math.round(Math.min(1, Math.max(0, value.score)) * 1000) / 1000;
   }
+  if (event === "gesture" && Number.isFinite(value.confidence))
+    out.confidence =
+      Math.round(Math.min(1, Math.max(0, value.confidence)) * 1000) / 1000;
   if (Array.isArray(value.details))
     out.details = value.details
       .slice(0, 4)

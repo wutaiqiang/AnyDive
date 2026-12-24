@@ -1,7 +1,11 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { Pilot } = require("../app/pilot/session");
-const { cameraAnswerOnly } = require("../app/interaction");
+const {
+  cameraAnswerOnly,
+  callAssistAnswerOnly,
+  callAssistInstructions,
+} = require("../app/interaction");
 
 function setupCall({ camera = true, output } = {}) {
   const requests = [];
@@ -326,4 +330,159 @@ test("call mode answers first greetings and identity questions locally and keeps
   const context = JSON.parse(f.requests[0].checkpoint[0].content);
   assert.match(JSON.stringify(context.conversation), /hi Andy/);
   assert.match(JSON.stringify(context.conversation), /人工智能叫啥/);
+});
+
+function setupCallAssist(outputs) {
+  const requests = [];
+  const replies = [];
+  const driver = [];
+  const secondary = [];
+  let pointer = { x: 0, y: 0 };
+  const wire = {
+    close() {},
+    warm() {},
+    async send(base, items, snapshot) {
+      requests.push({ base, items, checkpoint: snapshot() });
+      return outputs.shift();
+    },
+  };
+  const capture = {
+    select() {},
+    stop() {},
+    fence() {},
+    async frame() {
+      return {
+        meta: { lane: "screen", frameTime: 100 },
+        images: ["data:image/jpeg;base64,screen"],
+        metrics: { source: "snapshot" },
+      };
+    },
+  };
+  const pilot = new Pilot(
+    {
+      model: "gpt-6.1-sol",
+      preferences: "",
+      arm() {},
+      status() {},
+      translate: (text) => text,
+      done: (text, details) => replies.push({ text, details }),
+      fail: (error) => {
+        throw error;
+      },
+    },
+    {
+      wire,
+      capture,
+      prepare() {},
+      disarm() {},
+      preview: () => false,
+      call: () => true,
+      callAssist: () => true,
+      camera: () => true,
+      app: () => "Microsoft Edge",
+      secondaryFrame: async () => {
+        secondary.push(true);
+        return {
+          meta: { lane: "camera", camera: true, frameTime: 95 },
+          images: ["data:image/jpeg;base64,camera"],
+          metrics: { source: "camera" },
+        };
+      },
+      controls: () => ({
+        driver: {
+          move(next) {
+            pointer = { x: next.x, y: next.y };
+          },
+          click: (...args) => driver.push(["click", ...args]),
+        },
+        bounds: { x: 0, y: 0, width: 1000, height: 1000 },
+        point: () => pointer,
+        mark() {},
+        mode: "standard",
+        speed: "fast",
+        taken: () => false,
+        approve: async () => true,
+      }),
+    },
+  );
+  return { pilot, requests, replies, driver, secondary };
+}
+
+const desktopBatch = (input) => ({
+  status: "completed",
+  output: [
+    {
+      type: "custom_tool_call",
+      name: "desktop",
+      call_id: "assist-click",
+      status: "completed",
+      input,
+    },
+  ],
+});
+
+test("call assist sends independent screen and camera lanes and may operate the desktop", async () => {
+  const f = setupCallAssist([
+    desktopBatch("click 10,20"),
+    {
+      status: "completed",
+      output: [
+        {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: "已点击。" }],
+        },
+      ],
+    },
+  ]);
+  await f.pilot.ask("帮我点击页面上的按钮");
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.requests[0].base.tool_choice, undefined);
+  assert.ok(f.requests[0].base.instructions.includes(callAssistInstructions));
+  const context = JSON.parse(f.requests[0].checkpoint[0].content);
+  assert.match(context.instruction, /desktop assist enabled/);
+  assert.equal(context.app, "Microsoft Edge");
+  const description = JSON.parse(f.requests[0].checkpoint[1].content[0].text);
+  assert.equal(description.callAssist, true);
+  assert.deepEqual(description.sources, ["screen", "camera"]);
+  assert.deepEqual(description.imageOrder, [
+    "desktop screen for coordinates and desktop actions",
+    "live camera frame for people, gestures and scene context",
+  ]);
+  const images = f.requests[0].checkpoint[1].content.filter(
+    (part) => part.type === "input_image",
+  );
+  assert.deepEqual(
+    images.map((part) => part.image_url),
+    ["data:image/jpeg;base64,screen", "data:image/jpeg;base64,camera"],
+  );
+  assert.equal(f.driver.length, 1);
+  assert.equal(f.secondary.length, 2);
+  assert.deepEqual(f.replies.at(-1).text, "已点击。");
+});
+
+test("call assist read-only questions answer from both lanes without tools", async () => {
+  const f = setupCallAssist([
+    {
+      status: "completed",
+      output: [
+        {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: "屏幕上是浏览器。" }],
+        },
+      ],
+    },
+  ]);
+  await f.pilot.ask("屏幕上是什么？");
+  assert.equal(f.requests[0].base.tool_choice, "none");
+  assert.ok(f.requests[0].base.instructions.startsWith(callAssistAnswerOnly));
+  const context = JSON.parse(f.requests[0].checkpoint[0].content);
+  assert.match(context.instruction, /Answer only from the current desktop/);
+  const images = f.requests[0].checkpoint[1].content.filter(
+    (part) => part.type === "input_image",
+  );
+  assert.equal(images.length, 2);
+  assert.equal(f.driver.length, 0);
+  assert.equal(f.replies[0].text, "屏幕上是浏览器。");
 });

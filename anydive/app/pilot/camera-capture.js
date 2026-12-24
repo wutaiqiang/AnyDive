@@ -1,6 +1,7 @@
 // Live camera frames for call mode. The renderer owns getUserMedia and pushes
 // JPEG data URLs here; only the newest frame stays in memory so it is never
-// written to disk or included in diagnostics.
+// written to disk. Internal debug builds may save a bounded thumbnail through
+// the diagnostics allowlist so a failed call turn can be replayed.
 const MAX_DATA_URL = 8 * 1024 * 1024;
 const FRESH_MS = 5000;
 const jpeg = (buffer) => "data:image/jpeg;base64," + buffer.toString("base64");

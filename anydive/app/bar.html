@@ -165,23 +165,42 @@
           <video id="cameraVideo" muted playsinline autoplay></video>
           <div id="callStageEmpty">Camera off</div>
           <div id="callArt" hidden aria-hidden="true"></div>
-          <button
-            type="button"
-            id="callArtToggle"
-            aria-pressed="false"
-            aria-label="Draw Christmas tree"
-            title="Draw Christmas tree"
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                d="M12 2.5 14.2 8l5.8 2-5.8 2L12 17.5 9.8 12 4 10l5.8-2L12 2.5Z"
-              />
-              <path
-                d="m18.7 15.2.9 2.3 2.4.9-2.4.9-.9 2.3-.9-2.3-2.3-.9 2.3-.9.9-2.3Z"
-              />
-            </svg>
-            <span>Art</span>
-          </button>
+          <div id="callStageTools">
+            <button
+              type="button"
+              id="callGestureToggle"
+              aria-pressed="false"
+              aria-label="Camera gestures"
+              title="Camera gestures"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  d="M8 11V5.5a1.5 1.5 0 0 1 3 0V10m0-5.5a1.5 1.5 0 0 1 3 0V10m0-4.5a1.5 1.5 0 0 1 3 0V11m0-3.5a1.5 1.5 0 0 1 3 0V15c0 4-2.7 6.5-6.8 6.5-3.5 0-5.8-1.8-7.4-4.7l-2-3.5a1.5 1.5 0 0 1 2.5-1.7L8 14"
+                />
+              </svg>
+              <span>Gesture</span>
+            </button>
+            <button
+              type="button"
+              id="callArtToggle"
+              aria-pressed="false"
+              aria-label="Draw Christmas tree"
+              title="Draw Christmas tree"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  d="M12 2.5 14.2 8l5.8 2-5.8 2L12 17.5 9.8 12 4 10l5.8-2L12 2.5Z"
+                />
+                <path
+                  d="m18.7 15.2.9 2.3 2.4.9-2.4.9-.9 2.3-.9-2.3-2.3-.9 2.3-.9.9-2.3Z"
+                />
+              </svg>
+              <span>Art</span>
+            </button>
+          </div>
+          <div id="callGestureState" hidden>
+            <span id="callGestureText"></span>
+          </div>
           <div id="callBadge">
             <i></i><span id="callBadgeText">Conversation</span>
           </div>
@@ -243,6 +262,22 @@
               <path d="M16 6.5a3 3 0 0 1 0 5.8M17 14a5 5 0 0 1 4 5" />
             </svg>
             <span>Others</span>
+          </button>
+          <button
+            type="button"
+            id="callAssist"
+            aria-pressed="false"
+            aria-label="Desktop assist"
+            title="Operate desktop during the call"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="12" rx="2.5" />
+              <path d="M8 20h8M12 16v4" />
+              <path
+                d="m15.8 6.4 1.2 2.4 2.4 1.2-2.4 1.2-1.2 2.4-1.2-2.4L12.2 10l2.4-1.2 1.2-2.4Z"
+              />
+            </svg>
+            <span>Assist</span>
           </button>
           <button type="button" id="callEnd" aria-label="End call">
             <svg viewBox="0 0 24 24" aria-hidden="true">

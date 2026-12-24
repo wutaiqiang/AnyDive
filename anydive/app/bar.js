@@ -34,11 +34,16 @@ let voice = false,
   callOn = false,
   cameraOn = false,
   callOthers = false,
+  callAssist = false,
+  callGesture = false,
+  callGestureState = null,
+  callGestureTimer = 0,
   callPeople = [],
   callActiveSpeaker = "",
   callRenameId = "",
   callPeopleKey = "",
   callArt = null,
+  callArtKey = "",
   callArtFadeTimer = 0,
   cameraStream = null,
   cameraOpening = null,
@@ -221,11 +226,22 @@ function showCall() {
   const badge = $("callBadgeText");
   if (badge)
     badge.textContent =
-      "Andy · " + tr(callOthers ? "Group call" : "Conversation");
+      "Andy · " +
+      tr(
+        callAssist
+          ? callOthers
+            ? "Group assist"
+            : "Call assist"
+          : callOthers
+            ? "Group call"
+            : "Conversation",
+      );
   $("callStage").classList.toggle("live", callOn && cameraOn && !!cameraStream);
   $("callStage").classList.toggle("voice", callOn && voice);
   $("callStage").classList.toggle("hasArt", callOn && !!callArt);
+  $("callStage").classList.toggle("assist", callOn && callAssist);
   updateCallArtButton();
+  renderCallGesture();
   renderCallParticipants();
   if (!callOn) return;
   const camera = $("callCamera");
@@ -240,6 +256,18 @@ function showCall() {
   othersButton.setAttribute("aria-pressed", String(callOthers));
   othersButton.title = tr(callOthers ? "Only my voice" : "Allow other voices");
   othersButton.setAttribute("aria-label", othersButton.title);
+  const assistButton = $("callAssist");
+  assistButton.setAttribute("aria-pressed", String(callAssist));
+  assistButton.title = tr(
+    callAssist ? "Turn desktop assist off" : "Operate desktop during the call",
+  );
+  assistButton.setAttribute("aria-label", assistButton.title);
+  const gestureButton = $("callGestureToggle");
+  gestureButton.setAttribute("aria-pressed", String(callGesture));
+  gestureButton.title = tr(
+    callGesture ? "Turn gestures off" : "Use camera gestures",
+  );
+  gestureButton.setAttribute("aria-label", gestureButton.title);
   const statusText = $("callStatusText");
   if (statusText) {
     statusText.textContent = narrating
@@ -251,11 +279,63 @@ function showCall() {
   }
   if (!voice) $("callWave").style.setProperty("--level", "0");
 }
+const gestureMarks = {
+  one: "1",
+  two: "2",
+  three: "3",
+  four: "4",
+  five: "5",
+  ok: "OK",
+  thumbUp: "👍",
+  thumbDown: "👎",
+  pointLeft: "←",
+  pointRight: "→",
+  fist: "✊",
+};
+function renderCallGesture() {
+  const box = $("callGestureState");
+  if (!box) return;
+  const state = callGestureState;
+  const visible =
+    callOn &&
+    (callGesture || state?.armed || !!state?.gesture || !!state?.answered);
+  box.hidden = !visible;
+  if (!visible) {
+    box.classList.remove("armed");
+    return;
+  }
+  box.classList.toggle("armed", !!state?.armed);
+  let text = "";
+  if (state?.answered) {
+    text = tr("Gesture answer: {answer}", { answer: state.answered });
+  } else if (state?.gesture && gestureMarks[state.gesture]) {
+    text = tr("Gesture") + " · " + gestureMarks[state.gesture];
+  } else if (state?.armed) {
+    text = tr("Show 1–3 fingers");
+  } else {
+    text = tr("Gesture ready");
+  }
+  $("callGestureText").textContent = text;
+}
+function setCallGestureState(data) {
+  callGestureState = data || null;
+  renderCallGesture();
+  if (data?.answered) {
+    clearTimeout(callGestureTimer);
+    callGestureTimer = setTimeout(() => {
+      if (callGestureState?.answered === data.answered) {
+        callGestureState = { ...callGestureState, answered: "" };
+        renderCallGesture();
+      }
+    }, 1800);
+  }
+}
 function updateCallArtButton() {
   const button = $("callArtToggle");
   if (!button) return;
+  const current = callArt?.shape || null;
   const next =
-    callArt === "tree" ? "heart" : callArt === "heart" ? null : "tree";
+    current === "tree" ? "heart" : current === "heart" ? null : "tree";
   const label = button.querySelector("span");
   const title = tr(
     next === "tree"
@@ -269,14 +349,35 @@ function updateCallArtButton() {
   button.setAttribute("aria-pressed", String(!!callArt));
   if (label)
     label.textContent = tr(
-      callArt === "tree" ? "Tree" : callArt === "heart" ? "Heart" : "Art",
+      current === "tree"
+        ? "Tree"
+        : current === "heart"
+          ? "Heart"
+          : current === "text"
+            ? "Name"
+            : "Art",
     );
 }
-function setCallArt(shape, { immediate = false } = {}) {
-  const next = shape === "tree" || shape === "heart" ? shape : null;
+function setCallArt(value, { immediate = false } = {}) {
+  const source =
+    typeof value === "string"
+      ? { shape: value }
+      : value && typeof value === "object"
+        ? value
+        : null;
+  const next =
+    source &&
+    ["tree", "heart", "text"].includes(source.shape) &&
+    (source.shape !== "text" || source.text)
+      ? {
+          shape: source.shape,
+          ...(source.text && { text: String(source.text) }),
+        }
+      : null;
+  const key = next ? next.shape + "\0" + (next.text || "") : "";
   const layer = $("callArt");
   const current = layer?.querySelector(".festiveArt") || null;
-  if (next === callArt && (!current || next)) {
+  if (key === callArtKey && (!current || next)) {
     if (layer && next) layer.hidden = false;
     updateCallArtButton();
     return;
@@ -284,6 +385,7 @@ function setCallArt(shape, { immediate = false } = {}) {
   clearTimeout(callArtFadeTimer);
   callArtFadeTimer = 0;
   callArt = next;
+  callArtKey = key;
   if (layer) {
     if (!next) {
       if (current && !immediate) {
@@ -301,8 +403,9 @@ function setCallArt(shape, { immediate = false } = {}) {
     } else {
       layer.replaceChildren();
       layer.hidden = false;
-      const node = window.AnyDiveFestiveArt?.createElement(next, {
+      const node = window.AnyDiveFestiveArt?.createElement(next.shape, {
         compact: true,
+        text: next.text,
       });
       if (node) layer.append(node);
     }
@@ -462,6 +565,11 @@ async function applyCall(state) {
   const wasActive = callOn;
   callOn = active;
   callOthers = active && state?.others === true;
+  callAssist = active && state?.assist === true;
+  callGesture = active && state?.gesture === true;
+  clearTimeout(callGestureTimer);
+  callGestureTimer = 0;
+  setCallGestureState(active ? state?.gestureState || null : null);
   if (!active) {
     setCallArt(null, { immediate: true });
     cameraStartedVoice = false;
@@ -469,12 +577,14 @@ async function applyCall(state) {
     callActiveSpeaker = "";
     callRenameId = "";
     callPeopleKey = "";
+    callAssist = false;
+    callGesture = false;
     $("callRename").hidden = true;
     animateCallPanel(false);
     stopCameraStream();
     return;
   }
-  setCallArt(active ? state?.art?.shape || null : null);
+  setCallArt(active ? state?.art || null : null);
   animateCallPanel(true);
   showCall();
   refresh();
@@ -550,6 +660,35 @@ $("callOthers").onclick = async () => {
     refresh();
   }
 };
+$("callAssist").onclick = async () => {
+  const button = $("callAssist");
+  button.disabled = true;
+  try {
+    await anydive.invoke("call", { assist: !callAssist });
+  } catch (error) {
+    fail(error);
+  } finally {
+    button.disabled = false;
+    showCall();
+    refresh();
+  }
+};
+$("callGestureToggle").onclick = async () => {
+  const button = $("callGestureToggle");
+  button.disabled = true;
+  try {
+    await anydive.invoke("call", {
+      gesture: !callGesture,
+      ...(!callGesture && !cameraOn ? { camera: true } : {}),
+    });
+  } catch (error) {
+    fail(error);
+  } finally {
+    button.disabled = false;
+    showCall();
+    refresh();
+  }
+};
 $("callVoice").onclick = async () => {
   const button = $("callVoice");
   button.disabled = true;
@@ -572,8 +711,9 @@ $("callVoice").onclick = async () => {
   }
 };
 $("callArtToggle").onclick = async () => {
+  const current = callArt?.shape;
   const next =
-    callArt === "tree" ? "heart" : callArt === "heart" ? null : "tree";
+    current === "tree" ? "heart" : current === "heart" ? null : "tree";
   try {
     await anydive.invoke("art", { shape: next, surface: "call" });
   } catch (error) {
@@ -883,7 +1023,10 @@ anydive.on("ui", async (name, data) => {
       break;
     }
     case "festive":
-      setCallArt(data?.shape || null);
+      setCallArt(data || null);
+      break;
+    case "gesture":
+      setCallGestureState(data);
       break;
     case "callVoice":
       if (data && !voice) {

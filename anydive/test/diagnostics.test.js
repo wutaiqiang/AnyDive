@@ -468,3 +468,69 @@ test("planner rounds carry sanitized commands, grounding and a screen thumbnail"
   assert.deepEqual(uploaded.frames, report.frames);
   assert.deepEqual(uploaded.records, report.records);
 });
+
+test("call, gesture and artwork diagnostics survive uploads without private names", (t) => {
+  const d = fixture(t);
+  d.record("call", {
+    state: "started",
+    stage: "call",
+    transcript: "private conversation",
+  });
+  d.record("call", { state: "assist-on", stage: "call" });
+  d.record("call", { state: "camera-on", stage: "call" });
+  d.record("task", {
+    state: "started",
+    call: true,
+    camera: true,
+    assist: true,
+  });
+  d.record("gesture", {
+    state: "answered",
+    gesture: "one",
+    confidence: 0.9123,
+    options: 2,
+    hand: "private hand details",
+  });
+  d.record("art", {
+    action: "draw",
+    shape: "text",
+    text: "张伟",
+    textLength: 2,
+    surface: "call",
+    call: true,
+  });
+  d.record("art", {
+    action: "clear",
+    shape: "",
+    surface: "auto",
+    call: false,
+  });
+  const report = unpack(d);
+  assert.deepEqual(
+    report.records.map(({ event, state, action }) => [event, state, action]),
+    [
+      ["call", "started", undefined],
+      ["call", "assist-on", undefined],
+      ["call", "camera-on", undefined],
+      ["task", "started", undefined],
+      ["gesture", "answered", undefined],
+      ["art", undefined, "draw"],
+      ["art", undefined, "clear"],
+    ],
+  );
+  assert.equal(report.records[0].stage, "call");
+  assert.equal(report.records[3].call, true);
+  assert.equal(report.records[3].camera, true);
+  assert.equal(report.records[3].assist, true);
+  assert.equal(report.records[4].gesture, "one");
+  assert.equal(report.records[4].confidence, 0.912);
+  assert.equal(report.records[4].options, 2);
+  assert.equal(report.records[5].shape, "text");
+  assert.equal(report.records[5].textLength, 2);
+  assert.equal(report.records[5].surface, "call");
+  assert.equal(report.records[5].call, true);
+  assert.equal(report.records[6].call, false);
+  assert.doesNotMatch(JSON.stringify(report), /private|张伟/);
+  const uploaded = JSON.parse(gunzipSync(sanitizeBundle(d.bundle())));
+  assert.deepEqual(uploaded.records, report.records);
+});

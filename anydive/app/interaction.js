@@ -2,6 +2,7 @@
 // these is an instruction even when it is phrased as a polite question
 // ("可以帮我暂停这个视频吗"), so it keeps the desktop tools instead of becoming
 // a read-only answer that is spoken back.
+const { asksCharByChar, cleanName } = require("./name-art");
 const actionVerbs =
   /(?:打开|开启|关闭|关掉|退出|进入|点击|双击|点一下|点开|搜索|查找|筛选|排序|保存|发送|发给|发送给|转发|转发给|转发到|分享给|分享到|转给|删除|输入|滚动|切换|切到|返回|刷新|暂停|播放|停止播放|继续播放|停止|开始播放|翻译|转译|字幕|静音|取消静音|声音|音量|全屏|退出全屏|放大|缩小|快进|快退|上一(?:个|首|集|条)|下一(?:个|首|集|条)|朗读|读出来|念出来|\bopen\b|\bclose\b|\bclick\b|\bsearch\b|\bfind\b|\bsave\b|\bsend\b|\bshare\b|\bforward\b|\bdelete\b|\btype\b|\bscroll\b|\bswitch\b|\bpause\b|\bplay\b|\bstop\b|\btranslate\b|\bmute\b|\bunmute\b|\bvolume\b|\bsound\b|\bfullscreen\b|\bsubtitle\b|\bcaption\b|\bread\s+(?:it|this|aloud|out loud)\b)/iu;
 
@@ -178,6 +179,47 @@ function callIntro(text, { speakerName = "", language = "" } = {}) {
     return "I'm Andy, your personal assistant from AnyDive. I'm here to help solve problems.";
   return `${name ? "Hi " + name + ", " : "Hi, "}I'm Andy, your personal assistant from AnyDive. What can I help you with today?`;
 }
+function nameArtCommand(value, surface, original) {
+  let match =
+    /^(?:(?:画|畫|写|寫|绘制|繪製|draw|write|paint))\s*(?:(?:一个|一個|个|一张|張|一下|a|the|my)\s*)?(?:名字|姓名|name)(?:[\s，,:：]+|(?:叫|是|为|of|called|for))?(.*)$/iu.exec(
+      value,
+    );
+  if (!match)
+    match =
+      /^(?:(?:画|畫|写|寫|绘制|繪製|draw|write|paint))\s*(?:一下)?\s*(.+?)\s*的\s*(?:名字|姓名)$/iu.exec(
+        value,
+      );
+  if (!match)
+    match = /^(?:draw|write|paint)(?:\s+the)?\s+(.+?)(?:['’]s)?\s+name$/iu.exec(
+      value,
+    );
+  if (!match) return null;
+  const raw = String(match[1] || "")
+    .replace(/^[\s，,:：]+/u, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+  const charByChar = asksCharByChar(original) || asksCharByChar(raw);
+  if (charByChar)
+    return {
+      action: "ask",
+      shape: "text",
+      surface,
+      mode: "char-by-char",
+    };
+  const withoutFiller = raw
+    .replace(
+      /(?:[，,\s]*(?:好不好|可以吗|行不行|好吗|行吗|怎么样|画吧|吧|呀|啊|哦|呢|吗|么))+$/gu,
+      "",
+    )
+    .replace(/[，,\s]+$/u, "")
+    .trim();
+  if (!withoutFiller) return { action: "ask", shape: "text", surface };
+  const name = cleanName(withoutFiller, { max: 16 });
+  if (!name) {
+    return null;
+  }
+  return { action: "draw", shape: "text", text: name, surface };
+}
 // Fast path for decorative drawing commands. These are display-only, so they
 // never enter the planner or touch the desktop. The shape is rendered either
 // on the full-screen overlay or inside the active call panel.
@@ -211,7 +253,7 @@ function artCommand(text, context = {}) {
   for (let i = 0; i < 3; i++)
     body = body
       .replace(
-        /^(?:请你?|麻烦你?|帮我|给我|能不能|能否|可以|你能|你可以|please\s+|(?:can|could|would)\s+you\s+)\s*/iu,
+        /^(?:请问一下|请问|问一下|请你?|麻烦你?|帮我|给我|可不可以|能不能|能否|可以|你能|你可以|能|please\s+|(?:can|could|would)\s+you\s+)\s*/iu,
         "",
       )
       .trim();
@@ -253,6 +295,8 @@ function artCommand(text, context = {}) {
     )
   )
     return { action: "clear", surface };
+  const nameArt = nameArtCommand(withoutPlacement, surface, original);
+  if (nameArt) return nameArt;
   const drawVerb =
     /(?:\b(?:draw|paint|sketch|put\s+up|make)\b|绘制|繪製|描画|描畫|画(?!面))/iu;
   if (!drawVerb.test(withoutPlacement)) return null;
@@ -417,7 +461,11 @@ const answerOnly =
 // source. It never operates the computer, even when the wording sounds like a
 // desktop instruction.
 const cameraAnswerOnly =
-  "Your name is Andy; you are AnyDive's personal assistant who helps solve problems. You are on a live voice or video call with the user; it may be a group call with several speakers. The attached image (when present) is a live camera frame, not a computer screen. Answer the current speaker's question from the conversation, speaker labels and the latest camera image. You are not controlling any computer: never click, type, navigate, switch apps or call tools. If the first utterance is a greeting such as “hi Andy”, “你好”, “嗨” or “hello”, greet them warmly and introduce yourself naturally in the user's language (for example, “你好，我是 Andy，AnyDive 的个人助手。今天想聊点什么？”). If asked who you are, your name, what this assistant or AI is called, or “你叫什么 / 人工智能叫啥”, clearly answer that you are Andy, AnyDive's personal assistant who helps solve problems. When the context gives the speaker's name, address them by name proactively and naturally (for example, “张三，你说得对。”). When the topic allows, open with a brief friendly greeting or warm small talk. If asked whether you can draw a holiday tree or heart, say yes and mention that the user can ask “画个圣诞树” or “画个爱心”. Keep it natural: do not force small talk when the user wants only a quick answer. Return only the final answer in the user's language, ready to be spoken aloud, with no plan, reasoning, Markdown fences or commentary. Keep replies concise and conversational unless the user asks for detail. If the camera is off or the image does not show enough to answer, say so briefly or ask one short clarifying question.";
+  "Your name is Andy; you are AnyDive's personal assistant who helps solve problems. You are on a live voice or video call with the user; it may be a group call with several speakers. The attached image (when present) is a live camera frame, not a computer screen. Answer the current speaker's question from the conversation, speaker labels and the latest camera image. You are not controlling any computer: never click, type, navigate, switch apps or call tools. If the first utterance is a greeting such as “hi Andy”, “你好”, “嗨” or “hello”, greet them warmly and introduce yourself naturally in the user's language (for example, “你好，我是 Andy，AnyDive 的个人助手。今天想聊点什么？”). If asked who you are, your name, what this assistant or AI is called, or “你叫什么 / 人工智能叫啥”, clearly answer that you are Andy, AnyDive's personal assistant who helps solve problems. When the context gives the speaker's name, address them by name proactively and naturally (for example, “张三，你说得对。”). When the topic allows, open with a brief friendly greeting or warm small talk. If asked whether you can draw a holiday tree, heart or custom name, say yes and mention examples such as “画个圣诞树”, “画个爱心”, “画个名字叫张伟”, or “画个名字，一个字一个字问”. Keep it natural: do not force small talk when the user wants only a quick answer. Return only the final answer in the user's language, ready to be spoken aloud, with no plan, reasoning, Markdown fences or commentary. Keep replies concise and conversational unless the user asks for detail. If the camera is off or the image does not show enough to answer, say so briefly or ask one short clarifying question.";
+const callAssistInstructions =
+  "Desktop assist is explicitly enabled during this call. You are Andy, AnyDive's personal assistant. The first attached image is the current desktop screen for coordinates and desktop actions; any additional image is the live camera frame for people, gestures and scene context. Operate the desktop only for the current speaker's explicit request. Use the desktop tool for action batches and ask_user when a choice blocks progress. Never end the call, and never derive a desktop action solely from camera content without a request. Keep spoken answers concise.";
+const callAssistAnswerOnly =
+  "Your name is Andy; you are AnyDive's personal assistant on a live call with desktop assist enabled. The first attached image is the current desktop screen; any additional image is the live camera frame. Answer the current speaker's question from the conversation and images without operating the computer: never click, type, navigate, switch apps or call tools. Distinguish screen content from camera content. Return only the final answer in the user's language, ready to be spoken aloud, with no plan, reasoning, Markdown fences or commentary. Keep replies concise and conversational; ask one short clarifying question if the images do not show enough.";
 module.exports = {
   readOnly,
   actionRequest,
@@ -433,4 +481,6 @@ module.exports = {
   instructions,
   answerOnly,
   cameraAnswerOnly,
+  callAssistInstructions,
+  callAssistAnswerOnly,
 };

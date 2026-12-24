@@ -43,7 +43,9 @@ function showArt(value) {
     }, 460);
     return;
   }
-  const node = window.AnyDiveFestiveArt?.createElement(value.shape);
+  const node = window.AnyDiveFestiveArt?.createElement(value.shape, {
+    text: value.text,
+  });
   if (!node) return;
   artLayer.replaceChildren(node);
 }

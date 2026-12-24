@@ -17,7 +17,7 @@ module.exports = async ({
         )
       : join(appOutDir, "resources");
   if (electronPlatformName === "darwin") {
-    for (const name of ["Screen", "Speech", "Vault"]) {
+    for (const name of ["Screen", "Speech", "Vault", "Gesture"]) {
       require("node:child_process").execFileSync(
         "xcrun",
         [
@@ -42,6 +42,11 @@ module.exports = async ({
     require("node:child_process").execFileSync(
       process.execPath,
       ["scripts/verify-speech.js", join(root, "Speech.dylib")],
+      { stdio: "inherit" },
+    );
+    require("node:child_process").execFileSync(
+      process.execPath,
+      ["scripts/verify-gesture.js", join(root, "Gesture.dylib")],
       { stdio: "inherit" },
     );
   }
@@ -86,6 +91,11 @@ module.exports = async ({
     "/app/dictation.js",
     "/app/native-dictation.js",
     "/app/mac-speech.js",
+    "/app/mac-gesture.js",
+    "/app/gesture.js",
+    "/app/name-art.js",
+    "/app/festive-art.js",
+    "/app/visual-lanes.js",
     "/app/network.js",
     "/app/narrator.js",
     "/app/pilot/memory.js",

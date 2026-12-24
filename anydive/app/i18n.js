@@ -419,6 +419,44 @@ const korean = {
   "Draw Christmas tree": "크리스마스트리 그리기",
   "Draw heart": "하트 그리기",
   "Clear drawing": "그림 지우기",
+  "Call assist": "통화 지원",
+  "Group assist": "그룹 지원",
+  "Call assist on": "통화 지원 켜짐",
+  "Call assist off": "통화 지원 꺼짐",
+  Assist: "지원",
+  "Operate desktop during the call": "통화 중 데스크톱 조작",
+  "Turn desktop assist off": "통화 지원 끄기",
+  Gesture: "제스처",
+  "Gesture on": "제스처 켜짐",
+  "Gesture off": "제스처 꺼짐",
+  "Gesture ready": "제스처 준비됨",
+  "Show 1–3 fingers": "손가락 1–3개를 보여 주세요",
+  "Show 1, 2 or 3 fingers to choose.":
+    "선택하려면 손가락 1, 2, 3개 중 하나를 보여 주세요.",
+  "Gesture answer: {answer}": "제스처 선택: {answer}",
+  "Use camera gestures": "카메라 제스처 사용",
+  "Turn gestures off": "제스처 끄기",
+  First: "첫 번째",
+  Second: "두 번째",
+  Third: "세 번째",
+  "Paused · Continue or end the call": "일시 정지 · 계속하거나 통화 종료",
+  Name: "이름",
+  "Ask one character at a time": "한 글자씩 묻기",
+  "Yes, draw it": "네, 그려 주세요",
+  "Say it again": "다시 말하기",
+  "Start drawing": "그리기 시작",
+  "Start over": "처음부터",
+  "What name should I draw? You can say it directly, or ask me to go one character at a time.":
+    "어떤 이름을 그릴까요? 이름을 말하거나 한 글자씩 물어보게 해 주세요.",
+  "I heard “{name}”. Should I draw this name?":
+    "‘{name}’(으)로 들렸습니다. 이 이름을 그릴까요?",
+  "How many characters are in the name?": "이름은 몇 글자인가요?",
+  "Say or type character {index}. If homophones are unclear, use a description ending with the target character, such as 弓长张.":
+    "{index}번째 글자를 말하거나 입력하세요. 동음이의어가 불확실하면 弓长张처럼 목표 글자로 끝나는 설명을 말해 주세요.",
+  "I couldn't identify that character. Please say it again or type it.":
+    "그 글자를 확인하지 못했습니다. 다시 말하거나 입력해 주세요.",
+  "I heard the name “{name}”. Start drawing?":
+    "이름이 ‘{name}’(으)로 들렸습니다. 그리기 시작할까요?",
 };
 
 const simplifiedChinese = {
@@ -1320,6 +1358,42 @@ const simplifiedChinese = {
   "Draw Christmas tree": "画圣诞树",
   "Draw heart": "画爱心",
   "Clear drawing": "清除画画",
+  "Call assist": "通话协助",
+  "Group assist": "多人协助",
+  "Call assist on": "通话协助已开启",
+  "Call assist off": "通话协助已关闭",
+  Assist: "协助",
+  "Operate desktop during the call": "通话中操作电脑",
+  "Turn desktop assist off": "关闭通话协助",
+  Gesture: "手势",
+  "Gesture on": "手势已开启",
+  "Gesture off": "手势已关闭",
+  "Gesture ready": "手势就绪",
+  "Show 1–3 fingers": "比出 1–3 根手指",
+  "Show 1, 2 or 3 fingers to choose.": "请比出 1、2 或 3 根手指进行选择。",
+  "Gesture answer: {answer}": "手势选择：{answer}",
+  "Use camera gestures": "使用摄像头手势",
+  "Turn gestures off": "关闭手势",
+  First: "第一个",
+  Second: "第二个",
+  Third: "第三个",
+  "Paused · Continue or end the call": "已暂停 · 可继续或结束通话",
+  "Ask one character at a time": "一个字一个字问",
+  "Yes, draw it": "对，开始画",
+  "Say it again": "重新说",
+  "Start drawing": "开始画",
+  "Start over": "重新开始",
+  "What name should I draw? You can say it directly, or ask me to go one character at a time.":
+    "要画什么名字？可以直接说名字，也可以让我一个字一个字问。",
+  "I heard “{name}”. Should I draw this name?":
+    "我听到的是「{name}」，要画这个名字吗？",
+  "How many characters are in the name?": "名字有几个字？",
+  "Say or type character {index}. If homophones are unclear, use a description ending with the target character, such as 弓长张.":
+    "请说或输入第 {index} 个字。同音字不确定时，可以说以目标字结尾的组字说明，比如“弓长张”。",
+  "I couldn't identify that character. Please say it again or type it.":
+    "这个字没听清，请再说一次或直接打字。",
+  "I heard the name “{name}”. Start drawing?":
+    "我听到的名字是「{name}」，开始画吗？",
 };
 
 const traditionalChinese = {
@@ -1797,6 +1871,43 @@ const traditionalChinese = {
   "Draw Christmas tree": "畫聖誕樹",
   "Draw heart": "畫愛心",
   "Clear drawing": "清除畫畫",
+  "Call assist": "通話協助",
+  "Group assist": "多人協助",
+  "Call assist on": "通話協助已開啟",
+  "Call assist off": "通話協助已關閉",
+  Assist: "協助",
+  "Operate desktop during the call": "通話中操作電腦",
+  "Turn desktop assist off": "關閉通話協助",
+  Gesture: "手勢",
+  "Gesture on": "手勢已開啟",
+  "Gesture off": "手勢已關閉",
+  "Gesture ready": "手勢就緒",
+  "Show 1–3 fingers": "比出 1–3 根手指",
+  "Show 1, 2 or 3 fingers to choose.": "請比出 1、2 或 3 根手指進行選擇。",
+  "Gesture answer: {answer}": "手勢選擇：{answer}",
+  "Use camera gestures": "使用攝影機手勢",
+  "Turn gestures off": "關閉手勢",
+  First: "第一個",
+  Second: "第二個",
+  Third: "第三個",
+  "Paused · Continue or end the call": "已暫停 · 可繼續或結束通話",
+  Name: "名字",
+  "Ask one character at a time": "一個字一個字問",
+  "Yes, draw it": "對，開始畫",
+  "Say it again": "重新說",
+  "Start drawing": "開始畫",
+  "Start over": "重新開始",
+  "What name should I draw? You can say it directly, or ask me to go one character at a time.":
+    "要畫什麼名字？可以直接說名字，也可以讓我一個字一個字問。",
+  "I heard “{name}”. Should I draw this name?":
+    "我聽到的是「{name}」，要畫這個名字嗎？",
+  "How many characters are in the name?": "名字有幾個字？",
+  "Say or type character {index}. If homophones are unclear, use a description ending with the target character, such as 弓长张.":
+    "請說或輸入第 {index} 個字。同音字不確定時，可以說以目標字結尾的組字說明，例如「弓長張」。",
+  "I couldn't identify that character. Please say it again or type it.":
+    "這個字沒聽清，請再說一次或直接打字。",
+  "I heard the name “{name}”. Start drawing?":
+    "我聽到的名字是「{name}」，開始畫嗎？",
 };
 
 const translations = {

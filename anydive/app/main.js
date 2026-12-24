@@ -283,6 +283,15 @@ const {
   artCommand,
   filler,
 } = require("./interaction");
+const { VisualLanes } = require("./visual-lanes");
+const { GestureTracker, mapGestureToAnswer } = require("./gesture");
+const {
+  cleanName,
+  characterFromReply,
+  nameChoice,
+  nameCount,
+} = require("./name-art");
+const { normalizeText: normalizeArtText } = require("./festive-art");
 const { key: textKey, similarity } = require("./text-match");
 let journal, conversation;
 const {
@@ -429,6 +438,15 @@ let captions = null,
   callMode = false,
   cameraOn = false,
   allowOthers = false,
+  callAssist = false,
+  gestureMode = false,
+  gestureBusy = false,
+  gestureLastAt = 0,
+  gestureLast = null,
+  gestureSuppressed = "",
+  gestureDemo = null,
+  namePromptActive = 0,
+  nameRun = null,
   callForcedSpeak = false,
   speakBeforeCall = false,
   lastMediaAt = 0,
@@ -949,6 +967,10 @@ const questions = new (require("./questions").Questions)((prompt) => {
     status("");
     taskStatus?.conversation("Waiting for reply");
   }
+  if (callMode) {
+    if (prompt) resetGesture();
+    ui("gesture", gestureView());
+  }
 });
 const voiceTurnGate = new TurnGate({
   romanize: (text) => require("./mac-speech").macSpeechRomanize(text),
@@ -1085,13 +1107,23 @@ const sharedCapture = () =>
   }));
 const cameraCapture = () =>
   (cameraCaptureInstance ??= new CameraCapture({ nativeImage }));
+const visualLanes = new VisualLanes({
+  sources: {
+    screen: () => (scoped() ? new WindowCapture(scope) : sharedCapture()),
+    camera: () => cameraCapture(),
+  },
+  harness,
+});
+const gestureTracker = new GestureTracker();
 const speakerDirectory = new SpeakerDirectory({
   translate: (text, values) => tr(text, values),
 });
 const FESTIVE_DURATION = 30000;
 const FESTIVE_FADE = 460;
 const callArtState = () =>
-  callMode && festive?.surface === "call" ? { shape: festive.shape } : null;
+  callMode && festive?.surface === "call"
+    ? { shape: festive.shape, ...(festive.text && { text: festive.text }) }
+    : null;
 const overlayArtActive = () =>
   !!festive && festive.surface === "screen" && !overlay?.isDestroyed?.();
 function clearFestive({ immediate = false } = {}) {
@@ -1122,15 +1154,17 @@ function clearFestive({ immediate = false } = {}) {
   }
   ui("festive", null);
 }
-function showFestive(shape, surface = "auto") {
-  if (!["tree", "heart"].includes(shape)) return false;
+function showFestive(shape, surface = "auto", text = "") {
+  if (!["tree", "heart", "text"].includes(shape)) return false;
+  const content = shape === "text" ? normalizeArtText(text) : "";
+  if (shape === "text" && !content) return false;
   const resolved =
     (surface === "auto" || surface === "call") && callMode ? "call" : "screen";
   clearTimeout(clearFestiveTimer);
   clearTimeout(artFadeTimer);
   clearFestiveTimer = null;
   artFadeTimer = null;
-  festive = { shape, surface: resolved };
+  festive = { shape, surface: resolved, ...(content && { text: content }) };
   if (resolved === "screen") {
     ui("festive", null);
     if (overlay && !overlay.isDestroyed()) {
@@ -1147,24 +1181,291 @@ function showFestive(shape, surface = "auto") {
         overlay.setBounds(bounds);
       }
       overlay.showInactive();
-      overlay.webContents.send("art", { shape });
+      overlay.webContents.send("art", {
+        shape,
+        ...(content && { text: content }),
+      });
     }
   } else {
     if (overlay && !overlay.isDestroyed()) {
       overlay.webContents.send("art", null);
       if (!overlayMarks && !captionOverlayVisible) overlay.hide();
     }
-    ui("festive", { shape });
+    ui("festive", { shape, ...(content && { text: content }) });
   }
   clearFestiveTimer = setTimeout(() => clearFestive(), FESTIVE_DURATION);
   clearFestiveTimer.unref?.();
   return true;
+}
+function gestureView() {
+  const pending = questions.pending;
+  return {
+    mode: gestureMode,
+    armed:
+      callMode &&
+      cameraOn &&
+      !!pending &&
+      !!pending.options?.length &&
+      !namePromptActive,
+    question: pending?.question || "",
+    options: pending?.options || [],
+    gesture: gestureLast?.gesture || "",
+    stable: !!gestureLast?.stable,
+    confidence: gestureLast?.confidence || 0,
+  };
+}
+function resetGesture() {
+  gestureTracker.reset();
+  gestureLast = null;
+  gestureSuppressed = "";
+}
+function handleGestureResult(result, at = performance.now()) {
+  const tracked = gestureTracker.push(result, at);
+  gestureLast = tracked;
+  const pending = questions.pending;
+  if (
+    gestureSuppressed &&
+    (!tracked.hand || tracked.gesture !== gestureSuppressed)
+  )
+    gestureSuppressed = "";
+  ui("gesture", gestureView());
+  if (
+    tracked.stable &&
+    !gestureSuppressed &&
+    callMode &&
+    cameraOn &&
+    pending &&
+    !namePromptActive
+  ) {
+    const answer = mapGestureToAnswer(
+      tracked.gesture,
+      pending.options,
+      config.language || locale || "en",
+    );
+    if (answer) {
+      gestureSuppressed = tracked.gesture;
+      gestureTracker.reset();
+      diagnose("gesture", {
+        state: "answered",
+        gesture: tracked.gesture,
+        confidence: Math.round(tracked.confidence * 1000) / 1000,
+        options: pending.options?.length || 0,
+      });
+      questions.answer(answer);
+      ui("gesture", { ...gestureView(), answered: answer });
+      return;
+    }
+  }
+  if (tracked.stable && gestureMode) {
+    diagnose("gesture", {
+      state: "detected",
+      gesture: tracked.gesture,
+      confidence: Math.round(tracked.confidence * 1000) / 1000,
+    });
+  }
+}
+function maybeDetectGesture(dataUrl) {
+  if (!callMode || !cameraOn || gestureBusy) return;
+  if (!gestureMode && (!questions.pending || namePromptActive)) return;
+  const now = performance.now();
+  if (now - gestureLastAt < 220) return;
+  const native = require("./mac-gesture");
+  if (!native.available()) return;
+  gestureLastAt = now;
+  gestureBusy = true;
+  setImmediate(() => {
+    try {
+      const result = native.detect(dataUrl);
+      if (result) handleGestureResult(result, now);
+    } catch (error) {
+      diagnose("gesture", {
+        state: "failed",
+        ...require("./diagnostics").errorFields(error),
+      });
+    } finally {
+      gestureBusy = false;
+    }
+  });
+}
+async function promptGestureChoice() {
+  if (!callMode) return false;
+  if (gestureDemo) return true;
+  try {
+    if (!cameraOn || !gestureMode)
+      await setCall({ camera: true, gesture: true });
+    const question = tr("Show 1, 2 or 3 fingers to choose.");
+    const options = [tr("First"), tr("Second"), tr("Third")];
+    gestureDemo = questions.ask({ question, options });
+    readReply(question);
+    const answer = await gestureDemo;
+    readReply(tr("Gesture answer: {answer}", { answer }));
+    return true;
+  } catch {
+    return false;
+  } finally {
+    gestureDemo = null;
+  }
+}
+async function askArtQuestion(question, options = []) {
+  namePromptActive++;
+  try {
+    const pending = questions.ask({ question, options });
+    readReply(question);
+    return await pending;
+  } catch (error) {
+    if (error?.name === "AbortError") return null;
+    throw error;
+  } finally {
+    namePromptActive = Math.max(0, namePromptActive - 1);
+  }
+}
+async function confirmNameDraw(surface, name) {
+  const confirm = await askArtQuestion(
+    tr("I heard the name “{name}”. Start drawing?", { name }),
+    [tr("Yes, draw it"), tr("Start over"), tr("Cancel")],
+  );
+  if (confirm === null || nameChoice(confirm) === "cancel") return false;
+  const choice = nameChoice(confirm);
+  if (choice === "retry") return collectNameByCharacter(surface);
+  if (choice === "confirm" || cleanName(confirm, { max: 16 }) === name) {
+    showFestive("text", surface, name);
+    return true;
+  }
+  return false;
+}
+async function collectNameByCharacter(surface) {
+  const countReply = await askArtQuestion(
+    tr("How many characters are in the name?"),
+    ["1", "2", "3", "4"],
+  );
+  if (countReply === null || nameChoice(countReply) === "cancel") return false;
+  let count = nameCount(countReply);
+  if (!count) {
+    const direct = cleanName(countReply, { max: 16 });
+    if (
+      direct &&
+      nameChoice(countReply) === "" &&
+      !/^(?:开始|画|名字|确定|可以|好的?|不知道|不确定)/u.test(direct)
+    )
+      return confirmNameDraw(surface, direct);
+  }
+  if (count < 1 || count > 12) count = 0;
+  const chars = [];
+  for (let index = 1; index <= 12; index++) {
+    if (count && index > count) break;
+    let added = false;
+    for (let tries = 0; tries < 3 && !added; tries++) {
+      const reply = await askArtQuestion(
+        tr(
+          "Say or type character {index}. If homophones are unclear, use a description ending with the target character, such as 弓长张.",
+          { index },
+        ),
+        [tr("Start drawing"), tr("Cancel")],
+      );
+      if (reply === null) return false;
+      const choice = nameChoice(reply);
+      if (choice === "cancel") return false;
+      if (choice === "confirm") {
+        index = 99;
+        added = true;
+        break;
+      }
+      const char = characterFromReply(reply);
+      if (char) {
+        chars.push(char);
+        added = true;
+        break;
+      }
+      if (tries === 1)
+        status(
+          tr(
+            "I couldn't identify that character. Please say it again or type it.",
+          ),
+        );
+    }
+    if (index === 99) break;
+    if (!added) return false;
+  }
+  if (!chars.length) return false;
+  return confirmNameDraw(surface, chars.join(""));
+}
+async function promptNameArt(surface, { charByChar = false } = {}) {
+  if (nameRun) return nameRun;
+  nameRun = (async () => {
+    try {
+      if (charByChar) return await collectNameByCharacter(surface);
+      let candidate = "";
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const reply = candidate
+          ? await askArtQuestion(
+              tr("I heard “{name}”. Should I draw this name?", {
+                name: candidate,
+              }),
+              [
+                tr("Yes, draw it"),
+                tr("Say it again"),
+                tr("Ask one character at a time"),
+              ],
+            )
+          : await askArtQuestion(
+              tr(
+                "What name should I draw? You can say it directly, or ask me to go one character at a time.",
+              ),
+              [tr("Ask one character at a time"), tr("Cancel")],
+            );
+        if (reply === null) return false;
+        const choice = nameChoice(reply);
+        if (choice === "cancel") return false;
+        if (choice === "char-by-char")
+          return await collectNameByCharacter(surface);
+        if (candidate && choice === "confirm") {
+          showFestive("text", surface, candidate);
+          return true;
+        }
+        if (candidate && choice === "retry") {
+          candidate = "";
+          continue;
+        }
+        const next = cleanName(reply, { max: 16 });
+        if (next) {
+          candidate = next;
+          continue;
+        }
+        if (!candidate) {
+          const char = characterFromReply(reply);
+          if (char) {
+            candidate = char;
+            continue;
+          }
+        }
+        if (candidate && /^(?:不对|不是|错了)/u.test(reply)) {
+          candidate = characterFromReply(reply);
+          continue;
+        }
+        return await collectNameByCharacter(surface);
+      }
+      return false;
+    } catch (error) {
+      if (error?.name !== "AbortError")
+        diagnose("art", {
+          state: "failed",
+          ...require("./diagnostics").errorFields(error),
+        });
+      return false;
+    } finally {
+      nameRun = null;
+    }
+  })();
+  return nameRun;
 }
 const callState = () => ({
   active: callMode,
   camera: cameraOn,
   voice: !!voice,
   others: allowOthers,
+  assist: callAssist,
+  gesture: gestureMode,
+  gestureState: gestureView(),
   art: callArtState(),
   participants: speakerDirectory.list(),
   activeSpeaker: speakerDirectory.active,
@@ -1173,27 +1474,22 @@ const callState = () => ({
 // can opt in to a third voice (for example a second person in front of the
 // camera); echo and playback filters still apply.
 const othersAllowed = () => callMode && allowOthers;
-const currentCapture = () =>
-  callMode
-    ? cameraCapture()
-    : scoped()
-      ? new WindowCapture(scope)
-      : sharedCapture();
+const primaryVisualLane = () => (callMode && !callAssist ? "camera" : "screen");
 // pilotEnv is assembled with object spread, so keep one stable dispatcher whose
 // methods follow the active visual source when a call is toggled mid-voice.
 const captureBridge = {
   get display() {
-    return currentCapture().display;
+    return visualLanes.display(primaryVisualLane());
   },
   get index() {
-    return currentCapture().index;
+    return visualLanes.index(primaryVisualLane());
   },
-  select: (...args) => currentCapture().select(...args),
-  fence: (...args) => currentCapture().fence(...args),
-  stop: (...args) => currentCapture().stop(...args),
-  image: (...args) => currentCapture().image(...args),
-  snapshot: (...args) => currentCapture().snapshot(...args),
-  frame: (...args) => currentCapture().frame(...args),
+  select: (...args) => visualLanes.select(primaryVisualLane(), ...args),
+  fence: (...args) => visualLanes.fence(primaryVisualLane(), ...args),
+  stop: (...args) => visualLanes.stop(primaryVisualLane(), ...args),
+  image: (...args) => visualLanes.image(primaryVisualLane(), ...args),
+  snapshot: (...args) => visualLanes.snapshot(primaryVisualLane(), ...args),
+  frame: (...args) => visualLanes.frame(primaryVisualLane(), ...args),
 };
 // One resident semantic reader per listening session. It samples only while
 // the owner is idle and the screen is not already being driven by a task, so
@@ -1215,7 +1511,7 @@ function screenSemanticReader() {
       !dictation?.group &&
       !live?.pilot?.run &&
       !live?.pilot?.previewTurn &&
-      !callMode &&
+      !(callMode && !callAssist) &&
       permissionState().screen === "ready",
     grab: async (signal) => {
       const capture = sharedCapture();
@@ -2525,6 +2821,9 @@ async function setCall(next = {}) {
       callMode = true;
       cameraOn = false;
       allowOthers = false;
+      callAssist = false;
+      gestureMode = false;
+      resetGesture();
       speakerDirectory.reset();
       if (festive?.surface === "screen") clearFestive({ immediate: true });
       cameraCapture().setEnabled(false);
@@ -2547,6 +2846,9 @@ async function setCall(next = {}) {
       callMode = false;
       cameraOn = false;
       allowOthers = false;
+      callAssist = false;
+      gestureMode = false;
+      resetGesture();
       speakerDirectory.reset();
       if (festive?.surface === "call") clearFestive({ immediate: true });
       cameraCapture().setEnabled(false);
@@ -2570,6 +2872,7 @@ async function setCall(next = {}) {
     cameraOn = next.camera;
     cameraCapture().setEnabled(cameraOn);
     cameraCapture().clear();
+    if (!cameraOn) resetGesture();
     displayRevision++;
     diagnose("call", {
       state: cameraOn ? "camera-on" : "camera-off",
@@ -2584,6 +2887,33 @@ async function setCall(next = {}) {
     allowOthers = next.others;
     diagnose("call", {
       state: allowOthers ? "others-on" : "others-off",
+      stage: "call",
+    });
+  }
+  if (
+    callMode &&
+    typeof next.assist === "boolean" &&
+    next.assist !== callAssist
+  ) {
+    if (!next.assist && live?.pilot?.run)
+      live.interrupt({ preserveSpeech: true });
+    callAssist = next.assist;
+    displayRevision++;
+    live?.pilot?.abortPreview?.();
+    diagnose("call", {
+      state: callAssist ? "assist-on" : "assist-off",
+      stage: "call",
+    });
+  }
+  if (
+    callMode &&
+    typeof next.gesture === "boolean" &&
+    next.gesture !== gestureMode
+  ) {
+    gestureMode = next.gesture;
+    resetGesture();
+    diagnose("call", {
+      state: gestureMode ? "gesture-on" : "gesture-off",
       stage: "call",
     });
   }
@@ -2605,6 +2935,7 @@ async function setCall(next = {}) {
     }
   }
   ui("call", callState());
+  if (callMode) ui("gesture", gestureView());
   if (callMode)
     ui("callSpeakers", {
       active: speakerDirectory.active,
@@ -2621,12 +2952,15 @@ ipcMain.handle("art", (event, next = {}) => {
   const shape = next?.shape;
   if (shape === null || shape === "" || shape === "clear") {
     clearFestive();
-  } else if (!showFestive(shape, next?.surface)) {
+  } else if (!showFestive(shape, next?.surface, next?.text)) {
     throw Error("Unsupported drawing.");
   }
   diagnose("art", {
     action: shape ? "draw" : "clear",
     shape: shape || "",
+    ...(shape === "text" && {
+      textLength: [...String(next?.text || "")].length,
+    }),
     surface: next?.surface || "auto",
     call: callMode,
   });
@@ -2642,7 +2976,7 @@ ipcMain.on("cameraFrame", (event, dataUrl) => {
     !cameraOn
   )
     return;
-  cameraCapture().push(dataUrl);
+  if (cameraCapture().push(dataUrl)) maybeDetectGesture(dataUrl);
 });
 ipcMain.handle("openDictationSettings", async (event) => {
   checkBar(event);
@@ -2827,6 +3161,12 @@ function watchEscape() {
   if (!globalShortcut.isRegistered("Escape"))
     globalShortcut.register("Escape", () => {
       if (callMode) {
+        if (callAssist && (busy || live?.pilot?.run || questions.pending)) {
+          if (questions.pending) questions.cancel();
+          if (live?.pilot?.run) live.interrupt();
+          finish(tr("Paused · Continue or end the call"));
+          return;
+        }
         void setCall({ active: false });
         return;
       }
@@ -3120,7 +3460,7 @@ let requestId = 0;
 const requests = new Map();
 ipcMain.on("result", (_, id, value, error) => requests.get(id)?.(value, error));
 async function media(kind, arg) {
-  if (callMode && kind === "frame") {
+  if (callMode && !callAssist && kind === "frame") {
     const capture = cameraCapture();
     if (!cameraOn) return "";
     const shot = await capture.image(null, AbortSignal.timeout(3000));
@@ -3503,7 +3843,8 @@ async function act(
   metrics,
   revision,
 ) {
-  if (callMode) throw Error("Call conversation cannot operate the desktop.");
+  if (callMode && !callAssist)
+    throw Error("Call conversation cannot operate the desktop.");
   if (executing === epoch || reviewing())
     throw Error("Paused · Another action is pending.");
   if (windows) {
@@ -3974,6 +4315,7 @@ function visualRoute() {
     .digest("hex");
 }
 function pilotEnvironment(prepare) {
+  const desktopContext = () => !callMode || callAssist;
   return {
     options: config.pilot,
     sample,
@@ -3982,11 +4324,29 @@ function pilotEnvironment(prepare) {
     // Keep a hash-keyed snapshot of each captured screen. Warm/idle captures
     // also run OCR in the background so a fast path can match labels without
     // paying a fresh capture and model round trip.
-    app: () => (callMode ? (cameraOn ? "Camera" : "Call") : activeAppName()),
+    app: () =>
+      callMode && !callAssist
+        ? cameraOn
+          ? "Camera"
+          : "Call"
+        : activeAppName(),
     call: () => callMode,
+    callAssist: () => callAssist,
     camera: () => cameraOn,
+    secondaryFrame: async (signal, options = {}) => {
+      if (!callAssist || !cameraOn) return null;
+      try {
+        return await visualLanes.frame("camera", null, signal, undefined, {
+          timeoutMs: options.timeoutMs ?? 650,
+        });
+      } catch {
+        return null;
+      }
+    },
+    visualLanes: () => visualLanes.snapshotState(),
     screen(frame, image, description = {}) {
-      if (callMode || !image) return;
+      if (image) recordScreen(frame, image, description);
+      if (!desktopContext() || !image) return;
       const app = description.app || activeAppName();
       screenDigest.update(image, app ? { ...description, app } : description, {
         visualCenters: description.visualCenters,
@@ -3998,12 +4358,12 @@ function pilotEnvironment(prepare) {
       scheduleWebPrewarm();
     },
     screenDigest: () => {
-      if (callMode) return null;
+      if (!desktopContext()) return null;
       const digest = screenDigest.get();
       return digest?.analyzed ? digest : null;
     },
     localPreselect: (text) => {
-      if (callMode) return null;
+      if (!desktopContext()) return null;
       const digest = screenDigest.get();
       if (!digest?.analyzed) return null;
       return require("./harness/screen-fast-path").preselectTarget(
@@ -4013,13 +4373,13 @@ function pilotEnvironment(prepare) {
     },
     screenSemantic: {
       start: () => {
-        if (!callMode) screenSemanticReader().start();
+        if (desktopContext()) screenSemanticReader().start();
       },
       stop: () => screenSemantic?.stop(),
       pause: () => screenSemantic?.pause(),
       resume: () => screenSemantic?.resume(),
     },
-    webDigest: () => (callMode ? null : currentWebPage()),
+    webDigest: () => (desktopContext() ? currentWebPage() : null),
     ...(mac && {
       visualSession: true,
       focusApp: (name) => focusProgram(name),
@@ -4035,7 +4395,7 @@ function pilotEnvironment(prepare) {
     disarm,
     prefill: idlePlanning,
     canPrefill: () =>
-      !callMode &&
+      desktopContext() &&
       voice &&
       !busy &&
       !questions.pending &&
@@ -4080,7 +4440,7 @@ function pilotEnvironment(prepare) {
     async prepare() {
       // A call uses the camera (or voice only); it must not park the bar or
       // require screen recording permission.
-      if (callMode) return;
+      if (callMode && !callAssist) return;
       if (mac && permissionState().screen !== "ready")
         throw Error("Allow screen recording for AnyDive in System Settings.");
       await prepare();
@@ -4273,9 +4633,6 @@ function connect(preparedKey) {
               audit.checkpoint = (state) =>
                 journal.remember(row, state, route, key);
               return audit;
-            },
-            screen(frame, image, meta) {
-              recordScreen(frame, image, meta);
             },
             // Same-screen repeat clicks are a miss/loop signal on every platform.
             clickLoop: () => require("./windows/click-loop").clickLoop(sample),
@@ -4504,9 +4861,9 @@ function connect(preparedKey) {
         finishReplyStream(message);
         return;
       }
-      // Only answers are read aloud. Turning "Done" or an action summary into
-      // speech adds no information after the action itself already happened.
-      if (!spokenReply(message, kind)) {
+      // Desktop mode reads only answers aloud. Calls are voice-first, so the
+      // final completion summary is spoken there as well.
+      if (callMode ? !message.trim() : !spokenReply(message, kind)) {
         cancelReplyStream();
         return;
       }
@@ -5959,6 +6316,50 @@ async function submit(input, voiceMetrics, earlyResult, speaker) {
       status(tr("Only my voice"));
       return;
     }
+    if (
+      /^(?:(?:开启|打开|启用|进入)(?:通话)?协助(?:模式)?|(?:开启|打开)(?:边聊边操作|边通话边操作)|assist\s+on|enable\s+(?:call\s+)?assist)[。.!！]?$/iu.test(
+        command,
+      )
+    ) {
+      await setCall({ assist: true });
+      status(tr("Call assist on"));
+      return;
+    }
+    if (
+      /^(?:(?:关闭|关掉|退出|停止)(?:通话)?协助(?:模式)?|(?:关闭|退出)(?:边聊边操作|边通话边操作)|assist\s+off|disable\s+(?:call\s+)?assist)[。.!！]?$/iu.test(
+        command,
+      )
+    ) {
+      await setCall({ assist: false });
+      status(tr("Call assist off"));
+      return;
+    }
+    if (
+      /^(?:(?:开启|打开|启用)(?:手势|手势识别|手势模式)|gesture(?:s)?\s+on|enable\s+gestures)[。.!！]?$/iu.test(
+        command,
+      )
+    ) {
+      await setCall({ gesture: true, ...(cameraOn ? {} : { camera: true }) });
+      status(tr("Gesture on"));
+      return;
+    }
+    if (
+      /^(?:(?:关闭|关掉|停止)(?:手势|手势识别|手势模式)|gesture(?:s)?\s+off|disable\s+gestures)[。.!！]?$/iu.test(
+        command,
+      )
+    ) {
+      await setCall({ gesture: false });
+      status(tr("Gesture off"));
+      return;
+    }
+    if (
+      /^(?:手势选择|手势答题|测试手势|用手势选(?:一个|一下)?|让我用手势选|gesture\s+(?:select|test|choice))[。.!！]?$/iu.test(
+        command,
+      )
+    ) {
+      void promptGestureChoice();
+      return;
+    }
     if (/^(?:停|暂停|别说了|安静|stop|pause)[。.!！]?$/iu.test(command)) {
       if (replySpeaking || replyStream || speechTurn.speaking) {
         cancelReplyStream();
@@ -5971,10 +6372,17 @@ async function submit(input, voiceMetrics, earlyResult, speaker) {
   const art = artCommand(input, { active: !!festive });
   if (art) {
     if (art.action === "clear") clearFestive();
-    else showFestive(art.shape, art.surface);
+    else if (art.action === "ask")
+      void promptNameArt(art.surface, {
+        charByChar: art.mode === "char-by-char",
+      });
+    else showFestive(art.shape, art.surface, art.text);
     diagnose("art", {
       action: art.action,
       shape: art.shape || "",
+      ...(art.shape === "text" && {
+        textLength: [...String(art.text || "")].length,
+      }),
       surface: art.surface || "auto",
       call: callMode,
     });
@@ -6013,8 +6421,9 @@ async function submit(input, voiceMetrics, earlyResult, speaker) {
   taskStartedAt = submitted;
   const visual = visualInput();
   let saved;
+  const desktopContext = !callMode || callAssist;
   if (
-    !callMode &&
+    desktopContext &&
     mac &&
     /^(恢复上次任务|resume last task)[。.!！]?$/i.test(input.trim())
   ) {
@@ -6033,12 +6442,14 @@ async function submit(input, voiceMetrics, earlyResult, speaker) {
   // still fast-path while vision is on. Only Windows visual tasks keep the
   // planner in charge of navigation.
   const local =
-    !callMode && (!visual || mac) && shortcuts.match(input, config.language);
-  const step = callMode
+    desktopContext &&
+    (!visual || mac) &&
+    shortcuts.match(input, config.language);
+  const step = !desktopContext
     ? null
     : local || (visual && systemMedia(input, process.platform)) || null;
   const target =
-    !callMode && !visual && !step && pointTarget(input, config.language);
+    desktopContext && !visual && !step && pointTarget(input, config.language);
   diagnose("task", {
     stage: "model",
     state: "started",
@@ -6049,6 +6460,7 @@ async function submit(input, voiceMetrics, earlyResult, speaker) {
     ...(callMode && {
       call: true,
       camera: cameraOn,
+      assist: callAssist,
       speaker: who.id,
       role: who.role,
     }),
@@ -6063,7 +6475,7 @@ async function submit(input, voiceMetrics, earlyResult, speaker) {
   if (live?.pilot && !busy && !live.pilot.run) cancel();
   else if (live) live.interrupt({ preserveSpeech: !!voiceMetrics });
   else cancel();
-  if (!callMode) driver.beginKeyboardWatch?.();
+  if (desktopContext) driver.beginKeyboardWatch?.();
   watchEscape();
   clearTimeout(idleTimer);
   const token = epoch;
@@ -6094,7 +6506,7 @@ async function submit(input, voiceMetrics, earlyResult, speaker) {
       else if (!usingPilot()) await activateScope(token);
     } else if (
       token === epoch &&
-      !callMode &&
+      desktopContext &&
       !(windows && usingPilot() && !voiceMetrics)
     )
       await release();
@@ -6218,6 +6630,9 @@ function cleanup() {
   screenSemantic?.stop();
   callMode = false;
   cameraOn = false;
+  callAssist = false;
+  gestureMode = false;
+  resetGesture();
   cameraCaptureInstance?.setEnabled(false);
   semanticAccessInstance?.close?.();
   stopCaptions();
@@ -6567,7 +6982,8 @@ else
     );
     // Keep the call panel and its live preview on screen while a call is on.
     const park = visibility.park.bind(visibility);
-    visibility.park = (point) => (callMode ? false : park(point));
+    visibility.park = (point) =>
+      callMode && !callAssist ? false : park(point);
     bar.on("blur", () => {
       rememberFrontmost();
       // The frontmost application changes asynchronously on macOS.

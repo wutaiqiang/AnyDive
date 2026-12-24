@@ -171,7 +171,14 @@ class DiagnosticUploader {
     if (!this.enabled) return;
     this.dirty = true;
     this.schedule(
-      ["error", "apple-error", "renderer-exit"].includes(event)
+      [
+        "error",
+        "apple-error",
+        "renderer-exit",
+        "call",
+        "gesture",
+        "art",
+      ].includes(event)
         ? 20000
         : 5 * 60000,
     );

@@ -3,7 +3,7 @@
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.AnyDiveFestiveArt = api;
 })(typeof globalThis === "object" ? globalThis : this, function () {
-  const shapes = Object.freeze(["tree", "heart"]);
+  const shapes = Object.freeze(["tree", "heart", "text"]);
   const aliases = new Map([
     ["tree", "tree"],
     ["christmas", "tree"],
@@ -12,10 +12,13 @@
     ["xmas", "tree"],
     ["heart", "heart"],
     ["love", "heart"],
+    ["text", "text"],
+    ["name", "text"],
   ]);
   const labels = {
     tree: "Christmas tree",
     heart: "Heart",
+    text: "Name card",
   };
 
   function normalize(shape) {
@@ -222,6 +225,112 @@
       </svg>`;
   }
 
+  function normalizeText(value) {
+    if (typeof value !== "string") return "";
+    const text = value
+      .replace(/[\u0000-\u001f\u007f]/gu, " ")
+      .replace(/\s+/gu, " ")
+      .trim();
+    if (!text || Array.from(text).length > 16) return "";
+    return text;
+  }
+
+  function escapeXml(value) {
+    return value.replace(
+      /[&<>"']/gu,
+      (char) =>
+        ({
+          "&": "&amp;",
+          "<": "&lt;",
+          ">": "&gt;",
+          '"': "&quot;",
+          "'": "&apos;",
+        })[char],
+    );
+  }
+
+  function textMarkup(value) {
+    const text = normalizeText(value);
+    if (!text) return "";
+    const chars = Array.from(text);
+    const count = chars.length;
+    const size =
+      count <= 3
+        ? 112
+        : count <= 5
+          ? 94
+          : count <= 8
+            ? 76
+            : count <= 11
+              ? 60
+              : 48;
+    const step =
+      count <= 1 ? 0 : Math.min(size * 1.08, 560 / Math.max(count - 1, 1));
+    const start = 360 - ((count - 1) * step) / 2;
+    const glyphs = chars
+      .map((char, index) => {
+        if (char === " ") return "";
+        const x = Math.round((start + index * step) * 10) / 10;
+        return `<text class="nameChar" x="${x}" y="218" text-anchor="middle" style="font-size:${size}px;animation-delay:${120 + index * 85}ms">${escapeXml(char)}</text>`;
+      })
+      .join("");
+    const sparkles = [
+      [108, 88, 1.05, "sp1", "#fff2b2"],
+      [612, 92, 0.95, "sp2", "#fde68a"],
+      [88, 284, 0.72, "sp3", "#bae6fd"],
+      [634, 276, 0.82, "sp4", "#fde68a"],
+      [360, 42, 0.65, "sp5", "#ffffff"],
+    ]
+      .map(
+        ([x, y, scale, cls, color]) => `
+          <g transform="translate(${x} ${y}) scale(${scale})">
+            <path class="spark ${cls}"
+              d="M0 -11 Q2 -2 11 0 Q2 2 0 11 Q-2 2 -11 0 Q-2 -2 0 -11Z" fill="${color}"/>
+          </g>`,
+      )
+      .join("");
+    return `
+      <svg viewBox="0 0 720 380" aria-hidden="true">
+        <defs>
+          <radialGradient id="nameHalo" cx="50%" cy="50%" r="55%">
+            <stop offset="0" stop-color="#fff3b8" stop-opacity=".28"/>
+            <stop offset=".6" stop-color="#38bdf8" stop-opacity=".1"/>
+            <stop offset="1" stop-color="#38bdf8" stop-opacity="0"/>
+          </radialGradient>
+          <linearGradient id="nameCard" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#102a43f2"/>
+            <stop offset=".55" stop-color="#0f3d35f2"/>
+            <stop offset="1" stop-color="#3a1622f2"/>
+          </linearGradient>
+          <linearGradient id="nameGold" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#fffde7"/>
+            <stop offset=".42" stop-color="#ffd166"/>
+            <stop offset=".78" stop-color="#ff9f43"/>
+            <stop offset="1" stop-color="#fff1a8"/>
+          </linearGradient>
+          <filter id="nameGlow" x="-40%" y="-40%" width="180%" height="180%">
+            <feGaussianBlur stdDeviation="4" result="blur"/>
+            <feMerge>
+              <feMergeNode in="blur"/>
+              <feMergeNode in="SourceGraphic"/>
+            </feMerge>
+          </filter>
+        </defs>
+        <g class="festiveHalo">
+          <circle cx="360" cy="190" r="292" fill="url(#nameHalo)"/>
+          <circle cx="360" cy="190" r="244" fill="none" stroke="#ffe7a3" stroke-opacity=".2" stroke-width="1.5" stroke-dasharray="2 11"/>
+        </g>
+        <g class="nameCard">
+          <rect x="56" y="70" width="608" height="240" rx="52" fill="url(#nameCard)" stroke="#ffe7a3" stroke-opacity=".8" stroke-width="3"/>
+          <rect x="68" y="82" width="584" height="216" rx="42" fill="none" stroke="#fff" stroke-opacity=".13" stroke-width="1.5"/>
+          <path d="M116 106 Q360 86 604 106" fill="none" stroke="#ffe7a3" stroke-opacity=".32" stroke-width="2" stroke-linecap="round"/>
+          <g class="nameText">${glyphs}</g>
+          <path class="nameUnderline" pathLength="100" d="M154 286 Q360 306 566 286" fill="none" stroke="#ffd166" stroke-width="5" stroke-linecap="round"/>
+        </g>
+        ${sparkles}
+      </svg>`;
+  }
+
   const markup = {
     tree: treeMarkup(),
     heart: heartMarkup(),
@@ -231,12 +340,14 @@
     const name = normalize(shape);
     const doc = options.document || globalThis.document;
     if (!name || !doc) return null;
+    const text = name === "text" ? normalizeText(options.text) : "";
+    if (name === "text" && !text) return null;
     const node = doc.createElement("div");
     node.className = "festiveArt " + name + (options.compact ? " compact" : "");
     node.dataset.shape = name;
     node.setAttribute("role", "img");
-    node.setAttribute("aria-label", labels[name]);
-    node.innerHTML = markup[name];
+    node.setAttribute("aria-label", name === "text" ? text : labels[name]);
+    node.innerHTML = name === "text" ? textMarkup(text) : markup[name];
     return node;
   }
 
@@ -244,7 +355,11 @@
     shapes,
     labels,
     normalize,
-    markup: (shape) => markup[normalize(shape)] || "",
+    normalizeText,
+    markup: (shape, text) => {
+      const name = normalize(shape);
+      return name === "text" ? textMarkup(text) : markup[name] || "";
+    },
     createElement,
   };
 });

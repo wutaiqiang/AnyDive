@@ -90,6 +90,57 @@ test("holiday drawing commands render a tree or heart without entering the plann
     shape: "heart",
     surface: "screen",
   });
+  assert.deepEqual(artCommand("画个名字叫张伟"), {
+    action: "draw",
+    shape: "text",
+    text: "张伟",
+    surface: "auto",
+  });
+  assert.deepEqual(artCommand("在屏幕上写李雷的名字"), {
+    action: "draw",
+    shape: "text",
+    text: "李雷",
+    surface: "screen",
+  });
+  assert.deepEqual(artCommand("画个名字"), {
+    action: "ask",
+    shape: "text",
+    surface: "auto",
+  });
+  assert.deepEqual(artCommand("画个名字吧"), {
+    action: "ask",
+    shape: "text",
+    surface: "auto",
+  });
+  assert.deepEqual(artCommand("你能画个名字吗"), {
+    action: "ask",
+    shape: "text",
+    surface: "auto",
+  });
+  assert.deepEqual(artCommand("画个名字，一个字一个字问"), {
+    action: "ask",
+    shape: "text",
+    surface: "auto",
+    mode: "char-by-char",
+  });
+  assert.deepEqual(artCommand("画个名字，不确定"), {
+    action: "ask",
+    shape: "text",
+    surface: "auto",
+    mode: "char-by-char",
+  });
+  assert.deepEqual(artCommand("画个名字，不确定的字可以问"), {
+    action: "ask",
+    shape: "text",
+    surface: "auto",
+    mode: "char-by-char",
+  });
+  assert.deepEqual(artCommand("画个名字叫张伟，一个字一个字问"), {
+    action: "ask",
+    shape: "text",
+    surface: "auto",
+    mode: "char-by-char",
+  });
 });
 
 test("holiday drawings clear explicitly, automatically by context, and never hijack other commands", () => {

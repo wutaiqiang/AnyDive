@@ -212,6 +212,30 @@ test("uploads require explicit connection, contain sanitized reports, and skip u
   assert.equal(f.writes().length, 1);
 });
 
+test("call debug events are queued quickly and uploaded in the background", async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  await f.uploader.flush();
+  const initialWrites = f.writes().length;
+  f.diagnostics.record("call", { state: "started", stage: "call" });
+  f.uploader.changed("call");
+  assert.ok([...f.timers].some((timer) => timer.ms > 0 && timer.ms <= 60000));
+  f.advance(61000);
+  await f.uploader.flush();
+  assert.equal(f.writes().length, initialWrites + 1);
+  const report = JSON.parse(
+    gunzipSync([...f.files.values()].at(-1)).toString(),
+  );
+  assert.ok(
+    report.records.some(
+      (record) =>
+        record.event === "call" &&
+        record.state === "started" &&
+        record.stage === "call",
+    ),
+  );
+});
+
 test("privacy, immutable repository identity, and write access are checked before every write", async (t) => {
   for (const change of [
     { private: false },
