@@ -179,6 +179,22 @@ test("one scroll satisfies the request and prevents repeated scroll batches", ()
   assert.equal(before.before(parse("scroll 200\nscroll 200")).block, true);
 });
 
+test("failed foreground verification revokes cached completion; unknown evidence cannot repair it", () => {
+  const t = state("open Safari");
+  assert(t.after(parse("open Safari"), { completed: 1 }).achieved);
+  assert(t.verifyOpen("Notes"));
+  assert.equal(t.observe({ app: "Notes" }).achieved, undefined);
+  assert.equal(t.observe({ app: "" }).achieved, undefined);
+  assert(t.verifyOpen(null));
+  assert(t.repair);
+  assert.match(
+    t.repairHintText(),
+    /never close user-owned work or blindly send undo/,
+  );
+  assert(t.observe({ app: "Safari" }).achieved);
+  assert.equal(t.repair, null);
+});
+
 test("scroll direction and size are guarded before execution", () => {
   const down = state("向下滑动网页");
   const wrong = down.before(parse("scroll -300"));

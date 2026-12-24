@@ -60,6 +60,22 @@ function fixture(t, model = "gpt-live-transcribe", realtime = false) {
   const quiet = (n = 13) => talk(n, 0);
   return { d, sent, events, sockets, talk, quiet, ws: sockets[0] };
 }
+test("cloud transcription shares the more sensitive onset without admitting a single noise spike", (t) => {
+  const { d, talk, quiet, events } = fixture(t);
+  quiet(4);
+  talk(1, 0.55);
+  assert.equal(events.length, 0);
+  talk(1, 0.55);
+  assert.deepEqual(events, ["pause"]);
+  const protectedCall = fixture(t);
+  protectedCall.d.cb.speechThreshold = () => 0.6;
+  protectedCall.talk(8, 0.55);
+  assert.equal(protectedCall.events.length, 0);
+  protectedCall.talk(2, 0.8);
+  assert.deepEqual(protectedCall.events, ["pause"]);
+  assert(d.active);
+});
+
 test("local onset interrupts without network, PCM pre-roll, provisional captions, exactly one matched final", (t) => {
   const { ws, sent, events, talk, quiet } = fixture(t);
   quiet(30);

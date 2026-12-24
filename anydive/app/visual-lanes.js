@@ -9,13 +9,14 @@ function laneName(value) {
   throw Error("Unknown visual lane.");
 }
 
-function stamp(frame, lane) {
+function stamp(frame, lane, started) {
   return {
     ...frame,
     meta: {
       ...(frame?.meta || {}),
       lane,
       sources: [lane],
+      capturedAt: frame?.meta?.frameTime ?? started,
     },
     metrics: {
       ...(frame?.metrics || {}),
@@ -30,11 +31,30 @@ function laneLabel(lane) {
     : "desktop screen for coordinates and desktop actions";
 }
 
-function mergeFrames(primary, extra) {
+function mergeFrames(primary, extra, { maxSkewMs = 1500 } = {}) {
   if (!extra?.images?.length) return primary;
   if (!primary?.images?.length) return extra;
-  const first = primary.meta?.lane || primary.meta?.source || "screen";
-  const second = extra.meta?.lane || extra.meta?.source || "camera";
+  const sourceOf = (frame) =>
+    frame.meta?.lane ||
+    (frame.meta?.source === "camera" || frame.meta?.camera
+      ? "camera"
+      : "screen");
+  const first = sourceOf(primary);
+  const second = sourceOf(extra);
+  const capturedAt = (frame) => frame.meta?.capturedAt ?? frame.meta?.frameTime;
+  const a = capturedAt(primary),
+    b = capturedAt(extra);
+  const skew =
+    Number.isFinite(a) && Number.isFinite(b) ? Math.abs(a - b) : undefined;
+  // These are asynchronous observations, not synchronized video. Never fuse
+  // a stale camera pose with a much newer desktop state.
+  if (skew > maxSkewMs) return primary;
+  const labels = (frame, lane) =>
+    frame.meta?.imageOrder?.length === frame.images.length
+      ? frame.meta.imageOrder
+      : frame.images.map(
+          (_, index) => laneLabel(lane) + (index ? " (detail only)" : ""),
+        );
   return {
     ...primary,
     images: [...primary.images, ...extra.images],
@@ -42,7 +62,8 @@ function mergeFrames(primary, extra) {
       ...primary.meta,
       lane: first,
       sources: [...new Set([...(primary.meta?.sources || [first]), second])],
-      imageOrder: [laneLabel(first), laneLabel(second)],
+      imageOrder: [...labels(primary, first), ...labels(extra, second)],
+      ...(skew === undefined ? {} : { pairSkewMs: skew }),
       lanes: {
         ...(primary.meta?.lanes || {}),
         [first]: primary.meta,
@@ -57,6 +78,71 @@ function mergeFrames(primary, extra) {
   };
 }
 
+// Race cancellation even for a capture adapter that does not cooperate. Its
+// eventual completion must not re-enter a new turn or update the latest lane.
+async function abortable(request, signal) {
+  if (signal?.aborted) {
+    void Promise.resolve(request).catch(() => {});
+    throw signal.reason;
+  }
+  if (!signal) return request;
+  let onAbort;
+  const cancelled = new Promise((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    const value = await Promise.race([request, cancelled]);
+    signal.throwIfAborted();
+    return value;
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
+// Start both sources together. The optional lane has its own bounded wait;
+// a missing camera never delays the desktop by another serial capture window.
+async function captureTogether(
+  primary,
+  secondary,
+  signal,
+  { timeoutMs = 650, merge = mergeFrames } = {},
+) {
+  signal?.throwIfAborted();
+  if (!secondary) return primary(signal);
+  const optional = new AbortController();
+  const extraSignal = signal
+    ? AbortSignal.any([signal, optional.signal])
+    : optional.signal;
+  const timer = setTimeout(
+    () => optional.abort(Error("Secondary frame timed out.")),
+    timeoutMs,
+  );
+  const primaryRequest = abortable(
+    Promise.resolve().then(() => {
+      signal?.throwIfAborted();
+      return primary(signal);
+    }),
+    signal,
+  );
+  const extra = abortable(
+    Promise.resolve().then(() => {
+      extraSignal.throwIfAborted();
+      return secondary(extraSignal);
+    }),
+    extraSignal,
+  ).catch(() => null);
+  try {
+    const main = await primaryRequest;
+    const other = await extra;
+    signal?.throwIfAborted();
+    return merge(main, other);
+  } finally {
+    clearTimeout(timer);
+    optional.abort();
+  }
+}
+
 class VisualLanes {
   constructor({ sources, harness, clock = () => performance.now() } = {}) {
     if (!sources || !sources.screen || !sources.camera)
@@ -65,6 +151,8 @@ class VisualLanes {
     this.harness = harness;
     this.clock = clock;
     this.latestFrames = { screen: null, camera: null };
+    this.inflight = { screen: new Set(), camera: new Set() };
+    this.sequence = { screen: 0, camera: 0 };
   }
   source(lane) {
     const name = laneName(lane);
@@ -84,8 +172,11 @@ class VisualLanes {
     return this.source(lane).fence(...args);
   }
   stop(lane) {
-    if (lane) return this.source(lane).stop();
-    for (const name of LANES) this.source(name).stop();
+    for (const name of lane ? [laneName(lane)] : LANES) {
+      for (const controller of this.inflight[name]) controller.abort();
+      this.latestFrames[name] = null;
+      this.source(name).stop();
+    }
   }
   image(lane, ...args) {
     return this.source(lane).image(...args);
@@ -120,33 +211,29 @@ class VisualLanes {
     const started = this.clock();
     signal?.throwIfAborted?.();
     let timer;
-    let cancelTimeout;
-    let laneSignal = signal;
-    let timeoutPromise;
+    const controller = new AbortController();
+    this.inflight[name].add(controller);
+    const sequence = ++this.sequence[name];
+    const laneSignal = signal
+      ? AbortSignal.any([signal, controller.signal])
+      : controller.signal;
     if (Number(options.timeoutMs) > 0) {
-      const timeout = new AbortController();
       timer = setTimeout(
-        () => timeout.abort(Error("Visual lane timed out.")),
+        () => controller.abort(Error("Visual lane timed out.")),
         Number(options.timeoutMs),
       );
-      laneSignal = signal
-        ? AbortSignal.any([signal, timeout.signal])
-        : timeout.signal;
-      timeoutPromise = new Promise((_, reject) => {
-        const onAbort = () =>
-          reject(timeout.signal.reason || Error("Visual lane timed out."));
-        cancelTimeout = () =>
-          timeout.signal.removeEventListener("abort", onAbort);
-        timeout.signal.addEventListener("abort", onAbort, { once: true });
-      });
     }
     try {
-      const request = this.source(name).frame(region, laneSignal, analyze);
-      const raw = await (timeoutPromise
-        ? Promise.race([request, timeoutPromise])
-        : request);
-      const frame = stamp(raw, name);
+      const raw = await abortable(
+        Promise.resolve().then(() => {
+          laneSignal.throwIfAborted();
+          return this.source(name).frame(region, laneSignal, analyze);
+        }),
+        laneSignal,
+      );
+      const frame = stamp(raw, name, started);
       const at = this.clock();
+      if (sequence !== this.sequence[name]) return frame;
       this.latestFrames[name] = {
         at,
         meta: frame.meta,
@@ -160,8 +247,7 @@ class VisualLanes {
       return frame;
     } finally {
       if (timer) clearTimeout(timer);
-      cancelTimeout?.();
-      void started;
+      this.inflight[name].delete(controller);
     }
   }
   async bundle(
@@ -171,22 +257,31 @@ class VisualLanes {
     analyze,
     options = {},
   ) {
-    const main = await this.frame(primary, region, signal, analyze, options);
-    const extras = [];
-    for (const lane of include) {
-      if (lane === primary) continue;
-      try {
-        extras.push(
-          await this.frame(lane, null, signal, undefined, {
-            timeoutMs: options.extraTimeoutMs ?? 700,
-          }),
-        );
-      } catch (error) {
-        if (signal?.aborted) throw error;
-      }
-    }
-    return extras.reduce((frame, extra) => mergeFrames(frame, extra), main);
+    const extra = [...new Set(include)].filter((lane) => lane !== primary);
+    extra.forEach(laneName);
+    return captureTogether(
+      (current) => this.frame(primary, region, current, analyze, options),
+      extra.length
+        ? async (current) =>
+            Promise.all(
+              extra.map((lane) =>
+                this.frame(lane, null, current, undefined, {
+                  timeoutMs: options.extraTimeoutMs ?? 700,
+                }).catch(() => null),
+              ),
+            )
+        : null,
+      signal,
+      {
+        timeoutMs: options.extraTimeoutMs ?? 700,
+        merge: (main, frames) =>
+          (frames || []).reduce(
+            (frame, other) => mergeFrames(frame, other),
+            main,
+          ),
+      },
+    );
   }
 }
 
-module.exports = { VisualLanes, LANES, mergeFrames, laneName };
+module.exports = { VisualLanes, LANES, mergeFrames, laneName, captureTogether };

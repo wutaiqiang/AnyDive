@@ -151,6 +151,8 @@ npm run demo -- "scroll up by 4 notches"
 
 产品原则、Harness 总线、九条硬需求和待评审问题见 [AnyDive AUA 架构与交互总纲](docs/aua-architecture-principles_zh.md)；逐项需求的实现方式、验证和遗留项见 [需求与实现交付清单](docs/requirements-implementation-status_zh.md)。
 
+本轮 Goal 证据约束、近似全双工、微信/邮件与英雄联盟/王者荣耀手册的实现和能力边界，见 [Goal、近似全双工与应用手册](docs/aua-handbook-harness_zh.md)。
+
 项目只保留一套桌面端。Freefall 的 Swift 客户端、Python 服务、MCP 服务及独立后台操控模式未合入。移除了上游安装器、自动更新和宣传素材。Windows 的窗口选择、输入检查、构建步骤和测试范围见 [Windows 客户端](docs/windows_zh.md)。
 
 [MIT License](LICENSE)

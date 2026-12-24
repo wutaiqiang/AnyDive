@@ -9,6 +9,7 @@ const {
   enoughPartial,
   sameSpeech,
 } = require("./partial-speech");
+const { speechThreshold, SILENCE_THRESHOLD } = require("./speech-threshold");
 function transcriptOf(r) {
   const msg = Array.isArray(r.output)
     ? r.output.filter((o) => o?.type !== "reasoning")
@@ -572,8 +573,8 @@ class Dictation {
     if (this.closed) return;
     const previousQuiet = this.quiet;
     if (p !== undefined) {
-      this.on = p >= 0.6 ? this.on + 1 : 0;
-      this.quiet = p < 0.35 ? this.quiet + 1 : 0;
+      this.on = p >= speechThreshold(this.cb) ? this.on + 1 : 0;
+      this.quiet = p < SILENCE_THRESHOLD ? this.quiet + 1 : 0;
       if (this.on === 1) this.candidate = performance.now();
       this.cb.level?.(p);
     }
@@ -598,7 +599,7 @@ class Dictation {
         onsetMs: Math.max(0, now - (this.candidate ?? now)),
       };
       this.active = true;
-      this.cb.begin({ first, time: now });
+      this.cb.begin({ first, time: now, preRollMs: this.roll.length * 20 });
       if (this.closed || !this.active) return;
       this.frames = 0;
       this.newPart(this.roll);

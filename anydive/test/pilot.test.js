@@ -3250,6 +3250,46 @@ test("resume retains the unmet grounding barrier until an action actually runs",
   assert.deepEqual(f.ctx.events, []);
 });
 
+test("a wrong foreground stays a recovery obligation even if the model says done", async () => {
+  const f = setup([batch(1, "open Safari"), batch(2, 'done "opened"')]);
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.app = () => "Notes";
+  f.ctx.switchApp = async () => {};
+  await f.pilot.ask("open Safari");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.pilot.pending, true);
+  assert.match(f.messages.at(-1), /Paused/);
+  const goal = f.pilot.harness.goalCurrent();
+  assert.equal(goal.status, "paused");
+  assert(
+    goal.blockers.some((row) => row.key === "foreground" && !row.resolved),
+  );
+  assert(
+    !f.ctx.events.some(([op]) => op === "key"),
+    "no guessed undo or window close",
+  );
+});
+
+test("verified foreground recovery releases the same goal rather than starting another", async () => {
+  const f = setup([batch(1, "open Safari"), batch(2, "switch Safari")]);
+  f.pilot.env.platform = "darwin";
+  let app = "Notes";
+  f.pilot.env.app = () => app;
+  f.ctx.switchApp = async (_name, open) => {
+    if (!open) app = "Safari";
+  };
+  await f.pilot.ask("open Safari");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.pilot.pending, false);
+  const goal = f.pilot.harness.goalCurrent();
+  assert.equal(goal.status, "completed");
+  assert.equal(
+    goal.blockers.find((row) => row.key === "foreground").resolved,
+    true,
+  );
+  assert.equal(f.pilot.harness.goalHistory().length, 0);
+});
+
 test("a rejected grounded click credits its streamed prefix exactly once", async () => {
   const f = setup([
     batch(1, "move 100,100\nclick 400,500\npress enter"),
@@ -3606,6 +3646,14 @@ test("model questions pause without completing the task and resume from action r
   assert.deepEqual(f.messages, []);
   assert(f.pilot.pending);
   assert.equal(f.pilot.goal, "保存文件");
+  assert.equal(
+    f.pilot.harness.goalCurrent().pendingQuestion.text,
+    "桌面还是下载？",
+  );
+  assert.equal(
+    f.pilot.harness.completeGoal("done", f.pilot.harness.goalToken()),
+    null,
+  );
   assert.deepEqual(f.ctx.events, [["type", "draft"]]);
   questions.answer("下载");
   await task;
@@ -3618,6 +3666,7 @@ test("model questions pause without completing the task and resume from action r
   assert.match(JSON.stringify(continuation), /保存文件/);
   assert.match(JSON.stringify(continuation), /draft/);
   assert.equal(f.pilot.pending, false);
+  assert.equal(f.pilot.harness.goalCurrent().pendingQuestion, null);
 });
 test("Windows keeps the answer and completed inputs if interrupted immediately after confirmation", async () => {
   const f = setup([batch(1, 'type "first"'), batch(2, 'done "确认打开吗？"')]);

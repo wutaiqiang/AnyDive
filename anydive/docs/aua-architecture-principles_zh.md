@@ -7,6 +7,8 @@
 
 本文档定义 AnyDive 的最高指导原则、希望实现的核心体验、目标架构、交互契约、验收指标和当前差距。它用于设计评审和后续迭代，避免把问题退化成一次性的 case-by-case 修补。
 
+2026-12-24 的 Goal/恢复、近似全双工与应用/游戏手册增量见 [实现与边界说明](aua-handbook-harness_zh.md)。总纲中的性能数字仍是目标，不代表真机验收已经达标。
+
 ## 0. 阅读方式
 
 这份文档不描述某一个具体 bug。它回答三个问题：
@@ -467,15 +469,15 @@ delete done
 1. **单一事实来源尚未完全收口**：`main.js`、`pilot/session.js`、`goalState` 和 Harness goal ledger 之间仍有重复状态；`goalStack`、`callSpeakers` 和 goal 更新需要统一迁移。
 2. **主进程 scope 接线**：`main.js` 的 `harness.intent()` 还没有稳定携带当前 call/speaker scope；纯通话结束、进入协助、挂断时的清理还需要验证。
 3. **TurnPolicy 边界**：寒暄、应答和短中文指令的区分仍然过宽/过窄；“好啦/没事没事”不能进 planner，Windows 约束类短指令不能被误吞。需要用真实 ASR 样本校准。
-4. **音频门控与 duck**：guest profiles 尚未完整接入 `ownerGate()`；`ensureSystemAudio()`/`ensureSystemSpeech()` 在 callMode、协助和翻译场景要统一启动；媒体播放时 `playing=true` 但 bleed 暂不明显的 duck 仍需稳定策略；duck 恢复不能由 interim 提前触发。
-5. **流式 TTS 与通话启动**：`pushReplyStream`/`readReply` 仍被听写状态错误阻断；首块门槛过高，首次 `listVoices` 可能拖慢首句；通话后语音链路有冷启动时间，需要排查并预热。
-6. **纯通话屏幕只读与 PiP**：`secondaryFrame` 尚未统一支持“camera 主图 + screen 只读附图”和权限缺失提示；屏幕协助的独立可拖动摄像头小窗尚未实现；hover tooltip 尚未实现。
+4. **音频门控与 duck**：guest profiles 已接入 `ownerGate()`，完整录入/管理 UI 仍未闭环；`ensureSystemAudio()`/`ensureSystemSpeech()` 在 callMode、协助和翻译场景要统一启动；媒体播放时 `playing=true` 但 bleed 暂不明显的 duck 仍需稳定策略；duck 恢复不能由 interim 提前触发。
+5. **流式 TTS 与通话启动**：听写阻断与取消后迟到 delta 已修；首块门槛及首次 `listVoices` 可能拖慢首句；通话后语音链路有冷启动时间，需要排查并预热。
+6. **纯通话屏幕只读与 PiP**：`secondaryFrame` 已接通“camera 主图 + screen 只读附图”，带权限与取帧预算；真实权限/UI 仍需验收；屏幕协助的独立可拖动摄像头小窗尚未实现；hover tooltip 尚未实现。
 7. **身份与姓名 UI**：`voiceprintStatus()` 未包含 guests；通话改名未持久化；设置页缺少主人昵称、来宾录入/重命名/删除；“我叫……/她叫……”从语音转姓名尚未接入。
 8. **画画与翻译的收尾**：圣诞树仍是静态 SVG 为主，不是逐笔 stroke；A–Z/0–9 没有矢量笔画；中文文字需要逐字确认；`showFestive` 的默认 surface 需要改为整屏；翻译停止、旧语音保留、原字幕位置和自然分段还要统一。
 9. **动作空间与 handbook 运维**：半屏/百分比滚动、地图缩放、亮度/音量、wait_for、undo、画画的 DSL 语义动作需要补齐；handbook 热更新、用户覆盖和回归样本尚未完成。
 10. **评测与诊断闭环**：已有诊断字段和截图缩略图，但缺少覆盖九条需求的回放评测集和自动延迟/准确率闸门。
 
-### 6.3 2026-12-24 接手修复记录（工作区，未提交）
+### 6.3 2026-12-24 接手修复记录（首轮基线）
 
 本轮以脱敏合成用例回归共用契约，不把私有对话、截图或人名写进测试：
 
@@ -484,9 +486,17 @@ delete done
 - **音频准入**：VAD、partial、final、投机与提前打开共用 `audio-gate`；声纹身份不能被“麦克风更响”覆盖。允许来宾参与通话不等于允许打断 TTS。未确认身份不能打断；未录声纹设备保留兼容路径，所以不能承诺该模式下的主人专属打断。残留听写 group 不再直接阻断流式回复。
 - **目标边界**：应答不发起 Planner；短方向指令不能被当成碎片；新目标默认替换，保留显式修正、合并与入栈。Windows 协议适配器的约束与长程记忆保持兼容。
 
-Linux/Node 22.13.0 全量测试：981 项，979 通过、2 跳过，`git diff --check` 通过。全仓 Prettier 检查仍有 6 个接手前已有告警，未顺带改写无关文件。以上是逻辑回归，不是 macOS 真机验收；现有声纹默认最短采样窗口约 0.9 秒，不能据此宣称已经达到 150–250 ms 打断目标。真实点击准确率、音频混响、全屏/多屏和冷启动仍须实测。
+首轮基线（`3db1c9e`）的 Linux/Node 22.13.0 全量测试：981 项，979 通过、2 跳过，`git diff --check` 通过。全仓 Prettier 检查仍有 6 个接手前已有告警，未顺带改写无关文件。以上是逻辑回归，不是 macOS 真机验收；该基线当时的声纹默认最短采样窗口约 0.9 秒，不能据此宣称已经达到 150–250 ms 打断目标。真实点击准确率、音频混响、全屏/多屏和冷启动仍须实测。
 
 **下一步画画设计**：沿用透明 overlay，抽出独立 `DrawingSession` 和带 revision 的矢量场景；简单图形、字母和姓名排版走本地模板，复杂构图让模型产出受限结构数据，禁止执行模型生成的 HTML/JS。预览、逐笔播放、修改、撤销、暂停、清除走 Harness，但不借桌面 click/drag 管线渲染。屏幕标注与在第三方绘图 App 中作画是两种任务；需要分别处理权限、截图排除和动作回执。此项尚未实现，现有节日 SVG 动画不等于统一笔画引擎。
+
+### 6.4 后续增量：Harness 近似全双工
+
+产品边界已明确为 **ASR → DeepSeek → TTS 的 Harness 近似全双工**，不宣称原生音频全双工。多路感知、单路提交；提速靠并行、预热、有界队列与过期结果丢弃，不削掉身份准入、点击核验或恢复义务。
+
+已补 Goal token/evidence/blocker、取消后 TTS 旧 delta 屏障、VAD 声纹预热与 0.5 s 最低可评估窗口、通话姓名自然度、纯通话只读屏幕。screen/camera 并发取帧，保留真实采集时间、图像来源和配对时差；手势直接调用已配置 VLM 做结构化感知，不需要模型调用工具。手势结果不是主人身份或支付授权。
+
+实现细节、边界和未完成项见 [本轮增量说明](aua-handbook-harness_zh.md)；最新提交与测试数量统一见 [交付清单](requirements-implementation-status_zh.md)。这是逻辑回归状态，不是 Mac 外放下的全链路延迟或准确率验收。
 
 ## 7. 里程碑与验收
 

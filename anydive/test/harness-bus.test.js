@@ -119,3 +119,134 @@ test("goal lifecycle events retain the scope of the goal", () => {
   assert.equal(bus.goalCurrent("desktop"), null);
   assert.equal(bus.staleGoal(1, "desktop"), true);
 });
+
+test("completion is bound to a captured goal revision and unresolved evidence", () => {
+  const bus = new HarnessBus();
+  bus.beginGoal("prepare the mail draft");
+  const first = bus.goalToken();
+  bus.blockGoal(
+    "draft",
+    { kind: "repair", reason: "wrong draft target", frame: 1 },
+    first,
+  );
+  assert.equal(bus.completeGoal("done", first), null);
+  assert.equal(bus.goalCurrent().status, "active");
+  assert.equal(
+    bus.resolveGoalBlock(
+      "draft",
+      { type: "model", frame: 2, detail: "done" },
+      first,
+    ),
+    null,
+  );
+  bus.updateGoal("use the second recipient", {
+    objective: "prepare the corrected mail draft",
+  });
+  const revised = bus.goalToken();
+  assert.notEqual(first.revision, revised.revision);
+  assert.equal(
+    bus.resolveGoalBlock(
+      "draft",
+      { type: "observation", frame: 3, detail: "verified" },
+      first,
+    ),
+    null,
+  );
+  assert.equal(bus.completeGoal("stale result", first), null);
+  assert.equal(bus.setGoalPlan("old plan", first), null);
+  assert.equal(bus.rememberGoal("old constraint", first), null);
+  bus.resolveGoalBlock(
+    "draft",
+    {
+      type: "observation",
+      frame: 3,
+      detail: "correct draft recipient is visible",
+    },
+    revised,
+  );
+  assert.equal(bus.completeGoal("draft prepared", revised).status, "completed");
+  bus.replaceGoal("open the calendar");
+  const next = bus.goalCurrent();
+  assert.equal(bus.completeGoal("late mail result", revised), null);
+  assert.deepEqual(bus.goalCurrent(), next);
+});
+
+test("recovery obligations never leak between desktop and call scopes", () => {
+  const bus = new HarnessBus();
+  bus.beginGoal("open mail");
+  bus.beginGoal("plan a trip", { scope: "call:1:owner" });
+  const desktop = bus.goalToken();
+  const call = bus.goalToken("call:1:owner");
+  bus.blockGoal("draft", { kind: "repair", reason: "wrong draft" }, desktop);
+  assert.equal(bus.blockGoal("draft", {}, { ...call, scope: "desktop" }), null);
+  assert.equal(bus.goalCurrent(call.scope).blockers.length, 0);
+  assert.equal(bus.completeGoal("trip planned", call).status, "completed");
+  assert.equal(bus.completeGoal("draft done", desktop), null);
+});
+
+test("questions survive pause/resume and stale answers cannot clear them", () => {
+  const bus = new HarnessBus();
+  bus.beginGoal("send the report");
+  const token = bus.goalToken();
+  bus.setGoalQuestion(
+    { question: "Which address?", options: ["one", "two"] },
+    token,
+  );
+  assert.equal(bus.goalCurrent().pendingQuestion.text, "Which address?");
+  assert.equal(bus.completeGoal("done", token), null);
+  bus.pauseGoal();
+  bus.resumeGoal();
+  assert.equal(bus.clearGoalQuestion(token), null);
+  const current = bus.goalToken();
+  assert.equal(bus.goalCurrent().pendingQuestion.text, "Which address?");
+  bus.clearGoalQuestion(current);
+  assert.equal(bus.completeGoal("verified", current).status, "completed");
+});
+
+test("goal snapshots cannot mutate the ledger and cancelled goals cannot complete", () => {
+  const bus = new HarnessBus();
+  bus.beginGoal("prepare a draft");
+  const token = bus.goalToken();
+  bus.setGoalPlan({ steps: [{ text: "verify recipient", status: "pending" }] });
+  bus.setGoalQuestion(
+    { question: "Which contact?", options: ["one", "two"] },
+    token,
+  );
+  bus.blockGoal("draft", { reason: "verify recipient" }, token);
+  const view = bus.goalCurrent();
+  view.plan.steps[0].text = "corrupted";
+  view.pendingQuestion.options.push("corrupted");
+  view.blockers[0].resolved = true;
+  assert.equal(bus.goalCurrent().plan.steps[0].text, "verify recipient");
+  assert.deepEqual(bus.goalCurrent().pendingQuestion.options, ["one", "two"]);
+  assert.equal(bus.goalCurrent().blockers[0].resolved, false);
+  bus.cancelGoal();
+  assert.equal(bus.completeGoal("done", token), null);
+  assert.equal(bus.goalCurrent().status, "cancelled");
+});
+
+test("reopened repair obligations require fresh evidence, not a previous success", () => {
+  const bus = new HarnessBus();
+  bus.beginGoal("open Mail");
+  const token = bus.goalToken();
+  bus.blockGoal("foreground", { frame: 2 }, token);
+  assert.equal(
+    bus.resolveGoalBlock(
+      "foreground",
+      { type: "observation", frame: 1, detail: "old screen" },
+      token,
+    ),
+    null,
+  );
+  bus.resolveGoalBlock(
+    "foreground",
+    { type: "observation", frame: 3, detail: "Mail visible" },
+    token,
+  );
+  bus.blockGoal("foreground", { frame: 4 }, token);
+  const row = bus.goalCurrent().blockers[0];
+  assert.equal(row.resolved, false);
+  assert.equal(row.evidence, undefined);
+  assert.equal(row.resolvedAt, undefined);
+  assert.equal(bus.completeGoal("done", token), null);
+});

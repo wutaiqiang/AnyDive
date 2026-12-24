@@ -284,7 +284,7 @@ test("one-to-many calls keep per-speaker goals and speaker-tagged context", asyn
   assert.equal(f.pilot.callSpeaker("guest-1").goal, "准备旅行的行程");
 });
 
-test("the prompt asks the assistant to greet and address the speaker by name", async () => {
+test("call identity stays in context without requiring repetitive name salutations", async () => {
   const f = setupCall();
   f.pilot.env.speaker = {
     id: "guest-2",
@@ -297,7 +297,8 @@ test("the prompt asks the assistant to greet and address the speaker by name", a
   const { base, checkpoint } = f.requests[0];
   assert.match(base.instructions, /Your name is Andy/);
   assert.match(base.instructions, /AnyDive's personal assistant/);
-  assert.match(base.instructions, /ask how to address/);
+  assert.match(base.instructions, /Ask how to address.*at most once/);
+  assert.match(base.instructions, /Do not prefix every reply or sentence/);
   assert.match(base.instructions, /speaker.nameKnown/);
   assert.match(base.instructions, /画个圣诞树/);
   assert.match(base.instructions, /use the corrected name/);
@@ -307,6 +308,10 @@ test("the prompt asks the assistant to greet and address the speaker by name", a
   assert.match(context.instruction, /Greet the user warmly/);
   assert.match(context.instruction, /when asked your name/);
   assert.equal(context.speaker.name, "阿明");
+  assert.match(
+    context.conversationStyle,
+    /identity context, not a required salutation/,
+  );
   assert.match(checkpoint[1].content[0].text, /"speaker":"阿明"/);
 });
 
@@ -322,16 +327,42 @@ test("call mode answers first greetings and identity questions locally and keeps
 
   await f.pilot.ask("人工智能叫啥");
   assert.equal(f.requests.length, 0);
-  assert.equal(
-    f.replies[1].text,
-    "我是 Andy，AnyDive 的个人助手，帮你解决问题。怎么称呼你？",
-  );
+  assert.equal(f.replies[1].text, "我是 Andy，AnyDive 的个人助手。");
 
   await f.pilot.ask("这是什么？");
   assert.equal(f.requests.length, 1);
   const context = JSON.parse(f.requests[0].checkpoint[0].content);
   assert.match(JSON.stringify(context.conversation), /hi Andy/);
   assert.match(JSON.stringify(context.conversation), /人工智能叫啥/);
+});
+
+test("repeat call greetings do not repeat the name/introduction; speakers remain isolated", async () => {
+  const f = setupCall();
+  f.pilot.env.speaker = {
+    id: "owner",
+    name: "阿明",
+    role: "owner",
+    known: true,
+  };
+  await f.pilot.ask("你好");
+  assert.match(f.replies[0].text, /阿明/);
+  await f.pilot.ask("你好");
+  assert.equal(f.replies[1].text, "你好！想聊点什么？");
+  f.pilot.env.speaker = {
+    id: "guest-2",
+    name: "小李",
+    role: "guest",
+    known: true,
+  };
+  await f.pilot.ask("你好");
+  assert.match(f.replies[2].text, /小李/);
+  assert.equal(f.requests.length, 0);
+  for (const prompt of [
+    cameraAnswerOnly,
+    callAssistAnswerOnly,
+    callAssistInstructions,
+  ])
+    assert.match(prompt, /Do not prefix every reply or sentence/);
 });
 
 function setupCallAssist(outputs) {
@@ -487,4 +518,80 @@ test("call assist read-only questions answer from both lanes without tools", asy
   assert.equal(images.length, 2);
   assert.equal(f.driver.length, 0);
   assert.equal(f.replies[0].text, "屏幕上是浏览器。");
+});
+
+test("a pure call attaches a read-only screen only for an explicit screen question", async () => {
+  for (const camera of [true, false]) {
+    const f = setupCall({ camera });
+    const lanes = [];
+    f.pilot.env.secondaryFrame = async (_signal, { lane }) => {
+      lanes.push(lane);
+      return {
+        meta: { lane: "screen", frameTime: 110 },
+        images: ["data:image/jpeg;base64,screen"],
+        metrics: {},
+      };
+    };
+    await f.pilot.ask("屏幕上是什么？");
+    assert.deepEqual(lanes, ["screen"]);
+    const { base, checkpoint } = f.requests[0];
+    assert.equal(base.tool_choice, "none");
+    assert(
+      checkpoint[1].content.some(
+        (part) => part.image_url === "data:image/jpeg;base64,screen",
+      ),
+    );
+    assert.deepEqual(f.driver, []);
+    await f.pilot.ask("讲个笑话");
+    assert.deepEqual(
+      lanes,
+      ["screen"],
+      "ordinary conversation must not capture the desktop",
+    );
+  }
+});
+
+test("Pilot starts screen reference while camera capture is still in flight", async () => {
+  const f = setupCall();
+  const original = f.pilot.env.capture.frame;
+  let release;
+  f.pilot.env.capture.frame = () =>
+    new Promise((resolve) => {
+      release = () => resolve(original());
+    });
+  f.pilot.env.secondaryFrame = async () => {
+    // primary starts in the next microtask; do not resolve until it is waiting.
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(typeof release, "function");
+    release();
+    return { meta: { lane: "screen", frameTime: 110 }, images: ["screen"] };
+  };
+  await f.pilot.ask("屏幕上是什么？");
+  assert.equal(f.requests[0].base.tool_choice, "none");
+  assert.ok(
+    f.requests[0].checkpoint[1].content.some(
+      (part) => part.image_url === "screen",
+    ),
+  );
+});
+
+test("a fresh requested screen is retained without pairing a stale camera", async () => {
+  const f = setupCall();
+  f.pilot.env.secondaryFrame = async () => ({
+    meta: { lane: "screen", frameTime: 3000 },
+    images: ["screen"],
+  });
+  await f.pilot.ask("屏幕上是什么？");
+  const { checkpoint, base } = f.requests[0];
+  const images = checkpoint[1].content.filter(
+    (part) => part.type === "input_image",
+  );
+  assert.deepEqual(
+    images.map((part) => part.image_url),
+    ["screen"],
+  );
+  const description = JSON.parse(checkpoint[1].content[0].text);
+  assert.equal(description.imageOrder.length, 1);
+  assert.match(description.imageOrder[0], /read-only/);
+  assert.equal(base.tool_choice, "none");
 });

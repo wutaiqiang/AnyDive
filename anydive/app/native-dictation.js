@@ -5,6 +5,7 @@ const {
   enoughPartial,
   sameSpeech,
 } = require("./partial-speech");
+const { speechThreshold, SILENCE_THRESHOLD } = require("./speech-threshold");
 class NativeDictation {
   constructor(speech, vad, callbacks, handlers = {}) {
     this.speech = speech;
@@ -132,8 +133,8 @@ class NativeDictation {
     this.audioFrames++;
     if (probability !== undefined) {
       this.vadFrames++;
-      this.on = probability >= 0.6 ? this.on + 1 : 0;
-      this.quiet = probability < 0.35 ? this.quiet + 1 : 0;
+      this.on = probability >= speechThreshold(this.cb) ? this.on + 1 : 0;
+      this.quiet = probability < SILENCE_THRESHOLD ? this.quiet + 1 : 0;
       if (this.on === 1) this.candidate = performance.now();
       this.cb.level?.(probability);
     }
@@ -177,7 +178,11 @@ class NativeDictation {
       };
       this.active = true;
       const generation = this.generation;
-      this.cb.begin({ first, time: performance.now() });
+      this.cb.begin({
+        first,
+        time: performance.now(),
+        preRollMs: this.roll.length * 20,
+      });
       if (this.closed || generation !== this.generation) return;
       this.parts.push({
         id: ++this.sequence,

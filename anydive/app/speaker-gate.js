@@ -3,15 +3,14 @@
 // Buffers the current utterance's microphone audio, embeds it with the local
 // CAM++ voiceprint model, and decides whether the speaker is the enrolled
 // owner. Non-owner speech must not interrupt a running task or become a
-// command. Unenrolled devices, very short or quiet audio, and model failures
-// stay permissive so the owner's commands are never blocked by mistake.
+// command. Unenrolled devices have an explicit compatibility policy. Short,
+// quiet or failed evaluations remain UNKNOWN, never implicit owner matches.
 const { cosine } = require("./voiceprint");
 
 // Calibrated from live macOS logs: the owner's own commands commonly land at
 // 0.36-0.41 when the microphone mixes in room or speaker audio, while other
-// speakers fall below ~0.25. A gate that blocks the owner is worse than one
-// that occasionally lets another voice through (commands are not a security
-// boundary), so keep the bar low and leave env overrides for stricter setups.
+// speakers fall below ~0.25 in those cases. These observations are not a
+// biometric accuracy guarantee; identity and echo admission remain separate.
 const DEFAULT_THRESHOLD = 0.34;
 const MIN_RMS = 0.004;
 
@@ -81,7 +80,7 @@ class SpeakerGate {
     profiles,
     sampleRate = 24000,
     windowSec = 2.5,
-    minSec = 0.9,
+    minSec = 0.5,
     threshold = Number(process.env.ANYDIVE_VOICEPRINT_THRESHOLD) ||
       DEFAULT_THRESHOLD,
     shortThreshold = 0.15,
@@ -107,15 +106,19 @@ class SpeakerGate {
     this.minSec = minSec;
     this.write = 0;
     this.count = 0;
+    this.samplesSeen = 0;
     this.setSampleRate(sampleRate);
     this.resize(windowSec);
   }
   resize(windowSec) {
+    this.generation++;
+    this.pending = null;
     this.maxSamples = Math.max(1, Math.round(windowSec * this.sampleRate));
     this.minSamples = Math.max(1, Math.round(this.minSec * this.sampleRate));
     this.buffer = new Float32Array(this.maxSamples);
     this.write = 0;
     this.count = 0;
+    this.samplesSeen = 0;
     this.last = UNKNOWN();
     this.lastCount = 0;
   }
@@ -128,6 +131,7 @@ class SpeakerGate {
   push(value) {
     const samples = toSamples(value);
     if (!samples.length) return;
+    this.samplesSeen += samples.length;
     for (let i = 0; i < samples.length; i++) {
       this.buffer[this.write] = samples[i];
       this.write = (this.write + 1) % this.maxSamples;
@@ -137,6 +141,7 @@ class SpeakerGate {
   clear() {
     this.write = 0;
     this.count = 0;
+    this.samplesSeen = 0;
     this.generation++;
     this.pending = null;
     this.last = UNKNOWN();
@@ -145,6 +150,18 @@ class SpeakerGate {
   }
   reset() {
     this.clear();
+  }
+  // Invalidate old identity without throwing away the current utterance's
+  // leading syllable. ASR already keeps up to 300 ms of PCM before onset.
+  beginUtterance(preRollMs = 300) {
+    const keep = Math.round(
+      (this.sampleRate * Math.max(0, Math.min(300, Number(preRollMs) || 0))) /
+        1000,
+    );
+    const pcm = this.current();
+    const prefix = keep ? pcm.slice(-keep) : new Float32Array(0);
+    this.clear();
+    this.push(prefix);
   }
   current() {
     if (!this.count) return new Float32Array(0);
@@ -186,30 +203,38 @@ class SpeakerGate {
     if (!template?.length && !profiles.length) return UNKNOWN("unenrolled");
     const pcm = this.current();
     if (pcm.length < this.minSamples) return UNKNOWN("short");
-    if (level(pcm) < this.minRms) return UNKNOWN("quiet");
+    const active = voiced(pcm, this.sampleRate, this.minRms);
+    const input = active.length >= this.minSamples ? active : pcm;
+    // Judge energy on the voiced region, not silence padding around a short
+    // command. Do not increase gain or lower the identity threshold.
+    if (level(input) < this.minRms) return UNKNOWN("quiet");
     if (typeof this.model?.embedWindowed !== "function")
       return UNKNOWN("unavailable");
     try {
-      const active = voiced(pcm, this.sampleRate, this.minRms);
-      const input = active.length >= this.sampleRate * 0.5 ? active : pcm;
       const embedding = await this.model.embedWindowed(input, this.sampleRate);
       // A one-second command gives a noisier embedding; require a clearly
       // different voice before rejecting the owner on short audio.
       const seconds = input.length / this.sampleRate;
       const threshold =
-        seconds < 1.5
+        seconds >= 0.9 && seconds < 1.5
           ? Math.max(this.shortThreshold, this.threshold - 0.15)
           : this.threshold;
       const ownerScore = template?.length ? cosine(embedding, template) : -1;
-      const owner = !!template?.length && ownerScore >= threshold;
       let guest = null;
-      if (!owner && profiles.length) {
+      if (profiles.length) {
         for (const profile of profiles) {
           const value = cosine(embedding, profile.embedding);
           if (value >= threshold && (!guest || value > guest.score))
             guest = { profile, score: value };
         }
       }
+      // An enrolled guest's stronger match wins even when a short clip also
+      // weakly resembles the owner. Loudness never breaks this identity tie.
+      const owner =
+        !!template?.length &&
+        ownerScore >= threshold &&
+        (!guest || guest.score <= ownerScore + 0.05);
+      if (owner) guest = null;
       const score = template?.length ? ownerScore : (guest?.score ?? -1);
       return {
         known: true,
@@ -236,7 +261,7 @@ class SpeakerGate {
     if (this.lastStart && now - this.lastStart < this.cooldownMs) return;
     this.lastStart = now;
     const generation = this.generation;
-    const count = this.count;
+    const count = this.samplesSeen;
     const pending = this.evaluate()
       .then((verdict) => {
         if (generation === this.generation) {
@@ -254,20 +279,25 @@ class SpeakerGate {
     return this.last;
   }
   async verdict() {
+    const generation = this.generation;
     if (this.pending) {
       try {
         await this.pending;
       } catch {}
     }
-    if (this.lastCount) {
+    if (generation !== this.generation) return UNKNOWN("stale");
+    if (this.lastCount && this.last.known) {
       // Refresh the cached verdict in the background when more audio arrived,
       // but never make the caller wait for it here.
-      if (this.count - this.lastCount >= this.sampleRate * 0.5) this.start();
+      if (this.samplesSeen - this.lastCount >= this.sampleRate * 0.5)
+        this.start();
       return this.last;
     }
+    const count = this.samplesSeen;
     const verdict = await this.evaluate();
+    if (generation !== this.generation) return UNKNOWN("stale");
     this.last = verdict;
-    this.lastCount = this.count;
+    this.lastCount = count;
     return verdict;
   }
 }

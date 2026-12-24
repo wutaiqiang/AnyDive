@@ -102,16 +102,15 @@ class GoalState {
   // existing planner protocol. Repairs and local evidence are preserved.
   sync(goal) {
     if (!goal) return this;
+    if (Number.isSafeInteger(goal.id) && goal.id !== this.id) this.reset();
     if (Number.isSafeInteger(goal.id)) {
       this.id = goal.id;
       this.count = Math.max(this.count, goal.id);
     }
-    if (Number.isSafeInteger(goal.revision))
-      this.revision = goal.revision;
+    if (Number.isSafeInteger(goal.revision)) this.revision = goal.revision;
     if (goal.status) this.status = goal.status;
     if (typeof goal.source === "string") this.source = goal.source;
-    if (typeof goal.objective === "string")
-      this.objective = goal.objective;
+    if (typeof goal.objective === "string") this.objective = goal.objective;
     if (typeof goal.original === "string")
       this.original = goal.original || this.objective;
     if (Number.isFinite(goal.createdAt)) this.createdAt = goal.createdAt;
@@ -121,6 +120,10 @@ class GoalState {
     this.pendingQuestion = goal.pendingQuestion
       ? { ...goal.pendingQuestion }
       : null;
+    if (Array.isArray(goal.blockers))
+      this.repairs = goal.blockers
+        .filter((row) => row.kind === "repair")
+        .map((row) => ({ ...row }));
     return this;
   }
   // Record a mis-step that must be undone before the goal can complete, for
@@ -207,9 +210,13 @@ class GoalState {
     this.revision = Number.isSafeInteger(snapshot.revision)
       ? snapshot.revision
       : 0;
-    this.status = ["idle", "active", "paused", "completed", "cancelled"].includes(
-      snapshot.status,
-    )
+    this.status = [
+      "idle",
+      "active",
+      "paused",
+      "completed",
+      "cancelled",
+    ].includes(snapshot.status)
       ? snapshot.status
       : "idle";
     this.source = snapshot.source || "";

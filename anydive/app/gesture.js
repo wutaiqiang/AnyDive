@@ -1,6 +1,5 @@
-// Pure gesture state and answer mapping. The macOS Vision bridge returns a
-// compact list of hands; this module confirms stability and maps gestures to
-// pending question choices without sending camera frames to a remote model.
+// Pure gesture state and answer mapping, independent of the image backend.
+// Temporal admission and cancellation belong to the perception lane.
 const numeric = {
   one: 0,
   two: 1,
@@ -99,7 +98,7 @@ class GestureTracker {
         hand,
       });
     else this.history = [];
-    const recent = this.history.slice(-this.frames);
+    const recent = (this.history = this.history.slice(-this.frames));
     const stable =
       recent.length >= this.frames &&
       recent.every((row) => row.gesture === gesture);

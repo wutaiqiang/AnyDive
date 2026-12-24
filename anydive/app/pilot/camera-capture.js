@@ -119,7 +119,8 @@ class CameraCapture {
     if (!hasRegion && !hasDetail && typeof analyze !== "function") {
       return {
         url: latest.url,
-        age: this.now() - started,
+        age: this.now() - latest.at,
+        capturedAt: latest.at,
         encode: 0,
         source: "camera",
       };
@@ -142,7 +143,8 @@ class CameraCapture {
       url,
       ...(cropUrl && { cropUrl }),
       ...(analysis && { analysis }),
-      age: elapsed,
+      age: this.now() - latest.at,
+      capturedAt: latest.at,
       encode: elapsed,
       source: "camera",
     };
@@ -179,7 +181,7 @@ class CameraCapture {
       ...(full.analysis && { analysis: full.analysis }),
       meta: {
         time,
-        frameTime: Math.round(time - full.age),
+        frameTime: full.capturedAt,
         display: 1,
         displays: [1],
         coordinate_system: "normalized_1000",

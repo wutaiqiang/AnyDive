@@ -57,6 +57,22 @@ function fixture(t, mergeMs = 0) {
   };
 }
 
+test("quiet speech starts at the shared threshold but protected playback keeps its higher gate", async (t) => {
+  const f = fixture(t);
+  await f.feed(8, 0.3);
+  await f.feed(1, 0.55);
+  assert.equal(f.begins.length, 0, "one spike is not speech onset");
+  await f.feed(1, 0.55);
+  assert.equal(f.begins.length, 1);
+  assert.equal(f.begins[0].preRollMs, 200);
+  const protectedCall = fixture(t);
+  protectedCall.adapter.cb.speechThreshold = () => 0.6;
+  await protectedCall.feed(8, 0.55);
+  assert.equal(protectedCall.begins.length, 0);
+  await protectedCall.feed(2, 0.8);
+  assert.equal(protectedCall.begins.length, 1);
+});
+
 test("native partial captions replace revisions; only the final sentence submits once", async (t) => {
   const f = fixture(t);
   await f.feed(4, 0.9);

@@ -154,6 +154,7 @@ class AudioCaptions {
       speech,
       vad,
       {
+        speechThreshold: () => 0.6,
         begin: () => {},
         caption: (text) => {
           this.partialText = text;

@@ -1,6 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { tipsFor, prompt } = require("../app/handbook");
+const { tipsFor, prompt, entries, sources } = require("../app/handbook");
 
 test("handbook returns relevant tips for common apps in Chinese and English", () => {
   const wechat = tipsFor("切换到微信给张三发送链接");
@@ -32,6 +32,99 @@ test("handbook returns relevant tips for common apps in Chinese and English", ()
   assert(human.some((tip) => /Focus first|shortcut|label/.test(tip)));
   assert.deepEqual(tipsFor("讲个笑话"), []);
   assert.equal(tipsFor("微信发消息", 1).length, 1);
+});
+
+test("cross-app workflows retrieve both ends instead of the first app's entire handbook", () => {
+  for (const destination of ["微信", "邮件"]) {
+    const tips = tipsFor(`把小红书笔记链接发送给${destination}里的联系人`);
+    assert(tips.some((tip) => /Cross-app handoff/.test(tip)));
+    assert(tips.some((tip) => /Xiaohongshu/.test(tip)));
+    assert(
+      tips.some((tip) =>
+        new RegExp(destination === "微信" ? "WeChat" : "Mail").test(tip),
+      ),
+    );
+    assert(tips.length <= 4);
+    assert(tips.join("").length <= 1400);
+  }
+});
+
+test("domain and foreground context work without trusting page prose or lookalike domains", () => {
+  const tips = tipsFor("把这个链接发给微信的联系人", {
+    app: "Google Chrome",
+    webPage: { url: "https://www.xiaohongshu.com/explore/123" },
+  });
+  assert(tips.some((tip) => /Xiaohongshu/.test(tip)));
+  assert(tips.some((tip) => /WeChat/.test(tip)));
+  assert(
+    !tipsFor("讲个笑话", {
+      webPage: {
+        url: "https://xiaohongshu.com.evil.example/",
+        title: "微信 转账 邮件",
+      },
+    }).length,
+  );
+  assert(
+    !tipsFor("讲个笑话", { webPage: { url: "file:///xiaohongshu.com" } })
+      .length,
+  );
+  assert(
+    tipsFor("搜索联系人", { app: "Mail" }).some((tip) =>
+      /To\/Cc\/Bcc/.test(tip),
+    ),
+  );
+});
+
+test("payment and recovery barriers take priority under tight budgets", () => {
+  assert.match(tipsFor("微信转账", 1)[0], /Payment\/order barrier/);
+  assert.match(tipsFor("邮件发错了，撤回", 1)[0], /Recovery first/);
+  assert.deepEqual(tipsFor("微信", 0), []);
+  assert.deepEqual(tipsFor("微信", { maxChars: 0 }), []);
+  assert(tipsFor("微信邮件小红书Chrome", { limit: 100 }).length <= 8);
+  assert(
+    tipsFor("地图放大", { platform: "darwin" }).some((tip) =>
+      /PAGE, not the map/.test(tip),
+    ),
+  );
+  assert(!tipsFor("Finder", { platform: "win32" }).length);
+});
+
+test("catalog entries carry maintainable provenance instead of pretending all shortcuts were verified", () => {
+  assert.equal(new Set(entries.map((entry) => entry.id)).size, entries.length);
+  for (const entry of entries) {
+    assert(entry.tips.length > 0);
+    assert(entry.sources.length > 0);
+    for (const id of entry.sources) assert(sources[id], `${entry.id}: ${id}`);
+  }
+  assert.equal(sources.chrome.status, "verified");
+  assert.equal(sources.wechat.status, "blocked-403");
+});
+
+test("classic game handbooks distinguish LoL and Honor of Kings surfaces and keep destructive actions gated", () => {
+  const lol = tipsFor("英雄联盟训练模式调整键位");
+  assert(lol.some((tip) => /Game session barrier/.test(tip)));
+  assert(lol.some((tip) => /League of Legends:/.test(tip)));
+  const honor = tipsFor("王者荣耀打开训练营");
+  assert(honor.some((tip) => /phone mirroring, official cloud play/.test(tip)));
+  assert(honor.some((tip) => /Do not invent a native Mac client/.test(tip)));
+  assert.match(tipsFor("王者荣耀充值点券", 1)[0], /Payment\/order barrier/);
+  assert(
+    tipsFor("调整一下", { app: "LeagueClientUx" }).some((tip) =>
+      /League of Legends/.test(tip),
+    ),
+  );
+  assert(
+    tipsFor("看看页面", { url: "https://pvp.qq.com/" }).some((tip) =>
+      /Honor of Kings/.test(tip),
+    ),
+  );
+  assert(
+    !tipsFor("讲个笑话", { url: "https://pvp.qq.com.evil.example" }).length,
+  );
+  for (const tips of [lol, honor]) {
+    assert(tips.length <= 4);
+    assert(tips.join("").length <= 1400);
+  }
 });
 
 test("handbook prompt is compact and omitted when nothing matches", () => {

@@ -285,7 +285,11 @@ const {
   filler,
 } = require("./interaction");
 const { VisualLanes } = require("./visual-lanes");
-const { GestureTracker, mapGestureToAnswer } = require("./gesture");
+const { mapGestureToAnswer } = require("./gesture");
+const {
+  GestureLane,
+  sameContext: sameGestureContext,
+} = require("./gesture-vlm");
 const {
   cleanName,
   characterFromReply,
@@ -441,8 +445,6 @@ let captions = null,
   allowOthers = false,
   callAssist = false,
   gestureMode = false,
-  gestureBusy = false,
-  gestureLastAt = 0,
   gestureLast = null,
   gestureSuppressed = "",
   gestureDemo = null,
@@ -981,7 +983,7 @@ const questions = new (require("./questions").Questions)((prompt) => {
     taskStatus?.conversation("Waiting for reply");
   }
   if (callMode) {
-    if (prompt) resetGesture();
+    resetGesture();
     ui("gesture", gestureView());
   }
 });
@@ -1018,13 +1020,20 @@ const speechTurn = new (require("./speech-turn").SpeechTurn)(
 );
 // Answers stream sentence by sentence: synthesis and playback begin while the
 // rest of the model reply is still arriving.
-function pushReplyStream(partial) {
+const replyStreamGate = new (require("./reply-stream-gate").ReplyStreamGate)();
+function pushReplyStream(partial, token) {
   if (!mac || !voice || !dictation || !config.speakReplies) return false;
+  if (!replyStreamGate.admit(token)) return false;
+  if (replyStream && replyStream.token !== token) {
+    replyStream.turn.cancel();
+    replyStream = null;
+  }
   if (!replyStream) {
     clearCaptionSpeech();
     const generation = ++replyGeneration;
     replySpeaking = true;
     replyStream = {
+      token,
       generation,
       turn: speechTurn.sayStream(
         config.speechRate ?? 1,
@@ -1035,9 +1044,11 @@ function pushReplyStream(partial) {
   if (typeof partial === "string") replyStream.turn.push(partial);
   return true;
 }
-function finishReplyStream(text) {
+function finishReplyStream(text, token) {
   const current = replyStream;
-  if (!current) return;
+  if (!current || current.token !== token) return;
+  if (token.signal?.aborted) return cancelReplyStream(token);
+  replyStreamGate.revoke(token);
   replyStream = null;
   const generation = current.generation;
   void current.turn
@@ -1050,16 +1061,17 @@ function finishReplyStream(text) {
       if (generation === replyGeneration) replySpeaking = false;
     });
 }
-function cancelReplyStream() {
+function cancelReplyStream(token) {
   const current = replyStream;
+  replyStreamGate.revoke(token);
+  if (token && current?.token !== token) return;
   replyStream = null;
   if (!current) return;
   current.turn.cancel();
   if (current.generation === replyGeneration) replySpeaking = false;
 }
-// VAD already required several speech frames before begin() fires. When the
-// microphone is not gated and the sound is not a video in the room, stop the
-// narration right away instead of waiting for the first ASR partial.
+// VAD is only a candidate. Stop without waiting for final ASR once the owner
+// and echo gates admit it; the timer alone is not an end-to-end latency claim.
 let bargeTimer = 0;
 function cancelBargeIn() {
   clearTimeout(bargeTimer);
@@ -1072,9 +1084,10 @@ function armBargeIn() {
     if (!speechTurn.speaking) return;
     const owner = ownerGate().sync();
     if (!micDecision("", owner, "interrupt").accept) return;
+    resetGesture();
     cancelReplyStream();
     speechTurn.stop();
-  }, 120);
+  }, BUDGETS.bargeInMs);
 }
 function readReply(text) {
   if (!supportsPilot || !voice || !dictation || !config.speakReplies) return;
@@ -1109,7 +1122,15 @@ const visualLanes = new VisualLanes({
   },
   harness,
 });
-const gestureTracker = new GestureTracker();
+const gestureLane = new GestureLane({
+  isCurrent: (context) => sameGestureContext(context, gestureContext()),
+  onResult: handleGestureResult,
+  onError: (error) =>
+    diagnose("gesture", {
+      state: "failed",
+      ...require("./diagnostics").errorFields(error),
+    }),
+});
 const speakerDirectory = new SpeakerDirectory({
   translate: (text, values) => tr(text, values),
 });
@@ -1199,6 +1220,7 @@ function gestureView() {
     armed:
       callMode &&
       cameraOn &&
+      !callAssist &&
       !!pending &&
       !!pending.options?.length &&
       !namePromptActive,
@@ -1210,12 +1232,11 @@ function gestureView() {
   };
 }
 function resetGesture() {
-  gestureTracker.reset();
+  gestureLane.reset();
   gestureLast = null;
   gestureSuppressed = "";
 }
-function handleGestureResult(result, at = performance.now()) {
-  const tracked = gestureTracker.push(result, at);
+function handleGestureResult(tracked) {
   gestureLast = tracked;
   const pending = questions.pending;
   if (
@@ -1224,12 +1245,17 @@ function handleGestureResult(result, at = performance.now()) {
   )
     gestureSuppressed = "";
   ui("gesture", gestureView());
+  // Perception does not establish speaker identity or permission to send,
+  // pay or operate a desktop. Assist mode may display poses, but action-bearing
+  // questions still need the regular admitted voice/text answer.
   if (
     tracked.stable &&
     !gestureSuppressed &&
     callMode &&
     cameraOn &&
+    !callAssist &&
     pending &&
+    pending.options?.length &&
     !namePromptActive
   ) {
     const answer = mapGestureToAnswer(
@@ -1239,7 +1265,6 @@ function handleGestureResult(result, at = performance.now()) {
     );
     if (answer) {
       gestureSuppressed = tracked.gesture;
-      gestureTracker.reset();
       diagnose("gesture", {
         state: "answered",
         gesture: tracked.gesture,
@@ -1260,27 +1285,29 @@ function handleGestureResult(result, at = performance.now()) {
   }
 }
 function maybeDetectGesture(dataUrl) {
-  if (!callMode || !cameraOn || gestureBusy) return;
-  if (!gestureMode && (!questions.pending || namePromptActive)) return;
-  const now = performance.now();
-  if (now - gestureLastAt < 220) return;
-  const native = require("./mac-gesture");
-  if (!native.available()) return;
-  gestureLastAt = now;
-  gestureBusy = true;
-  setImmediate(() => {
-    try {
-      const result = native.detect(dataUrl);
-      if (result) handleGestureResult(result, now);
-    } catch (error) {
-      diagnose("gesture", {
-        state: "failed",
-        ...require("./diagnostics").errorFields(error),
-      });
-    } finally {
-      gestureBusy = false;
-    }
-  });
+  const context = gestureContext();
+  const route = context && captionRoute();
+  if (!route) return;
+  void gestureLane.offer(dataUrl, route, context);
+}
+function gestureContext() {
+  if (!callMode || !cameraOn || namePromptActive) return null;
+  const pending = questions.pending;
+  if (!gestureMode && (!pending?.options?.length || callAssist)) return null;
+  const scope = live?.pilot?.activeScope || "desktop";
+  const goal = harness.goalCurrent(scope);
+  return {
+    pending,
+    questionId,
+    scope,
+    goalId: goal?.id,
+    goalRevision: goal?.revision,
+    intentRevision: harness.revision(),
+    displayRevision,
+    callAssist,
+    gestureMode,
+    route: visualRoute(),
+  };
 }
 async function promptGestureChoice() {
   if (!callMode) return false;
@@ -2889,6 +2916,7 @@ async function setCall(next = {}) {
     if (!next.assist && live?.pilot?.run)
       live.interrupt({ preserveSpeech: true });
     callAssist = next.assist;
+    resetGesture();
     displayRevision++;
     live?.pilot?.abortPreview?.();
     diagnose("call", {
@@ -4325,13 +4353,29 @@ function pilotEnvironment(prepare) {
     callAssist: () => callAssist,
     camera: () => cameraOn,
     secondaryFrame: async (signal, options = {}) => {
-      if (!callAssist || !cameraOn) return null;
+      const lane = options.lane || "camera";
+      if (!callMode || !["screen", "camera"].includes(lane)) return null;
+      if (lane === "camera" && (!callAssist || !cameraOn)) return null;
+      // Pure calls can read a screen only when Pilot explicitly requests that
+      // lane for the user's screen question. This does not grant input tools.
+      if (
+        lane === "screen" &&
+        mac &&
+        systemPreferences.getMediaAccessStatus("screen") !== "granted"
+      )
+        return null;
       try {
-        return await visualLanes.frame("camera", null, signal, undefined, {
+        if (lane === "screen" && !visualLanes.display("screen"))
+          visualLanes.select("screen", config.pilot?.display || 1);
+        return await visualLanes.frame(lane, null, signal, undefined, {
           timeoutMs: options.timeoutMs ?? 650,
         });
       } catch {
         return null;
+      } finally {
+        // Do not leave a continuous desktop capture running after a pure
+        // call's one-shot reference. Camera and desktop-assist stay independent.
+        if (lane === "screen" && !callAssist) visualLanes.stop("screen");
       }
     },
     visualLanes: () => visualLanes.snapshotState(),
@@ -4869,9 +4913,9 @@ function connect(preparedKey) {
         void narrator.say(message)?.catch(() => {});
     },
     preview: () => visibility?.restore(),
-    streamReply: (partial) => pushReplyStream(partial),
-    finishReply: (text) => finishReplyStream(text),
-    cancelReply: () => cancelReplyStream(),
+    streamReply: (partial, token) => pushReplyStream(partial, token),
+    finishReply: (text, token) => finishReplyStream(text, token),
+    cancelReply: (token) => cancelReplyStream(token),
     error: (message) => {
       diagnosticError("model", message, {
         stage: "model",
@@ -5697,6 +5741,8 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     // Pilot only prepares the screen and connection at voice onset. All
     // launches go through the same screenshot-driven task as typed commands.
     const callbacks = {
+      speechThreshold: () =>
+        speechTurn.protected || mediaPlaying() ? 0.6 : 0.5,
       onsetFrames: () => (speechTurn.protected ? 4 : 2),
       settleMs: () =>
         questions.pending ? BUDGETS.settleQuestionMs : BUDGETS.settleMs,
@@ -5728,10 +5774,12 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       line: config.gatewayLine,
       customVoice: custom,
       translate: tr,
-      begin({ first }) {
+      begin({ first, preRollMs }) {
         client.pilot?.abortPreview();
         if (first) {
-          ownerGate().clear();
+          turn++;
+          captionRecorded = false;
+          ownerGate().beginUtterance(preRollMs);
           speechTurn.begin();
           noteMedia();
           // Lower speaker playback while the owner talks over it so the
@@ -5815,9 +5863,11 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       },
       level(p) {
         if (bargeTimer && p < 0.5) cancelBargeIn();
-        if (client === live && p >= 0.6) noteMedia();
-        if (client === live && speechTurn.speaking && p >= 0.6) {
+        if (client === live && p >= callbacks.speechThreshold()) {
+          noteMedia();
           ownerGate().start();
+        }
+        if (client === live && speechTurn.speaking && p >= 0.6) {
           if (!bargeTimer && !playback.blocksMicrophone) armBargeIn();
         }
         if (client === live && (busy || (mac && p >= 0.6)))
@@ -5849,10 +5899,23 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       },
       async final(text, metrics, earlyResult) {
         if (client !== live || !voice) return;
+        const id = turn;
+        const session = dictation;
+        const generation = session?.generation;
+        const token = epoch;
         duck.restore();
         cancelBargeIn();
         noteMedia();
         const owner = await ownerVerdict();
+        if (
+          client !== live ||
+          !voice ||
+          dictation !== session ||
+          session?.generation !== generation ||
+          turn !== id ||
+          epoch !== token
+        )
+          return;
         // Even when other voices are admitted, keep identifying who is
         // speaking so each participant has their own goal and context.
         const speaker = speakerDirectory.identify(owner);

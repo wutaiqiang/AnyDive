@@ -77,3 +77,14 @@ test("camera capture waits for the next frame and honors abort", async () => {
   await assert.rejects(aborted);
   await assert.rejects(capture.wait(undefined, 10), /unavailable/);
 });
+
+test("reading a cached camera image does not rejuvenate its capture timestamp", async () => {
+  let now = 100;
+  const capture = new CameraCapture({ nativeImage, now: () => now });
+  capture.setEnabled(true);
+  capture.push(frame());
+  now = 900;
+  const shot = await capture.frame();
+  assert.equal(shot.meta.frameTime, 100);
+  assert.equal(shot.metrics.age, 800);
+});

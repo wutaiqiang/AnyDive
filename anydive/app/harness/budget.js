@@ -8,13 +8,13 @@ const BUDGETS = Object.freeze({
   // Total screenshot grounding window and the all-none grace window.
   groundMs: 800,
   groundGraceMs: 200,
-  // VAD onset to stopping narration.
+  // Candidate confirmation timer; actual barge-in also waits for identity/AEC.
   bargeInMs: 120,
   // Target for the speculative pre-selection marker.
   preselectMs: 500,
   // Speech endpointing. One VAD frame is 32 ms; 8 quiet frames end a segment
   // after 256 ms, then mergeMs lets a resumed sentence rejoin the same turn.
-  // 256 + 120 = 376 ms of fixed wait before the model result is committed.
+  // These are endpoint/merge settings, not measured end-to-end latency.
   endpointFrames: 8,
   // Continuous media (a video playing through the speakers) keeps the VAD
   // active, so the quiet-frame endpoint never fires. Close the segment after

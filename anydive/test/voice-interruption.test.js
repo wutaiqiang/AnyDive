@@ -116,6 +116,7 @@ function desktop(t, { probability = 0.9 } = {}) {
   vm.runInContext(
     fs.readFileSync(mainPath, "utf8") +
       `
+    let streamToken = {};
     globalThis.harness = {
       initialize(window, client, prefs) {
         bar = window; live = client; config = prefs;
@@ -133,18 +134,48 @@ function desktop(t, { probability = 0.9 } = {}) {
       setOwner(value) {
         ownerGateInstance = {
           threshold: 0.34,
-          clear() {}, start() {}, setSampleRate() {}, push() {},
+          clear() {}, beginUtterance() {}, start() {}, setSampleRate() {}, push() {},
           sync: () => value,
           verdict: async () => value,
         };
+      },
+      async screenReference({ active = true, assist = false, camera = false, allowed = true, lane = "screen" } = {}) {
+        callMode = active; callAssist = assist; cameraOn = camera;
+        systemPreferences.getMediaAccessStatus = () => allowed ? "granted" : "denied";
+        const captures = [], stops = [];
+        visualLanes.display = () => null;
+        visualLanes.select = () => {};
+        visualLanes.frame = async (source) => { captures.push(source); return { meta: { lane: source }, images: ["frame"] }; };
+        visualLanes.stop = (source) => stops.push(source);
+        const frame = await pilotEnvironment(() => {}).secondaryFrame(new AbortController().signal, { lane });
+        return { frame, captures, stops };
+      },
+      async gestureAnswer({ assist = false, camera = true, mode = true, options = ["A", "B"] } = {}) {
+        callMode = true; callAssist = assist; cameraOn = camera; gestureMode = mode;
+        resetGesture();
+        let answered = null;
+        const pending = questions.ask({ question: "Choose", options }).then((value) => { answered = value; }, () => {});
+        gestureLane.detect = async () => ({ hands: [{ gesture: "two", confidence: 0.95 }] });
+        gestureLane.intervalMs = 0;
+        const context = gestureContext();
+        if (context) {
+          await gestureLane.offer("image", {}, context);
+          await gestureLane.offer("image", {}, context);
+        }
+        const armed = gestureView().armed;
+        questions.cancel();
+        await pending;
+        return { answered, armed, admitted: !!context };
       },
       replySpeech(push, say) {
         config.speakReplies = true;
         speechTurn.sayStream = () => ({ push, end: async (text) => push(text), cancel() {} });
         speechTurn.say = async (text) => say(text);
       },
-      pushReply: (text) => pushReplyStream(text),
-      finishReply: (text) => finishReplyStream(text),
+      pushReply: (text) => pushReplyStream(text, streamToken),
+      finishReply: (text) => finishReplyStream(text, streamToken),
+      cancelReply: () => cancelReplyStream(),
+      newReply: () => { streamToken = {}; },
       readReply: (text) => readReply(text),
       speaking: () => speechTurn.speaking,
       callbacks: () => dictation?.cb,
@@ -374,4 +405,74 @@ test("reply synthesis continues while dictation retains an echo group", async (t
   f.harness.readReply("完整回复。");
   await tick();
   assert.deepEqual(replies, ["完整回复。"]);
+});
+
+test("a cancelled spoken reply cannot restart on a late DeepSeek delta; the next reply can stream", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const chunks = [];
+  f.harness.replySpeech(
+    (text) => chunks.push(text),
+    () => {},
+  );
+  assert.equal(f.harness.pushReply("旧回答。"), true);
+  f.harness.cancelReply();
+  assert.equal(f.harness.pushReply("旧回答还在流式输出。"), false);
+  f.harness.finishReply("过期的最终答案。");
+  assert.deepEqual(chunks, ["旧回答。"]);
+  f.harness.newReply();
+  assert.equal(f.harness.pushReply("新的回答。"), true);
+  assert.deepEqual(chunks, ["旧回答。", "新的回答。"]);
+});
+
+test("a final waiting for voice identity cannot submit after the next utterance starts", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const delayed = Promise.withResolvers();
+  f.harness.setOwner(delayed.promise);
+  const cb = f.harness.callbacks();
+  const old = cb.final("打开微信", {});
+  cb.begin({ first: true, preRollMs: 100 });
+  delayed.resolve({ known: true, owner: true, score: 0.9 });
+  await old;
+  assert(!f.calls.some((call) => Array.isArray(call) && call[0] === "ask"));
+  assert.equal(f.harness.state().voice, true);
+});
+
+test("pure calls may fetch a permission-gated one-shot screen reference without enabling assist", async (t) => {
+  const f = desktop(t);
+  const result = await f.harness.screenReference();
+  assert.equal(result.frame.meta.lane, "screen");
+  assert.equal(result.captures.join(), "screen");
+  assert.equal(result.stops.join(), "screen");
+  for (const options of [
+    { allowed: false },
+    { active: false },
+    { lane: "camera", camera: true },
+  ]) {
+    const blocked = await f.harness.screenReference(options);
+    assert.equal(blocked.frame, null);
+    assert.equal(blocked.captures.length, 0);
+  }
+});
+
+test("main admits stable VLM choices only for current conversational questions", async (t) => {
+  const f = desktop(t);
+  const choice = await f.harness.gestureAnswer();
+  assert.equal(choice.answered, "B");
+  for (const options of [
+    { assist: true },
+    { camera: false },
+    { options: [] },
+  ]) {
+    const blocked = await f.harness.gestureAnswer(options);
+    assert.equal(blocked.answered, null);
+    assert.equal(blocked.armed, false);
+  }
+  const implicit = await f.harness.gestureAnswer({ mode: false });
+  assert.equal(
+    implicit.answered,
+    "B",
+    "a pending conversational choice may arm gestures",
+  );
 });

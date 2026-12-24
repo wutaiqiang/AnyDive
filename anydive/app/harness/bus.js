@@ -48,8 +48,11 @@ function goalSummary(goal) {
     updates: goal.updates.slice(-4),
     constraints: goal.constraints.slice(-8),
     notes: goal.notes.slice(-8),
-    plan: goal.plan,
-    pendingQuestion: goal.pendingQuestion,
+    plan: goal.plan ? structuredClone(goal.plan) : null,
+    pendingQuestion: goal.pendingQuestion
+      ? structuredClone(goal.pendingQuestion)
+      : null,
+    blockers: structuredClone(goal.blockers || []),
     outcome: goal.outcome,
     createdAt: goal.createdAt,
     updatedAt: goal.updatedAt,
@@ -161,6 +164,7 @@ class HarnessBus {
       notes: [],
       plan: null,
       pendingQuestion: null,
+      blockers: [],
       outcome: "",
       createdAt: now,
       updatedAt: now,
@@ -213,6 +217,94 @@ class HarnessBus {
   }
   goalId(scope = DEFAULT_SCOPE) {
     return this._current(scope)?.id ?? null;
+  }
+  // A turn captures this token once. Async writers cannot complete or repair
+  // whichever goal happens to be current when their result arrives.
+  goalToken(scope = DEFAULT_SCOPE) {
+    const goal = this._current(scope);
+    return goal
+      ? Object.freeze({
+          scope: goal.scope,
+          goalId: goal.id,
+          revision: goal.revision,
+        })
+      : null;
+  }
+  _guardedGoal({ scope = DEFAULT_SCOPE, goalId, revision } = {}) {
+    const goal = this._current(scope);
+    return goal &&
+      ["active", "paused"].includes(goal.status) &&
+      (goalId == null || goal.id === goalId) &&
+      (revision == null || goal.revision === revision)
+      ? goal
+      : null;
+  }
+  blockGoal(key, detail = {}, token = {}) {
+    const goal = this._guardedGoal(token);
+    if (!goal || !["active", "paused"].includes(goal.status)) return null;
+    const id = clean(key, 80);
+    if (!id) return null;
+    const previous = goal.blockers.find((row) => row.key === id);
+    const row = {
+      key: id,
+      kind: clean(detail.kind || id, 40),
+      reason: clean(detail.reason, 500),
+      expected: clean(detail.expected, 120),
+      actual: clean(detail.actual, 120),
+      frame: Number.isInteger(detail.frame) ? detail.frame : null,
+      resolved: false,
+      at: this.clock(),
+    };
+    if (previous) {
+      Object.assign(previous, row);
+      delete previous.evidence;
+      delete previous.resolvedAt;
+    } else goal.blockers.push(row);
+    goal.updatedAt = row.at;
+    // Keep unresolved obligations. Only old resolved entries are disposable.
+    goal.blockers = goal.blockers
+      .filter((item) => !item.resolved)
+      .concat(goal.blockers.filter((item) => item.resolved).slice(-4));
+    void this.publish(
+      "goal.blocked",
+      { goalId: goal.id, scope: goal.scope, blocker: { ...row } },
+      { lane: "P1", source: "goal-ledger", goalId: goal.id, scope: goal.scope },
+    )?.catch?.(() => {});
+    return goalSummary(goal);
+  }
+  resolveGoalBlock(key, evidence, token = {}) {
+    const goal = this._guardedGoal(token);
+    const row = goal?.blockers.find(
+      (item) => item.key === key && !item.resolved,
+    );
+    if (
+      !row ||
+      !["observation", "receipt"].includes(evidence?.type) ||
+      !Number.isInteger(evidence?.frame) ||
+      evidence.frame < 0 ||
+      (Number.isInteger(row.frame) && evidence.frame < row.frame) ||
+      !clean(evidence?.detail, 240)
+    )
+      return null;
+    row.resolved = true;
+    row.evidence = {
+      type: evidence.type,
+      frame: evidence.frame,
+      detail: clean(evidence.detail, 240),
+    };
+    row.resolvedAt = this.clock();
+    goal.updatedAt = row.resolvedAt;
+    void this.publish(
+      "goal.unblocked",
+      {
+        goalId: goal.id,
+        scope: goal.scope,
+        key,
+        evidence: { ...row.evidence },
+      },
+      { lane: "P1", source: "goal-ledger", goalId: goal.id, scope: goal.scope },
+    )?.catch?.(() => {});
+    return goalSummary(goal);
   }
   goalSignal(scope = DEFAULT_SCOPE) {
     return this._current(scope)?.controller.signal ?? null;
@@ -422,7 +514,6 @@ class HarnessBus {
     if (!goal) return null;
     goal.status = "active";
     goal.pausedAt = 0;
-    goal.pendingQuestion = null;
     goal.revision += 1;
     goal.updatedAt = this.clock();
     goal.lastIntentId = intent?.id ?? this.current?.id ?? null;
@@ -450,10 +541,32 @@ class HarnessBus {
   }
   completeGoal(
     outcome = "",
-    { source = "system", intent = this.current, scope = DEFAULT_SCOPE } = {},
+    {
+      source = "system",
+      intent = this.current,
+      scope = DEFAULT_SCOPE,
+      goalId,
+      revision,
+    } = {},
   ) {
-    const goal = this._current(scope);
-    if (!goal) return null;
+    const goal = this._guardedGoal({ scope, goalId, revision });
+    if (!goal || ["cancelled", "superseded", "completed"].includes(goal.status))
+      return null;
+    if (goal.pendingQuestion || goal.blockers.some((row) => !row.resolved)) {
+      void this.publish(
+        "goal.completion-blocked",
+        {
+          goalId: goal.id,
+          scope,
+          pendingQuestion: !!goal.pendingQuestion,
+          blockers: goal.blockers
+            .filter((row) => !row.resolved)
+            .map((row) => row.key),
+        },
+        { lane: "P1", source: "goal-ledger", goalId: goal.id, scope },
+      )?.catch?.(() => {});
+      return null;
+    }
     goal.status = "completed";
     goal.pausedAt = 0;
     goal.endedAt = this.clock();
@@ -582,8 +695,8 @@ class HarnessBus {
       .filter(Boolean)
       .map(goalSummary);
   }
-  setGoalPlan(plan, { goalId, intent, scope = DEFAULT_SCOPE } = {}) {
-    const goal = this._scopedGoal(goalId, scope);
+  setGoalPlan(plan, { goalId, revision, intent, scope = DEFAULT_SCOPE } = {}) {
+    const goal = this._guardedGoal({ goalId, revision, scope });
     if (!goal || !plan) return null;
     const value =
       typeof plan === "string"
@@ -629,9 +742,9 @@ class HarnessBus {
   }
   rememberGoal(
     value,
-    { goalId, kind = "note", intent, scope = DEFAULT_SCOPE } = {},
+    { goalId, revision, kind = "note", intent, scope = DEFAULT_SCOPE } = {},
   ) {
-    const goal = this._scopedGoal(goalId, scope);
+    const goal = this._guardedGoal({ goalId, revision, scope });
     const text = clean(value, 500);
     if (!goal || !text) return null;
     const rows = kind === "constraint" ? goal.constraints : goal.notes;
@@ -653,10 +766,10 @@ class HarnessBus {
   }
   setGoalQuestion(
     question,
-    { goalId, intent = this.current, scope = DEFAULT_SCOPE } = {},
+    { goalId, revision, intent = this.current, scope = DEFAULT_SCOPE } = {},
   ) {
-    const goal = this._scopedGoal(goalId, scope);
-    const text = clean(question?.text ?? question, 500);
+    const goal = this._guardedGoal({ goalId, revision, scope });
+    const text = clean(question?.text ?? question?.question ?? question, 500);
     if (!goal || !text) return null;
     const options = Array.isArray(question?.options)
       ? question.options
@@ -690,10 +803,11 @@ class HarnessBus {
   }
   clearGoalQuestion({
     goalId,
+    revision,
     intent = this.current,
     scope = DEFAULT_SCOPE,
   } = {}) {
-    const goal = this._scopedGoal(goalId, scope);
+    const goal = this._guardedGoal({ goalId, revision, scope });
     if (!goal || !goal.pendingQuestion) return null;
     goal.pendingQuestion = null;
     goal.updatedAt = this.clock();

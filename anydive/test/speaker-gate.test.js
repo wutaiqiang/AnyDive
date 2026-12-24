@@ -65,7 +65,7 @@ test("speaker gate matches enrolled guest profiles and returns their identity", 
   gate.clear();
 });
 
-test("short or quiet audio never blocks the owner", async () => {
+test("insufficient or quiet audio stays unknown rather than asserting owner identity", async () => {
   const gate = new SpeakerGate({
     model: { embedWindowed: async () => new Float32Array([1, 0]) },
     template: () => [1, 0],
@@ -75,6 +75,94 @@ test("short or quiet audio never blocks the owner", async () => {
   gate.clear();
   gate.push(new Float32Array(24000 * 1.2));
   assert.equal((await gate.verdict()).reason, "quiet");
+});
+
+test("onset retains current pre-roll but drops old identity and admits a verified short command", async () => {
+  const gate = new SpeakerGate({
+    model: { embedWindowed: async () => new Float32Array([1, 0]) },
+    template: [1, 0],
+  });
+  gate.push(loud(2));
+  assert.equal((await gate.verdict()).owner, true);
+  gate.beginUtterance(300);
+  assert.equal(gate.sync().known, false);
+  assert.equal(gate.durationSec(), 0.3);
+  gate.push(loud(0.25));
+  const verdict = await gate.verdict();
+  assert.equal(verdict.known, true);
+  assert.equal(verdict.owner, true);
+});
+
+test("new subsecond admission does not loosen the owner similarity threshold", async () => {
+  const gate = new SpeakerGate({
+    model: { embedWindowed: async () => new Float32Array([0.3, 0.9539]) },
+    template: [1, 0],
+  });
+  gate.push(loud(0.6));
+  assert.equal((await gate.verdict()).owner, false);
+});
+
+test("an enrolled guest's stronger match beats a weak short-clip owner match", async () => {
+  const gate = new SpeakerGate({
+    model: { embedWindowed: async () => new Float32Array([0.3, 0.9539]) },
+    template: [1, 0],
+    profiles: [{ id: "guest", name: "Guest", embedding: [0, 1] }],
+  });
+  gate.push(loud(1));
+  const verdict = await gate.verdict();
+  assert.equal(verdict.owner, false);
+  assert.equal(verdict.speakerId, "guest");
+});
+
+test("a cached quiet/short result is retried once actual speech arrives", async () => {
+  const gate = new SpeakerGate({
+    model: { embedWindowed: async () => new Float32Array([1, 0]) },
+    template: [1, 0],
+  });
+  gate.push(new Float32Array(24000));
+  assert.equal((await gate.verdict()).reason, "quiet");
+  gate.push(loud(0.6));
+  assert.equal((await gate.verdict()).owner, true);
+});
+
+test("the voiceprint cache refreshes after the ring reaches capacity", async () => {
+  let calls = 0;
+  const gate = new SpeakerGate({
+    model: {
+      embedWindowed: async () => {
+        calls++;
+        return new Float32Array([1, 0]);
+      },
+    },
+    template: [1, 0],
+  });
+  gate.push(loud(3));
+  await gate.verdict();
+  gate.push(loud(0.6));
+  await gate.verdict();
+  await gate.pending;
+  assert.equal(calls, 2);
+});
+
+test("a verdict completing after a new onset cannot overwrite its identity", async () => {
+  const entered = Promise.withResolvers();
+  const delayed = Promise.withResolvers();
+  const gate = new SpeakerGate({
+    model: {
+      embedWindowed: async () => {
+        entered.resolve();
+        return delayed.promise;
+      },
+    },
+    template: [1, 0],
+  });
+  gate.push(loud(1));
+  const pending = gate.verdict();
+  await entered.promise;
+  gate.beginUtterance(0);
+  delayed.resolve(new Float32Array([1, 0]));
+  assert.equal((await pending).reason, "stale");
+  assert.equal(gate.sync().known, false);
 });
 
 test("warm evaluation during partial captions avoids extra final latency", async () => {

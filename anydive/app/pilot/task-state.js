@@ -338,14 +338,15 @@ class TaskState {
     this.screenChanged = changed;
     // An app open/switch only counts as achieved once the frontmost app
     // matches the goal target. Until then keep a repair hint so the planner
-    // closes or leaves the wrong app and resumes the goal.
+    // restores the intended focus without closing user-owned work.
     if (this.openDispatched && app) {
       const expectation = this.expectations.find((e) => e.kind === "open");
-      if (expectation && appMatch(this.intent.target, app) !== false) {
+      const match = appMatch(this.intent.target, app);
+      if (expectation && match === true) {
         expectation.done = true;
         this.openDispatched = false;
         this.repair = null;
-      } else if (expectation) {
+      } else if (expectation && match === false) {
         expectation.done = false;
         this.repair = { expected: this.intent.target, actual: app };
       }
@@ -388,11 +389,18 @@ class TaskState {
   // Called after a batch was dispatched: refuse to mark a simple app goal
   // complete when a different app is frontmost. The caller replans with
   // repairHintText() instead of reporting success.
+  foregroundMatches(app) {
+    return (
+      this.intent.kind === "open" &&
+      !this.intent.url &&
+      appMatch(this.intent.target, app) === true
+    );
+  }
   verifyOpen(app) {
     if (this.intent.kind !== "open" || this.intent.url) return null;
     const expectation = this.expectations.find((e) => e.kind === "open");
-    if (!expectation?.done || !app) return null;
-    if (appMatch(this.intent.target, app) !== false) {
+    if (!expectation?.done || !app) return this.repair;
+    if (this.foregroundMatches(app)) {
       this.repair = null;
       return null;
     }
@@ -406,7 +414,8 @@ class TaskState {
     const { expected, actual } = this.repair;
     return (
       `The goal is to open ${expected}, but ${actual} is frontmost. ` +
-      `If ${actual} was opened by mistake, close or leave it first (close the extra tab or window, press esc, or switch back), verify, then continue toward ${expected}. ` +
+      `Restore the intended foreground with switch ${expected}, then inspect. Only close an extra tab/window or undo an edit if the action receipt proves the agent created that specific reversible effect; never close user-owned work or blindly send undo. ` +
+      `A sent message or payment is not rolled back by switching apps; report it and ask about supported recovery. ` +
       `Do not report the goal complete until ${expected} is frontmost.`
     );
   }
@@ -645,10 +654,17 @@ class TaskState {
     return this.completion();
   }
   completion() {
-    if (this.achieved) return { achieved: this.achieved };
-    if (!this.expectations.length) return null;
-    if (!this.expectations.every((expectation) => expectation.done))
+    // Verification can revoke a dispatch-based completion (e.g. wrong app).
+    // Never let the cached result survive a failed expectation on the next frame.
+    if (
+      !this.expectations.length ||
+      this.repair ||
+      !this.expectations.every((expectation) => expectation.done)
+    ) {
+      this.achieved = null;
       return null;
+    }
+    if (this.achieved) return { achieved: this.achieved };
     const first = this.expectations[0];
     this.achieved =
       first.kind === "open" || first.kind === "open-url"
