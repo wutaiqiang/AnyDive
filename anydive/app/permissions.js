@@ -21,6 +21,7 @@ function permissions(
   if (platform === "darwin") {
     const mic = system.getMediaAccessStatus("microphone");
     const screen = system.getMediaAccessStatus("screen");
+    const camera = system.getMediaAccessStatus("camera");
     return {
       input: system.isTrustedAccessibilityClient(false) ? "ready" : "allow",
       screen:
@@ -37,6 +38,14 @@ function permissions(
           : mic === "denied"
             ? "settings"
             : mic === "restricted"
+              ? "restricted"
+              : "allow",
+      camera:
+        camera === "granted"
+          ? "ready"
+          : camera === "denied"
+            ? "settings"
+            : camera === "restricted"
               ? "restricted"
               : "allow",
       detail: "Allow Accessibility to click and type.",
@@ -80,6 +89,20 @@ async function requestMicrophone(system, openSettings) {
     "Turn on AnyDive in System Settings → Privacy & Security → Microphone. Then quit and reopen AnyDive.",
   );
 }
+async function requestCamera(system, openSettings) {
+  const status = system.getMediaAccessStatus("camera");
+  if (status === "granted") return;
+  if (status === "restricted")
+    throw Error("Camera access is restricted by this Mac’s policy.");
+  if (status !== "denied" && (await system.askForMediaAccess("camera"))) return;
+  if (status === "denied" && openSettings)
+    await openSettings(
+      "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera",
+    );
+  throw Error(
+    "Turn on AnyDive in System Settings → Privacy & Security → Camera. Then quit and reopen AnyDive.",
+  );
+}
 async function requestMacDesktop(action, system, requestScreen, openSettings) {
   const input = action === "input" || action === "desktop";
   const screen = action === "screen" || action === "desktop";
@@ -104,4 +127,9 @@ async function requestMacDesktop(action, system, requestScreen, openSettings) {
     );
   }
 }
-module.exports = { permissions, requestMicrophone, requestMacDesktop };
+module.exports = {
+  permissions,
+  requestMicrophone,
+  requestCamera,
+  requestMacDesktop,
+};

@@ -235,6 +235,243 @@ i:last-child {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+#callPanel {
+  margin: 0 14px;
+  border-top: 1px solid var(--line);
+  padding: 8px 0 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  animation: callPanelIn 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  will-change: transform, opacity;
+}
+#callPanel.closing {
+  animation: callPanelOut 170ms ease-in forwards;
+  pointer-events: none;
+}
+#callStage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  max-height: 220px;
+  border-radius: 14px;
+  overflow: hidden;
+  background: light-dark(#10151f, #05070b);
+  display: grid;
+  place-items: center;
+  transition: box-shadow 200ms ease;
+}
+#callStage.live {
+  animation: callGlow 2.4s ease-in-out infinite;
+}
+#cameraVideo {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #000;
+  transform: scaleX(-1);
+}
+#callStage.live #cameraVideo {
+  animation: callStageIn 300ms ease-out;
+}
+#callStageEmpty {
+  position: absolute;
+  color: #b9c4d6;
+  font-size: 13px;
+  pointer-events: none;
+  transition: opacity 200ms ease;
+}
+#callStage.live #callStageEmpty {
+  opacity: 0;
+}
+#callBadge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #10151fcc;
+  color: #eef4ff;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  backdrop-filter: blur(6px);
+}
+#callBadge i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #5eead4;
+  animation: callDot 1.5s ease-in-out infinite;
+}
+#callStage:not(.live) #callBadge i {
+  background: #9aa7bd;
+  animation: none;
+  opacity: 0.6;
+}
+#callStage.voice #callBadge i {
+  background: #5eead4;
+  animation: callDot 1.5s ease-in-out infinite;
+  opacity: 1;
+}
+#callStatus {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #10151fcc;
+  color: #e8f0ff;
+  font-size: 11px;
+  backdrop-filter: blur(6px);
+}
+#callStatus.muted {
+  color: #a9b4c7;
+}
+#callWave {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 12px;
+}
+#callWave i {
+  --k: 1;
+  width: 2px;
+  height: 12px;
+  border-radius: 1px;
+  background: currentColor;
+  transform-origin: bottom;
+  transform: scaleY(calc(0.2 + var(--level, 0) * var(--k) * 0.9));
+  transition: transform 90ms linear;
+}
+#callWave i:nth-child(1) {
+  --k: 0.7;
+}
+#callWave i:nth-child(2) {
+  --k: 1;
+}
+#callWave i:nth-child(3) {
+  --k: 0.85;
+}
+#callWave i:nth-child(4) {
+  --k: 0.6;
+}
+#callControls {
+  display: flex;
+  gap: 8px;
+}
+#callControls button {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 38px;
+  border-radius: 12px;
+  background: light-dark(#eef3fb, #202838);
+  color: var(--ink);
+  font-size: 13px;
+  transition:
+    transform 120ms ease,
+    background 150ms ease,
+    color 150ms ease;
+}
+#callControls button:active {
+  transform: scale(0.96);
+}
+#callControls button svg {
+  width: 18px;
+  height: 18px;
+}
+#callControls button[aria-pressed="true"] {
+  background: light-dark(#e6efff, #233856);
+  color: var(--blue);
+  animation: callControlPulse 2s ease-in-out infinite;
+}
+#callControls #callEnd {
+  background: light-dark(#fee8e8, #3b1d22);
+  color: light-dark(#b42318, #ff8a80);
+}
+#command #callButton[aria-pressed="true"] {
+  background: light-dark(#e6efff, #233856);
+  color: var(--blue);
+  animation: callControlPulse 2.2s ease-in-out infinite;
+}
+@keyframes callPanelIn {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes callPanelOut {
+  to {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.98);
+  }
+}
+@keyframes callStageIn {
+  from {
+    opacity: 0.35;
+    transform: scale(1.03);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@keyframes callGlow {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 0 #4a90ff55,
+      inset 0 0 0 1px #4a90ff59;
+  }
+  50% {
+    box-shadow:
+      0 0 0 6px #4a90ff00,
+      inset 0 0 0 1px #4a90ff99;
+  }
+}
+@keyframes callDot {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(0.72);
+  }
+}
+@keyframes callControlPulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 #4a90ff47;
+  }
+  50% {
+    box-shadow: 0 0 0 4px #4a90ff00;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #callPanel,
+  #callPanel.closing,
+  #callStage.live,
+  #callStage.live #cameraVideo,
+  #callBadge i,
+  #callControls button[aria-pressed="true"],
+  #command #callButton[aria-pressed="true"] {
+    animation: none !important;
+  }
+}
 #command #captionTranslate[aria-pressed="true"] {
   background: light-dark(#e6efff, #233856);
   color: var(--blue);

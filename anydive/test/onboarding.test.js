@@ -314,11 +314,16 @@ test("Mac builds include microphone usage text and an audio-input entitlement fo
   const { join } = require("node:path");
   const { mac } = require("../package.json").build;
   assert.ok(mac.extendInfo.NSMicrophoneUsageDescription);
+  assert.ok(mac.extendInfo.NSCameraUsageDescription);
   for (const file of [mac.entitlements, mac.entitlementsInherit]) {
     const plist = readFileSync(join(__dirname, "..", file), "utf8");
     assert.match(
       plist,
       /<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\s*\/>/,
+    );
+    assert.match(
+      plist,
+      /<key>com\.apple\.security\.device\.camera<\/key>\s*<true\s*\/>/,
     );
   }
 });

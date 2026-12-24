@@ -1,6 +1,10 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { permissions, requestMacDesktop } = require("../app/permissions");
+const {
+  permissions,
+  requestMacDesktop,
+  requestCamera,
+} = require("../app/permissions");
 
 function device(input = false, screen = "not-determined") {
   const events = [];
@@ -72,4 +76,32 @@ test("permission checks reflect revocation without requesting consent", () => {
   assert.equal(read().screen, "settings");
   screen = "restricted";
   assert.equal(read().screen, "restricted");
+});
+
+test("mac camera permission maps TCC states and requests consent once", async () => {
+  const camera = (state) =>
+    permissions("darwin", {
+      isTrustedAccessibilityClient: () => true,
+      getMediaAccessStatus: (name) => (name === "camera" ? state : "granted"),
+    }).camera;
+  assert.equal(camera("granted"), "ready");
+  assert.equal(camera("denied"), "settings");
+  assert.equal(camera("restricted"), "restricted");
+  assert.equal(camera("not-determined"), "allow");
+
+  let status = "not-determined",
+    asked = 0;
+  const system = {
+    getMediaAccessStatus: () => status,
+    askForMediaAccess: async (type) => {
+      assert.equal(type, "camera");
+      asked++;
+      status = "granted";
+      return true;
+    },
+  };
+  await requestCamera(system, assert.fail);
+  assert.equal(asked, 1);
+  await requestCamera(system, assert.fail);
+  assert.equal(asked, 1);
 });

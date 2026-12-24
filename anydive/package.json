@@ -38,7 +38,8 @@
       "extendInfo": {
         "NSMicrophoneUsageDescription": "AnyDive listens while voice control is active.",
         "NSSpeechRecognitionUsageDescription": "AnyDive uses Apple Speech for live captions and spoken commands while voice control is active.",
-        "NSAudioCaptureUsageDescription": "AnyDive reads the audio this computer plays so playback is not mistaken for your voice and live captions can follow it."
+        "NSAudioCaptureUsageDescription": "AnyDive reads the audio this computer plays so playback is not mistaken for your voice and live captions can follow it.",
+        "NSCameraUsageDescription": "AnyDive uses the camera as the visual input during a call."
       },
       "files": [
         "app/**",

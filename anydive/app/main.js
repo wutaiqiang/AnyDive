@@ -132,6 +132,7 @@ const {
 const {
   permissions,
   requestMicrophone,
+  requestCamera,
   requestMacDesktop,
 } = require("./permissions");
 const { compact, BarBounds } = require("./bar-bounds");
@@ -230,6 +231,7 @@ async function account(login) {
 if (process.platform !== "win32")
   ipcMain.handle("account", (_, login) => account(login));
 const { Capture } = require("./pilot/capture");
+const { CameraCapture } = require("./pilot/camera-capture");
 const { LiveCaptions } = require("./live-captions");
 const { CaptionSpeechQueue } = require("./caption-speech");
 const { SystemSpeechGate } = require("./system-speech");
@@ -418,6 +420,12 @@ let captions = null,
   taskStartedAt = 0,
   systemAudio = null,
   screenCaptureInstance = null,
+  cameraCaptureInstance = null,
+  callMode = false,
+  cameraOn = false,
+  allowOthers = false,
+  callForcedSpeak = false,
+  speakBeforeCall = false,
   lastMediaAt = 0,
   systemAudioProbe = { frames: 0, peak: 0, logged: false };
 let systemAudioWatch = null;
@@ -1070,6 +1078,40 @@ const sharedCapture = () =>
     screen,
     capturer: desktopCapturer,
   }));
+const cameraCapture = () =>
+  (cameraCaptureInstance ??= new CameraCapture({ nativeImage }));
+const callState = () => ({
+  active: callMode,
+  camera: cameraOn,
+  voice: !!voice,
+  others: allowOthers,
+});
+// Call mode keeps the owner-only voiceprint gate by default. The call panel
+// can opt in to a third voice (for example a second person in front of the
+// camera); echo and playback filters still apply.
+const othersAllowed = () => callMode && allowOthers;
+const currentCapture = () =>
+  callMode
+    ? cameraCapture()
+    : scoped()
+      ? new WindowCapture(scope)
+      : sharedCapture();
+// pilotEnv is assembled with object spread, so keep one stable dispatcher whose
+// methods follow the active visual source when a call is toggled mid-voice.
+const captureBridge = {
+  get display() {
+    return currentCapture().display;
+  },
+  get index() {
+    return currentCapture().index;
+  },
+  select: (...args) => currentCapture().select(...args),
+  fence: (...args) => currentCapture().fence(...args),
+  stop: (...args) => currentCapture().stop(...args),
+  image: (...args) => currentCapture().image(...args),
+  snapshot: (...args) => currentCapture().snapshot(...args),
+  frame: (...args) => currentCapture().frame(...args),
+};
 // One resident semantic reader per listening session. It samples only while
 // the owner is idle and the screen is not already being driven by a task, so
 // it can warm the digest before the next instruction without competing with
@@ -1090,6 +1132,7 @@ function screenSemanticReader() {
       !dictation?.group &&
       !live?.pilot?.run &&
       !live?.pilot?.previewTurn &&
+      !callMode &&
       permissionState().screen === "ready",
     grab: async (signal) => {
       const capture = sharedCapture();
@@ -1770,6 +1813,7 @@ async function ownerVerdict() {
   }
 }
 function ownerAllows() {
+  if (othersAllowed()) return true;
   const verdict = ownerGate().sync();
   return !(verdict.known && verdict.owner === false);
 }
@@ -1930,7 +1974,9 @@ const visionEnabled = () => {
   const recipient = visionProvider();
   return !!recipient && (windows || config.autoVisionProvider === recipient);
 };
-const visualInput = () => windows || scoped() || visionEnabled();
+// A call keeps the vision pipeline alive even when screen sharing is off:
+// its visual source is the camera (or a voice-only conversation).
+const visualInput = () => windows || scoped() || callMode || visionEnabled();
 const autonomous = () => pointerMode(config.pointerMode) === "autonomous";
 // Unlike epoch (explicit cancellation), a new display revision only invalidates
 // the coordinates of a frame. The next model turn keeps the original task.
@@ -1938,7 +1984,7 @@ let displayRevision = 0;
 const usingPilot = () =>
   supportsPilot &&
   (provider() === "custom" || (supportsPilot && provider() === "deepseek")) &&
-  visionEnabled();
+  (callMode || visionEnabled());
 function visionSettings() {
   const enabled = windows || visionEnabled();
   return {
@@ -2145,6 +2191,7 @@ ipcMain.handle("replyAudio", (event, enabled) => {
   checkBarSender(event);
   if (!replyControl() || typeof enabled !== "boolean")
     throw Error("Unavailable");
+  if (callMode) callForcedSpeak = false;
   return setSpeakReplies(enabled);
 });
 let startupAccess = mac && process.argv.includes("--request-desktop-access");
@@ -2207,6 +2254,7 @@ function settings() {
       upload: diagnosticUpload?.status() || { enabled: false },
     },
     showTaskStatus: config.showTaskStatus !== false,
+    call: callState(),
     appleSpeech: mac && config.appleSpeech === true,
     appleOnline: mac && config.appleOnline === true,
     appleLocale: config.appleLocale || "auto",
@@ -2352,9 +2400,124 @@ ipcMain.handle("permissions", async (event, action) => {
   }
   if (action === "mic" && mac)
     await requestMicrophone(systemPreferences, openMicrophone);
+  if (action === "camera" && mac)
+    await requestCamera(systemPreferences, (url) => shell.openExternal(url));
   if (action === "help" && linux) openGuide("linux.md");
   diagnose("permissions", { ...permissionState(), action: action || "poll" });
   return permissionState();
+});
+async function setCall(next = {}) {
+  if (typeof next !== "object" || next === null || Array.isArray(next))
+    throw Error("Invalid call request.");
+  const wantsActive = typeof next.active === "boolean" ? next.active : callMode;
+  if (wantsActive && !callMode && (busy || reviewing()))
+    throw Error("Finish the current task before starting a call.");
+  const wantsCamera =
+    wantsActive &&
+    (typeof next.camera === "boolean"
+      ? next.camera
+      : callMode
+        ? cameraOn
+        : false);
+  if (wantsCamera && !cameraOn && mac) {
+    try {
+      await requestCamera(systemPreferences, (url) => shell.openExternal(url));
+    } catch (error) {
+      diagnose("call", { state: "camera-denied", stage: "call" });
+      throw error;
+    }
+  }
+  if (typeof next.active === "boolean" && next.active !== callMode) {
+    if (next.active) {
+      // A client that was created for plain desktop text without the pilot
+      // pipeline cannot answer a call; recycle it so the next voice connect
+      // picks the camera-aware client.
+      if (
+        live &&
+        !live.pilot &&
+        supportsPilot &&
+        ["custom", "deepseek"].includes(provider())
+      )
+        stop();
+      callMode = true;
+      cameraOn = false;
+      allowOthers = false;
+      cameraCapture().setEnabled(false);
+      // A call is meant to be heard. Restore the previous choice on hang-up.
+      speakBeforeCall = config.speakReplies === true;
+      callForcedSpeak = !speakBeforeCall;
+      if (callForcedSpeak) setSpeakReplies(true);
+      displayRevision++;
+      screenSemantic?.stop();
+      live?.pilot?.abortPreview?.();
+      if (live?.pilot && !live.pilot.listening) {
+        try {
+          live.pilot.listen();
+        } catch {}
+      }
+      visibility?.restore();
+      if (bar && !bar.isDestroyed() && !bar.isVisible()) show();
+      diagnose("call", { state: "started", stage: "call" });
+    } else {
+      callMode = false;
+      cameraOn = false;
+      allowOthers = false;
+      cameraCapture().setEnabled(false);
+      displayRevision++;
+      live?.pilot?.abortPreview?.();
+      if (live?.pilot?.run) live.interrupt();
+      live?.pilot?.endCall?.();
+      if (callForcedSpeak) {
+        callForcedSpeak = false;
+        setSpeakReplies(speakBeforeCall === true);
+      }
+      if (voice || dictation) stop();
+      diagnose("call", { state: "ended", stage: "call" });
+    }
+  }
+  if (
+    callMode &&
+    typeof next.camera === "boolean" &&
+    next.camera !== cameraOn
+  ) {
+    cameraOn = next.camera;
+    cameraCapture().setEnabled(cameraOn);
+    cameraCapture().clear();
+    displayRevision++;
+    diagnose("call", {
+      state: cameraOn ? "camera-on" : "camera-off",
+      stage: "call",
+    });
+  }
+  if (
+    callMode &&
+    typeof next.others === "boolean" &&
+    next.others !== allowOthers
+  ) {
+    allowOthers = next.others;
+    diagnose("call", {
+      state: allowOthers ? "others-on" : "others-off",
+      stage: "call",
+    });
+  }
+  ui("call", callState());
+  return callState();
+}
+ipcMain.handle("call", async (event, next = {}) => {
+  checkBarSender(event);
+  return setCall(next);
+});
+ipcMain.on("cameraFrame", (event, dataUrl) => {
+  if (
+    !bar ||
+    bar.isDestroyed() ||
+    event.sender !== bar.webContents ||
+    event.senderFrame !== bar.webContents.mainFrame ||
+    !callMode ||
+    !cameraOn
+  )
+    return;
+  cameraCapture().push(dataUrl);
 });
 ipcMain.handle("openDictationSettings", async (event) => {
   checkBar(event);
@@ -2519,6 +2682,11 @@ function pauseWindowsTask(message) {
   return true;
 }
 function hideBar() {
+  if (callMode) {
+    void setCall({ active: false });
+    if (!bar.isDestroyed()) bar.hide();
+    return;
+  }
   if (!windows) stop();
   else if (voice) stop("", true);
   else if (!live?.pilot && !suspended) stop();
@@ -2532,6 +2700,10 @@ function hideBar() {
 function watchEscape() {
   if (!globalShortcut.isRegistered("Escape"))
     globalShortcut.register("Escape", () => {
+      if (callMode) {
+        void setCall({ active: false });
+        return;
+      }
       const now = Date.now();
       if (now - escapeTime < 1000) {
         stop();
@@ -2610,6 +2782,7 @@ function stop(message = "", settings = false) {
   tray?.setToolTip(appTitle);
   globalShortcut.unregister("Escape");
   ui("reset");
+  if (callMode) ui("call", callState());
   if (windows) ui("resumable", !!suspended?.pending);
   if (suspended?.pending) {
     message = tr("Paused · Resume or add instructions");
@@ -2821,6 +2994,12 @@ let requestId = 0;
 const requests = new Map();
 ipcMain.on("result", (_, id, value, error) => requests.get(id)?.(value, error));
 async function media(kind, arg) {
+  if (callMode && kind === "frame") {
+    const capture = cameraCapture();
+    if (!cameraOn) return "";
+    const shot = await capture.image(null, AbortSignal.timeout(3000));
+    return shot.url || "";
+  }
   if (scoped()) {
     if (kind !== "frame") throw Error("Unavailable in window mode.");
     const image = await scope.image();
@@ -3105,9 +3284,7 @@ async function switchProgram(name) {
     scheduleWebPrewarm();
     return;
   }
-  throw new Reobserve(
-    spotlightError?.message || "Could not open " + name,
-  );
+  throw new Reobserve(spotlightError?.message || "Could not open " + name);
 }
 // Restore keyboard focus without clicking content. A click on a video toggles
 // playback and a click on a link navigates, so focus recovery goes through
@@ -3200,6 +3377,7 @@ async function act(
   metrics,
   revision,
 ) {
+  if (callMode) throw Error("Call conversation cannot operate the desktop.");
   if (executing === epoch || reviewing())
     throw Error("Paused · Another action is pending.");
   if (windows) {
@@ -3678,9 +3856,11 @@ function pilotEnvironment(prepare) {
     // Keep a hash-keyed snapshot of each captured screen. Warm/idle captures
     // also run OCR in the background so a fast path can match labels without
     // paying a fresh capture and model round trip.
-    app: () => activeAppName(),
+    app: () => (callMode ? (cameraOn ? "Camera" : "Call") : activeAppName()),
+    call: () => callMode,
+    camera: () => cameraOn,
     screen(frame, image, description = {}) {
-      if (!image) return;
+      if (callMode || !image) return;
       const app = description.app || activeAppName();
       screenDigest.update(image, app ? { ...description, app } : description, {
         visualCenters: description.visualCenters,
@@ -3692,10 +3872,12 @@ function pilotEnvironment(prepare) {
       scheduleWebPrewarm();
     },
     screenDigest: () => {
+      if (callMode) return null;
       const digest = screenDigest.get();
       return digest?.analyzed ? digest : null;
     },
     localPreselect: (text) => {
+      if (callMode) return null;
       const digest = screenDigest.get();
       if (!digest?.analyzed) return null;
       return require("./harness/screen-fast-path").preselectTarget(
@@ -3704,12 +3886,14 @@ function pilotEnvironment(prepare) {
       );
     },
     screenSemantic: {
-      start: () => screenSemanticReader().start(),
+      start: () => {
+        if (!callMode) screenSemanticReader().start();
+      },
       stop: () => screenSemantic?.stop(),
       pause: () => screenSemantic?.pause(),
       resume: () => screenSemantic?.resume(),
     },
-    webDigest: () => currentWebPage(),
+    webDigest: () => (callMode ? null : currentWebPage()),
     ...(mac && {
       visualSession: true,
       focusApp: (name) => focusProgram(name),
@@ -3720,11 +3904,12 @@ function pilotEnvironment(prepare) {
       clearCheckpoint: () => journal?.forget(),
     }),
     displayRevision: () => displayRevision,
-    capture: scoped() ? new WindowCapture(scope) : sharedCapture(),
+    capture: captureBridge,
     preview: previewing,
     disarm,
     prefill: idlePlanning,
     canPrefill: () =>
+      !callMode &&
       voice &&
       !busy &&
       !questions.pending &&
@@ -3767,6 +3952,9 @@ function pilotEnvironment(prepare) {
       throw Error("Unsupported assistant control.");
     },
     async prepare() {
+      // A call uses the camera (or voice only); it must not park the bar or
+      // require screen recording permission.
+      if (callMode) return;
       if (mac && permissionState().screen !== "ready")
         throw Error("Allow screen recording for AnyDive in System Settings.");
       await prepare();
@@ -3900,7 +4088,7 @@ function connect(preparedKey) {
       tr("Add an OpenAI API key in Settings for voice and screen requests."),
     );
   const Client = {
-    deepseek: visionEnabled() ? DeepSeekVision : DeepSeek,
+    deepseek: visionEnabled() || callMode ? DeepSeekVision : DeepSeek,
     chatgpt: Subscription,
     api: Live,
     gemini: Gemini,
@@ -4957,6 +5145,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     const model = custom?.model || speech.speechModel;
     const canOpen = () =>
       mac &&
+      !callMode &&
       client === live &&
       voice &&
       !busy &&
@@ -5250,6 +5439,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         if (
           owner.known &&
           owner.owner === false &&
+          !othersAllowed() &&
           !mixed &&
           !(recentlyMixed && borderline)
         ) {
@@ -5461,16 +5651,21 @@ ipcMain.handle("voice", async (_, automatic = false) => {
   if (
     cloud &&
     client.pilot &&
-    (windows || permissionState().screen === "ready")
+    (windows || callMode || permissionState().screen === "ready")
   ) {
     try {
       client.pilot.listen();
     } catch {}
-    ensureSystemAudio();
-    ensureSystemSpeech();
+    // A call uses the camera and microphone; system-audio capture belongs to
+    // desktop screen mode.
+    if (!callMode) {
+      ensureSystemAudio();
+      ensureSystemSpeech();
+    }
   }
   voice = true;
   voiceTurnGate.reset();
+  if (callMode) ui("call", callState());
   diagnose("voice-ready", {
     stage: "voice",
     source: voiceSource,
@@ -5489,11 +5684,13 @@ ipcMain.handle("voice", async (_, automatic = false) => {
   status(tr("Listening…"));
   // Hands-free listening should not leave the controller bar on top of the
   // screen (or inside captured frames). The menu bar shows the state.
-  if (!captions && !questions.pending && !showingSettings) visibility?.park();
+  if (!callMode && !captions && !questions.pending && !showingSettings)
+    visibility?.park();
   const rate = cloud ? 24000 : client.rate || 24000;
   ownerGate(rate).reset();
   return {
     capture:
+      !callMode &&
       provider() !== "deepseek" &&
       !scoped() &&
       !driver.hypr &&
@@ -5565,6 +5762,67 @@ ipcMain.on("command", (event, input, id) => {
 });
 async function submit(input, voiceMetrics, earlyResult) {
   if (!input.trim()) return;
+  if (callMode) {
+    const command = input.trim();
+    if (
+      /^(?:挂断|结束通话|关闭电话|退出电话|结束电话|hang up|end call)[。.!！]?$/iu.test(
+        command,
+      )
+    ) {
+      await setCall({ active: false });
+      finish(tr("Call ended"));
+      return;
+    }
+    if (/^(?:关闭|关掉)摄像头[。.!！]?$/iu.test(command)) {
+      await setCall({ camera: false });
+      status(tr("Camera off"));
+      return;
+    }
+    if (/^(?:打开|开启)摄像头[。.!！]?$/iu.test(command)) {
+      try {
+        await setCall({ camera: true });
+        status(tr("Camera on"));
+      } catch (error) {
+        finish(tr(redact(error.message)));
+      }
+      return;
+    }
+    if (
+      /^(?:(?:关闭|关掉|停止)(?:语音|通话语音)|静音)[。.!！]?$/iu.test(command)
+    ) {
+      if (voice || dictation) stop(tr("Voice off"));
+      return;
+    }
+    if (/^(?:打开|开启)(?:语音|通话语音)[。.!！]?$/iu.test(command)) {
+      ui("callVoice", true);
+      return;
+    }
+    if (
+      /^(?:接入|允许)(?:第三者|第三方|其他人)(?:语音|说话)?[。.!！]?$/iu.test(
+        command,
+      )
+    ) {
+      await setCall({ others: true });
+      status(tr("Other voices on"));
+      return;
+    }
+    if (
+      /^(?:只|仅)(?:识别|接收|听)?(?:我|本人)(?:的)?语音[。.!！]?$/iu.test(
+        command,
+      )
+    ) {
+      await setCall({ others: false });
+      status(tr("Only my voice"));
+      return;
+    }
+    if (/^(?:停|暂停|别说了|安静|stop|pause)[。.!！]?$/iu.test(command)) {
+      if (replySpeaking || replyStream || speechTurn.speaking) {
+        cancelReplyStream();
+        speechTurn.stop();
+        return;
+      }
+    }
+  }
   harness.intent(input, { source: voiceMetrics ? "voice" : "text" });
   const spoken = speechCommand(input);
   if (spoken) {
@@ -5599,7 +5857,11 @@ async function submit(input, voiceMetrics, earlyResult) {
   taskStartedAt = submitted;
   const visual = visualInput();
   let saved;
-  if (mac && /^(恢复上次任务|resume last task)[。.!！]?$/i.test(input.trim())) {
+  if (
+    !callMode &&
+    mac &&
+    /^(恢复上次任务|resume last task)[。.!！]?$/i.test(input.trim())
+  ) {
     if (busy || !usingPilot() || previewing() || !journal)
       return status(tr("No task is paused."));
     if (!live?.pilot?.pending) {
@@ -5615,10 +5877,12 @@ async function submit(input, voiceMetrics, earlyResult) {
   // still fast-path while vision is on. Only Windows visual tasks keep the
   // planner in charge of navigation.
   const local =
-    (!visual || mac) && shortcuts.match(input, config.language);
-  const step =
-    local || (visual && systemMedia(input, process.platform)) || null;
-  const target = !visual && !step && pointTarget(input, config.language);
+    !callMode && (!visual || mac) && shortcuts.match(input, config.language);
+  const step = callMode
+    ? null
+    : local || (visual && systemMedia(input, process.platform)) || null;
+  const target =
+    !callMode && !visual && !step && pointTarget(input, config.language);
   diagnose("task", {
     stage: "model",
     state: "started",
@@ -5626,6 +5890,7 @@ async function submit(input, voiceMetrics, earlyResult) {
     model: modelSettings(config)[provider()],
     visual,
     preview: previewing(),
+    ...(callMode && { call: true, camera: cameraOn }),
     ...(step && { fastPath: "shortcut" }),
     ...(target && { fastPath: "point" }),
   });
@@ -5637,7 +5902,7 @@ async function submit(input, voiceMetrics, earlyResult) {
   if (live?.pilot && !busy && !live.pilot.run) cancel();
   else if (live) live.interrupt({ preserveSpeech: !!voiceMetrics });
   else cancel();
-  driver.beginKeyboardWatch?.();
+  if (!callMode) driver.beginKeyboardWatch?.();
   watchEscape();
   clearTimeout(idleTimer);
   const token = epoch;
@@ -5666,7 +5931,11 @@ async function submit(input, voiceMetrics, earlyResult) {
       checkScope();
       if (voiceMetrics) scope.check();
       else if (!usingPilot()) await activateScope(token);
-    } else if (token === epoch && !(windows && usingPilot() && !voiceMetrics))
+    } else if (
+      token === epoch &&
+      !callMode &&
+      !(windows && usingPilot() && !voiceMetrics)
+    )
       await release();
     if (token !== epoch) return;
     if (step) {
@@ -5780,6 +6049,9 @@ function cleanup() {
   live?.close();
   live = null;
   screenSemantic?.stop();
+  callMode = false;
+  cameraOn = false;
+  cameraCaptureInstance?.setEnabled(false);
   semanticAccessInstance?.close?.();
   stopCaptions();
   audioCaptions?.stop();
@@ -6124,6 +6396,9 @@ else
     visibility = new Visibility(bar, barFocused, (state) =>
       diagnose("ui", { state, stage: "main" }),
     );
+    // Keep the call panel and its live preview on screen while a call is on.
+    const park = visibility.park.bind(visibility);
+    visibility.park = (point) => (callMode ? false : park(point));
     bar.on("blur", () => {
       rememberFrontmost();
       // The frontmost application changes asynchronously on macOS.

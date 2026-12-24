@@ -22,6 +22,7 @@ function applyLanguage(settings) {
       ? "“" + entry.examples[0] + "”"
       : tr(defaultPrompt);
   refresh();
+  if (settings.call?.active) void applyCall(settings.call);
 }
 let voice = false,
   busy = false,
@@ -30,9 +31,18 @@ let voice = false,
   recorder,
   display,
   opening,
+  callOn = false,
+  cameraOn = false,
+  callOthers = false,
+  cameraStream = null,
+  cameraOpening = null,
+  cameraTimer = 0,
+  cameraVersion = 0,
+  cameraStartedVoice = false,
   version = 0;
 const video = document.createElement("video");
 video.muted = true;
+const cameraCanvas = document.createElement("canvas");
 const panel = document.querySelector("main");
 function resizeBar() {
   const style = getComputedStyle(panel);
@@ -187,7 +197,256 @@ $("taskStatus").onclick = async () => {
     button.disabled = false;
   }
 };
+function showCall() {
+  const button = $("callButton");
+  if (!button) return;
+  button.hidden = prefs?.platform !== "darwin";
+  if (button.hidden) return;
+  button.setAttribute("aria-pressed", String(callOn));
+  button.title = tr(callOn ? "End call" : "Call");
+  button.setAttribute("aria-label", button.title);
+  const panel = $("callPanel");
+  if (callOn) {
+    panel.hidden = false;
+    panel.classList.remove("closing");
+  } else if (!panel.classList.contains("closing")) {
+    panel.hidden = true;
+  }
+  $("callStage").classList.toggle("live", callOn && cameraOn && !!cameraStream);
+  $("callStage").classList.toggle("voice", callOn && voice);
+  if (!callOn) return;
+  const camera = $("callCamera");
+  camera.setAttribute("aria-pressed", String(cameraOn));
+  camera.title = tr(cameraOn ? "Turn camera off" : "Turn camera on");
+  camera.setAttribute("aria-label", camera.title);
+  const voiceButton = $("callVoice");
+  voiceButton.setAttribute("aria-pressed", String(voice));
+  voiceButton.title = tr(voice ? "Turn voice off" : "Turn voice on");
+  voiceButton.setAttribute("aria-label", voiceButton.title);
+  const othersButton = $("callOthers");
+  othersButton.setAttribute("aria-pressed", String(callOthers));
+  othersButton.title = tr(callOthers ? "Only my voice" : "Allow other voices");
+  othersButton.setAttribute("aria-label", othersButton.title);
+  const statusText = $("callStatusText");
+  if (statusText) {
+    statusText.textContent = narrating
+      ? tr("Speaking")
+      : voice
+        ? tr("Listening")
+        : tr("Voice off");
+    $("callStatus").classList.toggle("muted", !voice);
+  }
+  if (!voice) $("callWave").style.setProperty("--level", "0");
+}
+function startCameraFrames() {
+  clearInterval(cameraTimer);
+  const send = () => {
+    const video = $("cameraVideo");
+    if (!cameraOn || !video || video.readyState < 2) return;
+    const w = video.videoWidth,
+      h = video.videoHeight;
+    if (!w || !h) return;
+    const scale = Math.min(1, 1280 / Math.max(w, h));
+    const width = Math.max(1, Math.round(w * scale));
+    const height = Math.max(1, Math.round(h * scale));
+    if (cameraCanvas.width !== width) cameraCanvas.width = width;
+    if (cameraCanvas.height !== height) cameraCanvas.height = height;
+    const context = cameraCanvas.getContext("2d");
+    if (!context) return;
+    context.drawImage(video, 0, 0, width, height);
+    try {
+      anydive.send("cameraFrame", cameraCanvas.toDataURL("image/jpeg", 0.8));
+    } catch {}
+  };
+  send();
+  cameraTimer = setInterval(send, 300);
+}
+function stopCameraStream() {
+  cameraVersion++;
+  clearInterval(cameraTimer);
+  cameraTimer = 0;
+  if (cameraStream) {
+    cameraStream.getTracks().forEach((track) => track.stop());
+    cameraStream = null;
+  }
+  const video = $("cameraVideo");
+  if (video) {
+    try {
+      video.pause();
+    } catch {}
+    video.srcObject = null;
+  }
+  cameraOn = false;
+  showCall();
+  refresh();
+}
+async function startCameraStream() {
+  if (cameraStream || cameraOpening) return cameraOpening;
+  cameraOn = true;
+  showCall();
+  refresh();
+  const v = cameraVersion;
+  cameraOpening = (async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          frameRate: { ideal: 24, max: 30 },
+        },
+        audio: false,
+      });
+      if (v !== cameraVersion || !callOn) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      cameraStream = stream;
+      const video = $("cameraVideo");
+      video.srcObject = stream;
+      await video.play().catch(() => {});
+      if (v !== cameraVersion || !callOn) {
+        stopCameraStream();
+        return;
+      }
+      stream.getVideoTracks()[0].onended = () => {
+        if (cameraStream === stream && callOn)
+          void anydive.invoke("call", { camera: false }).catch(() => {});
+      };
+      startCameraFrames();
+      showCall();
+    } catch (error) {
+      cameraStream = null;
+      cameraOn = false;
+      showCall();
+      refresh();
+      if (callOn)
+        await anydive.invoke("call", { camera: false }).catch(() => {});
+      fail(error);
+    } finally {
+      cameraOpening = null;
+    }
+  })();
+  return cameraOpening;
+}
+async function applyCall(state) {
+  const active = state?.active === true;
+  const camera = active && state?.camera === true;
+  const wasActive = callOn;
+  callOn = active;
+  callOthers = active && state?.others === true;
+  if (!active) {
+    cameraStartedVoice = false;
+    animateCallPanel(false);
+    stopCameraStream();
+    return;
+  }
+  animateCallPanel(true);
+  showCall();
+  refresh();
+  if (camera && !cameraStream && !cameraOpening) await startCameraStream();
+  else if (!camera && (cameraStream || cameraOpening)) stopCameraStream();
+  if (!wasActive && !voice && !state?.voice) {
+    try {
+      await startVoice();
+      cameraStartedVoice = true;
+    } catch {
+      status(tr("Camera ready · Type a question or check voice settings."));
+    }
+  }
+  showCall();
+  refresh();
+}
+let callCloseTimer = 0;
+function animateCallPanel(open) {
+  const panel = $("callPanel");
+  if (!panel) return;
+  clearTimeout(callCloseTimer);
+  if (open) {
+    panel.classList.remove("closing");
+    panel.hidden = false;
+    return;
+  }
+  if (panel.hidden) return;
+  panel.classList.add("closing");
+  callCloseTimer = setTimeout(() => {
+    panel.classList.remove("closing");
+    panel.hidden = true;
+  }, 170);
+}
+$("callButton").onclick = async () => {
+  const button = $("callButton");
+  button.disabled = true;
+  try {
+    if (callOn) {
+      animateCallPanel(false);
+      await anydive.invoke("call", { active: false });
+    } else {
+      await anydive.invoke("call", { active: true, camera: true });
+    }
+  } catch (error) {
+    if (callOn) $("callPanel").classList.remove("closing");
+    fail(error);
+  } finally {
+    button.disabled = false;
+    input.focus();
+  }
+};
+$("callCamera").onclick = async () => {
+  const button = $("callCamera");
+  button.disabled = true;
+  try {
+    await anydive.invoke("call", { camera: !cameraOn });
+  } catch (error) {
+    fail(error);
+  } finally {
+    button.disabled = false;
+  }
+};
+$("callOthers").onclick = async () => {
+  const button = $("callOthers");
+  button.disabled = true;
+  try {
+    await anydive.invoke("call", { others: !callOthers });
+  } catch (error) {
+    fail(error);
+  } finally {
+    button.disabled = false;
+    showCall();
+    refresh();
+  }
+};
+$("callVoice").onclick = async () => {
+  const button = $("callVoice");
+  button.disabled = true;
+  try {
+    if (voice) {
+      cameraStartedVoice = false;
+      anydive.send("stop");
+    } else {
+      try {
+        await startVoice();
+        cameraStartedVoice = true;
+      } catch (error) {
+        fail(error);
+      }
+    }
+  } finally {
+    button.disabled = false;
+    showCall();
+    refresh();
+  }
+};
+$("callEnd").onclick = async () => {
+  try {
+    animateCallPanel(false);
+    await anydive.invoke("call", { active: false });
+  } catch (error) {
+    $("callPanel").classList.remove("closing");
+    fail(error);
+  }
+};
 function refresh() {
+  showCall();
   showTaskStatus();
   showReplyMode();
   showCaptionTranslate();
@@ -469,6 +728,21 @@ async function media(kind, arg) {
 }
 anydive.on("ui", async (name, data) => {
   switch (name) {
+    case "call":
+      await applyCall(data);
+      break;
+    case "callVoice":
+      if (data && !voice) {
+        try {
+          await startVoice();
+          cameraStartedVoice = true;
+        } catch (error) {
+          fail(error);
+        }
+        showCall();
+        refresh();
+      }
+      break;
     case "taskStatus":
       if (prefs) {
         prefs.showTaskStatus = data;
@@ -523,6 +797,11 @@ anydive.on("ui", async (name, data) => {
       $("speechError").hidden = false;
       break;
     case "level":
+      if (callOn && $("callWave"))
+        $("callWave").style.setProperty(
+          "--level",
+          String(Math.max(0, Math.min(1, Number(data) || 0))),
+        );
       if (voice && !narrating && !waiting)
         $("state").textContent =
           tr("Listening") +
@@ -577,5 +856,9 @@ anydive.on("ui", async (name, data) => {
         anydive.send("result", data.id, null, e.message);
       }
   }
+});
+window.addEventListener("beforeunload", () => {
+  clearInterval(cameraTimer);
+  cameraStream?.getTracks().forEach((track) => track.stop());
 });
 input.focus();

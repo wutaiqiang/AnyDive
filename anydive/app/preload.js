@@ -31,6 +31,7 @@ contextBridge.exposeInMainWorld("anydive", {
         "audio",
         "command",
         "warm",
+        "cameraFrame",
       ].includes(name)
     )
       ipc.send(name, ...args);
@@ -59,6 +60,7 @@ contextBridge.exposeInMainWorld("anydive", {
         ...(process.platform === "darwin"
           ? [
               "captionTranslate",
+              "call",
               "voiceprintStatus",
               "voiceprintEnroll",
               "voiceprintReset",

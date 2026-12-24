@@ -555,6 +555,37 @@ const simplifiedChinese = {
   "Spoken replies": "语音回复",
   "Spoken replies on · Click to mute": "语音回复已开启 · 点击静音",
   "Spoken replies off · Click to unmute": "语音回复已关闭 · 点击开启",
+  Call: "通话",
+  "Call mode": "通话模式",
+  Conversation: "对话模式",
+  "End call": "结束通话",
+  "Call ended": "通话已结束",
+  Camera: "摄像头",
+  "Camera off": "摄像头已关闭",
+  "Camera on": "摄像头已开启",
+  "Turn camera off": "关闭摄像头",
+  "Turn camera on": "打开摄像头",
+  Voice: "语音",
+  "Voice off": "语音已关闭",
+  "Turn voice off": "关闭语音",
+  "Turn voice on": "打开语音",
+  Others: "第三者",
+  "Allow other voices": "允许第三者说话",
+  "Only my voice": "仅识别我的声音",
+  "Other voices on": "已接入第三者语音",
+  End: "挂断",
+  "Camera ready · Type a question or check voice settings.":
+    "摄像头已就绪 · 可以打字提问，或检查语音设置",
+  "Finish the current task before starting a call.":
+    "请先完成当前任务，再开始通话。",
+  "Camera access is restricted by this Mac’s policy.":
+    "此 Mac 的策略限制了摄像头访问。",
+  "Turn on AnyDive in System Settings → Privacy & Security → Camera. Then quit and reopen AnyDive.":
+    "请在 系统设置 → 隐私与安全性 → 摄像头 中打开 AnyDive，然后退出并重新打开。",
+  "Use the camera as the visual input during a call.":
+    "通话时使用摄像头作为视觉输入。",
+  "Call conversation cannot operate the desktop.": "通话模式不会操作电脑。",
+  "Invalid call request.": "无效的通话请求。",
   "Read replies aloud on this device": "在本机朗读回复",
   "Speak to interrupt. Headphones help prevent feedback.":
     "开口即可打断朗读。建议戴耳机以减少回声。",

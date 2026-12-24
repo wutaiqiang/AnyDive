@@ -1,0 +1,199 @@
+// Live camera frames for call mode. The renderer owns getUserMedia and pushes
+// JPEG data URLs here; only the newest frame stays in memory so it is never
+// written to disk or included in diagnostics.
+const MAX_DATA_URL = 8 * 1024 * 1024;
+const FRESH_MS = 5000;
+const jpeg = (buffer) => "data:image/jpeg;base64," + buffer.toString("base64");
+
+class CameraCapture {
+  constructor({ nativeImage, now = () => performance.now() } = {}) {
+    this.nativeImage = nativeImage;
+    this.now = now;
+    this.index = 1;
+    this.enabled = false;
+    this.after = 0;
+    this.latest = null;
+    this.waiters = new Set();
+    this.display = {
+      id: "camera",
+      bounds: { x: 0, y: 0, width: 1280, height: 720 },
+      scaleFactor: 1,
+    };
+  }
+  displays() {
+    return [this.display];
+  }
+  setEnabled(enabled) {
+    this.enabled = !!enabled;
+    if (!this.enabled) this.clear();
+  }
+  select() {
+    return this.display;
+  }
+  fence() {
+    this.after = this.now();
+  }
+  stop() {
+    this.clear();
+  }
+  clear() {
+    this.latest = null;
+    const waiters = [...this.waiters];
+    for (const waiter of waiters)
+      waiter.reject(Error("Camera frame unavailable."));
+  }
+  push(dataUrl) {
+    if (!this.enabled) return false;
+    if (typeof dataUrl !== "string" || dataUrl.length > MAX_DATA_URL)
+      return false;
+    if (
+      !/^data:image\/(?:jpeg|jpg|webp|png);base64,[A-Za-z0-9+/=]+$/.test(
+        dataUrl,
+      )
+    )
+      return false;
+    let image;
+    try {
+      image = this.nativeImage.createFromDataURL(dataUrl);
+    } catch {
+      return false;
+    }
+    if (!image || image.isEmpty()) return false;
+    const { width, height } = image.getSize();
+    if (!width || !height) return false;
+    this.latest = { url: dataUrl, at: this.now(), width, height, image };
+    this.display.bounds = { x: 0, y: 0, width, height };
+    const waiters = [...this.waiters];
+    for (const waiter of waiters) waiter.resolve(this.latest);
+    return true;
+  }
+  wait(signal, timeoutMs = 2000) {
+    if (signal?.aborted)
+      return Promise.reject(signal.reason || Error("Aborted"));
+    if (this.latest && this.now() - this.latest.at <= FRESH_MS)
+      return Promise.resolve(this.latest);
+    return new Promise((resolve, reject) => {
+      const waiter = {
+        resolve: null,
+        reject: null,
+        timer: 0,
+        onAbort: null,
+        done: false,
+      };
+      const finish = (error, value) => {
+        if (waiter.done) return;
+        waiter.done = true;
+        this.waiters.delete(waiter);
+        clearTimeout(waiter.timer);
+        if (waiter.onAbort) signal.removeEventListener("abort", waiter.onAbort);
+        if (error) reject(error);
+        else resolve(value);
+      };
+      waiter.resolve = (value) => finish(null, value);
+      waiter.reject = (error) => finish(error);
+      waiter.timer = setTimeout(
+        () => waiter.reject(Error("Camera frame unavailable.")),
+        timeoutMs,
+      );
+      if (signal) {
+        waiter.onAbort = () => waiter.reject(signal.reason || Error("Aborted"));
+        signal.addEventListener("abort", waiter.onAbort, { once: true });
+      }
+      this.waiters.add(waiter);
+    });
+  }
+  async snapshot(high, signal) {
+    const latest = await this.wait(signal);
+    return latest.image;
+  }
+  async image(region, signal, detail, analyze) {
+    signal?.throwIfAborted?.();
+    if (!this.enabled) {
+      return { url: "", age: 0, encode: 0, source: "call" };
+    }
+    const started = this.now();
+    const latest = await this.wait(signal);
+    const hasRegion = !!(region && region.w);
+    const hasDetail = !!(detail && detail.w);
+    if (!hasRegion && !hasDetail && typeof analyze !== "function") {
+      return {
+        url: latest.url,
+        age: this.now() - started,
+        encode: 0,
+        source: "camera",
+      };
+    }
+    const source = latest.image;
+    const size = source.getSize();
+    const crop = (r) =>
+      source.crop({
+        x: Math.floor((r.x * size.width) / 1000),
+        y: Math.floor((r.y * size.height) / 1000),
+        width: Math.max(1, Math.floor((r.w * size.width) / 1000)),
+        height: Math.max(1, Math.floor((r.h * size.height) / 1000)),
+      });
+    const view = hasRegion ? crop(region) : source;
+    const analysis = typeof analyze === "function" ? analyze(view) : undefined;
+    const url = hasRegion ? jpeg(view.toJPEG(90)) : latest.url;
+    const cropUrl = hasDetail ? jpeg(crop(detail).toJPEG(92)) : undefined;
+    const elapsed = this.now() - started;
+    return {
+      url,
+      ...(cropUrl && { cropUrl }),
+      ...(analysis && { analysis }),
+      age: elapsed,
+      encode: elapsed,
+      source: "camera",
+    };
+  }
+  async frame(region, signal) {
+    const t = this.now();
+    if (!this.enabled) {
+      const time = Math.round(this.now());
+      return {
+        images: [],
+        meta: {
+          time,
+          frameTime: time,
+          display: 1,
+          displays: [1],
+          coordinate_system: "normalized_1000",
+          cursor: null,
+          source: "call",
+          camera: false,
+        },
+        metrics: { source: "call", age: 0, encode: 0, capture: 0 },
+      };
+    }
+    const full = await this.image(null, signal);
+    const images = [];
+    if (full.url) images.push(full.url);
+    if (region?.w) {
+      const crop = await this.image(region, signal);
+      if (crop.url) images.push(crop.url);
+    }
+    const time = Math.round(this.now());
+    return {
+      images,
+      ...(full.analysis && { analysis: full.analysis }),
+      meta: {
+        time,
+        frameTime: Math.round(time - full.age),
+        display: 1,
+        displays: [1],
+        coordinate_system: "normalized_1000",
+        cursor: null,
+        source: "camera",
+        camera: true,
+        ...(region?.w && { crop: [region.x, region.y, region.w, region.h] }),
+      },
+      metrics: {
+        source: "camera",
+        age: full.age,
+        encode: full.encode,
+        capture: this.now() - t,
+      },
+    };
+  }
+}
+module.exports = { CameraCapture };

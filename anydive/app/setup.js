@@ -1372,6 +1372,7 @@ async function refreshPermissions() {
   const mac = prefs.platform === "darwin";
   $("macAccess").hidden = !mac;
   $("checkAll").hidden = mac;
+  $("cameraRow").hidden = !mac || permissionsOnlyView;
   if (prefs.platform === "win32") {
     const zh = uiLanguage.startsWith("zh");
     $("intro").textContent = zh
@@ -1397,7 +1398,9 @@ async function refreshPermissions() {
         ? "提交任务时会向视觉模型发送截图，并可立即操作桌面。"
         : "Tasks send screenshots to the vision model and can immediately operate your desktop."
       : tr(p.screenDetail || "Read your screen to locate controls.");
-  for (const name of ["input", "screen", "mic"]) {
+  for (const name of mac
+    ? ["input", "screen", "mic", "camera"]
+    : ["input", "screen", "mic"]) {
     const ready = isReady(name, p[name]);
     const button = $(name + "Perm");
     button.disabled = ready || checking || p[name] === "restricted";
@@ -1643,7 +1646,7 @@ async function checkAccess(names) {
     if (errors.length) warning(errors.join(" "));
   }
 }
-for (const name of ["input", "screen", "mic"])
+for (const name of ["input", "screen", "mic", "camera"])
   $(name + "Perm").onclick = () => checkAccess([name]);
 $("desktopPerm").onclick = () => checkAccess(["desktop"]);
 $("refreshAccess").onclick = () => checkAccess([]);
