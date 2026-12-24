@@ -260,22 +260,30 @@ i:last-child {
   display: grid;
   place-items: center;
   transition: box-shadow 200ms ease;
+  isolation: isolate;
 }
 #callStage.live {
   animation: callGlow 2.4s ease-in-out infinite;
 }
 #cameraVideo {
+  position: relative;
+  z-index: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
   background: #000;
   transform: scaleX(-1);
+  transition: filter 280ms ease;
 }
 #callStage.live #cameraVideo {
   animation: callStageIn 300ms ease-out;
 }
+#callStage.hasArt #cameraVideo {
+  filter: brightness(0.58) saturate(0.88);
+}
 #callStageEmpty {
   position: absolute;
+  z-index: 1;
   color: #b9c4d6;
   font-size: 13px;
   pointer-events: none;
@@ -284,10 +292,66 @@ i:last-child {
 #callStage.live #callStageEmpty {
   opacity: 0;
 }
+#callArt {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  pointer-events: none;
+  background: radial-gradient(
+    circle at 50% 46%,
+    #0f172a24 0%,
+    #02061770 72%,
+    #020617a8 100%
+  );
+}
+#callArt[hidden] {
+  display: none;
+}
+#callArt .festiveArt {
+  position: absolute;
+  inset: 0;
+}
+#callArtToggle {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px 4px 6px;
+  border-radius: 999px;
+  background: #10151fcc;
+  color: #eef4ff;
+  font-size: 11px;
+  line-height: 1;
+  backdrop-filter: blur(6px);
+  transition:
+    background 150ms ease,
+    color 150ms ease,
+    transform 120ms ease;
+}
+#callArtToggle:active {
+  transform: scale(0.94);
+}
+#callArtToggle svg {
+  width: 14px;
+  height: 14px;
+  fill: currentColor;
+}
+#callArtToggle[aria-pressed="true"] {
+  background: #fff3d1e8;
+  color: #92400e;
+  box-shadow: 0 0 0 1px #fde68a80;
+}
 #callBadge {
   position: absolute;
   top: 8px;
   left: 8px;
+  z-index: 5;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -316,10 +380,63 @@ i:last-child {
   animation: callDot 1.5s ease-in-out infinite;
   opacity: 1;
 }
+#callParticipants {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  animation: callPanelIn 220ms ease-out;
+}
+.callPerson {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: light-dark(#eef3fb, #202838);
+  color: var(--muted);
+  transition:
+    background 150ms ease,
+    color 150ms ease,
+    transform 120ms ease;
+}
+.callPerson::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: light-dark(#b6c1d4, #5a6880);
+}
+.callPerson.active {
+  background: light-dark(#e6efff, #233856);
+  color: var(--blue);
+  transform: translateY(-1px);
+}
+.callPerson.active::before {
+  background: #4ade80;
+  box-shadow: 0 0 0 3px #4ade8033;
+  animation: callDot 1.4s ease-in-out infinite;
+}
+#callRename {
+  display: flex;
+  gap: 6px;
+}
+#callRename input {
+  flex: 1;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+#callRename button {
+  padding: 6px 10px;
+  border-radius: 9px;
+  font-size: 12px;
+  background: light-dark(#eef3fb, #202838);
+}
 #callStatus {
   position: absolute;
   bottom: 8px;
   left: 8px;
+  z-index: 5;
   display: flex;
   align-items: flex-end;
   gap: 6px;
@@ -466,10 +583,14 @@ i:last-child {
   #callPanel.closing,
   #callStage.live,
   #callStage.live #cameraVideo,
+  #callArtToggle,
   #callBadge i,
   #callControls button[aria-pressed="true"],
   #command #callButton[aria-pressed="true"] {
     animation: none !important;
+  }
+  #cameraVideo {
+    transition: none;
   }
 }
 #command #captionTranslate[aria-pressed="true"] {

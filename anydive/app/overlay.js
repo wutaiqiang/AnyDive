@@ -1,7 +1,11 @@
 const marks = document.createElement("div");
 marks.id = "marks";
 document.body.append(marks);
+const artLayer = document.createElement("div");
+artLayer.id = "artLayer";
+document.body.append(artLayer);
 let subtitle = null;
+let artLeaveTimer = 0;
 function showSubtitle(value) {
   if (!value || (!value.translation && !value.source)) {
     subtitle?.remove();
@@ -23,6 +27,27 @@ function showSubtitle(value) {
   subtitle.querySelector(".source").textContent = value.source || "";
 }
 anydive.on("subtitle", showSubtitle);
+function showArt(value) {
+  clearTimeout(artLeaveTimer);
+  artLeaveTimer = 0;
+  const current = artLayer.querySelector(".festiveArt");
+  if (!value || !value.shape) {
+    if (!current) {
+      artLayer.replaceChildren();
+      return;
+    }
+    current.classList.add("leaving");
+    artLeaveTimer = setTimeout(() => {
+      if (!artLayer.querySelector(".festiveArt:not(.leaving)"))
+        artLayer.replaceChildren();
+    }, 460);
+    return;
+  }
+  const node = window.AnyDiveFestiveArt?.createElement(value.shape);
+  if (!node) return;
+  artLayer.replaceChildren(node);
+}
+anydive.on("art", showArt);
 anydive.on("clear", () => marks.replaceChildren());
 anydive.on("mark", (s) => {
   if (s.action === "pointer") return showPointer(s);

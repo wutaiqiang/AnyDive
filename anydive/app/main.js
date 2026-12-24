@@ -232,6 +232,7 @@ if (process.platform !== "win32")
   ipcMain.handle("account", (_, login) => account(login));
 const { Capture } = require("./pilot/capture");
 const { CameraCapture } = require("./pilot/camera-capture");
+const { SpeakerDirectory } = require("./speaker-directory");
 const { LiveCaptions } = require("./live-captions");
 const { CaptionSpeechQueue } = require("./caption-speech");
 const { SystemSpeechGate } = require("./system-speech");
@@ -279,6 +280,7 @@ const {
   spokenReply,
   speechCommand,
   captionCommand,
+  artCommand,
   filler,
 } = require("./interaction");
 const { key: textKey, similarity } = require("./text-match");
@@ -394,6 +396,9 @@ let bar,
   idleTimer,
   voiceHideTimer,
   clearMarks,
+  clearFestiveTimer,
+  artFadeTimer,
+  festive = null,
   stopActiveWatch;
 let config = {},
   configPath,
@@ -1080,11 +1085,89 @@ const sharedCapture = () =>
   }));
 const cameraCapture = () =>
   (cameraCaptureInstance ??= new CameraCapture({ nativeImage }));
+const speakerDirectory = new SpeakerDirectory({
+  translate: (text, values) => tr(text, values),
+});
+const FESTIVE_DURATION = 30000;
+const FESTIVE_FADE = 460;
+const callArtState = () =>
+  callMode && festive?.surface === "call" ? { shape: festive.shape } : null;
+const overlayArtActive = () =>
+  !!festive && festive.surface === "screen" && !overlay?.isDestroyed?.();
+function clearFestive({ immediate = false } = {}) {
+  const hadOverlay = overlayArtActive();
+  clearTimeout(clearFestiveTimer);
+  clearFestiveTimer = null;
+  clearTimeout(artFadeTimer);
+  artFadeTimer = null;
+  festive = null;
+  if (overlay && !overlay.isDestroyed()) {
+    if (hadOverlay) overlay.webContents.send("art", null);
+    if (immediate) {
+      if (hadOverlay && !overlayMarks && !captionOverlayVisible) overlay.hide();
+    } else if (hadOverlay) {
+      artFadeTimer = setTimeout(() => {
+        artFadeTimer = null;
+        if (
+          overlay &&
+          !overlay.isDestroyed() &&
+          !festive &&
+          !overlayMarks &&
+          !captionOverlayVisible
+        )
+          overlay.hide();
+      }, FESTIVE_FADE);
+      artFadeTimer.unref?.();
+    }
+  }
+  ui("festive", null);
+}
+function showFestive(shape, surface = "auto") {
+  if (!["tree", "heart"].includes(shape)) return false;
+  const resolved =
+    (surface === "auto" || surface === "call") && callMode ? "call" : "screen";
+  clearTimeout(clearFestiveTimer);
+  clearTimeout(artFadeTimer);
+  clearFestiveTimer = null;
+  artFadeTimer = null;
+  festive = { shape, surface: resolved };
+  if (resolved === "screen") {
+    ui("festive", null);
+    if (overlay && !overlay.isDestroyed()) {
+      const bounds = primary().bounds;
+      const current = overlay.getBounds();
+      if (
+        !overlay.isVisible() ||
+        current.x !== bounds.x ||
+        current.y !== bounds.y ||
+        current.width !== bounds.width ||
+        current.height !== bounds.height
+      ) {
+        overlay.webContents.send("clear");
+        overlay.setBounds(bounds);
+      }
+      overlay.showInactive();
+      overlay.webContents.send("art", { shape });
+    }
+  } else {
+    if (overlay && !overlay.isDestroyed()) {
+      overlay.webContents.send("art", null);
+      if (!overlayMarks && !captionOverlayVisible) overlay.hide();
+    }
+    ui("festive", { shape });
+  }
+  clearFestiveTimer = setTimeout(() => clearFestive(), FESTIVE_DURATION);
+  clearFestiveTimer.unref?.();
+  return true;
+}
 const callState = () => ({
   active: callMode,
   camera: cameraOn,
   voice: !!voice,
   others: allowOthers,
+  art: callArtState(),
+  participants: speakerDirectory.list(),
+  activeSpeaker: speakerDirectory.active,
 });
 // Call mode keeps the owner-only voiceprint gate by default. The call panel
 // can opt in to a third voice (for example a second person in front of the
@@ -2442,6 +2525,8 @@ async function setCall(next = {}) {
       callMode = true;
       cameraOn = false;
       allowOthers = false;
+      speakerDirectory.reset();
+      if (festive?.surface === "screen") clearFestive({ immediate: true });
       cameraCapture().setEnabled(false);
       // A call is meant to be heard. Restore the previous choice on hang-up.
       speakBeforeCall = config.speakReplies === true;
@@ -2462,6 +2547,8 @@ async function setCall(next = {}) {
       callMode = false;
       cameraOn = false;
       allowOthers = false;
+      speakerDirectory.reset();
+      if (festive?.surface === "call") clearFestive({ immediate: true });
       cameraCapture().setEnabled(false);
       displayRevision++;
       live?.pilot?.abortPreview?.();
@@ -2500,12 +2587,50 @@ async function setCall(next = {}) {
       stage: "call",
     });
   }
+  if (
+    callMode &&
+    typeof next.speaker === "string" &&
+    typeof next.name === "string" &&
+    speakerDirectory.rename(next.speaker, next.name)
+  ) {
+    diagnose("call", { state: "speaker-renamed", stage: "call" });
+    if (next.speaker === "owner") {
+      try {
+        const nextConfig = { ...config, ownerName: speakerDirectory.ownerName };
+        fs.writeFileSync(configPath, JSON.stringify(nextConfig), {
+          mode: 0o600,
+        });
+        config = nextConfig;
+      } catch {}
+    }
+  }
   ui("call", callState());
+  if (callMode)
+    ui("callSpeakers", {
+      active: speakerDirectory.active,
+      list: speakerDirectory.list(),
+    });
   return callState();
 }
 ipcMain.handle("call", async (event, next = {}) => {
   checkBarSender(event);
   return setCall(next);
+});
+ipcMain.handle("art", (event, next = {}) => {
+  checkBarSender(event);
+  const shape = next?.shape;
+  if (shape === null || shape === "" || shape === "clear") {
+    clearFestive();
+  } else if (!showFestive(shape, next?.surface)) {
+    throw Error("Unsupported drawing.");
+  }
+  diagnose("art", {
+    action: shape ? "draw" : "clear",
+    shape: shape || "",
+    surface: next?.surface || "auto",
+    call: callMode,
+  });
+  return callState();
 });
 ipcMain.on("cameraFrame", (event, dataUrl) => {
   if (
@@ -2682,6 +2807,7 @@ function pauseWindowsTask(message) {
   return true;
 }
 function hideBar() {
+  if (festive) clearFestive({ immediate: true });
   if (callMode) {
     void setCall({ active: false });
     if (!bar.isDestroyed()) bar.hide();
@@ -3053,7 +3179,7 @@ function captionOverlay(value) {
   if (!value || (!value.translation && !value.source)) {
     captionOverlayVisible = false;
     overlay.webContents.send("subtitle", null);
-    if (!overlayMarks) overlay.hide();
+    if (!overlayMarks && !overlayArtActive()) overlay.hide();
     return;
   }
   captionOverlayVisible = true;
@@ -3076,7 +3202,7 @@ function mark(s, bounds = scope?.target?.bounds || primary().bounds) {
   if (s.action === "clear") {
     overlayMarks = false;
     overlay.webContents.send("clear");
-    if (!captionOverlayVisible) overlay.hide();
+    if (!captionOverlayVisible && !overlayArtActive()) overlay.hide();
     return;
   }
   overlayMarks = true;
@@ -3097,7 +3223,7 @@ function mark(s, bounds = scope?.target?.bounds || primary().bounds) {
     if (!overlay.isDestroyed()) {
       overlayMarks = false;
       overlay.webContents.send("clear");
-      if (!captionOverlayVisible) overlay.hide();
+      if (!captionOverlayVisible && !overlayArtActive()) overlay.hide();
     }
   }, 7000);
 }
@@ -5333,6 +5459,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           !text?.trim() ||
           filler(text) ||
           speechCommand(text) ||
+          artCommand(text, { active: !!festive }) ||
           systemMedia(text, process.platform)
         )
           return;
@@ -5340,6 +5467,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         if (shortcuts.match(text, config.language)) return;
         if (pointTarget(text, config.language)) return;
         if (openingClause?.(text, true)) return;
+        client.pilot.env.speaker = speakerDirectory.peek(ownerGate().sync());
         client.pilot.speculate(text, metrics);
       },
       level(p) {
@@ -5390,6 +5518,9 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         // match must be able to override an echo/bleed similarity hit when
         // the owner speaks the same words as a playing video.
         const owner = await ownerVerdict();
+        // Even when other voices are admitted, keep identifying who is
+        // speaking so each participant has their own goal and context.
+        const speaker = speakerDirectory.identify(owner);
         const media = mediaTranscript(text, owner);
         if (media) {
           client.pilot?.abortPreview();
@@ -5503,6 +5634,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           state: "completed",
           text: redact(text, speechKey),
           media: mediaSnapshot(),
+          ...(callMode && { speaker: speaker.id, role: speaker.role }),
           timing: metrics
             ? {
                 endpoint: Math.round(metrics.endpointMs || 0),
@@ -5515,9 +5647,19 @@ ipcMain.handle("voice", async (_, automatic = false) => {
             : undefined,
         });
         ui("caption", { text, final: true });
+        if (callMode)
+          ui("callSpeakers", {
+            active: speaker.id,
+            list: speakerDirectory.list(),
+            speaker: {
+              id: speaker.id,
+              name: speaker.name,
+              role: speaker.role,
+            },
+          });
         if (questions.pending) return answerQuestion(text);
         if (!earlyResult) earlyResult = dictation?.cb.early?.(text, true);
-        if (!earlyResult) return void submit(text, metrics);
+        if (!earlyResult) return void submit(text, metrics, undefined, speaker);
         const { opening, current, row, openedLabel } = earlyResult;
         const opened = await opening;
         if (!current()) return;
@@ -5540,7 +5682,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           journal?.finish("done", openedLabel, row);
           return status(openedLabel);
         }
-        void submit(rest, metrics, earlyResult);
+        void submit(rest, metrics, earlyResult, speaker);
       },
       async issue(text, metrics, problem, earlyResult) {
         if (client !== live || !voice) return;
@@ -5760,8 +5902,10 @@ ipcMain.on("command", (event, input, id) => {
   if (questions.pending) return answerQuestion(input);
   return submit(input);
 });
-async function submit(input, voiceMetrics, earlyResult) {
+async function submit(input, voiceMetrics, earlyResult, speaker) {
   if (!input.trim()) return;
+  const who =
+    speaker && typeof speaker === "object" ? speaker : speakerDirectory.owner();
   if (callMode) {
     const command = input.trim();
     if (
@@ -5824,6 +5968,18 @@ async function submit(input, voiceMetrics, earlyResult) {
     }
   }
   harness.intent(input, { source: voiceMetrics ? "voice" : "text" });
+  const art = artCommand(input, { active: !!festive });
+  if (art) {
+    if (art.action === "clear") clearFestive();
+    else showFestive(art.shape, art.surface);
+    diagnose("art", {
+      action: art.action,
+      shape: art.shape || "",
+      surface: art.surface || "auto",
+      call: callMode,
+    });
+    return;
+  }
   const spoken = speechCommand(input);
   if (spoken) {
     setSpeakReplies(spoken === "on");
@@ -5890,7 +6046,12 @@ async function submit(input, voiceMetrics, earlyResult) {
     model: modelSettings(config)[provider()],
     visual,
     preview: previewing(),
-    ...(callMode && { call: true, camera: cameraOn }),
+    ...(callMode && {
+      call: true,
+      camera: cameraOn,
+      speaker: who.id,
+      role: who.role,
+    }),
     ...(step && { fastPath: "shortcut" }),
     ...(target && { fastPath: "point" }),
   });
@@ -5981,6 +6142,7 @@ async function submit(input, voiceMetrics, earlyResult) {
       )
         return finish(tr("No task is paused."));
       if (client.pilot) {
+        client.pilot.env.speaker = who;
         client.pilot.env.voiceMetrics = voiceMetrics;
         client.pilot.env.submitted = submitted;
         client.pilot.env.clientWait = performance.now() - loading;
@@ -6041,6 +6203,11 @@ function cleanup() {
   clearTimeout(idleTimer);
   clearTimeout(escapeTimer);
   clearTimeout(clearMarks);
+  clearTimeout(clearFestiveTimer);
+  clearTimeout(artFadeTimer);
+  clearFestiveTimer = null;
+  artFadeTimer = null;
+  festive = null;
   clearTimeout(captionSpeechRetryTimer);
   captionSpeechRetryTimer = null;
   dictation?.close();
@@ -6232,6 +6399,8 @@ else
         console.warn("Could not read preferences. Using defaults.");
       }
     }
+    if (typeof config.ownerName === "string" && config.ownerName.trim())
+      speakerDirectory.rename("owner", config.ownerName);
     if (mac) {
       try {
         const migrated = accounts.migrate(config, safeStorage);

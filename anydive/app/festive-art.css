@@ -1,0 +1,387 @@
+.festiveArt {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  animation: festiveSceneIn 420ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.festiveArt.leaving {
+  animation: festiveSceneOut 460ms ease forwards;
+}
+.festiveArt svg {
+  display: block;
+  width: auto;
+  height: min(72vh, 72vw);
+  max-width: 90vw;
+  max-height: 86vh;
+  overflow: visible;
+  filter: drop-shadow(0 18px 34px #02061744);
+}
+.festiveArt.compact svg {
+  height: 96%;
+  max-height: 100%;
+  max-width: 86%;
+}
+.festiveHalo {
+  transform-box: view-box;
+  transform-origin: 210px 220px;
+  animation: festiveHalo 4.2s ease-in-out infinite;
+}
+.snowField .snow {
+  animation: festiveSnow 5s linear infinite;
+}
+.snow.s1 {
+  animation-delay: -1.2s;
+  animation-duration: 5.6s;
+}
+.snow.s2 {
+  animation-delay: -3.1s;
+  animation-duration: 6.4s;
+}
+.snow.s3 {
+  animation-delay: -2.2s;
+  animation-duration: 4.8s;
+}
+.snow.s4 {
+  animation-delay: -4.5s;
+  animation-duration: 6.1s;
+}
+.snow.s5 {
+  animation-delay: -0.7s;
+  animation-duration: 5.4s;
+}
+.snow.s6 {
+  animation-delay: -3.8s;
+  animation-duration: 6.8s;
+}
+.snow.s7 {
+  animation-delay: -2.9s;
+  animation-duration: 5.2s;
+}
+.snow.s8 {
+  animation-delay: -5.1s;
+  animation-duration: 6s;
+}
+.spark {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: festiveSpark 2.4s ease-in-out infinite;
+}
+.spark.sp1,
+.spark.hp1 {
+  animation-delay: -0.2s;
+}
+.spark.sp2,
+.spark.hp2 {
+  animation-delay: -0.9s;
+}
+.spark.sp3,
+.spark.hp3 {
+  animation-delay: -1.4s;
+}
+.spark.sp4,
+.spark.hp4 {
+  animation-delay: -1.9s;
+}
+.spark.sp5,
+.spark.hp5 {
+  animation-delay: -0.6s;
+}
+.treeBody {
+  transform-box: view-box;
+  transform-origin: 210px 382px;
+  animation: festiveSway 4.4s ease-in-out infinite;
+}
+.treeTier {
+  transform-box: fill-box;
+  transform-origin: 50% 0;
+  animation: festiveTierIn 520ms cubic-bezier(0.2, 0.85, 0.3, 1) both;
+}
+.treeTier.tier1 {
+  animation-delay: 40ms;
+}
+.treeTier.tier2 {
+  animation-delay: 130ms;
+}
+.treeTier.tier3 {
+  animation-delay: 220ms;
+}
+.treeGarland {
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  animation: festiveDraw 1.1s cubic-bezier(0.35, 0, 0.2, 1) forwards;
+}
+.treeGarland.g1 {
+  animation-delay: 340ms;
+}
+.treeGarland.g2 {
+  animation-delay: 540ms;
+}
+.treeGarland.g3 {
+  animation-delay: 740ms;
+}
+.ornament {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: festiveOrnament 2.2s ease-in-out infinite;
+}
+.ornament.orn1 {
+  animation-delay: -0.2s;
+}
+.ornament.orn2 {
+  animation-delay: -0.75s;
+}
+.ornament.orn3 {
+  animation-delay: -1.25s;
+}
+.ornament.orn4 {
+  animation-delay: -1.75s;
+}
+.starHalo {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: festiveStarHalo 2.3s ease-in-out infinite;
+}
+.treeStar {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation:
+    festiveStarIn 540ms 180ms cubic-bezier(0.2, 0.9, 0.3, 1.25) both,
+    festiveStarPulse 2.2s 720ms ease-in-out infinite;
+}
+.starRays {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: festiveSpark 2.2s 620ms ease-in-out infinite;
+}
+.heartBody {
+  transform-box: view-box;
+  transform-origin: 210px 210px;
+  animation: festiveBeat 2.9s 1s ease-in-out infinite;
+}
+.heartOutline {
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  animation: festiveDraw 1.25s cubic-bezier(0.35, 0, 0.2, 1) forwards;
+}
+.heartFill,
+.heartInner,
+.heartDot,
+.heartGloss,
+.miniHeart {
+  opacity: 0;
+  animation: festiveReveal 720ms 720ms ease forwards;
+}
+.heartInner {
+  animation-delay: 900ms;
+}
+.heartDot {
+  animation-delay: 980ms;
+}
+.heartGloss {
+  animation-delay: 1050ms;
+}
+.miniHeart.mh1 {
+  animation-delay: 1150ms;
+}
+.miniHeart.mh2 {
+  animation-delay: 1260ms;
+}
+.heartAura {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: festiveHeartAura 2.9s 1s ease-in-out infinite;
+}
+@keyframes festiveSceneIn {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes festiveSceneOut {
+  to {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
+}
+@keyframes festiveHalo {
+  0%,
+  100% {
+    opacity: 0.78;
+    transform: scale(0.97);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.03);
+  }
+}
+@keyframes festiveSway {
+  0%,
+  100% {
+    transform: rotate(-0.9deg);
+  }
+  50% {
+    transform: rotate(0.9deg);
+  }
+}
+@keyframes festiveTierIn {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.91);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes festiveDraw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes festiveOrnament {
+  0%,
+  100% {
+    opacity: 0.78;
+    transform: scale(0.88);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.14);
+  }
+}
+@keyframes festiveStarIn {
+  from {
+    opacity: 0;
+    transform: scale(0.35) rotate(-25deg);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes festiveStarPulse {
+  0%,
+  100% {
+    opacity: 0.9;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+}
+@keyframes festiveStarHalo {
+  0%,
+  100% {
+    opacity: 0.15;
+    transform: scale(0.88);
+  }
+  50% {
+    opacity: 0.34;
+    transform: scale(1.12);
+  }
+}
+@keyframes festiveSpark {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: scale(0.58);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+}
+@keyframes festiveSnow {
+  0% {
+    opacity: 0;
+    transform: translate(-3px, -9px);
+  }
+  28% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(6px, 25px);
+  }
+}
+@keyframes festiveBeat {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  11% {
+    transform: scale(1.035);
+  }
+  22% {
+    transform: scale(0.992);
+  }
+  33% {
+    transform: scale(1.022);
+  }
+  48% {
+    transform: scale(1);
+  }
+}
+@keyframes festiveHeartAura {
+  0%,
+  100% {
+    opacity: 0.34;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 0.62;
+    transform: scale(1.05);
+  }
+}
+@keyframes festiveReveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .festiveArt,
+  .festiveHalo,
+  .snowField .snow,
+  .spark,
+  .treeBody,
+  .treeTier,
+  .treeGarland,
+  .ornament,
+  .starHalo,
+  .treeStar,
+  .starRays,
+  .heartBody,
+  .heartOutline,
+  .heartFill,
+  .heartInner,
+  .heartDot,
+  .heartGloss,
+  .miniHeart,
+  .heartAura {
+    animation: none !important;
+  }
+  .treeGarland,
+  .heartOutline {
+    stroke-dashoffset: 0;
+  }
+  .heartFill,
+  .heartInner,
+  .heartDot,
+  .heartGloss,
+  .miniHeart {
+    opacity: 1;
+  }
+}

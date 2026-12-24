@@ -3,6 +3,8 @@ const assert = require("node:assert/strict");
 const { readOnly } = require("../app/interaction");
 const {
   actionRequest,
+  artCommand,
+  callIntro,
   captionCommand,
   replyKind,
   spokenReply,
@@ -34,6 +36,84 @@ test("clarifying a lookup target does not turn its factual answer into an operat
   );
   assert.equal(replyKind("操作结束"), "result");
   assert.equal(replyKind("网页已打开。", { acted: true }), "result");
+});
+
+test("call introductions answer greetings and AI-name questions directly", () => {
+  assert.match(
+    callIntro("hi Andy"),
+    /I'm Andy, your personal assistant from AnyDive/,
+  );
+  assert.equal(
+    callIntro("hi Andy", { speakerName: "Alex" }),
+    "Hi Alex, I'm Andy, your personal assistant from AnyDive. What can I help you with today?",
+  );
+  assert.equal(
+    callIntro("你好"),
+    "你好！我是 Andy，AnyDive 的个人助手。今天想聊点什么？",
+  );
+  assert.equal(
+    callIntro("人工智能叫啥"),
+    "我是 Andy，AnyDive 的个人助手，帮你解决问题。",
+  );
+  assert.equal(callIntro("帮我打开微信"), null);
+  assert.equal(callIntro("hi Andy，你看到了什么"), null);
+});
+
+test("holiday drawing commands render a tree or heart without entering the planner", () => {
+  assert.deepEqual(artCommand("画个圣诞树"), {
+    action: "draw",
+    shape: "tree",
+    surface: "auto",
+  });
+  assert.deepEqual(artCommand("在屏幕上画一棵发光的圣诞树"), {
+    action: "draw",
+    shape: "tree",
+    surface: "screen",
+  });
+  assert.deepEqual(artCommand("在通话界面画个爱心"), {
+    action: "draw",
+    shape: "heart",
+    surface: "call",
+  });
+  assert.deepEqual(artCommand("可以帮我画颗心吗"), {
+    action: "draw",
+    shape: "heart",
+    surface: "auto",
+  });
+  assert.deepEqual(artCommand("please draw a Christmas tree"), {
+    action: "draw",
+    shape: "tree",
+    surface: "auto",
+  });
+  assert.deepEqual(artCommand("draw a heart on the screen"), {
+    action: "draw",
+    shape: "heart",
+    surface: "screen",
+  });
+});
+
+test("holiday drawings clear explicitly, automatically by context, and never hijack other commands", () => {
+  assert.deepEqual(artCommand("清除圣诞树"), {
+    action: "clear",
+    surface: "auto",
+  });
+  assert.deepEqual(artCommand("把屏幕上的爱心擦掉"), {
+    action: "clear",
+    surface: "screen",
+  });
+  assert.deepEqual(artCommand("clear drawing"), {
+    action: "clear",
+    surface: "auto",
+  });
+  assert.deepEqual(artCommand("别画了", { active: true }), {
+    action: "clear",
+    surface: "auto",
+  });
+  assert.equal(artCommand("别画了", { active: false }), null);
+  assert.equal(artCommand("停止翻译", { active: true }), null);
+  assert.equal(artCommand("画面上的圣诞树是什么"), null);
+  assert.equal(artCommand("画个圣诞树然后打开微信"), null);
+  assert.equal(artCommand("draw attention"), null);
 });
 test("spoken result questions are read-only while explicit and polite action requests still operate", () => {
   for (const text of [

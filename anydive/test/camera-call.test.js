@@ -188,8 +188,9 @@ test("call goals track continue, modify and pause without touching a desktop tas
   f.pilot.pending = true;
 
   await f.pilot.ask("镜头里这只猫是什么品种？");
-  assert.equal(f.pilot.callGoal, "镜头里这只猫是什么品种？");
-  assert.equal(f.pilot.callGoalState.status, "active");
+  const ownerGoal = f.pilot.callSpeaker("owner");
+  assert.equal(ownerGoal.goal, "镜头里这只猫是什么品种？");
+  assert.equal(ownerGoal.goalState.status, "active");
   assert.equal(f.pilot.goal, "发送微信给张三");
   assert.equal(f.pilot.goalState.status, "paused");
   let context = JSON.parse(f.requests[0].checkpoint[0].content);
@@ -197,15 +198,15 @@ test("call goals track continue, modify and pause without touching a desktop tas
   assert.equal(context.pausedGoal, undefined);
 
   await f.pilot.ask("继续");
-  assert.equal(f.pilot.callGoal, "镜头里这只猫是什么品种？");
-  assert.equal(f.pilot.callGoalState.status, "active");
+  assert.equal(ownerGoal.goal, "镜头里这只猫是什么品种？");
+  assert.equal(ownerGoal.goalState.status, "active");
   assert.equal(
     JSON.parse(f.requests[1].checkpoint[0].content).goal.objective,
     "镜头里这只猫是什么品种？",
   );
 
   await f.pilot.ask("停一下");
-  assert.equal(f.pilot.callGoalState.status, "paused");
+  assert.equal(ownerGoal.goalState.status, "paused");
   assert.equal(f.pilot.goal, "发送微信给张三");
   assert.equal(f.pilot.pending, true);
 });
@@ -226,9 +227,103 @@ test("a paused call topic asks before switching and keeps desktop goals intact",
   await f.pilot.ask("请你介绍一下今天的主要新闻内容");
   assert.match(asked.question, /已暂停/);
   assert.deepEqual(asked.options, ["继续刚才的话题", "换个新话题"]);
-  assert.equal(f.pilot.callGoal, "请你介绍一下今天的主要新闻内容");
-  assert.equal(f.pilot.callGoalState.status, "active");
+  const ownerGoal = f.pilot.callSpeaker("owner");
+  assert.equal(ownerGoal.goal, "请你介绍一下今天的主要新闻内容");
+  assert.equal(ownerGoal.goalState.status, "active");
   assert.equal(f.pilot.goal, "发送微信给张三");
   assert.equal(f.pilot.goalState.status, "paused");
   assert.equal(f.pilot.pending, true);
+});
+
+test("one-to-many calls keep per-speaker goals and speaker-tagged context", async () => {
+  const f = setupCall();
+  f.pilot.env.speaker = {
+    id: "owner",
+    name: "泰强",
+    role: "owner",
+    known: true,
+    score: 1,
+  };
+  await f.pilot.ask("镜头里的猫是什么品种？");
+  f.pilot.env.speaker = {
+    id: "guest-1",
+    name: "小李",
+    role: "guest",
+    known: true,
+    score: 0.2,
+  };
+  await f.pilot.ask("它多大了？");
+  const context = JSON.parse(f.requests[1].checkpoint[0].content);
+  assert.equal(context.speaker.id, "guest-1");
+  assert.equal(context.speaker.name, "小李");
+  assert.equal(context.speaker.role, "guest");
+  assert.equal(context.goal.objective, "它多大了？");
+  assert.equal(f.pilot.callSpeaker("owner").goal, "镜头里的猫是什么品种？");
+  assert.equal(f.pilot.callSpeaker("guest-1").goal, "它多大了？");
+  assert.equal(context.conversation.previousTurns[0].speaker, "泰强");
+  assert.equal(context.otherGoals[0].speaker, "泰强");
+  assert.equal(context.otherGoals[0].objective, "镜头里的猫是什么品种？");
+
+  f.pilot.env.speaker = {
+    id: "owner",
+    name: "泰强",
+    role: "owner",
+    known: true,
+    score: 1,
+  };
+  await f.pilot.ask("继续");
+  assert.equal(f.pilot.callSpeaker("owner").goal, "镜头里的猫是什么品种？");
+  assert.equal(f.pilot.callSpeaker("owner").goalState.status, "active");
+  assert.equal(f.pilot.callSpeaker("guest-1").goal, "它多大了？");
+});
+
+test("the prompt asks the assistant to greet and address the speaker by name", async () => {
+  const f = setupCall();
+  f.pilot.env.speaker = {
+    id: "guest-2",
+    name: "阿明",
+    role: "guest",
+    known: true,
+    score: 0.2,
+  };
+  await f.pilot.ask("你觉得呢？");
+  const { base, checkpoint } = f.requests[0];
+  assert.match(base.instructions, /Your name is Andy/);
+  assert.match(base.instructions, /AnyDive's personal assistant/);
+  assert.match(base.instructions, /hi Andy/);
+  assert.match(base.instructions, /你叫什么/);
+  assert.match(base.instructions, /人工智能叫啥/);
+  assert.match(base.instructions, /画个圣诞树/);
+  assert.match(base.instructions, /address them by name proactively/);
+  assert.match(base.instructions, /brief friendly greeting or warm small talk/);
+  const context = JSON.parse(checkpoint[0].content);
+  assert.match(context.instruction, /Your name is Andy/);
+  assert.match(context.instruction, /Greet the user warmly/);
+  assert.match(context.instruction, /when asked your name/);
+  assert.equal(context.speaker.name, "阿明");
+  assert.match(checkpoint[1].content[0].text, /"speaker":"阿明"/);
+});
+
+test("call mode answers first greetings and identity questions locally and keeps them in memory", async () => {
+  const f = setupCall();
+  await f.pilot.ask("hi Andy");
+  assert.equal(f.requests.length, 0);
+  assert.match(
+    f.replies[0].text,
+    /I'm Andy, your personal assistant from AnyDive/,
+  );
+  assert.deepEqual(f.replies[0].details, { kind: "answer", question: true });
+
+  await f.pilot.ask("人工智能叫啥");
+  assert.equal(f.requests.length, 0);
+  assert.equal(
+    f.replies[1].text,
+    "我是 Andy，AnyDive 的个人助手，帮你解决问题。",
+  );
+
+  await f.pilot.ask("这是什么？");
+  assert.equal(f.requests.length, 1);
+  const context = JSON.parse(f.requests[0].checkpoint[0].content);
+  assert.match(JSON.stringify(context.conversation), /hi Andy/);
+  assert.match(JSON.stringify(context.conversation), /人工智能叫啥/);
 });

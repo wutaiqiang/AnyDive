@@ -78,6 +78,7 @@ class SpeakerGate {
   constructor({
     model,
     template,
+    profiles,
     sampleRate = 24000,
     windowSec = 2.5,
     minSec = 0.9,
@@ -90,6 +91,7 @@ class SpeakerGate {
   } = {}) {
     this.model = model;
     this.template = template;
+    this.profiles = profiles;
     this.threshold = threshold;
     this.shortThreshold = shortThreshold;
     this.minRms = minRms;
@@ -170,7 +172,18 @@ class SpeakerGate {
     } catch {
       template = null;
     }
-    if (!template?.length) return UNKNOWN("unenrolled");
+    let profiles = [];
+    try {
+      const list =
+        typeof this.profiles === "function"
+          ? await this.profiles()
+          : this.profiles;
+      if (Array.isArray(list))
+        profiles = list.filter((row) => row?.embedding && row.embedding.length);
+    } catch {
+      profiles = [];
+    }
+    if (!template?.length && !profiles.length) return UNKNOWN("unenrolled");
     const pcm = this.current();
     if (pcm.length < this.minSamples) return UNKNOWN("short");
     if (level(pcm) < this.minRms) return UNKNOWN("quiet");
@@ -180,7 +193,6 @@ class SpeakerGate {
       const active = voiced(pcm, this.sampleRate, this.minRms);
       const input = active.length >= this.sampleRate * 0.5 ? active : pcm;
       const embedding = await this.model.embedWindowed(input, this.sampleRate);
-      const score = cosine(embedding, template);
       // A one-second command gives a noisier embedding; require a clearly
       // different voice before rejecting the owner on short audio.
       const seconds = input.length / this.sampleRate;
@@ -188,12 +200,28 @@ class SpeakerGate {
         seconds < 1.5
           ? Math.max(this.shortThreshold, this.threshold - 0.15)
           : this.threshold;
-      const owner = score >= threshold;
+      const ownerScore = template?.length ? cosine(embedding, template) : -1;
+      const owner = !!template?.length && ownerScore >= threshold;
+      let guest = null;
+      if (!owner && profiles.length) {
+        for (const profile of profiles) {
+          const value = cosine(embedding, profile.embedding);
+          if (value >= threshold && (!guest || value > guest.score))
+            guest = { profile, score: value };
+        }
+      }
+      const score = template?.length ? ownerScore : (guest?.score ?? -1);
       return {
         known: true,
         owner,
         score: Math.round(score * 1000) / 1000,
-        reason: owner ? "matched" : "mismatch",
+        reason: owner ? "matched" : guest ? "guest" : "mismatch",
+        ...(guest && {
+          speakerId: String(guest.profile.id || "guest"),
+          speakerName: String(guest.profile.name || ""),
+          speakerScore: Math.round(guest.score * 1000) / 1000,
+        }),
+        embedding,
       };
     } catch {
       return UNKNOWN("failed");

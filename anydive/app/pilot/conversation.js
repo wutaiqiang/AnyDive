@@ -85,6 +85,7 @@ function compact(t) {
   return {
     id: t.id,
     status: t.status,
+    ...(t.speaker && { speaker: t.speaker }),
     request: excerpt(t.request, 160),
     answer: excerpt(t.answer, 200),
     ...(t.observations?.length && { observations: t.observations.slice(-2) }),
@@ -252,7 +253,7 @@ class Conversation {
     request,
     answer,
     status,
-    { key, paused, observations, uncertain, screen, dispatched } = {},
+    { key, paused, observations, uncertain, screen, dispatched, speaker } = {},
   ) {
     if (!turn || this.active !== turn) return;
     this.active = null;
@@ -275,6 +276,7 @@ class Conversation {
       request: safeText(request, key),
       answer: safeText(answer, key),
       status,
+      ...(speaker && { speaker }),
       ...(uncertain && { uncertain: true }),
       ...(observations?.length && {
         observations: observations

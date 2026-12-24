@@ -413,6 +413,12 @@ const korean = {
     "성문 녹음은 2–15초여야 합니다.",
   "Voiceprint recording is too quiet.": "성문 녹음 소리가 너무 작습니다.",
   "Pre-select": "사전 선택",
+  Art: "그리기",
+  Tree: "트리",
+  Heart: "하트",
+  "Draw Christmas tree": "크리스마스트리 그리기",
+  "Draw heart": "하트 그리기",
+  "Clear drawing": "그림 지우기",
 };
 
 const simplifiedChinese = {
@@ -558,6 +564,14 @@ const simplifiedChinese = {
   Call: "通话",
   "Call mode": "通话模式",
   Conversation: "对话模式",
+  "Group call": "多人群聊",
+  Owner: "主人",
+  Guest: "来宾",
+  "Guest {n}": "来宾 {n}",
+  "Rename {name}": "重命名 {name}",
+  "Speaker name": "发言人名字",
+  Name: "名字",
+  Save: "保存",
   "End call": "结束通话",
   "Call ended": "通话已结束",
   Camera: "摄像头",
@@ -1300,6 +1314,12 @@ const simplifiedChinese = {
   "Voiceprint recording must be 2–15 seconds.": "声纹录音需为 2–15 秒。",
   "Voiceprint recording is too quiet.": "声纹录音声音太小。",
   "Pre-select": "预选",
+  Art: "画画",
+  Tree: "圣诞树",
+  Heart: "爱心",
+  "Draw Christmas tree": "画圣诞树",
+  "Draw heart": "画爱心",
+  "Clear drawing": "清除画画",
 };
 
 const traditionalChinese = {
@@ -1771,6 +1791,12 @@ const traditionalChinese = {
   "Voiceprint recording must be 2–15 seconds.": "聲紋錄音需為 2–15 秒。",
   "Voiceprint recording is too quiet.": "聲紋錄音聲音太小。",
   "Pre-select": "預選",
+  Art: "畫畫",
+  Tree: "聖誕樹",
+  Heart: "愛心",
+  "Draw Christmas tree": "畫聖誕樹",
+  "Draw heart": "畫愛心",
+  "Clear drawing": "清除畫畫",
 };
 
 const translations = {

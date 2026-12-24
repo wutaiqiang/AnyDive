@@ -138,6 +138,143 @@ function speechCommand(text) {
     return "on";
   return null;
 }
+// First-line greetings and identity questions are cheap, time-sensitive, and
+// must not depend on a model round trip. Returning the exact Andy introduction
+// keeps the first call turn immediate and recorded in conversation memory.
+function callIntro(text, { speakerName = "", language = "" } = {}) {
+  if (typeof text !== "string") return null;
+  const value = text
+    .trim()
+    .replace(/[。.!！?？,，、~～…]+$/gu, "")
+    .trim();
+  if (!value) return null;
+  const greet =
+    /^(?:hi|hello|hey|hiya|good\s+(?:morning|afternoon|evening)|你好|您好|嗨|哈喽|早安|早上好|上午好|下午好|晚上好|在吗)(?:[\s,，、]*(?:andy|anydive|安迪))?(?:[\s,，、!！]*(?:hi|hello|hey|你好|您好|嗨|哈喽)(?:[\s,，、]*(?:andy|anydive|安迪))?)*[啊呀呢吧哦]*$/iu;
+  const identity =
+    /^(?:(?:请问|问一下)?(?:你|您)(?:叫(?:什么|啥)(?:名字)?|的名字是(?:什么|啥)|是谁|是什么(?:ai|助手)?|怎么称呼)|(?:这个|这位|它)?(?:人工智能|ai|助手|机器人)(?:叫(?:什么|啥)(?:名字)?|的名字是(?:什么|啥)|是谁)|what(?:'s| is) your name|who are you|what are you called|what should i call you|what(?:'s| is) (?:this|the) (?:ai|assistant) called|what(?:'s| is) the name of (?:this|the) (?:ai|assistant))[啊呀呢吧哦]*$/iu;
+  const greeting = greet.test(value);
+  const asking = identity.test(value);
+  if (!greeting && !asking) return null;
+  const name =
+    typeof speakerName === "string"
+      ? speakerName
+          .replace(/[\r\n\t]+/g, " ")
+          .trim()
+          .slice(0, 40)
+      : "";
+  const korean = /[\uac00-\ud7af]/u.test(value);
+  const chinese = !korean && /[\u3400-\u9fff]/u.test(value);
+  if (korean) {
+    const prefix = name ? `${name}, ` : "";
+    return asking
+      ? "저는 AnyDive의 개인 비서 Andy입니다. 문제를 해결하도록 돕겠습니다."
+      : `${prefix}안녕하세요. 저는 AnyDive의 개인 비서 Andy입니다. 오늘 무엇을 도와드릴까요?`;
+  }
+  if (chinese) {
+    if (asking) return "我是 Andy，AnyDive 的个人助手，帮你解决问题。";
+    return `${name ? name + "，" : ""}你好！我是 Andy，AnyDive 的个人助手。今天想聊点什么？`;
+  }
+  if (asking)
+    return "I'm Andy, your personal assistant from AnyDive. I'm here to help solve problems.";
+  return `${name ? "Hi " + name + ", " : "Hi, "}I'm Andy, your personal assistant from AnyDive. What can I help you with today?`;
+}
+// Fast path for decorative drawing commands. These are display-only, so they
+// never enter the planner or touch the desktop. The shape is rendered either
+// on the full-screen overlay or inside the active call panel.
+function artCommand(text, context = {}) {
+  if (typeof text !== "string") return null;
+  const original = text
+    .trim()
+    .replace(/[。.!！?？,，、~～…]+$/gu, "")
+    .trim();
+  if (!original) return null;
+  if (
+    /^(?:怎么|如何|为什么|什么|哪|谁|what|how|why|who|which)\b/iu.test(
+      original,
+    ) ||
+    /(?:怎么画|怎么用|为什么|是什么|什么意思|能不能用|可以吗|有没有|在哪)/u.test(
+      original,
+    )
+  )
+    return null;
+  const surface =
+    /(?:整个屏幕|全屏|桌面上|屏幕上|屏幕里|画面里|on\s+(?:the\s+)?(?:whole\s+)?screen|full\s*screen|fullscreen)/iu.test(
+      original,
+    )
+      ? "screen"
+      : /(?:通话(?:界面|画面|里|中)?|电话(?:里|中|界面|画面)?|视频画面|in\s+(?:the\s+)?call|on\s+(?:the\s+)?call)/iu.test(
+            original,
+          )
+        ? "call"
+        : "auto";
+  let body = original;
+  for (let i = 0; i < 3; i++)
+    body = body
+      .replace(
+        /^(?:请你?|麻烦你?|帮我|给我|能不能|能否|可以|你能|你可以|please\s+|(?:can|could|would)\s+you\s+)\s*/iu,
+        "",
+      )
+      .trim();
+  const placement =
+    /(?:在)?\s*(?:整个)?(?:屏幕|通话界面|通话画面|电话里|电话中|视频画面|视频里|视频中|画面里|画面中)(?:上|里|中)?|(?:on|in)\s+(?:the\s+)?(?:full\s+)?(?:screen|call|video)(?:\s+screen)?/giu;
+  const withoutPlacement = body
+    .replace(placement, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const clearVerb =
+    /(?:清除|清空|擦掉|擦除|去掉|移除|收起|关掉|關掉|关闭|關閉|取消|\b(?:clear|remove|erase|hide|turn\s+off)\b)/iu;
+  const artObject =
+    /(?:画|绘画|图案|画面|屏幕|圣诞树|聖誕樹|爱心|愛心|心|art|drawing|tree|heart|screen)/iu;
+  const otherTarget =
+    /(?:翻译|字幕|视频|电影|音乐|声音|麦克风|摄像头|网页|窗口|应用|video|movie|music|sound|mic|camera|translate|caption|page|window|app)/iu;
+  if (clearVerb.test(withoutPlacement) && !otherTarget.test(withoutPlacement)) {
+    if (
+      !artObject.test(withoutPlacement) &&
+      !(
+        context.active &&
+        /^(?:清除|清空|擦掉|擦除|去掉|移除|收起|clear|remove|erase|hide|\s)+$/iu.test(
+          withoutPlacement,
+        )
+      )
+    )
+      return null;
+    let rest = withoutPlacement
+      .replace(clearVerb, "")
+      .replace(
+        /(?:屏幕上的|屏幕|画面|通话界面|通话里|电话里|视频画面|圣诞树|聖誕樹|爱心|愛心|心|绘画|图案|这个|那个|一下|吧|呀|啊|哦|了|掉|请|帮我|给我|把|的|在|上|里|中|art|drawing|tree|heart|screen|call|video|the|it|that|this|please|\s|[，,。.!！?？、])/giu,
+        "",
+      );
+    if (!rest) return { action: "clear", surface };
+  }
+  if (
+    context.active &&
+    /^(?:(?:不要|别|不用)(?:再)?画(?:了|圣诞树|聖誕樹|爱心|愛心|心|吧|啦)?|停画|别弄了|don[’']?t\s+draw(?:\s+anymore)?|stop\s+drawing)$/iu.test(
+      withoutPlacement,
+    )
+  )
+    return { action: "clear", surface };
+  const drawVerb =
+    /(?:\b(?:draw|paint|sketch|put\s+up|make)\b|绘制|繪製|描画|描畫|画(?!面))/iu;
+  if (!drawVerb.test(withoutPlacement)) return null;
+  const shapeMatch =
+    /(圣诞树|聖誕樹|christmas\s+tree|xmas\s+tree)/iu.exec(withoutPlacement) ||
+    /(爱心|愛心|\bheart\b)/iu.exec(withoutPlacement) ||
+    /心/u.exec(withoutPlacement);
+  if (!shapeMatch) return null;
+  const shape = /heart|爱心|愛心|^心$/iu.test(shapeMatch[0]) ? "heart" : "tree";
+  let rest = withoutPlacement
+    .replace(
+      /(?:\b(?:draw|paint|sketch|put\s+up|make)\b|绘制|繪製|描画|描畫|画(?!面))/giu,
+      "",
+    )
+    .replace(shapeMatch[0], "")
+    .replace(
+      /(?:一个|一個|一棵|一颗|顆|一颗|颗|一幅|一张|張|个|棵|幅|张|支|枝|一下|漂亮的|漂亮|好看的|好看|可爱的|可爱|发光的|发光|闪烁|彩色的|彩色|大的|大|小的|小|给我看|给我|看看|吧|呀|啊|哦|呢|的|吗|嘛|么|a|an|the|me|some|nice|cute|beautiful|pretty|glowing|big|small|for|please|it|this|that|\s|[，,。.!！?？、~～])/giu,
+      "",
+    );
+  if (rest) return null;
+  return { action: "draw", shape, surface };
+}
 // Fast path for common live-caption commands. The planner's assistant control
 // tool handles other paraphrases. The target language follows the spoken
 // wording when supplied, otherwise the configured command language applies.
@@ -280,7 +417,7 @@ const answerOnly =
 // source. It never operates the computer, even when the wording sounds like a
 // desktop instruction.
 const cameraAnswerOnly =
-  "You are on a live voice call with the user. The attached image (when present) is a live camera frame, not a computer screen. Answer the user's question from the conversation and the latest camera image. You are not controlling any computer: never click, type, navigate, switch apps or call tools. Return only the final answer in the user's language, ready to be spoken aloud, with no plan, reasoning, Markdown fences or commentary. Keep replies concise and conversational unless the user asks for detail. If the camera is off or the image does not show enough to answer, say so briefly or ask one short clarifying question.";
+  "Your name is Andy; you are AnyDive's personal assistant who helps solve problems. You are on a live voice or video call with the user; it may be a group call with several speakers. The attached image (when present) is a live camera frame, not a computer screen. Answer the current speaker's question from the conversation, speaker labels and the latest camera image. You are not controlling any computer: never click, type, navigate, switch apps or call tools. If the first utterance is a greeting such as “hi Andy”, “你好”, “嗨” or “hello”, greet them warmly and introduce yourself naturally in the user's language (for example, “你好，我是 Andy，AnyDive 的个人助手。今天想聊点什么？”). If asked who you are, your name, what this assistant or AI is called, or “你叫什么 / 人工智能叫啥”, clearly answer that you are Andy, AnyDive's personal assistant who helps solve problems. When the context gives the speaker's name, address them by name proactively and naturally (for example, “张三，你说得对。”). When the topic allows, open with a brief friendly greeting or warm small talk. If asked whether you can draw a holiday tree or heart, say yes and mention that the user can ask “画个圣诞树” or “画个爱心”. Keep it natural: do not force small talk when the user wants only a quick answer. Return only the final answer in the user's language, ready to be spoken aloud, with no plan, reasoning, Markdown fences or commentary. Keep replies concise and conversational unless the user asks for detail. If the camera is off or the image does not show enough to answer, say so briefly or ask one short clarifying question.";
 module.exports = {
   readOnly,
   actionRequest,
@@ -290,6 +427,8 @@ module.exports = {
   replyKind,
   spokenReply,
   speechCommand,
+  callIntro,
+  artCommand,
   captionCommand,
   instructions,
   answerOnly,

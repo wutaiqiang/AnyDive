@@ -46,6 +46,25 @@ test("speaker gate matches the owner and rejects a different voice", async () =>
   assert(other.score < 0);
 });
 
+test("speaker gate matches enrolled guest profiles and returns their identity", async () => {
+  const gate = new SpeakerGate({
+    model: { embedWindowed: async () => new Float32Array([0.2, 0.98, 0]) },
+    template: () => [1, 0, 0],
+    profiles: () => [
+      { id: "li", name: "小李", role: "guest", embedding: [0, 1, 0] },
+    ],
+  });
+  gate.push(loud(2));
+  const guest = await gate.verdict();
+  assert.equal(guest.known, true);
+  assert.equal(guest.owner, false);
+  assert.equal(guest.speakerId, "li");
+  assert.equal(guest.speakerName, "小李");
+  assert.ok(guest.speakerScore > 0.95);
+  assert.equal(guest.embedding.length, 3);
+  gate.clear();
+});
+
 test("short or quiet audio never blocks the owner", async () => {
   const gate = new SpeakerGate({
     model: { embedWindowed: async () => new Float32Array([1, 0]) },

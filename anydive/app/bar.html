@@ -8,6 +8,7 @@
     />
     <title>AnyDive</title>
     <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="festive-art.css" />
     <link rel="stylesheet" href="windows/bar.css" />
   </head>
   <body>
@@ -163,7 +164,27 @@
         <div id="callStage">
           <video id="cameraVideo" muted playsinline autoplay></video>
           <div id="callStageEmpty">Camera off</div>
-          <div id="callBadge"><i></i><span>Conversation</span></div>
+          <div id="callArt" hidden aria-hidden="true"></div>
+          <button
+            type="button"
+            id="callArtToggle"
+            aria-pressed="false"
+            aria-label="Draw Christmas tree"
+            title="Draw Christmas tree"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M12 2.5 14.2 8l5.8 2-5.8 2L12 17.5 9.8 12 4 10l5.8-2L12 2.5Z"
+              />
+              <path
+                d="m18.7 15.2.9 2.3 2.4.9-2.4.9-.9 2.3-.9-2.3-2.3-.9 2.3-.9.9-2.3Z"
+              />
+            </svg>
+            <span>Art</span>
+          </button>
+          <div id="callBadge">
+            <i></i><span id="callBadgeText">Conversation</span>
+          </div>
           <div id="callStatus">
             <span id="callStatusText">Voice off</span>
             <span id="callWave" aria-hidden="true"
@@ -171,6 +192,18 @@
             ></span>
           </div>
         </div>
+        <div id="callParticipants" hidden></div>
+        <form id="callRename" hidden>
+          <input
+            id="callRenameInput"
+            maxlength="40"
+            autocomplete="off"
+            placeholder="Name"
+            aria-label="Speaker name"
+          />
+          <button type="submit" id="callRenameSave">Save</button>
+          <button type="button" id="callRenameCancel">Cancel</button>
+        </form>
         <div id="callControls">
           <button
             type="button"
@@ -985,6 +1018,7 @@
     </main>
     <script src="i18n.js"></script>
     <script src="voice-playback.js"></script>
+    <script src="festive-art.js"></script>
     <script src="bar.js"></script>
     <script src="gateway-url.js"></script>
     <script src="windows/trace-view.js"></script>

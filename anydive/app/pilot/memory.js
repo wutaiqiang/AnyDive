@@ -19,8 +19,11 @@ class Memory {
     this.turns = [];
     this.summary = [];
   }
-  add(request, answer) {
+  add(request, answer, speaker) {
+    const name =
+      speaker?.name || (speaker?.role === "owner" ? "Owner" : speaker?.id);
     this.turns.push({
+      ...(name && { speaker: name }),
       request: excerpt(request, 3000),
       answer: excerpt(answer, 3000),
     });

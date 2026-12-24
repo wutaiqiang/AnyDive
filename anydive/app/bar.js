@@ -34,6 +34,12 @@ let voice = false,
   callOn = false,
   cameraOn = false,
   callOthers = false,
+  callPeople = [],
+  callActiveSpeaker = "",
+  callRenameId = "",
+  callPeopleKey = "",
+  callArt = null,
+  callArtFadeTimer = 0,
   cameraStream = null,
   cameraOpening = null,
   cameraTimer = 0,
@@ -212,8 +218,15 @@ function showCall() {
   } else if (!panel.classList.contains("closing")) {
     panel.hidden = true;
   }
+  const badge = $("callBadgeText");
+  if (badge)
+    badge.textContent =
+      "Andy · " + tr(callOthers ? "Group call" : "Conversation");
   $("callStage").classList.toggle("live", callOn && cameraOn && !!cameraStream);
   $("callStage").classList.toggle("voice", callOn && voice);
+  $("callStage").classList.toggle("hasArt", callOn && !!callArt);
+  updateCallArtButton();
+  renderCallParticipants();
   if (!callOn) return;
   const camera = $("callCamera");
   camera.setAttribute("aria-pressed", String(cameraOn));
@@ -238,6 +251,121 @@ function showCall() {
   }
   if (!voice) $("callWave").style.setProperty("--level", "0");
 }
+function updateCallArtButton() {
+  const button = $("callArtToggle");
+  if (!button) return;
+  const next =
+    callArt === "tree" ? "heart" : callArt === "heart" ? null : "tree";
+  const label = button.querySelector("span");
+  const title = tr(
+    next === "tree"
+      ? "Draw Christmas tree"
+      : next === "heart"
+        ? "Draw heart"
+        : "Clear drawing",
+  );
+  button.title = title;
+  button.setAttribute("aria-label", title);
+  button.setAttribute("aria-pressed", String(!!callArt));
+  if (label)
+    label.textContent = tr(
+      callArt === "tree" ? "Tree" : callArt === "heart" ? "Heart" : "Art",
+    );
+}
+function setCallArt(shape, { immediate = false } = {}) {
+  const next = shape === "tree" || shape === "heart" ? shape : null;
+  const layer = $("callArt");
+  const current = layer?.querySelector(".festiveArt") || null;
+  if (next === callArt && (!current || next)) {
+    if (layer && next) layer.hidden = false;
+    updateCallArtButton();
+    return;
+  }
+  clearTimeout(callArtFadeTimer);
+  callArtFadeTimer = 0;
+  callArt = next;
+  if (layer) {
+    if (!next) {
+      if (current && !immediate) {
+        current.classList.add("leaving");
+        callArtFadeTimer = setTimeout(() => {
+          if (!callArt) {
+            layer.replaceChildren();
+            layer.hidden = true;
+          }
+        }, 460);
+      } else {
+        layer.replaceChildren();
+        layer.hidden = true;
+      }
+    } else {
+      layer.replaceChildren();
+      layer.hidden = false;
+      const node = window.AnyDiveFestiveArt?.createElement(next, {
+        compact: true,
+      });
+      if (node) layer.append(node);
+    }
+  }
+  $("callStage")?.classList.toggle("hasArt", !!next);
+  updateCallArtButton();
+}
+function renderCallParticipants(force = false) {
+  const panel = $("callParticipants");
+  if (!panel) return;
+  const key = callOn
+    ? callActiveSpeaker + "|" + JSON.stringify(callPeople)
+    : "off";
+  if (!force && key === callPeopleKey) return;
+  callPeopleKey = key;
+  panel.hidden = !callOn || !callPeople.length;
+  if (panel.hidden) {
+    panel.replaceChildren();
+    return;
+  }
+  panel.replaceChildren(
+    ...callPeople.map((person) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className =
+        "callPerson" + (person.id === callActiveSpeaker ? " active" : "");
+      chip.dataset.id = person.id || "";
+      chip.textContent =
+        person.name || (person.role === "owner" ? tr("Owner") : tr("Guest"));
+      chip.title = tr("Rename {name}", { name: chip.textContent });
+      chip.onclick = () => openCallRename(person);
+      return chip;
+    }),
+  );
+}
+function openCallRename(person) {
+  if (!person) return;
+  callRenameId = person.id || "";
+  $("callRenameInput").value =
+    person.name || (person.role === "owner" ? tr("Owner") : tr("Guest"));
+  $("callRename").hidden = false;
+  $("callRenameInput").focus();
+  $("callRenameInput").select();
+}
+$("callRename").onsubmit = async (event) => {
+  event.preventDefault();
+  const input = $("callRenameInput");
+  const name = input.value.trim();
+  if (!name || !callRenameId) return;
+  const id = callRenameId;
+  try {
+    await anydive.invoke("call", { speaker: id, name });
+    $("callRename").hidden = true;
+    callRenameId = "";
+    input.value = "";
+  } catch (error) {
+    fail(error);
+  }
+};
+$("callRenameCancel").onclick = () => {
+  callRenameId = "";
+  $("callRename").hidden = true;
+};
 function startCameraFrames() {
   clearInterval(cameraTimer);
   const send = () => {
@@ -335,11 +463,18 @@ async function applyCall(state) {
   callOn = active;
   callOthers = active && state?.others === true;
   if (!active) {
+    setCallArt(null, { immediate: true });
     cameraStartedVoice = false;
+    callPeople = [];
+    callActiveSpeaker = "";
+    callRenameId = "";
+    callPeopleKey = "";
+    $("callRename").hidden = true;
     animateCallPanel(false);
     stopCameraStream();
     return;
   }
+  setCallArt(active ? state?.art?.shape || null : null);
   animateCallPanel(true);
   showCall();
   refresh();
@@ -434,6 +569,15 @@ $("callVoice").onclick = async () => {
     button.disabled = false;
     showCall();
     refresh();
+  }
+};
+$("callArtToggle").onclick = async () => {
+  const next =
+    callArt === "tree" ? "heart" : callArt === "heart" ? null : "tree";
+  try {
+    await anydive.invoke("art", { shape: next, surface: "call" });
+  } catch (error) {
+    fail(error);
   }
 };
 $("callEnd").onclick = async () => {
@@ -730,6 +874,16 @@ anydive.on("ui", async (name, data) => {
   switch (name) {
     case "call":
       await applyCall(data);
+      break;
+    case "callSpeakers": {
+      const list = Array.isArray(data?.list) ? data.list : [];
+      callPeople = list;
+      if (data?.active) callActiveSpeaker = data.active;
+      renderCallParticipants();
+      break;
+    }
+    case "festive":
+      setCallArt(data?.shape || null);
       break;
     case "callVoice":
       if (data && !voice) {

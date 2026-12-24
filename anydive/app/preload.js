@@ -17,7 +17,7 @@ if (process.platform === "darwin") {
 }
 contextBridge.exposeInMainWorld("anydive", {
   on: (name, fn) => {
-    if (["ui", "mark", "clear"].includes(name))
+    if (["ui", "mark", "clear", "subtitle", "art"].includes(name))
       ipc.on(name, (_, ...args) => fn(...args));
   },
   send: (name, ...args) => {
@@ -47,6 +47,7 @@ contextBridge.exposeInMainWorld("anydive", {
         "history",
         "taskStatus",
         "replyAudio",
+        "art",
         ...(process.platform === "win32"
           ? []
           : [
