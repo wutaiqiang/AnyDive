@@ -410,7 +410,8 @@ const webDigest = new WebDigest({
   maxAge: 45000,
 });
 let webWarmTimer = null,
-  webWarmAt = 0;
+  webWarmAt = 0,
+  webTab = null;
 function targetBundlePath() {
   if (!mac) return "";
   const active = driver.active?.();
@@ -489,7 +490,12 @@ function scheduleWebPrewarm() {
     const bundlePath = targetBundlePath();
     if (!browserFor("", bundlePath)) return;
     const tab = await readActiveTab({ bundlePath });
-    if (!tab || webDigest.get(tab.url, { maxAge: 25000 })) return;
+    if (!tab) {
+      webTab = null;
+      return;
+    }
+    webTab = { bundlePath, url: tab.url };
+    if (webDigest.get(tab.url, { maxAge: 25000 })) return;
     const started = performance.now();
     const page = await webDigest.prefetch(tab.url);
     diagnose("web", {
@@ -505,6 +511,13 @@ function currentWebPage() {
   if (!mac) return null;
   const bundlePath = targetBundlePath();
   if (!browserFor("", bundlePath)) return null;
+  // Only return a page that belongs to the active tab we last observed.
+  // After an app switch the cached latest page could belong to another
+  // browser or tab; treating it as current misleads the planner.
+  if (webTab) {
+    if (webTab.bundlePath !== bundlePath) return null;
+    return webDigest.get(webTab.url, { maxAge: 60000 });
+  }
   return webDigest.latest({ maxAge: 60000 });
 }
 function semanticAccess() {
@@ -2888,6 +2901,20 @@ async function spotlightProgram(name) {
     probe: () => driver.spotlightFocused?.() === true,
   });
 }
+// NSRunningApplication reports the bundle URL while discovery walks the
+// application folders; both may differ in symlink/case form. Compare resolved
+// paths so a successful switch is not mistaken for a failed one.
+function sameBundle(a, b) {
+  if (!a || !b) return false;
+  if (a.toLowerCase() === b.toLowerCase()) return true;
+  try {
+    return (
+      fs.realpathSync(a).toLowerCase() === fs.realpathSync(b).toLowerCase()
+    );
+  } catch {
+    return false;
+  }
+}
 // After launching or switching, wait until an external app actually owns the
 // keyboard before the next batch sends keys. When `from` is supplied, also
 // wait for it to stop being frontmost: returning as soon as any external app
@@ -2899,7 +2926,7 @@ async function awaitFrontmost(ms = 700, from = 0, expectedPath = "") {
       active &&
       active !== process.pid &&
       (!from || active !== from) &&
-      (!expectedPath || driver.bundlePath?.(active) === expectedPath)
+      (!expectedPath || sameBundle(driver.bundlePath?.(active), expectedPath))
     );
   const end = performance.now() + ms;
   do {
@@ -2914,7 +2941,7 @@ async function activateProgram(name) {
   const before = driver.active?.() || 0;
   const entry = installed.find(name);
   if (entry?.path) {
-    if (before && driver.bundlePath?.(before) === entry.path) {
+    if (before && sameBundle(driver.bundlePath?.(before), entry.path)) {
       if (mac)
         await activatePath(entry.path).catch(() => driver.focus?.(before));
       else await driver.focus?.(before);
@@ -2924,19 +2951,23 @@ async function activateProgram(name) {
     }
     try {
       await launch(entry);
-      await awaitFrontmost(1200, before, entry.path);
-      const active = driver.active?.();
-      if (active && active !== process.pid) previous = active;
-      scheduleWebPrewarm();
-      return true;
+      if (await awaitFrontmost(2500, before, entry.path)) {
+        const active = driver.active?.();
+        if (active && active !== process.pid) previous = active;
+        await delay(80);
+        scheduleWebPrewarm();
+        return true;
+      }
     } catch {}
   }
   if (await launchByName(name)) {
-    await awaitFrontmost(1200, before);
-    const active = driver.active?.();
-    if (active && active !== process.pid) previous = active;
-    scheduleWebPrewarm();
-    return true;
+    if (await awaitFrontmost(2500, before)) {
+      const active = driver.active?.();
+      if (active && active !== process.pid) previous = active;
+      await delay(80);
+      scheduleWebPrewarm();
+      return true;
+    }
   }
   return false;
 }
@@ -2949,7 +2980,11 @@ async function switchProgram(name) {
   }
   const before = driver.active?.() || 0;
   const entry = installed.find(name);
-  if (entry?.path && before && driver.bundlePath?.(before) === entry.path) {
+  if (
+    entry?.path &&
+    before &&
+    sameBundle(driver.bundlePath?.(before), entry.path)
+  ) {
     await activatePath(entry.path).catch(() => driver.focus?.(before));
     await delay(120);
     scheduleWebPrewarm();
@@ -2976,9 +3011,12 @@ async function switchProgram(name) {
   let spotlightError;
   try {
     await spotlightProgram(name);
-    if (await awaitFrontmost(1200, before, entry?.path)) {
+    if (await awaitFrontmost(2500, before, entry?.path)) {
       const active = driver.active?.();
       if (active && active !== process.pid) previous = active;
+      // Give the window server a moment to map the new app's window so the
+      // next inspect screenshot already belongs to the target app.
+      await delay(120);
       scheduleWebPrewarm();
       diagnose("switch", {
         target: name,
@@ -3019,7 +3057,9 @@ async function switchProgram(name) {
     method: "launchservices",
     app: activeAppName(),
   });
-  if (entry?.path) throw Error("Could not switch to " + name + ".");
+  // A failed switch must reach the planner so it can verify the screen and
+  // retry or ask the user, instead of pausing the task with stale focus.
+  if (entry?.path) throw new Reobserve("Could not switch to " + name);
   const url = website(name);
   if (url) {
     prewarmWebUrl(url);
@@ -3028,7 +3068,9 @@ async function switchProgram(name) {
     scheduleWebPrewarm();
     return;
   }
-  throw spotlightError || Error("Could not open " + name + ".");
+  throw new Reobserve(
+    spotlightError?.message || "Could not open " + name,
+  );
 }
 // Restore keyboard focus without clicking content. A click on a video toggles
 // playback and a click on a link navigates, so focus recovery goes through
@@ -3060,36 +3102,58 @@ async function openProgram(name, document) {
     return;
   }
   const before = driver.active?.() || 0;
+  let entry;
   try {
-    await launch(installed.require(name), document);
-    await awaitFrontmost(1200, before);
-    scheduleWebPrewarm();
-    return;
+    entry = installed.require(name);
   } catch (error) {
     if (!mac || document || /Ambiguous/.test(error?.message || "")) throw error;
   }
+  if (entry) {
+    let launched = false;
+    try {
+      await launch(entry, document);
+      launched = true;
+    } catch (error) {
+      if (!mac || document) throw error;
+    }
+    if (launched && (await awaitFrontmost(2500, before, entry.path))) {
+      const active = driver.active?.();
+      if (active && active !== process.pid) previous = active;
+      await delay(80);
+      scheduleWebPrewarm();
+      return;
+    }
+  }
   if (await launchByName(name)) {
-    await awaitFrontmost(1200, before);
-    scheduleWebPrewarm();
-    return;
+    if (await awaitFrontmost(2500, before)) {
+      const active = driver.active?.();
+      if (active && active !== process.pid) previous = active;
+      await delay(80);
+      scheduleWebPrewarm();
+      return;
+    }
   }
   const url = website(name);
   if (url) {
     prewarmWebUrl(url);
     await shell.openExternal(url);
-    await awaitFrontmost(900);
+    await awaitFrontmost(1500);
     scheduleWebPrewarm();
     return;
   }
   try {
     await spotlightProgram(name);
-    await awaitFrontmost(1200, before);
-    scheduleWebPrewarm();
-    return;
+    if (await awaitFrontmost(2500, before, entry?.path)) {
+      const active = driver.active?.();
+      if (active && active !== process.pid) previous = active;
+      await delay(80);
+      scheduleWebPrewarm();
+      return;
+    }
   } catch (error) {
     if (!/Spotlight/i.test(error?.message || "")) throw error;
   }
-  throw Error("Could not open " + name + ".");
+  throw new Reobserve("Could not open " + name);
 }
 let executing;
 async function act(

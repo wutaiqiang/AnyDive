@@ -10,6 +10,8 @@ const roles = new Map([
   ["AXRadioButton", "radio"],
   ["AXMenuItem", "menuitem"],
   ["AXSwitch", "switch"],
+  ["AXTextField", "textfield"],
+  ["AXRow", "row"],
 ]);
 const containers = new Set([
   "AXGroup",
@@ -205,19 +207,58 @@ function createAdapter(lib) {
           Object.keys(rect).every((key) => rect[key] === latest.rect[key])
         );
       }
-      function hitControl(el, x, y) {
+      function hitControl(el, x, y, allowDescendant = false) {
         const top = copy(hit, desktop, x, y);
         if (!top) return false;
         if (equal(el, top)) return true;
         if (pid(top) !== owner || timeout(top, 0.04)) return false;
         const [kind, parent] = read(top, "AXRole", "AXParent");
-        return (
-          ["AXStaticText", "AXImage"].includes(string(kind)) &&
-          pid(parent) === owner &&
-          equal(el, parent)
-        );
+        if (
+          !["AXStaticText", "AXImage"].includes(string(kind)) ||
+          pid(parent) !== owner
+        )
+          return false;
+        if (equal(el, parent)) return true;
+        if (!allowDescendant) return false;
+        // A list row's label sits a couple of containers below the row
+        // (AXRow > AXCell > AXStaticText); climb a few parents to confirm.
+        let node = parent;
+        for (let depth = 0; depth < 3 && node; depth++) {
+          [node] = read(node, "AXParent");
+          if (!node || pid(node) !== owner) return false;
+          if (equal(el, node)) return true;
+        }
+        return false;
       }
 
+      // Read a row's visible label from its children without ever touching
+      // AXValue or secure text fields. Chat/contact lists expose names on a
+      // static-text child nested one container below the row.
+      function childLabel(el, depth = 0) {
+        if (!el || pid(el) !== owner || timeout(el, 0.04)) return "";
+        const [kind, sub, title, description] = read(
+          el,
+          "AXRole",
+          "AXSubrole",
+          "AXTitle",
+          "AXDescription",
+        );
+        if (string(sub) === "AXSecureTextField") return "";
+        const label = cleanName(string(title) || string(description));
+        if (label) return label;
+        if (depth >= 1 || !containers.has(string(kind))) return "";
+        const list =
+          copy(children, el, key("AXVisibleChildren"), 0, 4) ||
+          copy(children, el, key("AXChildren"), 0, 4);
+        if (!list || type(list) !== arrayType) return "";
+        for (let i = 0; i < Math.min(count(list), 4); i++) {
+          const found = childLabel(at(list, i), depth + 1);
+          if (found) return found;
+        }
+        return "";
+      }
+
+      let rowLabels = 0;
       function inspect(el, enqueue) {
         if (pid(el) !== owner || timeout(el, 0.04)) return null;
         const [kind, sub, hidden, enabled] = read(
@@ -235,18 +276,22 @@ function createAdapter(lib) {
           subrole === "AXSecureTextField"
         )
           return null;
+        const row = role === "AXRow";
+        let kids = null;
         if (containers.has(role)) {
-          enqueue?.(el);
-          return null;
+          kids = enqueue?.(el);
+          if (!row) return null;
         }
-        if (!roles.has(role) || flag(enabled) !== true) return null;
-        const [parent, pos, size, title, description] = read(
+        if (!roles.has(role) || (flag(enabled) !== true && !row)) return null;
+        const isField = role === "AXTextField";
+        const [parent, pos, size, ...labels] = read(
           el,
           "AXWindow",
           "AXPosition",
           "AXSize",
-          "AXTitle",
-          "AXDescription",
+          ...(isField
+            ? ["AXDescription", "AXPlaceholderValue"]
+            : ["AXTitle", "AXDescription"]),
         );
         if (pid(parent) !== owner || !equal(win, parent)) return null;
         const box = bounds(pos, size);
@@ -258,9 +303,32 @@ function createAdapter(lib) {
           box.y + box.height > rect.y + rect.height
         )
           return null;
-        const name = cleanName(string(title) || string(description));
+        let raw = "";
+        for (const value of labels) {
+          raw = string(value);
+          if (raw) break;
+        }
+        let name = cleanName(raw);
+        if (!name && row && !kids && rowLabels < 12)
+          kids =
+            copy(children, el, key("AXVisibleChildren"), 0, 4) ||
+            copy(children, el, key("AXChildren"), 0, 4);
+        if (!name && row && kids && rowLabels < 12) {
+          rowLabels++;
+          for (let i = 0; i < Math.min(count(kids), 4); i++) {
+            name = childLabel(at(kids, i));
+            if (name) break;
+          }
+        }
         if (!name) return null;
-        if (!hitControl(el, box.x + box.width / 2, box.y + box.height / 2))
+        if (
+          !hitControl(
+            el,
+            box.x + box.width / 2,
+            box.y + box.height / 2,
+            row,
+          )
+        )
           return null;
         const canonical =
           subrole === "AXSwitch"
@@ -304,13 +372,14 @@ function createAdapter(lib) {
         items = [];
       function enqueue(el) {
         const room = 256 - queue.length;
-        if (!room) return;
+        if (!room) return null;
         const list =
           copy(children, el, key("AXVisibleChildren"), 0, room) ||
           copy(children, el, key("AXChildren"), 0, room);
-        if (!list || type(list) !== arrayType) return;
+        if (!list || type(list) !== arrayType) return null;
         for (let i = 0; i < Math.min(room, count(list)); i++)
           queue.push(at(list, i));
+        return list;
       }
       enqueue(win);
       for (const el of queue) {

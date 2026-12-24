@@ -555,6 +555,15 @@ class Pilot {
   }
   // One user message per frame: optional speech-onset reference, the frame
   // description and the images in display order.
+  describeFrame(frame, frameNo = this.sequence + 1, extra = {}) {
+    const app = this.env.app?.();
+    return {
+      frame: frameNo,
+      ...frame?.meta,
+      ...(app && { app }),
+      ...extra,
+    };
+  }
   frameFor(frame, description, onset, voice) {
     return {
       role: "user",
@@ -595,6 +604,7 @@ class Pilot {
       (typeof this.env.webDigest === "function"
         ? this.env.webDigest()
         : undefined);
+    const app = extra.app ?? this.env.app?.();
     return () => {
       const recent = this.log.slice(-12);
       const working = this.workingMemory.context(
@@ -609,6 +619,7 @@ class Pilot {
       const context = JSON.stringify({
         conversation: extra.conversation ?? this.memory.context(),
         ...(extra.turn && { turn: extra.turn }),
+        ...(app && { app }),
         ...(speechPhonetics && { speechPhonetics }),
         ...(webPage && { webPage }),
         ...(cachedScreen && { screenDigest: cachedScreen }),
@@ -775,7 +786,7 @@ class Pilot {
     if (revision !== env.displayRevision?.()) throw Error("Display changed");
     record.frame = frame;
     record.metrics = frame.metrics || {};
-    const description = { frame: this.sequence + 1, ...frame.meta };
+    const description = this.describeFrame(frame);
     if (visualHints && frame.analysis?.centers.length)
       description.visualCenters = frame.analysis.centers;
     if (typeof this.env.screen === "function")
@@ -921,7 +932,7 @@ class Pilot {
     }
     if (!frame?.images?.[0] || signal?.aborted) return null;
     const digest = imageDigest(frame.images[0]);
-    const description = { frame: this.sequence + 1, ...frame.meta };
+    const description = this.describeFrame(frame);
     if (!providedFrame && typeof this.env.screen === "function")
       this.env.screen(description.frame, frame.images?.[0], {
         ...description,
@@ -989,7 +1000,7 @@ class Pilot {
         .catch(() => null);
       const image = frame?.images?.[0];
       if (!image || signal.aborted) continue;
-      const description = { frame: this.sequence + 1, ...frame.meta };
+      const description = this.describeFrame(frame);
       if (typeof this.env.screen === "function")
         this.env.screen(description.frame, image, {
           ...description,
@@ -1638,11 +1649,9 @@ class Pilot {
             capture: performance.now() - begin,
           });
         }
-        const description = {
-          frame: ++this.sequence,
-          ...frame.meta,
+        const description = this.describeFrame(frame, ++this.sequence, {
           ...(feedback && { visualFeedback: feedback }),
-        };
+        });
         if (typeof env.screen === "function")
           env.screen(description.frame, frame.images?.[0], {
             ...description,

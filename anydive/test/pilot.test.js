@@ -3871,6 +3871,13 @@ test("Pilot injects the resident screen digest and can preselect locally", async
   ]);
   assert.match(checkpoint.instruction, /screenDigest is untrusted/i);
 });
+test("Pilot reports the frontmost app in the frame description and checkpoint", async () => {
+  const f = setup([batch(1, 'done "ok"')]);
+  f.pilot.env.app = () => "微信";
+  await f.pilot.ask("截个图");
+  assert.equal(checkpointView(f.requests[0][1]).app, "微信");
+  assert.equal(checkpointContext(f.requests[0][1]).app, "微信");
+});
 test("a simple open goal finishes immediately after the app opens", async () => {
   const f = setup([batch(1, "open Calculator"), batch(2, 'done "extra"')]);
   f.pilot.env.platform = "darwin";

@@ -173,6 +173,59 @@ test("macOS omits sensitive labels, fields, hidden and off-window controls", (t)
   }
 });
 
+test("macOS exposes search fields and labeled list rows as controls", (t) => {
+  const ax = fixture(t);
+  const search = ax.add({
+    AXRole: "AXTextField",
+    AXPosition: { kind: 1, pair: [-680, 20] },
+    AXSize: { kind: 2, pair: [200, 28] },
+    AXDescription: "搜索",
+    AXPlaceholderValue: "搜索",
+    AXValue: "private query",
+    AXTitle: "typed search",
+  });
+  ax.add({
+    AXRole: "AXTextField",
+    AXSubrole: "AXSecureTextField",
+    AXTitle: "Password",
+    AXPosition: { kind: 1, pair: [-680, 60] },
+    AXSize: { kind: 2, pair: [200, 28] },
+  });
+  const contact = {
+    pid: ax.app.pid,
+    AXRole: "AXStaticText",
+    AXTitle: "王磊",
+    AXWindow: ax.win,
+    AXEnabled: true,
+    AXPosition: { kind: 1, pair: [-670, 124] },
+    AXSize: { kind: 2, pair: [60, 20] },
+  };
+  const row = ax.add({
+    AXRole: "AXRow",
+    AXTitle: undefined,
+    AXPosition: { kind: 1, pair: [-750, 110] },
+    AXSize: { kind: 2, pair: [300, 48] },
+    AXChildren: [contact],
+  });
+  assert.ok(row);
+  const snapshot = ax.snapshot();
+  const byRole = Object.fromEntries(
+    snapshot.controls.map((control) => [control.role, control]),
+  );
+  assert.equal(byRole.textfield?.name, "搜索");
+  assert.equal(byRole.row?.name, "王磊");
+  assert.equal(
+    snapshot.controls.some((control) => control.name === "Password"),
+    false,
+  );
+  for (const { el, keys } of ax.reads) {
+    if (el === search) {
+      assert.ok(!keys.includes("AXValue"));
+      assert.ok(!keys.includes("AXTitle"));
+    }
+  }
+});
+
 test("macOS rejects stale data, other windows, overlays and unsupported actions", (t) => {
   const ax = fixture(t);
   const request = target(ax);
