@@ -69,11 +69,11 @@ test("common app aliases resolve across spoken languages", () => {
   assert.equal(installed.require("xhs").path, "rednote");
   assert.equal(preferredQuery("weixin"), "微信");
   assert.deepEqual(local("切换到微信", "zh-Hans", "darwin"), {
-    action: "open",
+    action: "switch",
     text: "微信",
   });
   assert.deepEqual(local("switch to weixin", "en", "darwin"), {
-    action: "open",
+    action: "switch",
     text: "weixin",
   });
   assert.deepEqual(local("切换到抖音", "zh-Hans", "darwin"), {

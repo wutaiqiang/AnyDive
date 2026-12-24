@@ -2904,39 +2904,71 @@ async function awaitFrontmost(ms = 700, from = 0) {
   const active = driver.active?.();
   return !!(active && active !== process.pid);
 }
-async function switchProgram(name) {
-  const folder = name.replace(/ folder$/, "");
-  if (folders.includes(folder)) return openProgram(folder);
+// Direct activation is for focus recovery and for the LaunchServices fallback
+// after Spotlight fails. It never opens a search panel.
+async function activateProgram(name) {
   const before = driver.active?.() || 0;
   const entry = installed.find(name);
   if (entry?.path) {
     if (before && driver.bundlePath?.(before) === entry.path) {
-      await activatePath(entry.path).catch(() => driver.focus?.(before));
-      await delay(120);
+      if (mac)
+        await activatePath(entry.path).catch(() => driver.focus?.(before));
+      else await driver.focus?.(before);
+      if (mac) await delay(80);
       scheduleWebPrewarm();
-      return;
+      return true;
     }
     try {
       await launch(entry);
       await awaitFrontmost(1200, before);
       scheduleWebPrewarm();
-      return;
+      return true;
     } catch {}
   }
-  // LaunchServices resolves localized app names without the Spotlight UI.
   if (await launchByName(name)) {
     await awaitFrontmost(1200, before);
     scheduleWebPrewarm();
-    return;
+    return true;
   }
-  try {
-    await spotlightProgram(name);
-    await awaitFrontmost(1200, before);
+  return false;
+}
+async function switchProgram(name) {
+  const folder = name.replace(/ folder$/, "");
+  if (folders.includes(folder)) return openProgram(folder);
+  if (!mac) {
+    if (await activateProgram(name)) return;
+    throw Error("Unsupported app");
+  }
+  const before = driver.active?.() || 0;
+  const entry = installed.find(name);
+  if (entry?.path && before && driver.bundlePath?.(before) === entry.path) {
+    await activatePath(entry.path).catch(() => driver.focus?.(before));
+    await delay(120);
     scheduleWebPrewarm();
     return;
-  } catch (error) {
-    if (!/Spotlight/i.test(error?.message || "")) throw error;
   }
+  // Switching to a named app is a visible "switch", so use the macOS
+  // Spotlight channel first (Command+Space, type the localized alias,
+  // confirm). This keeps the spoken name, Spotlight indexing and the user's
+  // swapper shortcut in one path. LaunchServices stays as a fallback for
+  // machines where the Spotlight shortcut is unavailable or remapped.
+  let spotlightError;
+  try {
+    await spotlightProgram(name);
+    if (await awaitFrontmost(1200, before)) {
+      scheduleWebPrewarm();
+      return;
+    }
+  } catch (error) {
+    spotlightError = error;
+    if (
+      !/Spotlight|Allow Accessibility/i.test(error?.message || "") &&
+      error?.code !== "SPOTLIGHT_UNAVAILABLE"
+    )
+      throw error;
+  }
+  // LaunchServices resolves localized app names without the Spotlight UI.
+  if (await activateProgram(name)) return;
   const url = website(name);
   if (url) {
     prewarmWebUrl(url);
@@ -2945,7 +2977,7 @@ async function switchProgram(name) {
     scheduleWebPrewarm();
     return;
   }
-  throw Error("Could not open " + name + ".");
+  throw spotlightError || Error("Could not open " + name + ".");
 }
 // Restore keyboard focus without clicking content. A click on a video toggles
 // playback and a click on a link navigates, so focus recovery goes through
@@ -2953,7 +2985,13 @@ async function switchProgram(name) {
 async function focusProgram(name) {
   if (!mac) return;
   const target = String(name || "").trim();
-  if (target) return switchProgram(target);
+  if (target) {
+    // Focus is often recovery from a mis-targeted key, not a user-visible app
+    // switch. Prefer direct activation; only fall back to Spotlight if
+    // LaunchServices cannot resolve the name.
+    if (await activateProgram(target)) return;
+    return switchProgram(target);
+  }
   const active = driver.active?.();
   if (!active || active === process.pid) {
     if (!(await focusPrevious())) throw Error("No app window to focus.");

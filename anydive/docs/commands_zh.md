@@ -47,7 +47,7 @@ open downloads
 | `scroll to the top` · `scroll to the bottom` | 在当前应用跳至开头或结尾。 |
 | `page up` · `page down` · `press the left arrow key` | 发送翻页键或方向键，支持四个方向。 |
 | `click` · `double click` · `right click` | 在当前指针位置点击。先放好鼠标，再按回车提交。 |
-| `switch apps` | Mac 发送 Command+Tab，Windows 和 Linux 发送 Alt+Tab。 |
+| `switch apps` | Mac 用 Command+Space 打开 Spotlight，Windows 和 Linux 发送 Alt+Tab。切换具体 App 使用 `switch NAME`。 |
 
 ## 浏览器
 

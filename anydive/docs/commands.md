@@ -47,7 +47,7 @@ Spoken English can include “Hey AnyDive”, “Can you”, “Could you” and
 | `scroll to the top` · `scroll to the bottom` | Jump to the beginning or end in the focused app. |
 | `page up` · `page down` · `press the left arrow key` | Send a page or arrow key. All four arrows work. |
 | `click` · `double click` · `right click` | Click at the current pointer. Place the pointer first, then submit with Enter. |
-| `switch apps` | Send Command+Tab on Mac or Alt+Tab on Windows and Linux. |
+| `switch apps` | Open Spotlight with Command+Space on Mac or send Alt+Tab on Windows and Linux. For a named app, use `switch NAME`. |
 
 ## Work in a browser
 

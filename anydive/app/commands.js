@@ -141,8 +141,12 @@ function local(input, language, platform = process.platform) {
   if (sw || zhSw) {
     const name = normalize((sw || zhSw)[1]);
     if (name) {
-      if (installed.find(name)) return { action: "open", text: name };
+      // On macOS explicit "switch" wording goes through the app switcher,
+      // which uses Command+Space Spotlight so localized/alias names resolve
+      // the way a person would resolve them. Plain "open" still launches
+      // directly through LaunchServices.
       if (platform === "darwin") return { action: "switch", text: name };
+      if (installed.find(name)) return { action: "open", text: name };
     }
   }
   for (const phrase of [input.trim(), text]) {

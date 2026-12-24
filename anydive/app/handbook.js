@@ -5,7 +5,7 @@ const entries = [
   {
     match: /微信|wechat|weixin|发消息|发给|联系人|聊天记录|朋友圈/iu,
     tips: [
-      "WeChat: bring it forward with switch 微信 (not cmd+tab or cmd+space). Click the visible 搜索 field (or its textfield control) before typing; primary+f is chat search and may not focus global search. Type the contact name or a pinyin prefix, wait for results, verify the chat title, then send.",
+      "WeChat: bring it forward with switch 微信 (it uses Command+Space Spotlight internally; never send cmd+tab or a raw Spotlight shortcut yourself). Click the visible 搜索 field (or its textfield control) before typing; primary+f is chat search and may not focus global search. Type the contact name or a pinyin prefix, wait for results, verify the chat title, then send.",
       "A Chinese contact may be an ASR/OCR homophone or a polyphonic character: use speechPhonetics compact or spaced pinyin variants (for example lijiayi / li jia yi / dan yu / shan yu) or a 2-4 character prefix. If two or more visible matches remain, call ask_user with their exact labels; never guess or retype more than twice.",
       "Sharing a link: copy the link first, switch 微信, open the chat, verify the chat title, paste (primary+v), then press enter. If search fails, open the Contacts tab/list or scroll it; never click several candidate rows.",
       "Never confirm a transfer or send when the recipient name does not match exactly.",
@@ -97,7 +97,7 @@ const entries = [
     match:
       /切换|切換|切到|切回|换到|換到|调度中心|調度中心|任务控制|任務控制|mission\s*control|三指|switch|window/iu,
     tips: [
-      "Switch apps: use switch NAME when the user names an app; never use cmd+tab or Spotlight. To pick among open windows, open Mission Control with hotkey ctrl+up (the keyboard equivalent of a three-finger swipe up), wait ~500ms for the overview, click the exact window whose title matches, and verify; press esc to leave.",
+      "Switch apps: use switch NAME when the user names an app (on macOS it opens Command+Space Spotlight internally); never send cmd+tab or a raw Spotlight shortcut yourself. To pick among open windows, open Mission Control with hotkey ctrl+up (the keyboard equivalent of a three-finger swipe up), wait ~500ms for the overview, click the exact window whose title matches, and verify; press esc to leave.",
       "If Mission Control did not open after hotkey ctrl+up, press f3 once (the Mission Control key), then observe the overview before clicking.",
     ],
   },
