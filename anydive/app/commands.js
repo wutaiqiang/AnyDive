@@ -3,7 +3,7 @@ const { shortcut } = require("./shortcuts");
 const folders = ["desktop", "downloads", "documents", "pictures", "videos"];
 const { installed, normalize } = require("./applications");
 const chordPattern =
-  "(?:(?:primary|ctrl|alt|shift|meta)\\s*\\+\\s*){0,4}(?:[a-z0-9,./=[\\]-]|space|enter|tab|escape|backspace|delete|home|end|left|right|up|down|pageup|pagedown|f1[0-2]|f[1-9]|volumeup|volumedown|mute)";
+  "(?:(?:primary|ctrl|alt|shift|meta)\\s*\\+\\s*){0,4}(?:[a-z0-9,./=;'\\\\`\\[\\]-]|space|enter|tab|escape|backspace|delete|home|end|left|right|up|down|pageup|pagedown|f1[0-2]|f[1-9]|volumeup|volumedown|mute)";
 const chordOnly = new RegExp("^" + chordPattern + "$", "i");
 
 const keyAliases = new Map([
@@ -20,6 +20,24 @@ const keyAliases = new Map([
   ["volume down", "volumedown"],
   ["vol down", "volumedown"],
   ["volume mute", "mute"],
+  ["bracketleft", "["],
+  ["bracket left", "["],
+  ["leftbracket", "["],
+  ["bracketright", "]"],
+  ["bracket right", "]"],
+  ["rightbracket", "]"],
+  ["minus", "-"],
+  ["equal", "="],
+  ["comma", ","],
+  ["period", "."],
+  ["dot", "."],
+  ["slash", "/"],
+  ["semicolon", ";"],
+  ["quote", "'"],
+  ["apostrophe", "'"],
+  ["backquote", "`"],
+  ["grave", "`"],
+  ["backslash", "\\"],
   ["↵", "enter"],
   ["⌘", "meta"],
   ["⇧", "shift"],

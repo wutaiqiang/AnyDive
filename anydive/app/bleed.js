@@ -122,6 +122,7 @@ class BleedDetector {
       lag,
       playing,
       mic: micPeak,
+      system: peak,
       bleed: playing && micPeak >= this.floor && score >= this.threshold,
     };
   }

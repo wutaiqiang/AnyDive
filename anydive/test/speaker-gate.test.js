@@ -92,3 +92,19 @@ test("withBudget returns the fallback when a check is too slow", async () => {
   assert(performance.now() - started < 60);
   assert.equal(await withBudget(Promise.resolve("ok"), 50, "fallback"), "ok");
 });
+
+test("short clips need a clearly different voice before rejecting the owner", async () => {
+  const gate = new SpeakerGate({
+    model: { embedWindowed: async () => new Float32Array([0.3, 0.9539]) },
+    template: () => [1, 0],
+  });
+  gate.push(loud(1));
+  const short = await gate.verdict();
+  assert.equal(short.known, true);
+  assert.equal(short.owner, true);
+  assert.ok(short.score < 0.42);
+  gate.clear();
+  gate.push(loud(2));
+  const longer = await gate.verdict();
+  assert.equal(longer.owner, false);
+});

@@ -52,6 +52,7 @@ class SpeakerGate {
     minSec = 0.9,
     threshold = Number(process.env.ANYDIVE_VOICEPRINT_THRESHOLD) ||
       DEFAULT_THRESHOLD,
+    shortThreshold = 0.2,
     minRms = MIN_RMS,
     clock = () => performance.now(),
     cooldownMs = 400,
@@ -59,6 +60,7 @@ class SpeakerGate {
     this.model = model;
     this.template = template;
     this.threshold = threshold;
+    this.shortThreshold = shortThreshold;
     this.minRms = minRms;
     this.clock = clock;
     this.cooldownMs = cooldownMs;
@@ -146,7 +148,14 @@ class SpeakerGate {
     try {
       const embedding = await this.model.embedWindowed(pcm, this.sampleRate);
       const score = cosine(embedding, template);
-      const owner = score >= this.threshold;
+      // A one-second command gives a noisier embedding; require a clearly
+      // different voice before rejecting the owner on short audio.
+      const seconds = pcm.length / this.sampleRate;
+      const threshold =
+        seconds < 1.5
+          ? Math.max(this.shortThreshold, this.threshold - 0.15)
+          : this.threshold;
+      const owner = score >= threshold;
       return {
         known: true,
         owner,

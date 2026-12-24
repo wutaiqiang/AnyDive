@@ -44,6 +44,10 @@ const symbols = {
   "/": "slash",
   "[": "bracketleft",
   "]": "bracketright",
+  ";": "semicolon",
+  "'": "apostrophe",
+  "`": "grave",
+  "\\": "backslash",
 };
 const modifiers = {
   ctrl: "ctrl",

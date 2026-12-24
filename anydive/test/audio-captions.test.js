@@ -76,6 +76,8 @@ test("media speech recognized by the microphone counts as echo, not a command", 
   assert.equal(f.audio.echo("今天我们来聊聊模型"), true);
   assert.equal(f.audio.echo("我们来聊聊模型"), true);
   assert.equal(f.audio.echo("暂停视频"), false);
+  // The owner talking over the video adds words beyond the media line.
+  assert.equal(f.audio.echo("今天我们来聊聊模型 暂停视频"), false);
   assert.equal(f.captions.length, 0);
 });
 

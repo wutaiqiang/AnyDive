@@ -103,6 +103,23 @@ function controlIntent(value) {
   }
   throw new DesktopFormatError("Invalid assistant control.");
 }
+// Optional screen notes a model may attach to a desktop call.
+function observeExtras(args) {
+  if (!args || typeof args !== "object") return {};
+  const observation =
+    typeof args.observation === "string"
+      ? args.observation.trim().slice(0, 140)
+      : "";
+  const focusedApp =
+    typeof args.focusedApp === "string" &&
+    /^[\p{L}\d ._-]{1,48}$/u.test(args.focusedApp)
+      ? args.focusedApp.trim()
+      : "";
+  return {
+    ...(observation && { observation }),
+    ...(focusedApp && { focusedApp }),
+  };
+}
 function decision(r) {
   if (r?.status !== "completed" || r.error || !Array.isArray(r.output))
     throw Error("Incomplete OpenAI response.");
@@ -137,7 +154,7 @@ function decision(r) {
       }
       if (typeof args?.commands !== "string")
         throw new DesktopFormatError("Invalid tool response.");
-      calls.push({ ...o, input: args.commands });
+      calls.push({ ...o, input: args.commands, ...observeExtras(args) });
       continue;
     }
     if (o.type === "message") {
@@ -159,6 +176,7 @@ function decision(r) {
                 .digest("hex")
                 .slice(0, 16),
             input: embedded.args.commands,
+            ...observeExtras(embedded.args),
           });
         } else if (embedded?.name === "assistant") {
           if (controlResult)
@@ -2366,7 +2384,7 @@ class Pilot {
           cap.fence();
           continue;
         }
-        const repeat = !stream.started && guard?.(steps, digest);
+        const repeat = !stream.started && guard?.(steps, digest, view);
         if (repeat) {
           const reason =
             "The same action batch already ran on an unchanged screen. This repeat was skipped. Inspect the current screen and take a different approach, or report what blocks progress instead of repeating.";

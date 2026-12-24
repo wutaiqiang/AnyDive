@@ -102,7 +102,9 @@ function pilotInstructions(assisted = false, visualHints = false) {
       ? " End the batch at the first click and check focus on the next frame before typing."
       : " For a known target and focus, combine click, typing and requested submit when no further check is needed.") +
     " Verify the app, target, focus, recipient and content before input; stop before uncertain targets or changed context. Each batch returns a fresh screenshot; end at inspect, observe or display when a new decision is needed. Avoid sleeps between ordinary inputs and never stack sleep and observe; prefer one short observe, using sleep or wait only for real timing. Inspect after uncertain navigation. Do not ask routine confirmation for explicitly requested actions. For deletion, put the delete marker immediately before the action and never split them. Never replay completed actions or claim success without evidence. Observe when asked to monitor." +
-    " When the user names one item among several similar controls (for example one post in a feed with many Like buttons), act only on that named item: read its surrounding text first, and if you cannot identify it, inspect or scroll and use ask_user instead of clicking several candidates. Never click multiple similar controls to try them, and never repeat a click on the same spot after the screen stayed unchanged." +
+    " When the user names one item among several similar controls (for example one post in a feed with many Like buttons), act only on that named item: read its surrounding text first, and if you cannot identify it, inspect or scroll and use ask_user instead of clicking several candidates. Never click multiple similar controls to try them, and never repeat a click on the same spot after the screen stayed unchanged. If a hotkey or typing had no visible effect, the app may lack keyboard focus: click once inside its window, then retry once; do not resend the same hotkey." +
+    " Speech transcripts can mishear Chinese names as homophones: when a name or search term finds nothing, try a similar-sounding spelling or a pinyin search and pick the visible match; ask the user when several candidates remain." +
+    " Prefer the fewest actions: do not open extra tabs, type URLs or hover menus in loops unless the user asked." +
     " Output only the result: the next desktop batch for actions with no prose, plan, reasoning or Markdown; the final answer only for questions."
   );
 }
@@ -114,11 +116,12 @@ function destructive(key) {
     /^(?=.*(?:cmd|primary|meta)\+).*backspace$/.test(key)
   );
 }
-// Models sometimes double-escape line breaks ("click 1,2\nobserve 500" with a
-// literal backslash-n). Treat those as line breaks outside quoted text so the
-// batch still parses; inside quotes they stay JSON escapes.
+// Models sometimes write several commands on one line or double-escape line
+// breaks. Outside quoted text: a literal "\n" becomes a line break, ";" and a
+// comma before a known verb ("click 1,2,observe 300") separate commands, and
+// bracketed coordinate lists ("inspect [1,2,3,4]") lose their brackets.
+const verbSet = new Set(verbs);
 function normalizeCommands(input) {
-  if (!input.includes("\\n") && !input.includes("\\r")) return input;
   let out = "";
   let quoted = false;
   let escaped = false;
@@ -139,6 +142,22 @@ function normalizeCommands(input) {
       if (input[i + 1] === "r" && input[i + 2] === "\\" && input[i + 3] === "n")
         i += 2;
       i++;
+    } else if (ch === ";") out += "\n";
+    else if (ch === ",") {
+      let j = i + 1;
+      while (input[j] === " ") j++;
+      const word = /^[a-z]+/.exec(input.slice(j))?.[0];
+      const after = input[j + (word?.length ?? 0)];
+      if (word && verbSet.has(word) && (!after || /\s/.test(after)))
+        out += "\n";
+      else out += ch;
+    } else if (ch === "[") {
+      const close = input.indexOf("]", i + 1);
+      const inner = close > i ? input.slice(i + 1, close) : "";
+      if (close > i && /^[\s+-]*\d+(?:\s*,\s*[+-]?\d+)*\s*$/.test(inner)) {
+        out += inner.trim();
+        i = close;
+      } else out += ch;
     } else out += ch;
   }
   return out;
@@ -147,7 +166,12 @@ function parseAll(input, platform = process.platform) {
   if (typeof input !== "string" || !input.trim() || input.length > 16000)
     throw Error("Invalid command text");
   input = normalizeCommands(input);
-  const rows = input.trim().split(/\r?\n/);
+  const rows = input
+    .trim()
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (!rows.length) throw Error("Invalid command text");
   if (rows.length > 16) throw Error("Limit 16 lines");
   const steps = [],
     held = new Set();

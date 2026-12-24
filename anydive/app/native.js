@@ -47,6 +47,10 @@ const keys = {
   "/": [44, 191],
   "[": [33, 219],
   "]": [30, 221],
+  ";": [41, 186],
+  "'": [39, 222],
+  "`": [50, 192],
+  "\\": [42, 220],
 };
 [
   0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32,
@@ -74,6 +78,48 @@ function foregroundProcess() {
     if (!(target > 0) || target === process.pid)
       throw Error("No foreground app to receive Escape.");
     return target;
+  };
+}
+
+// Frontmost application and activation via AppKit. Show() remembers which app
+// was active before the bar took focus; release() restores it so keyboard
+// events and shortcuts reach that app instead of an unfocused AnyDive.
+function macApps() {
+  const objc = ffi.load("/usr/lib/libobjc.A.dylib");
+  const getClass = objc.func("void *objc_getClass(const char *)");
+  const selector = objc.func("void *sel_registerName(const char *)");
+  const object = objc.func("void *objc_msgSend(void *, void *)");
+  const integer = objc.func("int objc_msgSend(void *, void *)");
+  const byPid = objc.func("void *objc_msgSend(void *, void *, int)");
+  const activate = objc.func(
+    "bool objc_msgSend(void *, void *, unsigned long)",
+  );
+  const workspace = object(
+    getClass("NSWorkspace"),
+    selector("sharedWorkspace"),
+  );
+  const front = selector("frontmostApplication");
+  const pid = selector("processIdentifier");
+  return {
+    frontmostPid() {
+      const app = workspace && object(workspace, front);
+      const target = app && integer(app, pid);
+      return target > 0 ? target : 0;
+    },
+    activate(target) {
+      if (!(target > 0) || target === process.pid) return false;
+      const cls = getClass("NSRunningApplication");
+      const app =
+        cls &&
+        byPid(
+          cls,
+          selector("runningApplicationWithProcessIdentifier:"),
+          target,
+        );
+      if (!app) return false;
+      // NSApplicationActivateAllWindows | NSApplicationActivateIgnoringOtherApps
+      return !!activate(app, selector("activateWithOptions:"), 3);
+    },
   };
 }
 
@@ -115,6 +161,7 @@ function quartz() {
     "uint32_t CGEventSourceCounterForEventType(int, uint32_t)",
   );
   const sessionTap = 1;
+  const apps = macApps();
   const emit = (e, pid, tap = 0) => {
     try {
       if (pid === undefined) post(tap, e);
@@ -156,6 +203,8 @@ function quartz() {
       dx
         ? emit(wheel(null, 0, 2, -dy, "int", -dx))
         : emit(wheel(null, 0, 1, -dy)),
+    active: () => apps.frontmostPid(),
+    focus: (target) => apps.activate(target),
     escapeTarget: foregroundProcess(),
     key(code, down, mask, pid) {
       const e = keyboard(null, code, down);

@@ -388,6 +388,10 @@ const timingKeys = [
   "merge",
   "firstCaption",
   "speech",
+  "bleed",
+  "lag",
+  "mic",
+  "system",
 ];
 const groundingKeys = [
   "x",

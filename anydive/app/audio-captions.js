@@ -215,7 +215,13 @@ class AudioCaptions {
       : this.recent.map((row) => row.key);
     for (const candidate of candidates) {
       if (!candidate || candidate.length < 2) continue;
-      if (candidate.includes(value) || value.includes(candidate)) return true;
+      // A shared substring only counts as echo when both lines are of a
+      // comparable length: a longer microphone transcript carries the user's
+      // own words spoken over the media ("大家好，暂停视频").
+      if (candidate.includes(value) && candidate.length <= value.length * 2)
+        return true;
+      if (value.includes(candidate) && value.length <= candidate.length * 1.5)
+        return true;
       if (similarity(candidate, value) >= this.echoThreshold) return true;
     }
     return false;

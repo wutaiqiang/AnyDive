@@ -108,6 +108,34 @@ test("quoted input is inert, complete batches are validated before dispatch", as
     assert.equal(ctx.events.length, 0);
   }
 });
+test("inline separators, bracketed coordinates and key names still parse", () => {
+  assert.deepEqual(
+    parse('click 530,357; type "何恺明"; press return; inspect 0,0,1000,1000'),
+    [
+      { action: "click", x: 530, y: 357 },
+      { action: "type", text: "何恺明" },
+      { action: "press", text: "enter" },
+      { action: "inspect", x: 0, y: 0, w: 1000, h: 1000 },
+    ],
+  );
+  // A comma before a known verb separates two commands, even after a click.
+  assert.deepEqual(parse("click 676,545,observe 300"), [
+    { action: "click", x: 676, y: 545 },
+    { action: "observe", ms: 250 },
+  ]);
+  // Bracketed coordinate lists lose their brackets.
+  assert.deepEqual(parse("inspect [300,140,650,220]"), [
+    { action: "inspect", x: 300, y: 140, w: 650, h: 220 },
+  ]);
+  // Model key names map to the same chord as the symbol.
+  assert.deepEqual(parse("hotkey cmd+bracketleft"), [
+    { action: "hotkey", text: "meta+[" },
+  ]);
+  // Commas and semicolons inside quotes stay literal.
+  assert.deepEqual(parse('type "a,b;c[1,2]"'), [
+    { action: "type", text: "a,b;c[1,2]" },
+  ]);
+});
 test("literal escaped newlines between commands become line breaks", () => {
   assert.deepEqual(parse("click 865,900\\nobserve 1000"), [
     { action: "click", x: 865, y: 900 },

@@ -304,6 +304,10 @@ test("normalize common keyboard names without permitting compound commands", () 
     ["Esc", "escape"],
     ["Page Down", "pagedown"],
     ["⌘+Spacebar", "meta+space"],
+    ["cmd+bracketleft", "meta+["],
+    ["Cmd+BracketRight", "meta+]"],
+    ["cmd+minus", "meta+-"],
+    ["cmd+semicolon", "meta+;"],
   ]) {
     const [step] = validate([{ action: "press", text: input }]);
     assert.equal(step.text, expected);

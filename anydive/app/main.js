@@ -1059,9 +1059,32 @@ function ensureSystemSpeech() {
     });
   });
 }
+function bleedState() {
+  if (!systemAudio?.running) return null;
+  try {
+    return bleed.measure(systemAudio.now());
+  } catch {
+    return null;
+  }
+}
 function speakerBleed() {
-  if (!systemAudio?.running) return false;
-  return bleed.measure(systemAudio.now()).bleed;
+  return !!bleedState()?.bleed;
+}
+// A microphone transcript is media, not the owner, when it repeats what the
+// system-audio recognizer just heard. When the media is saying something else,
+// the extra words are the owner speaking over it: an envelope match alone
+// cannot tell "video only" from "video plus the user", so it only applies
+// while no system speech is available to compare.
+function mediaTranscript(text) {
+  if (audioCaptions?.echo(text)) return "echo";
+  if (audioCaptions?.flowing) return null;
+  return speakerBleed() ? "bleed" : null;
+}
+// Playing media mixes into the microphone, so neither the envelope nor the
+// voiceprint can separate voices reliably.
+function mediaPlaying() {
+  if (audioCaptions?.flowing) return true;
+  return !!bleedState()?.playing;
 }
 async function askUser(value, signal) {
   const reply = questions.ask(value, signal);
@@ -1867,7 +1890,10 @@ function show() {
     finish(tr("Paused · Add instructions or resume"));
   }
   const opening = windows && !bar.isVisible();
-  if (!bar.isFocused()) previous = driver.active?.();
+  if (!bar.isFocused()) {
+    const active = driver.active?.();
+    if (active && active !== process.pid) previous = active;
+  }
   bar.show();
   bar.focus();
   prewarmVoice();
@@ -1885,7 +1911,15 @@ async function release() {
     return;
   }
   bar.blur();
-  if (!scoped() && previous) driver.focus?.(previous);
+  if (!scoped() && previous) {
+    driver.focus?.(previous);
+    // On macOS the app stays active after its only window blurs. Wait until
+    // the previous app is frontmost so hotkeys and typing reach it instead of
+    // an unfocused AnyDive.
+    if (mac)
+      for (let i = 0; i < 8 && driver.active?.() !== previous; i++)
+        await delay(25);
+  }
   if (windows) clearStaleBarFocus();
 }
 function clearStaleBarFocus() {
@@ -4121,8 +4155,8 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         if (!client.pilot || client.pilot.run || previewing() || scoped())
           return;
         if (metrics?.partial && !partialPlanning()) return;
-        if (!ownerAllows()) return;
-        if (speakerBleed() || audioCaptions?.echo(text)) return;
+        if (mediaTranscript(text)) return;
+        if (!mediaPlaying() && !ownerAllows()) return;
         if (
           speechTurn.candidate &&
           typeof speechTurn.candidate.reply === "string" &&
@@ -4160,39 +4194,37 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       async final(text, metrics, earlyResult) {
         if (client !== live || !voice) return;
         cancelBargeIn();
-        // Speakers playing a video reach the microphone too. When the
-        // microphone envelope matches what ScreenCaptureKit reports playing,
-        // the words came from this computer and must not become a command.
-        if (speakerBleed()) {
-          client.pilot?.abortPreview();
-          client.pilot?.clearSpeechFrame();
-          speechTurn.candidate = null;
-          diagnose("voice-bleed", {
-            stage: "voice",
-            source: voiceSource,
-            state: "skipped",
-          });
-          return ui("caption", { text: "", final: false });
-        }
         // The computer's own audio (a video, music, another voice) may reach
-        // the microphone and be recognized again. If it matches what the
-        // system-audio recognizer just heard, it is media, not a command.
-        if (audioCaptions?.echo(text)) {
+        // the microphone and be recognized again. A transcript that repeats
+        // the system-audio recognizer is media; a different one heard while
+        // the media speaks is the owner talking over it.
+        const media = mediaTranscript(text);
+        if (media) {
           client.pilot?.abortPreview();
           client.pilot?.clearSpeechFrame();
           speechTurn.candidate = null;
-          diagnose("voice-echo", {
+          const state = media === "bleed" ? bleedState() : null;
+          diagnose(media === "bleed" ? "voice-bleed" : "voice-echo", {
             stage: "voice",
             source: voiceSource,
             state: "skipped",
+            ...(state && {
+              timing: {
+                bleed: Math.round((state.score || 0) * 100),
+                lag: Math.round(state.lag || 0),
+                mic: Math.round((state.mic || 0) * 1000),
+                system: Math.round(state.system || 0),
+              },
+            }),
           });
           return ui("caption", { text: "", final: false });
         }
-        // A different speaker must not interrupt or issue commands when the
-        // owner has enrolled a voiceprint. Unenrolled, short or quiet audio
-        // stays permissive so the owner is never blocked by mistake.
+        // A different speaker must not issue commands when the owner has
+        // enrolled a voiceprint. Unenrolled, short, quiet or playback-mixed
+        // audio stays permissive so the owner is never blocked by mistake.
+        const mixed = mediaPlaying();
         const owner = await ownerVerdict();
-        if (owner.known && owner.owner === false) {
+        if (owner.known && owner.owner === false && !mixed) {
           client.pilot?.abortPreview();
           client.pilot?.clearSpeechFrame();
           speechTurn.candidate = null;
