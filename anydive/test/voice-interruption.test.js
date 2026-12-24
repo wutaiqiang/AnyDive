@@ -130,6 +130,22 @@ function desktop(t, { probability = 0.9 } = {}) {
         speechTurn.current = value ? {} : null;
         speechTurn.reply = value ? "好的，这是测试回答。" : "";
       },
+      setOwner(value) {
+        ownerGateInstance = {
+          threshold: 0.34,
+          clear() {}, start() {}, setSampleRate() {}, push() {},
+          sync: () => value,
+          verdict: async () => value,
+        };
+      },
+      replySpeech(push, say) {
+        config.speakReplies = true;
+        speechTurn.sayStream = () => ({ push, end: async (text) => push(text), cancel() {} });
+        speechTurn.say = async (text) => say(text);
+      },
+      pushReply: (text) => pushReplyStream(text),
+      finishReply: (text) => finishReplyStream(text),
+      readReply: (text) => readReply(text),
       speaking: () => speechTurn.speaking,
       callbacks: () => dictation?.cb,
       dictation: () => dictation,
@@ -284,10 +300,11 @@ test("video sound heard through the speakers is not executed as a command", asyn
   assert.deepEqual(f.calls, ["interrupt", ["ask", "暂停视频"]]);
 });
 
-test("speaking over narration stops it after a short VAD confirmation", async (t) => {
+test("a confirmed owner stops narration after a short VAD confirmation", async (t) => {
   const f = desktop(t);
   await f.voice();
   const cb = f.harness.callbacks();
+  f.harness.setOwner({ known: true, owner: true, score: 0.9 });
   f.harness.setBusy(false);
   f.harness.setSpeaking(true);
   assert.equal(f.harness.speaking(), true);
@@ -301,6 +318,7 @@ test("narration survives speaker bleed and a cancelled VAD blip", async (t) => {
   const f = desktop(t);
   await f.voice();
   const cb = f.harness.callbacks();
+  f.harness.setOwner({ known: true, owner: true, score: 0.9 });
   f.harness.setBusy(false);
   f.harness.setSpeaking(true);
   f.harness.setBleed(true);
@@ -316,4 +334,44 @@ test("narration survives speaker bleed and a cancelled VAD blip", async (t) => {
   cb.level(0.1);
   await new Promise((resolve) => setTimeout(resolve, 170));
   assert.equal(f.harness.speaking(), true, "a dropped VAD cancels barge-in");
+});
+
+test("unknown and guest voices cannot truncate narration at VAD, partial or final", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const cb = f.harness.callbacks();
+  for (const owner of [
+    { known: false, owner: true, score: 0, reason: "short" },
+    { known: true, owner: false, score: 0.1, reason: "mismatch" },
+  ]) {
+    f.harness.setOwner(owner);
+    f.harness.setSpeaking(true);
+    cb.begin({ first: true });
+    await new Promise((resolve) => setTimeout(resolve, 170));
+    cb.caption("暂停视频");
+    await cb.final("暂停视频", {});
+    assert.equal(f.harness.speaking(), true);
+  }
+  assert(!f.calls.some((call) => call === "interrupt"));
+});
+
+test("reply synthesis continues while dictation retains an echo group", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const chunks = [],
+    replies = [];
+  f.harness.replySpeech(
+    (text) => chunks.push(text),
+    (text) => replies.push(text),
+  );
+  f.harness.dictation().active = true;
+  f.harness.dictation().group = {};
+  assert.equal(f.harness.pushReply("第一句话。"), true);
+  f.harness.pushReply("第一句话。第二句话。");
+  f.harness.finishReply("第一句话。第二句话。完整结尾。");
+  await tick();
+  assert.equal(chunks.at(-1), "第一句话。第二句话。完整结尾。");
+  f.harness.readReply("完整回复。");
+  await tick();
+  assert.deepEqual(replies, ["完整回复。"]);
 });

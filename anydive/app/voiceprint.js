@@ -19,6 +19,8 @@ const FLT_EPSILON = Math.fround(1.1920928955078125e-7);
 const EMBEDDING_DIM = 192;
 const MODEL_NAME = "campplus_zh_en_fp16.onnx";
 const TEMPLATE_VERSION = 1;
+const PROFILE_VERSION = 2;
+const MAX_GUEST_PROFILES = 16;
 
 function melScale(freq) {
   return 1127 * Math.log(1 + freq / 700);
@@ -313,44 +315,63 @@ class VoiceprintStore {
     this.file = file;
     this.storage = storage;
   }
-  read() {
+  _readState() {
     if (!this.file || !fs.existsSync(this.file)) return null;
     try {
       const encrypted = fs.readFileSync(this.file);
-      const template = JSON.parse(this.storage.decryptString(encrypted));
-      if (
-        !template ||
-        template.version !== TEMPLATE_VERSION ||
-        !Array.isArray(template.embedding) ||
-        template.embedding.length !== EMBEDDING_DIM
-      )
-        return null;
-      return template;
+      const data = JSON.parse(this.storage.decryptString(encrypted));
+      if (!data) return null;
+      const valid = (embedding) =>
+        Array.isArray(embedding) &&
+        embedding.length === EMBEDDING_DIM &&
+        embedding.every((value) => Number.isFinite(value));
+      if (data.version === TEMPLATE_VERSION) {
+        if (!valid(data.embedding)) return null;
+        return {
+          version: PROFILE_VERSION,
+          model: data.model || "campplus-zh-en",
+          owner: {
+            name: "",
+            createdAt: data.createdAt,
+            durationSec: data.durationSec,
+            embedding: data.embedding,
+          },
+          guests: [],
+        };
+      }
+      if (data.version !== PROFILE_VERSION) return null;
+      const owner =
+        data.owner && valid(data.owner.embedding) ? data.owner : null;
+      const guests = Array.isArray(data.guests)
+        ? data.guests
+            .filter(
+              (guest) =>
+                guest &&
+                typeof guest.id === "string" &&
+                valid(guest.embedding),
+            )
+            .slice(-MAX_GUEST_PROFILES)
+        : [];
+      return {
+        version: PROFILE_VERSION,
+        model: data.model || "campplus-zh-en",
+        owner,
+        guests,
+      };
     } catch {
       return null;
     }
   }
-  status() {
-    const template = this.read();
-    return template
-      ? {
-          enrolled: true,
-          createdAt: template.createdAt,
-          durationSec: template.durationSec,
-        }
-      : { enrolled: false };
-  }
-  save(embedding, { durationSec } = {}) {
-    if (!this.storage.isEncryptionAvailable())
+  _writeState(state) {
+    if (!this.storage?.isEncryptionAvailable?.())
       throw Error("Local storage is unavailable.");
     const encrypted = this.storage.encryptString(
       JSON.stringify({
-        version: TEMPLATE_VERSION,
+        version: PROFILE_VERSION,
         model: "campplus-zh-en",
         dim: EMBEDDING_DIM,
-        createdAt: new Date().toISOString(),
-        durationSec: Math.round((durationSec || 0) * 10) / 10,
-        embedding: Array.from(embedding, (v) => Math.round(v * 1e6) / 1e6),
+        owner: state.owner || null,
+        guests: (state.guests || []).slice(-MAX_GUEST_PROFILES),
       }),
     );
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
@@ -361,9 +382,141 @@ class VoiceprintStore {
     } finally {
       if (fs.existsSync(temporary)) fs.unlinkSync(temporary);
     }
+  }
+  read() {
+    return this._readState()?.owner || null;
+  }
+  profiles() {
+    return (this._readState()?.guests || []).map(({ id, name, embedding }) => ({
+      id,
+      name,
+      role: "guest",
+      embedding,
+    }));
+  }
+  guests() {
+    return (this._readState()?.guests || []).map(
+      ({ id, name, createdAt, durationSec }) => ({
+        id,
+        name,
+        createdAt,
+        durationSec,
+      }),
+    );
+  }
+  status() {
+    const template = this.read();
+    return template
+      ? {
+          enrolled: true,
+          createdAt: template.createdAt,
+          durationSec: template.durationSec,
+          ...(template.name && { name: template.name }),
+        }
+      : { enrolled: false };
+  }
+  save(embedding, { durationSec, name } = {}) {
+    const state = this._readState() || { owner: null, guests: [] };
+    const previous = state.owner;
+    state.owner = {
+      ...(previous || {}),
+      ...(typeof name === "string" && name.trim()
+        ? { name: name.trim().slice(0, 40) }
+        : {}),
+      createdAt: previous?.createdAt || new Date().toISOString(),
+      durationSec: Math.round((durationSec || 0) * 10) / 10,
+      embedding: Array.from(embedding, (v) => Math.round(v * 1e6) / 1e6),
+    };
+    this._writeState(state);
     return this.status();
   }
+  setOwnerName(name) {
+    const value = String(name || "")
+      .trim()
+      .slice(0, 40);
+    if (!value) return false;
+    const state = this._readState();
+    if (!state?.owner) return true;
+    state.owner.name = value;
+    this._writeState(state);
+    return true;
+  }
+  saveGuest({ id, name, embedding, durationSec } = {}) {
+    const value = String(name || "")
+      .trim()
+      .slice(0, 40);
+    if (!value) throw Error("Guest name is required.");
+    if (!embedding || !embedding.length)
+      throw Error("Guest voiceprint is required.");
+    const state = this._readState() || { owner: null, guests: [] };
+    let guestId =
+      typeof id === "string" && id.trim() ? id.trim().slice(0, 64) : "";
+    let existing = guestId
+      ? state.guests.find((guest) => guest.id === guestId)
+      : null;
+    if (!existing && !guestId) {
+      let serial = 1;
+      while (state.guests.some((guest) => guest.id === "profile-" + serial))
+        serial++;
+      guestId = "profile-" + serial;
+    }
+    const now = new Date().toISOString();
+    const row = {
+      ...(existing || {}),
+      id: guestId,
+      name: value,
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+      durationSec: Math.round((durationSec || 0) * 10) / 10,
+      embedding: Array.from(embedding, (v) => Math.round(v * 1e6) / 1e6),
+    };
+    state.guests = existing
+      ? state.guests.map((guest) => (guest.id === guestId ? row : guest))
+      : [...state.guests, row];
+    state.guests = state.guests.slice(-MAX_GUEST_PROFILES);
+    this._writeState(state);
+    return {
+      id: row.id,
+      name: row.name,
+      createdAt: row.createdAt,
+      durationSec: row.durationSec,
+    };
+  }
+  removeGuest(id) {
+    const state = this._readState();
+    if (!state) return [];
+    state.guests = state.guests.filter((guest) => guest.id !== id);
+    if (!state.owner && !state.guests.length) {
+      try {
+        fs.unlinkSync(this.file);
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+    } else this._writeState(state);
+    return this.guests();
+  }
+  renameGuest(id, name) {
+    const value = String(name || "")
+      .trim()
+      .slice(0, 40);
+    if (!value) return this.guests();
+    const state = this._readState();
+    if (!state) return [];
+    let changed = false;
+    state.guests = state.guests.map((guest) => {
+      if (guest.id !== id) return guest;
+      changed = true;
+      return { ...guest, name: value, updatedAt: new Date().toISOString() };
+    });
+    if (changed) this._writeState(state);
+    return this.guests();
+  }
   reset() {
+    const state = this._readState();
+    if (state?.guests?.length) {
+      this._writeState({ ...state, owner: null });
+      return this.status();
+    }
     try {
       fs.unlinkSync(this.file);
     } catch (error) {
@@ -376,6 +529,7 @@ class VoiceprintStore {
 module.exports = {
   SAMPLE_RATE,
   EMBEDDING_DIM,
+  MAX_GUEST_PROFILES,
   fbank,
   l2normalize,
   cosine,

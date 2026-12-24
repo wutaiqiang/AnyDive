@@ -312,6 +312,21 @@ function fuse(
     : null;
 }
 
+// A fallback coordinate is a planning hint, never evidence for a click.
+// Fusion and the action commit barrier share this definition of a usable vote.
+function verifiedPoint(result) {
+  return (
+    !!result &&
+    ["single", "consensus", "refined", "zoom"].includes(result.source) &&
+    Number.isFinite(result.x) &&
+    Number.isFinite(result.y) &&
+    result.x >= 0 &&
+    result.x <= 1000 &&
+    result.y >= 0 &&
+    result.y <= 1000
+  );
+}
+
 async function groundScreenshot({
   image,
   goal,
@@ -383,7 +398,10 @@ async function groundScreenshot({
     // Answer quorum counts only point/none crops; a positive answer lets the
     // remaining slow crops be cancelled at once, while all-none waits graceMs.
     isQuorum: (list, { minimum }) => answered(list) >= minimum,
-    hasWinner: (list) => list.some((item) => item?.state === "point"),
+    hasWinner: (list) =>
+      verifiedPoint(
+        fuse(list.filter(Boolean), fallback, { total: regions.length }),
+      ),
   });
   signal?.throwIfAborted?.();
   const crops = results.filter(Boolean);
@@ -602,6 +620,7 @@ function createCropAsk(route, { request = fetch, timeoutMs = 12000 } = {}) {
 }
 
 module.exports = {
+  verifiedPoint,
   instructions,
   layout,
   gridForSize,

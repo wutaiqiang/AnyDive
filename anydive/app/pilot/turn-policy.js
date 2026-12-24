@@ -12,9 +12,19 @@ const { excerpt } = require("./memory");
 // finished (for example “再点一下保存” or “换成第二个”). Long unrelated requests
 // still start a fresh goal.
 const supplementPrefix =
-  /^(?:还有|另外|顺便|补充|对了|不过|但是|而且|并且|然后|再|也|先别|不要|别|不对|不是|就是|我是说|我说的是|意思是|准确地说|更正|纠正|改成|改为|换成|换用|用|加|加上|去掉|删掉|删除|接着|以及|and\b|also\b|plus\b|then\b|but\b|actually\b|instead\b|i mean\b|use\b|change\b|make\b|add\b)/iu;
+  /^(?:还有|另外|顺便|补充|对了|不过|但是|而且|并且|然后|再|也|先别|不要|别|不对|不是|不[，,\s]|就是|我是说|我说的是|意思是|准确地说|更正|纠正|改成|改为|换成|换用|用|加|加上|去掉|删掉|删除|接着|以及|and\b|also\b|plus\b|then\b|but\b|actually\b|instead\b|i mean\b|use\b|change\b|make\b|add\b|no[，,\s])/iu;
 const supplementaryReference =
   /(?:这个|那个|它|这里|那里|刚才|上面|前面|之前|当前|里面|下面|右边|左边)/u;
+// A direct alternative to the current choice ("选第二个", "不是第一个，是第二个")
+// revises the same goal instead of starting another task.
+const revisionLead =
+  /^(?:不[，,\s]*|不对[，,\s]*|不是[，,\s]*|错了[，,\s]*|更正[，,\s]*|纠正[，,\s]*|改成[，,\s]*|改为[，,\s]*|换成[，,\s]*|换用[，,\s]*|选[，,\s]*|选择[，,\s]*|点[，,\s]*|点击[，,\s]*|no[，,\s]+|not[，,\s]+|instead[，,\s]+)(?:第?\s*(?:[一二两三四五六七八九十\d]+)\s*(?:个|项|张|条|位|号)?|这个|那个|[^\s，,。.!！?？]{1,16})/iu;
+const ordinalChoice =
+  /^(?:请|麻烦)?(?:选|选择|点|点击|要|用)?\s*(?:第?\s*)?(?:一|二|两|三|四|五|六|七|八|九|十|\d+)\s*(?:个|项|张|条|位|号)?(?:吧|就行|即可|就好)?$/u;
+const continueLead =
+  /^(?:(?:继续|接着)(?:执行|做|操作|发送|搜索|找|打开|播放)?|往下(?:吧|继续)?$|continue(?:\s|$)|keep\s+going(?:\s|$))/iu;
+const discoursePrefix =
+  /^(?:(?:好了|好啦|行了|行吧|嗯+|哦+|啊+)[，,\s]*|(?:算了|不做了|不用了|放弃|别管了|先不管|先放下|重新开始|重新来|换个任务|另一个任务|forget\s+it|drop\s+it|start\s+over)[，,\s]*)+/iu;
 const actionLike =
   /(?:打开|进入|点击|双击|点一下|点开|搜索|查找|筛选|排序|关闭|保存|发送|发给|发送给|转发|转发给|转发到|分享给|分享到|转给|删除|输入|滚动|切换|返回|刷新|open\b|go to\b|click\b|search\b|find\b|sort\b|filter\b|close\b|save\b|send\b|share\b|forward\b|delete\b|type\b|scroll\b|switch\b)/iu;
 const clarificationPrefix =
@@ -24,6 +34,11 @@ function cleanUtterance(text) {
     .trim()
     .replace(/[.。!！?？]+$/u, "")
     .trim();
+}
+function discourseText(text) {
+  const value = String(text || "").trim();
+  const stripped = value.replace(discoursePrefix, "").trim();
+  return stripped || value;
 }
 function supplement(text) {
   const value = cleanUtterance(text);
@@ -54,9 +69,28 @@ function correction(text) {
   if (!value) return false;
   if (interaction.filler(value)) return false;
   if (supplementPrefix.test(value)) return true;
+  if (/\binstead$/iu.test(value)) return true;
+  if (
+    /^(?:(?:now|please)\s+)?(?:do not|don't|stop\s+(?:typing|sending|clicking))\b/iu.test(
+      value,
+    )
+  )
+    return true;
+  if (ordinalChoice.test(value) || revisionLead.test(value)) return true;
   if (interaction.actionRequest(value)) return false;
-  if (supplementaryReference.test(value)) return value.length <= 24;
-  return value.length <= 6;
+  return supplementaryReference.test(value) && value.length <= 24;
+}
+// Conversation is a positive classification: greetings, questions and short
+// subject-led remarks. Unknown imperative text stays on the model path instead
+// of being silently downgraded to chatter.
+function conversationLike(text) {
+  if (interaction.smallTalk(text) || interaction.readOnly(text)) return true;
+  const value = cleanUtterance(text);
+  if (!value || interaction.taskIntent(value)) return false;
+  if (!/\p{Script=Han}/u.test(value)) return false;
+  return /^(?:我|你|他|她|它|这|那|刚才|刚刚|其实|感觉|好像|看样子|字|话|语音|视频|声音|画面)/u.test(
+    value,
+  );
 }
 // An instruction that negates the action the current goal asks for is a
 // correction of the task, not an addition to it. Merging both ("播放这个视频 /
@@ -113,19 +147,72 @@ function nextGoal({
 }) {
   // Fillers ("嗯", "OK", "然后") and words already in the goal change
   // nothing. They must not replace the running goal or reset progress.
-  if (
-    goal &&
+  if (!resume && !question && interaction.filler(text))
+    return {
+      merging: false,
+      ignored: true,
+      redirected: false,
+      goal,
+    };
+  if (!resume && !question && interaction.smallTalk(text))
+    return {
+      merging: false,
+      ignored: false,
+      redirected: false,
+      goal,
+    };
+  const control =
     !resume &&
     !question &&
-    (interaction.filler(text) || redundant(goal, text))
-  )
-    return { merging: false, ignored: true, redirected: false, goal };
+    (pauseOnly.test(cleanUtterance(text)) ||
+      cancelOnly.test(cleanUtterance(text)) ||
+      (abandonPrefix.test(cleanUtterance(text)) &&
+        !interaction.taskIntent(text)));
+  if (control && goal)
+    return {
+      merging: false,
+      ignored: false,
+      redirected: false,
+      goal,
+    };
+  // "继续发送" after a pause means resume the same goal; it is not a fresh
+  // task just because it repeats an action verb already present in the goal.
+  const continueCurrent =
+    !!goal &&
+    pending &&
+    !resume &&
+    !question &&
+    continueLead.test(cleanUtterance(text)) &&
+    !/(?:新任务|另一个|换个任务|重新开始|重来|算了|取消)/iu.test(text);
+  if (continueCurrent)
+    return {
+      merging: false,
+      ignored: false,
+      redirected: false,
+      goal,
+    };
+  if (goal && !resume && !question && redundant(goal, text))
+    return {
+      merging: false,
+      ignored: true,
+      redirected: false,
+      goal,
+    };
   // A half sentence ("把", "把第一个回答") has no predicate of its own. It
   // must never become a new goal or a User update, whatever its length.
   const incompleteTurn =
-    !resume && !question && !interaction.filler(text) && incomplete(text);
+    !resume &&
+    !question &&
+    !interaction.filler(text) &&
+    !interaction.smallTalk(text) &&
+    incomplete(text);
   if (incompleteTurn)
-    return { merging: false, ignored: true, redirected: false, goal };
+    return {
+      merging: false,
+      ignored: true,
+      redirected: false,
+      goal,
+    };
   const followUp =
     !windows &&
     !pending &&
@@ -149,14 +236,50 @@ function nextGoal({
     cleanUtterance(text).length <= 4 &&
     !actionLike.test(text) &&
     !interaction.actionRequest(text) &&
+    !interaction.taskIntent(text) &&
     !supplementaryReference.test(text);
   if (fragment)
-    return { merging: false, ignored: true, redirected: false, goal };
+    return {
+      merging: false,
+      ignored: true,
+      redirected: false,
+      goal,
+    };
+  const contradiction =
+    !!goal && !resume && !question && contradicts(goal, text);
+  // Anything that is not an explicit action, correction or continuation is a
+  // conversational turn. Keep the previous goal untouched; the caller answers
+  // without creating or replacing a task goal.
+  if (
+    !resume &&
+    !question &&
+    !continueCurrent &&
+    !merging &&
+    !contradiction &&
+    !windows &&
+    conversationLike(text)
+  )
+    return {
+      merging: false,
+      ignored: false,
+      redirected: false,
+      goal,
+    };
   return {
     merging,
     ignored: false,
-    redirected: pending && !resume && (windows || !merging),
-    goal: resume || question ? goal : merging ? mergeGoal(goal, text) : text,
+    redirected:
+      pending &&
+      !resume &&
+      !question &&
+      !continueCurrent &&
+      (windows || !merging),
+    goal:
+      resume || question || continueCurrent
+        ? goal
+        : merging
+          ? mergeGoal(goal, text)
+          : discourseText(text),
   };
 }
 function questionClarification(text) {
@@ -178,9 +301,11 @@ function questionClarification(text) {
 const abandonPrefix =
   /^(?:算了|不做了|不用了|放弃|别管了|先不管|先放下|重新开始|重新来|换个任务|另一个任务|取消|forget it|drop it|start over)/iu;
 const pauseOnly = /^(?:停|暂停|停一下|等一下|先别动|pause|wait|hold on)$/u;
-const cancelOnly =
-  /^(?:取消|取消任务|停止|停止任务|stop|cancel|cancel task)$/u;
-const pausedAskWindowMs = 120000;
+const cancelOnly = /^(?:取消|取消任务|停止|停止任务|stop|cancel|cancel task)$/u;
+const explicitMerge =
+  /(?:合并(?:进|到)?(?:原|旧|当前)?任务|加到原任务|合在一起|修改原任务|在原任务上|merge\s+(?:it\s+)?(?:into|with)\s+(?:the\s+)?(?:old|current)\s+task)/iu;
+const explicitStack =
+  /(?:先(?:做|执行|处理|完成)[^，,。.!！?？]{0,18}(?:新|这个|它|新任务)[^，,。.!！?？]{0,18}(?:再|然后|之后|做完|回头)[^，,。.!！?？]{0,18}(?:回|旧|原|继续)|先做新任务|先执行新任务|先做这个再回原任务|做完再回原任务|稍后再继续原任务|stack\s+(?:the\s+)?new\s+task)/iu;
 
 // Classify one voice/text instruction against the live goal.
 //
@@ -189,9 +314,10 @@ const pausedAskWindowMs = 120000;
 //   modify    — correct/extend the current goal (goal revision grows)
 //   interrupt — pause or cancel the current goal
 //   new       — replace the goal with a fresh instruction
-//   uncertain — ambiguous; ask the user whether to continue or replace
-// An ambiguous replacement while a freshly paused goal is kept is not guessed:
-// the caller asks the user before discarding the paused work.
+//   stack     — explicitly run a new goal first, then return to the old one
+//   conversation/question — answer without creating or replacing a goal
+// A new action instruction replaces a paused goal by default. The caller never
+// interrupts the user to confirm whether an old task should be kept.
 function classifyInstruction({
   goal,
   pending,
@@ -216,7 +342,6 @@ function classifyInstruction({
     text,
   });
   const value = cleanUtterance(text).toLowerCase();
-  if (!goal) return { ...base, operation: "new" };
   if (question) return { ...base, operation: "question" };
   if (resume) return { ...base, operation: "continue" };
   if (base.ignored) {
@@ -226,33 +351,68 @@ function classifyInstruction({
   }
   if (cancelOnly.test(value)) return { ...base, operation: "cancel" };
   if (pauseOnly.test(value)) return { ...base, operation: "interrupt" };
-  if (base.merging) return { ...base, operation: "modify" };
-  const freshPause =
-    !!pending &&
-    !windows &&
-    status === "paused" &&
-    pausedAt > 0 &&
-    now - pausedAt <= pausedAskWindowMs;
-  if (freshPause && !abandonPrefix.test(cleanUtterance(text))) {
-    const paused = excerpt(String(goal || ""), 60);
-    const next = excerpt(String(text || ""), 60);
+  if (
+    goal &&
+    (pending || status === "paused" || status === "active") &&
+    continueLead.test(value) &&
+    !mergeIntent(value)
+  )
     return {
       ...base,
-      operation: "uncertain",
-      ask: {
-        question:
-          `原任务「${paused}」已暂停。新指令「${next}」要怎么处理？` +
-          `可以合并进原任务、先做新任务再回到原任务、替换原任务，或继续原任务。`,
-        options: [
-          "合并到原任务",
-          "先做新任务，再回到原任务",
-          "替换原任务",
-          "继续原任务",
-        ],
-      },
+      merging: false,
+      ignored: false,
+      redirected: false,
+      operation: "continue",
+      goal,
     };
-  }
+  if (goal && explicitStack.test(value))
+    return {
+      ...base,
+      merging: false,
+      ignored: false,
+      redirected: true,
+      operation: "stack",
+      goal: text,
+    };
+  if (goal && explicitMerge.test(value))
+    return {
+      ...base,
+      merging: true,
+      ignored: false,
+      redirected: false,
+      operation: "modify",
+      goal: mergeGoal(goal, text),
+    };
+  // An explicit "算了 / 不做了" cancels the paused work instead of becoming a
+  // task whose objective is the phrase itself.
+  if (
+    goal &&
+    abandonPrefix.test(cleanUtterance(text)) &&
+    !interaction.taskIntent(text)
+  )
+    return {
+      ...base,
+      operation: "cancel",
+      merging: false,
+      redirected: false,
+    };
+  if (base.merging) return { ...base, operation: "modify" };
+  const conversational =
+    !resume &&
+    !question &&
+    !base.ignored &&
+    conversationLike(text) &&
+    !contradicts(goal, text);
+  if (conversational && !windows) return { ...base, operation: "conversation" };
+  // Explicit "merge" / "stack" wording is the only path that keeps old work.
+  // A separate actionable request replaces the paused goal silently.
   return { ...base, operation: "new" };
+}
+
+function mergeIntent(text) {
+  return /(?:合并(?:进|到)?(?:原|旧|当前)?任务|加到原任务|合在一起|修改原任务|在原任务上|merge\s+(?:it\s+)?(?:into|with)\s+(?:the\s+)?(?:old|current)\s+task|先做新任务|先执行新任务|先做这个再回原任务|做完再回原任务|stack\s+(?:the\s+)?new\s+task)/iu.test(
+    String(text || ""),
+  );
 }
 
 // A predicate is any wording that asks for an action, a key press or a
@@ -283,7 +443,12 @@ function hasPredicate(text) {
 function incomplete(text) {
   const value = cleanUtterance(text);
   if (!value) return true;
-  if (interaction.filler(value) || interaction.resume(value)) return false;
+  if (
+    interaction.filler(value) ||
+    interaction.smallTalk(value) ||
+    interaction.resume(value)
+  )
+    return false;
   // Trailing connectors ("然后把") and a transitive verb still waiting for
   // its object ("把链接发给") end mid-phrase by construction.
   if (danglingEnd.test(value)) return true;

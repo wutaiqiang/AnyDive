@@ -53,3 +53,69 @@ test("cancel aborts the live intent and budget bounds a deadline", async () => {
   assert.equal(budget.signal.aborted, true);
   budget.close();
 });
+
+test("cancel and reset never revive a delayed intent revision", () => {
+  const bus = new HarnessBus();
+  const first = bus.intent("打开微信");
+  bus.cancel("stop");
+  const second = bus.intent("打开知乎");
+  assert(second.revision > first.revision);
+  assert.equal(bus.isCurrent(first.revision), false);
+  bus.reset();
+  const third = bus.intent("打开地图");
+  assert(third.revision > second.revision);
+  assert.equal(bus.stale(second.revision), true);
+});
+
+test("call plans, questions and memory stay in their own scope", () => {
+  const bus = new HarnessBus();
+  const intent = bus.intent("桌面任务");
+  const desktop = bus.beginGoal("打开微信");
+  const scope = "call:1:guest";
+  const call = bus.beginGoal("规划周末活动", { scope });
+  assert.equal(intent.goalId, desktop.id);
+  bus.setGoalPlan("先确认地点", { scope });
+  bus.rememberGoal("只考虑室内活动", { scope, kind: "constraint" });
+  bus.setGoalQuestion(
+    { text: "选哪个地点？", options: ["甲", "乙"] },
+    { scope },
+  );
+  assert.equal(bus.goal(call.id).pendingQuestion.text, "选哪个地点？");
+  assert.equal(bus.goal(desktop.id).pendingQuestion, null);
+  assert.equal(bus.goal(desktop.id).plan, null);
+  assert.deepEqual(bus.goal(desktop.id).constraints, []);
+  assert.deepEqual(bus.goal(call.id).constraints, ["只考虑室内活动"]);
+  for (const event of bus.log.filter((row) => row.goalId === call.id)) {
+    assert.equal(event.scope, scope);
+    assert.equal(event.payload.scope, scope);
+    assert.equal(event.intentId, null);
+  }
+  bus.clearGoalQuestion({ scope });
+  assert.equal(bus.goal(call.id).pendingQuestion, null);
+  assert.equal(
+    bus.setGoalQuestion("不应写入桌面", { goalId: desktop.id, scope }),
+    null,
+  );
+});
+
+test("goal lifecycle events retain the scope of the goal", () => {
+  const bus = new HarnessBus();
+  const scope = "call:2:owner";
+  const intent = bus.intent("规划活动", { scope });
+  bus.beginGoal("规划活动", { scope, intent });
+  bus.updateGoal("只考虑室内", { scope });
+  bus.pauseGoal("paused", { scope });
+  bus.resumeGoal({ scope });
+  bus.stackGoal("先看天气", { scope });
+  bus.cancelGoal("user", { scope });
+  bus.popGoal({ scope });
+  bus.replaceGoal("规划另一个活动", { scope });
+  bus.completeGoal("done", { scope });
+  assert(bus.log.length >= 10);
+  for (const event of bus.log) {
+    assert.equal(event.scope, scope);
+    assert.equal(event.intentId, intent.id);
+  }
+  assert.equal(bus.goalCurrent("desktop"), null);
+  assert.equal(bus.staleGoal(1, "desktop"), true);
+});

@@ -76,3 +76,36 @@ test("deadline bounds stalled routes and records cancelled entries", async () =>
   assert.equal(results[0].state, "point");
   assert.equal(results[1].state, "cancelled");
 });
+
+test("caller cancellation does not wait for an uncooperative route", async () => {
+  const controller = new AbortController();
+  const pending = runQuorum({
+    tasks: [() => new Promise(() => {})],
+    signal: controller.signal,
+    deadlineMs: 0,
+  });
+  controller.abort("new intent");
+  const result = await pending;
+  assert.equal(result.aborted, true);
+  assert.equal(result.settled, 0);
+  assert.equal(result.results.filter(Boolean).length, 0);
+});
+
+test("already cancelled work never starts and quorum rounds up", async () => {
+  let started = false;
+  const cancelled = await runQuorum({
+    tasks: [
+      async () => {
+        started = true;
+      },
+    ],
+    signal: AbortSignal.abort(),
+  });
+  assert.equal(started, false);
+  assert.equal(cancelled.aborted, true);
+  const result = await runQuorum({
+    tasks: Array.from({ length: 4 }, () => async () => ({ state: "point" })),
+    quorum: 0.8,
+  });
+  assert.equal(result.minimum, 4);
+});

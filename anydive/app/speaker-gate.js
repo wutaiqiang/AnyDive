@@ -215,6 +215,7 @@ class SpeakerGate {
         known: true,
         owner,
         score: Math.round(score * 1000) / 1000,
+        seconds: Math.round(seconds * 10) / 10,
         reason: owner ? "matched" : guest ? "guest" : "mismatch",
         ...(guest && {
           speakerId: String(guest.profile.id || "guest"),

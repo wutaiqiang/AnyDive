@@ -12,9 +12,50 @@ const LANES = Object.freeze({
   P3: 3, // background: memory, warm-up, captions, prefill
 });
 const LANE_PRIORITY = LANES;
+const DEFAULT_SCOPE = "desktop";
+const GOAL_STATUSES = Object.freeze([
+  "idle",
+  "active",
+  "paused",
+  "completed",
+  "cancelled",
+  "superseded",
+]);
 
 function normalizeLane(value) {
   return Object.hasOwn(LANES, value) ? value : "P2";
+}
+
+function clean(value, limit = 2000) {
+  const text = String(value ?? "")
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+/gu, " ")
+    .trim();
+  return text.length <= limit ? text : text.slice(0, limit);
+}
+
+function goalSummary(goal) {
+  if (!goal) return null;
+  return {
+    id: goal.id,
+    scope: goal.scope,
+    ...(goal.speakerId && { speakerId: goal.speakerId }),
+    revision: goal.revision,
+    status: goal.status,
+    objective: goal.objective,
+    original: goal.original,
+    source: goal.source,
+    parent: goal.parent,
+    updates: goal.updates.slice(-4),
+    constraints: goal.constraints.slice(-8),
+    notes: goal.notes.slice(-8),
+    plan: goal.plan,
+    pendingQuestion: goal.pendingQuestion,
+    outcome: goal.outcome,
+    createdAt: goal.createdAt,
+    updatedAt: goal.updatedAt,
+    pausedAt: goal.pausedAt,
+    endedAt: goal.endedAt,
+  };
 }
 
 class HarnessBus {
@@ -22,27 +63,56 @@ class HarnessBus {
     clock = () => performance.now(),
     history = 200,
     maxIntents = 32,
+    maxGoals = 32,
   } = {}) {
     this.clock = clock;
     this.historySize = history;
     this.maxIntents = maxIntents;
+    this.maxGoals = maxGoals;
     this.listeners = new Map();
     this.intents = new Map();
+    this.goals = new Map();
+    this.goalOrder = [];
+    this.scopes = new Map();
+    this.currentGoal = null;
+    this.goalSerial = 0;
     this.current = null;
     this.sequence = 0;
     this.log = [];
   }
-  intent(text, { source = "user", lane = "P0" } = {}) {
+  _scope(scope = DEFAULT_SCOPE) {
+    const key = String(scope || DEFAULT_SCOPE);
+    if (!this.scopes.has(key))
+      this.scopes.set(key, { currentId: null, stackIds: [] });
+    return this.scopes.get(key);
+  }
+  _current(scope = DEFAULT_SCOPE) {
+    const id = this._scope(scope).currentId;
+    return id == null ? null : this.goals.get(id) || null;
+  }
+  _setCurrent(scope = DEFAULT_SCOPE, goal = null) {
+    const key = String(scope || DEFAULT_SCOPE);
+    this._scope(key).currentId = goal?.id ?? null;
+    if (key === DEFAULT_SCOPE) this.currentGoal = goal || null;
+  }
+  intent(
+    text,
+    { source = "user", lane = "P0", goalId, scope = DEFAULT_SCOPE } = {},
+  ) {
     const previous = this.current;
     if (previous) previous.controller.abort("superseded");
+    const scopedGoal = this._current(scope);
     const id = ++this.sequence;
     const record = {
       id,
-      revision: previous ? previous.revision + 1 : 1,
+      // Cancelling clears current, but never makes an old revision current again.
+      revision: id,
       text: String(text ?? ""),
       source,
       lane: normalizeLane(lane),
       parent: previous?.id ?? null,
+      goalId: goalId !== undefined ? goalId : (scopedGoal?.id ?? null),
+      scope: String(scope || DEFAULT_SCOPE),
       createdAt: this.clock(),
       controller: new AbortController(),
     };
@@ -51,6 +121,583 @@ class HarnessBus {
       this.intents.delete(this.intents.keys().next().value);
     this.current = record;
     return record;
+  }
+  _goal(id = this._current()?.id) {
+    return id == null ? null : this.goals.get(id) || null;
+  }
+  _scopedGoal(id, scope = DEFAULT_SCOPE) {
+    const key = String(scope || DEFAULT_SCOPE);
+    const goal = this._goal(id ?? this._current(key)?.id);
+    return goal?.scope === key ? goal : null;
+  }
+  _newGoal(
+    objective,
+    {
+      source = "user",
+      intent,
+      parent = null,
+      scope = DEFAULT_SCOPE,
+      speakerId = null,
+    } = {},
+  ) {
+    const text = clean(objective, 12000);
+    if (!text) return null;
+    const key = String(scope || DEFAULT_SCOPE);
+    const id = ++this.goalSerial;
+    const now = this.clock();
+    const goal = {
+      id,
+      scope: key,
+      speakerId: speakerId ? String(speakerId) : null,
+      revision: 1,
+      status: "active",
+      objective: text,
+      original: text,
+      source,
+      parent,
+      previous: parent,
+      updates: [],
+      constraints: [],
+      notes: [],
+      plan: null,
+      pendingQuestion: null,
+      outcome: "",
+      createdAt: now,
+      updatedAt: now,
+      pausedAt: 0,
+      endedAt: 0,
+      controller: new AbortController(),
+      lastIntentId: intent?.id ?? this.current?.id ?? null,
+    };
+    this.goals.set(id, goal);
+    this.goalOrder.push(id);
+    if (this.goalOrder.length > this.maxGoals) {
+      const old = this.goalOrder.shift();
+      const row = this.goals.get(old);
+      row?.controller?.abort("evicted");
+      const referenced = [...this.scopes.values()].some(
+        (state) => state.currentId === old || state.stackIds.includes(old),
+      );
+      if (!referenced) this.goals.delete(old);
+    }
+    this._setCurrent(key, goal);
+    if (intent?.scope === key) intent.goalId = id;
+    return goal;
+  }
+  goalCurrent(scope = DEFAULT_SCOPE) {
+    const goal = this._current(scope);
+    return goal ? goalSummary(goal) : null;
+  }
+  goal(id = this._current()?.id) {
+    const goal = this._goal(id);
+    return goal ? goalSummary(goal) : null;
+  }
+  goalHistory(limit = 4, scope = DEFAULT_SCOPE) {
+    const key = String(scope || DEFAULT_SCOPE);
+    const current = this._current(key)?.id;
+    return this.goalOrder
+      .filter((id) => id !== current)
+      .map((id) => this.goals.get(id))
+      .filter((goal) => goal && goal.scope === key)
+      .slice(-Math.max(1, limit))
+      .reverse()
+      .map((goal) => ({
+        id: goal.id,
+        status: goal.status,
+        objective: clean(goal.objective, 240),
+        outcome: clean(goal.outcome, 160),
+        parent: goal.parent,
+        updatedAt: goal.updatedAt,
+        endedAt: goal.endedAt,
+      }));
+  }
+  goalId(scope = DEFAULT_SCOPE) {
+    return this._current(scope)?.id ?? null;
+  }
+  goalSignal(scope = DEFAULT_SCOPE) {
+    return this._current(scope)?.controller.signal ?? null;
+  }
+  goalSnapshot(scope = DEFAULT_SCOPE) {
+    const state = this._scope(scope);
+    return {
+      current: this.goalCurrent(scope),
+      stack: state.stackIds
+        .map((id) => this.goals.get(id))
+        .filter(Boolean)
+        .map(goalSummary),
+      history: this.goalHistory(8, scope),
+    };
+  }
+  beginGoal(
+    objective,
+    {
+      source = "user",
+      intent = this.current,
+      parent = null,
+      scope = DEFAULT_SCOPE,
+      speakerId = null,
+    } = {},
+  ) {
+    const goal = this._newGoal(objective, {
+      source,
+      intent,
+      parent,
+      scope,
+      speakerId,
+    });
+    if (!goal) return null;
+    void this.publish(
+      "goal.started",
+      {
+        goalId: goal.id,
+        scope: goal.scope,
+        ...(goal.speakerId && { speakerId: goal.speakerId }),
+        objective: goal.objective,
+        status: goal.status,
+        revision: goal.revision,
+      },
+      {
+        lane: "P1",
+        source: "goal-ledger",
+        intent,
+        goalId: goal.id,
+        scope: goal.scope,
+      },
+    )?.catch?.(() => {});
+    return goalSummary(goal);
+  }
+  replaceGoal(
+    objective,
+    {
+      source = "user",
+      intent = this.current,
+      scope = DEFAULT_SCOPE,
+      speakerId = null,
+    } = {},
+  ) {
+    const previous = this._current(scope);
+    if (previous && ["active", "paused"].includes(previous.status)) {
+      previous.status = "superseded";
+      previous.endedAt = this.clock();
+      previous.outcome = "replaced";
+      previous.updatedAt = previous.endedAt;
+      previous.controller.abort("superseded");
+    }
+    const goal = this._newGoal(objective, {
+      source,
+      intent,
+      parent: previous?.id ?? null,
+      scope,
+      speakerId,
+    });
+    if (!goal) return null;
+    if (previous) {
+      void this.publish(
+        "goal.replaced",
+        {
+          previousId: previous.id,
+          goalId: goal.id,
+          scope: goal.scope,
+          objective: goal.objective,
+          previousObjective: previous.objective,
+        },
+        {
+          lane: "P1",
+          source: "goal-ledger",
+          intent,
+          goalId: goal.id,
+          scope: goal.scope,
+        },
+      )?.catch?.(() => {});
+    }
+    void this.publish(
+      "goal.started",
+      {
+        goalId: goal.id,
+        scope: goal.scope,
+        ...(goal.speakerId && { speakerId: goal.speakerId }),
+        objective: goal.objective,
+        status: goal.status,
+        revision: goal.revision,
+        ...(previous && { previousId: previous.id }),
+      },
+      {
+        lane: "P1",
+        source: "goal-ledger",
+        intent,
+        goalId: goal.id,
+        scope: goal.scope,
+      },
+    )?.catch?.(() => {});
+    return goalSummary(goal);
+  }
+  updateGoal(
+    text,
+    {
+      objective,
+      source = "user",
+      intent = this.current,
+      scope = DEFAULT_SCOPE,
+      speakerId = null,
+    } = {},
+  ) {
+    const goal = this._current(scope);
+    if (!goal)
+      return this.beginGoal(objective || text, {
+        source,
+        intent,
+        scope,
+        speakerId,
+      });
+    const update = clean(text, 2000);
+    if (update && !goal.updates.some((row) => row.text === update))
+      goal.updates.push({ revision: goal.revision + 1, text: update });
+    goal.revision += 1;
+    goal.objective = clean(objective || goal.objective, 12000);
+    goal.status = "active";
+    goal.pausedAt = 0;
+    goal.pendingQuestion = null;
+    goal.updatedAt = this.clock();
+    goal.lastIntentId = intent?.id ?? this.current?.id ?? null;
+    goal.controller.abort("updated");
+    goal.controller = new AbortController();
+    if (intent?.scope === goal.scope) intent.goalId = goal.id;
+    void this.publish(
+      "goal.updated",
+      {
+        goalId: goal.id,
+        scope: goal.scope,
+        objective: goal.objective,
+        update,
+        status: goal.status,
+        revision: goal.revision,
+      },
+      {
+        lane: "P1",
+        source: "goal-ledger",
+        intent,
+        goalId: goal.id,
+        scope: goal.scope,
+      },
+    )?.catch?.(() => {});
+    return goalSummary(goal);
+  }
+  pauseGoal(
+    reason = "paused",
+    { source = "user", intent = this.current, scope = DEFAULT_SCOPE } = {},
+  ) {
+    const goal = this._current(scope);
+    if (!goal) return null;
+    if (goal.status !== "paused") goal.pausedAt = this.clock();
+    goal.status = "paused";
+    goal.updatedAt = this.clock();
+    goal.controller.abort(reason);
+    void this.publish(
+      "goal.paused",
+      {
+        goalId: goal.id,
+        scope: goal.scope,
+        objective: goal.objective,
+        status: goal.status,
+        revision: goal.revision,
+        reason,
+      },
+      {
+        lane: "P0",
+        source: "goal-ledger",
+        intent,
+        goalId: goal.id,
+        scope: goal.scope,
+      },
+    )?.catch?.(() => {});
+    return goalSummary(goal);
+  }
+  resumeGoal({
+    source = "user",
+    intent = this.current,
+    scope = DEFAULT_SCOPE,
+    speakerId = null,
+  } = {}) {
+    const goal = this._current(scope);
+    if (!goal) return null;
+    goal.status = "active";
+    goal.pausedAt = 0;
+    goal.pendingQuestion = null;
+    goal.revision += 1;
+    goal.updatedAt = this.clock();
+    goal.lastIntentId = intent?.id ?? this.current?.id ?? null;
+    goal.controller.abort("resumed");
+    goal.controller = new AbortController();
+    if (intent?.scope === goal.scope) intent.goalId = goal.id;
+    void this.publish(
+      "goal.resumed",
+      {
+        goalId: goal.id,
+        scope: goal.scope,
+        objective: goal.objective,
+        status: goal.status,
+        revision: goal.revision,
+      },
+      {
+        lane: "P1",
+        source: "goal-ledger",
+        intent,
+        goalId: goal.id,
+        scope: goal.scope,
+      },
+    )?.catch?.(() => {});
+    return goalSummary(goal);
+  }
+  completeGoal(
+    outcome = "",
+    { source = "system", intent = this.current, scope = DEFAULT_SCOPE } = {},
+  ) {
+    const goal = this._current(scope);
+    if (!goal) return null;
+    goal.status = "completed";
+    goal.pausedAt = 0;
+    goal.endedAt = this.clock();
+    goal.updatedAt = goal.endedAt;
+    goal.outcome = clean(outcome, 500);
+    goal.controller.abort("completed");
+    void this.publish(
+      "goal.completed",
+      {
+        goalId: goal.id,
+        scope: goal.scope,
+        objective: goal.objective,
+        status: goal.status,
+        outcome: goal.outcome,
+        revision: goal.revision,
+      },
+      { lane: "P1", source, intent, goalId: goal.id, scope: goal.scope },
+    )?.catch?.(() => {});
+    return goalSummary(goal);
+  }
+  cancelGoal(
+    reason = "cancelled",
+    { source = "user", intent = this.current, scope = DEFAULT_SCOPE } = {},
+  ) {
+    const goal = this._current(scope);
+    if (!goal) return null;
+    goal.status = "cancelled";
+    goal.pausedAt = 0;
+    goal.endedAt = this.clock();
+    goal.updatedAt = goal.endedAt;
+    goal.outcome = clean(reason, 500);
+    goal.controller.abort(reason);
+    void this.publish(
+      "goal.cancelled",
+      {
+        goalId: goal.id,
+        scope: goal.scope,
+        objective: goal.objective,
+        status: goal.status,
+        reason,
+        revision: goal.revision,
+      },
+      { lane: "P0", source, intent, goalId: goal.id, scope: goal.scope },
+    )?.catch?.(() => {});
+    return goalSummary(goal);
+  }
+  stackGoal(
+    objective,
+    {
+      source = "user",
+      intent = this.current,
+      scope = DEFAULT_SCOPE,
+      speakerId = null,
+    } = {},
+  ) {
+    const previous = this._current(scope);
+    const state = this._scope(scope);
+    if (previous) {
+      previous.status = "paused";
+      if (!previous.pausedAt) previous.pausedAt = this.clock();
+      previous.controller.abort("stacked");
+      state.stackIds.push(previous.id);
+    }
+    const goal = this._newGoal(objective, {
+      source,
+      intent,
+      parent: previous?.id ?? null,
+      scope,
+      speakerId,
+    });
+    if (!goal) return null;
+    void this.publish(
+      "goal.stacked",
+      {
+        previousId: previous?.id ?? null,
+        goalId: goal.id,
+        scope: goal.scope,
+        objective: goal.objective,
+        status: goal.status,
+        revision: goal.revision,
+      },
+      {
+        lane: "P1",
+        source: "goal-ledger",
+        intent,
+        goalId: goal.id,
+        scope: goal.scope,
+      },
+    )?.catch?.(() => {});
+    return goalSummary(goal);
+  }
+  popGoal({ intent = this.current, scope = DEFAULT_SCOPE } = {}) {
+    const state = this._scope(scope);
+    const id = state.stackIds.pop();
+    if (id == null) return null;
+    const goal = this.goals.get(id);
+    if (!goal) return null;
+    this._setCurrent(scope, goal);
+    goal.status = "paused";
+    if (!goal.pausedAt) goal.pausedAt = this.clock();
+    goal.updatedAt = this.clock();
+    goal.controller = new AbortController();
+    if (intent?.scope === goal.scope) intent.goalId = goal.id;
+    void this.publish(
+      "goal.restored",
+      {
+        goalId: goal.id,
+        scope: goal.scope,
+        objective: goal.objective,
+        status: goal.status,
+        revision: goal.revision,
+      },
+      {
+        lane: "P1",
+        source: "goal-ledger",
+        intent,
+        goalId: goal.id,
+        scope: goal.scope,
+      },
+    )?.catch?.(() => {});
+    return goalSummary(goal);
+  }
+  goalStack(scope = DEFAULT_SCOPE) {
+    return this._scope(scope)
+      .stackIds.map((id) => this.goals.get(id))
+      .filter(Boolean)
+      .map(goalSummary);
+  }
+  setGoalPlan(plan, { goalId, intent, scope = DEFAULT_SCOPE } = {}) {
+    const goal = this._scopedGoal(goalId, scope);
+    if (!goal || !plan) return null;
+    const value =
+      typeof plan === "string"
+        ? { summary: clean(plan, 1200) }
+        : plan && typeof plan === "object"
+          ? {
+              ...(plan.summary && { summary: clean(plan.summary, 1200) }),
+              ...(Array.isArray(plan.steps) && {
+                steps: plan.steps.slice(0, 12).map((step) =>
+                  typeof step === "string"
+                    ? clean(step, 240)
+                    : {
+                        ...(step?.text && { text: clean(step.text, 240) }),
+                        ...(step?.status && {
+                          status: clean(step.status, 24),
+                        }),
+                      },
+                ),
+              }),
+              ...(plan.current && { current: clean(plan.current, 240) }),
+            }
+          : null;
+    if (!value) return null;
+    goal.plan = { ...value, updatedAt: this.clock() };
+    goal.updatedAt = this.clock();
+    void this.publish(
+      "goal.planned",
+      {
+        goalId: goal.id,
+        scope: goal.scope,
+        plan: goal.plan,
+        revision: goal.revision,
+      },
+      {
+        lane: "P3",
+        source: "goal-ledger",
+        intent,
+        goalId: goal.id,
+        scope: goal.scope,
+      },
+    )?.catch?.(() => {});
+    return goalSummary(goal);
+  }
+  rememberGoal(
+    value,
+    { goalId, kind = "note", intent, scope = DEFAULT_SCOPE } = {},
+  ) {
+    const goal = this._scopedGoal(goalId, scope);
+    const text = clean(value, 500);
+    if (!goal || !text) return null;
+    const rows = kind === "constraint" ? goal.constraints : goal.notes;
+    if (!rows.includes(text)) rows.push(text);
+    while (rows.length > 12) rows.shift();
+    goal.updatedAt = this.clock();
+    void this.publish(
+      kind === "constraint" ? "memory.constraint" : "memory.updated",
+      { goalId: goal.id, scope: goal.scope, kind, value: text },
+      {
+        lane: "P3",
+        source: "goal-ledger",
+        intent,
+        goalId: goal.id,
+        scope: goal.scope,
+      },
+    )?.catch?.(() => {});
+    return goalSummary(goal);
+  }
+  setGoalQuestion(
+    question,
+    { goalId, intent = this.current, scope = DEFAULT_SCOPE } = {},
+  ) {
+    const goal = this._scopedGoal(goalId, scope);
+    const text = clean(question?.text ?? question, 500);
+    if (!goal || !text) return null;
+    const options = Array.isArray(question?.options)
+      ? question.options
+          .map((value) => clean(value, 120))
+          .filter(Boolean)
+          .slice(0, 8)
+      : [];
+    goal.pendingQuestion = {
+      text,
+      options,
+      askedAt: this.clock(),
+    };
+    goal.updatedAt = this.clock();
+    void this.publish(
+      "goal.question",
+      {
+        goalId: goal.id,
+        scope: goal.scope,
+        question: text,
+        options,
+      },
+      {
+        lane: "P1",
+        source: "goal-ledger",
+        intent,
+        goalId: goal.id,
+        scope: goal.scope,
+      },
+    )?.catch?.(() => {});
+    return goalSummary(goal);
+  }
+  clearGoalQuestion({
+    goalId,
+    intent = this.current,
+    scope = DEFAULT_SCOPE,
+  } = {}) {
+    const goal = this._scopedGoal(goalId, scope);
+    if (!goal || !goal.pendingQuestion) return null;
+    goal.pendingQuestion = null;
+    goal.updatedAt = this.clock();
+    return goalSummary(goal);
   }
   revision() {
     return this.current?.revision ?? 0;
@@ -65,7 +712,11 @@ class HarnessBus {
     return this.current?.controller.signal ?? null;
   }
   isCurrent(revision) {
-    return !!this.current && this.current.revision === revision;
+    return (
+      !!this.current &&
+      !this.current.controller.signal.aborted &&
+      this.current.revision === revision
+    );
   }
   cancel(reason = "cancelled") {
     const previous = this.current;
@@ -95,13 +746,18 @@ class HarnessBus {
       options.intent ??
       (options.intentId != null ? this.intents.get(options.intentId) : null) ??
       this.current;
+    const scope = options.scope ?? intent?.scope ?? DEFAULT_SCOPE;
+    const scopedIntent = intent?.scope === scope ? intent : null;
+    const goal = this._current(scope);
     return {
       type,
       lane: normalizeLane(options.lane ?? "P2"),
       source: options.source ?? "system",
       ts: options.ts ?? this.clock(),
-      intentId: intent?.id ?? null,
-      revision: options.revision ?? intent?.revision ?? 0,
+      intentId: scopedIntent?.id ?? null,
+      scope,
+      goalId: options.goalId ?? scopedIntent?.goalId ?? goal?.id ?? null,
+      revision: options.revision ?? scopedIntent?.revision ?? 0,
       payload,
     };
   }
@@ -126,6 +782,10 @@ class HarnessBus {
   stale(revision) {
     return !this.isCurrent(revision);
   }
+  staleGoal(goalId, scope = DEFAULT_SCOPE) {
+    const goal = this._current(scope);
+    return !goal || goal.id !== goalId;
+  }
   // Bounded deadline combined with the caller's signal.
   budget(ms, { signal } = {}) {
     const controller = new AbortController();
@@ -149,18 +809,33 @@ class HarnessBus {
     };
   }
   snapshot() {
+    const goal = this._current();
     return {
       id: this.id(),
       revision: this.revision(),
       intents: this.intents.size,
+      goalId: goal?.id ?? null,
+      goalStatus: goal?.status ?? "idle",
+      goals: this.goals.size,
       events: this.log.length,
     };
   }
   reset() {
     this.cancel("reset");
     this.intents.clear();
+    for (const goal of this.goals.values()) goal.controller?.abort("reset");
+    this.goals.clear();
+    this.goalOrder = [];
+    this.scopes.clear();
+    this.currentGoal = null;
     this.log = [];
   }
 }
 
-module.exports = { HarnessBus, LANES, LANE_PRIORITY, normalizeLane };
+module.exports = {
+  HarnessBus,
+  LANES,
+  LANE_PRIORITY,
+  GOAL_STATUSES,
+  normalizeLane,
+};

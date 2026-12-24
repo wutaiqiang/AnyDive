@@ -26,6 +26,7 @@ class GoalState {
     this.endedAt = 0;
     this.lastOperation = "";
     this.uncertain = false;
+    this.pendingQuestion = null;
     this.repairs = [];
     this.events = [];
     return this;
@@ -97,6 +98,31 @@ class GoalState {
     this.note("cancel");
     return this;
   }
+  // Project the Harness goal ledger into the compatibility view used by the
+  // existing planner protocol. Repairs and local evidence are preserved.
+  sync(goal) {
+    if (!goal) return this;
+    if (Number.isSafeInteger(goal.id)) {
+      this.id = goal.id;
+      this.count = Math.max(this.count, goal.id);
+    }
+    if (Number.isSafeInteger(goal.revision))
+      this.revision = goal.revision;
+    if (goal.status) this.status = goal.status;
+    if (typeof goal.source === "string") this.source = goal.source;
+    if (typeof goal.objective === "string")
+      this.objective = goal.objective;
+    if (typeof goal.original === "string")
+      this.original = goal.original || this.objective;
+    if (Number.isFinite(goal.createdAt)) this.createdAt = goal.createdAt;
+    if (Number.isFinite(goal.updatedAt)) this.updatedAt = goal.updatedAt;
+    if (Number.isFinite(goal.pausedAt)) this.pausedAt = goal.pausedAt;
+    if (Number.isFinite(goal.endedAt)) this.endedAt = goal.endedAt;
+    this.pendingQuestion = goal.pendingQuestion
+      ? { ...goal.pendingQuestion }
+      : null;
+    return this;
+  }
   // Record a mis-step that must be undone before the goal can complete, for
   // example an open/switch that landed on a different app.
   repair({ expected = "", actual = "", frame = null } = {}) {
@@ -141,11 +167,15 @@ class GoalState {
     // Keep the per-request checkpoint small. The goal text and every user
     // update already travel in `request`; only actionable state (open repairs
     // or an unresolved question) needs to be added here.
-    if (!repairs.length && !this.uncertain) return null;
+    if (!repairs.length && !this.uncertain && !this.pendingQuestion)
+      return null;
     return {
       status: this.status,
       revision: this.revision,
       ...(this.uncertain && { uncertain: true }),
+      ...(this.pendingQuestion && {
+        pendingQuestion: this.pendingQuestion,
+      }),
       ...(repairs.length && { repairs }),
     };
   }
@@ -163,6 +193,9 @@ class GoalState {
       endedAt: this.endedAt,
       lastOperation: this.lastOperation,
       uncertain: this.uncertain,
+      pendingQuestion: this.pendingQuestion
+        ? { ...this.pendingQuestion }
+        : null,
       repairs: this.repairs.map((row) => ({ ...row })),
     };
   }
@@ -188,6 +221,10 @@ class GoalState {
     this.endedAt = snapshot.endedAt || 0;
     this.lastOperation = snapshot.lastOperation || "";
     this.uncertain = snapshot.uncertain === true;
+    this.pendingQuestion =
+      snapshot.pendingQuestion && typeof snapshot.pendingQuestion === "object"
+        ? { ...snapshot.pendingQuestion }
+        : null;
     this.repairs = Array.isArray(snapshot.repairs)
       ? snapshot.repairs.map((row) => ({ ...row }))
       : [];

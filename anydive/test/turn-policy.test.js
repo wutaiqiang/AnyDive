@@ -154,7 +154,7 @@ test("a stale fragment is discarded instead of joining a later command", () => {
   assert.deepEqual(gate.accept("打开设置"), { submit: true, text: "打开设置" });
 });
 
-test("a fresh paused goal asks how to handle a new instruction", () => {
+test("a fresh instruction replaces a paused goal without a merge question", () => {
   const base = {
     goal: "打开小红书搜索咖啡",
     pending: true,
@@ -168,29 +168,32 @@ test("a fresh paused goal asks how to handle a new instruction", () => {
     now: 5000,
   };
   const asked = classifyInstruction({ ...base, text: "打开知乎" });
-  assert.equal(asked.operation, "uncertain");
-  assert.equal(asked.ask.options.length, 4);
-  assert.match(asked.ask.question, /打开小红书搜索咖啡/);
-  assert.match(asked.ask.question, /打开知乎/);
+  assert.equal(asked.operation, "new");
+  assert.equal(asked.goal, "打开知乎");
+  assert.equal(asked.ask, undefined);
   assert.deepEqual(
     classifyInstruction({ ...base, text: "改成搜奶茶" }).operation,
     "modify",
   );
   assert.equal(
     classifyInstruction({ ...base, text: "算了，换个任务" }).operation,
-    "new",
+    "cancel",
   );
   assert.equal(
     classifyInstruction({ ...base, text: "停一下" }).operation,
     "interrupt",
   );
-  assert.equal(classifyInstruction({ ...base, text: "取消" }).operation, "cancel");
+  assert.equal(
+    classifyInstruction({ ...base, text: "取消" }).operation,
+    "cancel",
+  );
   assert.equal(
     classifyInstruction({ ...base, resume: true, text: "继续" }).operation,
     "continue",
   );
   assert.equal(
-    classifyInstruction({ ...base, question: true, text: "进度如何" }).operation,
+    classifyInstruction({ ...base, question: true, text: "进度如何" })
+      .operation,
     "question",
   );
   assert.equal(
@@ -198,4 +201,40 @@ test("a fresh paused goal asks how to handle a new instruction", () => {
       .operation,
     "new",
   );
+});
+
+test("short directional commands execute instead of becoming chatter or resume", () => {
+  for (const text of ["往上滑", "向上滑", "往下滑", "往下滚动一点"]) {
+    for (const pending of [false, true]) {
+      const result = classifyInstruction({
+        text,
+        goal: pending ? "打开微信" : "",
+        pending,
+        status: pending ? "paused" : "idle",
+      });
+      assert.equal(result.operation, "new", text);
+      assert.equal(result.goal, text);
+    }
+  }
+});
+
+test("acknowledgements and conversational complaints never create a goal", () => {
+  for (const text of ["好啦", "没事没事", "嗯嗯", "知道了"]) {
+    const result = classifyInstruction({
+      text,
+      goal: "打开地图",
+      pending: true,
+    });
+    assert.equal(result.operation, "ignore", text);
+    assert.equal(result.goal, "打开地图");
+  }
+  for (const text of [
+    "字没说完",
+    "我的头发比较长还是比较短",
+    "你觉得这里是什么地方",
+  ]) {
+    const result = classifyInstruction({ text, goal: "", pending: false });
+    assert.equal(result.operation, "conversation", text);
+    assert.equal(result.goal, "");
+  }
 });

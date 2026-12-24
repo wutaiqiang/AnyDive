@@ -20,8 +20,10 @@ async function runQuorum({
   if (!total) return { results: [], settled: 0, aborted: false };
   const minimum = Math.max(
     1,
-    Math.min(total, Math.round(total * clamp(Number(quorum) || 0.8, 0.1, 1))),
+    Math.min(total, Math.ceil(total * clamp(Number(quorum) || 0.8, 0.1, 1))),
   );
+  if (signal?.aborted)
+    return { results: [], settled: 0, aborted: true, minimum };
   const local = new AbortController();
   const combined = signal
     ? AbortSignal.any([signal, local.signal])
@@ -48,6 +50,9 @@ async function runQuorum({
     }
     resolveQuorum();
   };
+  // The caller's cancellation ends the race even if a route ignores its signal.
+  const onAbort = () => finish(true);
+  combined.addEventListener("abort", onAbort, { once: true });
   if (Number(deadlineMs) > 0)
     deadlineTimer = setTimeout(() => finish(true, true), Number(deadlineMs));
   const meta = () => ({ settled, total, minimum });
@@ -77,6 +82,7 @@ async function runQuorum({
     Promise.allSettled(workers).then(() => finish(false)),
     reached,
   ]);
+  combined.removeEventListener("abort", onAbort);
   // A deadline aborted routes before settling; let their rejection handlers
   // record the cancelled state before we snapshot the partial results.
   if (local.signal.aborted && typeof setImmediate === "function")

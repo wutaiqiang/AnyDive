@@ -400,6 +400,7 @@ test("groundScreenshot stops at quorum once a positive answer is stored", async 
     fallback: { x: 100, y: 100 },
     columns: 2,
     rows: 2,
+    quorum: 0.75,
     crop: () => "crop",
     ask: async ({ index, signal }) => {
       if (index === 1) return '{"found":true,"x":899,"y":899,"confidence":0.8}';
@@ -458,6 +459,7 @@ test("groundScreenshot gives up after the grace window when every returned crop 
     fallback: { x: 100, y: 100 },
     columns: 2,
     rows: 2,
+    quorum: 0.75,
     graceMs: 20,
     crop: () => "crop",
     ask: async ({ index, signal }) => {

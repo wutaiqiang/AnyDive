@@ -182,7 +182,9 @@ test("a filler utterance keeps the running goal and its progress", async () => {
   f.pilot.progress = 2;
   await f.pilot.ask("然后");
   assert.equal(f.pilot.goal, "整理页面");
-  assert.equal(checkpointContext(f.requests[0][1]).request, "整理页面");
+  assert.equal(f.pilot.progress, 2);
+  assert.equal(f.pilot.pending, true);
+  assert.equal(f.requests.length, 0);
 });
 test("open_url opens an http site without touching the pointer", async () => {
   const ctx = env();
@@ -976,6 +978,8 @@ test("Windows keeps an acknowledged correction across questions, retries and a s
     'done "已检查"',
   );
   const answers = ["April", "June"];
+  // This exercises long-lived memory, not a prompt-size-dependent token cap.
+  f.pilot.settings.tokens = 1000000;
   f.pilot.c.askUser = async () => answers.shift();
   const paused = [];
   Object.assign(f.pilot.env, {
@@ -1808,7 +1812,7 @@ test("a speculative click starts grounding early and the confirmed ask reuses it
     [["click", 620, 300, "left", 1]],
   );
 });
-test("a speculative click grounding failure keeps the planner coordinate", async () => {
+test("a speculative grounding failure never commits the unverified click", async () => {
   const f = setup([batch(1, "click 400,500"), batch(2, 'done "ok"')]);
   f.pilot.env.ground = async () => {
     throw Error("grounding unavailable");
@@ -1822,7 +1826,7 @@ test("a speculative click grounding failure keeps the planner coordinate", async
   await f.pilot.ask("click the save button");
   assert.deepEqual(
     f.ctx.events.filter(([name]) => name === "click"),
-    [["click", 400, 500, "left", 1]],
+    [],
   );
 });
 test("assistant controls generalize paraphrased voice and translation requests", async () => {
@@ -3132,7 +3136,7 @@ test("multi-crop grounding replaces the first click and keeps the planner fallba
   assert.equal(executed.grounding.x, 620);
   assert.deepEqual(executed.grounding.original, { x: 400, y: 500 });
 });
-test("a grounding failure keeps the planner click", async () => {
+test("a grounding failure replans without clicking the planner coordinate", async () => {
   const f = setup([batch(1, "click 400,500"), batch(2, 'done "ok"')]);
   const trace = [];
   f.pilot.env.trace = (row) => trace.push(row);
@@ -3142,12 +3146,138 @@ test("a grounding failure keeps the planner click", async () => {
   await f.pilot.ask("click the save button");
   assert.deepEqual(
     f.ctx.events.filter(([name]) => name === "click"),
-    [["click", 400, 500, "left", 1]],
+    [],
   );
   assert.equal(
-    trace.find((row) => row.state === "executed").grounding.source,
+    trace.find((row) => row.state === "replan").grounding.source,
     "planner",
   );
+  assert.equal(f.pilot.pending, true);
+  assert.match(f.messages.at(-1), /Paused/);
+});
+
+test("all cancelled or ambiguous grounding routes pause after one fresh retry", async () => {
+  for (const state of ["cancelled", "none", "point"]) {
+    const f = setup([batch(1, "click 400,500"), batch(2, "click 410,510")]);
+    f.pilot.env.ground = async ({ fallback }) => ({
+      ...fallback,
+      confidence: 0,
+      source: "planner",
+      votes: 0,
+      cropCount: 9,
+      crops: Array.from({ length: 9 }, (_, crop) => ({ crop, state })),
+    });
+    await f.pilot.ask("click the save button");
+    assert.deepEqual(
+      f.ctx.events.filter(([name]) => name === "click"),
+      [],
+    );
+    assert.equal(f.requests.length, 2);
+    assert.equal(f.pilot.pending, true);
+    assert.match(f.messages.at(-1), /Paused/);
+  }
+});
+
+test("an invalid grounded point cannot commit or claim completion", async () => {
+  const f = setup([batch(1, "click 400,500"), batch(2, 'done "saved"')]);
+  f.pilot.env.ground = async () => ({
+    source: "consensus",
+    x: 1001,
+    y: 500,
+    votes: 9,
+  });
+  await f.pilot.ask("click the save button");
+  assert.deepEqual(f.ctx.events, []);
+  assert.equal(f.pilot.pending, true);
+  assert.match(f.messages.at(-1), /Paused/);
+});
+
+test("a deterministic route can recover from a rejected grounding result", async () => {
+  const f = setup([
+    batch(1, "click 400,500"),
+    batch(2, "press cmd+s"),
+    batch(3, 'done "saved"'),
+  ]);
+  f.pilot.env.ground = async ({ fallback }) => ({
+    ...fallback,
+    source: "planner",
+    votes: 0,
+  });
+  await f.pilot.ask("click the save button");
+  assert.deepEqual(f.ctx.events, [["key", "meta+s"]]);
+  assert.equal(f.pilot.pending, false);
+  assert.equal(f.messages.at(-1), "saved");
+});
+
+test("late grounding from a superseded turn cannot pause or mutate the new goal", async () => {
+  const entered = Promise.withResolvers();
+  const late = Promise.withResolvers();
+  const f = setup([
+    batch(1, "click 400,500"),
+    batch(2, 'done "new task ready"'),
+  ]);
+  f.pilot.env.ground = () => {
+    entered.resolve();
+    return late.promise;
+  };
+  const old = f.pilot.ask("click the save button");
+  await entered.promise;
+  await f.pilot.ask("打开日历");
+  const goal = f.pilot.harness.goalCurrent();
+  late.resolve({ source: "planner", x: 400, y: 500 });
+  await old;
+  assert.deepEqual(f.pilot.harness.goalCurrent(), goal);
+  assert.equal(f.pilot.pending, false);
+  assert.equal(f.pilot.goal, "打开日历");
+  assert.deepEqual(f.messages, ["new task ready"]);
+  assert.deepEqual(f.ctx.events, []);
+});
+
+test("resume retains the unmet grounding barrier until an action actually runs", async () => {
+  const f = setup([
+    batch(1, "click 400,500"),
+    batch(2, 'done "saved"'),
+    batch(3, 'done "saved"'),
+  ]);
+  f.pilot.env.ground = async ({ fallback }) => ({
+    ...fallback,
+    source: "planner",
+  });
+  await f.pilot.ask("click the save button");
+  await f.pilot.ask("继续");
+  assert.equal(f.pilot.pending, true);
+  assert(f.messages.every((value) => /Paused/.test(value)));
+  assert.deepEqual(f.ctx.events, []);
+});
+
+test("a rejected grounded click credits its streamed prefix exactly once", async () => {
+  const f = setup([
+    batch(1, "move 100,100\nclick 400,500\npress enter"),
+    batch(2, 'done "saved"'),
+  ]);
+  const send = f.pilot.wire.send;
+  let first = true;
+  f.pilot.wire.send = async (...args) => {
+    if (first) {
+      first = false;
+      const stream = args.at(-1);
+      stream.feed("id1", "move 100,100\n");
+      await stream.queue;
+    }
+    return send(...args);
+  };
+  f.pilot.env.ground = async ({ fallback }) => ({
+    ...fallback,
+    source: "planner",
+  });
+  await f.pilot.ask("click the save button");
+  assert(!f.ctx.events.some(([op]) => op === "click" || op === "key"));
+  assert.equal(f.pilot.progress, 1);
+  const receipt = f.pilot.log.find((row) => row.frame === 1);
+  assert.equal(receipt.completed, 1);
+  assert.equal(receipt.remaining, 2);
+  assert.equal(receipt.interrupted, true);
+  assert.equal(f.pilot.pending, true);
 });
 test("DeepSeek Pilot preview never sends streamed inputs", async () => {
   const f = deepSeekFixture();
@@ -3310,7 +3440,7 @@ test("Pilot sends the same normalized grid for speech onset, fresh frames and de
     req = JSON.parse(opts.body);
     return Response.json({ choices: [{ message: { content: "ok" } }] });
   });
-  await f.pilot.ask("describe");
+  await f.pilot.ask("click the center control");
   assert.deepEqual(f.errors, []);
   const system = req.messages[0].content;
   assert.match(system, /normalized_1000/);
@@ -4114,8 +4244,11 @@ test("a continuous multi-open goal keeps running after the first app open", asyn
   assert.equal(f.requests.length, 3);
 });
 
-test("a fresh paused goal asks how to handle a new task and can park it", async () => {
-  const f = setup([batch(1, 'done "知乎已打开"'), batch(2, 'done "原任务已继续"')]);
+test("an explicit stack parks the old goal without a merge question", async () => {
+  const f = setup([
+    batch(1, 'done "知乎已打开"'),
+    batch(2, 'done "原任务已继续"'),
+  ]);
   f.pilot.env.platform = "darwin";
   f.pilot.pending = true;
   f.pilot.goal = "整理小红书收藏";
@@ -4126,10 +4259,8 @@ test("a fresh paused goal asks how to handle a new task and can park it", async 
     asked.push(value);
     return "先做新任务，再回到原任务";
   };
-  await f.pilot.ask("打开知乎");
-  assert.equal(asked.length, 1);
-  assert.equal(asked[0].options.length, 4);
-  assert.match(asked[0].question, /整理小红书收藏/);
+  await f.pilot.ask("打开知乎，先做新任务，再回到原任务");
+  assert.equal(asked.length, 0);
   assert.equal(
     f.messages[0],
     "知乎已打开\nEarlier task still paused: 整理小红书收藏 · Say “continue” to resume.",
@@ -4144,7 +4275,7 @@ test("a fresh paused goal asks how to handle a new task and can park it", async 
   assert.equal(f.pilot.pending, false);
 });
 
-test("a new instruction can merge into a paused goal instead of replacing it", async () => {
+test("an explicit merge modifies a paused goal without a merge question", async () => {
   const f = setup([batch(1, 'done "已合并处理"')]);
   f.pilot.env.platform = "darwin";
   f.pilot.pending = true;
@@ -4156,9 +4287,9 @@ test("a new instruction can merge into a paused goal instead of replacing it", a
     asked.push(value);
     return "合并到原任务";
   };
-  await f.pilot.ask("打开知乎");
-  assert.equal(asked.length, 1);
-  assert.equal(f.pilot.goal, "整理界面\nUser update: 打开知乎");
+  await f.pilot.ask("打开知乎，合并到原任务");
+  assert.equal(asked.length, 0);
+  assert.equal(f.pilot.goal, "整理界面\nUser update: 打开知乎，合并到原任务");
   assert.match(
     checkpointContext(f.requests[0][1]).request,
     /整理界面.*打开知乎/s,

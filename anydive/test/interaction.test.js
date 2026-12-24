@@ -49,11 +49,11 @@ test("call introductions answer greetings and AI-name questions directly", () =>
   );
   assert.equal(
     callIntro("你好"),
-    "你好！我是 Andy，AnyDive 的个人助手。今天想聊点什么？",
+    "你好！我是 Andy，AnyDive 的个人助手。怎么称呼你？",
   );
   assert.equal(
     callIntro("人工智能叫啥"),
-    "我是 Andy，AnyDive 的个人助手，帮你解决问题。",
+    "我是 Andy，AnyDive 的个人助手，帮你解决问题。怎么称呼你？",
   );
   assert.equal(callIntro("帮我打开微信"), null);
   assert.equal(callIntro("hi Andy，你看到了什么"), null);

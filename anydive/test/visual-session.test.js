@@ -247,7 +247,10 @@ test("superseded version cannot send old actions, repeat history or commit twice
   old.resolve(batch(1, "press enter"));
   await original;
   assert.equal(t.requests[1].info.task.revision, 2);
-  assert.equal(t.requests[1].info.request, "Chrome instead");
+  assert.equal(
+    t.requests[1].info.request,
+    "Safari\nUser update: Chrome instead",
+  );
   assert.equal(
     t.requests[1].info.conversation.previousTurns[0].request,
     "Safari",

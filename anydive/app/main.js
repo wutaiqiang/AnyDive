@@ -251,6 +251,7 @@ const {
   samples,
   voiceprintSample,
 } = require("./bleed");
+const { classifyMic, audibleForDuck } = require("./audio-gate");
 const { MediaDuck } = require("./media-duck");
 const { HarnessBus } = require("./harness/bus");
 const { ScreenDigest } = require("./harness/screen-digest");
@@ -450,9 +451,11 @@ let captions = null,
   callForcedSpeak = false,
   speakBeforeCall = false,
   lastMediaAt = 0,
+  lastBleedAt = 0,
   systemAudioProbe = { frames: 0, peak: 0, logged: false };
 let systemAudioWatch = null;
 const bleed = new BleedDetector();
+const harness = new HarnessBus();
 // Lower the system volume while the owner speaks over a video that is playing
 // through the speakers, then restore it when the utterance ends. Headphones
 // keep playback out of the microphone, so the bleed check stays false there.
@@ -465,11 +468,21 @@ const duck = new MediaDuck({
   audible: () => {
     if (speechTurn.speaking || replySpeaking) return false;
     const state = bleedState();
-    return !!state?.playing && (state.bleed || state.score >= 0.5);
+    return audibleForDuck(state, {
+      recentBleedAt: lastBleedAt,
+      now: performance.now(),
+    });
   },
-  onEvent: (value) => diagnose("duck", { stage: "voice", ...value }),
+  onEvent: (value) => {
+    diagnose("duck", { stage: "voice", ...value });
+    void harness
+      ?.publish?.("audio.duck", value, {
+        lane: "P0",
+        source: "media-duck",
+      })
+      ?.catch?.(() => {});
+  },
 });
-const harness = new HarnessBus();
 const screenDigest = new ScreenDigest();
 let screenSemantic = null;
 let semanticAccessInstance = null;
@@ -1006,15 +1019,7 @@ const speechTurn = new (require("./speech-turn").SpeechTurn)(
 // Answers stream sentence by sentence: synthesis and playback begin while the
 // rest of the model reply is still arriving.
 function pushReplyStream(partial) {
-  if (
-    !mac ||
-    !voice ||
-    !dictation ||
-    !config.speakReplies ||
-    dictation.active ||
-    dictation.group
-  )
-    return false;
+  if (!mac || !voice || !dictation || !config.speakReplies) return false;
   if (!replyStream) {
     clearCaptionSpeech();
     const generation = ++replyGeneration;
@@ -1064,25 +1069,15 @@ function armBargeIn() {
   clearTimeout(bargeTimer);
   bargeTimer = setTimeout(() => {
     bargeTimer = 0;
-    if (!speechTurn.speaking || speakerBleed() || audioCaptions?.speaking)
-      return;
-    // A known non-owner voice (another person in the room) must not stop the
-    // reply. Before the voiceprint is ready this stays permissive so the
-    // owner's barge-in is immediate.
-    if (!mediaPlaying() && !ownerAllows()) return;
+    if (!speechTurn.speaking) return;
+    const owner = ownerGate().sync();
+    if (!micDecision("", owner, "interrupt").accept) return;
+    cancelReplyStream();
     speechTurn.stop();
   }, 120);
 }
 function readReply(text) {
-  if (
-    !supportsPilot ||
-    !voice ||
-    !dictation ||
-    !config.speakReplies ||
-    dictation.active ||
-    dictation.group
-  )
-    return;
+  if (!supportsPilot || !voice || !dictation || !config.speakReplies) return;
   cancelReplyStream();
   clearCaptionSpeech();
   const generation = ++replyGeneration;
@@ -1978,7 +1973,9 @@ function scheduleSystemSpeechRetry() {
 function bleedState() {
   if (!systemAudio?.running) return null;
   try {
-    return bleed.measure(systemAudio.now());
+    const state = bleed.measure(systemAudio.now());
+    if (state?.bleed || state?.score >= 0.55) lastBleedAt = performance.now();
+    return state;
   } catch {
     return null;
   }
@@ -1986,26 +1983,24 @@ function bleedState() {
 function speakerBleed() {
   return !!bleedState()?.bleed;
 }
-// A microphone transcript is media, not the owner, when it repeats what the
-// system-audio recognizer just heard. When the media is saying something else,
-// the extra words are the owner speaking over it: an envelope match alone
-// cannot tell "video only" from "video plus the user", so it only applies
-// while no system speech is available to compare.
-function mediaTranscript(text, owner) {
-  // A clear owner voiceprint outranks a similarity match with a media line:
-  // the user may say the same words as the video ("暂停视频") while speaking
-  // over it. Only an unenrolled or non-owner voice is dropped as echo.
-  const strongOwner = !!(
-    owner?.known &&
-    owner.owner &&
-    owner.score >= (ownerGate().threshold ?? 0.34)
-  );
-  if (audioCaptions?.echo(text) && !strongOwner) return "echo";
-  // The system-audio recognizer heard media speech: different microphone
-  // words are the owner talking over it. Without system speech, an envelope
-  // match means the microphone only picked up playback.
-  if (audioCaptions?.flowing || audioCaptions?.speaking) return null;
-  return speakerBleed() && !strongOwner ? "bleed" : null;
+// Combine voiceprint identity, system-audio ASR and envelope bleed in one
+// admission decision. The voiceprint stays authoritative while playback is
+// active; playback no longer disables the identity gate wholesale.
+function micDecision(
+  text,
+  owner,
+  purpose = speechTurn.speaking ? "interrupt" : "command",
+) {
+  return classifyMic({
+    text,
+    owner,
+    purpose,
+    media: bleedState(),
+    mediaSpeech: !!(audioCaptions?.flowing || audioCaptions?.speaking),
+    echo: !!audioCaptions?.echo(text),
+    othersAllowed: othersAllowed(),
+    threshold: ownerGate().threshold ?? 0.34,
+  });
 }
 // Playing media mixes into the microphone, so neither the envelope nor the
 // voiceprint can separate voices reliably.
@@ -2175,6 +2170,7 @@ function ownerGate(rate) {
     ownerGateInstance = new SpeakerGate({
       model: voiceprints(),
       template: () => voiceprintStore().read()?.embedding || null,
+      profiles: () => voiceprintStore().profiles(),
     });
   if (rate) ownerGateInstance.setSampleRate(rate);
   return ownerGateInstance;
@@ -2190,11 +2186,6 @@ async function ownerVerdict() {
   } catch {
     return { known: false, owner: true, score: 0, reason: "failed" };
   }
-}
-function ownerAllows() {
-  if (othersAllowed()) return true;
-  const verdict = ownerGate().sync();
-  return !(verdict.known && verdict.owner === false);
 }
 const keys = visionKeys(safeStorage);
 const windowsGateway = () =>
@@ -5648,7 +5639,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     // A simple "open <app>" can launch before the transcript is final. The
     // remaining clause still goes through the normal screenshot-driven task.
     const early = (text, paused) => {
-      if (!canOpen() || !ownerAllows()) return;
+      if (!canOpen() || !micDecision(text, ownerGate().sync()).accept) return;
       const command = openingClause(text, paused);
       if (!command || (command.path && !fs.existsSync(command.path))) return;
       const openedLabel = tr("Opened") + " · " + tr(command.name);
@@ -5742,16 +5733,11 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         if (first) {
           ownerGate().clear();
           speechTurn.begin();
+          noteMedia();
           // Lower speaker playback while the owner talks over it so the
           // microphone hears the command; restored when the utterance ends.
           void duck.maybeDuck();
-          if (
-            speechTurn.speaking &&
-            !playback.blocksMicrophone &&
-            !speakerBleed() &&
-            !audioCaptions?.speaking
-          )
-            armBargeIn();
+          if (speechTurn.speaking && !playback.blocksMicrophone) armBargeIn();
         }
         if (speechTurn.candidate || questions.pending) return;
         if (first)
@@ -5804,8 +5790,8 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           return;
         if (metrics?.partial && !partialPlanning()) return;
         noteMedia();
-        if (mediaTranscript(text)) return;
-        if (!mediaPlaying() && !ownerAllows()) return;
+        const previewOwner = ownerGate().sync();
+        if (!micDecision(text, previewOwner).accept) return;
         if (
           speechTurn.candidate &&
           typeof speechTurn.candidate.reply === "string" &&
@@ -5824,23 +5810,25 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         if (shortcuts.match(text, config.language)) return;
         if (pointTarget(text, config.language)) return;
         if (openingClause?.(text, true)) return;
-        client.pilot.env.speaker = speakerDirectory.peek(ownerGate().sync());
+        client.pilot.env.speaker = speakerDirectory.peek(previewOwner);
         client.pilot.speculate(text, metrics);
       },
       level(p) {
         if (bargeTimer && p < 0.5) cancelBargeIn();
+        if (client === live && p >= 0.6) noteMedia();
+        if (client === live && speechTurn.speaking && p >= 0.6) {
+          ownerGate().start();
+          if (!bargeTimer && !playback.blocksMicrophone) armBargeIn();
+        }
         if (client === live && (busy || (mac && p >= 0.6)))
           client.pilot?.candidate(p, busy);
         ui("level", p);
       },
       caption(text) {
         duck.touch();
-        if (audioCaptions?.echo(text)) return;
         ownerGate().start();
-        // A known different speaker must not stop the spoken reply or show
-        // up as a command caption. During playback the voiceprint is mixed
-        // with speaker audio and stays permissive.
-        if (!mediaPlaying() && !ownerAllows()) {
+        const owner = ownerGate().sync();
+        if (!micDecision(text, owner).accept) {
           client.pilot?.abortPreview();
           client.pilot?.clearSpeechFrame();
           speechTurn.candidate = null;
@@ -5863,31 +5851,38 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         if (client !== live || !voice) return;
         duck.restore();
         cancelBargeIn();
-        // The computer's own audio (a video, music, another voice) may reach
-        // the microphone and be recognized again. A transcript that repeats
-        // the system-audio recognizer is media; a different one heard while
-        // the media speaks is the owner talking over it.
         noteMedia();
-        const mixed = mediaPlaying();
-        const recentlyMixed =
-          lastMediaAt > 0 && performance.now() - lastMediaAt < 6000;
-        // Evaluate the voiceprint before the media filter: a clear owner
-        // match must be able to override an echo/bleed similarity hit when
-        // the owner speaks the same words as a playing video.
         const owner = await ownerVerdict();
         // Even when other voices are admitted, keep identifying who is
         // speaking so each participant has their own goal and context.
         const speaker = speakerDirectory.identify(owner);
-        const media = mediaTranscript(text, owner);
-        if (media) {
+        const gate = micDecision(text, owner);
+        void harness
+          ?.publish?.(
+            "audio.gate",
+            {
+              accept: gate.accept,
+              reason: gate.reason,
+              speaker: speaker.id,
+              role: speaker.role,
+              media: mediaSnapshot(),
+            },
+            { lane: "P0", source: "audio-gate" },
+          )
+          ?.catch?.(() => {});
+        if (!gate.accept) {
           client.pilot?.abortPreview();
           client.pilot?.clearSpeechFrame();
           speechTurn.candidate = null;
-          const state = media === "bleed" ? bleedState() : null;
-          diagnose(media === "bleed" ? "voice-bleed" : "voice-echo", {
+          const state =
+            gate.reason === "bleed" || gate.reason === "media-voice"
+              ? bleedState()
+              : null;
+          diagnose(gate.reason === "echo" ? "voice-echo" : "voice-bleed", {
             stage: "voice",
             source: voiceSource,
             state: "skipped",
+            reason: gate.reason,
             ...(state && {
               timing: {
                 bleed: Math.round((state.score || 0) * 100),
@@ -5897,6 +5892,14 @@ ipcMain.handle("voice", async (_, automatic = false) => {
               },
             }),
           });
+          if (!["echo", "bleed"].includes(gate.reason))
+            diagnose("voiceprint", {
+              stage: "voice",
+              source: voiceSource,
+              state: "skipped",
+              score: owner.score,
+              reason: gate.reason,
+            });
           return ui("caption", { text: "", final: false });
         }
         // A filler word ("嗯", "OK", "然后", "而且") is not a new goal and
@@ -5910,36 +5913,6 @@ ipcMain.handle("voice", async (_, automatic = false) => {
             stage: "voice",
             source: voiceSource,
             state: "skipped",
-          });
-          return ui("caption", { text: "", final: false });
-        }
-        // A different speaker must not issue commands when the owner has
-        // enrolled a voiceprint. Unenrolled, short, quiet or playback-mixed
-        // audio stays permissive so the owner is never blocked by mistake.
-        // Speaker playback mixes into the microphone and drags the owner's
-        // voiceprint score down without making it look like another speaker.
-        // Keep the veto for clear mismatches only; a borderline score heard
-        // around playback is treated as the owner.
-        const borderline =
-          owner.known &&
-          owner.owner === false &&
-          owner.score >= Math.max(0.15, (ownerGate().threshold ?? 0.34) - 0.15);
-        if (
-          owner.known &&
-          owner.owner === false &&
-          !othersAllowed() &&
-          !mixed &&
-          !(recentlyMixed && borderline)
-        ) {
-          client.pilot?.abortPreview();
-          client.pilot?.clearSpeechFrame();
-          speechTurn.candidate = null;
-          diagnose("voiceprint", {
-            stage: "voice",
-            source: voiceSource,
-            state: "skipped",
-            score: owner.score,
-            reason: owner.reason,
           });
           return ui("caption", { text: "", final: false });
         }
@@ -6368,7 +6341,13 @@ async function submit(input, voiceMetrics, earlyResult, speaker) {
       }
     }
   }
-  harness.intent(input, { source: voiceMetrics ? "voice" : "text" });
+  harness.intent(input, {
+    source: voiceMetrics ? "voice" : "text",
+    scope:
+      live?.pilot?.goalScope?.({
+        speakerId: live.pilot.env.speaker?.id || "owner",
+      }) || "desktop",
+  });
   const art = artCommand(input, { active: !!festive });
   if (art) {
     if (art.action === "clear") clearFestive();
