@@ -94,6 +94,14 @@ const entries = [
     ],
   },
   {
+    match:
+      /切换|切換|切到|切回|换到|換到|调度中心|調度中心|任务控制|任務控制|mission\s*control|三指|switch|window/iu,
+    tips: [
+      "Switch apps: use switch NAME when the user names an app; never use cmd+tab or Spotlight. To pick among open windows, open Mission Control with hotkey ctrl+up (the keyboard equivalent of a three-finger swipe up), wait ~500ms for the overview, click the exact window whose title matches, and verify; press esc to leave.",
+      "If Mission Control did not open after hotkey ctrl+up, press f3 once (the Mission Control key), then observe the overview before clicking.",
+    ],
+  },
+  {
     // How a person actually drives a GUI: focus first, read the label, act
     // once, then verify. App-specific entries above take priority.
     match:

@@ -22,6 +22,8 @@ test("handbook returns relevant tips for common apps in Chinese and English", ()
   assert(volume.some((tip) => /volumeup|volumedown|mute/.test(tip)));
   const brightness = tipsFor("把屏幕亮度调低一点");
   assert(brightness.some((tip) => /brightnessdown|brightnessup/.test(tip)));
+  const switching = tipsFor("三指上滑切换程序");
+  assert(switching.some((tip) => /Mission Control|ctrl\+up/.test(tip)));
   const human = tipsFor("打开设置并点击确定");
   assert(human.some((tip) => /Focus first|shortcut|label/.test(tip)));
   assert.deepEqual(tipsFor("讲个笑话"), []);

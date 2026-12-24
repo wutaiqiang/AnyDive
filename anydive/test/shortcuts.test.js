@@ -387,6 +387,11 @@ test("system, window and editing shortcuts work in English and Chinese", () => {
     ["锁屏", "darwin", "ctrl+meta+q"],
     ["锁屏", "win32", "meta+l"],
     ["调度中心", "darwin", "ctrl+up"],
+    ["三指上滑", "darwin", "ctrl+up"],
+    ["三指往上滑", "darwin", "ctrl+up"],
+    ["帮我三指上滑一下", "darwin", "ctrl+up"],
+    ["three finger swipe up", "darwin", "ctrl+up"],
+    ["显示所有窗口", "darwin", "ctrl+up"],
     ["表情符号", "darwin", "ctrl+meta+space"],
     ["聚焦搜索", "darwin", "meta+space"],
     ["系统截图", "darwin", "meta+shift+3"],
@@ -408,4 +413,9 @@ test("system, window and editing shortcuts work in English and Chinese", () => {
       input,
     );
   }
+});
+
+test("Mission Control questions do not execute the gesture", () => {
+  assert.equal(local("调度中心怎么用", "zh", "darwin"), undefined);
+  assert.equal(local("三指上滑是什么", "zh", "darwin"), undefined);
 });

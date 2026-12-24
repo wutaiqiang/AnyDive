@@ -119,6 +119,15 @@ function local(input, language, platform = process.platform) {
       action: "scroll",
       dy: (notches[1] === "up" ? -120 : 120) * Number(notches[2]),
     };
+  // Three-finger swipe up is macOS Mission Control. Use its system keyboard
+  // equivalent so the same overview appears and can be clicked like a person.
+  const mission =
+    /^(?:请|請|麻烦|麻煩|帮我|幫我)?\s*(?:打开|打開|开启|開啟|进入|進入|显示|顯示|用)?\s*(?:三指(?:往上|向上|上)?(?:滑|划|劃)|调度中心(?:界面)?|調度中心(?:介面)?|(?:所有)?窗口(?:概览|概覽)?|任务控制|任務控制|mission\s*control)\s*(?:一下|吧|切换程序|切換程式|切换窗口|切換視窗|切换应用|切換應用)?$/iu;
+  if (mission.test(text))
+    return {
+      action: "press",
+      text: platform === "win32" ? "meta+tab" : "ctrl+up",
+    };
   const step = shortcut(text, platform);
   if (step) return step;
   const sw =
