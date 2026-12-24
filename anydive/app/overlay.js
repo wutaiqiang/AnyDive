@@ -1,4 +1,29 @@
-anydive.on("clear", () => document.body.replaceChildren());
+const marks = document.createElement("div");
+marks.id = "marks";
+document.body.append(marks);
+let subtitle = null;
+function showSubtitle(value) {
+  if (!value || (!value.translation && !value.source)) {
+    subtitle?.remove();
+    subtitle = null;
+    return;
+  }
+  if (!subtitle) {
+    subtitle = document.createElement("div");
+    subtitle.id = "subtitle";
+    const translation = document.createElement("div");
+    translation.className = "translation";
+    const source = document.createElement("div");
+    source.className = "source";
+    subtitle.append(translation, source);
+    document.body.append(subtitle);
+  }
+  subtitle.classList.toggle("partial", !!value.partial);
+  subtitle.querySelector(".translation").textContent = value.translation || "";
+  subtitle.querySelector(".source").textContent = value.source || "";
+}
+anydive.on("subtitle", showSubtitle);
+anydive.on("clear", () => marks.replaceChildren());
 anydive.on("mark", (s) => {
   if (s.action === "pointer") return showPointer(s);
   const el = document.createElement("div");
@@ -21,7 +46,7 @@ anydive.on("mark", (s) => {
       transform: "rotate(" + Math.atan2(dy, dx) + "rad)",
     });
     if (s.action === "arrow") el.classList.add("point");
-    return document.body.append(el);
+    return marks.append(el);
   }
   Object.assign(el.style, {
     left: s.x / 10 + "vw",
@@ -37,7 +62,7 @@ anydive.on("mark", (s) => {
       '<line x2="100%" y2="100%" stroke="#267bff" stroke-width="5"/>';
     el.append(line);
   }
-  document.body.append(el);
+  marks.append(el);
   if (s.action === "label") return placeLabel(el, s);
   if (s.text) {
     const label = document.createElement("span");

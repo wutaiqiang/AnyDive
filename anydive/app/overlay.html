@@ -18,6 +18,46 @@
         position: absolute;
         box-sizing: border-box;
       }
+      #marks {
+        inset: 0;
+        overflow: hidden;
+      }
+      #subtitle {
+        left: 50%;
+        bottom: 8vh;
+        transform: translateX(-50%);
+        max-width: 86vw;
+        padding: 0.42em 0.85em;
+        border-radius: 0.45em;
+        background: #000000b8;
+        color: #fff;
+        text-align: center;
+        font:
+          600 clamp(20px, 3.1vh, 42px) / 1.28 -apple-system,
+          BlinkMacSystemFont,
+          "PingFang SC",
+          "Helvetica Neue",
+          sans-serif;
+        text-shadow: 0 2px 4px #000;
+        pointer-events: none;
+        z-index: 20;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      #subtitle.partial {
+        opacity: 0.92;
+      }
+      #subtitle .source {
+        display: block;
+        margin-top: 0.22em;
+        font-size: 0.58em;
+        font-weight: 500;
+        line-height: 1.25;
+        opacity: 0.78;
+      }
+      #subtitle .source:empty {
+        display: none;
+      }
       .point::after {
         content: "";
         position: absolute;

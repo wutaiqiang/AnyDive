@@ -35,6 +35,18 @@ const CLOSE_OBJECT =
   /^(?:(?:这个|那個|那个|当前|當前|the|this|全部|所有)\s*)?(?:\d+|[一二两兩三四五六七八九十]\s*(?:个|個))?\s*(?:网页|網頁|页面|頁面|标签页|標籤頁|标签|標籤|窗口|tab|window|page|webpage|浏览器|瀏覽器|tabs|windows)?$/u;
 const MEDIA_VERB =
   /^(?:请|請|请把|把|帮我|幫我)?\s*(播放|暂停|暫停|继续播放|繼續播放|停止播放|play|pause|resume)\s*(?:这个|這個|这|這|the)?\s*(视频|影片|电影|電影|音乐|音樂|音频|音訊|video|movie|music)?$/iu;
+const scrollDown =
+  /(?:往下|向下|下移|下滚|下滑|往下滑|向下滑|往下滚|向下滚|往下移|向下移|page\s*down|scroll\s*(?:down|wheel)|\bdown(?:ward)?\b)/iu;
+const scrollUp =
+  /(?:往上|向上|上移|上滚|上滑|往上滑|向上滑|往上滚|向上滚|往上移|向上移|page\s*up|scroll\s*up|\bup(?:ward)?\b)/iu;
+const scrollWord =
+  /(?:滑动|滚动|滑|滚|移动|挪动|翻页|scroll|page\s*(?:down|up))/iu;
+const scrollMeta =
+  /(?:操作|没做好|不好用|不行|不对|有问题|怎么|为什么|如何|什么|说过|之前|一直|太快|太多|吗|？|\?)/u;
+const scrollSmall =
+  /(?:一点|一下|一点点|稍微|些许|少量|小步|别太多|别滑多|别滚多|不要太多|不要滑多|a\s+little|a\s+bit|slightly)/iu;
+const scrollFull =
+  /(?:到底|到顶|到头|一屏|整页|整个页面|整个网页|全部|full\s*page|\bbottom\b|\btop\b)/iu;
 
 function cleanGoal(goal) {
   const raw = String(goal || "")
@@ -129,6 +141,23 @@ function parseIntent(goal) {
   const media = MEDIA_VERB.exec(raw);
   if (media)
     return { kind: "media", action: media[1].toLowerCase(), goal: raw };
+  // A short scroll instruction is one explicit action, not an open-ended
+  // "keep scrolling until it looks right" loop. Parse the direction and
+  // whether the user asked for a small nudge or a full-page jump.
+  const down = scrollDown.test(raw);
+  const up = scrollUp.test(raw);
+  if (
+    raw.length <= 60 &&
+    !scrollMeta.test(raw) &&
+    down !== up &&
+    (scrollWord.test(raw) || down || up)
+  )
+    return {
+      kind: "scroll",
+      direction: down ? "down" : "up",
+      amount: scrollFull.test(raw) && !scrollSmall.test(raw) ? "all" : "one",
+      goal: raw,
+    };
   return { kind: "general", goal: raw };
 }
 
@@ -159,6 +188,15 @@ function expectationsFor(intent) {
         done: false,
       },
     ];
+  if (intent.kind === "scroll")
+    return [
+      {
+        kind: "scroll",
+        direction: intent.direction,
+        amount: intent.amount,
+        done: false,
+      },
+    ];
   return [];
 }
 
@@ -173,6 +211,37 @@ function matchesOpen(step, expectation) {
   }
   if (!["open", "switch", "open_url"].includes(step.action)) return false;
   return sameTarget(step.text, expectation.target);
+}
+
+const keyboardActions = new Set([
+  "press",
+  "hotkey",
+  "keydown",
+  "keyup",
+  "type",
+  "paste",
+]);
+
+// True when a batch only sent keyboard input to the frontmost app. If the
+// next screenshot is unchanged, the app may not have keyboard focus — the
+// classic reason a planner is tempted to click the page content.
+function keyboardBatch(steps) {
+  let keyboard = false;
+  for (const step of steps) {
+    const sem = describe(step);
+    if (sem.pointer || sem.appSwitch || sem.focus) return false;
+    if (keyboardActions.has(step.action)) keyboard = true;
+  }
+  return keyboard;
+}
+
+function singlePointClick(steps) {
+  if (steps.some((step) => step.action === "move")) return false;
+  const active = steps.filter((step) => describe(step).input);
+  return (
+    active.length === 1 &&
+    ["click", "double", "right"].includes(active[0].action)
+  );
 }
 
 class TaskState {
@@ -194,6 +263,9 @@ class TaskState {
     this.screenChanged = undefined;
     this.ledger = [];
     this.achieved = null;
+    this.focusHint = false;
+    this.focusRestored = false;
+    this.restoreFocus = false;
   }
   blocked(key, reason, { pause = false } = {}) {
     const seen = (this.blocks.get(key) || 0) + 1;
@@ -217,15 +289,26 @@ class TaskState {
     if (digest !== undefined) this.lastDigest = digest;
     if (app) this.app = app;
     this.screenChanged = changed;
-    if (this.pending) {
-      if (this.pending.screenChanged === null)
-        this.pending.screenChanged = changed ?? null;
-      if (this.pending.toggle) {
-        const toggle = this.toggles.get(this.pending.toggle);
+    const pending = this.pending;
+    if (pending) {
+      if (pending.screenChanged === null)
+        pending.screenChanged = changed ?? null;
+      if (pending.toggle) {
+        const toggle = this.toggles.get(pending.toggle);
         if (toggle && toggle.screenChanged === null)
           toggle.screenChanged = changed ?? null;
       }
       this.pending = null;
+    }
+    if (pending?.keyboardOnly && changed === false) {
+      // Keyboard input did not reach the app: restore window focus without a
+      // click and tell the planner not to click content to focus.
+      this.focusHint = true;
+      this.restoreFocus = true;
+      this.focusRestored = false;
+    } else if (changed === true) {
+      this.focusHint = false;
+      this.focusRestored = false;
     }
     if (changed === true) {
       for (const expectation of this.expectations)
@@ -239,11 +322,11 @@ class TaskState {
     }
     return this.completion();
   }
-  before(steps, { app } = {}) {
+  before(steps, { app, grounded, platform } = {}) {
     const currentApp = app ?? this.app;
     const seen = new Set();
     for (const step of steps) {
-      const pre = precondition(step, { app: currentApp });
+      const pre = precondition(step, { app: currentApp, platform });
       if (pre)
         return this.blocked(
           pre.code + ":" + signature(step),
@@ -308,7 +391,63 @@ class TaskState {
           "The same shortcut was repeated with no visible change. Inspect the screen before trying it again.",
         );
     }
+    if (this.intent.kind === "scroll") {
+      const scrolls = steps.filter((step) => step.action === "scroll");
+      if (scrolls.length) {
+        const direction = this.intent.direction;
+        const wrong = scrolls.find((step) => {
+          const dy = Number(step.dy);
+          if (!Number.isFinite(dy)) return false;
+          return direction === "down" ? dy < 0 : dy > 0;
+        });
+        if (wrong)
+          return this.blocked(
+            "scroll-direction",
+            `The user asked to scroll ${direction}. Scroll direction is signed: negative DY scrolls up and positive DY scrolls down. Send a single scroll in the requested direction.`,
+          );
+        if (this.intent.amount === "one" && scrolls.length > 1)
+          return this.blocked(
+            "scroll-amount",
+            "The user asked for one small scroll. Send one scroll step and inspect the screen instead of repeating several scrolls.",
+          );
+        if (
+          this.intent.amount === "one" &&
+          scrolls.some((step) => Math.abs(Number(step.dy)) > 650)
+        )
+          return this.blocked(
+            "scroll-size",
+            "That scroll delta jumps almost a whole screen. For a partial reading-order scroll use a moderate value (about 300-500), then inspect what became visible.",
+          );
+      }
+    }
+    // After a keyboard batch produced no visible change, a single unverified
+    // click is almost always a "click to focus" attempt. On a video page that
+    // toggles playback; on a link it navigates. Restore focus explicitly.
+    if (
+      this.focusHint &&
+      this.intent.kind !== "media" &&
+      grounded === false &&
+      singlePointClick(steps)
+    )
+      return this.blocked(
+        "focus-click",
+        "Keyboard input had no visible effect and grounding did not find a control at that point. Do not click the video, link or page center merely to focus. Use focus (or switch NAME) to restore keyboard focus, then act on a specific visible control.",
+      );
     return null;
+  }
+  takeFocusRestore() {
+    const value = this.restoreFocus;
+    this.restoreFocus = false;
+    return !!value;
+  }
+  markFocusRestored() {
+    this.focusRestored = true;
+  }
+  focusHintText() {
+    if (!this.focusHint) return null;
+    return this.focusRestored
+      ? "Keyboard input had no visible effect. Keyboard focus was restored to the app window without clicking. Continue with a visible control; never click a video, link or the page center merely to focus — use focus (or switch NAME) instead."
+      : "Keyboard input had no visible effect. Restore focus with focus (or switch NAME); never click a video, link or the page center merely to focus.";
   }
   allowsRepeat(kind, prior) {
     if (this.intent.kind === "close" && kind === "close") {
@@ -329,6 +468,7 @@ class TaskState {
     const entry = {
       frame: receipt.frame,
       screenChanged: null,
+      keyboardOnly: keyboardBatch(sent),
       kinds: [],
       toggle: null,
       at: this.clock(),
@@ -379,6 +519,21 @@ class TaskState {
         sent.some((step) => repeatKind(step) === "reload")
       )
         expectation.done = true;
+      if (
+        expectation.kind === "scroll" &&
+        expectation.amount === "one" &&
+        sent.some((step) => step.action === "scroll")
+      )
+        expectation.done = true;
+    }
+    if (
+      sent.some((step) =>
+        ["focus", "switch", "open", "open_url"].includes(step.action),
+      )
+    ) {
+      this.focusHint = false;
+      this.focusRestored = false;
+      this.restoreFocus = false;
     }
     this.ledger.push(entry);
     if (this.ledger.length > 24) this.ledger.shift();

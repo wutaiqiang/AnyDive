@@ -43,9 +43,11 @@ const entries = [
     ],
   },
   {
-    match: /滚动|往下|往下翻|翻页|scroll|page down/iu,
+    match:
+      /滚动|下滑|上滑|下移|上移|往下|往上|往下翻|往上翻|翻页|scroll|page down/iu,
     tips: [
-      "Use scroll with a moderate dy (200–600) for a partial scroll; pagedown jumps a whole page.",
+      "Read in order: scroll in small steps (300–600), inspect the newly revealed section, then decide whether to scroll again. Stop before skipping sections or jumping to the bottom unless the user explicitly asks for the bottom/end.",
+      "Scroll direction: positive dy scrolls down (reveals lower content), negative dy scrolls up. For 上移/往上/往上滑 use negative dy; for 下移/往下/往下滑 use positive dy. Prefer one scroll per decision; pagedown jumps a whole screen.",
     ],
   },
   {

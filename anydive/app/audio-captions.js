@@ -7,7 +7,12 @@ const { NativeDictation } = require("./native-dictation");
 const { key, similarity } = require("./text-match");
 const { BUDGETS } = require("./harness/budget");
 
-const keepMs = 12000;
+// Media transcripts older than this are no longer useful for echo detection:
+// a user command spoken a few seconds later must not be mistaken for a line
+// the video said earlier.
+const keepMs = 4000;
+const partialTtlMs = 3000;
+const maxQueuedTranslations = 4;
 
 class AudioCaptions {
   constructor({
@@ -51,13 +56,23 @@ class AudioCaptions {
     this.history = [];
     this.recent = [];
     this.partialText = "";
+    this.partialAt = -Infinity;
     this.lastSource = "";
+    this.lastQueuedSource = "";
     this.lastVoice = -Infinity;
     this.lastHeardAt = -Infinity;
     this.lastCaptionAt = -Infinity;
     this.translationVersion = 0;
     this.translationAbort = null;
-    this.stats = { segments: 0, translated: 0, skipped: 0, failed: 0 };
+    this.translationChain = Promise.resolve();
+    this.pendingTranslations = 0;
+    this.stats = {
+      segments: 0,
+      translated: 0,
+      skipped: 0,
+      failed: 0,
+      dropped: 0,
+    };
   }
   get active() {
     return !!this.dictation && !this.dictation.closed;
@@ -86,13 +101,17 @@ class AudioCaptions {
     );
   }
   setTranslator(translate, target) {
+    const changedTarget = !!target && target !== this.target;
     this.translate = translate;
     this.translationVersion++;
     this.translationAbort?.abort();
     this.translationAbort = null;
+    this.pendingTranslations = 0;
+    this.translationChain = Promise.resolve();
+    this.lastQueuedSource = "";
     this.lastCaptionAt = -Infinity;
     if (target) this.target = target;
-    if (!translate) {
+    if (!translate || changedTarget) {
       this.history = [];
       this.lastSource = "";
     }
@@ -138,26 +157,34 @@ class AudioCaptions {
         begin: () => {},
         caption: (text) => {
           this.partialText = text;
+          this.partialAt = this.clock();
           if (text && text.trim().length >= 2) this.lastHeardAt = this.clock();
         },
         final: (text) => {
           this.partialText = "";
+          this.partialAt = -Infinity;
           void this.finalize(text, controller.signal);
         },
         clear: () => {
           this.partialText = "";
+          this.partialAt = -Infinity;
         },
         error: (message) => {
           if (this.dictation !== dictation) return;
           this.dictation = null;
           this.controller = null;
           this.partialText = "";
+          this.partialAt = -Infinity;
           this.onError?.(Error(message));
         },
         quietFrames: () => this.quietFrames,
         onsetFrames: () => 2,
         settleMs: () => this.settleMs,
         mergeMs: this.mergeMs,
+        // Continuous video speech would otherwise keep a segment open until
+        // the long fallback ceiling. Close it at a media-sized window so
+        // audio captions keep up with the picture.
+        continuousPartFrames: () => BUDGETS.mediaPartFrames,
       },
       { closeSpeech: () => speech?.close?.() },
     );
@@ -169,6 +196,8 @@ class AudioCaptions {
     this.controller?.abort();
     this.controller = null;
     this.partialText = "";
+    this.partialAt = -Infinity;
+    this.lastQueuedSource = "";
     this.recent = [];
     this.lastVoice = -Infinity;
     this.lastHeardAt = -Infinity;
@@ -176,6 +205,8 @@ class AudioCaptions {
     this.translationVersion++;
     this.translationAbort?.abort();
     this.translationAbort = null;
+    this.pendingTranslations = 0;
+    this.translationChain = Promise.resolve();
     try {
       void dictation?.close?.();
     } catch {}
@@ -210,78 +241,101 @@ class AudioCaptions {
     if (!translator) return;
     const version = this.translationVersion;
     const normalized = key(said);
-    if (
-      this.lastSource &&
-      similarity(key(this.lastSource), normalized) >= this.same
-    ) {
+    const previous = this.lastQueuedSource || this.lastSource;
+    if (previous && similarity(key(previous), normalized) >= this.same) {
       this.stats.skipped++;
       return;
     }
-    // Keep at most one audio translation in flight. A newer sentence wins so
-    // a slow model cannot build an unbounded queue or narrate stale lines.
-    this.translationAbort?.abort();
-    const current = new AbortController();
-    this.translationAbort = current;
-    const combined = AbortSignal.any([signal, current.signal]);
-    try {
-      const outcome = await translator(said, {
-        target: this.target,
-        previousSource: this.lastSource || "",
-        previousTranslation: this.history.at(-1)?.translation || "",
-        context: this.history.slice(),
-        signal: combined,
-        onPartial: (partial) => {
-          if (
-            signal.aborted ||
-            combined.aborted ||
-            version !== this.translationVersion ||
-            this.translate !== translator ||
-            !partial?.translation
-          )
-            return;
-          this.lastCaptionAt = this.clock();
-          this.onCaption?.({
-            source: partial.source || said,
-            translation: partial.translation,
-            partial: true,
-          });
-        },
-      });
-      if (
-        signal.aborted ||
-        combined.aborted ||
-        version !== this.translationVersion ||
-        this.translate !== translator ||
-        !outcome ||
-        outcome.same ||
-        outcome.none
-      )
-        return;
-      const translation = outcome.translation;
-      if (!translation) return;
-      const source = outcome.source || said;
-      this.lastSource = source;
-      this.history.push({ source, translation });
-      if (this.history.length > this.contextSize) this.history.shift();
-      this.stats.translated++;
-      this.lastCaptionAt = this.clock();
-      this.onCaption?.({ source, translation });
-    } catch (error) {
-      if (signal.aborted || combined.aborted) return;
-      this.stats.failed++;
-      this.onTranslateError?.(error);
-    } finally {
-      if (this.translationAbort === current) this.translationAbort = null;
+    if (this.pendingTranslations >= maxQueuedTranslations) {
+      this.stats.dropped++;
+      return;
     }
+    this.lastQueuedSource = said;
+    this.pendingTranslations++;
+    // Translate in order instead of aborting the previous line when the next
+    // segment arrives. Aborting in-flight work made the English jump between
+    // disconnected fragments and silently lost sentences.
+    const run = async () => {
+      const current = new AbortController();
+      const combined = AbortSignal.any([signal, current.signal]);
+      this.translationAbort = current;
+      try {
+        if (
+          signal.aborted ||
+          version !== this.translationVersion ||
+          this.translate !== translator
+        )
+          return;
+        const outcome = await translator(said, {
+          target: this.target,
+          previousSource: this.lastSource || "",
+          previousTranslation: this.history.at(-1)?.translation || "",
+          context: this.history.slice(),
+          signal: combined,
+          onPartial: (partial) => {
+            if (
+              signal.aborted ||
+              combined.aborted ||
+              version !== this.translationVersion ||
+              this.translate !== translator ||
+              !partial?.translation
+            )
+              return;
+            this.lastCaptionAt = this.clock();
+            this.onCaption?.({
+              source: partial.source || said,
+              translation: partial.translation,
+              partial: true,
+            });
+          },
+        });
+        if (
+          signal.aborted ||
+          combined.aborted ||
+          version !== this.translationVersion ||
+          this.translate !== translator ||
+          !outcome ||
+          outcome.same ||
+          outcome.none
+        )
+          return;
+        const translation = outcome.translation;
+        if (!translation) return;
+        const source = outcome.source || said;
+        this.lastSource = source;
+        this.history.push({ source, translation });
+        if (this.history.length > this.contextSize) this.history.shift();
+        this.stats.translated++;
+        this.lastCaptionAt = this.clock();
+        this.onCaption?.({ source, translation });
+      } catch (error) {
+        if (signal.aborted || this.translationVersion !== version) return;
+        this.stats.failed++;
+        this.onTranslateError?.(error);
+      } finally {
+        if (version === this.translationVersion)
+          this.pendingTranslations = Math.max(0, this.pendingTranslations - 1);
+        if (this.translationAbort === current) this.translationAbort = null;
+      }
+    };
+    const next = this.translationChain.then(run, run);
+    this.translationChain = next.catch(() => {});
+    return next;
   }
   // Whether a microphone transcript repeats what the computer is playing
   // (a video, music or another voice) rather than a spoken user command.
   echo(text) {
     const value = key(text);
     if (!value || value.length < 2) return false;
-    const candidates = this.partialText
-      ? [this.partialText, ...this.recent.map((row) => row.key)]
-      : this.recent.map((row) => row.key);
+    const now = this.clock();
+    const recent = this.recent
+      .filter((row) => now - row.at <= keepMs)
+      .map((row) => row.key);
+    const partial =
+      this.partialText && now - this.partialAt <= partialTtlMs
+        ? this.partialText
+        : "";
+    const candidates = partial ? [partial, ...recent] : recent;
     for (const candidate of candidates) {
       if (!candidate || candidate.length < 2) continue;
       const shorter = Math.min(candidate.length, value.length);
@@ -302,7 +356,11 @@ class AudioCaptions {
     return false;
   }
   snapshot() {
-    return { ...this.stats, active: this.active };
+    return {
+      ...this.stats,
+      active: this.active,
+      pending: this.pendingTranslations,
+    };
   }
 }
 

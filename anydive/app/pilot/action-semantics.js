@@ -101,6 +101,8 @@ function describe(step) {
   const pointer = POINTER.has(action);
   const text = TEXT.has(action);
   const appSwitch = APP_SWITCH.has(action);
+  const focus = action === "focus";
+  const scroll = action === "scroll";
   const submit = action === "press" && step?.text === "enter";
   const browserNavigation =
     ["hotkey", "press"].includes(action) && BROWSER_NAVIGATION.has(chord);
@@ -116,6 +118,8 @@ function describe(step) {
     pointer,
     text,
     appSwitch,
+    focus,
+    scroll,
     browserNavigation,
     submit,
     addressBar,
@@ -136,6 +140,12 @@ function precondition(step, context = {}) {
         hint: "Use the visible controls of the current app, or switch to the browser first.",
       };
   }
+  if (sem.focus && context.platform && context.platform !== "darwin")
+    return {
+      code: "platform",
+      reason: "The focus command is only available on macOS.",
+      hint: "Use the visible window controls or switch NAME instead.",
+    };
   return null;
 }
 
@@ -145,6 +155,7 @@ function precondition(step, context = {}) {
 function barrier(steps) {
   let appPending = false;
   let mutationPending = false;
+  let scrollPending = false;
   let togglePending = false;
   for (let i = 0; i < steps.length; i++) {
     const sem = describe(steps[i]);
@@ -154,15 +165,25 @@ function barrier(steps) {
       // so wait for a fresh screenshot instead of acting on a stale frame.
       if (appPending && sem.input) return { index: i, reason: "app-switch" };
       if (mutationPending && sem.toggle) return { index: i, reason: "toggle" };
-      if (mutationPending && sem.appSwitch)
+      if (mutationPending && (sem.appSwitch || sem.focus))
         return { index: i, reason: "app-switch" };
       if (mutationPending && sem.browserNavigation)
         return { index: i, reason: "navigation" };
+      if (mutationPending && sem.scroll) return { index: i, reason: "scroll" };
+      // A scroll changes what is readable on screen. Give the planner a fresh
+      // frame before it scrolls again or acts on content, so it can read in
+      // order instead of jumping to the bottom in one blind batch.
+      if (
+        scrollPending &&
+        (sem.scroll || sem.pointer || sem.text || sem.submit || sem.toggle)
+      )
+        return { index: i, reason: "scroll" };
       if (togglePending && sem.toggle) return { index: i, reason: "toggle" };
     }
-    if (sem.appSwitch) appPending = true;
+    if (sem.appSwitch || sem.focus) appPending = true;
     if (sem.pointer || sem.submit || sem.browserNavigation)
       mutationPending = true;
+    if (sem.scroll) scrollPending = true;
     if (sem.toggle) togglePending = true;
   }
   return null;
@@ -174,7 +195,7 @@ function signature(step) {
   const action = step?.action || "";
   const sem = describe(step);
   if (["hotkey", "press"].includes(action)) return `${action}:${sem.chord}`;
-  if (["open", "switch", "open_url"].includes(action))
+  if (["open", "switch", "open_url", "focus"].includes(action))
     return `${action}:${String(step.text || "")
       .trim()
       .toLowerCase()}`;

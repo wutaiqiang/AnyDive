@@ -29,6 +29,10 @@ class ScreenWatch {
     interval = 500,
     retry = 1500,
     onsetDelay = 140,
+    freshMin = 180,
+    freshMax = 600,
+    freshFactor = 0.45,
+    idleMax = 1200,
     onResult,
     onPartial,
     onError,
@@ -41,6 +45,10 @@ class ScreenWatch {
     this.interval = interval;
     this.retry = retry;
     this.onsetDelay = onsetDelay;
+    this.freshMin = freshMin;
+    this.freshMax = freshMax;
+    this.freshFactor = freshFactor;
+    this.idleMax = idleMax;
     this.onResult = onResult;
     this.onPartial = onPartial;
     this.onError = onError;
@@ -240,15 +248,15 @@ class ScreenWatch {
   // After a fresh result, check sooner when the model is fast and leave a
   // little more room when it is slow.
   freshDelay() {
-    const base = this.latency ? this.latency * 0.45 : 0;
-    return Math.round(Math.max(180, Math.min(600, base)));
+    const base = this.latency ? this.latency * this.freshFactor : 0;
+    return Math.round(Math.max(this.freshMin, Math.min(this.freshMax, base)));
   }
   // Repeated unchanged/empty replies back off towards 1.2s, scaled by model
   // latency.
   idleDelay() {
     this.idleStreak++;
     return Math.min(
-      1200,
+      this.idleMax,
       Math.round(
         Math.max(this.interval, this.latency * 0.65) *
           Math.pow(1.25, Math.min(4, this.idleStreak - 1)),

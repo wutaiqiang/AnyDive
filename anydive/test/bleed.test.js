@@ -1,6 +1,13 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { BleedDetector, correlation, rms, samples } = require("../app/bleed");
+const {
+  BleedDetector,
+  correlation,
+  rms,
+  samples,
+  micGate,
+  voiceprintSample,
+} = require("../app/bleed");
 
 function random(seed) {
   let value = seed;
@@ -56,6 +63,26 @@ test("quiet speakers and unrelated microphone audio are never bleed", () => {
   assert.equal(idle.bleed, false);
 });
 
+test("media-only bleed is suppressed from the owner VAD, but owner speech over media passes", () => {
+  const mediaOnly = scenario({ system: true });
+  assert.equal(micGate(0.9, mediaOnly), 0);
+  const ownerOverMedia = scenario({ system: true, user: true });
+  assert.equal(micGate(0.9, ownerOverMedia), 0.9);
+  // Extra mic energy well above the playback level means the owner is mixed in.
+  assert.equal(
+    micGate(0.9, { playing: true, bleed: true, system: 0.02, mic: 0.04 }),
+    0.9,
+  );
+  assert.equal(
+    micGate(0.9, { playing: true, bleed: true, system: 0.02, mic: 0.025 }),
+    0,
+  );
+  // AnyDive's own narration must never block a spoken interruption.
+  assert.equal(micGate(0.9, mediaOnly, true), 0.9);
+  assert.equal(micGate(0.9, null), 0.9);
+  assert.equal(micGate(undefined, mediaOnly), undefined);
+});
+
 test("correlation and PCM helpers", () => {
   assert.equal(correlation([1, 2, 3], [2, 4, 6]), 1);
   assert.equal(correlation([1, 1, 1], [1, 2, 3]), 0);
@@ -65,4 +92,16 @@ test("correlation and PCM helpers", () => {
   const buffer = Buffer.alloc(4);
   buffer.writeInt16LE(1000, 0);
   assert.equal(samples(buffer)[0], 1000);
+});
+
+test("playback bleed is kept out of the owner voiceprint buffer", () => {
+  const mediaOnly = scenario({ system: true });
+  assert.equal(voiceprintSample(mediaOnly), false);
+  // Owner speech over media lowers the envelope correlation, so sampling
+  // resumes and the voiceprint sees the owner.
+  const ownerOverMedia = scenario({ system: true, user: true });
+  assert.equal(voiceprintSample(ownerOverMedia), true);
+  // AnyDive's own narration keeps sampling for interruption detection.
+  assert.equal(voiceprintSample(mediaOnly, true), true);
+  assert.equal(voiceprintSample(null), true);
 });

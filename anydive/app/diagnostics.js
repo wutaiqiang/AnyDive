@@ -531,10 +531,32 @@ function fields(value = {}, event = "") {
   }
   if (value.media && typeof value.media === "object") {
     const m =
-      numericFields(value.media, ["frames", "system", "score", "peak"]) || {};
-    for (const key of ["playing", "flowing", "speaking", "bleed"])
+      numericFields(value.media, [
+        "frames",
+        "system",
+        "score",
+        "peak",
+        "segments",
+        "translated",
+        "skipped",
+        "dropped",
+        "pending",
+      ]) || {};
+    for (const key of ["playing", "flowing", "speaking", "bleed", "active"])
       if (typeof value.media[key] === "boolean") m[key] = value.media[key];
     if (Object.keys(m).length) out.media = m;
+  }
+  if (event === "caption") {
+    for (const key of [
+      "sourceChars",
+      "translationChars",
+      "queued",
+      "dropped",
+      "spokenCount",
+      "merged",
+    ])
+      if (Number.isSafeInteger(value[key]) && value[key] >= 0)
+        out[key] = value[key];
   }
   if (event === "planner") {
     for (const [key, limit] of [

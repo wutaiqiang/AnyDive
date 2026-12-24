@@ -7,6 +7,7 @@ const {
   parseCaptionPartial,
   promptText,
   translateCaption,
+  translatePage,
 } = require("../app/translate-caption");
 
 const IMAGE = "data:image/jpeg;base64,AAAA";
@@ -329,4 +330,44 @@ test("audio translation streams model output directly into translation", async (
   });
   assert.match(body.messages[0].content, /Reply with only the translated line/);
   assert.doesNotMatch(body.messages[0].content, /SOURCE:/);
+});
+
+test("page translation reads the page snapshot once with reading order", async () => {
+  let body;
+  const result = await translatePage(
+    { base: "https://example.com/v1", model: "fast-mini", key: "k" },
+    {
+      title: "DeepSeek V4",
+      description: "A technical report",
+      headings: ["Introduction", "Results"],
+      text: "This paper studies reasoning models.",
+    },
+    {
+      target: "Simplified Chinese",
+      request: async (_, options) => {
+        body = JSON.parse(options.body);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [
+              {
+                message: { content: "DeepSeek V4\n\n本文研究推理模型。" },
+              },
+            ],
+          }),
+        };
+      },
+    },
+  );
+  assert.deepEqual(result, {
+    source: "DeepSeek V4",
+    translation: "DeepSeek V4 本文研究推理模型。",
+  });
+  const user = body.messages[1].content;
+  assert.match(user, /DeepSeek V4/);
+  assert.match(user, /Introduction/);
+  assert.match(user, /reasoning models/);
+  assert.match(body.messages[0].content, /single page|webpage|reading order/i);
+  assert.equal(body.stream, true);
 });

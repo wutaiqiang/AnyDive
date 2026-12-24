@@ -243,19 +243,16 @@ test("a translation failure keeps the system-audio recognizer alive", async () =
   f.audio.stop();
 });
 
-test("a newer audio line cancels a slow earlier translation", async () => {
+test("a newer audio line waits for the previous translation and stays ordered", async () => {
   const calls = [];
   const f = fixture({
     translate: (text, options) =>
       new Promise((resolve, reject) => {
         calls.push({ text, signal: options.signal });
-        options.signal.addEventListener(
-          "abort",
-          () => reject(new DOMException("Superseded", "AbortError")),
-          { once: true },
+        setTimeout(
+          () => resolve({ source: text, translation: "T:" + text }),
+          text === "first line" ? 40 : 5,
         );
-        if (text === "second line")
-          resolve({ source: text, translation: "第二条" });
       }),
   });
   await f.audio.start();
@@ -263,10 +260,34 @@ test("a newer audio line cancels a slow earlier translation", async () => {
   const first = f.audio.finalize("first line", signal);
   const second = f.audio.finalize("second line", signal);
   await Promise.all([first, second]);
-  assert.equal(calls[0].signal.aborted, true);
+  assert.equal(calls[0].signal.aborted, false);
   assert.equal(f.errors.length, 0);
   assert.deepEqual(f.captions, [
-    { source: "second line", translation: "第二条" },
+    { source: "first line", translation: "T:first line" },
+    { source: "second line", translation: "T:second line" },
   ]);
+  f.audio.stop();
+});
+
+test("old media lines stop counting as echo after a short window", async () => {
+  let now = 1000;
+  const f = fixture({ translate: null, clock: () => now });
+  await f.audio.start();
+  await speak(f, "今天我们来聊聊模型");
+  assert.equal(f.audio.echo("今天我们来聊聊模型"), true);
+  now += 4001;
+  assert.equal(f.audio.echo("今天我们来聊聊模型"), false);
+  f.audio.stop();
+});
+
+test("continuous system speech is segmented at media cadence", async () => {
+  const f = fixture({ translate: null });
+  await f.audio.start();
+  // The audio captions path passes a media-sized continuous segment window so
+  // continuous video speech does not remain open for the 20 s fallback.
+  assert.equal(
+    f.audio.dictation.maxPartFrames(),
+    require("../app/harness/budget").BUDGETS.mediaPartFrames,
+  );
   f.audio.stop();
 });

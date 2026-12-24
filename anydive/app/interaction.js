@@ -156,15 +156,43 @@ const captionLanguages = [
 ];
 function captionTarget(text) {
   const directed =
-    /(?:翻译成|翻译为|翻成|译成|译为|转成|translate(?:\s+it|\s+this|\s+that|\s+the\s+video|\s+the\s+subtitles)?\s+(?:in)?to|into)\s*([^\s。.!！?？,，]+)/iu.exec(
+    /(?:翻译|翻|译|转译|translate(?:\s+(?:it|this|that|the\s+video|the\s+subtitles))?)\s*(?:成|为|到|作|into|to)\s*([^\s。.!！?？,，]+)/iu.exec(
       text,
-    );
-  const area = directed ? directed[1] : text;
+    ) ||
+    /(?:成|为|到|作|into|to)\s*([^\s。.!！?？,，]+)/iu.exec(text) ||
+    /(?:用|以|with|in)\s*([^\s。.!！?？,，]+)/iu.exec(text);
+  if (!directed) return "";
+  const area = directed[1];
   for (const [pattern, code] of captionLanguages)
     if (pattern.test(area)) return code;
   return "";
 }
-function captionCommand(text) {
+const captionTranslate =
+  /(?:翻译|傳譯|传译|转译|轉譯|译制|譯制|translate|translation|transcribe)/iu;
+const captionSubtitle = /(?:字幕|台词|臺詞|caption|subtitle)/iu;
+const captionLive =
+  /(?:实时|實時|同声|同聲|同步|同传|同傳|live|real[\s-]?time|simultaneous)/iu;
+const captionMedia =
+  /(?:视频|視頻|影片|电影|電影|画面|畫面|字幕|台词|臺詞|video|movie|caption|subtitle)/iu;
+const captionPage =
+  /(?:网页|網頁|页面|頁面|文章|论文|論文|帖子|page|web\s*page|website|article)/iu;
+const captionStop =
+  /(?:停|停止|暂停|暫停|关|關|关闭|關閉|关掉|關掉|停掉|取消|别|別|不要|不用|不必|不需要|不再|停下|stop|pause|quit|cancel|turn\s+off|disable|end|mute)/iu;
+const captionStart =
+  /(?:开始|開始|启动|啟動|开启|開啟|打开|打開|继续|繼續|接着|接著|再来|start|resume|continue|turn\s+on|enable|begin)/iu;
+const captionSpeak =
+  /(?:朗读|朗讀|念出来|念出來|读出来|讀出來|播报|播報|播放出来|播放出來|放出来|放出來|出声|出聲|语音|語音|念给我听|念給我聽|读给我听|讀給我聽|speak|read\s+(?:it\s+)?aloud|narrate)/iu;
+const captionBareStop =
+  /^(?:停(?:一下|下|掉|了|行|吧|啊|停)?|别了|不要了|算了|够了|结束|stop|quit|cancel|enough)$/iu;
+const captionPageMeta =
+  /(?:看起来|一直在|还在|怎么|为什么|如何|什么|了吗|不对|没有|不行|不好|失败)/u;
+
+// Classify an utterance about live caption translation from its cues instead of
+// one literal phrasing. Multiple modifiers ("实时字幕翻译") and stop words that
+// are not at the front ("先别翻译了", "暂停翻译") must all reach the same
+// decision so a stop request can never fall through to the planner or match
+// the start branch.
+function captionCommand(text, context = {}) {
   if (typeof text !== "string") return null;
   let value = text
     .trim()
@@ -185,30 +213,57 @@ function captionCommand(text) {
     )
   )
     return null;
+  // A request about one sentence is a text translation, not live captions.
   if (
-    /^(?:(?:请|麻烦)?(?:停止|关闭|关掉|停掉|取消|别|不要|不用|把|将|关|停)(?:再)?(?:实时|同声|同步|字幕)?翻译(?:关掉|关闭|停止|停掉|关|停|一下)?|(?:实时|同声|同步|字幕)?翻译(?:关掉|关闭|停止|停掉|关|停|停一下))(?:了|啦)?(?:吧|就行|就可以)?$/iu.test(
-      value,
-    ) ||
-    /^(?:stop|quit|turn\s+off|disable|end)(?:\s+the)?(?:\s+live|\s+real[\s-]?time)?(?:\s+(?:caption|subtitle|video))?\s+translat(?:ion|ing)(?:\s+now)?$/iu.test(
+    /(?:翻译(?:一下)?(?:这|那)(?:句|段)|这句话|this\s+(?:sentence|line))/iu.test(
       value,
     )
   )
-    return { action: "stop" };
-  const live = /(?:实时|同声|同步|同传|live|real[\s-]?time|simultaneous)/iu;
-  const media =
-    /(?:视频|影片|电影|画面|字幕|台词|video|movie|caption|subtitle)/iu;
-  const translate = /(?:翻译|传译|转译|译成|译为|translate|translation)/iu;
-  const speak =
-    /(?:朗读|念出来|读出来|播报|播放出来|放出来|出声|语音|speak|read\s+(?:it\s+)?aloud|narrate)/iu;
+    return null;
+  const translate = captionTranslate.test(value);
+  const subtitle = captionSubtitle.test(value);
+  const live = captionLive.test(value);
+  const media = captionMedia.test(value);
+  const page = captionPage.test(value);
+  if (!translate && !(subtitle && live)) {
+    // While live translation is running, a short bare "停"/"停一下" is about
+    // the active translation rather than an arbitrary planner task.
+    if (context.active && captionBareStop.test(value))
+      return { action: "stop" };
+    return null;
+  }
+  if (captionStop.test(value)) return { action: "stop" };
+  const target = captionTarget(value);
+  const directed = !!(
+    target || /(?:成|为|到|作|into|to)\s*[^\s。.!！?？,，]+/iu.test(value)
+  );
+  // A single webpage or article is translated once and stops. Continuous
+  // live captions stay reserved for video/audio subtitles or explicit
+  // real-time requests, so browsing a page cannot start an endless loop.
   if (
-    translate.test(value) &&
-    (live.test(value) || media.test(value)) &&
-    !/(?:翻译(?:一下)?(?:这|那)(?:句|段)|这句话)/u.test(value)
+    translate &&
+    page &&
+    !media &&
+    !live &&
+    !subtitle &&
+    !captionPageMeta.test(value)
+  )
+    return {
+      action: "page",
+      target,
+      ...(captionSpeak.test(value) && { speak: true }),
+    };
+  if (
+    translate &&
+    (live ||
+      media ||
+      captionStart.test(value) ||
+      (directed && (context.active || context.media)))
   )
     return {
       action: "start",
-      target: captionTarget(value) || "",
-      ...(speak.test(value) && { speak: true }),
+      target,
+      ...(captionSpeak.test(value) && { speak: true }),
     };
   return null;
 }

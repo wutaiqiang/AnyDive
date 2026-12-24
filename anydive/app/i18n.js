@@ -384,6 +384,11 @@ const korean = {
     "자막을 번역할 모델을 설정에서 선택하세요.",
   "Live caption translation failed. Check the model key and connection.":
     "실시간 자막 번역에 실패했습니다. 모델 키와 연결을 확인하세요.",
+  "Translating the page…": "페이지를 번역하는 중…",
+  "No page text to translate.": "번역할 페이지 텍스트가 없습니다.",
+  "Page translated.": "페이지를 번역했습니다.",
+  "Page translation failed. Check the model key and connection.":
+    "페이지 번역에 실패했습니다. 모델 키와 연결을 확인하세요.",
   "Spoken replies on": "음성 답변 켜짐",
   "Spoken replies off": "음성 답변 꺼짐",
   "Owner voiceprint": "소유자 성문",
@@ -1237,6 +1242,11 @@ const simplifiedChinese = {
     "请在设置中选择用于字幕翻译的模型。",
   "Live caption translation failed. Check the model key and connection.":
     "实时字幕翻译失败，请检查模型密钥和网络连接。",
+  "Translating the page…": "正在翻译页面…",
+  "No page text to translate.": "没有可翻译的页面文本。",
+  "Page translated.": "页面已翻译。",
+  "Page translation failed. Check the model key and connection.":
+    "页面翻译失败，请检查模型密钥和网络连接。",
   "Spoken replies on": "已开启语音回复",
   "Spoken replies off": "已关闭语音回复",
   "Owner voiceprint": "主人声纹",
@@ -1703,6 +1713,11 @@ const traditionalChinese = {
     "請在設定中選擇用於字幕翻譯的模型。",
   "Live caption translation failed. Check the model key and connection.":
     "即時字幕翻譯失敗，請檢查模型金鑰與網路連線。",
+  "Translating the page…": "正在翻譯頁面…",
+  "No page text to translate.": "沒有可翻譯的頁面文字。",
+  "Page translated.": "頁面已翻譯。",
+  "Page translation failed. Check the model key and connection.":
+    "頁面翻譯失敗，請檢查模型金鑰與網路連線。",
   "Spoken replies on": "已開啟語音回覆",
   "Spoken replies off": "已關閉語音回覆",
   "Owner voiceprint": "主人聲紋",

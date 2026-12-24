@@ -153,3 +153,41 @@ test("a browser shortcut in a non-browser app is blocked with a reason", () => {
   t.observe({ app: "Safari" });
   assert.equal(t.before(parse("hotkey cmd+l"), { app: "Safari" }), null);
 });
+
+test("a scroll instruction parses into a signed direction and one-step amount", () => {
+  assert.deepEqual(parseIntent("网页往下滑一点"), {
+    kind: "scroll",
+    direction: "down",
+    amount: "one",
+    goal: "网页往下滑一点",
+  });
+  assert.equal(parseIntent("往上移动一点").direction, "up");
+  assert.equal(parseIntent("往下滑一点点别滑多了").amount, "one");
+  assert.equal(parseIntent("往下滑到底").amount, "all");
+  // Meta-discussion about scrolling must not become a scroll action.
+  assert.equal(parseIntent("上移 下移 的操作你没做好").kind, "general");
+});
+
+test("one scroll satisfies the request and prevents repeated scroll batches", () => {
+  const t = state("网页往下滑一点");
+  assert.equal(t.before(parse("scroll 400")), null);
+  assert.deepEqual(t.after(parse("scroll 400"), { completed: 1 }), {
+    achieved: { kind: "scroll" },
+  });
+  // Even before completion reaches the loop, a multi-scroll batch is rejected.
+  const before = state("网页往下滑一点");
+  assert.equal(before.before(parse("scroll 200\nscroll 200")).block, true);
+});
+
+test("scroll direction and size are guarded before execution", () => {
+  const down = state("向下滑动网页");
+  const wrong = down.before(parse("scroll -300"));
+  assert.equal(wrong.block, true);
+  assert.match(wrong.reason, /negative DY scrolls up/);
+  assert.equal(down.before(parse("scroll 350")), null);
+
+  const small = state("往下滑一点点别滑多了");
+  assert.equal(small.before(parse("scroll 400\nscroll 400")).block, true);
+  assert.match(small.before(parse("scroll 900")).reason, /whole screen/);
+  assert.equal(small.before(parse("scroll 250")), null);
+});

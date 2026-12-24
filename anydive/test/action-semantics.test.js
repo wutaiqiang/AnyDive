@@ -63,6 +63,23 @@ test("form fill and direct scroll-close sequences stay in one batch", () => {
   assert.equal(barrier(parse("move 10,20\nobserve 100")), null);
 });
 
+test("scrolling waits for a fresh frame before reading further or acting", () => {
+  assert.deepEqual(barrier(parse("scroll -400\nscroll -400")), {
+    index: 1,
+    reason: "scroll",
+  });
+  assert.deepEqual(barrier(parse("scroll 400\nclick 50,60")), {
+    index: 1,
+    reason: "scroll",
+  });
+  assert.deepEqual(barrier(parse("click 10,20\nscroll 400")), {
+    index: 1,
+    reason: "scroll",
+  });
+  assert.equal(barrier(parse("scroll 400\nobserve 300")), null);
+  assert.equal(barrier(parse("scroll 10,20 400")), null);
+});
+
 test("planBatch cuts the batch before navigation and reports the barrier", () => {
   const plan = planBatch(
     "click 466,397\nhotkey cmd+l\nhotkey cmd+c\nswitch 微信",

@@ -20,7 +20,7 @@ const BUDGETS = Object.freeze({
   // active, so the quiet-frame endpoint never fires. Close the segment after
   // this window while media is playing, and after a longer fallback window
   // when media detection is unavailable.
-  mediaPartFrames: 156,
+  mediaPartFrames: 78,
   continuousPartFrames: 625,
   settleMs: 240,
   settleQuestionMs: 450,

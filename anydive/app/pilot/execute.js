@@ -189,6 +189,24 @@ async function execute(steps, ctx, signal, receipt) {
             await delay(220, null, { signal });
             break;
           }
+          case "focus": {
+            if (!ctx.focusApp) throw Error("Focusing an app is unavailable.");
+            try {
+              await ctx.focusApp(s.text || "");
+            } catch (error) {
+              if (signal.aborted) throw error;
+              receipt.error =
+                (error?.recovery ||
+                  error?.message ||
+                  "Could not focus the app.") +
+                " The rest of this batch was not sent. Inspect the screen and continue with a different path.";
+              receipt.failed = s.action;
+              return;
+            }
+            keySent();
+            await delay(220, null, { signal });
+            break;
+          }
           case "open_url": {
             if (!ctx.openUrl) throw Error("Opening a website is unavailable.");
             try {

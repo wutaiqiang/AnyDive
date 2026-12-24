@@ -31,15 +31,24 @@ function instructions(target) {
     ". The subtitle is usually centered near the bottom of the video, often " +
     "white text with a dark outline or a dark background bar. Ignore browser " +
     "chrome, player controls, page titles, channel names, comments, logos, " +
-    "signs and unrelated text elsewhere in the video picture. Reply with only " +
+    "signs and unrelated text elsewhere in the video picture. Any dark rounded " +
+    "box showing an earlier " +
+    target +
+    " line is AnyDive's own caption overlay: ignore it completely and read only " +
+    "the video's original subtitle. Translate for natural, fluent spoken " +
+    target +
+    " that sounds like continuous dialogue, not a word-for-word fragment. " +
+    "If the current subtitle continues the previous one, continue the previous " +
+    "translation smoothly in the same voice and style; preserve pronouns, " +
+    "tense, names and technical terms across lines. Do not re-translate or " +
+    "repeat earlier lines. Reply with only " +
     "the translated subtitle in " +
     target +
     ", with no source line, labels, quotes, explanation or Markdown. " +
     "If the subtitle is unchanged from the previous one provided below, reply exactly: SAME\n" +
     "If no subtitle is visible, reply exactly: NONE\n" +
-    "Use previous subtitles only as context; never repeat or translate them " +
-    "again. Keep names, numbers and technical terms accurate and consistent " +
-    "across lines. If the subtitle is already in " +
+    "Keep names, numbers and technical terms accurate and consistent across " +
+    "lines. If the subtitle is already in " +
     target +
     ", repeat it unchanged."
   );
@@ -47,7 +56,7 @@ function instructions(target) {
 
 function promptText(context, previousSource, previousTranslation) {
   const lines = (Array.isArray(context) ? context : [])
-    .slice(-3)
+    .slice(-4)
     .filter(
       (item) =>
         typeof item?.translation === "string" && item.translation.trim(),
@@ -83,15 +92,16 @@ function promptText(context, previousSource, previousTranslation) {
 
 function textInstructions(target) {
   return (
-    "You translate one line of spoken video dialogue into " +
+    "You translate live video dialogue into natural, fluent spoken " +
     target +
-    ". " +
-    "Reply with only the translated line in " +
+    " that sounds like continuous conversation, not a word-for-word " +
+    "fragment. The new line may be part of a longer sentence: continue the " +
+    "previous translation smoothly and keep pronouns, tense, names and " +
+    "technical terms consistent. Use previous lines only as context; do not " +
+    "re-translate or repeat them. Reply with only the translated line in " +
     target +
     ", with no source line, labels, explanation or Markdown. " +
-    "Use previous lines only as context; translate only the new line. " +
-    "Keep names, numbers and technical terms accurate and consistent across " +
-    "lines. If the new line repeats the previous source line, reply exactly: " +
+    "If the new line repeats the previous source line, reply exactly: " +
     "SAME\n" +
     "If there is no speech, reply exactly: NONE\n" +
     "If the new line is already in " +
@@ -102,7 +112,7 @@ function textInstructions(target) {
 
 function textPrompt(context, previousSource, text, previousTranslation) {
   const lines = (Array.isArray(context) ? context : [])
-    .slice(-3)
+    .slice(-4)
     .filter(
       (item) =>
         typeof item?.translation === "string" && item.translation.trim(),
@@ -417,15 +427,86 @@ async function translateText(
   return { ...reply, source: reply.source || said };
 }
 
+// One-shot translation of the current webpage or article. Unlike the live
+// caption prompt, this reads a page snapshot once and returns readable prose;
+// there is no continuous screen polling.
+const pageInstructions = (target) =>
+  "You translate a webpage into natural, fluent " +
+  target +
+  ". You receive its title, description, headings and the beginning of its " +
+  "text. Preserve the reading order: title first, then the main content in " +
+  "clear paragraphs. Omit site navigation, cookie/consent banners, ads and " +
+  "repeated menu labels. Keep names, numbers and technical terms accurate. " +
+  "Reply with only the translation in " +
+  target +
+  ", with no source text, labels, explanation or Markdown fences.";
+
+function pageSource(page) {
+  const parts = [];
+  if (page?.title) parts.push("Title: " + page.title);
+  if (page?.description) parts.push("Description: " + page.description);
+  if (Array.isArray(page?.headings) && page.headings.length)
+    parts.push(
+      "Headings:\n" +
+        page.headings
+          .slice(0, 8)
+          .map((heading) => "- " + heading)
+          .join("\n"),
+    );
+  if (page?.text) parts.push("Text:\n" + String(page.text).slice(0, 1800));
+  return parts.join("\n\n").trim();
+}
+
+function cleanPage(value) {
+  return (
+    String(value || "")
+      // eslint-disable-next-line no-control-regex
+      .replace(/[\u0000-\u001f\u007f]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 4000)
+  );
+}
+
+async function translatePage(
+  route,
+  page,
+  { signal, target = "Simplified Chinese", request = fetch } = {},
+) {
+  const source = pageSource(page);
+  if (!source) return { source: "", translation: "", none: true };
+  if (!route?.base || !route?.model)
+    throw Error("Choose a model in Settings to translate the page.");
+  const { message } = await chatCompletions(route, {
+    profile: "fast",
+    messages: [
+      { role: "system", content: pageInstructions(target) },
+      { role: "user", content: source },
+    ],
+    signal,
+    timeoutMs: 30000,
+    request,
+    label: "the page translation model",
+    errorFor: (status) =>
+      Error("Page translation request failed (" + status + ")."),
+  });
+  return {
+    source: page?.title || "",
+    translation: cleanPage(contentOf({ choices: [{ message }] })),
+  };
+}
+
 module.exports = {
   captionLanguage,
   languageName,
   instructions,
   textInstructions,
+  pageInstructions,
   promptText,
   textPrompt,
   parseCaptionReply,
   parseCaptionPartial,
   translateCaption,
   translateText,
+  translatePage,
 };

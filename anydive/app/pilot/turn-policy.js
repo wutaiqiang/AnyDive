@@ -301,13 +301,15 @@ class TurnGate {
     if (this.buffer) {
       // A lone object marker ("把") followed by a fresh imperative is a new
       // command, not the continuation of a split sentence.
+      const noise = this.buffer.length <= 2 && !objectMarker.test(this.buffer);
       const freshImperative =
-        this.buffer.length <= 2 &&
-        objectMarker.test(this.buffer) &&
-        hasPredicate(value) &&
-        /^(?:打开|開啟|关闭|關閉|点|click|open|close|搜|查|切|换|播放|暂停)/iu.test(
-          value,
-        );
+        (this.buffer.length <= 2 &&
+          objectMarker.test(this.buffer) &&
+          hasPredicate(value) &&
+          /^(?:打开|開啟|关闭|關閉|点|click|open|close|搜|查|切|换|播放|暂停)/iu.test(
+            value,
+          )) ||
+        (noise && !incomplete(value) && hasPredicate(value));
       if (freshImperative) {
         this.buffer = "";
       } else {

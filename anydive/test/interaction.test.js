@@ -137,7 +137,78 @@ test("live caption commands are recognized before the model and carry the target
   assert.deepEqual(captionCommand("停止实时翻译"), { action: "stop" });
   assert.deepEqual(captionCommand("把实时翻译关掉"), { action: "stop" });
   assert.deepEqual(captionCommand("别翻译了"), { action: "stop" });
+  assert.deepEqual(captionCommand("关闭实时字幕翻译"), { action: "stop" });
+  assert.deepEqual(captionCommand("暂停翻译"), { action: "stop" });
+  assert.deepEqual(captionCommand("先别翻译了"), { action: "stop" });
+  assert.deepEqual(captionCommand("停止英文翻译"), { action: "stop" });
+  assert.deepEqual(captionCommand("停一下实时翻译"), { action: "stop" });
+  assert.deepEqual(captionCommand("不要再翻译视频了"), { action: "stop" });
+  assert.deepEqual(captionCommand("stop live subtitle translation"), {
+    action: "stop",
+  });
+  assert.deepEqual(captionCommand("继续翻译"), {
+    action: "start",
+    target: "",
+  });
+  assert.deepEqual(captionCommand("翻译成英文", { active: true }), {
+    action: "start",
+    target: "en",
+  });
+  assert.equal(captionCommand("翻译成英文"), null);
+  assert.deepEqual(captionCommand("继续翻译视频的中文实时", { active: true }), {
+    action: "start",
+    target: "",
+  });
   assert.equal(captionCommand("翻译视频怎么用"), null);
   assert.equal(captionCommand("这个视频讲了什么"), null);
   assert.equal(captionCommand("暂停视频"), null);
+  assert.equal(captionCommand("停止播放视频"), null);
+  assert.equal(captionCommand("把视频暂停"), null);
+  assert.equal(captionCommand("不要翻译这句"), null);
+});
+
+test("a single webpage translation is one-shot while real-time page translation stays live", () => {
+  assert.deepEqual(captionCommand("翻译这个网页"), {
+    action: "page",
+    target: "",
+  });
+  assert.deepEqual(captionCommand("把网页翻译成英文"), {
+    action: "page",
+    target: "en",
+  });
+  assert.deepEqual(captionCommand("翻译网页成英文"), {
+    action: "page",
+    target: "en",
+  });
+  assert.deepEqual(captionCommand("把这篇文章翻译成中文并念给我听"), {
+    action: "page",
+    target: "zh-Hans",
+    speak: true,
+  });
+  // Real-time captions remain continuous and subtitle requests stay live.
+  assert.deepEqual(captionCommand("实时翻译这个网页"), {
+    action: "start",
+    target: "",
+  });
+  assert.deepEqual(captionCommand("翻译这个网页里的字幕"), {
+    action: "start",
+    target: "",
+  });
+  // Questions and complaints about page translation must not execute.
+  assert.equal(captionCommand("翻译网页怎么用"), null);
+  assert.equal(captionCommand("翻译网页看起来一直在翻译"), null);
+  assert.deepEqual(captionCommand("停止翻译网页"), { action: "stop" });
+});
+
+test("while live translation is active a short bare stop stops it", () => {
+  assert.deepEqual(captionCommand("停", { active: true }), { action: "stop" });
+  assert.deepEqual(captionCommand("停行", { active: true }), {
+    action: "stop",
+  });
+  assert.deepEqual(captionCommand("停一下", { active: true }), {
+    action: "stop",
+  });
+  // Without an active translation a bare stop still belongs to the desktop.
+  assert.equal(captionCommand("停", { active: false }), null);
+  assert.equal(captionCommand("停一下", { active: false }), null);
 });

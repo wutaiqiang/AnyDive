@@ -1151,7 +1151,10 @@ test("Pilot chat sends the upstream gateway instructions and scroll tool across 
   await f.pilot.ask("Search for the item and inspect the results");
   assert.deepEqual(f.errors, []);
   const { instructions, desktopFunction } = require("../app/pilot/dsl");
-  assert.match(desktopFunction.description, /scroll DY\[,DX\] \(\+DY up\)/);
+  assert.match(
+    desktopFunction.description,
+    /scroll DY\[,DX\] \(negative DY up, positive DY down\)/,
+  );
   assert.match(desktopFunction.description, /observe \[MS\] for a fresh frame/);
   assert.deepEqual(f.ctx.events, [["scroll", -480, 0]]);
   assert.equal(f.requests.length, 2);
@@ -3195,19 +3198,19 @@ test("Pilot feeds the failed line back through both transports and runs the corr
   const f = setup([
     batch(1, "scroll down"),
     batch(2, "scroll down 2"),
-    batch(3, "scroll -500"),
+    batch(3, "scroll 500"),
     batch(4, 'done "ok"'),
   ]);
   f.pilot.env.correctionLimit = 3;
   await f.pilot.ask("scroll down");
   assert.deepEqual(f.errors, []);
   const [item, checkpoint] = f.requests[1];
-  assert.match(item[0].output, /line 1.*scroll down.*scroll -500/);
+  assert.match(item[0].output, /line 1.*scroll down.*scroll -400/);
   assert.equal(
     checkpointContext(checkpoint).history.at(-1).error,
     item[0].output,
   );
-  assert.deepEqual(f.ctx.events, [["scroll", -500, 0]]);
+  assert.deepEqual(f.ctx.events, [["scroll", 500, 0]]);
 });
 test("Terra and Flash recover malformed desktop arguments, then stop after three corrections", async () => {
   const {

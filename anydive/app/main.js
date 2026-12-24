@@ -231,15 +231,23 @@ if (process.platform !== "win32")
   ipcMain.handle("account", (_, login) => account(login));
 const { Capture } = require("./pilot/capture");
 const { LiveCaptions } = require("./live-captions");
+const { CaptionSpeechQueue } = require("./caption-speech");
 const { SystemSpeechGate } = require("./system-speech");
 const {
   captionLanguage,
   languageName,
   translateCaption,
+  translatePage,
   translateText,
 } = require("./translate-caption");
 const { SystemAudio } = require("./system-audio");
-const { BleedDetector, rms, samples } = require("./bleed");
+const {
+  BleedDetector,
+  micGate,
+  rms,
+  samples,
+  voiceprintSample,
+} = require("./bleed");
 const { HarnessBus } = require("./harness/bus");
 const { ScreenDigest } = require("./harness/screen-digest");
 const { ScreenSemantic } = require("./harness/screen-semantic");
@@ -371,16 +379,18 @@ let captions = null,
   captionGate = null,
   audioCaptions = null,
   captionCode = "",
+  captionLastCode = "",
   captionLast = { key: "", at: 0 },
-  captionSpeech = "",
-  captionSpeaking = false,
-  captionGeneration = 0,
+  captionSpeaker = null,
+  captionOverlayVisible = false,
+  overlayMarks = false,
   captionNotice = 0,
   captionPartialAt = 0,
   captionPartialText = "",
   captionTargetName = "",
   captionSpeechRetryTimer = null,
   captionSpeechRetries = 0,
+  bleedGateActive = false,
   replySpeaking = false,
   replyGeneration = 0,
   replyStream = null,
@@ -1055,8 +1065,8 @@ async function captionFrame(signal) {
   const image = nativeImage.createFromDataURL(shot.url);
   if (image.isEmpty()) return null;
   const scaled =
-    image.getSize().width > 960 ? image.resize({ width: 960 }) : image;
-  return "data:image/jpeg;base64," + scaled.toJPEG(85).toString("base64");
+    image.getSize().width > 800 ? image.resize({ width: 800 }) : image;
+  return "data:image/jpeg;base64," + scaled.toJPEG(80).toString("base64");
 }
 function captionRoute() {
   if (pilotProfile()) {
@@ -1091,9 +1101,16 @@ function captionRoute() {
     return null;
   }
 }
+function captionSpeechQueue() {
+  captionSpeaker ??= new CaptionSpeechQueue({
+    say: (text, rate) => speechTurn.say(text, rate),
+    busy: () => replySpeaking,
+    rate: () => config.speechRate ?? 1,
+  });
+  return captionSpeaker;
+}
 function clearCaptionSpeech() {
-  captionGeneration++;
-  captionSpeech = "";
+  captionSpeaker?.clear();
 }
 // The screenshot reader and the audio recognizer can report the same line.
 // Show it once and narrate it once; audio-only lines still get through when
@@ -1114,6 +1131,7 @@ function captionEmit({ source, translation, partial }) {
     captionPartialText = "";
   }
   ui("translation", { source, translation });
+  captionOverlay({ source, translation, partial });
   if (partial) return;
   const now = Date.now();
   const fingerprint = textKey(source || translation);
@@ -1125,33 +1143,8 @@ function captionEmit({ source, translation, partial }) {
   )
     return;
   captionLast = { key: fingerprint, at: now };
-  narrateCaption(translation);
-}
-// Translated captions share the spoken-reply narrator. Only the newest line
-// waits for the current one to finish, so narration never lags behind video.
-async function narrateCaption(text) {
-  if (!text || !config.speakReplies) return;
-  captionSpeech = text;
-  if (captionSpeaking) return;
-  captionSpeaking = true;
-  const generation = captionGeneration;
-  try {
-    for (;;) {
-      if (!captionSpeech || generation !== captionGeneration) return;
-      // The assistant's own reply is spoken first; a caption that arrives
-      // meanwhile waits for it instead of cutting it off.
-      while (replySpeaking && generation === captionGeneration) {
-        await delay(100);
-      }
-      if (!captionSpeech || generation !== captionGeneration) return;
-      const next = captionSpeech;
-      captionSpeech = "";
-      if (!captions || captions.paused || !config.speakReplies) return;
-      await speechTurn.say(next, config.speechRate ?? 1).catch(() => {});
-    }
-  } finally {
-    captionSpeaking = false;
-  }
+  if (config.speakReplies)
+    captionSpeechQueue().push(translation, { key: fingerprint });
 }
 function captionError(error) {
   diagnose("caption", {
@@ -1170,23 +1163,118 @@ function captionError(error) {
 // Voice or text commands for live caption translation run before the model so
 // the request is executed instead of answered in prose.
 async function captionAction(command) {
+  if (command.action === "page") return pageTranslateAction(command);
   if (command.action === "stop") {
-    stopCaptions();
+    if (captions) stopCaptions();
+    else {
+      audioCaptions?.setTranslator(null);
+      clearCaptionSpeech();
+      captionOverlay(null);
+      ui("translation", null);
+    }
     status(tr("Live caption translation is off."));
     return true;
   }
   if (command.speak) setSpeakReplies(true);
-  if (captions && (!command.target || command.target === captionCode)) {
+  const requested = command.target || captionLastCode || "";
+  if (captions && (!requested || requested === captionCode)) {
     status(tr("Live caption translation is on."));
     return true;
   }
   if (captions) stopCaptions();
   try {
-    await startCaptions(command.target || undefined);
+    await startCaptions(requested || undefined);
     status(tr("Live caption translation is on."));
     return true;
   } catch (error) {
     captionError(error);
+    return false;
+  }
+}
+// One-shot translation of the active webpage. It uses the prefetched page
+// snapshot when available and falls back to a single screenshot, so a
+// "translate this page" request produces a finite result instead of leaving a
+// live caption loop running over the page.
+async function pageSnapshot() {
+  if (!mac) return null;
+  let url = "";
+  try {
+    const bundlePath = targetBundlePath();
+    if (browserFor("", bundlePath)) {
+      const tab = await readActiveTab({ bundlePath });
+      if (tab?.url) url = normalizeWebUrl(tab.url) || "";
+    }
+  } catch {}
+  if (!url) return null;
+  const cached = webDigest.get(url, { maxAge: 60000 });
+  if (cached?.text) return cached;
+  try {
+    const page = await webDigest.prefetch(url, { maxAge: 60000 });
+    return page?.text ? page : null;
+  } catch {
+    return null;
+  }
+}
+async function pageFrame() {
+  const capture = sharedCapture();
+  if (!capture.display) capture.select(1);
+  capture.fence();
+  const shot = await capture.image(null, AbortSignal.timeout(15000));
+  const image = nativeImage.createFromDataURL(shot.url);
+  if (image.isEmpty()) return null;
+  const scaled =
+    image.getSize().width > 1200 ? image.resize({ width: 1200 }) : image;
+  return "data:image/jpeg;base64," + scaled.toJPEG(80).toString("base64");
+}
+async function pageTranslateAction(command = {}) {
+  if (captions) stopCaptions();
+  const route = captionRoute();
+  if (!route) {
+    status(tr("Choose a model in Settings to translate captions."));
+    return false;
+  }
+  const requested =
+    command.target || captionLastCode || captionLanguage(config, locale);
+  captionLastCode = requested;
+  if (command.speak) setSpeakReplies(true);
+  const target = languageName(requested);
+  status(tr("Translating the page…"));
+  try {
+    const page = await pageSnapshot();
+    let source = "";
+    let translation = "";
+    if (page) {
+      const reply = await translatePage(route, page, { target });
+      source = reply.source || page.title || "";
+      translation = reply.translation;
+    }
+    if (!translation) {
+      const image = await pageFrame();
+      if (!image) throw Error(tr("No page text to translate."));
+      const reply = await translateCaption(route, image, { target });
+      source = reply.source || "";
+      translation = reply.translation;
+    }
+    if (!translation) throw Error(tr("No page text to translate."));
+    ui("translation", { source, translation });
+    diagnose("caption", {
+      stage: "captions",
+      state: "completed",
+      target: requested,
+      sourceChars: source.length,
+      translationChars: translation.length,
+    });
+    if (config.speakReplies)
+      captionSpeechQueue().push(translation, { key: source || translation });
+    status(tr("Page translated."));
+    return true;
+  } catch (error) {
+    diagnose("caption", {
+      stage: "captions",
+      state: "failed",
+      ...require("./diagnostics").errorFields(error),
+    });
+    status(tr("Page translation failed. Check the model key and connection."));
     return false;
   }
 }
@@ -1198,17 +1286,18 @@ async function startCaptions(targetOverride) {
   const route = captionRoute();
   if (!route)
     throw Error(tr("Choose a model in Settings to translate captions."));
-  captionCode = targetOverride || "";
-  const target = languageName(
-    targetOverride || captionLanguage(config, locale),
-  );
+  const requested =
+    targetOverride || captionLastCode || captionLanguage(config, locale);
+  captionCode = requested;
+  captionLastCode = requested;
+  captionLast = { key: "", at: 0 };
+  const target = languageName(requested);
   captionTargetName = target;
   captionSpeechRetries = 0;
   clearTimeout(captionSpeechRetryTimer);
   captionSpeechRetryTimer = null;
   sharedCapture().select(1);
   captionNotice = 0;
-  let reported = 0;
   const gate = (captionGate = new SystemSpeechGate());
   diagnose("caption", { stage: "captions", state: "started" });
   const instance = (captions = new LiveCaptions({
@@ -1224,13 +1313,19 @@ async function startCaptions(targetOverride) {
       // Streaming updates redraw the text at once; only the finished line is
       // handed to speech.
       if (!partial) {
-        reported++;
-        if (reported === 1 || reported === 5 || reported % 20 === 0)
-          diagnose("caption", {
-            stage: "captions",
-            state: "completed",
-            ...instance.snapshot(),
-          });
+        const queue = captionSpeaker?.snapshot?.() ?? {};
+        diagnose("caption", {
+          stage: "captions",
+          state: "completed",
+          ...instance.snapshot(),
+          sourceChars: typeof source === "string" ? source.length : 0,
+          translationChars:
+            typeof translation === "string" ? translation.length : 0,
+          queued: queue.pending,
+          dropped: queue.dropped,
+          spokenCount: queue.spoken,
+          merged: queue.merged,
+        });
       }
     },
     onError: captionError,
@@ -1247,6 +1342,7 @@ async function startCaptions(targetOverride) {
 }
 function stopCaptions() {
   if (!captions) {
+    captionOverlay(null);
     if (!voice && !busy) screenCaptureInstance?.stop();
     return;
   }
@@ -1257,13 +1353,17 @@ function stopCaptions() {
   captionGate = null;
   captionCode = "";
   captionTargetName = "";
+  captionLast = { key: "", at: 0 };
   captionPartialAt = 0;
   captionPartialText = "";
   clearTimeout(captionSpeechRetryTimer);
   captionSpeechRetryTimer = null;
   captionSpeechRetries = 0;
   audioCaptions?.setTranslator(null);
+  const speakingCaption = !!captionSpeaker?.speaking;
   clearCaptionSpeech();
+  if (speakingCaption) speechTurn.stop();
+  captionOverlay(null);
   void instance.stop();
   void gate?.close();
   if (!voice && !busy) screenCaptureInstance?.stop();
@@ -1419,13 +1519,21 @@ function speakerBleed() {
 // the extra words are the owner speaking over it: an envelope match alone
 // cannot tell "video only" from "video plus the user", so it only applies
 // while no system speech is available to compare.
-function mediaTranscript(text) {
-  if (audioCaptions?.echo(text)) return "echo";
+function mediaTranscript(text, owner) {
+  // A clear owner voiceprint outranks a similarity match with a media line:
+  // the user may say the same words as the video ("暂停视频") while speaking
+  // over it. Only an unenrolled or non-owner voice is dropped as echo.
+  const strongOwner = !!(
+    owner?.known &&
+    owner.owner &&
+    owner.score >= (ownerGate().threshold ?? 0.34)
+  );
+  if (audioCaptions?.echo(text) && !strongOwner) return "echo";
   // The system-audio recognizer heard media speech: different microphone
   // words are the owner talking over it. Without system speech, an envelope
   // match means the microphone only picked up playback.
   if (audioCaptions?.flowing || audioCaptions?.speaking) return null;
-  return speakerBleed() ? "bleed" : null;
+  return speakerBleed() && !strongOwner ? "bleed" : null;
 }
 // Playing media mixes into the microphone, so neither the envelope nor the
 // voiceprint can separate voices reliably.
@@ -1446,6 +1554,7 @@ function mediaSnapshot() {
     bleed: !!state?.bleed,
     system: state ? Math.round((state.system || 0) * 1000) : 0,
     frames: systemAudioProbe.frames,
+    ...(audioCaptions?.snapshot?.() ?? {}),
   };
 }
 async function askUser(value, signal) {
@@ -2709,13 +2818,38 @@ async function media(kind, arg) {
     ui("media", { id, kind, arg });
   });
 }
+function captionOverlay(value) {
+  if (!overlay || overlay.isDestroyed()) return;
+  if (!value || (!value.translation && !value.source)) {
+    captionOverlayVisible = false;
+    overlay.webContents.send("subtitle", null);
+    if (!overlayMarks) overlay.hide();
+    return;
+  }
+  captionOverlayVisible = true;
+  const bounds = sharedCapture().display?.bounds || primary().bounds;
+  const current = overlay.getBounds();
+  if (
+    !overlay.isVisible() ||
+    current.x !== bounds.x ||
+    current.y !== bounds.y ||
+    current.width !== bounds.width ||
+    current.height !== bounds.height
+  ) {
+    if (!overlayMarks) overlay.setBounds(bounds);
+  }
+  overlay.showInactive();
+  overlay.webContents.send("subtitle", value);
+}
 function mark(s, bounds = scope?.target?.bounds || primary().bounds) {
   if (!overlay || overlay.isDestroyed()) return;
   if (s.action === "clear") {
-    overlay.hide();
+    overlayMarks = false;
     overlay.webContents.send("clear");
+    if (!captionOverlayVisible) overlay.hide();
     return;
   }
+  overlayMarks = true;
   if (
     !overlay.isVisible() ||
     overlay.getBounds().x !== bounds.x ||
@@ -2731,8 +2865,9 @@ function mark(s, bounds = scope?.target?.bounds || primary().bounds) {
   clearTimeout(clearMarks);
   clearMarks = setTimeout(() => {
     if (!overlay.isDestroyed()) {
-      overlay.hide();
+      overlayMarks = false;
       overlay.webContents.send("clear");
+      if (!captionOverlayVisible) overlay.hide();
     }
   }, 7000);
 }
@@ -2811,6 +2946,23 @@ async function switchProgram(name) {
     return;
   }
   throw Error("Could not open " + name + ".");
+}
+// Restore keyboard focus without clicking content. A click on a video toggles
+// playback and a click on a link navigates, so focus recovery goes through
+// app/window activation instead of the pointer.
+async function focusProgram(name) {
+  if (!mac) return;
+  const target = String(name || "").trim();
+  if (target) return switchProgram(target);
+  const active = driver.active?.();
+  if (!active || active === process.pid) {
+    if (!(await focusPrevious())) throw Error("No app window to focus.");
+    return;
+  }
+  const path = driver.bundlePath?.(active);
+  if (path) await activatePath(path).catch(() => driver.focus?.(active));
+  else driver.focus?.(active);
+  await delay(120);
 }
 async function openProgram(name, document) {
   if (folders.includes(name)) {
@@ -3369,6 +3521,7 @@ function pilotEnvironment(prepare) {
     webDigest: () => currentWebPage(),
     ...(mac && {
       visualSession: true,
+      focusApp: (name) => focusProgram(name),
       voiceActive: () => voice,
       transcribing: () => !!dictation?.group,
       romanize: (text) => require("./mac-speech").macSpeechRomanize(text),
@@ -3439,6 +3592,7 @@ function pilotEnvironment(prepare) {
           ensureFocus: () => ensureTargetFocus(),
           switchApp: (name, open) =>
             open ? openProgram(name) : switchProgram(name),
+          focusApp: (name) => focusProgram(name),
           openUrl: async (url) => {
             prewarmWebUrl(url);
             await shell.openExternal(url);
@@ -4429,7 +4583,22 @@ ipcMain.on("audio", (_, bytes) => {
         bleed.addMic(systemAudio.now(), rms(pcm));
       } catch {}
     }
-    ownerGate().push(pcm);
+    // Keeping pure speaker bleed out of the owner voiceprint buffer prevents
+    // a playing video from dominating the window and dragging the owner's
+    // score down when they speak over it. Reset once at the transition so
+    // stale playback samples do not linger; while AnyDive is talking or the
+    // owner's voice lowers speaker correlation, samples are recorded normally.
+    const ownVoice =
+      speechTurn.speaking || replySpeaking || playback.blocksMicrophone;
+    if (!voiceprintSample(bleedState(), ownVoice)) {
+      if (!bleedGateActive) {
+        bleedGateActive = true;
+        ownerGate().clear();
+      }
+    } else {
+      bleedGateActive = false;
+      ownerGate().push(pcm);
+    }
     (dictation || live)?.audio(
       playback.blocksMicrophone && dictation ? Buffer.alloc(960) : bytes,
     );
@@ -4540,7 +4709,23 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       throw Error("Use a separate OpenAI key for Realtime.");
     const { Dictation } = require("./dictation");
     status(tr(apple ? "Preparing Apple Speech…" : "Preparing realtime voice…"));
-    const vad = await acquireVad();
+    const rawVad = await acquireVad();
+    // The microphone also hears the speakers. Compare its envelope with the
+    // captured system audio and keep media-only bleed out of the owner's VAD,
+    // while always letting speech through when AnyDive itself is talking
+    // (barge-in) or when the owner talks over the video (correlation drops).
+    const vad = {
+      score: async (chunk) => {
+        const probability = await rawVad.score(chunk);
+        return micGate(
+          probability,
+          bleedState(),
+          speechTurn.speaking || replySpeaking || playback.blocksMicrophone,
+        );
+      },
+      reset: () => rawVad.reset?.(),
+      close: () => rawVad.close(),
+    };
     if (requested !== epoch || client !== live || voice) {
       await vad.close();
       return;
@@ -4784,7 +4969,14 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         // the system-audio recognizer is media; a different one heard while
         // the media speaks is the owner talking over it.
         noteMedia();
-        const media = mediaTranscript(text);
+        const mixed = mediaPlaying();
+        const recentlyMixed =
+          lastMediaAt > 0 && performance.now() - lastMediaAt < 6000;
+        // Evaluate the voiceprint before the media filter: a clear owner
+        // match must be able to override an echo/bleed similarity hit when
+        // the owner speaks the same words as a playing video.
+        const owner = await ownerVerdict();
+        const media = mediaTranscript(text, owner);
         if (media) {
           client.pilot?.abortPreview();
           client.pilot?.clearSpeechFrame();
@@ -4822,10 +5014,6 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         // A different speaker must not issue commands when the owner has
         // enrolled a voiceprint. Unenrolled, short, quiet or playback-mixed
         // audio stays permissive so the owner is never blocked by mistake.
-        const mixed = mediaPlaying();
-        const recentlyMixed =
-          lastMediaAt > 0 && performance.now() - lastMediaAt < 6000;
-        const owner = await ownerVerdict();
         // Speaker playback mixes into the microphone and drags the owner's
         // voiceprint score down without making it look like another speaker.
         // Keep the veto for clear mismatches only; a borderline score heard
@@ -5159,8 +5347,22 @@ async function submit(input, voiceMetrics, earlyResult) {
     status(tr(spoken === "on" ? "Spoken replies on" : "Spoken replies off"));
     return;
   }
-  const caption = captionCommand(input);
+  const caption = captionCommand(input, {
+    active: !!captions,
+    media: mediaPlaying(),
+  });
   if (caption) {
+    // A planner task asked to control translation would otherwise finish
+    // asynchronously after the user stops it and turn captions back on.
+    if (
+      caption.action === "stop" &&
+      live &&
+      (busy || live.pilot?.run) &&
+      /翻译|字幕|translate|caption/i.test(live.pilot.goal || "")
+    ) {
+      live.interrupt({ preserveSpeech: true });
+      finish(tr("Live caption translation is off."));
+    }
     await captionAction(caption);
     return;
   }
@@ -5648,7 +5850,7 @@ else
     );
     overlay = windowFor("overlay", { focusable: false, ...primary().bounds });
     overlay.setIgnoreMouseEvents(true);
-    if (windows) overlay.setContentProtection(true);
+    if (mac || windows) overlay.setContentProtection(true);
     bar = windowFor("bar", {
       ...compact,
       ...(mac ? { type: "panel", acceptFirstMouse: true } : {}),

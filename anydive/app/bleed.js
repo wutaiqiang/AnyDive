@@ -149,4 +149,35 @@ function samples(data) {
   return new Int16Array(0);
 }
 
-module.exports = { BleedDetector, Envelope, correlation, rms, samples };
+// While another app is playing through the speakers, the microphone hears it
+// too. Suppress the owner's VAD only when the mic envelope is explained by
+// the captured system audio (pure bleed). When the owner speaks over the
+// media, the correlation drops and the gate passes their voice through.
+// Never suppress while AnyDive itself is speaking, so barge-in stays instant.
+function micGate(probability, state, outputSpeaking = false) {
+  if (probability === undefined || outputSpeaking) return probability;
+  if (!state?.playing) return probability;
+  if (!state.bleed) return probability;
+  // A microphone clearly louder than the captured playback has extra voice
+  // mixed in, even if a steady loud passage keeps the envelopes correlated.
+  if (state.system > 0 && state.mic > state.system * 1.35) return probability;
+  return 0;
+}
+
+// Pure speaker playback must not fill the owner voiceprint ring buffer: a
+// 2.5 s window of video audio drags the owner's score down even after they
+// start speaking over it. While AnyDive itself is talking, keep sampling so
+// an interruption can still be recognized.
+function voiceprintSample(state, outputSpeaking = false) {
+  return !(state?.bleed && !outputSpeaking);
+}
+
+module.exports = {
+  BleedDetector,
+  Envelope,
+  correlation,
+  rms,
+  samples,
+  micGate,
+  voiceprintSample,
+};

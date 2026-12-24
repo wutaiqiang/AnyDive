@@ -616,6 +616,7 @@ class Pilot {
           extra.screenProgress && { screenProgress: extra.screenProgress }),
         ...(windows && this.progress > 0 && { completedSteps: this.progress }),
         ...(extra.task && { task: extra.task.context() }),
+        ...(extra.focusHint && { focusHint: extra.focusHint }),
         ...(handbook.length && { handbook }),
         clarification: this.clarification?.answer,
         request: question ? text : goal,
@@ -1579,6 +1580,18 @@ class Pilot {
               : tr("Done"),
           );
         }
+        // Keyboard input had no visible effect. Restore the app window focus
+        // without clicking its content so the planner never needs a
+        // "click to focus" that could toggle a video or open a link.
+        if (
+          taskState.takeFocusRestore?.() &&
+          typeof env.focusApp === "function"
+        ) {
+          try {
+            await env.focusApp("");
+            taskState.markFocusRestored?.();
+          } catch {}
+        }
         // Stop a plan that keeps sending input without moving the screen.
         // Only rounds that actually dispatched an input count; passive
         // observe/sleep turns reset nothing and never accumulate.
@@ -1709,6 +1722,7 @@ class Pilot {
             history: dialogue && question ? [] : this.log.slice(-12),
             screenProgress,
             task,
+            focusHint: taskState.focusHintText?.() ?? undefined,
             instruction: dialogue
               ? "Act only on request. Resolve omitted app, workspace and pronouns from workingContext and recent turns unless contradicted by the user. Distinguish the intended destination from the currently visible app. Verify focus, target and prior effects on the latest screen before input. Never replay prior submissions."
               : undefined,
@@ -2334,7 +2348,7 @@ class Pilot {
               : "") +
             " Reissue the corrected desktop batch using only the documented syntax. Do not repeat completed actions." +
             (/scroll|滚动/i.test(rejected)
-              ? " Use scroll DY[,DX] with signed integers (positive up, negative down), or scroll X,Y,DY to move the pointer first. For example, scroll -500 moves down."
+              ? " Use scroll DY[,DX] with signed integers (negative up, positive down), or scroll X,Y,DY to move the pointer first. For example, scroll 400 moves down and scroll -400 moves up."
               : "") +
             (corrections > 1 ? " Simplify to a single valid command." : "");
           output = {
@@ -2523,8 +2537,15 @@ class Pilot {
           cap.fence();
           continue;
         }
+        const grounded = grounding
+          ? grounding.source !== "planner" && (grounding.found ?? 0) > 0
+          : undefined;
         const blocked = !stream.started
-          ? taskState.before(steps, { app: currentApp })
+          ? taskState.before(steps, {
+              app: currentApp,
+              grounded,
+              platform: env.platform,
+            })
           : null;
         if (blocked) {
           const reason = blocked.reason;

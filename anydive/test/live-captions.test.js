@@ -239,10 +239,13 @@ test("silent video audio pauses model calls and speech wakes the scheduler", asy
 test("slow model responses widen the post-caption polling gap", () => {
   const f = harness({});
   const watch = f.instance.watch;
+  watch.interval = 350;
   watch.latency = 300;
-  assert.equal(watch.freshDelay(), 180);
+  assert.equal(watch.freshDelay(), 105);
   watch.latency = 2000;
-  assert.equal(watch.freshDelay(), 600);
+  assert.equal(watch.freshDelay(), 260);
   watch.latency = 500;
-  assert.equal(watch.idleDelay(), 325);
+  assert.equal(watch.idleDelay(), 350);
+  watch.latency = 2000;
+  assert.equal(watch.idleDelay(), 600);
 });
