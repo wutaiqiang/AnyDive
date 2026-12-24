@@ -255,6 +255,14 @@ async function launch(entry, document) {
     });
   }
 }
+// macOS activation for an already running app. `open -a` hands focus to the
+// app the way the Dock would, which still works when NSRunningApplication's
+// activate returns before the window server processes the switch.
+async function activatePath(appPath) {
+  if (process.platform !== "darwin" || !appPath) return false;
+  await run("/usr/bin/open", ["-a", appPath], { timeout: 5000 });
+  return true;
+}
 // Opens system search (Cmd+Space on macOS), types the app name and confirms
 // the top result. frontmost() reports the frontmost application id so we can
 // avoid typing into the previous app if search did not open.
@@ -293,6 +301,7 @@ module.exports = {
   preferredQuery,
   refresh,
   launch,
+  activatePath,
   discover,
   spotlight,
 };

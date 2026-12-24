@@ -1,7 +1,8 @@
 class Visibility {
-  constructor(win, isFocused = () => win.isFocused()) {
+  constructor(win, isFocused = () => win.isFocused(), onChange) {
     this.win = win;
     this.isFocused = isFocused;
+    this.onChange = onChange;
   }
   park(point) {
     if (this.win.isDestroyed() || !this.win.isVisible() || this.isFocused())
@@ -18,13 +19,16 @@ class Visibility {
     }
     this.parked = true;
     this.win.hide();
+    this.onChange?.("parked");
     return true;
   }
   restore() {
     if (!this.parked) return;
     this.parked = false;
-    if (!this.win.isDestroyed() && !this.win.isVisible())
+    if (!this.win.isDestroyed() && !this.win.isVisible()) {
       this.win.showInactive();
+      this.onChange?.("restored");
+    }
   }
 }
 

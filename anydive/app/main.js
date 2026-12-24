@@ -66,7 +66,13 @@ const diagnosticError = (stage, error, context = {}) =>
 process.on("uncaughtExceptionMonitor", (error) =>
   diagnosticError("main", error),
 );
-const { installed, refresh, launch, spotlight } = require("./applications");
+const {
+  installed,
+  refresh,
+  launch,
+  activatePath,
+  spotlight,
+} = require("./applications");
 const { createText } = require("./documents");
 const { VoiceprintModel, VoiceprintStore } = require("./voiceprint");
 const { SpeakerGate } = require("./speaker-gate");
@@ -343,6 +349,7 @@ let bar,
   escapeTime = 0,
   escapeTimer,
   idleTimer,
+  voiceHideTimer,
   clearMarks,
   stopActiveWatch;
 let config = {},
@@ -362,7 +369,9 @@ let captions = null,
   replyStream = null,
   taskStartedAt = 0,
   systemAudio = null,
-  screenCaptureInstance = null;
+  screenCaptureInstance = null,
+  lastMediaAt = 0,
+  systemAudioProbe = { frames: 0, peak: 0, logged: false };
 const bleed = new BleedDetector();
 const harness = new HarnessBus();
 const screenDigest = new ScreenDigest();
@@ -693,6 +702,21 @@ const speechTurn = new (require("./speech-turn").SpeechTurn)(
     else {
       if (questions.pending) taskStatus?.conversation("Waiting for reply");
       else if (!busy) taskStatus?.finish(voice, !!live?.pilot?.pending);
+      // Listening is hands-free: once a reply has been spoken, hide the bar
+      // again so it never covers the screen between utterances.
+      if (voice && !busy && !questions.pending && !captions) {
+        clearTimeout(voiceHideTimer);
+        voiceHideTimer = setTimeout(() => {
+          if (
+            voice &&
+            !busy &&
+            !questions.pending &&
+            !captions &&
+            !showingSettings
+          )
+            visibility?.park();
+        }, 1200);
+      }
     }
   },
 );
@@ -1018,12 +1042,29 @@ function ensureSystemAudio() {
           const value = pcm[offset + i] / 32768;
           total += value * value;
         }
-        bleed.addSystem(start + (offset / 480) * 20, Math.sqrt(total / 480));
+        const level = Math.sqrt(total / 480);
+        bleed.addSystem(start + (offset / 480) * 20, level);
+        systemAudioProbe.frames += 1;
+        if (level > systemAudioProbe.peak) systemAudioProbe.peak = level;
+        if (!systemAudioProbe.logged && level >= 0.004) {
+          systemAudioProbe.logged = true;
+          diagnose("system-audio", {
+            stage: "system-audio",
+            state: "audio",
+            media: {
+              playing: true,
+              frames: systemAudioProbe.frames,
+              peak: Math.round(level * 1000),
+            },
+          });
+        }
       }
     },
   });
-  if (systemAudio.start(display.id))
+  if (systemAudio.start(display.id)) {
+    systemAudioProbe = { frames: 0, peak: 0, logged: false };
     diagnose("system-audio", { stage: "system-audio", state: "started" });
+  }
 }
 // Apple Speech over the computer's own audio. It feeds audio-only live caption
 // translation and lets the microphone path recognize media speech instead of
@@ -1077,14 +1118,32 @@ function speakerBleed() {
 // while no system speech is available to compare.
 function mediaTranscript(text) {
   if (audioCaptions?.echo(text)) return "echo";
-  if (audioCaptions?.flowing) return null;
+  // The system-audio recognizer heard media speech: different microphone
+  // words are the owner talking over it. Without system speech, an envelope
+  // match means the microphone only picked up playback.
+  if (audioCaptions?.flowing || audioCaptions?.speaking) return null;
   return speakerBleed() ? "bleed" : null;
 }
 // Playing media mixes into the microphone, so neither the envelope nor the
 // voiceprint can separate voices reliably.
 function mediaPlaying() {
-  if (audioCaptions?.flowing) return true;
+  if (audioCaptions?.flowing || audioCaptions?.speaking) return true;
   return !!bleedState()?.playing;
+}
+function noteMedia() {
+  if (mediaPlaying()) lastMediaAt = performance.now();
+  return lastMediaAt;
+}
+function mediaSnapshot() {
+  const state = bleedState();
+  return {
+    playing: mediaPlaying(),
+    flowing: !!audioCaptions?.flowing,
+    speaking: !!audioCaptions?.speaking,
+    bleed: !!state?.bleed,
+    system: state ? Math.round((state.system || 0) * 1000) : 0,
+    frames: systemAudioProbe.frames,
+  };
 }
 async function askUser(value, signal) {
   const reply = questions.ask(value, signal);
@@ -1875,6 +1934,46 @@ function position(height) {
     layout.place(primary().workArea, null, height, showingSettings, barMode),
   );
 }
+// Remember which other app is frontmost before AnyDive takes focus, so
+// release() can hand the keyboard back to it.
+function rememberFrontmost() {
+  const active = driver.active?.();
+  if (active && active !== process.pid) previous = active;
+  return active;
+}
+async function focusPrevious(ms = 240) {
+  if (windows || linux || !previous || previous === process.pid) return false;
+  driver.focus?.(previous);
+  const end = performance.now() + ms;
+  while (performance.now() < end) {
+    if (driver.active?.() === previous) return true;
+    await delay(25);
+  }
+  if (driver.active?.() === previous) return true;
+  // Recent macOS versions can ignore NSRunningApplication activation. `open
+  // -a` still hands focus to a running app through LaunchServices.
+  if (mac) {
+    const path = driver.bundlePath?.(previous);
+    if (path) {
+      try {
+        await activatePath(path);
+      } catch {}
+      for (let i = 0; i < 12; i++) {
+        if (driver.active?.() === previous) return true;
+        await delay(25);
+      }
+    }
+  }
+  return driver.active?.() === previous;
+}
+// Called right before keyboard input. If AnyDive still owns the active
+// session, give focus back to the last external app so keys reach it.
+async function ensureTargetFocus() {
+  if (windows || linux) return true;
+  const active = driver.active?.();
+  if (active && active !== process.pid) return true;
+  return focusPrevious();
+}
 function show() {
   if (!bar || bar.isDestroyed()) return;
   if (visibility) visibility.parked = false;
@@ -1890,36 +1989,33 @@ function show() {
     finish(tr("Paused · Add instructions or resume"));
   }
   const opening = windows && !bar.isVisible();
-  if (!bar.isFocused()) {
-    const active = driver.active?.();
-    if (active && active !== process.pid) previous = active;
-  }
+  if (!bar.isFocused()) rememberFrontmost();
   bar.show();
   bar.focus();
+  diagnose("ui", { state: "shown", stage: "main" });
   prewarmVoice();
   ui("focus", opening);
 }
 async function release() {
-  if (!bar || bar.isDestroyed() || !bar.isFocused()) return;
+  if (!bar || bar.isDestroyed()) return;
   if (driver.hypr) {
-    await driver.release();
+    if (bar.isFocused()) await driver.release();
     return;
   }
   if (linux) {
-    bar.hide();
-    bar.showInactive();
+    if (bar.isFocused()) {
+      bar.hide();
+      bar.showInactive();
+    }
     return;
   }
-  bar.blur();
-  if (!scoped() && previous) {
-    driver.focus?.(previous);
-    // On macOS the app stays active after its only window blurs. Wait until
-    // the previous app is frontmost so hotkeys and typing reach it instead of
-    // an unfocused AnyDive.
-    if (mac)
-      for (let i = 0; i < 8 && driver.active?.() !== previous; i++)
-        await delay(25);
-  }
+  const active = rememberFrontmost();
+  if (bar.isFocused()) bar.blur();
+  // On macOS the app can stay active after its only window blurs, leaving no
+  // app owning the keyboard. Only change focus in that case: if another app
+  // is already frontmost, it is the user's target and must keep focus.
+  if (mac && !scoped() && (!active || active === process.pid))
+    await focusPrevious();
   if (windows) clearStaleBarFocus();
 }
 function clearStaleBarFocus() {
@@ -1947,7 +2043,10 @@ function hideBar() {
   else if (!live?.pilot && !suspended) stop();
   else if (busy && !pauseWindowsTask(tr("Paused · Resume or add instructions")))
     stop();
-  if (!bar.isDestroyed()) bar.hide();
+  if (!bar.isDestroyed()) {
+    bar.hide();
+    diagnose("ui", { state: "hidden", stage: "main" });
+  }
 }
 function watchEscape() {
   if (!globalShortcut.isRegistered("Escape"))
@@ -2118,6 +2217,19 @@ function finish(message) {
         live = null;
         taskStatus?.finish();
       }, idleClientMs);
+  } else if (!captions && !questions.pending) {
+    clearTimeout(voiceHideTimer);
+    voiceHideTimer = setTimeout(() => {
+      if (
+        voice &&
+        !busy &&
+        !questions.pending &&
+        !captions &&
+        !showingSettings &&
+        !barFocused()
+      )
+        visibility?.park();
+    }, 6000);
   }
 }
 const cursor = () =>
@@ -2313,6 +2425,19 @@ async function spotlightProgram(name) {
     throw Error("Allow Accessibility in Settings to control apps.");
   await spotlight(name, { driver, frontmost: spotlightFrontmost });
 }
+// After launching or switching, wait until an external app actually owns the
+// keyboard before the next batch sends keys.
+async function awaitFrontmost(ms = 700) {
+  if (!mac) return true;
+  const end = performance.now() + ms;
+  do {
+    const active = driver.active?.();
+    if (active && active !== process.pid) return true;
+    await delay(30);
+  } while (performance.now() < end);
+  const active = driver.active?.();
+  return !!(active && active !== process.pid);
+}
 async function switchProgram(name) {
   const folder = name.replace(/ folder$/, "");
   if (folders.includes(folder)) return openProgram(folder);
@@ -2320,10 +2445,12 @@ async function switchProgram(name) {
   if (entry?.path) {
     try {
       await launch(entry);
+      await awaitFrontmost();
       return;
     } catch {}
   }
   await spotlightProgram(name);
+  await awaitFrontmost();
 }
 async function openProgram(name, document) {
   if (folders.includes(name)) {
@@ -2333,9 +2460,11 @@ async function openProgram(name, document) {
   }
   try {
     await launch(installed.require(name), document);
+    await awaitFrontmost();
   } catch (error) {
     if (!mac || document) throw error;
     await spotlightProgram(name);
+    await awaitFrontmost();
   }
 }
 let executing;
@@ -2883,7 +3012,11 @@ function pilotEnvironment(prepare) {
       return {
         driver: windows ? windowsPilotDriver() : driver,
         postedMoves: mac,
-        ...(mac && { progress: () => taskStatus?.update("Executing") }),
+        ...(mac && {
+          progress: () => taskStatus?.update("Executing"),
+          ensureFocus: () => ensureTargetFocus(),
+          switchApp: (name) => switchProgram(name),
+        }),
         ...(windows && {
           smoothClicks: true,
           validate: scoped() ? validateScope : undefined,
@@ -4155,6 +4288,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         if (!client.pilot || client.pilot.run || previewing() || scoped())
           return;
         if (metrics?.partial && !partialPlanning()) return;
+        noteMedia();
         if (mediaTranscript(text)) return;
         if (!mediaPlaying() && !ownerAllows()) return;
         if (
@@ -4198,6 +4332,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         // the microphone and be recognized again. A transcript that repeats
         // the system-audio recognizer is media; a different one heard while
         // the media speaks is the owner talking over it.
+        noteMedia();
         const media = mediaTranscript(text);
         if (media) {
           client.pilot?.abortPreview();
@@ -4223,8 +4358,23 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         // enrolled a voiceprint. Unenrolled, short, quiet or playback-mixed
         // audio stays permissive so the owner is never blocked by mistake.
         const mixed = mediaPlaying();
+        const recentlyMixed =
+          lastMediaAt > 0 && performance.now() - lastMediaAt < 4000;
         const owner = await ownerVerdict();
-        if (owner.known && owner.owner === false && !mixed) {
+        // Speaker playback mixes into the microphone and drags the owner's
+        // voiceprint score down without making it look like another speaker.
+        // Keep the veto for clear mismatches only; a borderline score heard
+        // around playback is treated as the owner.
+        const borderline =
+          owner.known &&
+          owner.owner === false &&
+          owner.score >= Math.max(0.2, (ownerGate().threshold ?? 0.42) - 0.15);
+        if (
+          owner.known &&
+          owner.owner === false &&
+          !mixed &&
+          !(recentlyMixed && borderline)
+        ) {
           client.pilot?.abortPreview();
           client.pilot?.clearSpeechFrame();
           speechTurn.candidate = null;
@@ -4247,6 +4397,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           source: voiceSource,
           state: "completed",
           text: redact(text, speechKey),
+          media: mediaSnapshot(),
           timing: metrics
             ? {
                 endpoint: Math.round(metrics.endpointMs || 0),
@@ -4420,6 +4571,9 @@ ipcMain.handle("voice", async (_, automatic = false) => {
   tray.setToolTip(listeningTip());
   watchEscape();
   status(tr("Listening…"));
+  // Hands-free listening should not leave the controller bar on top of the
+  // screen (or inside captured frames). The menu bar shows the state.
+  if (!captions && !questions.pending && !showingSettings) visibility?.park();
   const rate = cloud ? 24000 : client.rate || 24000;
   ownerGate(rate).reset();
   return {
@@ -5013,7 +5167,14 @@ else
         event.preventDefault();
         bar.webContents[action]();
       });
-    visibility = new Visibility(bar, barFocused);
+    visibility = new Visibility(bar, barFocused, (state) =>
+      diagnose("ui", { state, stage: "main" }),
+    );
+    bar.on("blur", () => {
+      rememberFrontmost();
+      // The frontmost application changes asynchronously on macOS.
+      setTimeout(rememberFrontmost, 150);
+    });
     position(compact.height);
     if (process.platform === "win32")
       stopActiveWatch = watchActiveWindow(bar, () => {

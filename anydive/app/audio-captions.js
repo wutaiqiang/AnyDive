@@ -81,8 +81,13 @@ class AudioCaptions {
     const vad = {
       score: async (chunk) => {
         const probability = await rawVad.score(chunk);
-        if (probability !== undefined && probability >= 0.55)
+        if (probability !== undefined && probability >= 0.55) {
           this.lastVoice = this.clock();
+          // Speech is in progress even before a segment finalizes. Keeping
+          // this current lets the microphone path know playback is active
+          // during a long video sentence instead of only after its pause.
+          this.lastHeardAt = this.clock();
+        }
         return probability;
       },
       close: () => rawVad.close?.(),
@@ -109,6 +114,7 @@ class AudioCaptions {
         begin: () => {},
         caption: (text) => {
           this.partialText = text;
+          if (text && text.trim().length >= 2) this.lastHeardAt = this.clock();
         },
         final: (text) => {
           this.partialText = "";
@@ -215,14 +221,20 @@ class AudioCaptions {
       : this.recent.map((row) => row.key);
     for (const candidate of candidates) {
       if (!candidate || candidate.length < 2) continue;
+      const shorter = Math.min(candidate.length, value.length);
       // A shared substring only counts as echo when both lines are of a
       // comparable length: a longer microphone transcript carries the user's
       // own words spoken over the media ("大家好，暂停视频").
-      if (candidate.includes(value) && candidate.length <= value.length * 2)
+      // Very short matches ("暂停" inside "视频暂停") are too easy to hit by
+      // an owner command spoken over the media, so require four characters.
+      if (
+        shorter >= 4 &&
+        ((candidate.includes(value) && candidate.length <= value.length * 2) ||
+          (value.includes(candidate) && value.length <= candidate.length * 1.5))
+      )
         return true;
-      if (value.includes(candidate) && value.length <= candidate.length * 1.5)
+      if (shorter >= 4 && similarity(candidate, value) >= this.echoThreshold)
         return true;
-      if (similarity(candidate, value) >= this.echoThreshold) return true;
     }
     return false;
   }

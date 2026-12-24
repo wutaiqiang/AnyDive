@@ -132,6 +132,24 @@ test("recognized media speech marks the audio path as flowing until it goes quie
   f.audio.stop();
   assert.equal(f.audio.flowing, false);
 });
+test("partial captions and VAD speech keep playback marked as flowing", async () => {
+  let now = 1000;
+  const f = fixture({ translate: null, clock: () => now });
+  await f.audio.start();
+  f.setProbability(0.9);
+  f.audio.push(new Int16Array(480 * 6));
+  await f.audio.dictation.serial;
+  assert.equal(f.audio.flowing, true);
+  f.speech.onEvent({
+    type: "partial",
+    id: f.audio.dictation.parts.at(-1)?.id,
+    text: "今天我们来聊聊",
+  });
+  assert.equal(f.audio.flowing, true);
+  now += 4001;
+  assert.equal(f.audio.flowing, false);
+  f.audio.stop();
+});
 
 test("streamed translation text reaches the caption before the final reply", async () => {
   const f = fixture({

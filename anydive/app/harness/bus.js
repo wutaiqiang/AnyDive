@@ -58,6 +58,9 @@ class HarnessBus {
   id() {
     return this.current?.id ?? 0;
   }
+  text() {
+    return this.current?.text ?? "";
+  }
   signal() {
     return this.current?.controller.signal ?? null;
   }

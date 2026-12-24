@@ -37,23 +37,60 @@ function same(a, b) {
 
 function batchGuard() {
   let last = null;
+  const history = [];
   return (steps, digest, view) => {
     const next = keys(steps);
     if (!next.length) return null;
+    const screenMatches = (entry) =>
+      entry.digest === digest ||
+      (view &&
+        entry.view &&
+        view.length === entry.view.length &&
+        diffScore(view, entry.view) < 1.5);
     // The exact screenshot hash changes on hover/cursor noise; a tiny sampled
     // difference is still the same screen for the purpose of detecting a loop.
-    const sameScreen =
-      last &&
-      (last.digest === digest ||
-        (view &&
-          last.view &&
-          view.length === last.view.length &&
-          diffScore(view, last.view) < 1.5));
+    const sameScreen = last && screenMatches(last);
     if (sameScreen && same(next, last.keys)) {
       last.repeats += 1;
       return last.repeats >= 2 ? { pause: true } : { replan: true };
     }
+    // Alternating batches (click → inspect → click on the same target) never
+    // match their immediate predecessor. Look further back so a looping plan
+    // cannot dodge the guard by interleaving an observe.
+    const earlier = history.find(
+      (entry) => screenMatches(entry) && same(entry.keys, next),
+    );
+    if (earlier) {
+      earlier.repeats += 1;
+      const result = earlier.repeats >= 2 ? { pause: true } : { replan: true };
+      history.push({ keys: next, digest, view, repeats: earlier.repeats });
+      if (history.length > 4) history.shift();
+      last = { keys: next, digest, view, repeats: earlier.repeats };
+      return result;
+    }
+    // A single click that keeps landing near the same spot across batches is
+    // also a loop, even when the screen (for example a playing video) moves.
+    const single = !!view && next.length === 1 && next[0].action === "click";
+    if (single && next[0].x !== undefined) {
+      const near = history.filter(
+        (entry) =>
+          entry.keys.length === 1 &&
+          entry.keys[0].action === "click" &&
+          entry.keys[0].x !== undefined &&
+          Math.abs(entry.keys[0].x - next[0].x) <= 40 &&
+          Math.abs(entry.keys[0].y - next[0].y) <= 35,
+      );
+      if (near.length >= 2) return { pause: true, nearby: true };
+      if (near.length === 1) {
+        history.push({ keys: next, digest, view, repeats: 0 });
+        if (history.length > 4) history.shift();
+        last = { keys: next, digest, view, repeats: 0 };
+        return { replan: true, nearby: true };
+      }
+    }
     last = { keys: next, digest, view, repeats: 0 };
+    history.push({ keys: next, digest, view, repeats: 0 });
+    if (history.length > 4) history.shift();
     return null;
   };
 }

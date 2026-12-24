@@ -688,6 +688,7 @@ const simplifiedChinese = {
     "已暂停 · 重复点击后画面未见进展",
   "Paused · Repeated actions without visible progress":
     "已暂停 · 重复动作后画面未见进展",
+  "Paused · Too many actions without finishing": "已暂停 · 动作过多仍未完成",
   "DeepSeek receives typed requests. Vision also sends main display images during tasks, including previews. No audio. The API key is encrypted on this computer and sent only to the saved DeepSeek API URL.":
     "DeepSeek 接收文字指令。开启「看屏」后，任务和预览还会发送主屏幕截图。不会发送音频。API 密钥会在本机加密保存，并只发送到已保存的 DeepSeek API 地址。",
   "Enter the OhMyGPT key in Settings.":

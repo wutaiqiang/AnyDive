@@ -119,6 +119,11 @@ const enums = {
     "streaming",
     "paused",
     "request",
+    "audio",
+    "shown",
+    "hidden",
+    "parked",
+    "restored",
   ],
   intent: ["task", "redirect"],
   speculate: ["partial", "final"],
@@ -343,6 +348,7 @@ const events = new Set([
   "action",
   "planner",
   "diagnostic-auth",
+  "ui",
 ]);
 const domains = [
   "kAFAssistantErrorDomain",
@@ -516,6 +522,13 @@ function fields(value = {}, event = "") {
     )
       v.cursor = value.view.cursor;
     if (Object.keys(v).length) out.view = v;
+  }
+  if (value.media && typeof value.media === "object") {
+    const m =
+      numericFields(value.media, ["frames", "system", "score", "peak"]) || {};
+    for (const key of ["playing", "flowing", "speaking", "bleed"])
+      if (typeof value.media[key] === "boolean") m[key] = value.media[key];
+    if (Object.keys(m).length) out.media = m;
   }
   if (event === "planner") {
     for (const [key, limit] of [

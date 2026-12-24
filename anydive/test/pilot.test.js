@@ -87,7 +87,6 @@ test("quoted input is inert, complete batches are validated before dispatch", as
     ["scroll", -25, 10],
   ]);
   for (const row of [
-    "open Mail",
     "type hi",
     "down",
     "inspect 990,0,11,10",
@@ -107,6 +106,32 @@ test("quoted input is inert, complete batches are validated before dispatch", as
     await assert.rejects(run("click 5,5\n" + row, ctx));
     assert.equal(ctx.events.length, 0);
   }
+});
+test("switch and open commands go through the app channel; repeated commands are capped", async () => {
+  assert.deepEqual(parse("switch 微信"), [{ action: "switch", text: "微信" }]);
+  assert.deepEqual(parse('open "Visual Studio Code"'), [
+    { action: "open", text: "Visual Studio Code" },
+  ]);
+  assert.throws(() => parse("press left\npress left\npress left\npress left"));
+  const ctx = env();
+  const calls = [];
+  ctx.switchApp = async (name, open) => calls.push([name, open]);
+  await run("switch 微信\nopen Calculator", ctx);
+  assert.deepEqual(calls, [
+    ["微信", false],
+    ["Calculator", true],
+  ]);
+});
+test("keyboard actions ask for target focus before sending keys", async () => {
+  const ctx = env();
+  const order = [];
+  ctx.ensureFocus = async () => {
+    order.push("focus");
+  };
+  ctx.driver.press = (k) => order.push("key:" + k);
+  ctx.driver.type = (t) => order.push("type:" + t);
+  await run('press enter\ntype "hi"', ctx);
+  assert.deepEqual(order, ["focus", "key:enter", "focus", "type:hi"]);
 });
 test("inline separators, bracketed coordinates and key names still parse", () => {
   assert.deepEqual(
@@ -2463,7 +2488,7 @@ test("microphone keeps local capture open; only an actual visual request sends o
   f.pilot.listen();
   assert.equal(frames, 0);
   f.pilot.speaking();
-  await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(f.requests.length, 0);
   f.pilot.env.voiceMetrics = {
     start: performance.now(),
@@ -2478,8 +2503,8 @@ test("microphone keeps local capture open; only an actual visual request sends o
   assert.deepEqual(imgs(0), ["image1", "image2"]);
   assert.equal(stopped, 0);
   f.pilot.speaking();
+  await new Promise((resolve) => setTimeout(resolve, 0));
   f.pilot.pause();
-  await Promise.resolve();
   await f.pilot.ask("what did I say?");
   assert.deepEqual(imgs(1), ["image4"]);
   assert.match(checkpointContext(f.requests[1][1]).request, /read here/);
@@ -3582,6 +3607,22 @@ test("a repeated batch after the screen changed still runs", async () => {
   await f.pilot.ask("next page");
   assert.equal(f.ctx.events.filter(([name]) => name === "click").length, 2);
   assert.deepEqual(f.messages, ["ok"]);
+});
+test("nearby clicks in successive batches are treated as a loop when the screen keeps changing", () => {
+  const { batchGuard } = require("../app/pilot/loop-guard");
+  const guard = batchGuard();
+  const views = [0, 40, 80, 120].map((v) => new Uint8Array(96 * 60).fill(v));
+  assert.equal(guard(parse("click 500,500"), "a", views[0]), null);
+  assert.deepEqual(guard(parse("click 506,505"), "b", views[1]), {
+    replan: true,
+    nearby: true,
+  });
+  assert.deepEqual(guard(parse("click 498,502"), "c", views[2]), {
+    pause: true,
+    nearby: true,
+  });
+  // A different target is still allowed while a loop is suspected.
+  assert.equal(guard(parse("click 120,80"), "d", views[3]), null);
 });
 test("a clarification while a read-only answer is in flight keeps the original question", async () => {
   const f = setup([]);

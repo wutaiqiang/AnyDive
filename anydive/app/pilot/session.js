@@ -481,11 +481,16 @@ class Pilot {
     this.clearSpeechFrame();
     const capture = this.env.capture;
     const ctrl = (this.onset = new AbortController());
-    capture.fence();
-    void capture
-      .frame(null, ctrl.signal)
+    // Park the controller window before capturing so the onset frame does
+    // not include AnyDive's own bar.
+    void Promise.resolve(this.env.prepare?.())
+      .then(() => {
+        if (ctrl.signal.aborted) return null;
+        capture.fence();
+        return capture.frame(null, ctrl.signal);
+      })
       .then((frame) => {
-        if (!ctrl.signal.aborted) this.speechFrame = frame;
+        if (frame && !ctrl.signal.aborted) this.speechFrame = frame;
       })
       .catch(() => {});
   }
@@ -738,6 +743,12 @@ class Pilot {
       this.memory.turns.length === current.memoryLength &&
       this.screen === current.screen &&
       this.env.displayRevision?.() === current.revision &&
+      (!this.env.harness ||
+        this.env.harness.revision?.() === 0 ||
+        current.harnessRevision == null ||
+        this.env.harness.isCurrent?.(current.harnessRevision) !== false ||
+        simplifySpeech(this.env.harness.text?.() ?? "") ===
+          simplifySpeech(current.text)) &&
       performance.now() - current.time <
         (current.speculative === "partial" ? 4000 : 15000);
     if (!fresh) {
@@ -820,7 +831,10 @@ class Pilot {
     if (
       this.previewTurn === record &&
       (record.harnessRevision == null ||
-        this.env.harness?.isCurrent?.(record.harnessRevision) !== false)
+        this.env.harness?.revision?.() === 0 ||
+        this.env.harness?.isCurrent?.(record.harnessRevision) !== false ||
+        simplifySpeech(this.env.harness?.text?.() ?? "") ===
+          simplifySpeech(record.text))
     ) {
       try {
         const { call } = decision(result);
@@ -904,7 +918,17 @@ class Pilot {
   // rejects a one-token request must not affect listening or a later task.
   async prefillNow(signal, providedFrame) {
     if (!this.prefillAllowed() || signal?.aborted) return null;
-    const frame = providedFrame || (await this.env.capture.frame(null, signal));
+    let frame = providedFrame;
+    if (!frame) {
+      if (typeof this.env.prepare === "function") {
+        try {
+          await this.env.prepare();
+        } catch {
+          return null;
+        }
+      }
+      frame = await this.env.capture.frame(null, signal);
+    }
     if (!frame?.images?.[0] || signal?.aborted) return null;
     const digest = imageDigest(frame.images[0]);
     const description = { frame: this.sequence + 1, ...frame.meta };
@@ -955,6 +979,14 @@ class Pilot {
       if (!this.prefillAllowed()) {
         candidate = "";
         continue;
+      }
+      if (typeof this.env.prepare === "function") {
+        try {
+          await this.env.prepare();
+        } catch {
+          candidate = "";
+          continue;
+        }
       }
       const frame = await this.env.capture
         .frame(null, signal)
@@ -1231,6 +1263,8 @@ class Pilot {
       answerRetries = 0;
     let staleClicks = 0;
     let retriedConnection = false;
+    let taskRounds = 0;
+    let taskActions = 0;
     let passiveBaseline;
     let screenProgress;
     let acted = false,
@@ -1405,6 +1439,12 @@ class Pilot {
         if (spent >= settings.tokens)
           throw Error(tr("Task token budget reached."));
         combined.throwIfAborted();
+        if (env.visualSession && task) {
+          if (taskRounds >= 24 || taskActions >= 48) {
+            this.pause();
+            return c.done(tr("Paused · Too many actions without finishing"));
+          }
+        }
         const begin = performance.now();
         const observedAt = dialogue?.now();
         if (!question) c.arm();
@@ -2471,6 +2511,8 @@ class Pilot {
           );
           combined.throwIfAborted();
           loop?.commit?.();
+          taskRounds += 1;
+          taskActions += steps.filter(sendsInput).length;
           if (last.action === "display") {
             cap.select(last.index);
             this.screen = last.index;

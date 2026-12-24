@@ -158,8 +158,26 @@ async function execute(steps, ctx, signal, receipt) {
 
       if (marks.includes(s.action))
         mark({ ...s, endpoints: s.action === "line" });
-      else
+      else {
+        // Keyboard events go to the frontmost application. If AnyDive still
+        // owns the session (for example after the bar was shown), hand focus
+        // back to the target app before sending keys.
+        if (
+          ["press", "hotkey", "type", "paste", "keydown", "keyup"].includes(
+            s.action,
+          )
+        )
+          await ctx.ensureFocus?.();
         switch (s.action) {
+          case "open":
+          case "switch": {
+            if (!ctx.switchApp)
+              throw Error("Application switching unavailable.");
+            await ctx.switchApp(s.text, s.action === "open");
+            keySent();
+            await delay(220, null, { signal });
+            break;
+          }
           case "move":
             await move(s, true);
             break;
@@ -273,6 +291,7 @@ async function execute(steps, ctx, signal, receipt) {
           default:
             throw Error("Invalid desktop action");
         }
+      }
       delete receipt.partialCharacters;
       (receipt.durations ??= []).push(Math.round(performance.now() - started));
       receipt.completed++;

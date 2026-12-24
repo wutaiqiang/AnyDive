@@ -94,12 +94,20 @@ function macApps() {
   const activate = objc.func(
     "bool objc_msgSend(void *, void *, unsigned long)",
   );
+  const string = objc.func("str objc_msgSend(void *, void *)");
   const workspace = object(
     getClass("NSWorkspace"),
     selector("sharedWorkspace"),
   );
   const front = selector("frontmostApplication");
   const pid = selector("processIdentifier");
+  const running = selector("runningApplicationWithProcessIdentifier:");
+  const bundle = selector("bundleURL");
+  const path = selector("fileSystemRepresentation");
+  const runningApp = (target) => {
+    const cls = getClass("NSRunningApplication");
+    return cls && target > 0 ? byPid(cls, running, target) : null;
+  };
   return {
     frontmostPid() {
       const app = workspace && object(workspace, front);
@@ -108,17 +116,21 @@ function macApps() {
     },
     activate(target) {
       if (!(target > 0) || target === process.pid) return false;
-      const cls = getClass("NSRunningApplication");
-      const app =
-        cls &&
-        byPid(
-          cls,
-          selector("runningApplicationWithProcessIdentifier:"),
-          target,
-        );
+      const app = runningApp(target);
       if (!app) return false;
       // NSApplicationActivateAllWindows | NSApplicationActivateIgnoringOtherApps
       return !!activate(app, selector("activateWithOptions:"), 3);
+    },
+    bundlePath(target) {
+      if (!(target > 0) || target === process.pid) return "";
+      try {
+        const app = runningApp(target);
+        const url = app && object(app, bundle);
+        const value = url && string(url, path);
+        return typeof value === "string" && value.endsWith(".app") ? value : "";
+      } catch {
+        return "";
+      }
     },
   };
 }
@@ -205,6 +217,7 @@ function quartz() {
         : emit(wheel(null, 0, 1, -dy)),
     active: () => apps.frontmostPid(),
     focus: (target) => apps.activate(target),
+    bundlePath: (target) => apps.bundlePath(target),
     escapeTarget: foregroundProcess(),
     key(code, down, mask, pid) {
       const e = keyboard(null, code, down);
