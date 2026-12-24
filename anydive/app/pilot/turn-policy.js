@@ -173,6 +173,88 @@ function questionClarification(text) {
   );
 }
 
+// Explicitly abandoning the paused goal. Such an utterance starts a fresh
+// goal without asking whether the old one should continue.
+const abandonPrefix =
+  /^(?:算了|不做了|不用了|放弃|别管了|先不管|先放下|重新开始|重新来|换个任务|另一个任务|取消|forget it|drop it|start over)/iu;
+const pauseOnly = /^(?:停|暂停|停一下|等一下|先别动|pause|wait|hold on)$/u;
+const cancelOnly =
+  /^(?:取消|取消任务|停止|停止任务|stop|cancel|cancel task)$/u;
+const pausedAskWindowMs = 120000;
+
+// Classify one voice/text instruction against the live goal.
+//
+// The result separates the five things an utterance can do to a goal:
+//   continue  — resume a paused goal
+//   modify    — correct/extend the current goal (goal revision grows)
+//   interrupt — pause or cancel the current goal
+//   new       — replace the goal with a fresh instruction
+//   uncertain — ambiguous; ask the user whether to continue or replace
+// An ambiguous replacement while a freshly paused goal is kept is not guessed:
+// the caller asks the user before discarding the paused work.
+function classifyInstruction({
+  goal,
+  pending,
+  status = pending ? "active" : "idle",
+  endedAt = 0,
+  pausedAt = 0,
+  windows = false,
+  resume = false,
+  question = false,
+  answered = false,
+  text,
+  now = performance.now(),
+}) {
+  const base = nextGoal({
+    goal,
+    pending,
+    endedAt,
+    windows,
+    resume,
+    question,
+    answered,
+    text,
+  });
+  const value = cleanUtterance(text).toLowerCase();
+  if (!goal) return { ...base, operation: "new" };
+  if (question) return { ...base, operation: "question" };
+  if (resume) return { ...base, operation: "continue" };
+  if (base.ignored) {
+    if (cancelOnly.test(value)) return { ...base, operation: "cancel" };
+    if (pauseOnly.test(value)) return { ...base, operation: "interrupt" };
+    return { ...base, operation: "ignore" };
+  }
+  if (cancelOnly.test(value)) return { ...base, operation: "cancel" };
+  if (pauseOnly.test(value)) return { ...base, operation: "interrupt" };
+  if (base.merging) return { ...base, operation: "modify" };
+  const freshPause =
+    !!pending &&
+    !windows &&
+    status === "paused" &&
+    pausedAt > 0 &&
+    now - pausedAt <= pausedAskWindowMs;
+  if (freshPause && !abandonPrefix.test(cleanUtterance(text))) {
+    const paused = excerpt(String(goal || ""), 60);
+    const next = excerpt(String(text || ""), 60);
+    return {
+      ...base,
+      operation: "uncertain",
+      ask: {
+        question:
+          `原任务「${paused}」已暂停。新指令「${next}」要怎么处理？` +
+          `可以合并进原任务、先做新任务再回到原任务、替换原任务，或继续原任务。`,
+        options: [
+          "合并到原任务",
+          "先做新任务，再回到原任务",
+          "替换原任务",
+          "继续原任务",
+        ],
+      },
+    };
+  }
+  return { ...base, operation: "new" };
+}
+
 // A predicate is any wording that asks for an action, a key press or a
 // read-only answer. It separates an object fragment ("把第一个回答", "把")
 // from a complete instruction ("把第一个回答点开", "按 Tab").
@@ -348,6 +430,7 @@ module.exports = {
   mergeGoal,
   redundant,
   nextGoal,
+  classifyInstruction,
   questionClarification,
   incomplete,
   hasPredicate,

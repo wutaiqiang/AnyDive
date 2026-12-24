@@ -580,10 +580,10 @@ function createCropAsk(route, { request = fetch, timeoutMs = 12000 } = {}) {
               type: "text",
               text: JSON.stringify({
                 goal: String(goal || "").slice(0, 1200),
-                context: commandContext(commands),
+                find: "coordinate of the first click, double-click, or right-click action",
                 crop: index,
                 cropCount: total,
-                find: "coordinate of the first click, double-click, or right-click action",
+                context: commandContext(commands),
               }),
             },
             { type: "image_url", image_url: { url: crop } },

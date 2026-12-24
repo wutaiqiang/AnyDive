@@ -224,10 +224,13 @@ class WebDigest {
           html,
           normalizeUrl(result?.url || normalized) || normalized,
         );
-        page.fetchedAt = this.clock();
+        // Keep the timestamp on the cache entry only. Serialsing it into the
+        // planner checkpoint would change the request prefix on every
+        // refetch and break provider prompt-cache hits for an unchanged page.
+        const at = this.clock();
         this.cache.delete(normalized);
         this.cache.set(normalized, {
-          at: page.fetchedAt,
+          at,
           page,
         });
         while (this.cache.size > this.maxEntries)

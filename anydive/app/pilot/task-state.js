@@ -12,6 +12,8 @@ const {
   signature,
   repeatKind,
 } = require("./action-semantics");
+const path = require("node:path");
+const { aliasesOf, normalize, installed } = require("../applications");
 
 const actionVerbs =
   /(?:打开|開啟|开启|启动|啟動|关闭|關閉|点击|點擊|点开|點開|搜索|查找|输入|輸入|发送|發送|发给|複製|复制|切换|切換|选择|選擇|播放|暂停|暫停|刷新|滚动|滾動|open|launch|click|close|search|type|send|copy|switch|play|pause|refresh|reload|scroll)/iu;
@@ -88,6 +90,48 @@ function sameTarget(a, b) {
   const y = cleanTarget(b);
   if (!x || !y) return false;
   return x === y || x.includes(y) || y.includes(x);
+}
+
+function expandAppNames(value) {
+  const out = new Set();
+  const add = (raw) => {
+    const name = normalize(raw);
+    if (!name) return;
+    out.add(name);
+    const compact = name.replace(/[\s._-]+/gu, "");
+    if (compact) out.add(compact);
+  };
+  add(value);
+  for (const alias of aliasesOf(value)) add(alias);
+  return out;
+}
+
+// Compare the spoken app target with the frontmost bundle name. Returns true
+// (match), false (confident mismatch) or null (cannot tell, so the caller
+// must not assume a mistake).
+function appMatch(target, app) {
+  const raw = String(target || "").trim();
+  if (!raw) return null;
+  const actual = normalize(app);
+  if (!actual) return null;
+  const wanted = normalize(cleanTarget(raw));
+  if (!wanted) return null;
+  const actualNames = expandAppNames(actual);
+  const wantedNames = expandAppNames(wanted);
+  if (actualNames.has(wanted) || wantedNames.has(actual)) return true;
+  for (const name of wantedNames) if (actualNames.has(name)) return true;
+  let known = aliasesOf(wanted).length > 0;
+  try {
+    const entry = installed.find?.(wanted);
+    if (entry === null) return null; // ambiguous catalog name
+    if (entry?.path) {
+      known = true;
+      const bundle = normalize(path.basename(entry.path, ".app"));
+      for (const name of expandAppNames(bundle))
+        if (actualNames.has(name)) return true;
+    }
+  } catch {}
+  return known ? false : null;
 }
 
 function quantityOf(goal) {
@@ -267,6 +311,8 @@ class TaskState {
     this.focusHint = false;
     this.focusRestored = false;
     this.restoreFocus = false;
+    this.openDispatched = false;
+    this.repair = null;
   }
   blocked(key, reason, { pause = false } = {}) {
     const seen = (this.blocks.get(key) || 0) + 1;
@@ -290,6 +336,20 @@ class TaskState {
     if (digest !== undefined) this.lastDigest = digest;
     if (app) this.app = app;
     this.screenChanged = changed;
+    // An app open/switch only counts as achieved once the frontmost app
+    // matches the goal target. Until then keep a repair hint so the planner
+    // closes or leaves the wrong app and resumes the goal.
+    if (this.openDispatched && app) {
+      const expectation = this.expectations.find((e) => e.kind === "open");
+      if (expectation && appMatch(this.intent.target, app) !== false) {
+        expectation.done = true;
+        this.openDispatched = false;
+        this.repair = null;
+      } else if (expectation) {
+        expectation.done = false;
+        this.repair = { expected: this.intent.target, actual: app };
+      }
+    }
     const pending = this.pending;
     if (pending) {
       if (pending.screenChanged === null)
@@ -321,7 +381,34 @@ class TaskState {
       for (const expectation of this.expectations)
         if (expectation.kind === "media") expectation.pendingToggle = false;
     }
-    return this.completion();
+    const completion = this.completion();
+    if (completion) return completion;
+    return this.repair ? { repair: this.repair } : null;
+  }
+  // Called after a batch was dispatched: refuse to mark a simple app goal
+  // complete when a different app is frontmost. The caller replans with
+  // repairHintText() instead of reporting success.
+  verifyOpen(app) {
+    if (this.intent.kind !== "open" || this.intent.url) return null;
+    const expectation = this.expectations.find((e) => e.kind === "open");
+    if (!expectation?.done || !app) return null;
+    if (appMatch(this.intent.target, app) !== false) {
+      this.repair = null;
+      return null;
+    }
+    expectation.done = false;
+    this.openDispatched = true;
+    this.repair = { expected: this.intent.target, actual: app };
+    return this.repair;
+  }
+  repairHintText() {
+    if (!this.repair) return null;
+    const { expected, actual } = this.repair;
+    return (
+      `The goal is to open ${expected}, but ${actual} is frontmost. ` +
+      `If ${actual} was opened by mistake, close or leave it first (close the extra tab or window, press esc, or switch back), verify, then continue toward ${expected}. ` +
+      `Do not report the goal complete until ${expected} is frontmost.`
+    );
   }
   scrollIntent() {
     if (this.intent.kind === "scroll") return this.intent;
@@ -516,8 +603,10 @@ class TaskState {
       if (
         (expectation.kind === "open" || expectation.kind === "open-url") &&
         sent.some((step) => matchesOpen(step, expectation))
-      )
+      ) {
         expectation.done = true;
+        if (expectation.kind === "open") this.openDispatched = true;
+      }
       if (expectation.kind === "close") {
         expectation.progress += sent.filter(
           (step) => repeatKind(step) === "close",

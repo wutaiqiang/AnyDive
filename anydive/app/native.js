@@ -191,6 +191,33 @@ function quartz() {
   const lib = ffi.load(
     "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices",
   );
+  // Recent macOS (including Apple Silicon) exposes display brightness through
+  // the private DisplayServices framework. Load it lazily; if it is missing
+  // the press fails as an unsupported shortcut so the planner can recover.
+  let brightnessReady = false;
+  let brightnessFns;
+  function brightnessApi() {
+    if (brightnessReady) return brightnessFns;
+    brightnessReady = true;
+    try {
+      const cg = ffi.load(
+        "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics",
+      );
+      const ds = ffi.load(
+        "/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices",
+      );
+      brightnessFns = {
+        main: cg.func("uint32_t CGMainDisplayID(void)"),
+        get: ds.func(
+          "int DisplayServicesGetBrightness(uint32_t, _Out_ float *)",
+        ),
+        set: ds.func("int DisplayServicesSetBrightness(uint32_t, float)"),
+      };
+    } catch {
+      brightnessFns = null;
+    }
+    return brightnessFns;
+  }
   const point = ffi.struct("AnyDivePoint", { x: "double", y: "double" });
   const mouse = lib.func("CGEventCreateMouseEvent", "void *", [
     "void *",
@@ -267,6 +294,16 @@ function quartz() {
       dx
         ? emit(wheel(null, 0, 2, -dy, "int", -dx))
         : emit(wheel(null, 0, 1, -dy)),
+    brightness(direction) {
+      const api = brightnessApi();
+      if (!api) throw Error("Unsupported shortcut");
+      const id = api.main();
+      const out = [0];
+      if (api.get(id, out) !== 0) throw Error("Unsupported shortcut");
+      const next = Math.min(1, Math.max(0, out[0] + direction / 16));
+      if (api.set(id, next) !== 0) throw Error("Unsupported shortcut");
+      return next;
+    },
     active: () => apps.frontmostPid(),
     spotlightFocused: () => apps.spotlightFocused(),
     focus: (target) => apps.activate(target),
@@ -503,6 +540,16 @@ driver.press = (value) => {
     .toLowerCase()
     .split("+")
     .map((s) => s.trim());
+  if (
+    mac &&
+    chord.length === 1 &&
+    (chord[0] === "brightnessup" || chord[0] === "brightnessdown")
+  ) {
+    if (typeof driver.brightness !== "function")
+      throw Error("Unsupported shortcut");
+    driver.brightness(chord[0] === "brightnessup" ? 1 : -1);
+    return;
+  }
   if (
     chord.length > 5 ||
     chord.some(

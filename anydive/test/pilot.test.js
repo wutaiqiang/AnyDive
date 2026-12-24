@@ -4113,3 +4113,82 @@ test("a continuous multi-open goal keeps running after the first app open", asyn
   assert.deepEqual(f.messages, ["three tabs"]);
   assert.equal(f.requests.length, 3);
 });
+
+test("a fresh paused goal asks how to handle a new task and can park it", async () => {
+  const f = setup([batch(1, 'done "知乎已打开"'), batch(2, 'done "原任务已继续"')]);
+  f.pilot.env.platform = "darwin";
+  f.pilot.pending = true;
+  f.pilot.goal = "整理小红书收藏";
+  f.pilot.goalState.start("整理小红书收藏");
+  f.pilot.goalState.pause();
+  const asked = [];
+  f.pilot.c.askUser = async (value) => {
+    asked.push(value);
+    return "先做新任务，再回到原任务";
+  };
+  await f.pilot.ask("打开知乎");
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].options.length, 4);
+  assert.match(asked[0].question, /整理小红书收藏/);
+  assert.equal(
+    f.messages[0],
+    "知乎已打开\nEarlier task still paused: 整理小红书收藏 · Say “continue” to resume.",
+  );
+  assert.equal(f.pilot.goal, "整理小红书收藏");
+  assert.equal(f.pilot.pending, true);
+  assert.equal(f.pilot.goalState.status, "paused");
+  assert.equal(f.pilot.goalStack.length, 0);
+  await f.pilot.ask("继续");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.messages[1], "原任务已继续");
+  assert.equal(f.pilot.pending, false);
+});
+
+test("a new instruction can merge into a paused goal instead of replacing it", async () => {
+  const f = setup([batch(1, 'done "已合并处理"')]);
+  f.pilot.env.platform = "darwin";
+  f.pilot.pending = true;
+  f.pilot.goal = "整理界面";
+  f.pilot.goalState.start("整理界面");
+  f.pilot.goalState.pause();
+  const asked = [];
+  f.pilot.c.askUser = async (value) => {
+    asked.push(value);
+    return "合并到原任务";
+  };
+  await f.pilot.ask("打开知乎");
+  assert.equal(asked.length, 1);
+  assert.equal(f.pilot.goal, "整理界面\nUser update: 打开知乎");
+  assert.match(
+    checkpointContext(f.requests[0][1]).request,
+    /整理界面.*打开知乎/s,
+  );
+  assert.deepEqual(f.messages, ["已合并处理"]);
+  assert.equal(f.pilot.pending, false);
+});
+
+test("planner checkpoints keep stable task fields ahead of per-frame fields", async () => {
+  const f = chatFixture("click 10,10", "inspect", 'done "ok"');
+  f.pilot.env.platform = "darwin";
+  await f.pilot.ask("打开知乎看新闻");
+  assert.equal(f.requests.length, 3);
+  const first = f.requests[0][1].content;
+  const second = f.requests[1][1].content;
+  assert.notEqual(first, second);
+  const keys = Object.keys(JSON.parse(first));
+  assert.ok(
+    keys.indexOf("history") > keys.indexOf("request"),
+    "per-frame history must come after the stable task request",
+  );
+  let shared = 0;
+  while (
+    shared < first.length &&
+    shared < second.length &&
+    first[shared] === second[shared]
+  )
+    shared++;
+  assert.ok(
+    shared > first.indexOf('"history"'),
+    "the checkpoint prefix up to the per-frame history stayed identical",
+  );
+});

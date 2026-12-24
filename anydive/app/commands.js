@@ -1,9 +1,9 @@
 const { quickCommand } = require("./languages");
 const { shortcut } = require("./shortcuts");
 const folders = ["desktop", "downloads", "documents", "pictures", "videos"];
-const { installed, normalize, website } = require("./applications");
+const { installed, normalize, website, known } = require("./applications");
 const chordPattern =
-  "(?:(?:primary|ctrl|alt|shift|meta)\\s*\\+\\s*){0,4}(?:[a-z0-9,./=;'\\\\`\\[\\]-]|space|enter|tab|escape|backspace|delete|home|end|left|right|up|down|pageup|pagedown|f1[0-2]|f[1-9]|volumeup|volumedown|mute)";
+  "(?:(?:primary|ctrl|alt|shift|meta)\\s*\\+\\s*){0,4}(?:[a-z0-9,./=;'\\\\`\\[\\]-]|space|enter|tab|escape|backspace|delete|home|end|left|right|up|down|pageup|pagedown|f1[0-2]|f[1-9]|volumeup|volumedown|mute|brightnessup|brightnessdown)";
 const chordOnly = new RegExp("^" + chordPattern + "$", "i");
 
 const keyAliases = new Map([
@@ -20,6 +20,8 @@ const keyAliases = new Map([
   ["volume down", "volumedown"],
   ["vol down", "volumedown"],
   ["volume mute", "mute"],
+  ["brightness up", "brightnessup"],
+  ["brightness down", "brightnessdown"],
   ["bracketleft", "["],
   ["bracket left", "["],
   ["leftbracket", "["],
@@ -81,6 +83,36 @@ function spoken(input) {
     .replace(/^please,? /, "")
     .replace(/,? please$/, "");
 }
+// Spoken Chinese scroll requests ("往下滑一点", "在这个论文里往上移动一点")
+// rarely match the exact phrase table. Keep short, single-clause scroll
+// instructions local so a small page nudge never becomes a full plan.
+const zhScrollVerb = /(?:滑|划|滾|滚|捲|卷|挪|移)(?:动|動)?/u;
+const zhScrollNegated =
+  /(?:不要|不用|停止|取消|别(?!滑多|划多|滚多|滾多|挪多|移多))/u;
+const zhScrollOther =
+  /(?:打开|点击|点选|选择|搜索|查找|输入|发送|关闭|切换|播放|暂停|复制|粘贴|删除|刷新|返回|点赞|关注|分享|下载|购买|下单|支付|转账|看|读|买|卖|然后|接着|并且|以及|\b(?:click|open|type|press|scroll|switch|close|search|play|pause|send|save|delete|and|then)\b)/iu;
+function chineseScroll(text, language) {
+  if (
+    language !== undefined &&
+    !["auto", "zh", "zh-Hans", "zh-Hant"].includes(language)
+  )
+    return;
+  const value = String(text || "")
+    .trim()
+    .replace(/[。.!！?？]+$/u, "");
+  if (!value || value.length > 32) return;
+  if (/[。.;；,，!！?？]/u.test(value)) return;
+  if (/(?:吗|呢|怎么|为什么|为啥|如何|什么|能不能|可不可以)/u.test(value))
+    return;
+  if (zhScrollNegated.test(value)) return;
+  const down = /(?:往下|向下)/u.test(value);
+  const up = /(?:往上|向上)/u.test(value);
+  if (down === up || !zhScrollVerb.test(value)) return;
+  if (zhScrollOther.test(value)) return;
+  const small =
+    /(?:一点|一點|一些|稍微|小幅|别滑多|别划多|别滚多|别挪多)/u.test(value);
+  return { action: "scroll", dy: (down ? 1 : -1) * (small ? 200 : 600) };
+}
 function local(input, language, platform = process.platform) {
   const literal = /^(type|label) ([\s\S]+)$/i.exec(input.trim());
   if (literal)
@@ -130,6 +162,10 @@ function local(input, language, platform = process.platform) {
     };
   const step = shortcut(text, platform);
   if (step) return step;
+  const localized = quickCommand(input, language);
+  if (localized) return localized;
+  const scroll = chineseScroll(text, language);
+  if (scroll) return scroll;
   const sw =
     /^(?:(?:switch|go|jump|take me|bring me)(?: back)? to|back to) (?:the )?(.+?)(?: app)?$/.exec(
       text,
@@ -145,7 +181,13 @@ function local(input, language, platform = process.platform) {
       // which uses Command+Space Spotlight so localized/alias names resolve
       // the way a person would resolve them. Plain "open" still launches
       // directly through LaunchServices.
-      if (platform === "darwin") return { action: "switch", text: name };
+      if (platform === "darwin") {
+        // Only fast-path real apps (installed or well-known). "切到财经新闻"
+        // is a tab on the page, not an application switch.
+        if (installed.find(name) || known(name))
+          return { action: "switch", text: name };
+        return;
+      }
       if (installed.find(name)) return { action: "open", text: name };
     }
   }

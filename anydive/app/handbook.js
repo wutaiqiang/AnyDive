@@ -140,6 +140,14 @@ const entries = [
     ],
   },
   {
+    match:
+      /开错|点错|错了|不对|误操作|撤销|撤回|返回|退回去|关掉|重新来|wrong|mistake|undo|revert|opened the wrong/iu,
+    tips: [
+      "If you opened the wrong app, page, tab or window by mistake, undo it first: close the extra tab or window (primary+w), go back (primary+[), press esc to dismiss a dialog, or switch back to the intended app (switch NAME). Verify the screen, then resume the original goal.",
+      "Never keep clicking inside the wrong app/page and never claim the goal is complete while the wrong thing is still open. If you cannot tell which view is wrong, call ask_user with the visible app or tab names.",
+    ],
+  },
+  {
     // How a person actually drives a GUI: focus first, read the label, act
     // once, then verify. App-specific entries above take priority.
     match:

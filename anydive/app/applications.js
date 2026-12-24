@@ -119,6 +119,13 @@ function aliasesOf(name) {
   const key = normalize(name);
   return key ? aliases.get(key) || [] : [];
 }
+// True for app names people commonly ask for (localized or alias), even when
+// the app is not installed on this machine. Used to keep "switch to X" from
+// hijacking unrelated page/UI targets such as a news tab called "财经新闻".
+function known(name) {
+  const key = normalize(name);
+  return !!key && aliases.has(key);
+}
 function preferredQuery(name) {
   const key = normalize(name);
   return key ? preferred.get(key) || key : "";
@@ -386,6 +393,7 @@ module.exports = {
   installed,
   normalize,
   aliasesOf,
+  known,
   preferredQuery,
   website,
   refresh,

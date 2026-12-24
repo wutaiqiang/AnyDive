@@ -539,6 +539,15 @@ test("crop requests send only local coordinates and the cropped image", async ()
             body.messages[0].content.indexOf('"x":0'),
         );
         const fields = JSON.parse(body.messages[1].content[0].text);
+        // Goal and find stay ahead of the per-round context so concurrent
+        // crops and successive rounds share a prompt-cache prefix.
+        assert.deepEqual(Object.keys(fields), [
+          "goal",
+          "find",
+          "crop",
+          "cropCount",
+          "context",
+        ]);
         assert.equal(fields.crop, 2);
         assert.equal(fields.cropCount, 4);
         assert(fields.find.includes("first click"));

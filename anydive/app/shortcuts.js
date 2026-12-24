@@ -168,10 +168,20 @@ const volumeDownWords =
   /(?:调小|调低|开小|减小|降低|小一点|小点|小声一点|小声点|decrease\b|turn down\b|quieter\b)/iu;
 const soundWords =
   /(?:音量|声音|外放|喇叭|大声|小声|\bvolume\b|\bsound\b|\baudio\b)/iu;
+const brightnessWords =
+  /(?:亮度|brightness|调亮|调暗|屏幕.{0,4}(?:亮|暗)|screen.{0,8}(?:bright|dim)|\b(?:brighter|dimmer|brighten|dim)\b)/iu;
+const brighterWords =
+  /(?:调亮|调高|提高|增大|加亮|亮一点|亮一些|太暗|有点暗|偏暗|increase\b|raise\b|turn up\b|brighten\b|brighter\b|\bup\b)/iu;
+const dimmerWords =
+  /(?:调暗|调低|降低|减小|暗一点|暗一些|太亮|有点亮|偏亮|decrease\b|lower\b|turn down\b|dimmer\b|\bdim\b|\bdown\b)/iu;
 function systemMedia(text, platform = process.platform) {
   if (typeof text !== "string" || platform === "linux") return null;
   const value = text.trim().replace(/[。.!！?？]+$/u, "");
   if (!value || value.length > 40) return null;
+  if (platform === "darwin" && brightnessWords.test(value)) {
+    if (brighterWords.test(value)) return press("brightnessup");
+    if (dimmerWords.test(value)) return press("brightnessdown");
+  }
   if (/(?:取消静音|解除静音|unmute)/iu.test(value)) return press("mute");
   if (/^(?:请|请把|把|帮我)?(?:音量|声音|外放)?(?:静音|mute)$/iu.test(value))
     return press("mute");

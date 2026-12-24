@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const {
   incomplete,
   nextGoal,
+  classifyInstruction,
   sameSpokenIntent,
   TurnGate,
 } = require("../app/pilot/turn-policy");
@@ -151,4 +152,50 @@ test("a stale fragment is discarded instead of joining a later command", () => {
   assert.equal(gate.accept("把").buffered, true);
   now = 20000;
   assert.deepEqual(gate.accept("打开设置"), { submit: true, text: "打开设置" });
+});
+
+test("a fresh paused goal asks how to handle a new instruction", () => {
+  const base = {
+    goal: "打开小红书搜索咖啡",
+    pending: true,
+    status: "paused",
+    pausedAt: 1000,
+    endedAt: 0,
+    windows: false,
+    resume: false,
+    question: false,
+    answered: false,
+    now: 5000,
+  };
+  const asked = classifyInstruction({ ...base, text: "打开知乎" });
+  assert.equal(asked.operation, "uncertain");
+  assert.equal(asked.ask.options.length, 4);
+  assert.match(asked.ask.question, /打开小红书搜索咖啡/);
+  assert.match(asked.ask.question, /打开知乎/);
+  assert.deepEqual(
+    classifyInstruction({ ...base, text: "改成搜奶茶" }).operation,
+    "modify",
+  );
+  assert.equal(
+    classifyInstruction({ ...base, text: "算了，换个任务" }).operation,
+    "new",
+  );
+  assert.equal(
+    classifyInstruction({ ...base, text: "停一下" }).operation,
+    "interrupt",
+  );
+  assert.equal(classifyInstruction({ ...base, text: "取消" }).operation, "cancel");
+  assert.equal(
+    classifyInstruction({ ...base, resume: true, text: "继续" }).operation,
+    "continue",
+  );
+  assert.equal(
+    classifyInstruction({ ...base, question: true, text: "进度如何" }).operation,
+    "question",
+  );
+  assert.equal(
+    classifyInstruction({ ...base, now: 1000 + 500000, text: "打开知乎" })
+      .operation,
+    "new",
+  );
 });

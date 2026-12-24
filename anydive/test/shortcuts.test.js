@@ -424,3 +424,74 @@ test("Mission Control questions do not execute the gesture", () => {
   assert.equal(local("调度中心怎么用", "zh", "darwin"), undefined);
   assert.equal(local("三指上滑是什么", "zh", "darwin"), undefined);
 });
+
+test("screen brightness commands map to system brightness keys", () => {
+  const { systemMedia } = require("../app/shortcuts");
+  for (const [input, key] of [
+    ["调亮屏幕的亮度", "brightnessup"],
+    ["调高屏幕亮度", "brightnessup"],
+    ["屏幕太暗了", "brightnessup"],
+    ["降低屏幕的亮度", "brightnessdown"],
+    ["把屏幕调暗一点", "brightnessdown"],
+    ["屏幕太亮", "brightnessdown"],
+    ["brightness up", "brightnessup"],
+    ["turn the brightness down", "brightnessdown"],
+  ])
+    assert.deepEqual(
+      systemMedia(input, "darwin"),
+      { action: "press", text: key },
+      input,
+    );
+  assert.deepEqual(local("调亮屏幕的亮度", "zh-Hans", "darwin"), {
+    action: "press",
+    text: "brightnessup",
+  });
+  assert.deepEqual(validate([{ action: "press", text: "Cmd + Brightness Up" }]), [
+    { action: "press", text: "meta+brightnessup" },
+  ]);
+  for (const text of ["brightnessup", "brightnessdown", "meta+brightnessup"])
+    assert.doesNotThrow(() => validate([{ action: "press", text }]), text);
+  assert.equal(systemMedia("调亮屏幕的亮度", "win32"), null);
+  assert.equal(systemMedia("打开亮度设置", "darwin"), null);
+});
+
+test("spoken Chinese scroll phrasing stays local with a bounded step", () => {
+  for (const [input, dy] of [
+    ["网页往下滑一点", 200],
+    ["往下滑一点点别滑多了", 200],
+    ["往下滑动一点点", 200],
+    ["把这个页面往下挪一点", 200],
+    ["向下滑动网页", 600],
+    ["往上滑", -600],
+    ["往上滑页面往上滑", -600],
+    ["在这个论文里往上移动一点吧", -200],
+  ])
+    assert.deepEqual(
+      local(input, "zh-Hans", "darwin"),
+      { action: "scroll", dy },
+      input,
+    );
+  for (const input of [
+    "不要往下滑",
+    "往下滑吗？",
+    "往下滑然后点击",
+    "往下滑 and click",
+    "往下滑以后打开设置",
+  ])
+    assert.equal(local(input, "zh-Hans", "darwin"), undefined, input);
+  assert.equal(local("往下滑一点", "ja", "darwin"), undefined);
+  // Three-finger swipe up stays Mission Control, not a page scroll.
+  assert.deepEqual(local("三指往上滑", "zh-Hans", "darwin"), {
+    action: "press",
+    text: "ctrl+up",
+  });
+});
+
+test("a tab or section name is not mistaken for an app switch", () => {
+  assert.equal(local("切到财经新闻", "zh-Hans", "darwin"), undefined);
+  assert.equal(local("切换到娱乐新闻", "zh-Hans", "darwin"), undefined);
+  assert.deepEqual(local("切换到微信", "zh-Hans", "darwin"), {
+    action: "switch",
+    text: "微信",
+  });
+});

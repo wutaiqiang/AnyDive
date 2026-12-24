@@ -248,6 +248,7 @@ const {
   samples,
   voiceprintSample,
 } = require("./bleed");
+const { MediaDuck } = require("./media-duck");
 const { HarnessBus } = require("./harness/bus");
 const { ScreenDigest } = require("./harness/screen-digest");
 const { ScreenSemantic } = require("./harness/screen-semantic");
@@ -343,6 +344,26 @@ const groundDeadline =
   Number(process.env.ANYDIVE_GROUND_DEADLINE_MS) > 0
     ? Number(process.env.ANYDIVE_GROUND_DEADLINE_MS)
     : BUDGETS.groundMs;
+// A repeated click on an unchanged screen sends the exact same crop requests
+// again. Grounding is deterministic for the same image, goal, command context
+// and grid, so reuse the recent answer instead of paying for another fan-out.
+const groundCache = new Map();
+function groundingKey({ image, goal, commands, fallback, mode, size }) {
+  const hash = require("node:crypto").createHash("sha256");
+  hash.update(
+    JSON.stringify([
+      mode,
+      size,
+      fallback?.x,
+      fallback?.y,
+      String(goal || ""),
+      String(commands || ""),
+    ]),
+  );
+  hash.update("\n");
+  hash.update(String(image || ""));
+  return hash.digest("hex");
+}
 const openingClause = mac ? require("./voice-prefix").openingClause : null;
 const windows = process.platform === "win32";
 const windowsBeta =
@@ -401,6 +422,22 @@ let captions = null,
   systemAudioProbe = { frames: 0, peak: 0, logged: false };
 let systemAudioWatch = null;
 const bleed = new BleedDetector();
+// Lower the system volume while the owner speaks over a video that is playing
+// through the speakers, then restore it when the utterance ends. Headphones
+// keep playback out of the microphone, so the bleed check stays false there.
+const duck = new MediaDuck({
+  press: (key) => {
+    try {
+      driver.press(key);
+    } catch {}
+  },
+  audible: () => {
+    if (speechTurn.speaking || replySpeaking) return false;
+    const state = bleedState();
+    return !!state?.playing && (state.bleed || state.score >= 0.5);
+  },
+  onEvent: (value) => diagnose("duck", { stage: "voice", ...value }),
+});
 const harness = new HarnessBus();
 const screenDigest = new ScreenDigest();
 let screenSemantic = null;
@@ -2536,6 +2573,7 @@ function clearIdleTaskTimer() {
 }
 function stop(message = "", settings = false) {
   driver.endKeyboardWatch?.();
+  duck.restore();
   suspended =
     windows && settings
       ? (live?.pilot?.suspendedTask(true) ?? suspended)
@@ -3636,6 +3674,7 @@ function pilotEnvironment(prepare) {
     options: config.pilot,
     sample,
     harness,
+    diagnose: (event, values) => diagnose(event, values),
     // Keep a hash-keyed snapshot of each captured screen. Warm/idle captures
     // also run OCR in the background so a fast path can match labels without
     // paying a fresh capture and model round trip.
@@ -4001,6 +4040,30 @@ function connect(preparedKey) {
                     { request: fetch },
                   );
                   const imageSize = [size.width, size.height];
+                  const cacheKey = groundingKey({
+                    image,
+                    goal: input.goal,
+                    commands: input.commands,
+                    fallback: input.fallback,
+                    mode,
+                    size: imageSize,
+                  });
+                  const cached = groundCache.get(cacheKey);
+                  if (cached && performance.now() - cached.at < 15000) {
+                    groundCache.delete(cacheKey);
+                    groundCache.set(cacheKey, cached);
+                    return cached.result;
+                  }
+                  const remember = (value) => {
+                    if (!value) return value;
+                    groundCache.set(cacheKey, {
+                      at: performance.now(),
+                      result: value,
+                    });
+                    while (groundCache.size > 4)
+                      groundCache.delete(groundCache.keys().next().value);
+                    return value;
+                  };
                   if (mode === "refine" && !groundGrid) {
                     const refined = await groundRefine({
                       ...input,
@@ -4009,7 +4072,7 @@ function connect(preparedKey) {
                       ask,
                       timeoutMs: groundDeadline,
                     });
-                    return refined ? { ...refined, imageSize } : null;
+                    return remember(refined ? { ...refined, imageSize } : null);
                   }
                   const grid = groundGrid
                     ? { columns: groundGrid, rows: groundGrid }
@@ -4026,13 +4089,15 @@ function connect(preparedKey) {
                     crop,
                     ask,
                   });
-                  return result
-                    ? {
-                        ...result,
-                        grid: [grid.columns, grid.rows],
-                        imageSize,
-                      }
-                    : null;
+                  return remember(
+                    result
+                      ? {
+                          ...result,
+                          grid: [grid.columns, grid.rows],
+                          imageSize,
+                        }
+                      : null,
+                  );
                 },
               }),
             ...(mode === "deepseek" && {
@@ -5005,6 +5070,9 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         if (first) {
           ownerGate().clear();
           speechTurn.begin();
+          // Lower speaker playback while the owner talks over it so the
+          // microphone hears the command; restored when the utterance ends.
+          void duck.maybeDuck();
           if (
             speechTurn.speaking &&
             !playback.blocksMicrophone &&
@@ -5027,6 +5095,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         if (!busy) status(tr("Listening to you…"));
       },
       clear() {
+        duck.restore();
         cancelBargeIn();
         client.pilot?.abortPreview();
         speechTurn.stop();
@@ -5036,6 +5105,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       },
       status(message) {
         if (client === live && speechTurn.candidate && !dictation?.group) {
+          duck.restore();
           speechTurn.candidate = null;
           ui("caption", { text: "", final: false });
           return;
@@ -5043,6 +5113,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         if (client === live && !busy && !speechTurn.candidate) {
           client.pilot?.abortPreview();
           if (!dictation?.group) {
+            duck.restore();
             client.pilot?.clearSpeechFrame();
             ui("caption", { text: "", final: false });
           }
@@ -5089,6 +5160,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         ui("level", p);
       },
       caption(text) {
+        duck.touch();
         if (audioCaptions?.echo(text)) return;
         ownerGate().start();
         // A known different speaker must not stop the spoken reply or show
@@ -5115,6 +5187,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       },
       async final(text, metrics, earlyResult) {
         if (client !== live || !voice) return;
+        duck.restore();
         cancelBargeIn();
         // The computer's own audio (a video, music, another voice) may reach
         // the microphone and be recognized again. A transcript that repeats
@@ -5538,9 +5611,13 @@ async function submit(input, voiceMetrics, earlyResult) {
     }
     input = "resume";
   }
+  // Local commands (shortcuts, Mission Control, scroll, open/switch) must
+  // still fast-path while vision is on. Only Windows visual tasks keep the
+  // planner in charge of navigation.
+  const local =
+    (!visual || mac) && shortcuts.match(input, config.language);
   const step =
-    (!visual && shortcuts.match(input, config.language)) ||
-    (visual && systemMedia(input, process.platform));
+    local || (visual && systemMedia(input, process.platform)) || null;
   const target = !visual && !step && pointTarget(input, config.language);
   diagnose("task", {
     stage: "model",
@@ -5599,6 +5676,16 @@ async function submit(input, voiceMetrics, earlyResult) {
       const result = await act([step], true);
       if (token === epoch) {
         if (!previewing()) shortcuts.completed(step);
+        diagnose("task", {
+          stage: "model",
+          state: "completed",
+          provider: provider(),
+          visual,
+          preview: previewing(),
+          fastPath: "shortcut",
+          replyKind: "result",
+          durationMs: Math.round(performance.now() - submitted),
+        });
         finish(result || tr("Done"));
       }
     } else {
@@ -5671,6 +5758,7 @@ function windowFor(file, options) {
   return win;
 }
 function cleanup() {
+  duck.restore();
   questions.cancel();
   speechTurn.clear();
   voiceTurnGate.reset();

@@ -342,6 +342,7 @@ const events = new Set([
   "voice-bleed",
   "voice-echo",
   "voiceprint",
+  "duck",
   "caption",
   "system-audio",
   "web",
@@ -354,6 +355,7 @@ const events = new Set([
   "action",
   "planner",
   "switch",
+  "goal",
   "diagnostic-auth",
   "ui",
 ]);
@@ -588,6 +590,22 @@ function fields(value = {}, event = "") {
       const text = boundedText(value[key], limit);
       if (text) out[key] = text;
     }
+  }
+  if (event === "goal") {
+    for (const [key, limit] of [
+      ["operation", 16],
+      ["status", 16],
+    ]) {
+      const text = boundedText(value[key], limit);
+      if (text) out[key] = text;
+    }
+    if (
+      Number.isSafeInteger(value.revision) &&
+      value.revision >= 0 &&
+      value.revision <= 1e6
+    )
+      out.goalRevision = value.revision;
+    if (typeof value.uncertain === "boolean") out.uncertain = value.uncertain;
   }
   if (event === "voiceprint") {
     if (typeof value.owner === "boolean") out.owner = value.owner;

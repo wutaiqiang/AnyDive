@@ -303,6 +303,25 @@ class Conversation {
     if (!this.turns.length) return;
     const previousTurns = select(this.turns, query);
     const result = { previousTurns };
+    // Prior turns and older notes change only when a turn completes. The
+    // short-lived working context (receipt, references, last seen) is added
+    // last so provider prompt caches can reuse the leading prefix across the
+    // rounds of one task.
+    if (this.notes.length) result.earlierNotes = this.notes;
+    if (this.pending.length) result.earlierExcerpts = this.pending.slice(-5);
+    if (display != null) {
+      const hints = this.experience.filter(
+        (item) =>
+          item.display === display &&
+          query.toLowerCase().includes(item.app.toLowerCase()),
+      );
+      if (hints.length)
+        result.visualHints = hints.map(({ app, region, hits }) => ({
+          app,
+          region,
+          hits,
+        }));
+    }
     const prior = this.turns.at(-1);
     if (!["cancelled", "preview"].includes(prior.status)) {
       const screen = this.lastScreen;
@@ -323,21 +342,6 @@ class Conversation {
             lastSeen: { app: screen.app, secondsAgo: Math.floor(age / 1000) },
           }),
       };
-    }
-    if (this.notes.length) result.earlierNotes = this.notes;
-    if (this.pending.length) result.earlierExcerpts = this.pending.slice(-5);
-    if (display != null) {
-      const hints = this.experience.filter(
-        (item) =>
-          item.display === display &&
-          query.toLowerCase().includes(item.app.toLowerCase()),
-      );
-      if (hints.length)
-        result.visualHints = hints.map(({ app, region, hits }) => ({
-          app,
-          region,
-          hits,
-        }));
     }
     while (size(result) > 16000 && result.earlierExcerpts?.length)
       result.earlierExcerpts.shift();
