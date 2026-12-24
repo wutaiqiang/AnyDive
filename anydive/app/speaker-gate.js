@@ -48,6 +48,32 @@ const UNKNOWN = (reason = "idle") => ({
   reason,
 });
 
+// Return the part of the ring buffer that actually contains sound. The
+// window (2.5 s) usually has silence before the utterance begins, and
+// averaging embeddings over silence drags a short command's score down.
+function voiced(pcm, rate, floor) {
+  const frame = Math.max(1, Math.round(rate * 0.02));
+  let first = -1,
+    last = -1;
+  for (let i = 0; i + frame <= pcm.length; i += frame) {
+    let sum = 0;
+    for (let j = 0; j < frame; j++) {
+      const value = pcm[i + j];
+      sum += value * value;
+    }
+    if (Math.sqrt(sum / frame) >= floor) {
+      if (first < 0) first = i;
+      last = i + frame;
+    }
+  }
+  if (first < 0) return pcm;
+  const pad = Math.round(rate * 0.08);
+  return pcm.subarray(
+    Math.max(0, first - pad),
+    Math.min(pcm.length, last + pad),
+  );
+}
+
 class SpeakerGate {
   constructor({
     model,
@@ -57,7 +83,7 @@ class SpeakerGate {
     minSec = 0.9,
     threshold = Number(process.env.ANYDIVE_VOICEPRINT_THRESHOLD) ||
       DEFAULT_THRESHOLD,
-    shortThreshold = 0.2,
+    shortThreshold = 0.15,
     minRms = MIN_RMS,
     clock = () => performance.now(),
     cooldownMs = 400,
@@ -151,11 +177,13 @@ class SpeakerGate {
     if (typeof this.model?.embedWindowed !== "function")
       return UNKNOWN("unavailable");
     try {
-      const embedding = await this.model.embedWindowed(pcm, this.sampleRate);
+      const active = voiced(pcm, this.sampleRate, this.minRms);
+      const input = active.length >= this.sampleRate * 0.5 ? active : pcm;
+      const embedding = await this.model.embedWindowed(input, this.sampleRate);
       const score = cosine(embedding, template);
       // A one-second command gives a noisier embedding; require a clearly
       // different voice before rejecting the owner on short audio.
-      const seconds = pcm.length / this.sampleRate;
+      const seconds = input.length / this.sampleRate;
       const threshold =
         seconds < 1.5
           ? Math.max(this.shortThreshold, this.threshold - 0.15)

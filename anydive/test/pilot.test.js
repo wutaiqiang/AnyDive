@@ -131,6 +131,59 @@ test("scroll with a pointer position moves there first instead of failing the ba
     { action: "scroll", dy: -25, dx: 10 },
   ]);
 });
+test("legacy app placeholders and coordinate forms parse without retrying", () => {
+  assert.deepEqual(parse("switch APP 微信"), [
+    { action: "switch", text: "微信" },
+  ]);
+  assert.deepEqual(parse("open app 小红书"), [
+    { action: "open", text: "小红书" },
+  ]);
+  assert.deepEqual(parse("scroll 329,477,-3"), [
+    { action: "move", x: 329, y: 477 },
+    { action: "scroll", dy: -3, dx: 0 },
+  ]);
+  assert.deepEqual(parse("scroll 520,730,482"), [
+    { action: "move", x: 520, y: 730 },
+    { action: "scroll", dy: 482, dx: 0 },
+  ]);
+  assert.deepEqual(parse("move 525,681,fast"), [
+    { action: "move", x: 525, y: 681, speed: "fast" },
+  ]);
+  assert.deepEqual(parse("drag 92,753 132,753"), [
+    { action: "move", x: 92, y: 753 },
+    { action: "drag", x: 132, y: 753, speed: undefined },
+  ]);
+  assert.deepEqual(parse('press "space"'), [
+    { action: "press", text: "space" },
+  ]);
+  assert.throws(
+    () => parse("inspect 1000,120,200,80"),
+    (error) => /0\.\.1000/.test(error.hint),
+  );
+});
+test("a failed app switch is returned to the model instead of ending the task", async () => {
+  const f = setup([batch(1, "switch APP 微信"), batch(2, 'done "opened"')]);
+  f.pilot.env.platform = "darwin";
+  f.ctx.switchApp = async () => {
+    throw Error("Could not open Spotlight.");
+  };
+  await f.pilot.ask("切换到微信");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.messages, ["opened"]);
+  const result = JSON.parse(f.requests[1][0][0].output);
+  assert.match(result.error, /Could not open Spotlight/);
+  assert.equal(result.completed, 0);
+});
+test("a filler utterance keeps the running goal and its progress", async () => {
+  const f = setup([batch(1, 'done "ok"')]);
+  f.pilot.env.platform = "darwin";
+  f.pilot.pending = true;
+  f.pilot.goal = "整理页面";
+  f.pilot.progress = 2;
+  await f.pilot.ask("然后");
+  assert.equal(f.pilot.goal, "整理页面");
+  assert.equal(checkpointContext(f.requests[0][1]).request, "整理页面");
+});
 test("open_url opens an http site without touching the pointer", async () => {
   const ctx = env();
   const calls = [];

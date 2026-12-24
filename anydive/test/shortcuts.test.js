@@ -357,6 +357,24 @@ test("volume commands use native media keys", () => {
     assert.doesNotThrow(() => validate([{ action: "press", text }]), text);
 });
 
+test("spoken volume requests map to media keys inside longer sentences", () => {
+  const { systemMedia } = require("../app/shortcuts");
+  for (const [input, key] of [
+    ["把这个视频的外放声音调大现在是静音", "volumeup"],
+    ["把声音调小一点", "volumedown"],
+    ["取消静音", "mute"],
+    ["把声音关掉", "mute"],
+    ["大声一点", "volumeup"],
+  ])
+    assert.deepEqual(
+      systemMedia(input, "darwin"),
+      { action: "press", text: key },
+      input,
+    );
+  assert.equal(systemMedia("打开设置", "darwin"), null);
+  assert.equal(systemMedia("调大音量", "linux"), null);
+});
+
 test("system, window and editing shortcuts work in English and Chinese", () => {
   for (const [input, platform, expected] of [
     ["copy", "darwin", "primary+c"],

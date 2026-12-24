@@ -157,6 +157,26 @@ test("spotlight does not type when search does not open", async () => {
   );
   assert.deepEqual(calls, [["press", "meta+space"]]);
 });
+test("spotlight accepts an accessibility probe when frontmost does not change", async () => {
+  const calls = [];
+  await spotlight("微信", {
+    driver: {
+      press: async (chord) => calls.push(["press", chord]),
+      type: async (text) => calls.push(["type", text]),
+    },
+    frontmost: () => 10,
+    probe: () => true,
+    delay: async (ms) => calls.push(["delay", ms]),
+  });
+  assert.deepEqual(
+    calls.filter(([kind]) => kind !== "delay"),
+    [
+      ["press", "meta+space"],
+      ["type", "微信"],
+      ["press", "enter"],
+    ],
+  );
+});
 test("documents have unique generated names and verified literal content", async (t) => {
   const dir = await temp(t),
     text = "../" + randomUUID() + "\n多行";

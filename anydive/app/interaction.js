@@ -68,6 +68,19 @@ function actionRequest(text) {
 function describesAction(text) {
   return typeof text === "string" && actionVerbs.test(text);
 }
+// Pure interjections and filler fragments ("嗯", "OK", "然后", "而且"). They
+// carry no instruction: they must not abort a running task, replace the goal
+// or be appended as a "User update".
+const fillerPattern =
+  /^(?:嗯+|嗯哼|啊+|哦+|噢+|呃+|额+|唉+|哎+|好的?|好吧|行|可以|对|对对|是|是的|没错|ok|okay|然后|而且|并且|就是|接着|还有|另外|你看)$/iu;
+function filler(text) {
+  if (typeof text !== "string") return false;
+  const value = text
+    .trim()
+    .replace(/[。.!！?？,，、~～…]+$/gu, "")
+    .trim();
+  return !!value && fillerPattern.test(value);
+}
 function resume(text) {
   return (
     typeof text === "string" &&
@@ -207,6 +220,7 @@ module.exports = {
   readOnly,
   actionRequest,
   describesAction,
+  filler,
   resume,
   replyKind,
   spokenReply,

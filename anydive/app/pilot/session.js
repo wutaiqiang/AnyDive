@@ -247,12 +247,16 @@ const actionLike =
   /(?:打开|进入|点击|双击|点一下|点开|搜索|查找|筛选|排序|关闭|保存|发送|发给|发送给|转发|转发给|转发到|分享给|分享到|转给|删除|输入|滚动|切换|返回|刷新|open\b|go to\b|click\b|search\b|find\b|sort\b|filter\b|close\b|save\b|send\b|share\b|forward\b|delete\b|type\b|scroll\b|switch\b)/iu;
 const clarificationPrefix =
   /^(?:不对|不是|我是说|我说的是|意思是|准确地说|更正|纠正|只要|只说|只讲|只看|简短|再短|详细|具体|换成|改成|换用|用中文|用英文|英文|中文|总结|概括|解释|说明|补充|还有|另外|其实|就是|actually\b|i mean\b|instead\b)/iu;
-function supplement(text) {
-  const value = String(text)
+function cleanUtterance(text) {
+  return String(text)
     .trim()
     .replace(/[.。!！?？]+$/u, "")
     .trim();
+}
+function supplement(text) {
+  const value = cleanUtterance(text);
   if (!value) return false;
+  if (interaction.filler(value)) return false;
   if (supplementPrefix.test(value)) return true;
   // A separate instruction replaces the goal instead of rewriting it.
   if (interaction.actionRequest(value)) return false;
@@ -261,11 +265,9 @@ function supplement(text) {
 // After a finished task only an explicit continuation or a reference to the
 // previous context reuses it. A short standalone command starts fresh.
 function continuation(text) {
-  const value = String(text)
-    .trim()
-    .replace(/[.。!！?？]+$/u, "")
-    .trim();
+  const value = cleanUtterance(text);
   if (!value) return false;
+  if (interaction.filler(value)) return false;
   if (supplementPrefix.test(value)) return true;
   if (interaction.actionRequest(value)) return false;
   return (
@@ -276,11 +278,9 @@ function continuation(text) {
 // While a task is paused or running, only an explicit correction or a very
 // short addition is merged into it. Other commands start a fresh goal.
 function correction(text) {
-  const value = String(text)
-    .trim()
-    .replace(/[.。!！?？]+$/u, "")
-    .trim();
+  const value = cleanUtterance(text);
   if (!value) return false;
+  if (interaction.filler(value)) return false;
   if (supplementPrefix.test(value)) return true;
   if (interaction.actionRequest(value)) return false;
   if (supplementaryReference.test(value)) return value.length <= 24;
@@ -308,11 +308,24 @@ function contradicts(goal, text) {
 const maxGoalUpdates = 3;
 function mergeGoal(goal, text) {
   const [original, ...prior] = String(goal).split("\nUser update: ");
+  if (prior.some((value) => value.trim() === String(text).trim())) return goal;
   const updates = [...prior, text].slice(-maxGoalUpdates);
   return excerpt(
     [original, ...updates.map((value) => "User update: " + value)].join("\n"),
     12000,
   );
+}
+// The same words inside the current goal add nothing ("微信" after already
+// asking to send something in WeChat).
+function redundant(goal, text) {
+  const compact = (value) =>
+    String(value || "")
+      .normalize("NFKC")
+      .toLowerCase()
+      .replace(/[\s\p{P}\p{S}]+/gu, "");
+  const current = compact(goal);
+  const next = compact(text);
+  return !!next && current.includes(next);
 }
 // A quick addition or correction keeps the previous goal; a separate
 // instruction replaces it instead of piling up "User update" lines.
@@ -326,6 +339,15 @@ function nextGoal({
   answered,
   text,
 }) {
+  // Fillers ("嗯", "OK", "然后") and words already in the goal change
+  // nothing. They must not replace the running goal or reset progress.
+  if (
+    goal &&
+    !resume &&
+    !question &&
+    (interaction.filler(text) || redundant(goal, text))
+  )
+    return { merging: false, ignored: true, redirected: false, goal };
   const followUp =
     !windows &&
     !pending &&
@@ -338,8 +360,23 @@ function nextGoal({
     !!goal &&
     ((pending && (windows || (correction(text) && !contradicts(goal, text)))) ||
       followUp);
+  // While a task runs, a very short fragment without any action verb
+  // ("要住", "在网上") is noise from the microphone, not a replacement goal.
+  const fragment =
+    !!goal &&
+    pending &&
+    !resume &&
+    !question &&
+    !merging &&
+    cleanUtterance(text).length <= 4 &&
+    !actionLike.test(text) &&
+    !interaction.actionRequest(text) &&
+    !supplementaryReference.test(text);
+  if (fragment)
+    return { merging: false, ignored: true, redirected: false, goal };
   return {
     merging,
+    ignored: false,
     redirected: pending && !resume && (windows || !merging),
     goal: resume || question ? goal : merging ? mergeGoal(goal, text) : text,
   };
@@ -1245,7 +1282,7 @@ class Pilot {
         this.sequence,
       );
     else if (!resume && !question) this.goal = planned.goal;
-    if (env.visualSession && !question) {
+    if (env.visualSession && !question && !planned.ignored) {
       if (!wasPending || !this.session) {
         this.session = new VisualSession(this.goal);
         this.seen = new Set();
@@ -1269,7 +1306,7 @@ class Pilot {
       }
       this.goal = this.session.goal();
     }
-    if (!resume && !question) {
+    if (!resume && !question && !planned.ignored) {
       if (merging && priorGoal) {
         if (!this.workingMemory.original) this.workingMemory.start(priorGoal);
         this.workingMemory.updateGoal(text);
@@ -2331,7 +2368,7 @@ class Pilot {
               : "") +
             " Reissue the corrected desktop batch using only the documented syntax. Do not repeat completed actions." +
             (/scroll|滚动/i.test(rejected)
-              ? " Use scroll DY with a signed integer. For example, scroll -500 moves down."
+              ? " Use scroll DY[,DX] with signed integers (positive up, negative down), or scroll X,Y,DY to move the pointer first. For example, scroll -500 moves down."
               : "") +
             (corrections > 1 ? " Simplify to a single valid command." : "");
           output = {
@@ -2578,14 +2615,16 @@ class Pilot {
             receipt,
           );
           combined.throwIfAborted();
-          loop?.commit?.();
+          if (!receipt.error) loop?.commit?.();
           taskRounds += 1;
-          taskActions += steps.filter(sendsInput).length;
-          if (last.action === "display") {
+          taskActions += steps
+            .slice(0, receipt.completed)
+            .filter(sendsInput).length;
+          if (!receipt.error && last.action === "display") {
             cap.select(last.index);
             this.screen = last.index;
           }
-          if (last.action === "inspect") region = last;
+          if (!receipt.error && last.action === "inspect") region = last;
           cap.fence();
           if (env.firstWindow && steps.some(sendsInput))
             guardedBatch = env.firstWindow;
@@ -2598,7 +2637,12 @@ class Pilot {
             task.complete(receipt, steps, view);
             if (task.cycles >= 2) region = null;
           }
-          trace("executed");
+          // A recoverable action error (for example an app that could not be
+          // opened) is returned to the model as a tool result instead of
+          // aborting the whole task. Log it as a replan so diagnostics show
+          // which step stopped the batch.
+          if (receipt.error) trace("replan", Error(receipt.error));
+          else trace("executed");
         } catch (error) {
           // A takeover can arrive during the final settle even when the
           // entire batch was already dispatched. Its effect remains unknown.

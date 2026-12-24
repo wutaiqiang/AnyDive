@@ -142,6 +142,29 @@ const press = (text) => ({ action: "press", text });
 function platformKey(value, platform) {
   return Array.isArray(value) ? value[platform === "darwin" ? 0 : 1] : value;
 }
+// System volume keys are global and safe to apply even while the model sees
+// the screen. Match loose spoken phrasing such as
+// "把这个视频的外放声音调大现在是静音": the verb decides, not the trailing
+// state description.
+const volumeUpWords =
+  /(?:调大|调高|开大|加大|增大|大一点|大点|大声一点|大声点|increase\b|turn up\b|louder\b)/iu;
+const volumeDownWords =
+  /(?:调小|调低|开小|减小|降低|小一点|小点|小声一点|小声点|decrease\b|turn down\b|quieter\b)/iu;
+const soundWords =
+  /(?:音量|声音|外放|喇叭|大声|小声|\bvolume\b|\bsound\b|\baudio\b)/iu;
+function systemMedia(text, platform = process.platform) {
+  if (typeof text !== "string" || platform === "linux") return null;
+  const value = text.trim().replace(/[。.!！?？]+$/u, "");
+  if (!value || value.length > 40) return null;
+  if (/(?:取消静音|解除静音|unmute)/iu.test(value)) return press("mute");
+  if (/^(?:请|请把|把|帮我)?(?:音量|声音|外放)?(?:静音|mute)$/iu.test(value))
+    return press("mute");
+  if (!soundWords.test(value)) return null;
+  if (volumeUpWords.test(value)) return press("volumeup");
+  if (volumeDownWords.test(value)) return press("volumedown");
+  if (/(?:静音|mute|关掉|关闭)/iu.test(value)) return press("mute");
+  return null;
+}
 function shortcut(text, platform) {
   if (Object.hasOwn(navigation, text))
     return press(navigation[text][platform === "darwin" ? 0 : 1]);
@@ -153,28 +176,8 @@ function shortcut(text, platform) {
     return press(platformKey(zhSystem[clean], platform));
   if (platform !== "linux") {
     if (Object.hasOwn(media, text)) return press(media[text]);
-    const suffix = "[。.!！?？]?$";
-    if (
-      new RegExp(
-        "^(?:请|请把|把|帮我)?(?:音量|声音|外放)?(?:调大|调高|开大|增大|加大|大一点|大点|大声一点|大声点)(?:音量|声音|外放)?(?:一点|一些|点)?" +
-          suffix,
-      ).test(text)
-    )
-      return press("volumeup");
-    if (
-      new RegExp(
-        "^(?:请|请把|把|帮我)?(?:音量|声音|外放)?(?:调小|调低|开小|减小|降低|小一点|小点|小声一点|小声点)(?:音量|声音|外放)?(?:一点|一些|点)?" +
-          suffix,
-      ).test(text)
-    )
-      return press("volumedown");
-    if (
-      new RegExp(
-        "^(?:请|请把|把|帮我)?(?:音量|声音|外放)?(?:静音|关掉|关闭)(?:音量|声音|外放)?" +
-          suffix,
-      ).test(text)
-    )
-      return press("mute");
+    const mediaKey = systemMedia(text, platform);
+    if (mediaKey) return mediaKey;
   }
   const relative =
     /^(?:go|switch) to (?:the )?((?:next|previous|last) tab)$/.exec(text);
@@ -205,4 +208,4 @@ function shortcut(text, platform) {
   if (/^(?:take a |copy a )?screenshot$/.test(text))
     return { action: "copy_region", x: 0, y: 0, w: 1000, h: 1000 };
 }
-module.exports = { shortcut };
+module.exports = { shortcut, systemMedia };

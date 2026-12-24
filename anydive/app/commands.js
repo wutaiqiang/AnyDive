@@ -49,9 +49,11 @@ const keyAliases = new Map([
   ["→", "right"],
 ]);
 function normalizeChord(value) {
+  if (typeof value !== "string") return;
   if (/[\p{Cc}\p{Cf}]/u.test(value)) return;
   const chord = value
     .trim()
+    .replace(/^"(.*)"$/u, "$1")
     .toLowerCase()
     .replace(/([⌘⇧⌥⌃])(?=[^+\s])/gu, "$1+")
     .split("+")

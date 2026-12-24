@@ -1,3 +1,4 @@
+const { filler } = require("./interaction");
 // A VAD onset during playback is only a candidate interruption. Do not
 // execute a prefix, pause a pending question or stop TTS on an echo.
 const normalized = (text) =>
@@ -105,6 +106,8 @@ class SpeechTurn {
     const candidate = this.candidate;
     if (!candidate) return true;
     if (echo(text, candidate.reply)) return false;
+    // A filler word is not an interruption of the spoken reply.
+    if (filler(text)) return false;
     // Ignore an unstable first syllable. A final answer can still be one word.
     if (normalized(text).length >= 2) this.stop();
     return true;

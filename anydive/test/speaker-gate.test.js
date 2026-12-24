@@ -108,3 +108,23 @@ test("short clips need a clearly different voice before rejecting the owner", as
   const longer = await gate.verdict();
   assert.equal(longer.owner, false);
 });
+
+test("short commands are embedded from their voiced region, not the silence around them", async () => {
+  const seen = [];
+  const gate = new SpeakerGate({
+    model: {
+      embedWindowed: async (samples) => {
+        seen.push(samples.length);
+        return new Float32Array([1, 0]);
+      },
+    },
+    template: () => [1, 0],
+  });
+  gate.push(new Float32Array(24000 * 1.6));
+  gate.push(loud(0.8));
+  const verdict = await gate.verdict();
+  assert.equal(verdict.owner, true);
+  assert.equal(seen.length, 1);
+  assert.ok(seen[0] >= 24000 * 0.8);
+  assert.ok(seen[0] < 24000 * 1.5, `embedded ${seen[0]} samples`);
+});

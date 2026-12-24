@@ -103,16 +103,68 @@ function macApps() {
   const pid = selector("processIdentifier");
   const running = selector("runningApplicationWithProcessIdentifier:");
   const bundle = selector("bundleURL");
+  const bundleId = selector("bundleIdentifier");
   const path = selector("fileSystemRepresentation");
   const runningApp = (target) => {
     const cls = getClass("NSRunningApplication");
     return cls && target > 0 ? byPid(cls, running, target) : null;
   };
+  // Spotlight is a panel and does not reliably become
+  // NSWorkspace.frontmostApplication. Ask the accessibility system which
+  // application holds keyboard focus instead.
+  let ax;
+  function focusedPid() {
+    try {
+      ax ??= (() => {
+        const lib = ffi.load(
+          "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices",
+        );
+        const makeString = lib.func(
+          "void *CFStringCreateWithCString(void *, const char *, uint32_t)",
+        );
+        return {
+          systemWide: lib.func("void *AXUIElementCreateSystemWide(void)"),
+          copy: lib.func(
+            "int AXUIElementCopyAttributeValue(void *, void *, _Out_ void **)",
+          ),
+          getPid: lib.func("int AXUIElementGetPid(void *, _Out_ int *)"),
+          release: lib.func("void CFRelease(void *)"),
+          focused: makeString(null, "AXFocusedApplication", 0x08000100),
+        };
+      })();
+      const system = ax.systemWide();
+      if (!system) return 0;
+      const out = [null];
+      const rc = ax.copy(system, ax.focused, out);
+      ax.release(system);
+      let value = 0;
+      if (rc === 0 && out[0]) {
+        const box = [0];
+        if (ax.getPid(out[0], box) === 0) value = box[0];
+        ax.release(out[0]);
+      }
+      return value;
+    } catch {
+      return 0;
+    }
+  }
   return {
     frontmostPid() {
       const app = workspace && object(workspace, front);
       const target = app && integer(app, pid);
       return target > 0 ? target : 0;
+    },
+    spotlightFocused() {
+      const target = focusedPid();
+      if (!(target > 0) || target === process.pid) return false;
+      try {
+        const app = runningApp(target);
+        if (!app) return false;
+        const id = string(app, bundleId);
+        return typeof id === "string" && /spotlight/i.test(id);
+      } catch {
+        return false;
+      }
     },
     activate(target) {
       if (!(target > 0) || target === process.pid) return false;
@@ -216,6 +268,7 @@ function quartz() {
         ? emit(wheel(null, 0, 2, -dy, "int", -dx))
         : emit(wheel(null, 0, 1, -dy)),
     active: () => apps.frontmostPid(),
+    spotlightFocused: () => apps.spotlightFocused(),
     focus: (target) => apps.activate(target),
     bundlePath: (target) => apps.bundlePath(target),
     escapeTarget: foregroundProcess(),

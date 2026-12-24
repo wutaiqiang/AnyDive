@@ -306,14 +306,41 @@ async function activatePath(appPath) {
   await run("/usr/bin/open", ["-a", appPath], { timeout: 5000 });
   return true;
 }
+// LaunchServices resolves an app name (including localized display names)
+// without showing the Spotlight user interface. Try the spoken name first,
+// then its known aliases so "微信" can still land on an app bundle named
+// "WeChat". Returns the candidate that opened, or "" when none matched.
+async function launchByName(name) {
+  if (process.platform !== "darwin") return "";
+  const raw = String(name || "").trim();
+  if (!raw) return "";
+  const seen = new Set();
+  const candidates = [];
+  for (const candidate of [raw, preferredQuery(raw), ...aliasesOf(raw)]) {
+    const value = String(candidate || "").trim();
+    if (!value || seen.has(value.toLowerCase())) continue;
+    seen.add(value.toLowerCase());
+    candidates.push(value);
+  }
+  for (const candidate of candidates) {
+    try {
+      await run("/usr/bin/open", ["-a", candidate], { timeout: 8000 });
+      return candidate;
+    } catch {}
+  }
+  return "";
+}
 // Opens system search (Cmd+Space on macOS), types the app name and confirms
 // the top result. frontmost() reports the frontmost application id so we can
-// avoid typing into the previous app if search did not open.
+// avoid typing into the previous app if search did not open. Spotlight is a
+// panel and does not always become NSWorkspace.frontmostApplication, so
+// callers can also pass probe() to check the focused AX application.
 async function spotlight(
   query,
   {
     driver,
     frontmost,
+    probe,
     delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   } = {},
 ) {
@@ -322,14 +349,17 @@ async function spotlight(
   if (!driver) throw Error("Application switching unavailable.");
   const before = frontmost ? frontmost() : 0;
   await driver.press("meta+space");
-  if (frontmost) {
+  if (frontmost || probe) {
     let focused = false;
     for (let attempt = 0; attempt < 12 && !focused; attempt++) {
       await delay(60);
-      const current = frontmost();
-      focused = !!current && current !== before;
+      focused = !!(probe?.() || (frontmost && frontmost() !== before));
     }
-    if (!focused) throw Error("Could not open Spotlight.");
+    if (!focused) {
+      const error = Error("Could not open Spotlight.");
+      error.code = "SPOTLIGHT_UNAVAILABLE";
+      throw error;
+    }
     await delay(120);
   } else await delay(380);
   await driver.type(name);
@@ -346,6 +376,7 @@ module.exports = {
   refresh,
   launch,
   activatePath,
+  launchByName,
   discover,
   spotlight,
 };

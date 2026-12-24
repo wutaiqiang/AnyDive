@@ -71,6 +71,7 @@ const {
   refresh,
   launch,
   activatePath,
+  launchByName,
   spotlight,
   website,
 } = require("./applications");
@@ -90,6 +91,7 @@ const { redact } = require("./freefall/redact");
 const { thumbnail, ChangeGate } = require("./freefall/change");
 const sample = (frame) => thumbnail(nativeImage, frame);
 const { LocalCommands, folders } = require("./commands");
+const { systemMedia } = require("./shortcuts");
 const {
   DeepSeek,
   DeepSeekVision,
@@ -264,6 +266,7 @@ const {
   spokenReply,
   speechCommand,
   captionCommand,
+  filler,
 } = require("./interaction");
 const { key: textKey, similarity } = require("./text-match");
 let journal, conversation;
@@ -2643,16 +2646,23 @@ async function spotlightProgram(name) {
   if (!mac) throw Error("Unsupported app");
   if (!systemPreferences.isTrustedAccessibilityClient(false))
     throw Error("Allow Accessibility in Settings to control apps.");
-  await spotlight(name, { driver, frontmost: spotlightFrontmost });
+  await spotlight(name, {
+    driver,
+    frontmost: spotlightFrontmost,
+    probe: () => driver.spotlightFocused?.() === true,
+  });
 }
 // After launching or switching, wait until an external app actually owns the
-// keyboard before the next batch sends keys.
-async function awaitFrontmost(ms = 700) {
+// keyboard before the next batch sends keys. When `from` is supplied, also
+// wait for it to stop being frontmost: returning as soon as any external app
+// was active let keys fire against the app we were leaving.
+async function awaitFrontmost(ms = 700, from = 0) {
   if (!mac) return true;
   const end = performance.now() + ms;
   do {
     const active = driver.active?.();
-    if (active && active !== process.pid) return true;
+    if (active && active !== process.pid && (!from || active !== from))
+      return true;
     await delay(30);
   } while (performance.now() < end);
   const active = driver.active?.();
@@ -2661,18 +2671,45 @@ async function awaitFrontmost(ms = 700) {
 async function switchProgram(name) {
   const folder = name.replace(/ folder$/, "");
   if (folders.includes(folder)) return openProgram(folder);
+  const before = driver.active?.() || 0;
   const entry = installed.find(name);
   if (entry?.path) {
+    if (before && driver.bundlePath?.(before) === entry.path) {
+      await activatePath(entry.path).catch(() => driver.focus?.(before));
+      await delay(120);
+      scheduleWebPrewarm();
+      return;
+    }
     try {
       await launch(entry);
-      await awaitFrontmost();
+      await awaitFrontmost(1200, before);
       scheduleWebPrewarm();
       return;
     } catch {}
   }
-  await spotlightProgram(name);
-  await awaitFrontmost();
-  scheduleWebPrewarm();
+  // LaunchServices resolves localized app names without the Spotlight UI.
+  if (await launchByName(name)) {
+    await awaitFrontmost(1200, before);
+    scheduleWebPrewarm();
+    return;
+  }
+  try {
+    await spotlightProgram(name);
+    await awaitFrontmost(1200, before);
+    scheduleWebPrewarm();
+    return;
+  } catch (error) {
+    if (!/Spotlight/i.test(error?.message || "")) throw error;
+  }
+  const url = website(name);
+  if (url) {
+    prewarmWebUrl(url);
+    await shell.openExternal(url);
+    await delay(220);
+    scheduleWebPrewarm();
+    return;
+  }
+  throw Error("Could not open " + name + ".");
 }
 async function openProgram(name, document) {
   if (folders.includes(name)) {
@@ -2680,24 +2717,37 @@ async function openProgram(name, document) {
     if (error) throw Error("Could not open the " + name + " folder.");
     return;
   }
+  const before = driver.active?.() || 0;
   try {
     await launch(installed.require(name), document);
-    await awaitFrontmost();
+    await awaitFrontmost(1200, before);
     scheduleWebPrewarm();
+    return;
   } catch (error) {
     if (!mac || document || /Ambiguous/.test(error?.message || "")) throw error;
-    const url = website(name);
-    if (url) {
-      prewarmWebUrl(url);
-      await shell.openExternal(url);
-      await awaitFrontmost(900);
-      scheduleWebPrewarm();
-      return;
-    }
-    await spotlightProgram(name);
-    await awaitFrontmost();
-    scheduleWebPrewarm();
   }
+  if (await launchByName(name)) {
+    await awaitFrontmost(1200, before);
+    scheduleWebPrewarm();
+    return;
+  }
+  const url = website(name);
+  if (url) {
+    prewarmWebUrl(url);
+    await shell.openExternal(url);
+    await awaitFrontmost(900);
+    scheduleWebPrewarm();
+    return;
+  }
+  try {
+    await spotlightProgram(name);
+    await awaitFrontmost(1200, before);
+    scheduleWebPrewarm();
+    return;
+  } catch (error) {
+    if (!/Spotlight/i.test(error?.message || "")) throw error;
+  }
+  throw Error("Could not open " + name + ".");
 }
 let executing;
 async function act(
@@ -3264,7 +3314,8 @@ function pilotEnvironment(prepare) {
         ...(mac && {
           progress: () => taskStatus?.update("Executing"),
           ensureFocus: () => ensureTargetFocus(),
-          switchApp: (name) => switchProgram(name),
+          switchApp: (name, open) =>
+            open ? openProgram(name) : switchProgram(name),
           openUrl: async (url) => {
             prewarmWebUrl(url);
             await shell.openExternal(url);
@@ -4558,7 +4609,13 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           require("./speech-turn").echo(text, speechTurn.candidate.reply)
         )
           return;
-        if (!text?.trim() || speechCommand(text)) return;
+        if (
+          !text?.trim() ||
+          filler(text) ||
+          speechCommand(text) ||
+          systemMedia(text, process.platform)
+        )
+          return;
         if (captionCommand(text)) return;
         if (shortcuts.match(text, config.language)) return;
         if (pointTarget(text, config.language)) return;
@@ -4615,12 +4672,26 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           });
           return ui("caption", { text: "", final: false });
         }
+        // A filler word ("嗯", "OK", "然后", "而且") is not a new goal and
+        // must not interrupt the task or stop TTS. Pending questions still
+        // accept short answers such as "好".
+        if (!questions.pending && filler(text)) {
+          client.pilot?.abortPreview();
+          client.pilot?.clearSpeechFrame();
+          speechTurn.candidate = null;
+          diagnose("voice-filler", {
+            stage: "voice",
+            source: voiceSource,
+            state: "skipped",
+          });
+          return ui("caption", { text: "", final: false });
+        }
         // A different speaker must not issue commands when the owner has
         // enrolled a voiceprint. Unenrolled, short, quiet or playback-mixed
         // audio stays permissive so the owner is never blocked by mistake.
         const mixed = mediaPlaying();
         const recentlyMixed =
-          lastMediaAt > 0 && performance.now() - lastMediaAt < 4000;
+          lastMediaAt > 0 && performance.now() - lastMediaAt < 6000;
         const owner = await ownerVerdict();
         // Speaker playback mixes into the microphone and drags the owner's
         // voiceprint score down without making it look like another speaker.
@@ -4629,7 +4700,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         const borderline =
           owner.known &&
           owner.owner === false &&
-          owner.score >= Math.max(0.2, (ownerGate().threshold ?? 0.34) - 0.15);
+          owner.score >= Math.max(0.15, (ownerGate().threshold ?? 0.34) - 0.15);
         if (
           owner.known &&
           owner.owner === false &&
@@ -4961,7 +5032,9 @@ async function submit(input, voiceMetrics, earlyResult) {
     visual,
     preview: previewing(),
   });
-  const step = !visual && shortcuts.match(input, config.language);
+  const step =
+    (!visual && shortcuts.match(input, config.language)) ||
+    (visual && systemMedia(input, process.platform));
   const target = !visual && !step && pointTarget(input, config.language);
   if (!step && !configured() && !target) {
     ui("setup", input);

@@ -173,14 +173,36 @@ async function execute(steps, ctx, signal, receipt) {
           case "switch": {
             if (!ctx.switchApp)
               throw Error("Application switching unavailable.");
-            await ctx.switchApp(s.text, s.action === "open");
+            try {
+              await ctx.switchApp(s.text, s.action === "open");
+            } catch (error) {
+              if (signal.aborted) throw error;
+              receipt.error =
+                (error?.recovery ||
+                  error?.message ||
+                  "Could not open the app.") +
+                " The rest of this batch was not sent. Inspect the screen and continue with a different path.";
+              receipt.failed = s.action;
+              return;
+            }
             keySent();
             await delay(220, null, { signal });
             break;
           }
           case "open_url": {
             if (!ctx.openUrl) throw Error("Opening a website is unavailable.");
-            await ctx.openUrl(s.text);
+            try {
+              await ctx.openUrl(s.text);
+            } catch (error) {
+              if (signal.aborted) throw error;
+              receipt.error =
+                (error?.recovery ||
+                  error?.message ||
+                  "Could not open the URL.") +
+                " The rest of this batch was not sent. Inspect the screen and continue.";
+              receipt.failed = s.action;
+              return;
+            }
             keySent();
             await delay(220, null, { signal });
             break;
