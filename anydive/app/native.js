@@ -88,8 +88,12 @@ function quartz() {
     point,
     "int",
   ]);
+  // Apple's signature is (source, units, wheelCount, wheel1, ...wheel2):
+  // wheel1 is a fixed int32_t parameter, not a variadic one. Leaving it out
+  // shifts the arguments on arm64, so a vertical scroll arrives as wheel2
+  // (horizontal). Declare the fixed wheel1 and pass wheel2 as the vararg.
   const wheel = lib.func(
-    "void *CGEventCreateScrollWheelEvent(void *, int, uint32_t, ...)",
+    "void *CGEventCreateScrollWheelEvent(void *, int, uint32_t, int32_t, ...)",
   );
   const keyboard = lib.func(
     "void *CGEventCreateKeyboardEvent(void *, uint16_t, bool)",
@@ -148,7 +152,10 @@ function quartz() {
           emit(e, undefined, sessionTap);
         }
     },
-    scroll: (dy, dx = 0) => emit(wheel(null, 0, 2, "int", -dy, "int", -dx)),
+    scroll: (dy, dx = 0) =>
+      dx
+        ? emit(wheel(null, 0, 2, -dy, "int", -dx))
+        : emit(wheel(null, 0, 1, -dy)),
     escapeTarget: foregroundProcess(),
     key(code, down, mask, pid) {
       const e = keyboard(null, code, down);
