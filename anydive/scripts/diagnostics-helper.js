@@ -13,32 +13,61 @@ const hashes = {
 };
 
 async function readArchive(arch) {
-  const local = process.env.ANYDIVE_GH_ARCHIVE;
-  if (local) {
-    const data = fs.readFileSync(local);
-    if (data.length > 20 * 1024 * 1024)
-      throw Error("Unexpected GitHub CLI archive size.");
-    return data;
-  }
   const name = `gh_${version}_macOS_${arch === "x64" ? "amd64" : arch}`;
-  const response = await fetch(
-    `https://github.com/cli/cli/releases/download/v${version}/${name}.zip`,
-    { signal: AbortSignal.timeout(600000) },
-  );
-  if (
-    !response.ok ||
-    Number(response.headers.get("content-length")) > 20 * 1024 * 1024
-  )
-    throw Error("Could not download the pinned GitHub CLI helper.");
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of response.body) {
-    size += chunk.length;
-    if (size > 20 * 1024 * 1024)
-      throw Error("Unexpected GitHub CLI archive size.");
-    chunks.push(chunk);
+  const digest = (data) => createHash("sha256").update(data).digest("hex");
+  const plausible = (data) =>
+    data.length > 0 &&
+    data.length <= 20 * 1024 * 1024 &&
+    digest(data) === hashes[arch];
+  const home = os.homedir();
+  // A previous build may already have the archive: an explicit path, the
+  // per-user cache, or a manual download. Verified copies skip the network.
+  for (const file of [
+    process.env.ANYDIVE_GH_ARCHIVE,
+    path.join(home, ".cache", "anydive", name + ".zip"),
+    path.join(home, "Downloads", name + ".zip"),
+  ]) {
+    if (!file) continue;
+    try {
+      const data = fs.readFileSync(file);
+      if (plausible(data)) return data;
+    } catch {}
   }
-  return Buffer.concat(chunks);
+  const url = `https://github.com/cli/cli/releases/download/v${version}/${name}.zip`;
+  let lastError;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const response = await fetch(url, {
+        signal: AbortSignal.timeout(600000),
+      });
+      if (
+        !response.ok ||
+        Number(response.headers.get("content-length")) > 20 * 1024 * 1024
+      )
+        throw Error("Could not download the pinned GitHub CLI helper.");
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of response.body) {
+        size += chunk.length;
+        if (size > 20 * 1024 * 1024)
+          throw Error("Unexpected GitHub CLI archive size.");
+        chunks.push(chunk);
+      }
+      const data = Buffer.concat(chunks);
+      if (!plausible(data)) throw Error("GitHub CLI checksum mismatch.");
+      try {
+        const dir = path.join(home, ".cache", "anydive");
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, name + ".zip"), data);
+      } catch {}
+      return data;
+    } catch (error) {
+      lastError = error;
+      if (attempt < 3)
+        await new Promise((resolve) => setTimeout(resolve, 1500 * attempt));
+    }
+  }
+  throw lastError;
 }
 
 async function installHelper(resources, arch) {
