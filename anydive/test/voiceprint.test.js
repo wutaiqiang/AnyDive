@@ -109,11 +109,11 @@ test("windowed enrollment averages normalized windows", async () => {
     windowSec: 2,
     hopSec: 1,
   });
-  assert.deepEqual(lengths, [2 * SAMPLE_RATE, 2 * SAMPLE_RATE, SAMPLE_RATE]);
-  // Three orthogonal unit vectors average to 1/√3 on each axis.
-  for (let i = 0; i < 3; i++)
-    assert(Math.abs(embedding[i] - 1 / Math.sqrt(3)) < 1e-5);
-  assert.equal(embedding[3], 0);
+  assert.deepEqual(lengths, [2 * SAMPLE_RATE, 2 * SAMPLE_RATE]);
+  // Two orthogonal unit vectors average to 1/√2 on each axis.
+  for (let i = 0; i < 2; i++)
+    assert(Math.abs(embedding[i] - 1 / Math.sqrt(2)) < 1e-5);
+  assert.equal(embedding[2], 0);
 });
 
 test("shipped CAM++ model embeds 16 kHz audio", async (t) => {

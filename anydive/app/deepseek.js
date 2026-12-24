@@ -131,7 +131,7 @@ Then plan the ENTIRE task in one ordered batch of 1 to ${maxSteps} steps. Emit o
 {"action":"create_text","text":"literal full file contents"} creates a new plain text file.
 {"action":"click","text":"exact visible control label given by user"}
 {"action":"type","text":"literal text"}
-{"action":"press","text":"primary+space"} sends one key with optional primary, meta, ctrl, alt, shift modifiers joined by +. Use enter, escape, space, tab or left/right/up/down for special keys.
+{"action":"press","text":"primary+space"} sends one key with optional primary, meta, ctrl, alt, shift modifiers joined by +. Use enter, escape, space, tab, left/right/up/down, volumeup, volumedown or mute for special keys.
 {"action":"scroll","dy":integer from -3000 to 3000}
 {"action":"wait"}
 Return only one JSON object matching these shapes. No Markdown, commentary or extra text.`;

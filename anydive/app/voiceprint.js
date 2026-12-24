@@ -284,14 +284,16 @@ class VoiceprintModel {
     const hopSamples = Math.round(hopSec * SAMPLE_RATE);
     if (pcm.length <= windowSamples) return this.embedPcm16(pcm);
     const parts = [];
+    let covered = 0;
     let start = 0;
-    for (; start + windowSamples <= pcm.length; start += hopSamples)
+    for (; start + windowSamples <= pcm.length; start += hopSamples) {
       parts.push(
         await this.embedPcm16(pcm.subarray(start, start + windowSamples)),
       );
-    const tail = pcm.length - start;
-    if (tail >= SAMPLE_RATE * 0.8)
-      parts.push(await this.embedPcm16(pcm.subarray(start)));
+      covered = start + windowSamples;
+    }
+    if (pcm.length - covered >= SAMPLE_RATE * 0.8)
+      parts.push(await this.embedPcm16(pcm.subarray(covered)));
     if (!parts.length) return this.embedPcm16(pcm);
     const average = new Float32Array(EMBEDDING_DIM);
     for (const part of parts)
