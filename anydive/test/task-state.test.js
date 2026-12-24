@@ -1,0 +1,155 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { parse } = require("../app/pilot/dsl");
+const { TaskState, parseIntent } = require("../app/pilot/task-state");
+
+function state(goal, app = null) {
+  return new TaskState(goal, { app, clock: () => 0 });
+}
+
+test("goals parse into structured intents with explicit quantity", () => {
+  assert.deepEqual(parseIntent("打开 Calculator"), {
+    kind: "open",
+    target: "Calculator",
+    url: false,
+    quantity: { mode: "one", count: 1 },
+    goal: "打开 Calculator",
+  });
+  assert.equal(parseIntent("打开小红书网页版").url, true);
+  assert.equal(parseIntent("关闭这个网页").kind, "close");
+  assert.equal(parseIntent("关闭这个网页").quantity.mode, "one");
+  assert.equal(parseIntent("关闭所有标签页").quantity.mode, "all");
+  assert.equal(parseIntent("关闭两个标签页").quantity.count, 2);
+  assert.equal(parseIntent("刷新一下").kind, "reload");
+  assert.equal(parseIntent("播放这个视频").kind, "media");
+  assert.equal(parseIntent("关闭这个网页然后打开微信").kind, "general");
+  assert.equal(parseIntent("连续打开知乎").kind, "general");
+  assert.equal(
+    parseIntent("整理页面\nUser update: 关闭这个网页").kind,
+    "general",
+  );
+});
+
+test("single open, close, reload and URL goals complete after one action", () => {
+  const open = state("打开 Calculator");
+  assert.deepEqual(open.after(parse("open Calculator"), { completed: 1 }), {
+    achieved: { kind: "open", target: "Calculator" },
+  });
+
+  const close = state("关闭这个网页");
+  assert.deepEqual(close.after(parse("hotkey cmd+w"), { completed: 1 }), {
+    achieved: { kind: "close" },
+  });
+
+  const reload = state("刷新页面");
+  assert.deepEqual(reload.after(parse("hotkey cmd+r"), { completed: 1 }), {
+    achieved: { kind: "reload" },
+  });
+
+  const site = state("打开小红书网页版");
+  assert.deepEqual(
+    site.after(parse("open_url https://www.xiaohongshu.com"), {
+      completed: 1,
+    }),
+    { achieved: { kind: "open", target: "小红书" } },
+  );
+});
+
+test("a failed receipt never completes a goal", () => {
+  const open = state("打开 Calculator");
+  assert.equal(
+    open.after(parse("open Calculator"), { completed: 1, error: "failed" }),
+    null,
+  );
+  assert.equal(open.achieved, null);
+});
+
+test("close-all stays open for the planner; a counted close completes on the count", () => {
+  const all = state("关闭所有标签页");
+  all.after(parse("hotkey cmd+w"), { completed: 1 });
+  all.observe({ digest: "b", screenChanged: true });
+  assert.equal(all.before(parse("hotkey cmd+w")), null);
+  assert.equal(all.achieved, null);
+
+  const two = state("关闭两个标签页");
+  two.after(parse("hotkey cmd+w"), { completed: 1 });
+  assert.equal(two.achieved, null);
+  two.observe({ digest: "b", screenChanged: true });
+  assert.equal(two.before(parse("hotkey cmd+w")), null);
+  assert.deepEqual(two.after(parse("hotkey cmd+w"), { completed: 1 }), {
+    achieved: { kind: "close" },
+  });
+});
+
+test("two identical close shortcuts without a change replan once and then pause", () => {
+  const t = state("整理当前页面");
+  const close = parse("hotkey cmd+w");
+  t.after(close, { completed: 1 });
+  t.observe({ digest: "same", screenChanged: false });
+  const first = t.before(close);
+  assert.equal(first.replan, true);
+  assert.equal(first.block, true);
+  const second = t.before(close);
+  assert.equal(second.pause, true);
+});
+
+test("repeated batches are allowed when each attempt changed the screen", () => {
+  const t = state("next page");
+  const click = parse("click 500,500");
+  t.after(click, { completed: 1 });
+  t.observe({ digest: "b", screenChanged: true });
+  assert.equal(t.before(click), null);
+  t.after(click, { completed: 1 });
+  t.observe({ digest: "c", screenChanged: true });
+  assert.equal(t.before(click), null);
+});
+
+test("a shortcut repeated inside one batch is rejected", () => {
+  const t = state("do the thing");
+  const blocked = t.before(parse("hotkey cmd+w\nhotkey cmd+w"));
+  assert.equal(blocked.block, true);
+  assert.match(blocked.reason, /appears twice/);
+});
+
+test("a new-tab shortcut may repeat only after a visible change", () => {
+  const tab = parse("hotkey cmd+t");
+  const stuck = state("连续打开知乎");
+  stuck.after(tab, { completed: 1 });
+  stuck.observe({ digest: "a", screenChanged: false });
+  assert.equal(stuck.before(tab).block, true);
+
+  const moving = state("连续打开知乎");
+  moving.after(tab, { completed: 1 });
+  moving.observe({ digest: "b", screenChanged: true });
+  assert.equal(moving.before(tab), null);
+});
+
+test("a toggle completes playback on a visible change and blocks a blind second toggle", () => {
+  const play = state("播放这个视频");
+  const space = parse("press space");
+  const after = play.after(space, { completed: 1 });
+  assert.equal(after, null);
+  assert.deepEqual(play.observe({ digest: "b", screenChanged: true }), {
+    achieved: { kind: "media" },
+  });
+
+  const blind = state("播放这个视频");
+  blind.after(space, { completed: 1 });
+  blind.observe({ digest: "same", screenChanged: false });
+  assert.equal(blind.before(space), null); // one focus retry is allowed
+  blind.after(space, { completed: 1 });
+  blind.observe({ digest: "same", screenChanged: false });
+  const stopped = blind.before(space);
+  assert.equal(stopped.pause, true);
+});
+
+test("a browser shortcut in a non-browser app is blocked with a reason", () => {
+  const t = state("整理页面", "WeChat");
+  const blocked = t.before(parse("hotkey cmd+l"), { app: "WeChat" });
+  assert.equal(blocked.block, true);
+  assert.match(blocked.reason, /web browser/);
+  const again = t.before(parse("hotkey cmd+l"), { app: "WeChat" });
+  assert.equal(again.pause, true);
+  t.observe({ app: "Safari" });
+  assert.equal(t.before(parse("hotkey cmd+l"), { app: "Safari" }), null);
+});

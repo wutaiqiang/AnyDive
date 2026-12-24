@@ -1,0 +1,223 @@
+// One place that describes what a desktop action means.
+//
+// The planner only sees screenshots, so every action is evaluated against the
+// same questions: does it send input, does it invalidate the screenshot the
+// planner is currently reading, does it need a browser, is it a toggle or a
+// structural shortcut that must not repeat silently? Keeping these answers in
+// one table replaces per-case keyword rules across the planner loop.
+
+const MARKERS = new Set([
+  "label",
+  "box",
+  "circle",
+  "highlight",
+  "arrow",
+  "line",
+  "clear",
+]);
+const PASSIVE = new Set(["observe", "inspect", "sleep", "wait", "display"]);
+const POINTER = new Set(["click", "double", "right", "drag", "down", "up"]);
+const TEXT = new Set(["type", "paste"]);
+const APP_SWITCH = new Set(["open", "switch", "open_url"]);
+const TOGGLE_KEYS = new Set(["space", "volumeup", "volumedown", "mute"]);
+const BROWSER_NAVIGATION = new Set([
+  "meta+l",
+  "meta+t",
+  "meta+r",
+  "meta+w",
+  "meta+shift+t",
+  "meta+shift+w",
+  "meta+[",
+  "meta+]",
+  "ctrl+t",
+  "ctrl+r",
+  "ctrl+w",
+  "ctrl+l",
+]);
+// Application bundle names that expose a browser address bar and tab model.
+const BROWSERS = [
+  "safari",
+  "chrome",
+  "googlechrome",
+  "chromium",
+  "microsoftedge",
+  "edge",
+  "firefox",
+  "arc",
+  "brave",
+  "bravebrowser",
+  "opera",
+  "vivaldi",
+  "360browser",
+  "qqbrowser",
+  "sogou",
+  "quark",
+  "yandex",
+];
+
+function normalizeChord(step) {
+  const raw =
+    typeof step?.text === "string" ? step.text.trim().toLowerCase() : "";
+  if (!raw || !["hotkey", "press"].includes(step.action)) return "";
+  return raw
+    .replace(/^"(.*)"$/u, "$1")
+    .split("+")
+    .map((part) => {
+      const key = part.trim();
+      if (key === "cmd" || key === "command") return "meta";
+      if (key === "control") return "ctrl";
+      if (key === "option" || key === "opt") return "alt";
+      if (key === "spacebar") return "space";
+      return key;
+    })
+    .join("+");
+}
+
+function normalizedApp(name) {
+  return String(name || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\.app$/u, "")
+    .replace(/[\s._-]+/gu, "");
+}
+
+// Capability model for the foreground app. Unknown apps return browser:null so
+// a missing AX/app probe never blocks a valid command.
+function capabilities(app) {
+  const value = normalizedApp(app);
+  if (!value) return { known: false, browser: null, addressBar: null };
+  const browser = BROWSERS.some((name) => value.includes(name));
+  return { known: true, browser, addressBar: browser };
+}
+
+function describe(step) {
+  const action = step?.action || "";
+  const chord = normalizeChord(step);
+  const input =
+    !MARKERS.has(action) &&
+    !PASSIVE.has(action) &&
+    action !== "move" &&
+    action !== "done";
+  const pointer = POINTER.has(action);
+  const text = TEXT.has(action);
+  const appSwitch = APP_SWITCH.has(action);
+  const submit = action === "press" && step?.text === "enter";
+  const browserNavigation =
+    ["hotkey", "press"].includes(action) && BROWSER_NAVIGATION.has(chord);
+  const addressBar =
+    ["hotkey", "press"].includes(action) && /^(?:meta|ctrl)\+l$/u.test(chord);
+  const toggle =
+    (action === "press" && TOGGLE_KEYS.has(chord)) ||
+    (action === "hotkey" && TOGGLE_KEYS.has(chord));
+  return {
+    action,
+    chord,
+    input,
+    pointer,
+    text,
+    appSwitch,
+    browserNavigation,
+    submit,
+    addressBar,
+    toggle,
+  };
+}
+
+// A precondition failure means the action cannot work in the current app. It
+// is returned to the model with the reason instead of being dispatched.
+function precondition(step, context = {}) {
+  const sem = describe(step);
+  if (sem.addressBar) {
+    const cap = capabilities(context.app);
+    if (cap.known && !cap.browser)
+      return {
+        code: "browser-only",
+        reason: `The address-bar shortcut (${sem.chord}) only works in a web browser, but ${context.app} is frontmost.`,
+        hint: "Use the visible controls of the current app, or switch to the browser first.",
+      };
+  }
+  return null;
+}
+
+// Locate the first point where a batch must stop so the planner can see the
+// result of the previous action. A single batch cannot safely act on a page
+// state that an earlier click, navigation or app switch has not shown yet.
+function barrier(steps) {
+  let appPending = false;
+  let mutationPending = false;
+  let togglePending = false;
+  for (let i = 0; i < steps.length; i++) {
+    const sem = describe(steps[i]);
+    if (i > 0) {
+      // A click, submit or navigation may have changed the page or focus.
+      // Browser navigation shortcuts and app switches read that new state,
+      // so wait for a fresh screenshot instead of acting on a stale frame.
+      if (appPending && sem.input) return { index: i, reason: "app-switch" };
+      if (mutationPending && sem.toggle) return { index: i, reason: "toggle" };
+      if (mutationPending && sem.appSwitch)
+        return { index: i, reason: "app-switch" };
+      if (mutationPending && sem.browserNavigation)
+        return { index: i, reason: "navigation" };
+      if (togglePending && sem.toggle) return { index: i, reason: "toggle" };
+    }
+    if (sem.appSwitch) appPending = true;
+    if (sem.pointer || sem.submit || sem.browserNavigation)
+      mutationPending = true;
+    if (sem.toggle) togglePending = true;
+  }
+  return null;
+}
+
+// Stable identity for repetition checks. Coordinates and text are included so
+// a different target on the same screen is never mistaken for a repeat.
+function signature(step) {
+  const action = step?.action || "";
+  const sem = describe(step);
+  if (["hotkey", "press"].includes(action)) return `${action}:${sem.chord}`;
+  if (["open", "switch", "open_url"].includes(action))
+    return `${action}:${String(step.text || "")
+      .trim()
+      .toLowerCase()}`;
+  if (["click", "double", "right", "drag"].includes(action))
+    return `${action}:${Math.round(Number(step.x) || 0)},${Math.round(Number(step.y) || 0)}`;
+  if (["type", "paste"].includes(action))
+    return `${action}:${String(step.text || "").slice(0, 60)}`;
+  if (action === "scroll") return `scroll:${step.dy ?? 0},${step.dx ?? 0}`;
+  return action;
+}
+
+// Structural shortcuts are single-shot inside a task unless the structured
+// intent asks for several (for example "关闭所有标签页"). Repetition of a
+// shortcut is not inferred from wording; it comes from parsed intent quantity.
+function repeatKind(step) {
+  const sem = describe(step);
+  if (sem.chord === "meta+w" || sem.chord === "ctrl+w") return "close";
+  if (
+    sem.chord === "meta+r" ||
+    sem.chord === "ctrl+r" ||
+    (sem.action === "press" && sem.chord === "f5")
+  )
+    return "reload";
+  if (sem.chord === "meta+t" || sem.chord === "ctrl+t") return "newTab";
+  if (sem.chord === "meta+f" || sem.chord === "ctrl+f") return "find";
+  if (sem.chord === "meta+l" || sem.chord === "ctrl+l") return "address";
+  if (sem.chord === "meta+q" || sem.chord === "ctrl+q") return "quit";
+  return "";
+}
+
+function isConsequential(step) {
+  return describe(step).input;
+}
+
+module.exports = {
+  PASSIVE,
+  MARKERS,
+  describe,
+  capabilities,
+  precondition,
+  barrier,
+  signature,
+  repeatKind,
+  isConsequential,
+  normalizeChord,
+};

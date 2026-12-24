@@ -1,5 +1,6 @@
 const { normalizeChord } = require("../commands");
 const { inspect } = require("../freefall/safety");
+const { barrier } = require("./action-semantics");
 const description = [
   "Use desktop for one ordered batch of up to 16 commands. One per line. Coordinates are integers 0..1000 per axis on the FULL selected display, origin top left, not pixels or crop coordinates. Never use app APIs; open and switch are the supported app commands.",
   "move X,Y [fast|balanced|deliberate], move +DX,-DY (both signed), click [X,Y], double [X,Y], right [X,Y], down, up, drag X,Y [speed], scroll DY[,DX] (+DY up), press KEY, hotkey MOD+KEY (cmd,ctrl,alt,shift), keydown MOD, keyup MOD, release. scroll X,Y,DY is also accepted and moves the pointer there first. Balance held inputs in this batch. drag alone presses, moves and releases.",
@@ -275,7 +276,12 @@ function parseAll(input, platform = process.platform) {
           /^\d+\s*,\s*\d+$/.test(speed || "")
         ) {
           position(xy);
-          steps.push({ action: "move", x: s.x, y: s.y });
+          steps.push(
+            Object.defineProperty({ action: "move", x: s.x, y: s.y }, "line", {
+              value: i + 1,
+              configurable: true,
+            }),
+          );
           position(speed);
           s.speed = undefined;
           break;
@@ -319,7 +325,12 @@ function parseAll(input, platform = process.platform) {
           const y = number(placed[2], 0, 1000);
           s.dy = number(placed[3], -3000, 3000);
           s.dx = placed[4] === undefined ? 0 : number(placed[4], -3000, 3000);
-          steps.push({ action: "move", x, y });
+          steps.push(
+            Object.defineProperty({ action: "move", x, y }, "line", {
+              value: i + 1,
+              configurable: true,
+            }),
+          );
           break;
         }
         const fields = trimmed.split(",");
@@ -433,6 +444,7 @@ function parseAll(input, platform = process.platform) {
       deletion = "";
     }
     if (s.deletion && (held.size || down)) fail();
+    Object.defineProperty(s, "line", { value: i + 1, configurable: true });
     steps.push(s);
   }
   if (held.size || down || deletion)
@@ -510,13 +522,37 @@ function planBatch(input, platform = process.platform, verifyClick = false) {
       };
     }
   }
-  if (!result.startMenu) return { steps: result.steps };
   const rows = input.trim().split(/\r?\n/);
-  return {
-    steps: result.steps.slice(0, result.startMenu.count),
-    commands: rows.slice(0, result.startMenu.line).join("\n"),
-    discarded: rows.slice(result.startMenu.line).join("\n"),
-  };
+  if (result.startMenu)
+    return {
+      steps: result.steps.slice(0, result.startMenu.count),
+      commands: rows.slice(0, result.startMenu.line).join("\n"),
+      discarded: rows.slice(result.startMenu.line).join("\n"),
+    };
+  // A click or navigation may change the page; browser shortcuts, app
+  // switches and toggles read that new state. Stop at the boundary so the
+  // planner sees a fresh screenshot before acting on it.
+  const cut = barrier(result.steps);
+  if (cut) {
+    const step = result.steps[cut.index];
+    const line = Number.isInteger(step?.line) ? step.line : 0;
+    if (line > 1) {
+      const commands = rows.slice(0, line - 1).join("\n");
+      try {
+        const steps = parse(commands, platform);
+        if (steps.length)
+          return {
+            steps,
+            commands,
+            discarded: rows.slice(line - 1).join("\n"),
+            barrier: cut.reason,
+          };
+      } catch {
+        // A held chord or deletion marker spanning the boundary stays intact.
+      }
+    }
+  }
+  return { steps: result.steps };
 }
 module.exports = {
   planBatch,

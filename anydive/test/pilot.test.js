@@ -4037,3 +4037,69 @@ test("continuous audio does not keep hesitating; only a fresh onset after a paus
   p.candidate(0.9);
   assert.ok(p.holdUntil > first);
 });
+
+test("a click followed by an address-bar shortcut is split for a fresh observation", async () => {
+  const f = setup([
+    batch(1, "click 466,397\nhotkey cmd+l\nhotkey cmd+c"),
+    batch(2, "hotkey cmd+l\nhotkey cmd+c"),
+    batch(3, 'done "copied"'),
+  ]);
+  f.pilot.env.platform = "darwin";
+  await f.pilot.ask("点开第一个回答把链接复制下来");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.requests.length, 3);
+  const secondRound = JSON.parse(f.requests[1][0][0].output);
+  assert.match(secondRound.screenCheck, /observation boundary/);
+  const names = f.ctx.events
+    .filter(([name]) => name !== "move")
+    .map(([name, value]) => (name === "key" ? "key " + value : name));
+  assert.deepEqual(names, ["click", "key meta+l", "key meta+c"]);
+  assert.deepEqual(f.messages, ["copied"]);
+});
+
+test("an address-bar shortcut in a known non-browser app is rejected before execution", async () => {
+  const f = setup([
+    batch(1, "hotkey cmd+l\nhotkey cmd+c"),
+    batch(2, 'done "skipped"'),
+  ]);
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.app = () => "WeChat";
+  await f.pilot.ask("复制当前页面的网址");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.ctx.events, []);
+  assert(f.pilot.log.some((row) => /web browser/.test(row?.error || "")));
+  assert.deepEqual(f.messages, ["skipped"]);
+});
+
+test("a website open finishes after open_url without spending another model round", async () => {
+  const f = setup([
+    batch(1, "open_url https://www.xiaohongshu.com"),
+    batch(2, 'done "extra"'),
+  ]);
+  f.pilot.env.platform = "darwin";
+  const opened = [];
+  f.ctx.openUrl = async (url) => opened.push(url);
+  await f.pilot.ask("打开小红书网页版");
+  assert.deepEqual(opened, ["https://www.xiaohongshu.com"]);
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(f.messages, ["Opened · 小红书"]);
+  assert.equal(f.pilot.pending, false);
+});
+
+test("a continuous multi-open goal keeps running after the first app open", async () => {
+  const f = setup([
+    batch(1, "open 知乎"),
+    batch(2, "open 知乎"),
+    batch(3, 'done "three tabs"'),
+  ]);
+  f.pilot.env.platform = "darwin";
+  const opened = [];
+  f.ctx.switchApp = async (name, open) => opened.push([name, open]);
+  await f.pilot.ask("连续打开知乎");
+  assert.deepEqual(opened, [
+    ["知乎", true],
+    ["知乎", true],
+  ]);
+  assert.deepEqual(f.messages, ["three tabs"]);
+  assert.equal(f.requests.length, 3);
+});

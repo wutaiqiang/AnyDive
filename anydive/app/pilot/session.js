@@ -24,12 +24,12 @@ const { execute, sendsInput } = require("./execute");
 const { readable } = require("./output");
 const { diffScore } = require("../freefall/change");
 const { BUDGETS } = require("../harness/budget");
+const { TaskState } = require("./task-state");
 const {
-  createLedger,
-  plannedRepeat,
-  recordCompleted,
-  goalAchieved,
-} = require("./goal-guard");
+  nextGoal,
+  questionClarification,
+  incomplete,
+} = require("./turn-policy");
 const { asrPhonetics } = require("../asr-phonetics");
 const {
   Reobserve,
@@ -276,164 +276,6 @@ function plannedPoint(call) {
       Number.isInteger(s.y),
   );
   return step ? { x: step.x, y: step.y, action: step.action } : null;
-}
-// Short or explicitly connected follow-ups usually add to the task that just
-// finished (for example “再点一下保存” or “换成第二个”). Long unrelated requests
-// still start a fresh goal.
-const supplementPrefix =
-  /^(?:还有|另外|顺便|补充|对了|不过|但是|而且|并且|然后|再|也|先别|不要|别|不对|不是|就是|我是说|我说的是|意思是|准确地说|更正|纠正|改成|改为|换成|换用|用|加|加上|去掉|删掉|删除|接着|以及|and\b|also\b|plus\b|then\b|but\b|actually\b|instead\b|i mean\b|use\b|change\b|make\b|add\b)/iu;
-const supplementaryReference =
-  /(?:这个|那个|它|这里|那里|刚才|上面|前面|之前|当前|里面|下面|右边|左边)/u;
-const actionLike =
-  /(?:打开|进入|点击|双击|点一下|点开|搜索|查找|筛选|排序|关闭|保存|发送|发给|发送给|转发|转发给|转发到|分享给|分享到|转给|删除|输入|滚动|切换|返回|刷新|open\b|go to\b|click\b|search\b|find\b|sort\b|filter\b|close\b|save\b|send\b|share\b|forward\b|delete\b|type\b|scroll\b|switch\b)/iu;
-const clarificationPrefix =
-  /^(?:不对|不是|我是说|我说的是|意思是|准确地说|更正|纠正|只要|只说|只讲|只看|简短|再短|详细|具体|换成|改成|换用|用中文|用英文|英文|中文|总结|概括|解释|说明|补充|还有|另外|其实|就是|actually\b|i mean\b|instead\b)/iu;
-function cleanUtterance(text) {
-  return String(text)
-    .trim()
-    .replace(/[.。!！?？]+$/u, "")
-    .trim();
-}
-function supplement(text) {
-  const value = cleanUtterance(text);
-  if (!value) return false;
-  if (interaction.filler(value)) return false;
-  if (supplementPrefix.test(value)) return true;
-  // A separate instruction replaces the goal instead of rewriting it.
-  if (interaction.actionRequest(value)) return false;
-  return value.length <= 24 || supplementaryReference.test(value);
-}
-// After a finished task only an explicit continuation or a reference to the
-// previous context reuses it. A short standalone command starts fresh.
-function continuation(text) {
-  const value = cleanUtterance(text);
-  if (!value) return false;
-  if (interaction.filler(value)) return false;
-  if (supplementPrefix.test(value)) return true;
-  if (interaction.actionRequest(value)) return false;
-  return (
-    value.length <= 24 &&
-    (interaction.readOnly(value) || supplementaryReference.test(value))
-  );
-}
-// While a task is paused or running, only an explicit correction or a very
-// short addition is merged into it. Other commands start a fresh goal.
-function correction(text) {
-  const value = cleanUtterance(text);
-  if (!value) return false;
-  if (interaction.filler(value)) return false;
-  if (supplementPrefix.test(value)) return true;
-  if (interaction.actionRequest(value)) return false;
-  if (supplementaryReference.test(value)) return value.length <= 24;
-  return value.length <= 6;
-}
-// An instruction that negates the action the current goal asks for is a
-// correction of the task, not an addition to it. Merging both ("播放这个视频 /
-// User update: 这个视频往回拖10秒不要播放") leaves the model contradicting
-// itself, so start a fresh goal instead.
-function contradicts(goal, text) {
-  if (!goal) return false;
-  const hit =
-    /(?:不要|别|不用|先别|停止|停掉|取消)(?:再)?(?:播放|打开|开启|关闭|发送|发给|转发|分享|删除|点击|输入|搜索|查找|滚动|切换|放大|缩小|静音|翻译|全屏|暂停)/u.exec(
-      String(text),
-    );
-  if (!hit) return false;
-  const verb = hit[0].replace(
-    /^(?:不要|别|不用|先别|停止|停掉|取消)(?:再)?/u,
-    "",
-  );
-  return !!verb && String(goal).includes(verb);
-}
-// Keep the original goal and only the newest updates so a long session cannot
-// grow into one request that mixes unrelated instructions.
-const maxGoalUpdates = 3;
-function mergeGoal(goal, text) {
-  const [original, ...prior] = String(goal).split("\nUser update: ");
-  if (prior.some((value) => value.trim() === String(text).trim())) return goal;
-  const updates = [...prior, text].slice(-maxGoalUpdates);
-  return excerpt(
-    [original, ...updates.map((value) => "User update: " + value)].join("\n"),
-    12000,
-  );
-}
-// The same words inside the current goal add nothing ("微信" after already
-// asking to send something in WeChat).
-function redundant(goal, text) {
-  const compact = (value) =>
-    String(value || "")
-      .normalize("NFKC")
-      .toLowerCase()
-      .replace(/[\s\p{P}\p{S}]+/gu, "");
-  const current = compact(goal);
-  const next = compact(text);
-  return !!next && current.includes(next);
-}
-// A quick addition or correction keeps the previous goal; a separate
-// instruction replaces it instead of piling up "User update" lines.
-function nextGoal({
-  goal,
-  pending,
-  endedAt,
-  windows,
-  resume,
-  question,
-  answered,
-  text,
-}) {
-  // Fillers ("嗯", "OK", "然后") and words already in the goal change
-  // nothing. They must not replace the running goal or reset progress.
-  if (
-    goal &&
-    !resume &&
-    !question &&
-    (interaction.filler(text) || redundant(goal, text))
-  )
-    return { merging: false, ignored: true, redirected: false, goal };
-  const followUp =
-    !windows &&
-    !pending &&
-    !answered &&
-    !!goal &&
-    !!endedAt &&
-    performance.now() - endedAt <= 90000 &&
-    continuation(text);
-  const merging =
-    !!goal &&
-    ((pending && (windows || (correction(text) && !contradicts(goal, text)))) ||
-      followUp);
-  // While a task runs, a very short fragment without any action verb
-  // ("要住", "在网上") is noise from the microphone, not a replacement goal.
-  const fragment =
-    !!goal &&
-    pending &&
-    !resume &&
-    !question &&
-    !merging &&
-    cleanUtterance(text).length <= 4 &&
-    !actionLike.test(text) &&
-    !interaction.actionRequest(text) &&
-    !supplementaryReference.test(text);
-  if (fragment)
-    return { merging: false, ignored: true, redirected: false, goal };
-  return {
-    merging,
-    ignored: false,
-    redirected: pending && !resume && (windows || !merging),
-    goal: resume || question ? goal : merging ? mergeGoal(goal, text) : text,
-  };
-}
-function questionClarification(text) {
-  const value = String(text)
-    .trim()
-    .replace(/[.。!！?？]+$/u, "")
-    .trim();
-  if (!value) return false;
-  if (actionLike.test(value) || interaction.actionRequest(value)) return false;
-  return (
-    (interaction.readOnly(value) && supplement(value)) ||
-    clarificationPrefix.test(value) ||
-    supplementaryReference.test(value)
-  );
 }
 const stats = [];
 function clearStats() {
@@ -797,7 +639,7 @@ class Pilot {
   // Start the request for an utterance whose pause window is still open.
   // Nothing is executed or announced until ask() confirms the final text.
   speculate(text, metrics) {
-    if (this.run || !text || !text.trim()) return null;
+    if (this.run || !text || !text.trim() || incomplete(text)) return null;
     const c = this.c;
     const cmd = text
       .trim()
@@ -1273,6 +1115,15 @@ class Pilot {
       env.voiceMetrics = env.submitted = env.clientWait = undefined;
       return c.done(local);
     }
+    // A half sentence with no task in flight ("把", "把第一个回答") is not a
+    // command. Voice input is buffered by the turn gate; typed input stops
+    // here instead of re-running the previous goal.
+    if (!this.pending && !resume && incomplete(text)) {
+      this.active = null;
+      this.run = null;
+      env.voiceMetrics = env.submitted = env.clientWait = undefined;
+      return c.done("");
+    }
     const turn = dialogue?.start();
     const observations = [];
     let lastScreen;
@@ -1426,7 +1277,14 @@ class Pilot {
     let taskActions = 0;
     let noProgress = 0;
     let roundInput = false;
-    const actionLedger = createLedger();
+    const taskState = new TaskState(this.goal, { app: env.app?.() ?? null });
+    void env.harness
+      ?.publish?.(
+        "task.intent",
+        { goal: this.goal, intent: taskState.intent.kind },
+        { lane: "P2", source: "planner" },
+      )
+      ?.catch?.(() => {});
     let achieved;
     let passiveBaseline;
     let screenProgress;
@@ -1701,6 +1559,26 @@ class Pilot {
           ...frame.metrics,
         };
         const feedback = task?.feedback(view);
+        const currentApp = env.app?.() || frame.meta?.app || null;
+        const observed = taskState.observe({
+          digest,
+          app: currentApp,
+          screenChanged: feedback?.screenChanged ?? undefined,
+        });
+        if (observed?.achieved) {
+          void env.harness
+            ?.publish?.(
+              "task.completed",
+              { goal: this.goal, kind: observed.achieved.kind },
+              { lane: "P1", source: "task-state" },
+            )
+            ?.catch?.(() => {});
+          return finish(
+            observed.achieved.kind === "open"
+              ? tr("Opened") + " · " + tr(observed.achieved.target || "")
+              : tr("Done"),
+          );
+        }
         // Stop a plan that keeps sending input without moving the screen.
         // Only rounds that actually dispatched an input count; passive
         // observe/sleep turns reset nothing and never accumulate.
@@ -2407,7 +2285,9 @@ class Pilot {
             };
             stream.receipt.screenCheck = plan.verifyClick
               ? "Stopped after the click. No following input was sent. Check the target and focus before continuing."
-              : "The batch ends at the Windows key. Verify the visible target on the new screen before typing. No later input was sent.";
+              : plan.barrier
+                ? "Stopped at an observation boundary. The later commands were not sent. Check the new screen before continuing."
+                : "The batch ends at the Windows key. Verify the visible target on the new screen before typing. No later input was sent.";
           }
         } catch (error) {
           if (stream.started) {
@@ -2643,21 +2523,21 @@ class Pilot {
           cap.fence();
           continue;
         }
-        const repeated = !stream.started
-          ? plannedRepeat(steps, actionLedger, this.goal)
+        const blocked = !stream.started
+          ? taskState.before(steps, { app: currentApp })
           : null;
-        if (repeated) {
-          const reason =
-            repeated.kind === "close"
-              ? "This tab or window was already closed in this task. Do not repeat the close shortcut. Check the screen, finish, or continue only with the next requested step."
-              : repeated.kind === "reload"
-                ? "This page was already refreshed. Do not refresh it again unless the user asked for another reload."
-                : repeated.kind === "open"
-                  ? "This app was already opened in this task. Check the current screen instead of opening it again."
-                  : "The same shortcut already ran in this task. Do not repeat it without a new user instruction.";
-          trace(repeated.pause ? "interrupted" : "replan", Error(reason));
+        if (blocked) {
+          const reason = blocked.reason;
+          void env.harness
+            ?.publish?.(
+              "action.blocked",
+              { code: blocked.code, reason },
+              { lane: "P1", source: "task-state" },
+            )
+            ?.catch?.(() => {});
+          trace(blocked.pause ? "interrupted" : "replan", Error(reason));
           record();
-          if (repeated.pause) {
+          if (blocked.pause) {
             this.pause();
             return c.done(
               tr("Paused · Repeated actions without visible progress"),
@@ -2769,8 +2649,7 @@ class Pilot {
           if (receipt.error) trace("replan", Error(receipt.error));
           else {
             trace("executed");
-            recordCompleted(steps, receipt, actionLedger);
-            achieved = goalAchieved(this.goal, steps, receipt);
+            achieved = taskState.after(steps, receipt)?.achieved ?? null;
           }
         } catch (error) {
           // A takeover can arrive during the final settle even when the
@@ -2871,6 +2750,13 @@ class Pilot {
           record();
         }
         if (achieved) {
+          void env.harness
+            ?.publish?.(
+              "task.completed",
+              { goal: this.goal, kind: achieved.kind },
+              { lane: "P1", source: "task-state" },
+            )
+            ?.catch?.(() => {});
           if (achieved.kind === "open")
             return finish(tr("Opened") + " · " + tr(achieved.target));
           return finish(tr("Done"));

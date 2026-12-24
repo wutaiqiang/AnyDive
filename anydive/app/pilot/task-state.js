@@ -1,0 +1,419 @@
+// Structured task state: goal → expectations → evidence → completion.
+//
+// A task no longer relies on wording rules for every case. The goal is parsed
+// once into a compact intent with explicit expectations (open an app, open a
+// URL, close one page, reload, toggle playback). Executed actions are matched
+// against those expectations, and repeated actions are governed by observed
+// effects (did the screen change?) and structural semantics (a close shortcut
+// is single-shot unless the intent explicitly asks for several).
+const {
+  describe,
+  precondition,
+  signature,
+  repeatKind,
+} = require("./action-semantics");
+
+const actionVerbs =
+  /(?:打开|開啟|开启|启动|啟動|关闭|關閉|点击|點擊|点开|點開|搜索|查找|输入|輸入|发送|發送|发给|複製|复制|切换|切換|选择|選擇|播放|暂停|暫停|刷新|滚动|滾動|open|launch|click|close|search|type|send|copy|switch|play|pause|refresh|reload|scroll)/iu;
+const compound =
+  /[，,;；]|然后|然後|随后|隨後|并且|並且|而且|接着|接著|之后|之後|\bthen\b|\band\b|\bafter\b|\bfollowed by\b/iu;
+const numerals = {
+  一: 1,
+  二: 2,
+  两: 2,
+  兩: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9,
+  十: 10,
+};
+const CLOSE_OBJECT =
+  /^(?:(?:这个|那個|那个|当前|當前|the|this|全部|所有)\s*)?(?:\d+|[一二两兩三四五六七八九十]\s*(?:个|個))?\s*(?:网页|網頁|页面|頁面|标签页|標籤頁|标签|標籤|窗口|tab|window|page|webpage|浏览器|瀏覽器|tabs|windows)?$/u;
+const MEDIA_VERB =
+  /^(?:请|請|请把|把|帮我|幫我)?\s*(播放|暂停|暫停|继续播放|繼續播放|停止播放|play|pause|resume)\s*(?:这个|這個|这|這|the)?\s*(视频|影片|电影|電影|音乐|音樂|音频|音訊|video|movie|music)?$/iu;
+
+function cleanGoal(goal) {
+  const raw = String(goal || "")
+    .trim()
+    .replace(/[。.!！?？]+$/u, "")
+    .replace(/\s+/g, " ");
+  if (!raw || raw.includes("\n") || /User update:/i.test(raw)) return "";
+  return raw;
+}
+
+function cleanTarget(text) {
+  return String(text || "")
+    .trim()
+    .toLowerCase()
+    .replace(
+      /\b(?:the|app|application|website|web|site)\b|网页版|網頁版|网页端|網頁端|网页|網頁|网站|網站|应用|應用|本地版/gu,
+      "",
+    )
+    .replace(/[\s"'“”‘’]+/gu, "");
+}
+
+function parseUrl(text) {
+  const value = String(text || "").trim();
+  if (!/^https?:\/\//iu.test(value)) return null;
+  try {
+    const url = new URL(value);
+    return url.host.replace(/^www\./iu, "") + url.pathname.replace(/\/+$/u, "");
+  } catch {
+    return null;
+  }
+}
+
+function sameTarget(a, b) {
+  const ua = parseUrl(a);
+  const ub = parseUrl(b);
+  if (ua && ub)
+    return ua === ub || ua.startsWith(ub + "/") || ub.startsWith(ua + "/");
+  const x = cleanTarget(a);
+  const y = cleanTarget(b);
+  if (!x || !y) return false;
+  return x === y || x.includes(y) || y.includes(x);
+}
+
+function quantityOf(goal) {
+  if (/全部|所有|整个|整個|\ball\b|\bevery\b|\beverything\b/iu.test(goal))
+    return { mode: "all", count: Infinity };
+  const match =
+    /(\d+|[一二两兩三四五六七八九十])\s*(?:个|個|次|遍|张|張|页|頁|标签|標籤|窗口|tab|tabs|window|windows)/iu.exec(
+      goal,
+    );
+  if (match) {
+    const count = numerals[match[1]] ?? Number(match[1]);
+    if (Number.isFinite(count) && count > 0) return { mode: "count", count };
+  }
+  return { mode: "one", count: 1 };
+}
+
+// Parse the goal into a compact structured intent. Anything compound or
+// unrecognized stays "general" so the planner keeps full control.
+function parseIntent(goal) {
+  const raw = cleanGoal(goal);
+  if (!raw || compound.test(raw)) return { kind: "general", goal: raw };
+  const open =
+    /^(?:请|請)?(?:打开|開啟|开启|启动|啟動|切换到|切換到|切到|切换|切換|去|进入|進入|open|launch|switch to|switch|go to)\s*(?:一下)?\s*(.+)$/iu.exec(
+      raw,
+    );
+  if (open) {
+    const target = open[1].trim();
+    if (target && target.length <= 120 && !actionVerbs.test(target)) {
+      const url =
+        /^https?:\/\//iu.test(target) ||
+        /网页版|網頁版|网页端|網頁端|网站|網站|website|\bweb\b/iu.test(target);
+      return {
+        kind: "open",
+        target,
+        url,
+        quantity: quantityOf(raw),
+        goal: raw,
+      };
+    }
+    return { kind: "general", goal: raw };
+  }
+  const close = /^(?:请|請)?(?:关闭|關閉|关掉|關掉|close)\s*(.*)$/iu.exec(raw);
+  if (close && CLOSE_OBJECT.test(close[1].trim()))
+    return { kind: "close", quantity: quantityOf(raw), goal: raw };
+  if (
+    /^(?:请|請)?(?:刷新|重新加载|重新載入|refresh|reload)(?:一下|这个页面|這個頁面|网页|網頁|页面|頁面|page)?$/iu.test(
+      raw,
+    )
+  )
+    return { kind: "reload", quantity: { mode: "one", count: 1 }, goal: raw };
+  const media = MEDIA_VERB.exec(raw);
+  if (media)
+    return { kind: "media", action: media[1].toLowerCase(), goal: raw };
+  return { kind: "general", goal: raw };
+}
+
+function expectationsFor(intent) {
+  if (intent.kind === "open")
+    return [
+      {
+        kind: intent.url ? "open-url" : "open",
+        target:
+          intent.url && !/^https?:\/\//iu.test(intent.target)
+            ? cleanTarget(intent.target)
+            : intent.target,
+        url: intent.url,
+        done: false,
+      },
+    ];
+  if (intent.kind === "close")
+    return [
+      { kind: "close", quantity: intent.quantity, progress: 0, done: false },
+    ];
+  if (intent.kind === "reload") return [{ kind: "reload", done: false }];
+  if (intent.kind === "media")
+    return [
+      {
+        kind: "media",
+        action: intent.action,
+        pendingToggle: false,
+        done: false,
+      },
+    ];
+  return [];
+}
+
+function matchesOpen(step, expectation) {
+  if (expectation.kind === "open-url") {
+    if (step.action !== "open_url") return false;
+    // "打开小红书网页版" only names the site; any URL the model opens for
+    // that explicit website request satisfies it.
+    if (expectation.url && !/^https?:\/\//iu.test(expectation.target))
+      return true;
+    return sameTarget(step.text, expectation.target);
+  }
+  if (!["open", "switch", "open_url"].includes(step.action)) return false;
+  return sameTarget(step.text, expectation.target);
+}
+
+class TaskState {
+  constructor(goal, { clock = () => performance.now(), app = null } = {}) {
+    this.clock = clock;
+    this.app = app;
+    this.setGoal(goal, { app });
+  }
+  setGoal(goal, { app = this.app } = {}) {
+    this.goal = cleanGoal(goal);
+    this.intent = parseIntent(this.goal);
+    this.expectations = expectationsFor(this.intent);
+    this.app = app;
+    this.kinds = new Map();
+    this.toggles = new Map();
+    this.blocks = new Map();
+    this.pending = null;
+    this.lastDigest = undefined;
+    this.screenChanged = undefined;
+    this.ledger = [];
+    this.achieved = null;
+  }
+  blocked(key, reason, { pause = false } = {}) {
+    const seen = (this.blocks.get(key) || 0) + 1;
+    this.blocks.set(key, seen);
+    return {
+      block: true,
+      code: key,
+      reason,
+      replan: seen === 1 && !pause,
+      pause: pause || seen >= 2,
+    };
+  }
+  observe({ digest, app, screenChanged } = {}) {
+    let changed = screenChanged;
+    if (
+      changed === undefined &&
+      digest !== undefined &&
+      this.lastDigest !== undefined
+    )
+      changed = digest !== this.lastDigest;
+    if (digest !== undefined) this.lastDigest = digest;
+    if (app) this.app = app;
+    this.screenChanged = changed;
+    if (this.pending) {
+      if (this.pending.screenChanged === null)
+        this.pending.screenChanged = changed ?? null;
+      if (this.pending.toggle) {
+        const toggle = this.toggles.get(this.pending.toggle);
+        if (toggle && toggle.screenChanged === null)
+          toggle.screenChanged = changed ?? null;
+      }
+      this.pending = null;
+    }
+    if (changed === true) {
+      for (const expectation of this.expectations)
+        if (expectation.kind === "media" && expectation.pendingToggle) {
+          expectation.done = true;
+          expectation.pendingToggle = false;
+        }
+    } else if (changed === false) {
+      for (const expectation of this.expectations)
+        if (expectation.kind === "media") expectation.pendingToggle = false;
+    }
+    return this.completion();
+  }
+  before(steps, { app } = {}) {
+    const currentApp = app ?? this.app;
+    const seen = new Set();
+    for (const step of steps) {
+      const pre = precondition(step, { app: currentApp });
+      if (pre)
+        return this.blocked(
+          pre.code + ":" + signature(step),
+          `${pre.reason} ${pre.hint}`,
+        );
+      // Only shortcuts and app switches are single-shot inside one batch.
+      // Pointer and typing loops are owned by the visual loop guards, which
+      // can compare frames and nearby coordinates.
+      const kind = repeatKind(step);
+      const sem = describe(step);
+      if (kind || sem.appSwitch) {
+        const sig = signature(step);
+        if (seen.has(sig))
+          return this.blocked(
+            "duplicate:" + sig,
+            "The same shortcut or app switch appears twice in one batch. Send one action and inspect its effect before repeating it.",
+          );
+        seen.add(sig);
+      }
+    }
+    for (const step of steps) {
+      const sem = describe(step);
+      if (!sem.toggle) continue;
+      const sig = signature(step);
+      const prior = this.toggles.get(sig);
+      if (!prior) continue;
+      if (prior.screenChanged !== false)
+        return this.blocked(
+          "toggle:" + sig,
+          "A play/pause-style toggle already ran and the screen changed. Check whether playback is now in the requested state instead of toggling again.",
+        );
+      // One focus retry is allowed when the first press had no visible
+      // effect; a second unchanged attempt means the key is not reaching the
+      // player, so stop instead of toggling blindly.
+      if ((prior.count || 0) >= 2)
+        return this.blocked(
+          "toggle:" + sig,
+          "Pressing the same toggle twice did not change the screen. Check focus and the playback control before trying again.",
+          { pause: true },
+        );
+    }
+    for (const step of steps) {
+      const kind = repeatKind(step);
+      if (!kind) continue;
+      const prior = this.kinds.get(kind) || 0;
+      if (!prior) continue;
+      if (["close", "reload", "quit"].includes(kind)) {
+        if (this.allowsRepeat(kind, prior)) continue;
+        return this.blocked(
+          "kind:" + kind,
+          kind === "close"
+            ? "This tab or window was already closed in this task. Check the screen, finish, or continue only with the next requested step."
+            : kind === "reload"
+              ? "This page was already refreshed. Refresh it again only if the user asked for another reload."
+              : "Quit was already requested. Do not repeat it.",
+        );
+      }
+      const last = this.lastKindAttempt(kind);
+      if (last && last.screenChanged === false)
+        return this.blocked(
+          "kind:" + kind,
+          "The same shortcut was repeated with no visible change. Inspect the screen before trying it again.",
+        );
+    }
+    return null;
+  }
+  allowsRepeat(kind, prior) {
+    if (this.intent.kind === "close" && kind === "close") {
+      const quantity = this.intent.quantity;
+      if (quantity.mode === "all") return true;
+      if (quantity.mode === "count" && prior < quantity.count) return true;
+    }
+    return false;
+  }
+  lastKindAttempt(kind) {
+    for (let i = this.ledger.length - 1; i >= 0; i--)
+      if (this.ledger[i].kinds.includes(kind)) return this.ledger[i];
+    return null;
+  }
+  after(steps, receipt) {
+    if (!receipt || receipt.error || !(receipt.completed > 0)) return null;
+    const sent = steps.slice(0, receipt.completed);
+    const entry = {
+      frame: receipt.frame,
+      screenChanged: null,
+      kinds: [],
+      toggle: null,
+      at: this.clock(),
+    };
+    this.pending = entry;
+    for (const step of sent) {
+      const kind = repeatKind(step);
+      if (kind) {
+        this.kinds.set(kind, (this.kinds.get(kind) || 0) + 1);
+        entry.kinds.push(kind);
+      }
+      const sem = describe(step);
+      if (sem.toggle) {
+        const sig = signature(step);
+        const prior = this.toggles.get(sig) || { count: 0, retries: 0 };
+        this.toggles.set(sig, {
+          ...prior,
+          count: prior.count + 1,
+          screenChanged: null,
+          at: this.clock(),
+        });
+        entry.toggle = sig;
+        for (const expectation of this.expectations)
+          if (expectation.kind === "media") expectation.pendingToggle = true;
+      }
+    }
+    for (const expectation of this.expectations) {
+      if (expectation.done) continue;
+      if (
+        (expectation.kind === "open" || expectation.kind === "open-url") &&
+        sent.some((step) => matchesOpen(step, expectation))
+      )
+        expectation.done = true;
+      if (expectation.kind === "close") {
+        expectation.progress += sent.filter(
+          (step) => repeatKind(step) === "close",
+        ).length;
+        if (expectation.quantity.mode === "one" && expectation.progress >= 1)
+          expectation.done = true;
+        if (
+          expectation.quantity.mode === "count" &&
+          expectation.progress >= expectation.quantity.count
+        )
+          expectation.done = true;
+      }
+      if (
+        expectation.kind === "reload" &&
+        sent.some((step) => repeatKind(step) === "reload")
+      )
+        expectation.done = true;
+    }
+    this.ledger.push(entry);
+    if (this.ledger.length > 24) this.ledger.shift();
+    return this.completion();
+  }
+  completion() {
+    if (this.achieved) return { achieved: this.achieved };
+    if (!this.expectations.length) return null;
+    if (!this.expectations.every((expectation) => expectation.done))
+      return null;
+    const first = this.expectations[0];
+    this.achieved =
+      first.kind === "open" || first.kind === "open-url"
+        ? { kind: "open", target: first.target }
+        : { kind: first.kind };
+    return { achieved: this.achieved };
+  }
+  snapshot() {
+    return {
+      goal: this.goal,
+      intent: this.intent.kind,
+      expectations: this.expectations.map((expectation) => ({
+        ...expectation,
+        quantity: undefined,
+      })),
+      screenChanged: this.screenChanged,
+      ledger: this.ledger.slice(-6),
+    };
+  }
+}
+
+module.exports = {
+  TaskState,
+  parseIntent,
+  sameTarget,
+  cleanGoal,
+  quantityOf,
+};

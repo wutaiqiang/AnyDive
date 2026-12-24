@@ -257,6 +257,7 @@ const {
   normalizePlanMode,
 } = require("./pilot/session");
 const { destructive } = require("./pilot/dsl");
+const { TurnGate } = require("./pilot/turn-policy");
 const shortcuts = new LocalCommands();
 const linux = process.platform === "linux";
 const driver = linux ? require("./linux").linux() : require("./native");
@@ -875,6 +876,9 @@ const questions = new (require("./questions").Questions)((prompt) => {
     status("");
     taskStatus?.conversation("Waiting for reply");
   }
+});
+const voiceTurnGate = new TurnGate({
+  romanize: (text) => require("./mac-speech").macSpeechRomanize(text),
 });
 const speechTurn = new (require("./speech-turn").SpeechTurn)(
   narrator,
@@ -3331,9 +3335,11 @@ function pilotEnvironment(prepare) {
     // Keep a hash-keyed snapshot of each captured screen. Warm/idle captures
     // also run OCR in the background so a fast path can match labels without
     // paying a fresh capture and model round trip.
+    app: () => activeAppName(),
     screen(frame, image, description = {}) {
       if (!image) return;
-      screenDigest.update(image, description, {
+      const app = description.app || activeAppName();
+      screenDigest.update(image, app ? { ...description, app } : description, {
         visualCenters: description.visualCenters,
         controls: description.controls,
         ...(["prefill", "preview"].includes(description.stage) && {
@@ -4862,6 +4868,32 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           client.pilot?.clearSpeechFrame();
           return ui("caption", { text: "", final: false });
         }
+        if (!questions.pending) {
+          const voiceTurn = voiceTurnGate.accept(text);
+          if (voiceTurn.buffered || voiceTurn.duplicate || voiceTurn.empty) {
+            client.pilot?.abortPreview();
+            client.pilot?.clearSpeechFrame();
+            speechTurn.candidate = null;
+            diagnose(
+              voiceTurn.buffered
+                ? "voice-fragment"
+                : voiceTurn.duplicate
+                  ? "voice-duplicate"
+                  : "voice-empty",
+              {
+                stage: "voice",
+                source: voiceSource,
+                state: voiceTurn.buffered ? "buffered" : "skipped",
+                text: redact(voiceTurn.text || text, speechKey),
+              },
+            );
+            return ui("caption", {
+              text: voiceTurn.buffered ? voiceTurn.text : "",
+              final: false,
+            });
+          }
+          text = voiceTurn.text;
+        }
         diagnose("voice-final", {
           stage: "voice",
           source: voiceSource,
@@ -5025,6 +5057,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     ensureSystemSpeech();
   }
   voice = true;
+  voiceTurnGate.reset();
   diagnose("voice-ready", {
     stage: "voice",
     source: voiceSource,
@@ -5284,6 +5317,7 @@ function windowFor(file, options) {
 function cleanup() {
   questions.cancel();
   speechTurn.clear();
+  voiceTurnGate.reset();
   taskStatus?.finish();
   keys.clear();
   guard.reset();

@@ -1,0 +1,154 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const {
+  incomplete,
+  nextGoal,
+  sameSpokenIntent,
+  TurnGate,
+} = require("../app/pilot/turn-policy");
+
+const pinyin = {
+  搜: "sou",
+  索: "suo",
+  何: "he",
+  凯: "kai",
+  明: "ming",
+  和: "he",
+  打: "da",
+  开: "kai",
+  微: "wei",
+  信: "xin",
+  李: "li",
+  佳: "jia",
+  艺: "yi",
+  毅: "yi",
+};
+const romanize = (text) => [...text].map((ch) => pinyin[ch]).filter(Boolean);
+
+test("incomplete phrases are separated from real commands", () => {
+  for (const value of ["把", "把第一个回答", "把链接发给", "然后把", "给"])
+    assert.equal(incomplete(value), true, value);
+  for (const value of [
+    "把汇总放好",
+    "按 Tab",
+    "帮我查查今天北京天气",
+    "这个视频往回拖10秒不要播放",
+    "继续",
+    "打开设置",
+  ])
+    assert.equal(incomplete(value), false, value);
+});
+
+test("a half sentence during a task neither replaces the goal nor becomes an update", () => {
+  const base = {
+    goal: "打开知乎",
+    pending: true,
+    endedAt: 0,
+    windows: false,
+    resume: false,
+    question: false,
+    answered: false,
+  };
+  assert.deepEqual(nextGoal({ ...base, text: "把" }), {
+    merging: false,
+    ignored: true,
+    redirected: false,
+    goal: "打开知乎",
+  });
+  assert.deepEqual(nextGoal({ ...base, text: "把第一个回答" }), {
+    merging: false,
+    ignored: true,
+    redirected: false,
+    goal: "打开知乎",
+  });
+});
+
+test("corrections merge, contradictions replace and follow-ups reuse the finished goal", () => {
+  const pending = {
+    goal: "整理页面",
+    pending: true,
+    endedAt: 0,
+    windows: false,
+    resume: false,
+    question: false,
+    answered: false,
+  };
+  const merged = nextGoal({ ...pending, text: "换成第二个" });
+  assert.equal(merged.merging, true);
+  assert.equal(merged.goal, "整理页面\nUser update: 换成第二个");
+
+  const replaced = nextGoal({
+    ...pending,
+    goal: "播放这个视频",
+    text: "这个视频往回拖10秒不要播放",
+  });
+  assert.equal(replaced.merging, false);
+  assert.equal(replaced.goal, "这个视频往回拖10秒不要播放");
+
+  const followUp = nextGoal({
+    ...pending,
+    goal: "把文件保存到桌面",
+    pending: false,
+    endedAt: performance.now(),
+    text: "再复制一份",
+  });
+  assert.equal(followUp.merging, true);
+  assert.equal(followUp.goal, "把文件保存到桌面\nUser update: 再复制一份");
+});
+
+test("homophone restatements of the same command are recognized", () => {
+  assert.equal(sameSpokenIntent("搜索何凯明", "搜索凯明和", romanize), true);
+  assert.equal(sameSpokenIntent("搜索何凯明", "打开微信", romanize), false);
+  assert.equal(sameSpokenIntent("搜索何凯明", "搜索何凯明", romanize), true);
+});
+
+test("the voice gate joins split fragments and drops homophone repeats", () => {
+  let now = 1000;
+  const gate = new TurnGate({
+    romanize,
+    clock: () => now,
+    bufferMs: 6000,
+    dedupeMs: 12000,
+  });
+  assert.deepEqual(gate.accept("把"), {
+    submit: false,
+    buffered: true,
+    text: "把",
+  });
+  now += 800;
+  assert.deepEqual(gate.accept("第一个回答"), {
+    submit: false,
+    buffered: true,
+    text: "把第一个回答",
+  });
+  now += 800;
+  assert.deepEqual(gate.accept("点开"), {
+    submit: true,
+    text: "把第一个回答点开",
+    combined: true,
+  });
+  const accepted = gate.accept("搜索何凯明");
+  assert.equal(accepted.submit, true);
+  now += 4000;
+  assert.deepEqual(gate.accept("搜索凯明和"), {
+    submit: false,
+    duplicate: true,
+    text: "搜索凯明和",
+  });
+  now += 20000;
+  assert.equal(gate.accept("搜索凯明和").submit, true);
+});
+
+test("a lone marker is dropped when a fresh imperative follows", () => {
+  const gate = new TurnGate({ romanize });
+  assert.equal(gate.accept("把").buffered, true);
+  assert.deepEqual(gate.accept("打开设置"), { submit: true, text: "打开设置" });
+});
+
+test("a stale fragment is discarded instead of joining a later command", () => {
+  let now = 0;
+  const gate = new TurnGate({ romanize, clock: () => now, bufferMs: 6000 });
+  assert.equal(gate.accept("把").buffered, true);
+  now = 20000;
+  assert.deepEqual(gate.accept("打开设置"), { submit: true, text: "打开设置" });
+});
