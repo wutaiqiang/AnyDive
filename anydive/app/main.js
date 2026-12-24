@@ -69,6 +69,7 @@ process.on("uncaughtExceptionMonitor", (error) =>
 const { installed, refresh, launch, spotlight } = require("./applications");
 const { createText } = require("./documents");
 const { VoiceprintModel, VoiceprintStore } = require("./voiceprint");
+const { SpeakerGate } = require("./speaker-gate");
 const { screenFrame } = require("./screen-frame");
 const { setTimeout: delay } = require("node:timers/promises");
 const {
@@ -230,6 +231,9 @@ const {
 } = require("./translate-caption");
 const { SystemAudio } = require("./system-audio");
 const { BleedDetector, rms, samples } = require("./bleed");
+const { HarnessBus } = require("./harness/bus");
+const { ScreenDigest } = require("./harness/screen-digest");
+const { BUDGETS, withBudget } = require("./harness/budget");
 const {
   options: pilotOptions,
   summary,
@@ -308,11 +312,11 @@ const groundQuorum =
 const groundGrace =
   Number(process.env.ANYDIVE_GROUND_GRACE_MS) >= 0
     ? Number(process.env.ANYDIVE_GROUND_GRACE_MS)
-    : 600;
+    : BUDGETS.groundGraceMs;
 const groundDeadline =
   Number(process.env.ANYDIVE_GROUND_DEADLINE_MS) > 0
     ? Number(process.env.ANYDIVE_GROUND_DEADLINE_MS)
-    : 5000;
+    : BUDGETS.groundMs;
 const openingClause = mac ? require("./voice-prefix").openingClause : null;
 const windows = process.platform === "win32";
 const windowsBeta =
@@ -360,6 +364,14 @@ let captions = null,
   systemAudio = null,
   screenCaptureInstance = null;
 const bleed = new BleedDetector();
+const harness = new HarnessBus();
+const screenDigest = new ScreenDigest();
+async function analyzeScreen(image) {
+  const result = await require("./pointing").readWords(image);
+  return result
+    ? { words: result.words, width: result.width, height: result.height }
+    : {};
+}
 const ui = (name, data) =>
   bar && !bar.isDestroyed() && bar.webContents.send("ui", name, data);
 const status = (text) => ui("status", text);
@@ -1172,6 +1184,32 @@ function voiceprintLevel(samples) {
   }
   return Math.sqrt(total / samples.length);
 }
+let ownerGateInstance;
+function ownerGate(rate) {
+  if (!ownerGateInstance)
+    ownerGateInstance = new SpeakerGate({
+      model: voiceprints(),
+      template: () => voiceprintStore().read()?.embedding || null,
+    });
+  if (rate) ownerGateInstance.setSampleRate(rate);
+  return ownerGateInstance;
+}
+async function ownerVerdict() {
+  try {
+    return await withBudget(ownerGate().verdict(), BUDGETS.voiceprintMs, {
+      known: false,
+      owner: true,
+      score: 0,
+      reason: "budget",
+    });
+  } catch {
+    return { known: false, owner: true, score: 0, reason: "failed" };
+  }
+}
+function ownerAllows() {
+  const verdict = ownerGate().sync();
+  return !(verdict.known && verdict.owner === false);
+}
 const keys = visionKeys(safeStorage);
 const windowsGateway = () =>
   windows && provider() === "custom" && !officialOpenAI();
@@ -1780,10 +1818,12 @@ ipcMain.handle("voiceprintEnroll", async (event, payload) => {
   voiceprintBusy = true;
   try {
     const embedding = await voiceprints().embedWindowed(samples, sampleRate);
-    return {
+    const status = {
       supported: true,
       ...voiceprintStore().save(embedding, { durationSec: seconds }),
     };
+    ownerGate().reset();
+    return status;
   } finally {
     voiceprintBusy = false;
   }
@@ -1791,7 +1831,9 @@ ipcMain.handle("voiceprintEnroll", async (event, payload) => {
 ipcMain.handle("voiceprintReset", (event) => {
   checkBar(event);
   if (!mac) throw Error("Unavailable");
-  return { supported: true, ...voiceprintStore().reset() };
+  const status = { supported: true, ...voiceprintStore().reset() };
+  ownerGate().reset();
+  return status;
 });
 ipcMain.handle("testScreen", async () => {
   if (driver.hypr) {
@@ -1922,6 +1964,7 @@ function stop(message = "", settings = false) {
       ? (live?.pilot?.suspendedTask(true) ?? suspended)
       : null;
   cancelBargeIn();
+  harness.cancel("stop");
   if (voice || dictation)
     diagnose("voice-stop", {
       stage: "voice",
@@ -2728,6 +2771,18 @@ function pilotEnvironment(prepare) {
   return {
     options: config.pilot,
     sample,
+    harness,
+    // Keep a hash-keyed snapshot of each captured screen. Warm/idle captures
+    // also run OCR in the background so a fast path can match labels without
+    // paying a fresh capture and model round trip.
+    screen(frame, image, description = {}) {
+      if (!image) return;
+      screenDigest.update(image, description, {
+        visualCenters: description.visualCenters,
+        ...(description.stage === "prefill" && { analyze: analyzeScreen }),
+      });
+    },
+    screenDigest: () => screenDigest.get(),
     ...(mac && {
       visualSession: true,
       voiceActive: () => voice,
@@ -2813,6 +2868,43 @@ function pilotEnvironment(prepare) {
         mark: (s) => mark(s, display.bounds),
         approve: approveDeletion,
       };
+    },
+    // Tentative target for a speculative plan. Moves the pointer to the
+    // planned spot (with no click) and draws a marker, so a confirmed click
+    // starts from the target and a continued sentence can move it again.
+    preSelect(point) {
+      if (!overlay || overlay.isDestroyed()) return;
+      mark({ action: "clear" });
+      if (!point) return;
+      const bounds = scope?.target?.bounds || primary().bounds;
+      const size = 28;
+      const x = Math.max(0, Math.min(1000, Math.round(point.x)));
+      const y = Math.max(0, Math.min(1000, Math.round(point.y)));
+      mark({
+        action: "circle",
+        x: Math.max(0, x - size / 2),
+        y: Math.max(0, y - size / 2),
+        w: size,
+        h: size,
+      });
+      mark({ action: "label", x, y, text: tr("Pre-select") });
+      if (previewing()) return;
+      try {
+        driver.move(
+          {
+            x:
+              bounds.x +
+              Math.min(bounds.width - 1, Math.round((x * bounds.width) / 1000)),
+            y:
+              bounds.y +
+              Math.min(
+                bounds.height - 1,
+                Math.round((y * bounds.height) / 1000),
+              ),
+          },
+          false,
+        );
+      } catch {}
     },
   };
 }
@@ -3735,11 +3827,13 @@ ipcMain.on("stop", (_, reason) => stop("", reason === "settings"));
 ipcMain.on("hide", hideBar);
 ipcMain.on("audio", (_, bytes) => {
   if (voice && !reviewing()) {
+    const pcm = samples(bytes);
     if (systemAudio?.running) {
       try {
-        bleed.addMic(systemAudio.now(), rms(samples(bytes)));
+        bleed.addMic(systemAudio.now(), rms(pcm));
       } catch {}
     }
+    ownerGate().push(pcm);
     (dictation || live)?.audio(
       playback.blocksMicrophone && dictation ? Buffer.alloc(960) : bytes,
     );
@@ -3884,7 +3978,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     // A simple "open <app>" can launch before the transcript is final. The
     // remaining clause still goes through the normal screenshot-driven task.
     const early = (text, paused) => {
-      if (!canOpen()) return;
+      if (!canOpen() || !ownerAllows()) return;
       const command = openingClause(text, paused);
       if (!command || (command.path && !fs.existsSync(command.path))) return;
       const openedLabel = tr("Opened") + " · " + tr(command.name);
@@ -3943,9 +4037,11 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     // launches go through the same screenshot-driven task as typed commands.
     const callbacks = {
       onsetFrames: () => (speechTurn.protected ? 4 : 2),
-      settleMs: () => (questions.pending ? 650 : 400),
-      quietFrames: () => 12,
-      partialSpeculateMs: () => (partialPlanning() ? 250 : 0),
+      settleMs: () =>
+        questions.pending ? BUDGETS.settleQuestionMs : BUDGETS.settleMs,
+      quietFrames: () => BUDGETS.endpointFrames,
+      partialSpeculateMs: () =>
+        partialPlanning() ? BUDGETS.partialSpeculateMs : 0,
       ...(mac &&
       pilotProfile() &&
       config.earlyVoice !== false &&
@@ -3961,13 +4057,14 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         : {}),
       model: speech.speechModel,
       longSpeech: pilotProfile(),
-      mergeMs: pilotProfile() ? 250 : undefined,
+      mergeMs: pilotProfile() ? BUDGETS.mergeMs : undefined,
       line: config.gatewayLine,
       customVoice: custom,
       translate: tr,
       begin({ first }) {
         client.pilot?.abortPreview();
         if (first) {
+          ownerGate().clear();
           speechTurn.begin();
           if (
             speechTurn.speaking &&
@@ -4024,6 +4121,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         if (!client.pilot || client.pilot.run || previewing() || scoped())
           return;
         if (metrics?.partial && !partialPlanning()) return;
+        if (!ownerAllows()) return;
         if (speakerBleed() || audioCaptions?.echo(text)) return;
         if (
           speechTurn.candidate &&
@@ -4046,6 +4144,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       },
       caption(text) {
         if (audioCaptions?.echo(text)) return;
+        ownerGate().start();
         if (client === live && speechTurn.caption(text)) {
           if (!captionRecorded) {
             captionRecorded = true;
@@ -4089,6 +4188,23 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           });
           return ui("caption", { text: "", final: false });
         }
+        // A different speaker must not interrupt or issue commands when the
+        // owner has enrolled a voiceprint. Unenrolled, short or quiet audio
+        // stays permissive so the owner is never blocked by mistake.
+        const owner = await ownerVerdict();
+        if (owner.known && owner.owner === false) {
+          client.pilot?.abortPreview();
+          client.pilot?.clearSpeechFrame();
+          speechTurn.candidate = null;
+          diagnose("voiceprint", {
+            stage: "voice",
+            source: voiceSource,
+            state: "skipped",
+            score: owner.score,
+            reason: owner.reason,
+          });
+          return ui("caption", { text: "", final: false });
+        }
         if (!speechTurn.final(text)) {
           client.pilot?.abortPreview();
           client.pilot?.clearSpeechFrame();
@@ -4099,6 +4215,16 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           source: voiceSource,
           state: "completed",
           text: redact(text, speechKey),
+          timing: metrics
+            ? {
+                endpoint: Math.round(metrics.endpointMs || 0),
+                final: Math.round(metrics.finalMs || 0),
+                merge: Math.round(metrics.mergeMs || 0),
+                firstCaption: Math.round(metrics.firstCaptionMs || 0),
+                speech: Math.round(metrics.speechMs || 0),
+                total: Math.round(metrics.totalMs || 0),
+              }
+            : undefined,
         });
         ui("caption", { text, final: true });
         if (questions.pending) return answerQuestion(text);
@@ -4262,6 +4388,8 @@ ipcMain.handle("voice", async (_, automatic = false) => {
   tray.setToolTip(listeningTip());
   watchEscape();
   status(tr("Listening…"));
+  const rate = cloud ? 24000 : client.rate || 24000;
+  ownerGate(rate).reset();
   return {
     capture:
       provider() !== "deepseek" &&
@@ -4269,7 +4397,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       !driver.hypr &&
       !officialOpenAI() &&
       !windowsGateway(),
-    rate: cloud ? 24000 : client.rate || 24000,
+    rate,
   };
 });
 ipcMain.on("warm", async (event) => {
@@ -4335,6 +4463,7 @@ ipcMain.on("command", (event, input, id) => {
 });
 async function submit(input, voiceMetrics, earlyResult) {
   if (!input.trim()) return;
+  harness.intent(input, { source: voiceMetrics ? "voice" : "text" });
   const spoken = speechCommand(input);
   if (spoken) {
     setSpeakReplies(spoken === "on");

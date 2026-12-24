@@ -9,7 +9,7 @@ const { Memory, excerpt } = require("./memory");
 const { WorkingMemory } = require("./working-memory");
 const { Conversation } = require("./conversation");
 const { Transport } = require("./transport");
-const { planBatch, pilotInstructions } = require("./dsl");
+const { planBatch, pilotInstructions, parse } = require("./dsl");
 const { embeddedCall, looksLikeMarkup } = require("./embedded");
 const {
   newTaskMemory,
@@ -198,6 +198,24 @@ function decision(r) {
   if (calls.length > 1 || (!calls.length && !answers.join("").trim()))
     throw Error("Expected one desktop batch or an answer.");
   return { call: calls[0], answer: answers.join("\n") };
+}
+// First coordinate the model planned to click. Used only for a tentative
+// pre-selection marker while the transcript is still open.
+function plannedPoint(call) {
+  if (typeof call?.input !== "string" || !call.input.trim()) return null;
+  let steps;
+  try {
+    steps = parse(call.input);
+  } catch {
+    return null;
+  }
+  const step = steps.find(
+    (s) =>
+      ["click", "double", "right"].includes(s.action) &&
+      Number.isInteger(s.x) &&
+      Number.isInteger(s.y),
+  );
+  return step ? { x: step.x, y: step.y, action: step.action } : null;
 }
 // Short or explicitly connected follow-ups usually add to the task that just
 // finished (for example “再点一下保存” or “换成第二个”). Long unrelated requests
@@ -589,6 +607,9 @@ class Pilot {
   // checkpoint all share this shape.
   checkpointFor(text, question, image, goal = this.goal, extra = {}) {
     const windows = (this.env.platform ?? process.platform) === "win32";
+    const handbook = require("../handbook").tipsFor(
+      `${goal || ""} ${text || ""}`,
+    );
     return () => {
       const recent = this.log.slice(-12);
       const working = this.workingMemory.context(
@@ -604,6 +625,7 @@ class Pilot {
           extra.screenProgress && { screenProgress: extra.screenProgress }),
         ...(windows && this.progress > 0 && { completedSteps: this.progress }),
         ...(extra.task && { task: extra.task.context() }),
+        ...(handbook.length && { handbook }),
         clarification: this.clarification?.answer,
         request: question ? text : goal,
         pausedGoal: question ? this.goal : undefined,
@@ -669,6 +691,7 @@ class Pilot {
       network: 0,
       frame: null,
       metrics: {},
+      harnessRevision: this.env.harness?.revision?.(),
     };
     this.previewTurn = record;
     record.response = this.preview(record, metrics, controller.signal);
@@ -680,6 +703,7 @@ class Pilot {
     if (!current) return;
     this.previewTurn = null;
     current.controller.abort();
+    this.env.preSelect?.(null);
     if (!this.run) this.env.restoreVisibility?.();
   }
   takePreview(text, question, wasPending) {
@@ -700,9 +724,11 @@ class Pilot {
         (current.speculative === "partial" ? 4000 : 15000);
     if (!fresh) {
       current.controller.abort();
+      this.env.preSelect?.(null);
       this.env.restoreVisibility?.();
       return null;
     }
+    this.env.preSelect?.(null);
     return current;
   }
   async preview(record, voice, signal) {
@@ -733,6 +759,12 @@ class Pilot {
     const description = { frame: this.sequence + 1, ...frame.meta };
     if (visualHints && frame.analysis?.centers.length)
       description.visualCenters = frame.analysis.centers;
+    if (typeof this.env.screen === "function")
+      this.env.screen(description.frame, frame.images?.[0], {
+        ...description,
+        images: frame.images?.length,
+        stage: "preview",
+      });
     const digest = imageDigest(frame.images?.[0]);
     record.prefill =
       typeof this.env.prefill === "function"
@@ -764,6 +796,60 @@ class Pilot {
     record.network = times.network || 0;
     record.firstToken = times.firstToken ?? times.first;
     record.prefill = record.prefill || undefined;
+    // Pre-select the planned click while the transcript is still open. A new
+    // partial (for example "not the first, the second one") aborts this
+    // preview and updates the marker; only the final text clicks.
+    if (
+      this.previewTurn === record &&
+      (record.harnessRevision == null ||
+        this.env.harness?.isCurrent?.(record.harnessRevision) !== false)
+    ) {
+      try {
+        const { call } = decision(result);
+        const point = plannedPoint(call);
+        if (point) {
+          record.preselect = point;
+          this.env.preSelect?.(point);
+          // Start multi-crop grounding now so the confirmed ask() reuses it
+          // instead of paying another model round trip after the transcript
+          // is final. Aborting the preview cancels this request too.
+          if (
+            !question &&
+            typeof this.env.ground === "function" &&
+            frame.images?.[0]
+          ) {
+            let commands = call.input;
+            try {
+              const planned = planBatch(call.input, env.platform, assisted);
+              if (planned.commands) commands = planned.commands;
+            } catch {}
+            let groundError = null;
+            const response = Promise.resolve(
+              this.env.ground({
+                image: frame.images[0],
+                capture: cap,
+                goal: record.goal || text,
+                commands,
+                fallback: { x: point.x, y: point.y },
+                signal,
+              }),
+            ).catch((error) => {
+              groundError = error;
+              return null;
+            });
+            record.ground = {
+              input: call.input,
+              goal: record.goal || text,
+              x: point.x,
+              y: point.y,
+              start: performance.now(),
+              response,
+              error: () => groundError,
+            };
+          }
+        }
+      } catch {}
+    }
     return result;
   }
   prefillAllowed() {
@@ -2058,6 +2144,7 @@ class Pilot {
           continue;
         }
         let steps;
+        const rawInput = call.input;
         try {
           const plan = planBatch(call.input, env.platform, assisted);
           steps = plan.steps;
@@ -2182,16 +2269,28 @@ class Pilot {
               x: steps[targetIndex].x,
               y: steps[targetIndex].y,
             };
-            const groundStart = performance.now();
+            const groundGoal = this.goal || text;
+            const preground =
+              preview?.ground &&
+              preview.ground.input === rawInput &&
+              preview.ground.goal === groundGoal &&
+              preview.ground.x === original.x &&
+              preview.ground.y === original.y
+                ? preview.ground
+                : null;
+            const groundStart = preground ? preground.start : performance.now();
             try {
-              const result = await env.ground({
-                image: frame.images[0],
-                capture: cap,
-                goal: this.goal || text,
-                commands: call.input,
-                fallback: original,
-                signal: combined,
-              });
+              const result = preground
+                ? await preground.response
+                : await env.ground({
+                    image: frame.images[0],
+                    capture: cap,
+                    goal: groundGoal,
+                    commands: call.input,
+                    fallback: original,
+                    signal: combined,
+                  });
+              if (preground?.error()) throw preground.error();
               times.grounding = performance.now() - groundStart;
               if (result) {
                 const x = Number(result.x),

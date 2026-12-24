@@ -16,6 +16,7 @@ model-profile.bin
 !docs/media/AnyDive-Full.mp4
 *.mov
 *.jsonl
+!anydive/benchmarks/replay/*.jsonl
 
 settings.env
 .venv*/

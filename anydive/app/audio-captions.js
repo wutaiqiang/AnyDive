@@ -5,6 +5,7 @@
 // recognized sentence came from the media, not from the user.
 const { NativeDictation } = require("./native-dictation");
 const { key, similarity } = require("./text-match");
+const { BUDGETS } = require("./harness/budget");
 
 const keepMs = 12000;
 
@@ -21,9 +22,9 @@ class AudioCaptions {
     same = 0.86,
     echo = 0.72,
     contextSize = 3,
-    quietFrames = 12,
-    settleMs = 400,
-    mergeMs = 250,
+    quietFrames = BUDGETS.endpointFrames,
+    settleMs = BUDGETS.settleMs,
+    mergeMs = BUDGETS.mergeMs,
     clock = () => Date.now(),
   } = {}) {
     this.translate = translate;

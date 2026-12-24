@@ -1,0 +1,94 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { SpeakerGate } = require("../app/speaker-gate");
+const { withBudget } = require("../app/harness/budget");
+
+function loud(seconds, rate = 24000) {
+  const samples = new Float32Array(Math.round(seconds * rate));
+  for (let i = 0; i < samples.length; i++) samples[i] = 0.1 * Math.sin(i / 7);
+  return samples;
+}
+
+test("speaker gate is permissive before enrollment", async () => {
+  const gate = new SpeakerGate({
+    model: { embedWindowed: async () => new Float32Array([1, 0]) },
+    template: () => null,
+  });
+  gate.push(loud(1.2));
+  assert.deepEqual(await gate.verdict(), {
+    known: false,
+    owner: true,
+    score: 0,
+    reason: "unenrolled",
+  });
+});
+
+test("speaker gate matches the owner and rejects a different voice", async () => {
+  let vector = [1, 0, 0];
+  const gate = new SpeakerGate({
+    model: {
+      embedWindowed: async () => new Float32Array(vector),
+    },
+    template: () => [1, 0, 0],
+  });
+  gate.push(loud(1.2));
+  const owner = await gate.verdict();
+  assert.equal(owner.known, true);
+  assert.equal(owner.owner, true);
+  assert(owner.score > 0.9);
+
+  gate.clear();
+  vector = [-1, 0, 0];
+  gate.push(loud(1.2));
+  const other = await gate.verdict();
+  assert.equal(other.known, true);
+  assert.equal(other.owner, false);
+  assert(other.score < 0);
+});
+
+test("short or quiet audio never blocks the owner", async () => {
+  const gate = new SpeakerGate({
+    model: { embedWindowed: async () => new Float32Array([1, 0]) },
+    template: () => [1, 0],
+  });
+  gate.push(loud(0.2));
+  assert.equal((await gate.verdict()).reason, "short");
+  gate.clear();
+  gate.push(new Float32Array(24000 * 1.2));
+  assert.equal((await gate.verdict()).reason, "quiet");
+});
+
+test("warm evaluation during partial captions avoids extra final latency", async () => {
+  let calls = 0;
+  let now = 1000;
+  const gate = new SpeakerGate({
+    model: {
+      embedWindowed: async () => {
+        calls++;
+        return new Float32Array([1, 0]);
+      },
+    },
+    template: () => [1, 0],
+    clock: () => now,
+  });
+  gate.push(loud(1.2));
+  gate.start();
+  const warm = await gate.pending;
+  assert.equal(warm.owner, true);
+  assert.equal(calls, 1);
+  now += 100;
+  gate.start();
+  assert.equal(calls, 1); // cooldown prevents a second evaluation
+  const verdict = await gate.verdict();
+  assert.equal(verdict.owner, true);
+  assert.equal(calls, 1);
+});
+
+test("withBudget returns the fallback when a check is too slow", async () => {
+  const slow = new Promise((resolve) => setTimeout(() => resolve("late"), 80));
+  const started = performance.now();
+  const value = await withBudget(slow, 15, "fallback");
+  assert.equal(value, "fallback");
+  assert(performance.now() - started < 60);
+  assert.equal(await withBudget(Promise.resolve("ok"), 50, "fallback"), "ok");
+});

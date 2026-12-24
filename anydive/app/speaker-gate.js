@@ -1,0 +1,204 @@
+// Owner voice gating for live speech.
+//
+// Buffers the current utterance's microphone audio, embeds it with the local
+// CAM++ voiceprint model, and decides whether the speaker is the enrolled
+// owner. Non-owner speech must not interrupt a running task or become a
+// command. Unenrolled devices, very short or quiet audio, and model failures
+// stay permissive so the owner's commands are never blocked by mistake.
+const { cosine } = require("./voiceprint");
+
+const DEFAULT_THRESHOLD = 0.42;
+const MIN_RMS = 0.004;
+
+function toSamples(value) {
+  if (value instanceof Float32Array) return value;
+  if (value instanceof Int16Array) {
+    const out = new Float32Array(value.length);
+    for (let i = 0; i < value.length; i++) out[i] = value[i] / 32768;
+    return out;
+  }
+  if (value instanceof ArrayBuffer) return toSamples(new Int16Array(value));
+  if (ArrayBuffer.isView(value))
+    return toSamples(
+      new Int16Array(
+        value.buffer,
+        value.byteOffset,
+        Math.floor(value.byteLength / 2),
+      ),
+    );
+  return new Float32Array(0);
+}
+
+function level(samples) {
+  if (!samples.length) return 0;
+  let total = 0;
+  for (let i = 0; i < samples.length; i++) total += samples[i] * samples[i];
+  return Math.sqrt(total / samples.length);
+}
+
+const UNKNOWN = (reason = "idle") => ({
+  known: false,
+  owner: true,
+  score: 0,
+  reason,
+});
+
+class SpeakerGate {
+  constructor({
+    model,
+    template,
+    sampleRate = 24000,
+    windowSec = 2.5,
+    minSec = 0.9,
+    threshold = Number(process.env.ANYDIVE_VOICEPRINT_THRESHOLD) ||
+      DEFAULT_THRESHOLD,
+    minRms = MIN_RMS,
+    clock = () => performance.now(),
+    cooldownMs = 400,
+  } = {}) {
+    this.model = model;
+    this.template = template;
+    this.threshold = threshold;
+    this.minRms = minRms;
+    this.clock = clock;
+    this.cooldownMs = cooldownMs;
+    this.lastStart = 0;
+    this.generation = 0;
+    this.pending = null;
+    this.last = UNKNOWN();
+    this.lastCount = 0;
+    this.sampleRate = 24000;
+    this.windowSec = windowSec;
+    this.minSec = minSec;
+    this.write = 0;
+    this.count = 0;
+    this.setSampleRate(sampleRate);
+    this.resize(windowSec);
+  }
+  resize(windowSec) {
+    this.maxSamples = Math.max(1, Math.round(windowSec * this.sampleRate));
+    this.minSamples = Math.max(1, Math.round(this.minSec * this.sampleRate));
+    this.buffer = new Float32Array(this.maxSamples);
+    this.write = 0;
+    this.count = 0;
+    this.last = UNKNOWN();
+    this.lastCount = 0;
+  }
+  setSampleRate(rate) {
+    if (!Number.isFinite(rate) || rate < 8000 || rate > 48000) return;
+    if (rate === this.sampleRate) return;
+    this.sampleRate = rate;
+    if (this.buffer) this.resize(this.windowSec);
+  }
+  push(value) {
+    const samples = toSamples(value);
+    if (!samples.length) return;
+    for (let i = 0; i < samples.length; i++) {
+      this.buffer[this.write] = samples[i];
+      this.write = (this.write + 1) % this.maxSamples;
+      if (this.count < this.maxSamples) this.count++;
+    }
+  }
+  clear() {
+    this.write = 0;
+    this.count = 0;
+    this.generation++;
+    this.pending = null;
+    this.last = UNKNOWN();
+    this.lastCount = 0;
+    this.lastStart = 0;
+  }
+  reset() {
+    this.clear();
+  }
+  current() {
+    if (!this.count) return new Float32Array(0);
+    const out = new Float32Array(this.count);
+    const start = (this.write - this.count + this.maxSamples) % this.maxSamples;
+    if (start + this.count <= this.maxSamples) {
+      out.set(this.buffer.subarray(start, start + this.count));
+    } else {
+      const first = this.maxSamples - start;
+      out.set(this.buffer.subarray(start), 0);
+      out.set(this.buffer.subarray(0, this.count - first), first);
+    }
+    return out;
+  }
+  durationSec() {
+    return this.count / this.sampleRate;
+  }
+  async evaluate() {
+    let template;
+    try {
+      template =
+        typeof this.template === "function"
+          ? await this.template()
+          : this.template;
+    } catch {
+      template = null;
+    }
+    if (!template?.length) return UNKNOWN("unenrolled");
+    const pcm = this.current();
+    if (pcm.length < this.minSamples) return UNKNOWN("short");
+    if (level(pcm) < this.minRms) return UNKNOWN("quiet");
+    if (typeof this.model?.embedWindowed !== "function")
+      return UNKNOWN("unavailable");
+    try {
+      const embedding = await this.model.embedWindowed(pcm, this.sampleRate);
+      const score = cosine(embedding, template);
+      const owner = score >= this.threshold;
+      return {
+        known: true,
+        owner,
+        score: Math.round(score * 1000) / 1000,
+        reason: owner ? "matched" : "mismatch",
+      };
+    } catch {
+      return UNKNOWN("failed");
+    }
+  }
+  // Warm evaluation while the user is still speaking so final() does not pay
+  // the embedding cost. Safe to call on every partial caption.
+  start() {
+    if (this.pending || this.count < this.minSamples) return;
+    const now = this.clock();
+    if (this.lastStart && now - this.lastStart < this.cooldownMs) return;
+    this.lastStart = now;
+    const generation = this.generation;
+    const count = this.count;
+    const pending = this.evaluate()
+      .then((verdict) => {
+        if (generation === this.generation) {
+          this.last = verdict;
+          this.lastCount = count;
+        }
+        return verdict;
+      })
+      .finally(() => {
+        if (this.pending === pending) this.pending = null;
+      });
+    this.pending = pending;
+  }
+  sync() {
+    return this.last;
+  }
+  async verdict() {
+    if (this.pending) {
+      try {
+        await this.pending;
+      } catch {}
+    }
+    if (this.lastCount) {
+      // Refresh the cached verdict in the background when more audio arrived,
+      // but never make the caller wait for it here.
+      if (this.count - this.lastCount >= this.sampleRate * 0.5) this.start();
+      return this.last;
+    }
+    const verdict = await this.evaluate();
+    this.last = verdict;
+    this.lastCount = this.count;
+    return verdict;
+  }
+}
+
+module.exports = { SpeakerGate, toSamples, level, DEFAULT_THRESHOLD };

@@ -4,6 +4,11 @@ const {
   transcribeItem,
   speechError,
 } = require("./speech-models");
+const {
+  spokenControl,
+  enoughPartial,
+  sameSpeech,
+} = require("./partial-speech");
 function transcriptOf(r) {
   const msg = Array.isArray(r.output)
     ? r.output.filter((o) => o?.type !== "reasoning")
@@ -57,6 +62,9 @@ class Dictation {
   }
   reset() {
     clearTimeout(this.mergeTimer);
+    clearTimeout(this.specTimer);
+    this.specTimer = null;
+    this.speculatedText = "";
     for (const part of this.parts || []) clearTimeout(part.timer);
     this.parts = [];
     this.roll = [];
@@ -397,6 +405,73 @@ class Dictation {
     if (!text) return;
     this.group.firstCaption ??= performance.now();
     this.cb.caption(text.slice(-1200));
+    this.schedulePartialSpeculation(text);
+  }
+  stableText() {
+    const i = this.parts.findIndex((p) => !p.done);
+    return this.joined(i < 0 ? this.parts : this.parts.slice(0, i + 1));
+  }
+  speculatable(text, partial = false) {
+    if (!text || (partial && !enoughPartial(text))) return false;
+    return !this.parts.some((p) => spokenControl.test(p.caption));
+  }
+  metricsFor(group, extra = {}) {
+    const end = group.end ?? performance.now();
+    return {
+      start: group.start,
+      end,
+      segments: this.parts.length,
+      retries: group.retries,
+      reconnects: group.reconnects,
+      speechMs: end - group.start,
+      endpointMs: group.endpointMs,
+      onsetMs: group.onsetMs,
+      firstCaptionMs: (group.firstCaption ?? group.final ?? end) - group.start,
+      finalMs: group.final ? Math.max(0, group.final - end) : 0,
+      mergeMs: group.final ? Math.max(0, performance.now() - group.final) : 0,
+      totalMs: performance.now() - group.start,
+      ...extra,
+    };
+  }
+  emitSpeculation(text, metrics, partial = false) {
+    if (
+      !this.cb.speculate ||
+      !this.group ||
+      !text ||
+      sameSpeech(this.speculatedText, text) ||
+      !this.speculatable(text, partial)
+    )
+      return false;
+    this.speculatedText = text;
+    this.cb.speculate(text, metrics);
+    return true;
+  }
+  schedulePartialSpeculation(text) {
+    if (!this.cb.speculate || !this.group) return;
+    if (this.speculatedText && !sameSpeech(this.speculatedText, text))
+      this.cb.abortSpeculate?.();
+    clearTimeout(this.specTimer);
+    this.specTimer = null;
+    const wait = Number(this.cb.partialSpeculateMs?.());
+    if (
+      !Number.isFinite(wait) ||
+      wait <= 0 ||
+      !text ||
+      sameSpeech(this.speculatedText, text) ||
+      !this.speculatable(text, true)
+    )
+      return;
+    const generation = this.generation;
+    this.specTimer = setTimeout(() => {
+      this.specTimer = null;
+      if (this.closed || generation !== this.generation || !this.group) return;
+      if (!sameSpeech(this.stableText(), text)) return;
+      this.emitSpeculation(
+        text,
+        this.metricsFor(this.group, { partial: true }),
+        true,
+      );
+    }, wait);
   }
   complete(p, text, reason) {
     clearTimeout(p.timer);
@@ -427,12 +502,12 @@ class Dictation {
       return;
     const g = this.group;
     const text = this.joined(this.parts);
-    const control =
-      /^(停|暂停|停一下|等一下|先别动|取消|取消任务|停止|停止任务|stop|cancel|cancel task|pause|wait|hold on)[.。!！?？]*$/i;
-    const stop = this.parts.find((p) => control.test(p.caption));
+    const stop = this.parts.find((p) => spokenControl.test(p.caption));
     const wait = stop
       ? 0
       : (this.cb.mergeMs ?? 230) - (performance.now() - g.end);
+    clearTimeout(this.specTimer);
+    this.specTimer = null;
     if (
       wait > 0 ||
       (!stop &&
@@ -440,6 +515,17 @@ class Dictation {
         this.cb.mergeMs !== 0 &&
         performance.now() - g.end < 1000)
     ) {
+      // The transcript is already final; start the request while the pause
+      // window is open. If the user continues speaking, main discards it.
+      if (
+        !stop &&
+        text &&
+        !sameSpeech(this.speculatedText, text) &&
+        this.speculatable(text)
+      ) {
+        this.speculatedText = text;
+        this.cb.speculate?.(text, this.metricsFor(g));
+      }
       this.show();
       clearTimeout(this.mergeTimer);
       this.mergeTimer = setTimeout(
@@ -448,20 +534,7 @@ class Dictation {
       );
       return;
     }
-    const metrics = {
-      start: g.start,
-      end: g.end,
-      segments: this.parts.length,
-      retries: g.retries,
-      reconnects: g.reconnects,
-      speechMs: g.end - g.start,
-      endpointMs: g.endpointMs,
-      onsetMs: g.onsetMs,
-      firstCaptionMs: (g.firstCaption ?? g.final) - g.start,
-      finalMs: Math.max(0, g.final - g.end),
-      mergeMs: Math.max(0, performance.now() - g.final),
-      totalMs: performance.now() - g.start,
-    };
+    const metrics = this.metricsFor(g);
     const { roll, on, quiet } = this;
     this.reset();
     Object.assign(this, { roll, on, quiet });

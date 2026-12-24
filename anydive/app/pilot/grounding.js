@@ -1,4 +1,5 @@
 const { chatCompletions } = require("../model-request");
+const { runQuorum } = require("../harness/quorum");
 
 const instructions = `You locate one click target in a screenshot crop for a desktop assistant.
 First decide whether the target is visible in this crop. If it is missing, cut off, or ambiguous, the answer is no.
@@ -301,114 +302,71 @@ async function groundScreenshot({
   rows = 2,
   overlap = 0.2,
   quorum = 0.8,
-  graceMs = 600,
-  deadlineMs = 5000,
+  graceMs = 200,
+  deadlineMs = 800,
   crop,
   ask,
 }) {
   const regions = layout(columns, rows, overlap);
-  const minimum = Math.max(
-    1,
-    Math.min(
-      regions.length,
-      Math.round(regions.length * clamp(Number(quorum) || 0.8, 0.1, 1)),
-    ),
-  );
-  const local = new AbortController();
-  const combined = signal
-    ? AbortSignal.any([signal, local.signal])
-    : local.signal;
-  const results = new Array(regions.length);
-  let answered = 0;
-  let positive = 0;
-  let graceTimer = null;
-  let deadlineTimer = null;
-  let quorumDone = false;
-  let resolveQuorum;
-  const reached = new Promise((resolve) => {
-    resolveQuorum = resolve;
-  });
-  const finishQuorum = () => {
-    if (quorumDone) return;
-    quorumDone = true;
-    if (graceTimer) clearTimeout(graceTimer);
-    if (deadlineTimer) clearTimeout(deadlineTimer);
-    resolveQuorum();
-  };
-  if (Number(deadlineMs) > 0) {
-    // Bound the worst case: a single stalled crop must not delay the click
-    // beyond the deadline. Whatever settled so far still goes through fuse().
-    deadlineTimer = setTimeout(() => {
-      local.abort();
-      finishQuorum();
-    }, Number(deadlineMs));
-  }
-  const maybeQuorum = () => {
-    if (quorumDone || answered < minimum) return;
-    if (positive > 0 || !(Number(graceMs) > 0)) return finishQuorum();
-    // All returned crops currently say "no target". Give the remaining
-    // crops a short grace window in case one of them is the only positive.
-    if (!graceTimer) {
-      graceTimer = setTimeout(finishQuorum, Number(graceMs));
-    }
-  };
-  const tasks = regions.map(async (region, index) => {
-    let result;
-    try {
-      const url = crop(image, region);
-      if (!url) {
-        result = { crop: index + 1, region, state: "error", detail: "crop" };
-      } else {
-        const raw = await ask({
-          crop: url,
-          region,
-          index: index + 1,
-          total: regions.length,
-          goal,
-          commands,
-          signal: combined,
-        });
-        const point = parsePoint(raw);
-        if (!point) {
-          result = { crop: index + 1, region, state: "invalid", output: raw };
-        } else if (!point.found) {
-          result = { crop: index + 1, region, state: "none", output: raw };
+  const answered = (list) =>
+    list.filter((item) => item && ["point", "none"].includes(item.state))
+      .length;
+  const { results } = await runQuorum({
+    tasks: regions.map((region, index) => async (combined) => {
+      let result;
+      try {
+        const url = crop(image, region);
+        if (!url) {
+          result = { crop: index + 1, region, state: "error", detail: "crop" };
         } else {
-          const global = localToGlobal(region, point);
-          result = {
-            crop: index + 1,
+          const raw = await ask({
+            crop: url,
             region,
-            state: "point",
-            x: Math.round(global.x),
-            y: Math.round(global.y),
-            confidence: point.confidence,
-            output: raw,
-          };
+            index: index + 1,
+            total: regions.length,
+            goal,
+            commands,
+            signal: combined,
+          });
+          const point = parsePoint(raw);
+          if (!point) {
+            result = { crop: index + 1, region, state: "invalid", output: raw };
+          } else if (!point.found) {
+            result = { crop: index + 1, region, state: "none", output: raw };
+          } else {
+            const global = localToGlobal(region, point);
+            result = {
+              crop: index + 1,
+              region,
+              state: "point",
+              x: Math.round(global.x),
+              y: Math.round(global.y),
+              confidence: point.confidence,
+              output: raw,
+            };
+          }
         }
+      } catch (error) {
+        result = {
+          crop: index + 1,
+          region,
+          state: combined.aborted ? "cancelled" : "error",
+          detail: error?.message,
+        };
       }
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      result = {
-        crop: index + 1,
-        region,
-        state: local.signal.aborted ? "cancelled" : "error",
-        detail: error?.message,
-      };
-    }
-    results[index] = result;
-    if (["point", "none"].includes(result.state)) {
-      answered++;
-      if (result.state === "point") positive++;
-      maybeQuorum();
-    }
-    return result;
+      return result;
+    }),
+    signal,
+    quorum,
+    graceMs,
+    deadlineMs,
+    // Answer quorum counts only point/none crops; a positive answer lets the
+    // remaining slow crops be cancelled at once, while all-none waits graceMs.
+    isQuorum: (list, { minimum }) => answered(list) >= minimum,
+    hasWinner: (list) => list.some((item) => item?.state === "point"),
   });
-  await Promise.race([Promise.allSettled(tasks), reached]);
-  if (graceTimer) clearTimeout(graceTimer);
-  if (deadlineTimer) clearTimeout(deadlineTimer);
   signal?.throwIfAborted?.();
   const crops = results.filter(Boolean);
-  if (crops.length < regions.length) local.abort();
   const fused = fuse(crops, fallback, { total: regions.length });
   if (!fused) return null;
   return {

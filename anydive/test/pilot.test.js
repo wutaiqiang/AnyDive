@@ -1629,6 +1629,59 @@ test("partial speculation is reused and records its source in Trace", async () =
   assert.equal(trace.at(-1).speculate, "partial");
   assert.deepEqual(f.messages, ["ok"]);
 });
+test("a speculative click starts grounding early and the confirmed ask reuses it", async () => {
+  const f = setup([batch(1, "click 400,500"), batch(2, 'done "ok"')]);
+  let grounded = 0;
+  const requests = [];
+  f.pilot.env.ground = async (value) => {
+    grounded++;
+    requests.push(value);
+    return {
+      x: 620,
+      y: 300,
+      confidence: 0.9,
+      source: "consensus",
+      votes: 3,
+      cropCount: 4,
+    };
+  };
+  f.pilot.speculate("click the save button", {
+    start: 1,
+    end: 2,
+    endpointMs: 10,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(grounded, 1, "grounding starts before the transcript is final");
+  assert.deepEqual(f.ctx.events, [], "nothing clicks before a confirmed ask");
+  await f.pilot.ask("click the save button");
+  assert.equal(
+    grounded,
+    1,
+    "the confirmed ask reuses the speculative grounding",
+  );
+  assert.equal(requests[0].goal, "click the save button");
+  assert.deepEqual(
+    f.ctx.events.filter(([name]) => name === "click"),
+    [["click", 620, 300, "left", 1]],
+  );
+});
+test("a speculative click grounding failure keeps the planner coordinate", async () => {
+  const f = setup([batch(1, "click 400,500"), batch(2, 'done "ok"')]);
+  f.pilot.env.ground = async () => {
+    throw Error("grounding unavailable");
+  };
+  f.pilot.speculate("click the save button", {
+    start: 1,
+    end: 2,
+    endpointMs: 10,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  await f.pilot.ask("click the save button");
+  assert.deepEqual(
+    f.ctx.events.filter(([name]) => name === "click"),
+    [["click", 400, 500, "left", 1]],
+  );
+});
 test("assistant controls generalize paraphrased voice and translation requests", async () => {
   const f = setup([
     assistantCall(

@@ -1,0 +1,6 @@
+# Sample replay cases for scripts/eval-replay.js
+{"goal":"click 发送","expected":{"x":920,"y":884},"predicted":{"x":918,"y":880,"clicks":1,"latencyMs":420}}
+{"goal":"click the save button","expected":{"x":200,"y":100},"predicted":{"x":520,"y":400,"clicks":1,"latencyMs":610}}
+{"goal":"scroll the page","expected":null,"predicted":null,"latencyMs":300}
+{"goal":"click play","expected":{"x":500,"y":500},"predicted":null,"latencyMs":800}
+{"goal":"click like","expected":{"x":800,"y":300},"predicted":{"x":800,"y":300,"clicks":3,"latencyMs":500}}

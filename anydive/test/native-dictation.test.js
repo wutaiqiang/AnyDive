@@ -611,6 +611,22 @@ test("native endpoint silence defaults to 384ms and can be tuned", async (t) => 
   await g.feed(6, 0);
   assert.equal(g.adapter.parts[0].ended, true);
 });
+test("the latency budget ends speech after 256 ms with no extra settle wait", async (t) => {
+  const { BUDGETS } = require("../app/harness/budget");
+  const f = fixture(t, 0);
+  f.adapter.cb.quietFrames = () => BUDGETS.endpointFrames;
+  f.adapter.cb.settleMs = () => BUDGETS.settleMs;
+  await f.feed(4, 0.9);
+  await f.feed(BUDGETS.endpointFrames - 1, 0);
+  assert.equal(f.adapter.parts[0].ended, undefined);
+  await f.feed(1, 0);
+  assert.equal(f.adapter.parts[0].ended, true);
+  f.emit("final", "打开设置。");
+  // settleMs (240) is shorter than the endpoint silence (256), so the final
+  // callback fires as soon as the recognizer returns it.
+  assert.equal(f.finals.length, 1);
+  assert.equal(f.finals[0].metrics.endpointMs, 256);
+});
 test("a suspended Apple recognizer resumes without reopening the native session", async (t) => {
   let opened = 0,
     closed = 0,

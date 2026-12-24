@@ -48,7 +48,14 @@ test("allow only named folders and apps, including polite spoken requests", () =
 });
 
 test("model shortcuts are checked before any step in the batch runs", () => {
-  for (const text of ["f5", "shift", "alt+", "a+b", "ctrl+--help", "__proto__"])
+  for (const text of [
+    "f13",
+    "shift",
+    "alt+",
+    "a+b",
+    "ctrl+--help",
+    "__proto__",
+  ])
     assert.throws(
       () =>
         validate([
@@ -344,4 +351,39 @@ test("volume commands use native media keys", () => {
   ]);
   for (const text of ["volumeup", "volumedown", "mute", "meta+mute"])
     assert.doesNotThrow(() => validate([{ action: "press", text }]), text);
+});
+
+test("system, window and editing shortcuts work in English and Chinese", () => {
+  for (const [input, platform, expected] of [
+    ["copy", "darwin", "primary+c"],
+    ["复制", "darwin", "primary+c"],
+    ["粘贴", "darwin", "primary+v"],
+    ["保存", "darwin", "primary+s"],
+    ["撤销", "darwin", "primary+z"],
+    ["重做", "darwin", "primary+shift+z"],
+    ["全选", "darwin", "primary+a"],
+    ["锁屏", "darwin", "ctrl+meta+q"],
+    ["锁屏", "win32", "meta+l"],
+    ["调度中心", "darwin", "ctrl+up"],
+    ["表情符号", "darwin", "ctrl+meta+space"],
+    ["聚焦搜索", "darwin", "meta+space"],
+    ["系统截图", "darwin", "meta+shift+3"],
+    ["区域截图", "darwin", "meta+shift+4"],
+    ["关闭窗口", "darwin", "primary+w"],
+    ["关闭窗口", "win32", "alt+f4"],
+    ["全屏", "darwin", "ctrl+meta+f"],
+    ["地图放大", "darwin", "="],
+    ["地图缩小", "darwin", "-"],
+    ["play/pause", "darwin", "space"],
+  ]) {
+    assert.deepEqual(
+      local(input, "en", platform),
+      { action: "press", text: expected },
+      input,
+    );
+    assert.doesNotThrow(
+      () => validate([{ action: "press", text: expected }]),
+      input,
+    );
+  }
 });

@@ -216,6 +216,8 @@ async function query(
     requests: 0,
   };
   let correction = "";
+  const handbook = require("./handbook").prompt(text);
+  const user = handbook ? text + "\n\n" + handbook : text;
   for (;;) {
     timeout.throwIfAborted();
     metrics.requests++;
@@ -241,7 +243,7 @@ async function query(
         profile: "task",
         messages: [
           { role: "system", content: instructions + correction },
-          { role: "user", content: text },
+          { role: "user", content: user },
         ],
         signal: timeout,
         timeoutMs: 0,

@@ -207,6 +207,15 @@ const enums = {
     "storage-error",
     "access-denied",
     "private-required",
+    "matched",
+    "mismatch",
+    "unenrolled",
+    "short",
+    "quiet",
+    "unavailable",
+    "budget",
+    "failed",
+    "idle",
   ],
   input: [
     "ready",
@@ -322,6 +331,7 @@ const events = new Set([
   "voice-playback",
   "voice-bleed",
   "voice-echo",
+  "voiceprint",
   "caption",
   "system-audio",
   "question",
@@ -372,6 +382,12 @@ const timingKeys = [
   "execution",
   "total",
   "tokens",
+  "onset",
+  "endpoint",
+  "final",
+  "merge",
+  "firstCaption",
+  "speech",
 ];
 const groundingKeys = [
   "x",
@@ -511,6 +527,12 @@ function fields(value = {}, event = "") {
   if (event === "voice-final") {
     const text = boundedText(value.text, 400);
     if (text) out.text = text;
+  }
+  if (event === "voiceprint") {
+    if (typeof value.owner === "boolean") out.owner = value.owner;
+    if (Number.isFinite(value.score))
+      out.score =
+        Math.round(Math.min(1, Math.max(0, value.score)) * 1000) / 1000;
   }
   if (Array.isArray(value.details))
     out.details = value.details

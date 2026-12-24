@@ -661,3 +661,39 @@ test("continuous background audio rotates instead of stopping the microphone", (
   talk(2);
   assert.equal(events.filter((x) => x === "pause").length, 2);
 });
+test("cloud partial captions schedule speculation and abort on change", async () => {
+  const calls = [];
+  let aborts = 0;
+  const stub = Object.create(Dictation.prototype);
+  Object.assign(stub, {
+    closed: false,
+    generation: 2,
+    specTimer: null,
+    speculatedText: "",
+    parts: [{ done: false, caption: "请把音量调大" }],
+    group: {
+      start: 0,
+      end: 1000,
+      endpointMs: 100,
+      onsetMs: 0,
+      firstCaption: 100,
+      final: 1000,
+      retries: [],
+      reconnects: 0,
+    },
+    cb: {
+      partialSpeculateMs: () => 10,
+      speculate: (text, metrics) => calls.push({ text, metrics }),
+      abortSpeculate: () => aborts++,
+    },
+  });
+  stub.schedulePartialSpeculation("请把音量调大");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].text, "请把音量调大");
+  assert.equal(calls[0].metrics.partial, true);
+  assert.equal(aborts, 0);
+  stub.schedulePartialSpeculation("请把音量调小");
+  assert.equal(aborts, 1);
+  clearTimeout(stub.specTimer);
+});

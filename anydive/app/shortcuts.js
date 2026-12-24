@@ -60,11 +60,97 @@ const navigation = {
   "select previous word": ["alt+shift+left", "ctrl+shift+left"],
   "select next word": ["alt+shift+right", "ctrl+shift+right"],
 };
+// Per-platform chords: [macOS, Windows/Linux].
+const system = {
+  copy: "primary+c",
+  cut: "primary+x",
+  paste: "primary+v",
+  undo: "primary+z",
+  redo: "primary+shift+z",
+  save: "primary+s",
+  print: "primary+p",
+  reload: "primary+r",
+  "reload the page": "primary+r",
+  refresh: "primary+r",
+  "refresh the page": "primary+r",
+  "close window": ["primary+w", "alt+f4"],
+  "close the window": ["primary+w", "alt+f4"],
+  "close tab": "primary+w",
+  "close the tab": "primary+w",
+  minimize: "primary+m",
+  "minimize the window": "primary+m",
+  fullscreen: "ctrl+meta+f",
+  "toggle fullscreen": "ctrl+meta+f",
+  "enter fullscreen": "ctrl+meta+f",
+  "exit fullscreen": "ctrl+meta+f",
+  "quit app": "primary+q",
+  "quit the app": "primary+q",
+  "hide window": "primary+h",
+  "lock screen": ["ctrl+meta+q", "meta+l"],
+  "mission control": ["ctrl+up", "meta+tab"],
+  emoji: ["ctrl+meta+space", "meta+."],
+  "emoji picker": ["ctrl+meta+space", "meta+."],
+  spotlight: ["meta+space", "meta+s"],
+  "system search": ["meta+space", "meta+s"],
+  "system screenshot": ["meta+shift+3", "meta+shift+s"],
+  "full screenshot": ["meta+shift+3", "meta+shift+s"],
+  "region screenshot": ["meta+shift+4", "meta+shift+s"],
+  "screenshot tool": ["meta+shift+5", "meta+shift+s"],
+  "play/pause": "space",
+  "play pause": "space",
+  "toggle playback": "space",
+  "pause playback": "space",
+};
+const zhSystem = {
+  复制: "primary+c",
+  剪切: "primary+x",
+  粘贴: "primary+v",
+  撤销: "primary+z",
+  重做: "primary+shift+z",
+  全选: "primary+a",
+  保存: "primary+s",
+  打印: "primary+p",
+  刷新: "primary+r",
+  刷新页面: "primary+r",
+  关闭窗口: ["primary+w", "alt+f4"],
+  关闭标签: "primary+w",
+  关闭标签页: "primary+w",
+  最小化: "primary+m",
+  全屏: "ctrl+meta+f",
+  退出全屏: "ctrl+meta+f",
+  退出应用: "primary+q",
+  隐藏窗口: "primary+h",
+  锁定屏幕: ["ctrl+meta+q", "meta+l"],
+  锁屏: ["ctrl+meta+q", "meta+l"],
+  调度中心: ["ctrl+up", "meta+tab"],
+  表情符号: ["ctrl+meta+space", "meta+."],
+  聚焦搜索: ["meta+space", "meta+s"],
+  系统搜索: ["meta+space", "meta+s"],
+  截屏: ["meta+shift+3", "meta+shift+s"],
+  系统截图: ["meta+shift+3", "meta+shift+s"],
+  区域截图: ["meta+shift+4", "meta+shift+s"],
+  截图工具: ["meta+shift+5", "meta+shift+s"],
+  播放暂停: "space",
+  暂停播放: "space",
+  地图放大: "=",
+  地图缩小: "-",
+  放大页面: "primary+=",
+  缩小页面: "primary+-",
+  恢复缩放: "primary+0",
+};
 const press = (text) => ({ action: "press", text });
+function platformKey(value, platform) {
+  return Array.isArray(value) ? value[platform === "darwin" ? 0 : 1] : value;
+}
 function shortcut(text, platform) {
   if (Object.hasOwn(navigation, text))
     return press(navigation[text][platform === "darwin" ? 0 : 1]);
   if (Object.hasOwn(keys, text)) return press(keys[text]);
+  const clean = text.replace(/[。.!！?？]+$/u, "").trim();
+  if (Object.hasOwn(system, clean))
+    return press(platformKey(system[clean], platform));
+  if (Object.hasOwn(zhSystem, clean))
+    return press(platformKey(zhSystem[clean], platform));
   if (platform !== "linux") {
     if (Object.hasOwn(media, text)) return press(media[text]);
     const suffix = "[。.!！?？]?$";

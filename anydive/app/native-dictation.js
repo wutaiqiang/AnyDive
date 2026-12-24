@@ -1,18 +1,10 @@
 // A PCM speech adapter with the same begin/caption/final lifecycle as Dictation.
 // Partial results are replaceable snapshots, never executable instructions.
-const spokenControl =
-  /^(停|暂停|停一下|等一下|先别动|取消|取消任务|停止|停止任务|stop|cancel|cancel task|pause|wait|hold on)[.。!！?？]*$/i;
-const enoughPartial = (text) =>
-  String(text || "")
-    .trim()
-    .replace(/\s+/g, "").length >= 3 || /\S+\s+\S+/.test(String(text || ""));
-const sameSpeech = (left, right) =>
-  String(left || "")
-    .trim()
-    .replace(/[.。!！?？,，、;；:：]+$/u, "") ===
-  String(right || "")
-    .trim()
-    .replace(/[.。!！?？,，、;；:：]+$/u, "");
+const {
+  spokenControl,
+  enoughPartial,
+  sameSpeech,
+} = require("./partial-speech");
 class NativeDictation {
   constructor(speech, vad, callbacks, handlers = {}) {
     this.speech = speech;
@@ -234,6 +226,7 @@ class NativeDictation {
       onsetMs: group.onsetMs,
       firstCaptionMs: (group.firstCaption ?? group.final ?? now) - group.start,
       finalMs: group.final ? Math.max(0, group.final - group.end) : 0,
+      mergeMs: group.final ? Math.max(0, now - group.final) : 0,
       totalMs: now - group.start,
       source: this.speech.source || "macos",
       ...extra,

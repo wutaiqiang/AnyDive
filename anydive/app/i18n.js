@@ -407,6 +407,7 @@ const korean = {
   "Voiceprint recording must be 2–15 seconds.":
     "성문 녹음은 2–15초여야 합니다.",
   "Voiceprint recording is too quiet.": "성문 녹음 소리가 너무 작습니다.",
+  "Pre-select": "사전 선택",
 };
 
 const simplifiedChinese = {
@@ -1256,6 +1257,7 @@ const simplifiedChinese = {
   "switch…": "正在切换…",
   "Voiceprint recording must be 2–15 seconds.": "声纹录音需为 2–15 秒。",
   "Voiceprint recording is too quiet.": "声纹录音声音太小。",
+  "Pre-select": "预选",
 };
 
 const traditionalChinese = {
@@ -1721,6 +1723,7 @@ const traditionalChinese = {
   "switch…": "正在切換…",
   "Voiceprint recording must be 2–15 seconds.": "聲紋錄音需為 2–15 秒。",
   "Voiceprint recording is too quiet.": "聲紋錄音聲音太小。",
+  "Pre-select": "預選",
 };
 
 const translations = {
