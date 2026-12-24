@@ -149,6 +149,8 @@ npm run demo -- "scroll up by 4 notches"
 
 桌面端入口为[主进程](app/main.js)。macOS 和 Windows 的 OpenAI 官方视觉连接以及 Windows 兼容网关使用 [Pilot 视觉执行器](app/pilot/execute.js)。Windows 兼容网关优先使用结构化工具调用，收到完整回复后校验指令，并在每次看屏后重新规划。其他模式使用[动作预检](app/freefall/plan.js)。预览只产生描述和标注。非纯视觉模式继续使用[目标核验](app/controls/guard.js)。后台画面筛选只用于 Gemini Live 及其 OpenRouter 通路，工具结果仍使用新画面。
 
+产品原则、Harness 总线、九条硬需求和待评审问题见 [AnyDive AUA 架构与交互总纲](docs/aua-architecture-principles_zh.md)。
+
 项目只保留一套桌面端。Freefall 的 Swift 客户端、Python 服务、MCP 服务及独立后台操控模式未合入。移除了上游安装器、自动更新和宣传素材。Windows 的窗口选择、输入检查、构建步骤和测试范围见 [Windows 客户端](docs/windows_zh.md)。
 
 [MIT License](LICENSE)
