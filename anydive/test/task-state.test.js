@@ -185,9 +185,20 @@ test("scroll direction and size are guarded before execution", () => {
   assert.equal(wrong.block, true);
   assert.match(wrong.reason, /negative DY scrolls up/);
   assert.equal(down.before(parse("scroll 350")), null);
+  const horizontal = down.before(parse("scroll 0,340"));
+  assert.equal(horizontal.block, true);
+  assert.match(horizontal.reason, /0,300 is horizontal/);
 
   const small = state("往下滑一点点别滑多了");
   assert.equal(small.before(parse("scroll 400\nscroll 400")).block, true);
   assert.match(small.before(parse("scroll 900")).reason, /whole screen/);
   assert.equal(small.before(parse("scroll 250")), null);
+});
+test("a scroll update inside a merged goal still guards horizontal-only scrolls", () => {
+  const merged = state("我要看一篇新闻\nUser update: 往上滑");
+  assert.equal(parseIntent(merged.goal).kind, "general");
+  const horizontal = merged.before(parse("scroll 0,340"));
+  assert.equal(horizontal.block, true);
+  assert.match(horizontal.reason, /scroll 0,300 is horizontal/);
+  assert.equal(merged.before(parse("scroll -340")), null);
 });

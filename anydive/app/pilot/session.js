@@ -377,7 +377,7 @@ class Pilot {
     this.clearSpeechFrame();
     return true;
   }
-  controls(display, input, revision, times) {
+  controls(display, input, revision, times, taskState) {
     const ctx = this.env.controls(display);
     const checkWindow = ctx.checkTarget ?? this.env.firstWindow?.check;
     const keyboard =
@@ -398,6 +398,9 @@ class Pilot {
         return reason;
       },
       ...(this.env.visualSession && { visualTiming: times }),
+      ...(taskState && {
+        checkStep: (step) => taskState.scrollViolation(step),
+      }),
       checkTarget: () => {
         if (
           times?.taskId &&
@@ -1747,6 +1750,7 @@ class Pilot {
           times,
           description.frame,
           revision,
+          taskState,
         );
         if (task) {
           activeBatch = { stream, view };
@@ -2348,7 +2352,7 @@ class Pilot {
               : "") +
             " Reissue the corrected desktop batch using only the documented syntax. Do not repeat completed actions." +
             (/scroll|滚动/i.test(rejected)
-              ? " Use scroll DY[,DX] with signed integers (negative up, positive down), or scroll X,Y,DY to move the pointer first. For example, scroll 400 moves down and scroll -400 moves up."
+              ? " Use scroll DY[,DX] with signed integers (negative up, positive down). For vertical scrolling use scroll 400 (down) or scroll -400 (up), or scroll X,Y,400 to move the pointer first; scroll 0,400 is horizontal and will not move a webpage vertically."
               : "") +
             (corrections > 1 ? " Simplify to a single valid command." : "");
           output = {
@@ -2604,6 +2608,7 @@ class Pilot {
             inputWatch,
             revision,
             times,
+            taskState,
           );
           if (assisted && foreground) {
             controls.verifyClick = () => {

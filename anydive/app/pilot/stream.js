@@ -14,9 +14,10 @@ const early = new Set([
   "sleep",
 ]);
 class CommandStream {
-  constructor(pilot, signal, times, frame, revision) {
+  constructor(pilot, signal, times, frame, revision, taskState) {
     this.revision = revision;
     this.pilot = pilot;
+    this.taskState = taskState;
     this.seen = pilot.seen;
     this.earlySteps = [];
     this.abort = new AbortController();
@@ -24,6 +25,7 @@ class CommandStream {
     this.times = times;
     this.queue = Promise.resolve();
     this.prefix = "";
+    this.parsedSteps = 0;
     this.receipt = { frame, batch: frame, completed: 0 };
   }
   get started() {
@@ -51,17 +53,22 @@ class CommandStream {
       }
       let steps;
       try {
-        steps = parse(this.prefix + line);
+        const parsed = parse(this.prefix + line);
+        steps = parsed.slice(this.parsedSteps);
+        this.parsedSteps = parsed.length;
       } catch {
         this.blocked = true;
         break;
       }
-      const step = steps.at(-1);
-      this.times.commandAt ??= performance.now();
-      if (!early.has(step.action) || step.deletion) {
+      if (!steps.length) {
+        this.prefix += line + "\n";
+        continue;
+      }
+      if (steps.some((step) => !early.has(step.action) || step.deletion)) {
         this.blocked = true;
         break;
       }
+      this.times.commandAt ??= performance.now();
       if (!this.started) {
         this.callId = id;
         if (pilot.active) pilot.active.executed = true;
@@ -71,10 +78,10 @@ class CommandStream {
         pilot.log.push(this.receipt);
         pilot.log = pilot.log.slice(-12);
       }
-      this.earlySteps.push(step);
+      this.earlySteps.push(...steps);
       this.prefix += line + "\n";
       Object.assign(this.receipt, {
-        requested: steps.length,
+        requested: this.parsedSteps,
         commands: this.prefix.slice(0, 1400),
       });
       this.queue = this.queue.then(async () => {
@@ -85,12 +92,13 @@ class CommandStream {
         try {
           const inputWatch = env.disarm();
           await (env.execute || execute)(
-            [step],
+            steps,
             pilot.controls(
               env.capture.display,
               inputWatch,
               this.revision,
               this.times,
+              this.taskState,
             ),
             signal,
             this.receipt,

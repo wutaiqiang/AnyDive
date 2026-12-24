@@ -20,6 +20,43 @@ const entries = [
     ],
   },
   {
+    match: /知乎|zhihu/iu,
+    tips: [
+      "Zhihu: search the question title, open the exact question, and verify the answer author and content. Each answer shows its publish/edit time directly below the answer (发布于 / 编辑于 / relative time); read that timestamp whenever the user asks for the latest answer or a specific time.",
+      "Expand a collapsed answer once with 展开阅读全文 or scroll inside it; use primary+f for a distinctive phrase. Do not assume the first answer is the newest: compare the visible timestamps and call ask_user if several answers remain ambiguous.",
+    ],
+  },
+  {
+    match: /微博|weibo/iu,
+    tips: [
+      "Weibo: search the account or keyword, open the exact profile or post, verify the account name and timestamp below the post, then act. Do not like, follow, comment or repost unless the user explicitly asks.",
+    ],
+  },
+  {
+    match: /哔哩哔哩|bilibili|b站|b\s*zhan/iu,
+    tips: [
+      "Bilibili: search by video title or UP主, open the exact result, and verify the title before play/pause. Use space once for playback; comments and video details are below the player.",
+    ],
+  },
+  {
+    match: /youtube|油管/iu,
+    tips: [
+      "YouTube: use the top search box, verify the video title and channel before opening, and use space once for play/pause. Copy the address-bar URL only after confirming the intended video.",
+    ],
+  },
+  {
+    match: /百度搜索|百度一下|\bbaidu\b/iu,
+    tips: [
+      "Baidu: type the query in the search box once, inspect the result titles and snippets, open the matching source, and verify the title/domain before quoting.",
+    ],
+  },
+  {
+    match: /淘宝|天猫|taobao|tmall|京东商城|京东购物|jd\.com/iu,
+    tips: [
+      "Shopping (Taobao/Tmall/JD): search the product, apply the user's filters, and verify the title, price, seller and delivery address before ordering. Never submit an order or payment without explicit confirmation.",
+    ],
+  },
+  {
     match: /地图|map|高德|百度地图|amap|google maps|导航|路线/iu,
     tips: [
       "Maps: zoom with primary+= / primary+- or click the visible +/- button once, then check the scale; do not click the same zoom button repeatedly.",
@@ -44,10 +81,10 @@ const entries = [
   },
   {
     match:
-      /滚动|下滑|上滑|下移|上移|往下|往上|往下翻|往上翻|翻页|scroll|page down/iu,
+      /滚动|滑动|下滑|上滑|下移|上移|往下|往上|往下翻|往上翻|翻页|scroll|page down/iu,
     tips: [
       "Read in order: scroll in small steps (300–600), inspect the newly revealed section, then decide whether to scroll again. Stop before skipping sections or jumping to the bottom unless the user explicitly asks for the bottom/end.",
-      "Scroll direction: positive dy scrolls down (reveals lower content), negative dy scrolls up. For 上移/往上/往上滑 use negative dy; for 下移/往下/往下滑 use positive dy. Prefer one scroll per decision; pagedown jumps a whole screen.",
+      "Scroll direction: positive dy scrolls down (reveals lower content), negative dy scrolls up. For 上移/往上/往上滑 use negative dy; for 下移/往下/往下滑 use positive dy. Vertical scrolling uses the first field only (scroll 450 down, scroll -450 up); the second field is horizontal, so scroll 0,300 is horizontal. Prefer one scroll per decision; scroll X,Y,450 moves the pointer first.",
     ],
   },
   {

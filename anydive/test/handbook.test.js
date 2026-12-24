@@ -16,6 +16,10 @@ test("handbook returns relevant tips for common apps in Chinese and English", ()
   assert(video.some((tip) => /play\/pause|space once/.test(tip)));
   const contact = tipsFor("搜索李佳怡的拼音");
   assert(contact.some((tip) => /speechPhonetics|ask_user/.test(tip)));
+  const zhihu = tipsFor("知乎这个回答是什么时候发布的");
+  assert(
+    zhihu.some((tip) => /Zhihu/.test(tip) && /timestamp|发布于/.test(tip)),
+  );
   const browser = tipsFor("在浏览器网页里找链接");
   assert(browser.some((tip) => /webPage|screenshot/.test(tip)));
   const volume = tipsFor("把系统音量调大一点");

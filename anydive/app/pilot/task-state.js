@@ -251,6 +251,7 @@ class TaskState {
     this.setGoal(goal, { app });
   }
   setGoal(goal, { app = this.app } = {}) {
+    this.rawGoal = String(goal || "");
     this.goal = cleanGoal(goal);
     this.intent = parseIntent(this.goal);
     this.expectations = expectationsFor(this.intent);
@@ -322,6 +323,35 @@ class TaskState {
     }
     return this.completion();
   }
+  scrollIntent() {
+    if (this.intent.kind === "scroll") return this.intent;
+    const latest = String(this.rawGoal || "")
+      .split(/\nUser update:\s*/i)
+      .at(-1);
+    if (!latest || latest === this.rawGoal) return null;
+    const intent = parseIntent(latest);
+    return intent.kind === "scroll" ? intent : null;
+  }
+  scrollViolation(step, intent = this.scrollIntent()) {
+    if (!intent || !step || step.action !== "scroll") return null;
+    const dy = Number(step.dy);
+    if (
+      !Number.isFinite(dy) ||
+      dy === 0 ||
+      (intent.direction === "down" ? dy < 0 : dy > 0)
+    )
+      return {
+        code: "scroll-direction",
+        reason: `The user asked to scroll ${intent.direction}. Scroll direction is signed: negative DY scrolls up and positive DY scrolls down. For vertical scrolling use scroll 300 (down) or scroll -300 (up); scroll 0,300 is horizontal.`,
+      };
+    if (intent.amount === "one" && Math.abs(dy) > 650)
+      return {
+        code: "scroll-size",
+        reason:
+          "That scroll delta jumps almost a whole screen. For a partial reading-order scroll use a moderate value (about 300-500), then inspect what became visible.",
+      };
+    return null;
+  }
   before(steps, { app, grounded, platform } = {}) {
     const currentApp = app ?? this.app;
     const seen = new Set();
@@ -391,32 +421,18 @@ class TaskState {
           "The same shortcut was repeated with no visible change. Inspect the screen before trying it again.",
         );
     }
-    if (this.intent.kind === "scroll") {
+    const scrollIntent = this.scrollIntent();
+    if (scrollIntent) {
       const scrolls = steps.filter((step) => step.action === "scroll");
       if (scrolls.length) {
-        const direction = this.intent.direction;
-        const wrong = scrolls.find((step) => {
-          const dy = Number(step.dy);
-          if (!Number.isFinite(dy)) return false;
-          return direction === "down" ? dy < 0 : dy > 0;
-        });
-        if (wrong)
-          return this.blocked(
-            "scroll-direction",
-            `The user asked to scroll ${direction}. Scroll direction is signed: negative DY scrolls up and positive DY scrolls down. Send a single scroll in the requested direction.`,
-          );
-        if (this.intent.amount === "one" && scrolls.length > 1)
+        for (const step of scrolls) {
+          const violation = this.scrollViolation(step, scrollIntent);
+          if (violation) return this.blocked(violation.code, violation.reason);
+        }
+        if (scrollIntent.amount === "one" && scrolls.length > 1)
           return this.blocked(
             "scroll-amount",
             "The user asked for one small scroll. Send one scroll step and inspect the screen instead of repeating several scrolls.",
-          );
-        if (
-          this.intent.amount === "one" &&
-          scrolls.some((step) => Math.abs(Number(step.dy)) > 650)
-        )
-          return this.blocked(
-            "scroll-size",
-            "That scroll delta jumps almost a whole screen. For a partial reading-order scroll use a moderate value (about 300-500), then inspect what became visible.",
           );
       }
     }

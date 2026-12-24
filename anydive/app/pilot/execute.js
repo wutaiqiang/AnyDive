@@ -3,6 +3,7 @@ const {
   actionGuard,
   watchClicks,
   settleWindowsMove,
+  Reobserve,
 } = require("../input-guard");
 const marks = ["box", "label", "highlight", "arrow", "line", "circle", "clear"];
 function sendsInput({ action }) {
@@ -300,6 +301,10 @@ async function execute(steps, ctx, signal, receipt) {
           case "scroll":
             if (!inside(last, bounds))
               throw Error("Move to the selected display first.");
+            {
+              const violation = ctx.checkStep?.(s);
+              if (violation) throw new Reobserve(violation.reason);
+            }
             if (ctx.beforePointer?.(last)) await wait(35);
             await check(true);
             driver.scroll(s.dy, s.dx);

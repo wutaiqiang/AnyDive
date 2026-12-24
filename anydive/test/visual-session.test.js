@@ -40,6 +40,7 @@ function setup(...commands) {
   const requests = [],
     events = [],
     actions = [],
+    driverEvents = [],
     errors = [],
     messages = [],
     saved = [];
@@ -101,7 +102,9 @@ function setup(...commands) {
         driver: {
           move: (p) => {
             point = p;
+            driverEvents.push(["move", p.x, p.y]);
           },
+          scroll: (dy, dx) => driverEvents.push(["scroll", dy, dx]),
           click: (p) => actions.push(p),
           press: (key) => actions.push(key),
           type: (t) => actions.push(t),
@@ -110,7 +113,16 @@ function setup(...commands) {
       }),
     },
   );
-  return { pilot, requests, actions, errors, events, messages, saved };
+  return {
+    pilot,
+    requests,
+    actions,
+    driverEvents,
+    errors,
+    events,
+    messages,
+    saved,
+  };
 }
 test("macOS click hints reach both paths before click three and never block input", async () => {
   const t = setup(
@@ -168,6 +180,45 @@ test("streamed move plus implicit click uses actual landing and preserves prefix
   assert.deepEqual(t.errors, []);
   assert.equal(t.actions.length, 2);
   assert.equal(t.requests[2].meta.visualFeedback.similarClicks, 2);
+});
+test("streamed scroll X,Y,DY runs the implicit move once before scrolling", async () => {
+  const t = setup(
+    "scroll 507,500,-470\nobserve 100",
+    async (stream) => {
+      stream.feed("c1", "scroll 507,500,-470\n");
+      await stream.queue;
+      return batch(1, "scroll 507,500,-470\nobserve 100");
+    },
+    'done "ok"',
+  );
+  await t.pilot.ask("往上滑");
+  assert.deepEqual(t.errors, []);
+  assert.deepEqual(t.driverEvents.filter(([kind]) => kind === "move").at(-1), [
+    "move",
+    507,
+    500,
+  ]);
+  assert.deepEqual(
+    t.driverEvents.filter(([kind]) => kind === "scroll"),
+    [["scroll", -470, 0]],
+  );
+});
+test("streamed horizontal scroll is rejected for a vertical goal", async () => {
+  const t = setup(
+    async (stream) => {
+      stream.feed("c1", "scroll 0,340\n");
+      await stream.queue;
+      return batch(1, "scroll 0,340\nobserve 100");
+    },
+    "scroll -340\nobserve 100",
+    'done "ok"',
+  );
+  await t.pilot.ask("往上滑");
+  assert.deepEqual(t.errors, []);
+  assert.deepEqual(
+    t.driverEvents.filter(([kind]) => kind === "scroll"),
+    [["scroll", -340, 0]],
+  );
 });
 test("small changed content resets clicks, overlapping inspections get hints", () => {
   const v = new VisualSession("search");

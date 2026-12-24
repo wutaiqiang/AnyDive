@@ -24,6 +24,12 @@ const aliasGroups = [
   ["微信", "wechat", "weixin"],
   ["企业微信", "wecom", "qiye weixin"],
   ["小红书", "xiaohongshu", "xhs", "rednote"],
+  ["知乎", "zhihu"],
+  ["微博", "weibo"],
+  ["百度", "baidu"],
+  ["京东", "jd", "jingdong"],
+  ["youtube", "油管"],
+  ["github"],
   ["抖音", "douyin"],
   ["qq", "腾讯qq"],
   ["钉钉", "dingtalk", "dingding"],
@@ -60,6 +66,12 @@ const aliasGroups = [
 // "网页版/网站/web" request or when the app is not installed.
 const websiteGroups = [
   ["小红书", "xiaohongshu", "xhs", "rednote", "https://www.xiaohongshu.com"],
+  ["知乎", "zhihu", "https://www.zhihu.com"],
+  ["微博", "weibo", "https://weibo.com"],
+  ["百度", "baidu", "https://www.baidu.com"],
+  ["京东", "jd", "jingdong", "https://www.jd.com"],
+  ["youtube", "油管", "https://www.youtube.com"],
+  ["github", "https://github.com"],
   ["微信", "wechat", "weixin", "https://wx.qq.com"],
   ["抖音", "douyin", "https://www.douyin.com"],
   ["哔哩哔哩", "bilibili", "b站", "b zhan", "https://www.bilibili.com"],
@@ -362,6 +374,9 @@ async function spotlight(
     }
     await delay(120);
   } else await delay(380);
+  // Spotlight can retain the previous query. Select it first so the new
+  // spoken/localized name replaces the old one instead of appending to it.
+  await driver.press("meta+a");
   await driver.type(name);
   await delay(260);
   await driver.press("enter");

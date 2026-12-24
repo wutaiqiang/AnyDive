@@ -137,6 +137,7 @@ test("spotlight opens search, types the app name and confirms", async () => {
     calls.filter(([kind]) => kind !== "delay"),
     [
       ["press", "meta+space"],
+      ["press", "meta+a"],
       ["type", "微信"],
       ["press", "enter"],
     ],
@@ -172,6 +173,7 @@ test("spotlight accepts an accessibility probe when frontmost does not change", 
     calls.filter(([kind]) => kind !== "delay"),
     [
       ["press", "meta+space"],
+      ["press", "meta+a"],
       ["type", "微信"],
       ["press", "enter"],
     ],

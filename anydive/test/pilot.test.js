@@ -1153,7 +1153,7 @@ test("Pilot chat sends the upstream gateway instructions and scroll tool across 
   const { instructions, desktopFunction } = require("../app/pilot/dsl");
   assert.match(
     desktopFunction.description,
-    /scroll DY\[,DX\] \(negative DY up, positive DY down\)/,
+    /scroll DY\[,DX\] \(DY: - up, \+ down; DX horizontal\)/,
   );
   assert.match(desktopFunction.description, /observe \[MS\] for a fresh frame/);
   assert.deepEqual(f.ctx.events, [["scroll", -480, 0]]);

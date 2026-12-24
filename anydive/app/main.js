@@ -2892,17 +2892,21 @@ async function spotlightProgram(name) {
 // keyboard before the next batch sends keys. When `from` is supplied, also
 // wait for it to stop being frontmost: returning as soon as any external app
 // was active let keys fire against the app we were leaving.
-async function awaitFrontmost(ms = 700, from = 0) {
+async function awaitFrontmost(ms = 700, from = 0, expectedPath = "") {
   if (!mac) return true;
+  const matches = (active) =>
+    !!(
+      active &&
+      active !== process.pid &&
+      (!from || active !== from) &&
+      (!expectedPath || driver.bundlePath?.(active) === expectedPath)
+    );
   const end = performance.now() + ms;
   do {
-    const active = driver.active?.();
-    if (active && active !== process.pid && (!from || active !== from))
-      return true;
+    if (matches(driver.active?.())) return true;
     await delay(30);
   } while (performance.now() < end);
-  const active = driver.active?.();
-  return !!(active && active !== process.pid);
+  return matches(driver.active?.());
 }
 // Direct activation is for focus recovery and for the LaunchServices fallback
 // after Spotlight fails. It never opens a search panel.
@@ -2920,13 +2924,17 @@ async function activateProgram(name) {
     }
     try {
       await launch(entry);
-      await awaitFrontmost(1200, before);
+      await awaitFrontmost(1200, before, entry.path);
+      const active = driver.active?.();
+      if (active && active !== process.pid) previous = active;
       scheduleWebPrewarm();
       return true;
     } catch {}
   }
   if (await launchByName(name)) {
     await awaitFrontmost(1200, before);
+    const active = driver.active?.();
+    if (active && active !== process.pid) previous = active;
     scheduleWebPrewarm();
     return true;
   }
@@ -2945,6 +2953,12 @@ async function switchProgram(name) {
     await activatePath(entry.path).catch(() => driver.focus?.(before));
     await delay(120);
     scheduleWebPrewarm();
+    diagnose("switch", {
+      target: name,
+      state: "completed",
+      method: "already-frontmost",
+      app: activeAppName(),
+    });
     return;
   }
   // Switching to a named app is a visible "switch", so use the macOS
@@ -2952,11 +2966,26 @@ async function switchProgram(name) {
   // confirm). This keeps the spoken name, Spotlight indexing and the user's
   // swapper shortcut in one path. LaunchServices stays as a fallback for
   // machines where the Spotlight shortcut is unavailable or remapped.
+  const beforeApp = activeAppName();
+  diagnose("switch", {
+    target: name,
+    state: "started",
+    method: "spotlight",
+    app: beforeApp,
+  });
   let spotlightError;
   try {
     await spotlightProgram(name);
-    if (await awaitFrontmost(1200, before)) {
+    if (await awaitFrontmost(1200, before, entry?.path)) {
+      const active = driver.active?.();
+      if (active && active !== process.pid) previous = active;
       scheduleWebPrewarm();
+      diagnose("switch", {
+        target: name,
+        state: "completed",
+        method: "spotlight",
+        app: activeAppName(),
+      });
       return;
     }
   } catch (error) {
@@ -2968,7 +2997,29 @@ async function switchProgram(name) {
       throw error;
   }
   // LaunchServices resolves localized app names without the Spotlight UI.
-  if (await activateProgram(name)) return;
+  diagnose("switch", {
+    target: name,
+    state: "fallback",
+    method: "launchservices",
+    app: activeAppName(),
+    ...(spotlightError?.message && { error: spotlightError.message }),
+  });
+  if (await activateProgram(name)) {
+    diagnose("switch", {
+      target: name,
+      state: "completed",
+      method: "launchservices",
+      app: activeAppName(),
+    });
+    return;
+  }
+  diagnose("switch", {
+    target: name,
+    state: "failed",
+    method: "launchservices",
+    app: activeAppName(),
+  });
+  if (entry?.path) throw Error("Could not switch to " + name + ".");
   const url = website(name);
   if (url) {
     prewarmWebUrl(url);
@@ -3386,7 +3437,7 @@ async function execute(steps, localOnly, metrics, revision, progress) {
     if (a === "scroll") {
       await check(false, true);
       if (scoped()) scope.check(last);
-      await driver.scroll(s.dy);
+      await driver.scroll(s.dy, s.dx);
       if (windows) tracePointer(last, "scroll", s.dy);
     }
     if (a === "press") {
