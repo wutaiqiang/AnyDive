@@ -2667,7 +2667,14 @@ test("microphone keeps local capture open; only an actual visual request sends o
   f.pilot.pause();
   await f.pilot.ask("what did I say?");
   assert.deepEqual(imgs(1), ["image4"]);
-  assert.match(checkpointContext(f.requests[1][1]).request, /read here/);
+  const context = checkpointContext(f.requests[1][1]);
+  assert.equal(context.request, "what did I say?");
+  assert.match(JSON.stringify(context.conversation), /read here/);
+  assert.equal(
+    f.pilot.goal,
+    "read here",
+    "a question keeps the old goal, not a User update",
+  );
   assert(!JSON.stringify(summary()).includes("image1"));
   f.pilot.close();
   assert.equal(stopped, 1);

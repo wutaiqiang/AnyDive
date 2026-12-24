@@ -123,6 +123,20 @@ function desktop(t, { probability = 0.9 } = {}) {
         tray = { setToolTip() {}, setContextMenu() {} };
       },
       setBusy(value) { busy = value; },
+      setEarlyVoice(value) { config.earlyVoice = value; },
+      drawSurface(surface, active = true) {
+        callMode = active;
+        showFestive("tree", surface);
+        clearTimeout(clearFestiveTimer);
+        return festive?.surface;
+      },
+      async submittedScope(speaker, assist = false) {
+        callMode = true; callAssist = assist;
+        live.pilot.env.speaker = { id: "previous-speaker" };
+        live.pilot.goalScope = ({ speakerId }) => assist ? "desktop" : "call:1:" + speakerId;
+        await submit("描述一下现在的情况", {}, speaker);
+        return harness.current?.scope;
+      },
       sender() { return { sender: bar.webContents, senderFrame: bar.webContents.mainFrame }; },
       question(value) { return questions.ask(value); },
       cancelQuestion() { questions.cancel(); },
@@ -274,6 +288,28 @@ test("voice onset keeps a running task alive; only a finalized transcript interr
   assert.deepEqual(f.calls, ["speaking", "interrupt", ["ask", "暂停视频"]]);
   assert.equal(f.harness.state().busy, true);
   assert.equal(f.harness.state().voice, true);
+});
+
+test("partial app instructions never launch outside the final commit path, even with legacy earlyVoice enabled", async (t) => {
+  const f = desktop(t);
+  f.harness.setEarlyVoice(true);
+  await f.voice();
+  f.harness.setOwner({ known: true, owner: true, score: 0.9 });
+  const cb = f.harness.callbacks();
+  assert.equal(
+    cb.early,
+    undefined,
+    "no partial side-effect callback is installed",
+  );
+  cb.begin({ first: true });
+  cb.caption("打开浏览器");
+  cb.caption("不，打开微信然后找张三");
+  assert(!f.calls.some((call) => Array.isArray(call)));
+  await cb.final("打开微信然后找张三", {});
+  await tick();
+  assert.deepEqual(f.calls.filter(Array.isArray), [
+    ["ask", "打开微信然后找张三"],
+  ]);
 });
 
 test("an unclear transcript during a task does not end the task", async (t) => {
@@ -565,4 +601,26 @@ test("an utterance begun before a new question cannot silently answer that new q
   assert(f.harness.pendingQuestion());
   f.harness.cancelQuestion();
   await waiting;
+});
+
+test("intent scope uses the admitted speaker, never the previous turn's projection", async (t) => {
+  const f = desktop(t);
+  assert.equal(
+    await f.harness.submittedScope({ id: "guest-2", role: "guest" }),
+    "call:1:guest-2",
+  );
+  assert.equal(await f.harness.submittedScope(undefined), "call:1:owner");
+  assert.equal(
+    await f.harness.submittedScope({ id: "owner", role: "owner" }, true),
+    "desktop",
+  );
+});
+
+test("drawing defaults to the screen even in a call; the call surface requires an explicit choice", (t) => {
+  const f = desktop(t);
+  assert.equal(f.harness.drawSurface(undefined), "screen");
+  assert.equal(f.harness.drawSurface("auto"), "screen");
+  assert.equal(f.harness.drawSurface("screen"), "screen");
+  assert.equal(f.harness.drawSurface("call"), "call");
+  assert.equal(f.harness.drawSurface("call", false), "screen");
 });

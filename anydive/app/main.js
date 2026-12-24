@@ -383,7 +383,6 @@ function groundingKey({ image, goal, commands, fallback, mode, size }) {
   hash.update(String(image || ""));
   return hash.digest("hex");
 }
-const openingClause = mac ? require("./voice-prefix").openingClause : null;
 const windows = process.platform === "win32";
 const windowsBeta =
   windows && !app.isPackaged && process.argv.includes("--windows-beta");
@@ -1181,8 +1180,9 @@ function showFestive(shape, surface = "auto", text = "") {
   if (!["tree", "heart", "text"].includes(shape)) return false;
   const content = shape === "text" ? normalizeArtText(text) : "";
   if (shape === "text" && !content) return false;
-  const resolved =
-    (surface === "auto" || surface === "call") && callMode ? "call" : "screen";
+  // Voice/text drawings belong on the screen by default. Only an explicit
+  // call surface (including the call-panel button) draws inside the call.
+  const resolved = surface === "call" && callMode ? "call" : "screen";
   clearTimeout(clearFestiveTimer);
   clearTimeout(artFadeTimer);
   clearFestiveTimer = null;
@@ -5722,85 +5722,12 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     let utteranceQuestion;
     let captionRecorded = false;
     const model = custom?.model || speech.speechModel;
-    const canOpen = () =>
-      mac &&
-      !callMode &&
-      client === live &&
-      voice &&
-      !busy &&
-      !reviewing() &&
-      executing === undefined &&
-      !scoped() &&
-      !previewing() &&
-      client.pilot &&
-      !client.pilot.pending &&
-      !client.pilot.run &&
-      config.earlyVoice !== false &&
-      usingPilot();
     const newVoiceRow = (text) =>
       pilotProfile()
         ? journal?.start(text, activeVision().model, "voice", speechKey, model)
         : undefined;
-    // A simple "open <app>" can launch before the transcript is final. The
-    // remaining clause still goes through the normal screenshot-driven task.
-    const early = (text, paused) => {
-      if (!canOpen() || !micDecision(text, ownerGate().sync()).accept) return;
-      const command = openingClause(text, paused);
-      if (!command || (command.path && !fs.existsSync(command.path))) return;
-      const openedLabel = tr("Opened") + " · " + tr(command.name);
-      const row = newVoiceRow(text);
-      const token = epoch,
-        session = dictation,
-        generation = session.generation,
-        id = turn;
-      const current = () =>
-        dictation === session &&
-        session.generation === generation &&
-        turn === id &&
-        epoch === token &&
-        canOpen();
-      taskStatus?.start("Executing");
-      const opening = (async () => {
-        const start = performance.now();
-        let result = "interrupted";
-        try {
-          const info = command.path
-            ? command
-            : await app.getApplicationInfoForProtocol("https:");
-          if (!current()) return false;
-          if (
-            !info.path ||
-            !path.isAbsolute(info.path) ||
-            !info.path.endsWith(".app")
-          )
-            throw Error();
-          await launch({ path: info.path });
-          result = "executed";
-          if (!current()) return false;
-          client.pilot.clearSpeechFrame();
-          client.pilot.env.capture.fence();
-          client.pilot.log.push({ opened: command.name, completed: 1 });
-          client.pilot.log = client.pilot.log.slice(-12);
-          status(openedLabel + " · " + tr("Listening…"));
-          return true;
-        } catch {
-          result = "failed";
-          return false;
-        } finally {
-          if (current()) taskStatus?.finish(true);
-          journal?.event(row, {
-            state: result,
-            commands: "open " + command.name,
-            completed: result === "executed" ? 1 : 0,
-            requested: 1,
-            elapsed: Math.round(performance.now() - start),
-          });
-        }
-      })();
-      return { opening, current, row, openedLabel, name: command.name };
-    };
-    // Pilot only prepares the screen and connection at voice onset. All
-    // launches go through the same screenshot-driven task as typed commands.
+    // Partial ASR can prepare candidates, never launch an app. Final input
+    // goes through submit(), including its local shortcut/commit fast path.
     const callbacks = {
       context: () =>
         require("./asr-context").asrContext({
@@ -5821,19 +5748,6 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       continuousPartFrames: () => BUDGETS.continuousPartFrames,
       partialSpeculateMs: () =>
         partialPlanning() ? BUDGETS.partialSpeculateMs : 0,
-      ...(mac &&
-      pilotProfile() &&
-      config.earlyVoice !== false &&
-      client.pilot &&
-      !scoped() &&
-      !previewing()
-        ? {
-            early: (...args) =>
-              questions.pending || speechTurn.candidate
-                ? undefined
-                : early(...args),
-          }
-        : {}),
       model: speech.speechModel,
       longSpeech: pilotProfile(),
       mergeMs: pilotProfile() ? BUDGETS.mergeMs : undefined,
@@ -5926,7 +5840,6 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         if (captionCommand(text)) return;
         if (shortcuts.match(text, config.language)) return;
         if (pointTarget(text, config.language)) return;
-        if (openingClause?.(text, true)) return;
         client.pilot.env.speaker = speakerDirectory.peek(previewOwner);
         client.pilot.speculate(text, metrics);
       },
@@ -5988,7 +5901,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           ui("caption", { text, final: false });
         }
       },
-      async final(text, metrics, earlyResult) {
+      async final(text, metrics) {
         if (client !== live || !voice) return;
         const id = turn;
         const session = dictation;
@@ -6164,33 +6077,9 @@ ipcMain.handle("voice", async (_, automatic = false) => {
             },
           });
         if (questions.pending) return answerQuestion(text);
-        if (!earlyResult) earlyResult = dictation?.cb.early?.(text, true);
-        if (!earlyResult) return void submit(text, metrics, undefined, speaker);
-        const { opening, current, row, openedLabel } = earlyResult;
-        const opened = await opening;
-        if (!current()) return;
-        journal?.voice(row, text, metrics, speechKey);
-        const finalCommand = openingClause(text, true);
-        const rest =
-          finalCommand?.name === earlyResult.name
-            ? finalCommand.rest
-            : undefined;
-        if (!opened || rest === undefined) {
-          const message = !opened
-            ? tr("Could not open the app.")
-            : openedLabel +
-              " · " +
-              tr("Please repeat the remaining instruction.");
-          journal?.finish(!opened ? "failed" : "paused", message, row);
-          return status(message);
-        }
-        if (!rest) {
-          journal?.finish("done", openedLabel, row);
-          return status(openedLabel);
-        }
-        void submit(rest, metrics, earlyResult, speaker);
+        void submit(text, metrics, speaker);
       },
-      async issue(text, metrics, problem, earlyResult) {
+      async issue(text, metrics, problem) {
         if (client !== live || !voice) return;
         if (speechTurn.candidate || questions.pending) {
           speechTurn.candidate = null;
@@ -6198,23 +6087,15 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           return;
         }
         const running = busy || !!client.pilot?.run;
-        const opened = earlyResult && (await earlyResult.opening);
-        if (earlyResult && !earlyResult.current()) return;
         client.pilot?.clearSpeechFrame();
         ui("caption", { text: text.slice(-1200), final: true });
-        // Unclear audio is not an instruction. Keep a running task's state,
-        // journal row and status untouched.
+        // Unclear audio is not an instruction and has dispatched no effect.
         if (running) return;
-        const row = earlyResult ? earlyResult.row : newVoiceRow(text);
+        const row = newVoiceRow(text);
         const message = [
-          opened ? earlyResult.openedLabel : "",
           problem?.part ? "#" + problem.part : "",
           tr(problem?.reason || "Empty or invalid transcript."),
-          tr(
-            opened
-              ? "Please repeat the remaining instruction."
-              : "Please repeat the full instruction.",
-          ),
+          tr("Please repeat the full instruction."),
         ]
           .filter(Boolean)
           .join(" ");
@@ -6408,7 +6289,7 @@ ipcMain.on("command", (event, input, id) => {
   if (questions.pending) return answerQuestion(input);
   return submit(input);
 });
-async function submit(input, voiceMetrics, earlyResult, speaker) {
+async function submit(input, voiceMetrics, speaker) {
   if (!input.trim()) return;
   const who =
     speaker && typeof speaker === "object" ? speaker : speakerDirectory.owner();
@@ -6521,7 +6402,7 @@ async function submit(input, voiceMetrics, earlyResult, speaker) {
     source: voiceMetrics ? "voice" : "text",
     scope:
       live?.pilot?.goalScope?.({
-        speakerId: live.pilot.env.speaker?.id || "owner",
+        speakerId: who.id || "owner",
       }) || "desktop",
   });
   const art = artCommand(input, { active: !!festive });
@@ -6639,7 +6520,7 @@ async function submit(input, voiceMetrics, earlyResult, speaker) {
   taskStatus?.start(step ? "Executing" : "Working");
   ui("busy", true);
   try {
-    if (journal && (pilotProfile() || usingPilot()) && !earlyResult) {
+    if (journal && (pilotProfile() || usingPilot())) {
       const historyKey = apiKey() || "";
       const row = journal.start(
         saved?.updates.at(-1)?.text ?? input,

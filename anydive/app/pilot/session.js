@@ -409,6 +409,9 @@ class Pilot {
     const text = String(objective || "").trim();
     if (!text) return bus.goalCurrent(scope) || null;
     let current = bus.goalCurrent(scope);
+    // Existing ledger state wins over a stale compatibility projection.
+    // Status restoration below is only for a newly seeded lifetime.
+    if (current?.objective === text) return current;
     if (!current || current.objective !== text) {
       if (current && ["active", "paused"].includes(current.status))
         current = bus.replaceGoal(text, { source: "restore", scope });
@@ -625,7 +628,7 @@ class Pilot {
       return result || harness.goalCurrent(scope) || null;
     }
     if (operation === "modify") {
-      if (current) {
+      if (current && ["active", "paused"].includes(current.status)) {
         result = harness.updateGoal(text, {
           objective,
           source,
@@ -641,7 +644,9 @@ class Pilot {
             goalId: result?.id,
           });
       } else if (objective) {
-        result = harness.beginGoal(objective, {
+        // A follow-up to finished work is a new lifetime, not a resurrection
+        // of a completed/cancelled ledger entry or its old async writers.
+        result = harness.replaceGoal(objective, {
           source,
           intent,
           scope,

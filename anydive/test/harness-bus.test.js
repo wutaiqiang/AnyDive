@@ -250,3 +250,91 @@ test("reopened repair obligations require fresh evidence, not a previous success
   assert.equal(row.resolvedAt, undefined);
   assert.equal(bus.completeGoal("done", token), null);
 });
+
+test("pausing a goal revokes in-flight writers without clearing its question or repairs", () => {
+  const bus = new HarnessBus();
+  bus.beginGoal("prepare a mail draft");
+  const running = bus.goalToken();
+  bus.setGoalQuestion(
+    { question: "Which recipient?", options: ["A", "B"] },
+    running,
+  );
+  bus.blockGoal("draft", { frame: 1, reason: "wrong recipient" }, running);
+  bus.pauseGoal();
+  assert(bus.goalToken().revision > running.revision);
+  assert.equal(bus.setGoalPlan("late plan", running), null);
+  assert.equal(bus.clearGoalQuestion(running), null);
+  assert.equal(
+    bus.resolveGoalBlock(
+      "draft",
+      { type: "observation", frame: 2, detail: "late screen" },
+      running,
+    ),
+    null,
+  );
+  assert.equal(bus.completeGoal("late success", running), null);
+  assert.equal(bus.goalCurrent().status, "paused");
+  assert.equal(bus.goalCurrent().pendingQuestion.text, "Which recipient?");
+  assert.equal(bus.goalCurrent().blockers[0].resolved, false);
+});
+
+test("stack and pop never readmit a token from an earlier lifetime of the same goal", () => {
+  const bus = new HarnessBus();
+  bus.beginGoal("prepare mail");
+  const active = bus.goalToken();
+  bus.stackGoal("first open calendar");
+  bus.completeGoal("calendar visible");
+  bus.popGoal();
+  assert.equal(bus.goalCurrent().id, active.goalId);
+  assert.equal(bus.goalCurrent().status, "paused");
+  assert.equal(bus.setGoalPlan("old plan", active), null);
+  assert.equal(bus.completeGoal("late mail result", active), null);
+  const parked = bus.goalToken();
+  bus.stackGoal("first check weather");
+  bus.cancelGoal();
+  bus.popGoal();
+  assert.equal(bus.rememberGoal("stale note", parked), null);
+  assert.equal(bus.goalCurrent().status, "paused");
+});
+
+test("terminal goals are immutable and cannot be parked or resumed", () => {
+  for (const end of ["completeGoal", "cancelGoal"]) {
+    const bus = new HarnessBus();
+    const old = bus.beginGoal("prepare mail");
+    bus[end]("finished");
+    const terminal = bus.goal(old.id);
+    assert.equal(bus.pauseGoal(), null);
+    assert.equal(bus.resumeGoal(), null);
+    assert.equal(bus.updateGoal("late update"), null);
+    assert.equal(bus.cancelGoal("late cancel"), null);
+    assert.deepEqual(bus.goal(old.id), terminal);
+    bus.stackGoal("prepare calendar");
+    assert.deepEqual(bus.goalStack(), []);
+    assert.deepEqual(bus.goal(old.id), terminal);
+  }
+});
+
+test("invalid replacement or stack leaves the current goal and signal untouched", () => {
+  const bus = new HarnessBus();
+  bus.beginGoal("prepare mail");
+  const token = bus.goalToken();
+  const signal = bus.goalSignal();
+  assert.equal(bus.replaceGoal("  "), null);
+  assert.equal(bus.stackGoal("  "), null);
+  assert.equal(bus.goalCurrent().status, "active");
+  assert.deepEqual(bus.goalToken(), token);
+  assert.equal(signal.aborted, false);
+  assert.deepEqual(bus.goalStack(), []);
+});
+
+test("history eviction does not abort another scope's live or stacked goal", () => {
+  const bus = new HarnessBus({ maxGoals: 2 });
+  bus.beginGoal("prepare mail");
+  const desktop = bus.goalSignal();
+  bus.beginGoal("call one", { scope: "call:1:owner" });
+  bus.beginGoal("call two", { scope: "call:1:guest" });
+  assert.equal(desktop.aborted, false);
+  bus.replaceGoal("call three", { scope: "call:1:guest" });
+  assert.equal(desktop.aborted, false);
+  assert.equal(bus.goalCurrent().status, "active");
+});

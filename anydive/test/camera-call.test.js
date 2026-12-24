@@ -216,7 +216,10 @@ test("explicit call goals pause, resume and replace without touching desktop goa
   await f.pilot.ask("整理本次通话的问题清单");
   const scope = f.pilot.callScope("owner");
   assert.equal(f.pilot.harness.goalCurrent(scope).status, "completed");
-  f.pilot.harness.resumeGoal({ scope });
+  const completed = f.pilot.harness.goalCurrent(scope);
+  assert.equal(f.pilot.harness.resumeGoal({ scope }), null);
+  // Seed another live task to exercise pause/resume, not revive completed work.
+  f.pilot.harness.beginGoal(completed.objective, { scope });
   await f.pilot.ask("停一下");
   assert.equal(f.pilot.harness.goalCurrent(scope).status, "paused");
   await f.pilot.ask("继续");
@@ -225,7 +228,7 @@ test("explicit call goals pause, resume and replace without touching desktop goa
     "整理本次通话的问题清单",
   );
   assert.equal(f.pilot.harness.goalCurrent(scope).status, "completed");
-  f.pilot.harness.resumeGoal({ scope });
+  f.pilot.harness.beginGoal(completed.objective, { scope });
   await f.pilot.ask("停一下");
   let asked;
   f.pilot.c.askUser = async (value) => {
@@ -240,6 +243,28 @@ test("explicit call goals pause, resume and replace without touching desktop goa
   assert.equal(f.pilot.goal, "发送微信给张三");
   assert.equal(f.pilot.goalState.status, "paused");
   assert.equal(f.pilot.pending, true);
+  assert.deepEqual(f.pilot.harness.goal(completed.id), completed);
+});
+
+test("compatibility projections cannot complete a live ledger goal; completed follow-ups get a new lifetime", () => {
+  const f = setupCall();
+  const scope = f.pilot.callScope("owner");
+  const live = f.pilot.harness.beginGoal("prepare agenda", { scope });
+  const token = f.pilot.harness.goalToken(scope);
+  assert.equal(
+    f.pilot.seedGoal(scope, live.objective, { status: "completed" }).status,
+    "active",
+  );
+  f.pilot.harness.completeGoal("agenda prepared", token);
+  const completed = f.pilot.harness.goal(live.id);
+  const followup = f.pilot.syncHarnessGoal("modify", {
+    objective: "prepare agenda with timings",
+    text: "add timings",
+    scope,
+  });
+  assert.notEqual(followup.id, completed.id);
+  assert.deepEqual(f.pilot.harness.goal(completed.id), completed);
+  assert.equal(f.pilot.harness.setGoalPlan("late agenda plan", token), null);
 });
 
 test("one-to-many calls keep per-speaker goals and speaker-tagged context", async () => {
@@ -594,4 +619,16 @@ test("a fresh requested screen is retained without pairing a stale camera", asyn
   assert.equal(description.imageOrder.length, 1);
   assert.match(description.imageOrder[0], /read-only/);
   assert.equal(base.tool_choice, "none");
+});
+
+test("feedback about the answer does not revise an existing call goal", async () => {
+  const f = setupCall();
+  const scope = f.pilot.callScope("owner");
+  const original = f.pilot.harness.beginGoal("prepare an agenda", { scope });
+  await f.pilot.ask("这里有一个问题");
+  const current = f.pilot.harness.goalCurrent(scope);
+  assert.equal(current.id, original.id);
+  assert.equal(current.objective, original.objective);
+  assert.equal(current.updates.length, 0);
+  assert.equal(f.requests[0].base.tool_choice, "none");
 });

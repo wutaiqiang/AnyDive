@@ -238,3 +238,33 @@ test("acknowledgements and conversational complaints never create a goal", () =>
     assert.equal(result.goal, "");
   }
 });
+
+test("referential feedback stays conversational even while a goal is pending or recently finished", () => {
+  for (const pending of [true, false]) {
+    for (const text of [
+      "这里有一个问题",
+      "字没说完",
+      "你觉得这里是什么地方",
+      "这俩不是一个任务吗",
+    ]) {
+      const result = classifyInstruction({
+        goal: "把链接发到微信",
+        pending,
+        status: pending ? "paused" : "completed",
+        endedAt: performance.now(),
+        text,
+      });
+      assert.equal(result.operation, "conversation", text);
+      assert.equal(result.goal, "把链接发到微信");
+      assert.equal(result.merging, false);
+    }
+  }
+  for (const text of ["选第二个", "改成第二个", "不要发送"]) {
+    assert.notEqual(
+      classifyInstruction({ goal: "把链接发到微信", pending: true, text })
+        .operation,
+      "conversation",
+      text,
+    );
+  }
+});

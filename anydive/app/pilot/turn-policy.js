@@ -198,6 +198,24 @@ function nextGoal({
       redirected: false,
       goal,
     };
+  // A positive conversational classification outranks the weak "this/here"
+  // reference heuristic and short-fragment filter. Feedback about our answer
+  // must not become a task update merely because a goal is still pending.
+  if (
+    !windows &&
+    !resume &&
+    !question &&
+    !contradicts(goal, text) &&
+    !supplementPrefix.test(cleanUtterance(text)) &&
+    conversationLike(text) &&
+    (interaction.readOnly(text) || cleanUtterance(text).length >= 4)
+  )
+    return {
+      merging: false,
+      ignored: false,
+      redirected: false,
+      goal,
+    };
   // A half sentence ("把", "把第一个回答") has no predicate of its own. It
   // must never become a new goal or a User update, whatever its length.
   const incompleteTurn =

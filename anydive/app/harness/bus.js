@@ -175,16 +175,20 @@ class HarnessBus {
     };
     this.goals.set(id, goal);
     this.goalOrder.push(id);
-    if (this.goalOrder.length > this.maxGoals) {
-      const old = this.goalOrder.shift();
+    this._setCurrent(key, goal);
+    // History is disposable; live scope/stack ownership is not. The bound
+    // may be exceeded by referenced goals, never by evicting their work.
+    for (const old of [...this.goalOrder]) {
+      if (this.goalOrder.length <= this.maxGoals) break;
       const row = this.goals.get(old);
-      row?.controller?.abort("evicted");
       const referenced = [...this.scopes.values()].some(
         (state) => state.currentId === old || state.stackIds.includes(old),
       );
-      if (!referenced) this.goals.delete(old);
+      if (referenced || ["active", "paused"].includes(row?.status)) continue;
+      row?.controller?.abort("evicted");
+      this.goals.delete(old);
+      this.goalOrder.splice(this.goalOrder.indexOf(old), 1);
     }
-    this._setCurrent(key, goal);
     if (intent?.scope === key) intent.goalId = id;
     return goal;
   }
@@ -330,6 +334,8 @@ class HarnessBus {
       speakerId = null,
     } = {},
   ) {
+    if (["active", "paused"].includes(this._current(scope)?.status))
+      return this.replaceGoal(objective, { source, intent, scope, speakerId });
     const goal = this._newGoal(objective, {
       source,
       intent,
@@ -367,6 +373,7 @@ class HarnessBus {
       speakerId = null,
     } = {},
   ) {
+    if (!clean(objective, 12000)) return null;
     const previous = this._current(scope);
     if (previous && ["active", "paused"].includes(previous.status)) {
       previous.status = "superseded";
@@ -431,9 +438,12 @@ class HarnessBus {
       intent = this.current,
       scope = DEFAULT_SCOPE,
       speakerId = null,
+      goalId,
+      revision,
     } = {},
   ) {
     const goal = this._current(scope);
+    if (!goal && (goalId != null || revision != null)) return null;
     if (!goal)
       return this.beginGoal(objective || text, {
         source,
@@ -441,6 +451,7 @@ class HarnessBus {
         scope,
         speakerId,
       });
+    if (!this._guardedGoal({ scope, goalId, revision })) return null;
     const update = clean(text, 2000);
     if (update && !goal.updates.some((row) => row.text === update))
       goal.updates.push({ revision: goal.revision + 1, text: update });
@@ -476,11 +487,19 @@ class HarnessBus {
   }
   pauseGoal(
     reason = "paused",
-    { source = "user", intent = this.current, scope = DEFAULT_SCOPE } = {},
+    {
+      source = "user",
+      intent = this.current,
+      scope = DEFAULT_SCOPE,
+      goalId,
+      revision,
+    } = {},
   ) {
-    const goal = this._current(scope);
+    const goal = this._guardedGoal({ scope, goalId, revision });
     if (!goal) return null;
-    if (goal.status !== "paused") goal.pausedAt = this.clock();
+    if (goal.status === "paused") return goalSummary(goal);
+    goal.pausedAt = this.clock();
+    goal.revision += 1;
     goal.status = "paused";
     goal.updatedAt = this.clock();
     goal.controller.abort(reason);
@@ -509,8 +528,10 @@ class HarnessBus {
     intent = this.current,
     scope = DEFAULT_SCOPE,
     speakerId = null,
+    goalId,
+    revision,
   } = {}) {
-    const goal = this._current(scope);
+    const goal = this._guardedGoal({ scope, goalId, revision });
     if (!goal) return null;
     goal.status = "active";
     goal.pausedAt = 0;
@@ -589,9 +610,15 @@ class HarnessBus {
   }
   cancelGoal(
     reason = "cancelled",
-    { source = "user", intent = this.current, scope = DEFAULT_SCOPE } = {},
+    {
+      source = "user",
+      intent = this.current,
+      scope = DEFAULT_SCOPE,
+      goalId,
+      revision,
+    } = {},
   ) {
-    const goal = this._current(scope);
+    const goal = this._guardedGoal({ scope, goalId, revision });
     if (!goal) return null;
     goal.status = "cancelled";
     goal.pausedAt = 0;
@@ -622,11 +649,14 @@ class HarnessBus {
       speakerId = null,
     } = {},
   ) {
+    if (!clean(objective, 12000)) return null;
     const previous = this._current(scope);
     const state = this._scope(scope);
-    if (previous) {
+    if (previous && ["active", "paused"].includes(previous.status)) {
       previous.status = "paused";
+      previous.revision += 1;
       if (!previous.pausedAt) previous.pausedAt = this.clock();
+      previous.updatedAt = this.clock();
       previous.controller.abort("stacked");
       state.stackIds.push(previous.id);
     }
@@ -666,9 +696,11 @@ class HarnessBus {
     if (!goal) return null;
     this._setCurrent(scope, goal);
     goal.status = "paused";
+    goal.revision += 1;
     if (!goal.pausedAt) goal.pausedAt = this.clock();
     goal.updatedAt = this.clock();
     goal.controller = new AbortController();
+    goal.controller.abort("restored-paused");
     if (intent?.scope === goal.scope) intent.goalId = goal.id;
     void this.publish(
       "goal.restored",
