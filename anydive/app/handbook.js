@@ -5,22 +5,22 @@ const entries = [
   {
     match: /微信|wechat|weixin|发消息|发给|联系人|聊天记录|朋友圈/iu,
     tips: [
-      "WeChat: switch to 微信 first; focus search with primary+f (or the search box), type the exact contact or chat name, wait for results, press enter to open the chat, type the message, then press enter to send.",
+      "WeChat: bring it forward with switch 微信 (not cmd+tab or cmd+space). Focus search with primary+f, type the contact or a pinyin prefix, wait for results, press enter, verify the chat title, then send.",
       "Speech may write a contact's name with homophone characters: search by pinyin or a partial name, open the best match and confirm the chat title before sending.",
-      "Sharing a link: copy it (primary+c), switch to 微信, open the chat, paste (primary+v), verify the chat title matches the recipient, then press enter.",
+      "Sharing a link: click the browser address bar, primary+l, primary+c, switch 微信, open the chat, paste (primary+v), verify the chat title, then press enter.",
       "Never guess a contact. If several matches appear, pick the exact match or ask the user.",
     ],
   },
   {
     match: /小红书|xiaohongshu|rednote|xhs/iu,
     tips: [
-      "Xiaohongshu: open the note, click 分享/Share, choose 复制链接 (Copy link) or send to a friend; after copying, switch to 微信 and paste the link.",
+      "Xiaohongshu: open the note, click 分享/Share, choose 复制链接 (Copy link); then switch 微信 and paste the link.",
     ],
   },
   {
     match: /地图|map|高德|百度地图|amap|google maps|导航|路线/iu,
     tips: [
-      "Maps: use small scroll steps (scroll 200–300) to zoom or pan instead of pagedown, or click the visible +/- zoom buttons; some web maps also zoom with = / - when focused.",
+      "Maps: use small scroll steps (scroll 200–300) or click the visible +/- zoom button once, then check the scale; do not click the same zoom button repeatedly.",
       "Route planning: type the destination in the search box, wait for suggestions, pick the exact match, then confirm departure.",
     ],
   },
@@ -47,7 +47,7 @@ const entries = [
     match: /浏览器|chrome|safari|网页|网站|browser|website/iu,
     tips: [
       "Browsers: primary+l focuses the address bar, primary+t opens a tab, primary+w closes it, primary+= / primary+- zoom the page, primary+[ / primary+] go back/forward.",
-      "If a browser hotkey does nothing, click once inside the browser window to give it keyboard focus, then retry once.",
+      "If a browser hotkey does nothing, click once inside the browser window to give it keyboard focus, then retry once; never repeat the same shortcut in a loop.",
     ],
   },
   {
