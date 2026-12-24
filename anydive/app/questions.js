@@ -13,7 +13,7 @@ const tool = {
   },
 };
 const instructions =
-  " When a missing user choice blocks safe progress, call ask_user once with one concise question and zero to four short options, and output nothing else. Include enough context in the spoken question; the app shows options as buttons. Never put a pending question in a final answer or done command. Wait for the actual answer before acting; a question is not task completion. After the answer, inspect the current screen and continue without repeating completed actions. Use the final self-corrected choice (for example 'A, no, B' means B); ask again if unclear.";
+  " Call ask_user before acting when a choice blocks safe progress, especially if several similar controls/results match, an ASR homophone name is ambiguous, two attempts made no progress, or the recipient/account is unclear. Ask one concise question with zero to four visible candidate labels and output nothing else. Do not click through candidates or repeat guesses. Never put a pending question in a final answer or done command. Wait for the answer, then inspect the current screen and continue without repeating completed actions. Use the final self-corrected choice (for example 'A, no, B' means B); ask again if unclear.";
 
 // Some compatible models ignore ask_user and finish with a direct question.
 // Inspect only the completed assistant reply, never screen text, tool output
@@ -36,7 +36,7 @@ function fromReply(value) {
       .at(-1)
       ?.trim() || "";
   if (
-    /(?:^|[，,]\s*)(?:请(?:您|你)?(?:确认(?:$|是否|后|一下|继续|执行|打开)|回复[“「"]?确认[”」"]?(?:后)?继续)|please confirm\b)/iu.test(
+    /(?:^|[，,]\s*)(?:请(?:您|你)?(?:确认|核对|选择|告诉我)(?:$|是否|后|一下|继续|执行|打开|是|哪)|请(?:您|你)?回复[“「"]?确认[”」"]?(?:后)?继续|please confirm\b)/iu.test(
       sentence,
     )
   )
@@ -48,6 +48,9 @@ function fromReply(value) {
       sentence,
     ) ||
     /(?:你|您).{0,80}(?:想|希望|需要|选择|选|倾向|要|用|确认|打算|方便|愿意|指的是|说的是|提到的是)|(?:要不要|是否需要|是否继续|可以继续|选.{1,40}还是|保存到哪|使用哪|用哪种)/u.test(
+      sentence,
+    ) ||
+    /(?:你|您)(?:是)?指(?:的)?(?:是|哪)|哪一(?:个|位|条|家|篇|项)|^[^，,。！？?？]{1,20}还是[^，,。！？?？]{1,20}$/u.test(
       sentence,
     ) ||
     /\b(?:(?:would|could|can|will|do|did|are) you\b|(?:should|shall|may|can) (?:I|we)\b|which\b.{0,80}\b(?:prefer|choose|want|use)\b|where\b.{0,60}\b(?:save|put|store)\b)/iu.test(

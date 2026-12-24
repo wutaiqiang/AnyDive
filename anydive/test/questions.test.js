@@ -12,6 +12,13 @@ test("spoken questions include choices without reading repeated choices twice", 
   );
 });
 
+test("clarification guidance explicitly covers ASR homophones and repeated misses", () => {
+  const { instructions } = require("../app/questions");
+  assert.match(instructions, /ASR homophone/);
+  assert.match(instructions, /two attempts/);
+  assert.match(instructions, /visible candidate labels/);
+});
+
 test("plain assistant followups preserve their explanation and ignore quoted or incidental question marks", () => {
   const { fromReply } = require("../app/questions");
   for (const text of [
@@ -26,6 +33,9 @@ test("plain assistant followups preserve their explanation and ignore quoted or 
     "请回复“确认”继续。",
     "Please confirm before I continue.",
     "你指的是上海创智学院的邵文琪吗？",
+    "你是指李佳怡还是李佳艺？",
+    "找到两个联系人：李佳怡、李佳艺。请确认是哪一位？",
+    "李佳怡还是李佳艺？",
     "I can filter this page or search again.\n\nWhich option would you prefer?",
     "Should I use the author's profile?",
   ])

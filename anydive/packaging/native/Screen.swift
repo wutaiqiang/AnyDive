@@ -24,6 +24,8 @@ private final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     var frames: [(Double,CVPixelBuffer)] = []
     var audio: [Int16] = []
     var audioBase: Double = 0
+    var audioCallbacks = 0
+    var audioSamples = 0
     var failed = false
     init(_ display: UInt32) { id = display }
     func start() async {
@@ -60,6 +62,7 @@ private final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         locked { failed = true }
     }
     private func captureAudio(_ sample: CMSampleBuffer) {
+        locked { audioCallbacks += 1 }
         guard sample.isValid, let format = CMSampleBufferGetFormatDescription(sample),
               let info = CMAudioFormatDescriptionGetStreamBasicDescription(format) else { return }
         let asbd = info.pointee
@@ -139,6 +142,7 @@ private final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
             } else {
                 audio.append(contentsOf: pcm)
             }
+            audioSamples += output
             if audio.count > 24000 * 10 {
                 let drop = audio.count - 24000 * 5
                 audio.removeFirst(drop)
@@ -180,6 +184,22 @@ public func stop() {
 }
 @_cdecl("anydive_time")
 public func clockTime() -> Double { now() }
+
+// Diagnostics for the ScreenCaptureKit audio path: how often the delegate was
+// called, how many samples arrived, and whether the stream failed. Lets the
+// app tell "nothing is playing" apart from "audio capture is broken".
+@_cdecl("anydive_audio_calls")
+public func audioCalls() -> Int32 {
+    locked { () -> Int32 in Int32(clamping: current?.audioCallbacks ?? 0) }
+}
+@_cdecl("anydive_audio_frames")
+public func audioFrames() -> Int32 {
+    locked { () -> Int32 in Int32(clamping: current?.audioSamples ?? 0) }
+}
+@_cdecl("anydive_audio_failed")
+public func audioFailed() -> Int32 {
+    locked { () -> Int32 in current == nil ? -1 : (current!.failed ? 1 : 0) }
+}
 
 @_cdecl("anydive_read")
 public func readFrame(_ id: UInt32, _ after: Double, _ x: Int32, _ y: Int32, _ w: Int32, _ h: Int32,

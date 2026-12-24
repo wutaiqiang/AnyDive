@@ -72,6 +72,7 @@ const {
   launch,
   activatePath,
   spotlight,
+  website,
 } = require("./applications");
 const { createText } = require("./documents");
 const { VoiceprintModel, VoiceprintStore } = require("./voiceprint");
@@ -239,6 +240,12 @@ const { SystemAudio } = require("./system-audio");
 const { BleedDetector, rms, samples } = require("./bleed");
 const { HarnessBus } = require("./harness/bus");
 const { ScreenDigest } = require("./harness/screen-digest");
+const { WebDigest } = require("./harness/web-digest");
+const {
+  browserFor,
+  normalizeUrl: normalizeWebUrl,
+  readActiveTab,
+} = require("./browser-tabs");
 const { BUDGETS, withBudget } = require("./harness/budget");
 const {
   options: pilotOptions,
@@ -364,6 +371,11 @@ let captions = null,
   captionSpeaking = false,
   captionGeneration = 0,
   captionNotice = 0,
+  captionPartialAt = 0,
+  captionPartialText = "",
+  captionTargetName = "",
+  captionSpeechRetryTimer = null,
+  captionSpeechRetries = 0,
   replySpeaking = false,
   replyGeneration = 0,
   replyStream = null,
@@ -372,9 +384,112 @@ let captions = null,
   screenCaptureInstance = null,
   lastMediaAt = 0,
   systemAudioProbe = { frames: 0, peak: 0, logged: false };
+let systemAudioWatch = null;
 const bleed = new BleedDetector();
 const harness = new HarnessBus();
 const screenDigest = new ScreenDigest();
+const webDigest = new WebDigest({
+  fetchHtml: (url, options) => fetchWebHtml(url, options),
+  maxAge: 45000,
+});
+let webWarmTimer = null,
+  webWarmAt = 0;
+function targetBundlePath() {
+  if (!mac) return "";
+  const active = driver.active?.();
+  const pid = active && active !== process.pid ? active : previous;
+  if (!pid || pid === process.pid) return "";
+  return driver.bundlePath?.(pid) || "";
+}
+async function fetchWebHtml(url, { signal } = {}) {
+  if (typeof activeFetch !== "function") return null;
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (signal?.aborted) return null;
+  signal?.addEventListener("abort", abort, { once: true });
+  const timer = setTimeout(() => controller.abort(), 4000);
+  timer.unref?.();
+  try {
+    const response = await activeFetch(url, {
+      redirect: "follow",
+      signal: controller.signal,
+      headers: {
+        accept: "text/html,application/xhtml+xml",
+        "accept-language": "zh-CN,zh;q=0.9,en;q=0.7",
+        "user-agent":
+          "Mozilla/5.0 (Macintosh; Intel Mac OS X) AppleWebKit/537.36 (KHTML, like Gecko) AnyDive/0.1",
+      },
+    });
+    if (!response?.ok) return null;
+    const type = response.headers?.get?.("content-type") || "";
+    if (type && !/(?:text\/html|application\/xhtml\+xml)/i.test(type))
+      return null;
+    const length = Number(response.headers?.get?.("content-length") || 0);
+    if (length > 2_000_000) return null;
+    const raw = Buffer.from(await response.arrayBuffer());
+    if (!raw.length) return null;
+    const limited = raw.subarray(0, 900_000);
+    const head = limited.subarray(0, 4096).toString("latin1");
+    const charset =
+      /charset\s*=\s*["']?([\w-]+)/i.exec(type)?.[1] ||
+      /<meta[^>]+charset\s*=\s*["']?([\w-]+)/i.exec(head)?.[1] ||
+      "utf-8";
+    let html = "";
+    try {
+      html = new TextDecoder(charset).decode(limited);
+    } catch {
+      html = new TextDecoder("utf-8").decode(limited);
+    }
+    return { html, url: response.url || url };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
+  }
+}
+function prewarmWebUrl(value) {
+  if (!mac) return;
+  const url = normalizeWebUrl(value);
+  if (!url || webDigest.get(url, { maxAge: 25000 })) return;
+  const started = performance.now();
+  void webDigest.prefetch(url).then((page) => {
+    diagnose("web", {
+      stage: "web",
+      state: page ? "ready" : "missing",
+      durationMs: Math.round(performance.now() - started),
+      webChars: page?.text?.length || 0,
+    });
+  });
+}
+function scheduleWebPrewarm() {
+  if (!mac || webWarmTimer) return;
+  const now = Date.now();
+  if (now - webWarmAt < 1200) return;
+  webWarmTimer = setTimeout(async () => {
+    webWarmTimer = null;
+    webWarmAt = Date.now();
+    const bundlePath = targetBundlePath();
+    if (!browserFor("", bundlePath)) return;
+    const tab = await readActiveTab({ bundlePath });
+    if (!tab || webDigest.get(tab.url, { maxAge: 25000 })) return;
+    const started = performance.now();
+    const page = await webDigest.prefetch(tab.url);
+    diagnose("web", {
+      stage: "web",
+      state: page ? "ready" : "missing",
+      durationMs: Math.round(performance.now() - started),
+      webChars: page?.text?.length || 0,
+    });
+  }, 40);
+  webWarmTimer.unref?.();
+}
+function currentWebPage() {
+  if (!mac) return null;
+  const bundlePath = targetBundlePath();
+  if (!browserFor("", bundlePath)) return null;
+  return webDigest.latest({ maxAge: 60000 });
+}
 async function analyzeScreen(image) {
   const result = await require("./pointing").readWords(image);
   return result
@@ -429,11 +544,20 @@ function recordScreen(frame, image, meta) {
     const source = nativeImage.createFromDataURL(image);
     if (source.isEmpty()) return;
     const size = source.getSize();
-    let thumb = source.resize({ width: 480, quality: "good" });
-    let jpeg = thumb.toJPEG(50);
-    if (jpeg.length > 28000) {
-      thumb = source.resize({ width: 360, quality: "good" });
-      jpeg = thumb.toJPEG(42);
+    let jpeg;
+    for (const [width, quality] of [
+      [480, 50],
+      [360, 42],
+      [320, 34],
+      [240, 28],
+    ]) {
+      const thumb = source.resize({
+        width: Math.min(width, size.width),
+        quality: "good",
+      });
+      jpeg = thumb.toJPEG(quality);
+      // The diagnostics allowlist includes at most 40k base64 characters.
+      if (jpeg.length * 1.34 + 4 <= 39000) break;
     }
     plannerView = {
       frame,
@@ -871,6 +995,20 @@ function clearCaptionSpeech() {
 // Show it once and narrate it once; audio-only lines still get through when
 // the video has no visible subtitles.
 function captionEmit({ source, translation, partial }) {
+  if (!captions) return;
+  if (partial) {
+    const now = Date.now();
+    if (
+      translation === captionPartialText ||
+      (now - captionPartialAt < 80 &&
+        Math.abs(translation.length - captionPartialText.length) < 12)
+    )
+      return;
+    captionPartialAt = now;
+    captionPartialText = translation;
+  } else {
+    captionPartialText = "";
+  }
   ui("translation", { source, translation });
   if (partial) return;
   const now = Date.now();
@@ -960,24 +1098,22 @@ async function startCaptions(targetOverride) {
   const target = languageName(
     targetOverride || captionLanguage(config, locale),
   );
+  captionTargetName = target;
+  captionSpeechRetries = 0;
+  clearTimeout(captionSpeechRetryTimer);
+  captionSpeechRetryTimer = null;
   sharedCapture().select(1);
   captionNotice = 0;
   let reported = 0;
   const gate = (captionGate = new SystemSpeechGate());
-  void require("./silero")
-    .Silero.create()
-    .then((vad) => {
-      if (captionGate === gate) gate.attach(vad);
-      else void Promise.resolve(vad.close?.()).catch(() => {});
-    })
-    .catch(() => {});
   diagnose("caption", { stage: "captions", state: "started" });
   const instance = (captions = new LiveCaptions({
     grab: captionFrame,
     read: (image, options) => translateCaption(route, image, options),
     // Audio ASR is the source of truth while the video is being heard;
     // screenshot reading resumes when the audio path goes quiet.
-    voice: () => gate.active() && !audioCaptions?.flowing,
+    voice: () =>
+      require("./audio-captions").screenCaptionActive(gate, audioCaptions),
     target,
     onCaption: ({ source, translation, partial }) => {
       captionEmit({ source, translation, partial });
@@ -1016,6 +1152,12 @@ function stopCaptions() {
   captions = null;
   captionGate = null;
   captionCode = "";
+  captionTargetName = "";
+  captionPartialAt = 0;
+  captionPartialText = "";
+  clearTimeout(captionSpeechRetryTimer);
+  captionSpeechRetryTimer = null;
+  captionSpeechRetries = 0;
   audioCaptions?.setTranslator(null);
   clearCaptionSpeech();
   void instance.stop();
@@ -1033,8 +1175,19 @@ function ensureSystemAudio() {
   if (!display) return;
   if (systemAudio?.running && systemAudio.displayId === display.id) return;
   systemAudio ??= new SystemAudio({
+    onError: (message) => {
+      const probe = systemAudio?.stats?.() ?? {};
+      diagnose("system-audio", {
+        stage: "system-audio",
+        state: "failed",
+        reason: /gave up|give up/i.test(message)
+          ? "capture-failed"
+          : "read-failed",
+        count: probe.misses ?? 0,
+        audioFrames: systemAudioProbe.frames,
+      });
+    },
     onAudio: ({ start, pcm }) => {
-      captionGate?.push(pcm);
       audioCaptions?.push(pcm);
       for (let offset = 0; offset + 480 <= pcm.length; offset += 480) {
         let total = 0;
@@ -1064,6 +1217,24 @@ function ensureSystemAudio() {
   if (systemAudio.start(display.id)) {
     systemAudioProbe = { frames: 0, peak: 0, logged: false };
     diagnose("system-audio", { stage: "system-audio", state: "started" });
+    // ScreenCaptureKit can accept the stream and never deliver audio (missing
+    // system-audio permission or a failed audio output). Report that instead
+    // of leaving only a "started" record behind.
+    clearTimeout(systemAudioWatch);
+    systemAudioWatch = setTimeout(() => {
+      systemAudioWatch = null;
+      if (!systemAudio?.running || systemAudioProbe.frames > 0) return;
+      const info = systemAudio.nativeInfo?.() ?? {};
+      diagnose("system-audio", {
+        stage: "system-audio",
+        state: "failed",
+        reason: "no-frames",
+        audioFrames: Number.isFinite(info.samples) ? info.samples : undefined,
+        count: Number.isFinite(info.calls) ? info.calls : undefined,
+        media: { frames: 0 },
+      });
+    }, 6000);
+    systemAudioWatch.unref?.();
   }
 }
 // Apple Speech over the computer's own audio. It feeds audio-only live caption
@@ -1076,29 +1247,57 @@ function ensureSystemSpeech() {
   const { MacSpeech } = require("./mac-speech");
   const { Silero } = require("./silero");
   const instance = (audioCaptions = new AudioCaptions({
-    target: languageName(captionLanguage(config, locale)),
+    translate: captions
+      ? (() => {
+          const route = captionRoute();
+          return route
+            ? (text, options) => translateText(route, text, options)
+            : null;
+        })()
+      : null,
+    target: captionTargetName || languageName(captionLanguage(config, locale)),
     locale: config.appleLocale || "auto",
     allowOnline: config.appleOnline === true,
     createSpeech: (value, online) => new MacSpeech(value, online, tr),
     createVad: () => Silero.create(),
     onCaption: (value) => captionEmit(value),
-    onError: (error) =>
+    onTranslateError: (error) => captionError(error),
+    onError: (error) => {
       diagnose("caption", {
         stage: "captions",
         source: "system-audio",
         state: "failed",
         ...require("./diagnostics").errorFields(error),
-      }),
+      });
+      if (audioCaptions === instance) audioCaptions = null;
+      scheduleSystemSpeechRetry();
+    },
   }));
-  void instance.start().catch((error) => {
-    if (audioCaptions === instance) audioCaptions = null;
-    diagnose("caption", {
-      stage: "captions",
-      source: "system-audio",
-      state: "failed",
-      ...require("./diagnostics").errorFields(error),
+  void instance
+    .start()
+    .then(() => {
+      if (audioCaptions === instance) captionSpeechRetries = 0;
+    })
+    .catch((error) => {
+      if (audioCaptions === instance) audioCaptions = null;
+      diagnose("caption", {
+        stage: "captions",
+        source: "system-audio",
+        state: "failed",
+        ...require("./diagnostics").errorFields(error),
+      });
+      scheduleSystemSpeechRetry();
     });
-  });
+}
+function scheduleSystemSpeechRetry() {
+  if (!captions || captionSpeechRetryTimer || captionSpeechRetries >= 5) return;
+  const delayMs = Math.min(15000, 1500 * 2 ** captionSpeechRetries);
+  captionSpeechRetries++;
+  captionSpeechRetryTimer = setTimeout(() => {
+    captionSpeechRetryTimer = null;
+    if (captions) ensureSystemSpeech();
+  }, delayMs);
+  captionSpeechRetryTimer.unref?.();
 }
 function bleedState() {
   if (!systemAudio?.running) return null;
@@ -1146,11 +1345,30 @@ function mediaSnapshot() {
   };
 }
 async function askUser(value, signal) {
+  const started = performance.now();
+  const count = Array.isArray(value?.options) ? value.options.length : 0;
+  diagnose("question", { stage: "model", state: "waiting", count });
   const reply = questions.ask(value, signal);
-  if (signal.aborted) return reply;
   // Keep option labels off the audio track so a short spoken choice is unambiguous.
-  readReply(value.question);
-  return reply;
+  if (!signal.aborted) readReply(value.question);
+  try {
+    const answer = await reply;
+    diagnose("question", {
+      stage: "model",
+      state: "answered",
+      count,
+      durationMs: Math.round(performance.now() - started),
+    });
+    return answer;
+  } catch (error) {
+    diagnose("question", {
+      stage: "model",
+      state: error?.name === "AbortError" ? "cancelled" : "failed",
+      count,
+      durationMs: Math.round(performance.now() - started),
+    });
+    throw error;
+  }
 }
 async function answerQuestion(input) {
   const pending = questions.pending;
@@ -2118,6 +2336,8 @@ function stop(message = "", settings = false) {
   stopCaptions();
   audioCaptions?.stop();
   audioCaptions = null;
+  clearTimeout(systemAudioWatch);
+  systemAudioWatch = null;
   systemAudio?.stop();
   speechTurn.clear();
   voice = busy = false;
@@ -2446,11 +2666,13 @@ async function switchProgram(name) {
     try {
       await launch(entry);
       await awaitFrontmost();
+      scheduleWebPrewarm();
       return;
     } catch {}
   }
   await spotlightProgram(name);
   await awaitFrontmost();
+  scheduleWebPrewarm();
 }
 async function openProgram(name, document) {
   if (folders.includes(name)) {
@@ -2461,10 +2683,20 @@ async function openProgram(name, document) {
   try {
     await launch(installed.require(name), document);
     await awaitFrontmost();
+    scheduleWebPrewarm();
   } catch (error) {
-    if (!mac || document) throw error;
+    if (!mac || document || /Ambiguous/.test(error?.message || "")) throw error;
+    const url = website(name);
+    if (url) {
+      prewarmWebUrl(url);
+      await shell.openExternal(url);
+      await awaitFrontmost(900);
+      scheduleWebPrewarm();
+      return;
+    }
     await spotlightProgram(name);
     await awaitFrontmost();
+    scheduleWebPrewarm();
   }
 }
 let executing;
@@ -2621,6 +2853,7 @@ async function execute(steps, localOnly, metrics, revision, progress) {
         "line",
         "box",
         "open",
+        "open_url",
         "switch",
         "create_text",
         "record",
@@ -2716,6 +2949,19 @@ async function execute(steps, localOnly, metrics, revision, progress) {
           (index + 1 < steps.length && steps[index + 1].action !== "open"))
       )
         await delay(220);
+      result = [result, tr("Requested open") + " · " + s.text]
+        .filter(Boolean)
+        .join("\n");
+      await verify();
+      if (guard.unverified) break;
+      continue;
+    }
+    if (a === "open_url") {
+      prewarmWebUrl(s.text);
+      await shell.openExternal(s.text);
+      await awaitFrontmost(900);
+      scheduleWebPrewarm();
+      if (token !== epoch) throw Error("Cancelled");
       result = [result, tr("Requested open") + " · " + s.text]
         .filter(Boolean)
         .join("\n");
@@ -2944,12 +3190,15 @@ function pilotEnvironment(prepare) {
         visualCenters: description.visualCenters,
         ...(description.stage === "prefill" && { analyze: analyzeScreen }),
       });
+      scheduleWebPrewarm();
     },
     screenDigest: () => screenDigest.get(),
+    webDigest: () => currentWebPage(),
     ...(mac && {
       visualSession: true,
       voiceActive: () => voice,
       transcribing: () => !!dictation?.group,
+      romanize: (text) => require("./mac-speech").macSpeechRomanize(text),
       localModel: pilotProfile() && activeVision().host === "ollama",
       clearCheckpoint: () => journal?.forget(),
     }),
@@ -3016,6 +3265,12 @@ function pilotEnvironment(prepare) {
           progress: () => taskStatus?.update("Executing"),
           ensureFocus: () => ensureTargetFocus(),
           switchApp: (name) => switchProgram(name),
+          openUrl: async (url) => {
+            prewarmWebUrl(url);
+            await shell.openExternal(url);
+            await awaitFrontmost(900);
+            scheduleWebPrewarm();
+          },
         }),
         ...(windows && {
           smoothClicks: true,
@@ -4207,6 +4462,12 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       settleMs: () =>
         questions.pending ? BUDGETS.settleQuestionMs : BUDGETS.settleMs,
       quietFrames: () => BUDGETS.endpointFrames,
+      // While the speakers are playing, the VAD stays active and the normal
+      // quiet-frame endpoint never fires. Let the dictation close a segment
+      // after a short window so the owner's command can still finalize.
+      mediaPlaying: () => mediaPlaying(),
+      mediaPartFrames: () => BUDGETS.mediaPartFrames,
+      continuousPartFrames: () => BUDGETS.continuousPartFrames,
       partialSpeculateMs: () =>
         partialPlanning() ? BUDGETS.partialSpeculateMs : 0,
       ...(mac &&
@@ -4833,6 +5094,8 @@ function cleanup() {
   clearTimeout(idleTimer);
   clearTimeout(escapeTimer);
   clearTimeout(clearMarks);
+  clearTimeout(captionSpeechRetryTimer);
+  captionSpeechRetryTimer = null;
   dictation?.close();
   dictation = null;
   disposeVoiceWarmup();

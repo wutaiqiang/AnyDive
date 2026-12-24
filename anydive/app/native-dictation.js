@@ -32,6 +32,8 @@ class NativeDictation {
     this.parts = [];
     this.roll = [];
     this.on = this.quiet = this.frames = 0;
+    this.suppressFrames = 0;
+    this.hold = false;
     this.active = false;
     this.group = null;
     this.partialText = "";
@@ -47,6 +49,25 @@ class NativeDictation {
     return Number.isFinite(value)
       ? Math.max(4, Math.min(30, Math.round(value)))
       : 12;
+  }
+  mediaPlaying() {
+    try {
+      return !!this.cb.mediaPlaying?.();
+    } catch {
+      return false;
+    }
+  }
+  // A playing video keeps the VAD active, so the quiet-frame endpoint can
+  // never fire. Close a segment after a bounded window instead, much shorter
+  // while media is detected as playing.
+  maxPartFrames() {
+    const value = Number(
+      this.mediaPlaying()
+        ? this.cb.mediaPartFrames?.()
+        : this.cb.continuousPartFrames?.(),
+    );
+    if (Number.isFinite(value) && value >= 30) return Math.round(value);
+    return this.mediaPlaying() ? 156 : 625;
   }
   snapshot() {
     return {
@@ -117,13 +138,29 @@ class NativeDictation {
       this.cb.level?.(probability);
     }
     if (this.suppress) {
-      if (this.quiet >= this.quietFrames()) {
+      // Without a silence gap (continuous playback) the quiet endpoint never
+      // clears suppression, so give it a hard ceiling as well.
+      this.suppressFrames = (this.suppressFrames || 0) + 1;
+      if (this.quiet >= this.quietFrames() || this.suppressFrames >= 62) {
         this.suppress = false;
+        this.suppressFrames = 0;
         this.reset();
       }
       return;
     }
     if (!this.active) {
+      // A length-based endpoint happens while sound is still loud (continuous
+      // media). Wait for that group to flush instead of starting the next one
+      // immediately.
+      if (this.hold) {
+        // Safety net: if the recognizer never returns a final, rotate the
+        // group instead of keeping the microphone muted forever.
+        if (++this.group.frames > 6000) {
+          this.speech.cancel();
+          this.reset();
+        }
+        return;
+      }
       this.roll.push(chunk);
       if (this.roll.length > 15) this.roll.shift();
       if (this.on < (this.cb.onsetFrames?.() ?? 2)) return;
@@ -159,11 +196,13 @@ class NativeDictation {
       this.reset();
       return;
     }
-    if (this.quiet >= this.quietFrames() || part.frames >= 2250) {
+    const byLength = part.frames >= this.maxPartFrames();
+    if (this.quiet >= this.quietFrames() || byLength) {
       part.ended = true;
       this.active = false;
       this.group.end = performance.now();
       this.group.endpointMs = this.quiet * 32;
+      if (byLength) this.hold = true;
     }
     this.pump();
   }
@@ -345,7 +384,12 @@ class NativeDictation {
       (this.cb.mergeMs ?? 230) - (performance.now() - this.group.end),
       this.group.settleMs - this.quiet * 32,
     );
-    if (remaining > 0 || this.on === 1) {
+    // A one-frame speech tail may be followed by more words after a short
+    // pause. Bound that wait: if the source stops entirely, this timer must
+    // not keep rescheduling forever.
+    const awaitingTail =
+      this.on === 1 && performance.now() - (this.group.final ?? 0) < 2000;
+    if (remaining > 0 || awaitingTail) {
       // The transcript is already final, only the pause window is still open.
       // Start the model request now so a short pause overlaps the round trip.
       // If the user continues speaking, main discards this request.

@@ -185,6 +185,37 @@ test("cancel discards stale finals and unfinished speech until a silence boundar
   );
 });
 
+test("continuous playback closes the segment instead of waiting for silence", async (t) => {
+  const f = fixture(t);
+  f.adapter.cb.mediaPlaying = () => true;
+  f.adapter.cb.mediaPartFrames = () => 30;
+  await f.feed(32, 0.9);
+  // The VAD never goes quiet while a video plays; the length bound still ends
+  // the segment and holds new speech back until this group flushes.
+  assert.equal(f.adapter.active, false);
+  assert.equal(f.adapter.hold, true);
+  const id = f.adapter.parts[0].id;
+  f.emit("final", "打开百度地图", id);
+  assert.deepEqual(
+    f.finals.map((x) => x.text),
+    ["打开百度地图"],
+  );
+  assert.equal(f.adapter.hold, false);
+  assert.equal(f.adapter.parts.length, 0);
+  await f.feed(4, 0.9);
+  assert.equal(f.begins.at(-1).first, true);
+});
+
+test("continuous audio does not keep a cancelled segment suppressed forever", async (t) => {
+  const f = fixture(t);
+  await f.feed(3, 0.9);
+  f.adapter.invalidate();
+  assert.equal(f.adapter.suppress, true);
+  await f.feed(80, 0.9);
+  assert.equal(f.adapter.suppress, false);
+  assert.ok(f.adapter.parts.length > 0);
+});
+
 test("closing during VAD inference does not send late PCM and releases VAD once", async (t) => {
   const f = fixture(t);
   let resolve;

@@ -35,18 +35,47 @@ function same(a, b) {
   });
 }
 
+function pointer(steps) {
+  const click = steps.find(
+    (step) =>
+      ["click", "double", "right"].includes(step.action) &&
+      step.x !== undefined &&
+      step.y !== undefined,
+  );
+  return click ? { x: click.x, y: click.y } : null;
+}
+
+function nearClick(a, b) {
+  return !!a && !!b && Math.abs(a.x - b.x) <= 40 && Math.abs(a.y - b.y) <= 35;
+}
+
 function batchGuard() {
   let last = null;
   const history = [];
   return (steps, digest, view) => {
     const next = keys(steps);
     if (!next.length) return null;
+    const click = pointer(next);
     const screenMatches = (entry) =>
       entry.digest === digest ||
       (view &&
         entry.view &&
         view.length === entry.view.length &&
         diffScore(view, entry.view) < 1.5);
+    // Retyping a search field or repeating a multi-step batch can produce a
+    // different text payload every round. Treat nearby clicks on a similar
+    // screen as the same attempt, even when the typed text changes.
+    const similarScreen = (entry) =>
+      entry.digest === digest ||
+      (view &&
+        entry.view &&
+        view.length === entry.view.length &&
+        diffScore(view, entry.view) < 8);
+    const remember = (entry) => {
+      history.push(entry);
+      if (history.length > 8) history.shift();
+      last = entry;
+    };
     // The exact screenshot hash changes on hover/cursor noise; a tiny sampled
     // difference is still the same screen for the purpose of detecting a loop.
     const sameScreen = last && screenMatches(last);
@@ -63,10 +92,27 @@ function batchGuard() {
     if (earlier) {
       earlier.repeats += 1;
       const result = earlier.repeats >= 2 ? { pause: true } : { replan: true };
-      history.push({ keys: next, digest, view, repeats: earlier.repeats });
-      if (history.length > 4) history.shift();
-      last = { keys: next, digest, view, repeats: earlier.repeats };
+      remember({
+        keys: next,
+        digest,
+        view,
+        repeats: earlier.repeats,
+        click,
+      });
       return result;
+    }
+    // A click plus typing/observe that returns to the same control without a
+    // meaningful screen change is a blind retry. Changing the typed spelling
+    // does not make it a new attempt.
+    if (next.length > 1 && click) {
+      const near = history.filter(
+        (entry) => nearClick(entry.click, click) && similarScreen(entry),
+      );
+      if (near.length >= 2) return { pause: true, nearby: true };
+      if (near.length === 1) {
+        remember({ keys: next, digest, view, repeats: 0, click });
+        return { replan: true, nearby: true };
+      }
     }
     // A single click that keeps landing near the same spot across batches is
     // also a loop, even when the screen (for example a playing video) moves.
@@ -77,22 +123,20 @@ function batchGuard() {
           entry.keys.length === 1 &&
           entry.keys[0].action === "click" &&
           entry.keys[0].x !== undefined &&
-          Math.abs(entry.keys[0].x - next[0].x) <= 40 &&
-          Math.abs(entry.keys[0].y - next[0].y) <= 35,
+          nearClick(
+            { x: entry.keys[0].x, y: entry.keys[0].y },
+            { x: next[0].x, y: next[0].y },
+          ),
       );
       if (near.length >= 2) return { pause: true, nearby: true };
       if (near.length === 1) {
-        history.push({ keys: next, digest, view, repeats: 0 });
-        if (history.length > 4) history.shift();
-        last = { keys: next, digest, view, repeats: 0 };
+        remember({ keys: next, digest, view, repeats: 0, click });
         return { replan: true, nearby: true };
       }
     }
-    last = { keys: next, digest, view, repeats: 0 };
-    history.push({ keys: next, digest, view, repeats: 0 });
-    if (history.length > 4) history.shift();
+    remember({ keys: next, digest, view, repeats: 0, click });
     return null;
   };
 }
 
-module.exports = { batchGuard, keys, same };
+module.exports = { batchGuard, keys, same, nearClick };

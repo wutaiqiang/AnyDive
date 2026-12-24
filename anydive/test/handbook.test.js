@@ -10,6 +10,18 @@ test("handbook returns relevant tips for common apps in Chinese and English", ()
   assert(maps.some((tip) => /Maps|scroll/.test(tip)));
   const transfer = tipsFor("用支付宝转账给张三");
   assert(transfer.some((tip) => /recipient|转账/.test(tip)));
+  const xhs = tipsFor("打开小红书网页版");
+  assert(xhs.some((tip) => /open_url|xiaohongshu\.com/.test(tip)));
+  const video = tipsFor("播放这个视频");
+  assert(video.some((tip) => /play\/pause|space once/.test(tip)));
+  const contact = tipsFor("搜索李佳怡的拼音");
+  assert(contact.some((tip) => /speechPhonetics|ask_user/.test(tip)));
+  const browser = tipsFor("在浏览器网页里找链接");
+  assert(browser.some((tip) => /webPage|screenshot/.test(tip)));
+  const volume = tipsFor("把系统音量调大一点");
+  assert(volume.some((tip) => /volumeup|volumedown|mute/.test(tip)));
+  const human = tipsFor("打开设置并点击确定");
+  assert(human.some((tip) => /Focus first|shortcut|label/.test(tip)));
   assert.deepEqual(tipsFor("讲个笑话"), []);
   assert.equal(tipsFor("微信发消息", 1).length, 1);
 });

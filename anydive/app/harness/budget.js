@@ -16,6 +16,12 @@ const BUDGETS = Object.freeze({
   // after 256 ms, then mergeMs lets a resumed sentence rejoin the same turn.
   // 256 + 120 = 376 ms of fixed wait before the model result is committed.
   endpointFrames: 8,
+  // Continuous media (a video playing through the speakers) keeps the VAD
+  // active, so the quiet-frame endpoint never fires. Close the segment after
+  // this window while media is playing, and after a longer fallback window
+  // when media detection is unavailable.
+  mediaPartFrames: 156,
+  continuousPartFrames: 625,
   settleMs: 240,
   settleQuestionMs: 450,
   mergeMs: 120,

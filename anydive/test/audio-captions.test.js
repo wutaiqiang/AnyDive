@@ -1,6 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { AudioCaptions } = require("../app/audio-captions");
+const { AudioCaptions, screenCaptionActive } = require("../app/audio-captions");
 
 function fixture(options = {}) {
   const captions = [],
@@ -168,5 +168,105 @@ test("streamed translation text reaches the caption before the final reply", asy
   ]);
   assert.equal(f.audio.snapshot().translated, 1);
   assert.equal(f.audio.snapshot().failed, 0);
+  f.audio.stop();
+});
+
+test("screen OCR resumes after audio captions instead of staying gated forever", () => {
+  const audio = {
+    active: true,
+    speaking: true,
+    translatedRecently: false,
+  };
+  assert.equal(screenCaptionActive({ active: () => false }, audio), true);
+  audio.translatedRecently = true;
+  assert.equal(screenCaptionActive({ active: () => false }, audio), false);
+  audio.translatedRecently = false;
+  audio.speaking = false;
+  assert.equal(screenCaptionActive({ active: () => false }, audio), false);
+  // Quiet or muted playback still falls back to OCR after a short wait.
+  audio.idleFor = 3000;
+  assert.equal(screenCaptionActive({ active: () => false }, audio), true);
+  audio.translatedRecently = true;
+  assert.equal(screenCaptionActive({ active: () => false }, audio), false);
+  // When audio recognition is unavailable, the system VAD gate takes over.
+  assert.equal(
+    screenCaptionActive({ active: () => true }, { active: false }),
+    true,
+  );
+  assert.equal(
+    screenCaptionActive({ active: () => false }, { active: false }),
+    false,
+  );
+});
+
+test("system-audio captions keep translating consecutive lines", async () => {
+  let now = 1000;
+  const f = fixture({ clock: () => now });
+  await f.audio.start();
+  await speak(f, "first video line");
+  await speak(f, "second video line");
+  assert.deepEqual(
+    f.captions.map((item) => item.source),
+    ["first video line", "second video line"],
+  );
+  assert.equal(f.audio.snapshot().translated, 2);
+  assert.equal(f.audio.translatedRecently, true);
+  now += 2600;
+  assert.equal(f.audio.translatedRecently, false);
+  f.audio.stop();
+});
+
+test("a system-audio recognizer error releases the screen fallback", async () => {
+  const f = fixture();
+  await f.audio.start();
+  assert.equal(f.audio.active, true);
+  f.speech.onEvent({ type: "error", message: "recognizer failed" });
+  assert.equal(f.audio.active, false);
+  assert.equal(f.errors.length, 1);
+  assert.equal(screenCaptionActive({ active: () => true }, f.audio), true);
+});
+
+test("a translation failure keeps the system-audio recognizer alive", async () => {
+  const translateErrors = [];
+  const f = fixture({
+    translate: async () => {
+      throw Error("translation network");
+    },
+    onTranslateError: (error) => translateErrors.push(error),
+  });
+  await f.audio.start();
+  await speak(f, "first line");
+  assert.equal(f.audio.active, true);
+  assert.equal(f.errors.length, 0);
+  assert.equal(translateErrors.length, 1);
+  assert.equal(f.audio.snapshot().failed, 1);
+  f.audio.stop();
+});
+
+test("a newer audio line cancels a slow earlier translation", async () => {
+  const calls = [];
+  const f = fixture({
+    translate: (text, options) =>
+      new Promise((resolve, reject) => {
+        calls.push({ text, signal: options.signal });
+        options.signal.addEventListener(
+          "abort",
+          () => reject(new DOMException("Superseded", "AbortError")),
+          { once: true },
+        );
+        if (text === "second line")
+          resolve({ source: text, translation: "第二条" });
+      }),
+  });
+  await f.audio.start();
+  const signal = new AbortController().signal;
+  const first = f.audio.finalize("first line", signal);
+  const second = f.audio.finalize("second line", signal);
+  await Promise.all([first, second]);
+  assert.equal(calls[0].signal.aborted, true);
+  assert.equal(f.errors.length, 0);
+  assert.deepEqual(f.captions, [
+    { source: "second line", translation: "第二条" },
+  ]);
   f.audio.stop();
 });

@@ -9,9 +9,19 @@ function bridge() {
     const lib = require("koffi").load(
       path.join(process.resourcesPath, "Screen.dylib"),
     );
+    const optional = (signature) => {
+      try {
+        return lib.func(signature);
+      } catch {
+        return null;
+      }
+    };
     return {
       read: lib.func("int anydive_audio_read(uint32_t, double, void *, int)"),
       time: lib.func("double anydive_time(void)"),
+      calls: optional("int anydive_audio_calls(void)"),
+      samples: optional("int anydive_audio_frames(void)"),
+      failed: optional("int anydive_audio_failed(void)"),
     };
   } catch {
     return null;
@@ -20,9 +30,10 @@ function bridge() {
 
 // 24 kHz mono Int16 PCM, handed out from the native ring buffer.
 class SystemAudio {
-  constructor({ api = bridge(), onAudio, delay } = {}) {
+  constructor({ api = bridge(), onAudio, onError, delay } = {}) {
     this.api = api;
     this.onAudio = onAudio;
+    this.onError = onError;
     this.delay =
       delay || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.running = false;
@@ -30,6 +41,9 @@ class SystemAudio {
     this.displayId = 0;
     this.cursor = 0;
     this.misses = 0;
+    this.frames = 0;
+    this.errors = 0;
+    this.lastError = "";
     this.buffer = Buffer.allocUnsafe(16 + 9600);
   }
   get available() {
@@ -37,6 +51,26 @@ class SystemAudio {
   }
   now() {
     return this.api?.time?.() ?? performance.now();
+  }
+  stats() {
+    return {
+      running: this.running,
+      frames: this.frames,
+      errors: this.errors,
+      misses: this.misses,
+      error: this.lastError || undefined,
+    };
+  }
+  nativeInfo() {
+    try {
+      return {
+        calls: this.api?.calls?.() ?? -1,
+        samples: this.api?.samples?.() ?? -1,
+        failed: this.api?.failed?.() ?? -1,
+      };
+    } catch {
+      return undefined;
+    }
   }
   start(displayId) {
     if (!this.api || !displayId) return false;
@@ -46,6 +80,9 @@ class SystemAudio {
     this.displayId = displayId;
     this.cursor = 0;
     this.misses = 0;
+    this.frames = 0;
+    this.errors = 0;
+    this.lastError = "";
     const token = ++this.sequence;
     void this.pump(token);
     return true;
@@ -61,13 +98,21 @@ class SystemAudio {
       if (!this.running || token !== this.sequence) return;
       if (count < 0) {
         this.misses++;
+        // Report the first failure so a broken audio path is visible in
+        // diagnostics instead of dying silently.
+        if (this.misses === 1)
+          this.onError?.(this.lastError || "system audio read failed");
         if (this.misses > 40) {
+          this.onError?.("system audio gave up after repeated read errors");
           this.stop();
           return;
         }
         await this.delay(120);
       } else {
         this.misses = 0;
+        // A silent read (no audio frames yet) is normal while the computer
+        // plays nothing. Pause briefly so polling does not spin a core.
+        if (count === 0) await this.delay(20);
       }
     }
   }
@@ -87,8 +132,14 @@ class SystemAudio {
           this.buffer.length,
           (error, count) => {
             if (token !== this.sequence) return finish(0);
-            if (error) return finish(-1);
-            if (count < 0) return finish(-1);
+            if (error) {
+              this.lastError = String(error.message || error);
+              return finish(-1);
+            }
+            if (count < 0) {
+              this.lastError = "capture failed or display changed";
+              return finish(-1);
+            }
             if (count === 0) return finish(0);
             const start = this.buffer.readDoubleLE(0);
             const samples = Math.floor(count / 2);
@@ -97,6 +148,7 @@ class SystemAudio {
             for (let i = 0; i < samples; i++)
               pcm[i] = this.buffer.readInt16LE(16 + i * 2);
             this.cursor = start + samples / 24;
+            this.frames += 1;
             try {
               this.onAudio?.({ start, pcm });
             } catch {}
@@ -104,6 +156,7 @@ class SystemAudio {
           },
         );
       } catch {
+        this.lastError = "native audio bridge unavailable";
         finish(-1);
       }
     });

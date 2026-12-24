@@ -1,7 +1,7 @@
 const { quickCommand } = require("./languages");
 const { shortcut } = require("./shortcuts");
 const folders = ["desktop", "downloads", "documents", "pictures", "videos"];
-const { installed, normalize } = require("./applications");
+const { installed, normalize, website } = require("./applications");
 const chordPattern =
   "(?:(?:primary|ctrl|alt|shift|meta)\\s*\\+\\s*){0,4}(?:[a-z0-9,./=;'\\\\`\\[\\]-]|space|enter|tab|escape|backspace|delete|home|end|left|right|up|down|pageup|pagedown|f1[0-2]|f[1-9]|volumeup|volumedown|mute)";
 const chordOnly = new RegExp("^" + chordPattern + "$", "i");
@@ -93,10 +93,22 @@ function local(input, language, platform = process.platform) {
     ["auto", "zh", "zh-Hans", "zh-Hant", undefined].includes(language) &&
     /^(?:请|請)?(?:打开|打開|启动|啟動)\s*(.+?)。?$/.exec(text);
   if (open || zh) {
-    const name = normalize((open || zh)[1]);
+    const raw = (open || zh)[1].trim();
+    const webOnly =
+      /(?:网页版|网页端|网页|网站版|网站|web(?:site)?)\s*$/iu.test(raw);
+    const name = normalize(
+      raw.replace(/(?:网页版|网页端|网页|网站版|网站|web(?:site)?)\s*$/iu, ""),
+    );
     const folder = name.replace(/ folder$/, "");
+    if (webOnly) {
+      const url = website(name);
+      if (url) return { action: "open_url", text: url };
+      return;
+    }
     if (folders.includes(folder)) return { action: "open", text: folder };
     if (installed.find(name)) return { action: "open", text: name };
+    const url = website(name);
+    if (url) return { action: "open_url", text: url };
   }
   const notches =
     /^scroll (up|down) (?:by )?([1-9]\d?) (?:notches|steps|times)$/.exec(text);
@@ -169,6 +181,7 @@ class LocalCommands {
 }
 const actions = [
   "open",
+  "open_url",
   "switch",
   "create_text",
   "move",
@@ -211,7 +224,7 @@ const tool = {
             text: {
               type: "string",
               description:
-                "Literal text, shortcut, or application name as supplied by the user. open accepts installed apps; switch activates or opens an app and can use Spotlight on macOS. create_text saves a new private plain text file. No paths or URLs.",
+                "Literal text, shortcut, application name, or an http(s) URL for open_url. open accepts installed apps; open_url opens a website in the default browser; switch activates or opens an app and can use Spotlight on macOS. create_text saves a new private plain text file. No filesystem paths.",
             },
             document: {
               type: "boolean",
@@ -240,7 +253,15 @@ function validate(steps) {
     if (!s || !actions.includes(s.action)) throw Error("Unsupported action");
     const { action: a, x, y, w, h } = s;
     if (
-      ["open", "switch", "create_text", "type", "press", "label"].includes(a) &&
+      [
+        "open",
+        "open_url",
+        "switch",
+        "create_text",
+        "type",
+        "press",
+        "label",
+      ].includes(a) &&
       (typeof s.text !== "string" || !s.text || s.text.length > 5000)
     )
       throw Error("Invalid text");
@@ -267,6 +288,12 @@ function validate(steps) {
       const name = normalize(s.text);
       if (!name) throw Error("Unsupported app");
       s.text = name;
+    }
+    if (a === "open_url") {
+      const url = String(s.text || "").trim();
+      if (!/^https?:\/\/[^\s]+$/iu.test(url) || url.length > 2048)
+        throw Error("Invalid URL");
+      s.text = url;
     }
     if (a === "press") {
       const chord = normalizeChord(s.text);

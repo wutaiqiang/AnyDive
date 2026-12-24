@@ -178,6 +178,13 @@ async function execute(steps, ctx, signal, receipt) {
             await delay(220, null, { signal });
             break;
           }
+          case "open_url": {
+            if (!ctx.openUrl) throw Error("Opening a website is unavailable.");
+            await ctx.openUrl(s.text);
+            keySent();
+            await delay(220, null, { signal });
+            break;
+          }
           case "move":
             await move(s, true);
             break;

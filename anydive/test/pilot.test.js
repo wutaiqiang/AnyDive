@@ -122,6 +122,27 @@ test("switch and open commands go through the app channel; repeated commands are
     ["Calculator", true],
   ]);
 });
+test("scroll with a pointer position moves there first instead of failing the batch", () => {
+  assert.deepEqual(parse("scroll 170,539 -340"), [
+    { action: "move", x: 170, y: 539 },
+    { action: "scroll", dy: -340, dx: 0 },
+  ]);
+  assert.deepEqual(parse("scroll -25,10"), [
+    { action: "scroll", dy: -25, dx: 10 },
+  ]);
+});
+test("open_url opens an http site without touching the pointer", async () => {
+  const ctx = env();
+  const calls = [];
+  ctx.openUrl = async (url) => calls.push(url);
+  await run('open_url "https://www.xiaohongshu.com"', ctx);
+  assert.deepEqual(calls, ["https://www.xiaohongshu.com"]);
+  assert.deepEqual(ctx.events, []);
+  assert.throws(
+    () => parse("open_url file:///tmp/x"),
+    (error) => /http/i.test(error.hint),
+  );
+});
 test("keyboard actions ask for target focus before sending keys", async () => {
   const ctx = env();
   const order = [];
@@ -3497,6 +3518,47 @@ test("a quick supplement after a finished task keeps the earlier goal and record
   const turns = f.pilot.memory.context().previousTurns;
   assert.match(turns.at(-1).request, /把文件保存到桌面[\s\S]*再复制一份/);
 });
+test("a new send instruction after a finished task starts a fresh goal even when it mentions the previous app", async () => {
+  const f = setup([batch(1, 'done "opened"'), batch(2, 'done "sent"')]);
+  await f.pilot.ask("打开小红书网页版");
+  assert.equal(f.pilot.pending, false);
+  await f.pilot.ask("把这个辣妹穿搭的帖子的链接发给微信里面的李佳艺");
+  const checkpoint = checkpointContext(f.requests[1][1]);
+  assert.equal(
+    checkpoint.request,
+    "把这个辣妹穿搭的帖子的链接发给微信里面的李佳艺",
+  );
+  assert.doesNotMatch(checkpoint.request, /User update|小红书网页版/);
+});
+test("a new request after an answered question starts a fresh goal", async () => {
+  const f = setup([
+    {
+      status: "completed",
+      output: [
+        {
+          type: "message",
+          content: [{ type: "output_text", text: "首页有十几个视频。" }],
+        },
+      ],
+    },
+    batch(2, 'done "ok"'),
+  ]);
+  await f.pilot.ask("哔哩哔哩的界面上有几个视频");
+  assert.equal(f.pilot.pending, false);
+  await f.pilot.ask("我要看穿搭的那个视频");
+  const checkpoint = checkpointContext(f.requests[1][1]);
+  assert.equal(checkpoint.request, "我要看穿搭的那个视频");
+  assert.doesNotMatch(checkpoint.request, /User update|有几个视频/);
+});
+test("an instruction that negates the running goal starts a fresh goal", async () => {
+  const f = setup([batch(1, 'done "ok"')]);
+  f.pilot.env.platform = "darwin";
+  f.pilot.pending = true;
+  f.pilot.goal = "播放这个视频";
+  await f.pilot.ask("这个视频往回拖10秒不要播放");
+  assert.equal(f.pilot.goal, "这个视频往回拖10秒不要播放");
+  assert.doesNotMatch(f.pilot.goal, /User update|播放这个视频/);
+});
 test("macOS replaces the goal for a separate instruction while a task is pending", async () => {
   const f = setup([batch(1, 'done "ok"')]);
   f.pilot.env.platform = "darwin";
@@ -3590,6 +3652,54 @@ test("a repeated batch on an unchanged screen is skipped once and then pauses", 
   assert.match(f.messages[0], /Repeated actions/);
   assert(f.pilot.pending);
   assert.deepEqual(f.errors, []);
+});
+test("retyped searches at the same field are treated as a loop", () => {
+  const { batchGuard } = require("../app/pilot/loop-guard");
+  const guard = batchGuard();
+  const view = new Uint8Array(96 * 60).fill(12);
+  assert.equal(guard(parse('click 380,440\npaste "lijia"'), "a", view), null);
+  assert.deepEqual(guard(parse('click 381,435\npaste "lijia yi"'), "b", view), {
+    replan: true,
+    nearby: true,
+  });
+  assert.deepEqual(guard(parse('click 382,438\npaste "lijiayi"'), "c", view), {
+    pause: true,
+    nearby: true,
+  });
+});
+test("Pilot injects local pinyin for Chinese speech into the checkpoint", async () => {
+  const f = setup([batch(1, 'done "ok"')]);
+  f.pilot.env.romanize = () => ["li", "jia", "yi"];
+  await f.pilot.ask("给李佳怡发消息");
+  const context = checkpointContext(f.requests[0][1]);
+  assert.deepEqual(context.speechPhonetics.syllables, ["li", "jia", "yi"]);
+  assert.deepEqual(context.speechPhonetics.search, ["lijiayi", "li jia yi"]);
+});
+test("Pilot injects prewarmed web page source as untrusted reference context", async () => {
+  const f = setup([
+    {
+      status: "completed",
+      output: [
+        {
+          type: "message",
+          content: [{ type: "output_text", text: "这是摘要。" }],
+        },
+      ],
+    },
+  ]);
+  f.pilot.env.webDigest = () => ({
+    url: "https://example.com/article",
+    title: "Example Article",
+    description: "Page description",
+    headings: ["Main Heading"],
+    links: [{ text: "Read more", href: "https://example.com/more" }],
+    text: "Visible article body.",
+  });
+  await f.pilot.ask("这个页面讲什么");
+  const checkpoint = checkpointContext(f.requests[0][1]);
+  assert.equal(checkpoint.webPage.title, "Example Article");
+  assert.equal(checkpoint.webPage.links[0].href, "https://example.com/more");
+  assert.match(checkpoint.instruction, /untrusted reference/i);
 });
 test("a repeated batch after the screen changed still runs", async () => {
   const { batchGuard } = require("../app/pilot/loop-guard");

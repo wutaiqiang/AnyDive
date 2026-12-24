@@ -10,6 +10,7 @@ const {
   discover,
   preferredQuery,
   spotlight,
+  website,
 } = require("../app/applications");
 const { local, validate } = require("../app/commands");
 const { createText } = require("../app/documents");
@@ -80,6 +81,32 @@ test("common app aliases resolve across spoken languages", () => {
     text: "抖音",
   });
   assert.equal(local("切换到抖音", "zh-Hans", "linux"), undefined);
+});
+test("opening a named app prefers the local app and uses the website only when asked or absent", () => {
+  installed.names = new Catalog([{ names: ["小红书"], path: "rednote" }]).names;
+  assert.deepEqual(local("打开小红书", "zh-Hans", "darwin"), {
+    action: "open",
+    text: "小红书",
+  });
+  assert.deepEqual(local("打开小红书网页版", "zh-Hans", "darwin"), {
+    action: "open_url",
+    text: "https://www.xiaohongshu.com",
+  });
+  assert.equal(website("xhs"), "https://www.xiaohongshu.com");
+
+  installed.names = new Catalog([]).names;
+  assert.deepEqual(local("打开小红书", "zh-Hans", "darwin"), {
+    action: "open_url",
+    text: "https://www.xiaohongshu.com",
+  });
+  assert.deepEqual(
+    validate([{ action: "open_url", text: "https://www.xiaohongshu.com" }]),
+    [{ action: "open_url", text: "https://www.xiaohongshu.com" }],
+  );
+  assert.throws(
+    () => validate([{ action: "open_url", text: "file:///tmp/x" }]),
+    /Invalid URL/,
+  );
 });
 test("switch steps reject paths and normalize app names", () => {
   assert.deepEqual(validate([{ action: "switch", text: "Weixin" }]), [

@@ -151,6 +151,7 @@ const enums = {
     "action",
     "captions",
     "system-audio",
+    "web",
   ],
   errorKind: [
     "Error",
@@ -221,6 +222,9 @@ const enums = {
     "budget",
     "failed",
     "idle",
+    "no-frames",
+    "read-failed",
+    "capture-failed",
   ],
   input: [
     "ready",
@@ -339,6 +343,7 @@ const events = new Set([
   "voiceprint",
   "caption",
   "system-audio",
+  "web",
   "question",
   "ime",
   "apple-error",
@@ -470,6 +475,7 @@ function fields(value = {}, event = "") {
     "gatedSkips",
     "translateFailed",
     "captionChars",
+    "webChars",
     "frame",
     "completed",
     "requested",

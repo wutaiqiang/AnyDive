@@ -19,12 +19,14 @@ class AudioCaptions {
     createVad,
     onCaption,
     onError,
+    onTranslateError = onError,
     same = 0.86,
     echo = 0.72,
     contextSize = 3,
     quietFrames = BUDGETS.endpointFrames,
     settleMs = BUDGETS.settleMs,
     mergeMs = BUDGETS.mergeMs,
+    recentMs = 2500,
     clock = () => Date.now(),
   } = {}) {
     this.translate = translate;
@@ -35,12 +37,14 @@ class AudioCaptions {
     this.createVad = createVad;
     this.onCaption = onCaption;
     this.onError = onError;
+    this.onTranslateError = onTranslateError;
     this.same = same;
     this.echoThreshold = echo;
     this.contextSize = contextSize;
     this.quietFrames = quietFrames;
     this.settleMs = settleMs;
     this.mergeMs = mergeMs;
+    this.recentMs = recentMs;
     this.clock = clock;
     this.dictation = null;
     this.controller = null;
@@ -50,10 +54,13 @@ class AudioCaptions {
     this.lastSource = "";
     this.lastVoice = -Infinity;
     this.lastHeardAt = -Infinity;
+    this.lastCaptionAt = -Infinity;
+    this.translationVersion = 0;
+    this.translationAbort = null;
     this.stats = { segments: 0, translated: 0, skipped: 0, failed: 0 };
   }
   get active() {
-    return !!this.dictation;
+    return !!this.dictation && !this.dictation.closed;
   }
   // True while the audio recognizer is actually producing media speech, so
   // live captions can prefer audio text over screenshot reads. OCR resumes
@@ -64,10 +71,26 @@ class AudioCaptions {
   // True while the computer is playing speech right now. Used to avoid
   // stopping narration or accepting a command on media audio alone.
   get speaking() {
-    return this.clock() - this.lastVoice < 900;
+    return this.active && this.clock() - this.lastVoice < 900;
+  }
+  // Brief suppression so the screenshot reader does not duplicate a line the
+  // audio path just translated. It must expire during continuous speech so
+  // OCR can take over if audio recognition stalls.
+  get translatedRecently() {
+    return this.clock() - this.lastCaptionAt < this.recentMs;
+  }
+  get idleFor() {
+    return Math.max(
+      0,
+      this.clock() - Math.max(this.lastHeardAt, this.lastCaptionAt),
+    );
   }
   setTranslator(translate, target) {
     this.translate = translate;
+    this.translationVersion++;
+    this.translationAbort?.abort();
+    this.translationAbort = null;
+    this.lastCaptionAt = -Infinity;
     if (target) this.target = target;
     if (!translate) {
       this.history = [];
@@ -107,7 +130,8 @@ class AudioCaptions {
       return;
     }
     this.controller = controller;
-    this.dictation = new NativeDictation(
+    let dictation;
+    dictation = new NativeDictation(
       speech,
       vad,
       {
@@ -123,7 +147,13 @@ class AudioCaptions {
         clear: () => {
           this.partialText = "";
         },
-        error: (message) => this.onError?.(Error(message)),
+        error: (message) => {
+          if (this.dictation !== dictation) return;
+          this.dictation = null;
+          this.controller = null;
+          this.partialText = "";
+          this.onError?.(Error(message));
+        },
         quietFrames: () => this.quietFrames,
         onsetFrames: () => 2,
         settleMs: () => this.settleMs,
@@ -131,6 +161,7 @@ class AudioCaptions {
       },
       { closeSpeech: () => speech?.close?.() },
     );
+    this.dictation = dictation;
   }
   stop() {
     const dictation = this.dictation;
@@ -141,6 +172,10 @@ class AudioCaptions {
     this.recent = [];
     this.lastVoice = -Infinity;
     this.lastHeardAt = -Infinity;
+    this.lastCaptionAt = -Infinity;
+    this.translationVersion++;
+    this.translationAbort?.abort();
+    this.translationAbort = null;
     try {
       void dictation?.close?.();
     } catch {}
@@ -171,7 +206,9 @@ class AudioCaptions {
     this.stats.segments++;
     this.lastHeardAt = this.clock();
     this.remember(said);
-    if (!this.translate) return;
+    const translator = this.translate;
+    if (!translator) return;
+    const version = this.translationVersion;
     const normalized = key(said);
     if (
       this.lastSource &&
@@ -180,15 +217,29 @@ class AudioCaptions {
       this.stats.skipped++;
       return;
     }
+    // Keep at most one audio translation in flight. A newer sentence wins so
+    // a slow model cannot build an unbounded queue or narrate stale lines.
+    this.translationAbort?.abort();
+    const current = new AbortController();
+    this.translationAbort = current;
+    const combined = AbortSignal.any([signal, current.signal]);
     try {
-      const outcome = await this.translate(said, {
+      const outcome = await translator(said, {
         target: this.target,
         previousSource: this.lastSource || "",
         previousTranslation: this.history.at(-1)?.translation || "",
         context: this.history.slice(),
-        signal,
+        signal: combined,
         onPartial: (partial) => {
-          if (!partial?.translation) return;
+          if (
+            signal.aborted ||
+            combined.aborted ||
+            version !== this.translationVersion ||
+            this.translate !== translator ||
+            !partial?.translation
+          )
+            return;
+          this.lastCaptionAt = this.clock();
           this.onCaption?.({
             source: partial.source || said,
             translation: partial.translation,
@@ -196,7 +247,16 @@ class AudioCaptions {
           });
         },
       });
-      if (signal.aborted || !outcome || outcome.same || outcome.none) return;
+      if (
+        signal.aborted ||
+        combined.aborted ||
+        version !== this.translationVersion ||
+        this.translate !== translator ||
+        !outcome ||
+        outcome.same ||
+        outcome.none
+      )
+        return;
       const translation = outcome.translation;
       if (!translation) return;
       const source = outcome.source || said;
@@ -204,11 +264,14 @@ class AudioCaptions {
       this.history.push({ source, translation });
       if (this.history.length > this.contextSize) this.history.shift();
       this.stats.translated++;
+      this.lastCaptionAt = this.clock();
       this.onCaption?.({ source, translation });
     } catch (error) {
-      if (signal.aborted) return;
+      if (signal.aborted || combined.aborted) return;
       this.stats.failed++;
-      this.onError?.(error);
+      this.onTranslateError?.(error);
+    } finally {
+      if (this.translationAbort === current) this.translationAbort = null;
     }
   }
   // Whether a microphone transcript repeats what the computer is playing
@@ -243,4 +306,15 @@ class AudioCaptions {
   }
 }
 
-module.exports = { AudioCaptions };
+// The screenshot path takes over only when audio recognition is not producing
+// a fresh translation. Using `speaking` (not a long `flowing` window) avoids
+// locking OCR out forever during continuous video speech.
+function screenCaptionActive(systemGate, audio) {
+  if (audio?.active)
+    return (
+      !audio.translatedRecently && (audio.speaking || audio.idleFor >= 2500)
+    );
+  return systemGate?.active?.() ?? true;
+}
+
+module.exports = { AudioCaptions, screenCaptionActive };

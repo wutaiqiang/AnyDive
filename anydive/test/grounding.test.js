@@ -170,6 +170,45 @@ test("coarse-to-fine refine reads one zoom crop and keeps the planner on a miss"
   assert.equal(failed.crops[0].state, "error");
 });
 
+test("coarse-to-fine rejects crop-edge guesses and large jumps", async () => {
+  const run = (fallback, reply, extra = {}) =>
+    groundRefine({
+      image: "frame",
+      goal: "click search",
+      commands: "click 380,440",
+      fallback,
+      crop: () => "zoom",
+      ask: async () => reply,
+      ...extra,
+    });
+
+  const shifted = await run(
+    { x: 380, y: 440 },
+    '{"found":true,"x":450,"y":200,"confidence":0.95}',
+  );
+  assert.equal(shifted.source, "zoom");
+  assert.deepEqual([shifted.x, shifted.y], [360, 320]);
+
+  // The model missed the crop and picked a point on its top edge. Keep the
+  // planner instead of clicking an unrelated control.
+  const edge = await run(
+    { x: 366, y: 302 },
+    '{"found":true,"x":835,"y":47,"confidence":0.95}',
+    { maxShift: 300 },
+  );
+  assert.equal(edge.source, "planner");
+  assert.deepEqual([edge.x, edge.y], [366, 302]);
+  assert.equal(edge.crops[0].detail, "crop-edge");
+
+  const far = await run(
+    { x: 500, y: 500 },
+    '{"found":true,"x":250,"y":250,"confidence":0.95}',
+    { size: 200, maxShift: 30 },
+  );
+  assert.equal(far.source, "planner");
+  assert.equal(far.crops[0].detail, "far-from-planner");
+});
+
 test("a single grounding route reads the whole screen and falls back to the planner", async () => {
   const fallback = { x: 420, y: 610 };
   const run = (reply) =>
@@ -193,6 +232,11 @@ test("a single grounding route reads the whole screen and falls back to the plan
   const sure = await run('{"found":true,"x":100,"y":200,"confidence":0.9}');
   assert.equal(sure.source, "single");
   assert.deepEqual([sure.x, sure.y], [100, 200]);
+  const borderline = await run(
+    '{"found":true,"x":100,"y":200,"confidence":0.75}',
+  );
+  assert.equal(borderline.source, "planner");
+  assert.deepEqual([borderline.x, borderline.y], [420, 610]);
 });
 
 test("local crop coordinates map back to the full display", () => {

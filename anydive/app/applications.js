@@ -55,8 +55,36 @@ const aliasGroups = [
   ["chrome", "google chrome", "谷歌浏览器", "chrome浏览器"],
   ["vscode", "visual studio code", "vs code"],
 ];
+// Only well-known first-party sites are opened automatically. A local app
+// still wins for a plain "打开 X"; the website is used for an explicit
+// "网页版/网站/web" request or when the app is not installed.
+const websiteGroups = [
+  ["小红书", "xiaohongshu", "xhs", "rednote", "https://www.xiaohongshu.com"],
+  ["微信", "wechat", "weixin", "https://wx.qq.com"],
+  ["抖音", "douyin", "https://www.douyin.com"],
+  ["哔哩哔哩", "bilibili", "b站", "b zhan", "https://www.bilibili.com"],
+  [
+    "网易云音乐",
+    "netease cloud music",
+    "neteasemusic",
+    "https://music.163.com",
+  ],
+  ["高德地图", "amap", "gaode", "https://www.amap.com"],
+  ["百度地图", "baidu maps", "baidumap", "https://map.baidu.com"],
+  ["支付宝", "alipay", "https://www.alipay.com"],
+  ["淘宝", "taobao", "https://www.taobao.com"],
+  ["腾讯视频", "tencent video", "https://v.qq.com"],
+  ["爱奇艺", "iqiyi", "https://www.iqiyi.com"],
+  ["优酷", "youku", "https://www.youku.com"],
+  ["百度网盘", "baidu netdisk", "https://pan.baidu.com"],
+  ["飞书", "feishu", "lark", "https://www.feishu.cn"],
+  ["钉钉", "dingtalk", "dingding", "https://www.dingtalk.com"],
+  ["腾讯会议", "tencent meeting", "https://meeting.tencent.com"],
+  ["微信读书", "weread", "https://weread.qq.com"],
+];
 const aliases = new Map();
 const preferred = new Map();
+const websites = new Map();
 for (const group of aliasGroups) {
   const names = group.map(normalize).filter(Boolean);
   if (!names.length) continue;
@@ -68,6 +96,13 @@ for (const group of aliasGroups) {
     if (!preferred.has(name)) preferred.set(name, names[0]);
   }
 }
+for (const group of websiteGroups) {
+  const url = group.at(-1);
+  for (const name of group.slice(0, -1)) {
+    const key = normalize(name);
+    if (key) websites.set(key, url);
+  }
+}
 function aliasesOf(name) {
   const key = normalize(name);
   return key ? aliases.get(key) || [] : [];
@@ -75,6 +110,14 @@ function aliasesOf(name) {
 function preferredQuery(name) {
   const key = normalize(name);
   return key ? preferred.get(key) || key : "";
+}
+function website(name) {
+  const key = normalize(name);
+  if (!key) return "";
+  if (websites.has(key)) return websites.get(key);
+  for (const alias of aliases.get(key) || [])
+    if (websites.has(alias)) return websites.get(alias);
+  return "";
 }
 class Catalog {
   constructor(entries = []) {
@@ -299,6 +342,7 @@ module.exports = {
   normalize,
   aliasesOf,
   preferredQuery,
+  website,
   refresh,
   launch,
   activatePath,

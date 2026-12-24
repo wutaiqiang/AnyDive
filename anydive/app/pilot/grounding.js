@@ -273,7 +273,11 @@ function fuse(
       : null;
   const top = clusters[0];
   const second = clusters[1];
-  if (planner && distance(top, planner) <= plannerTolerance)
+  if (
+    planner &&
+    distance(top, planner) <= plannerTolerance &&
+    (top.votes >= 2 || top.confidence >= 0.5)
+  )
     return chosen("refined", top);
   if (
     top.votes >= 2 &&
@@ -281,9 +285,25 @@ function fuse(
     (!second || top.score >= second.score * 1.35)
   )
     return chosen("consensus", top);
+  const single = top.items[0];
+  const crop = single?.region;
+  const local =
+    crop && crop.w > 0 && crop.h > 0
+      ? {
+          x: ((single.x - crop.x) / crop.w) * 1000,
+          y: ((single.y - crop.y) / crop.h) * 1000,
+        }
+      : null;
+  const nearEdge =
+    !!local &&
+    !!crop &&
+    (crop.w < 1000 || crop.h < 1000) &&
+    (local.x < 90 || local.x > 910 || local.y < 90 || local.y > 910) &&
+    (!planner || distance(single, planner) > 45);
   if (
     top.votes === 1 &&
-    top.items[0].confidence >= 0.75 &&
+    single.confidence >= 0.85 &&
+    !nearEdge &&
     (!second || top.score >= second.score * 1.5)
   )
     return chosen("single", top);
@@ -415,7 +435,9 @@ async function groundRefine({
   crop,
   ask,
   size = 400,
-  minConfidence = 0.5,
+  minConfidence = 0.6,
+  maxShift = size * 0.5,
+  edgeMargin = 90,
   timeoutMs = 5000,
 }) {
   if (!fallback || !Number.isFinite(fallback.x) || !Number.isFinite(fallback.y))
@@ -499,11 +521,39 @@ async function groundRefine({
   };
   if (point.confidence < minConfidence)
     return {
-      ...keep("point", result),
+      ...keep("point", { ...result, detail: "low-confidence" }),
       found: 1,
       answered: 1,
       settled: 1,
     };
+  const shift = distance(result, planner);
+  if (shift > Math.max(1, Number(maxShift))) {
+    return {
+      ...keep("point", { ...result, detail: "far-from-planner" }),
+      found: 1,
+      answered: 1,
+      settled: 1,
+    };
+  }
+  const local = {
+    x: ((result.x - region.x) / region.w) * 1000,
+    y: ((result.y - region.y) / region.h) * 1000,
+  };
+  const nearEdge =
+    local.x < edgeMargin ||
+    local.x > 1000 - edgeMargin ||
+    local.y < edgeMargin ||
+    local.y > 1000 - edgeMargin;
+  // A zoom model that missed the target tends to pick a similar object on the
+  // crop boundary. Keep the planner unless the refined point is near it.
+  if (nearEdge && shift > 45) {
+    return {
+      ...keep("point", { ...result, detail: "crop-edge" }),
+      found: 1,
+      answered: 1,
+      settled: 1,
+    };
+  }
   return {
     ...base,
     x: result.x,
