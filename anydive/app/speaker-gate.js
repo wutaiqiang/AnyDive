@@ -7,7 +7,12 @@
 // stay permissive so the owner's commands are never blocked by mistake.
 const { cosine } = require("./voiceprint");
 
-const DEFAULT_THRESHOLD = 0.42;
+// Calibrated from live macOS logs: the owner's own commands commonly land at
+// 0.36-0.41 when the microphone mixes in room or speaker audio, while other
+// speakers fall below ~0.25. A gate that blocks the owner is worse than one
+// that occasionally lets another voice through (commands are not a security
+// boundary), so keep the bar low and leave env overrides for stricter setups.
+const DEFAULT_THRESHOLD = 0.34;
 const MIN_RMS = 0.004;
 
 function toSamples(value) {

@@ -4368,7 +4368,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         const borderline =
           owner.known &&
           owner.owner === false &&
-          owner.score >= Math.max(0.2, (ownerGate().threshold ?? 0.42) - 0.15);
+          owner.score >= Math.max(0.2, (ownerGate().threshold ?? 0.34) - 0.15);
         if (
           owner.known &&
           owner.owner === false &&
@@ -4387,6 +4387,17 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           });
           return ui("caption", { text: "", final: false });
         }
+        // Record borderline or overridden verdicts so enrollment and the
+        // threshold can be checked from diagnostics.
+        if (owner.known && (!owner.owner || owner.score < 0.55))
+          diagnose("voiceprint", {
+            stage: "voice",
+            source: voiceSource,
+            state: "valid",
+            owner: owner.owner,
+            score: owner.score,
+            reason: owner.reason,
+          });
         if (!speechTurn.final(text)) {
           client.pilot?.abortPreview();
           client.pilot?.clearSpeechFrame();

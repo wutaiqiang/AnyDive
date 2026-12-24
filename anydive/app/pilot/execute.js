@@ -260,7 +260,13 @@ async function execute(steps, ctx, signal, receipt) {
             break;
           case "press":
           case "hotkey":
-            driver.press(s.text);
+            try {
+              driver.press(s.text);
+            } catch (error) {
+              // Escape cannot target a system panel (Spotlight) that reports
+              // no foreground app. Skip it instead of aborting the task.
+              if (!/No foreground app/i.test(error?.message || "")) throw error;
+            }
             keySent();
             break;
           case "paste":
