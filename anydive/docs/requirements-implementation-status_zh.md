@@ -2,7 +2,7 @@
 
 > 状态：更新于 2026-12-25（Asia/Shanghai）
 > 分支：`feat/macos-apple-online-fallback`（remote：`fork`，即 `wutaiqiang/AnyDive`）
-> 代码基线：`9f70d59 feat(aua): harden duplex harness and concurrent visual perception`
+> 代码基线：`5cc5025 fix(aua): enforce goal lifetimes and final-only voice commits`
 > 关联总纲：[AUA 架构与交互总纲](aua-architecture-principles_zh.md)
 
 本文档逐项记录用户此前提出的需求，以及每项需求是怎么完成的：改了什么机制、落在哪些文件和提交、用什么验证、还差什么。
@@ -14,7 +14,7 @@
 - 🟠 工作区进行中，尚未提交或尚未通过全部测试。
 - ❌ 尚未实现。
 
-> 本文以 `9f70d59` 为代码基线（2026-12-24）。本轮 Goal、语音、回复 token、视频/屏幕并发、VLM 手势和 handbook 增量已提交。产品定位是 **Harness 近似全双工**，不是原生音频全双工；流式输入输出不意味着可以向已经发出的普通模型请求追加输入。具体机制与限制见 [本轮增量说明](aua-handbook-harness_zh.md)。
+> 本文从 `95c1df3` 原交付清单逐项复盘，更新至 `5cc5025`（2026-12-25）。`9f70d59` 是 Harness 增量，`f2d9d2a` 是语音边界/现有引擎优化，`5cc5025` 是对顶层契约及私有真机 case 的进一步修正，不是仅补文档。产品定位是 **Harness 近似全双工**，不是原生音频全双工；流式输入输出不意味着可以向已经发出的普通模型请求追加输入。具体机制与限制见 [本轮增量说明](aua-handbook-harness_zh.md)。
 
 ## 1. 总体交付概述
 
@@ -29,6 +29,47 @@
 | 跨 App 与 handbook | Command+Space Spotlight、Mission Control、focus、快捷键、应用知识库 | `applications.js`、`shortcuts.js`、`handbook.js`、`handbook/catalog.js` |
 | 翻译与 TTS | 系统音 ASR + 字幕视觉、连续翻译、停止取消、顺序播报、流式回复 | `live-captions.js`、`audio-captions.js`、`caption-speech.js`、`narration-playback.js`、`narrator.js`、`speech-turn.js` |
 | 电话/摄像头/画画/UI | 通话模式、Andy 人设、一对多、手势、圣诞树/爱心/名字、协助模式、诊断 | `main.js`、`pilot/session.js`、`pilot/camera-capture.js`、`gesture.js`、`gesture-vlm.js`、`visual-lanes.js`、`festive-art.js`、`name-art.js`、`bar.js`、`bar.html` |
+
+### 1.1 对 `95c1df3` 的复盘结论
+
+**方向基本符合，但不能整体判定“已验收”。** 多路感知、单路提交、Goal 证据义务、scope 隔离、VLM 手势直接感知是保留的方向；不能把并发请求本身叫作全双工，也不能用更多提示词替代提交/恢复边界。
+
+本次在 2026-12-25 重新核对私有 GitHub 真机诊断仓库，并取回新增包：共 **132 个诊断包**；按完整记录去重后 15,654 条，剔除 2 条 `testOnly` 后为 **34 个真机会话、15,652 条记录**。记录跨度为 **2026-12-20 至 2026-12-24（Asia/Shanghai）**，最后一条记录是 **2026-12-24 23:47:30**。阅读了问题附近的 Goal/question/ASR/Planner 时序及跨 App 截图；重复上传包不能当作独立失败次数。
+
+这些是**旧构建的历史真机记录**，用于发现问题与构造脱敏回归，不是当前代码已通过真机复测的证据。公开分支不包含私有原始转写、截图、联系人或会话标识；下面仅记录抽象症状与机制。
+
+| 复盘项 | 发现的问题 / 取舍 | 本次处理 | 验收状态 |
+| --- | --- | --- | --- |
+| partial 与真实动作 | 遗留 `earlyVoice` 路径能在最终句子落定前原生打开 App，绕过统一提交 | 删除主进程的提前启动/截取剩余句路径；final 完整指令统一走 `submit`，保留本地快捷键快路径和预规划 | 自动回归通过；最终前无副作用，真机提速比例未验收 |
+| Goal 暂停/入栈/出栈 | id 不变、revision 未失效时，旧写回能重新命中恢复的 Goal | 生命周期转换推进 revision；终态不能被 pause/resume/update/cancel 复活；已完成任务的追加请求创建新 lifetime；空 replacement 不取消原任务 | 新增失败复现后修复，覆盖旧计划、问题、修复与完成回调 |
+| 跨 scope 资源/身份 | 历史淘汰会 abort 仍被其他 scope 引用的 Goal；新 intent 使用上一位说话人的投影 | 只淘汰无引用的历史；intent 绑定本次准入的 speaker；已有 ledger 状态优先于过期兼容投影 | 自动回归通过；没有声称消除全部双写 |
+| 每句话变 Goal / 反复询问 | 历史分享流程不断进入问题；抱怨回答中断、带“这里”的反馈被弱指代规则并入任务 | 新指令默认替换已保留；正向对话判定优先于弱指代/短片段规则；确认、附和、继续、修正区分测试 | 单元和 Pilot 接线通过；复杂自然语言仍不是完整分类器 |
+| 播报截断 / 外放串入 | 历史通话中用户反馈没说完；外放文本也出现在 ASR final，记录不足以还原全部混音真值 | 主人准入 + 有效语义才停播；附和保留；回复 token 防旧 delta 重开；短句身份预热不降授权门槛 | 自动回归通过；必须做新 Mac 录音/误打断率复测 |
+| 多次尝试同控件 | 历史记录有同批次/同点/同快捷键拦截与重规划 | 保留 grounded commit、TaskState/LoopGuard、完成/修复 blocker；失败不授权点击 | 逻辑回归通过；历史拦截次数不是当前点击准确率 |
+| 视频与屏幕协同 | 历史通话只有进入协助才拿到屏幕，不能假装纯通话已经看到屏幕 | 明确问屏幕时只读取帧、并发采集/真实时间戳/过期配对拒绝；不因此开放桌面 tools | 自动回归通过；权限、网络、帧率待真机验收 |
+| 画画落点 | 历史 `surface=auto + call=true` 会落到通话面板，与默认整屏要求不符 | 默认 screen；显式 `surface=call` / 通话按钮才落 call | 路由回归通过；静态 SVG **仍不是逐笔画画引擎** |
+| 总线与恢复完整度 | P0–P3 目前主要是事件标签与调用方取消，尚非完整全局抢占调度器；缺 effect ledger | 如实降为部分实现，不用新增标签/提示词冒充完成 | 未闭环，继续列为架构工作 |
+
+### 1.2 逐项功能验收矩阵
+
+“自动通过”只表示当前 Linux 测试中的逻辑与接线通过；“待真机”不表示缺陷已经消失。以下是最终检查清单，详细实现见第 2 节。
+
+| 功能点 | 自动验收依据 | 当前结论 / 必须补的验收 |
+| --- | --- | --- |
+| partial 预选 → final commit、改口与旧结果隔离 | `voice-interruption`、`pilot`、`harness-bus`、`grounding`、`reply-stream-gate` | 自动通过；Mac 指针反馈、点击命中和改口窗口待测 |
+| 声纹、短句、回声/主人打断、duck | `speaker-gate`、`voice-interruption`、`speech-turn`、`audio-gate`、`media-duck` | 自动通过；耳机/外放/轻声/多人必须真机标注，未登记仍是兼容模式 |
+| Goal 新建/替换/继续/合并/入栈/问题/完成 | `turn-policy`、`harness-bus`、`goal-state`、`pilot`、`camera-call` | 自动通过；旧 token、终态、防反馈误合并已补；兼容状态仍未全清理 |
+| 误操作恢复 | `task-state`、`harness-bus`、`pilot` | 前台/grounding 义务自动通过；通用副作用台账与补偿执行器未实现 |
+| 流式回复与播放边界 | `speech-turn`、`reply-stream-gate`、`mac-narration`、`voice-interruption` | 自动通过；首音/连续自然度无当前 Mac p50/p95 |
+| 现有 ASR context / 设置音色与试听 | `asr-context`、`native-dictation`、`mac-narration`、`voice-interruption` | 接线通过；不增加供应商，系统安装音色的听感需用户试听 |
+| 屏幕/相机并发、只读屏幕、过期帧 | `visual-lanes`、`camera-capture`、`camera-call`、`voice-interruption` | 自动通过；系统权限、网络与真实采样协同待测 |
+| VLM 手势与问题绑定 | `gesture-vlm`、`gesture`、`voice-interruption` | 自动通过；仅纯通话明确选项可自动作答，不能据手势授权付款/发送 |
+| 截图/视频系统音翻译、顺序队列、停止 | `live-captions`、`audio-captions`、`caption-speech`、`translate-caption` | 自动通过；通话系统音翻译、字幕贴位尚未完成 |
+| 微信/邮件等跨 App 与 handbook | `handbook`、`applications`、`shortcuts`、`pilot` | 本地检索/保护规则通过；真实 App 版本与端到端发送流程待复测 |
+| 英雄联盟 / 王者荣耀 | `handbook` | 手册检索通过；不是实时对战自动操作验收 |
+| 画画、PiP 与 UI | `festive-art`、`name-art`、绘画路由回归 | 默认整屏路由已修；逐笔引擎、PiP、自定义 tooltip 未完成 |
+| Key、本地诊断与构建辅助 | `mac-vault`、`diagnostics`、`diagnostics-upload`、构建相关测试 | Linux 自动回归通过；Mac 签名/权限/安装覆盖未在本环境验收 |
+| 全局性能/费用与优先级 | `harness-budget`、`harness-quorum`、离线 evaluator | 局部预算与取消通过；统一真实回放 ground truth、p50/p95 和 CI 闸门未完成 |
 
 ## 2. 需求与实现对照
 
@@ -47,7 +88,7 @@
 | 你提的需求 | 状态 | 我是怎么完成的 | 验证 / 遗留 |
 | --- | --- | --- | --- |
 | 识别主人声纹；其他人/电脑外放不触发打断 | 🟡 | `voiceprint.js` 本地声纹 embedding + 加密存储；`speaker-gate.js` 多 profile 匹配；`main.js` 的 `ownerGate()` 接入 `profiles()` 和 `classifyMic()`；区分 owner/guest/unknown | `audio-gate.test.js`、`voice-interruption.test.js`、`voiceprint.test.js` 覆盖核心逻辑；macOS 真机仍需验证不同音量、回声和混响 |
-| 主人打断必须实时响应 | 🟡 | 主人开口时 `armBargeIn()` 约 120 ms 触发停止 `speechTurn`/`cancelReplyStream()`；任务链路通过 `harness.intent` 新 revision 和 `AbortController` 取消下游请求 | 逻辑已接；120 ms 只是候选定时器，0.5 s 只是声纹可评估长度；真实身份确认及停播延迟仍需实测 |
+| 主人打断必须实时响应 | 🟡 | `armBargeIn()` 的 120 ms 定时器只复查当前 partial/问题/主人准入，不再单凭 VAD 停播；附和/继续听保留播报，有效修正才撤销回复 token；动作仍走 final/commit | 语义边界与问题生命周期回归已过；120 ms 和 0.5 s 都不是实测端到端指标 |
 | 上下文管理、记忆 | 🟡 | `pilot/working-memory.js` 保存当前目标、动作、补充和未完成项；`pilot/memory.js` 保存近期对话；goal ledger 记录 scope 内历史、问题、阻塞；记忆摘要异步执行，可被新语音取消 | 桌面与通话 scope 隔离已加入；仍需用长任务和多人对话案例验证不串话、不丢失 |
 | 支持主人/来宾身份、通话中改名、主动称呼 | 🟡 | `speaker-directory.js` 聚合同一说话人并维护 owner/guest 标签；`voiceprint.js` 提供 owner + guests 存储 API；通话面板有参会者列表和改名字段；提示词要求未知说话人主动问称呼 | 主人录入 UI 已有；来宾声纹录制/列表/重命名/删除 UI 和 IPC 未完整接线；通话改名还没全部持久化到 profile |
 | 视频外放时仍能识别主人语音 | 🟡 | `audio-gate.js` 把声纹身份与包络/系统音分开：主人高置信匹配且麦克风压过系统音时可通过；外放时不因 `playing=true` 直接关掉声纹；`main.js` 在 `ensureSystemAudio`/`ensureSystemSpeech` 下采集系统音和回声 | 核心策略已实现；macOS 外放、戴耳机、噪音、多人同时说话仍未真机闭环 |
@@ -56,6 +97,8 @@
 | ASR 同音字/多音字处理：拼音搜索、不确定主动询问 | 🟡 | `asr-phonetics.js` 生成原文/紧凑拼音/带空格拼音候选；`session.js` 的 `phoneticHint()` 注入提示；微信/联系人 handbook 要求最多尝试两种拼写，仍不唯一就用 `ask_user` 列出可见候选 | 规则和 handbook 已有；需要在真实微信/联系人搜索中验证召回、误匹配和询问时机 |
 | 模型上下文与记忆使用得不好 | 🟡 | 在 `session.js` 注入结构化工作记忆、goal 约束/历史、屏幕摘要和语音起点参考图；稳定前缀布局让前缀缓存可复用；通话和桌面用不同 scope | 仍需以真实长任务日志检查 token 使用、上下文丢失和摘要串话 |
 | 语音灵敏度与短指令 | 🟡 | `beginUtterance()` 保留最多 300 ms 前导；VAD 预热声纹；最低可评估 0.5 s，新增短片段用完整身份门槛；普通 onset 0.5、受保护时 0.6；缓存可重判、旧 verdict/旧 final 不覆写新句 | 单测已覆盖前导、guest 优先、饱和缓存和迟到结果；没有用放松身份阈值冒充灵敏度改善，真机录音仍需测 |
+| 输入反馈不等于替换 Goal | ✅ | “嗯、对、继续说”保留播报；当前问题的短回答按问题身份处理；带“这里”的抱怨不会仅因指代词并入旧目标 | `speech-turn`、`voice-interruption`、`turn-policy`、`camera-call`；复杂语义仍需真实样本 |
+| 只优化现有 ASR，不增加供应商 | 🟡 | Apple `setContext()` 接入最多 24 条有界短语：主人称呼、最多 4 个问题选项、常用 App；提示失败照常收音 | `asr-context`/`native-dictation` 接线测试通过；没有更换 ASR 模型，真实识别率收益未验收 |
 
 ### 2.3 点击跟手跟嘴、多路 Grounding 与执行安全
 
@@ -87,10 +130,10 @@
 
 | 你提的需求 | 状态 | 我是怎么完成的 | 验证 / 遗留 |
 | --- | --- | --- | --- |
-| 建立总线（harness），组件流式处理，总线做调度与规划 | ✅ | `harness/bus.js` 实现事件发布/订阅、P0–P3 lane、intent/revision、`AbortController`、cancel、budget、goal ledger、history；`main.js`、`session.js`、`visual-lanes.js`、`media-duck` 已接入 | `harness-bus.test.js` 覆盖 scope、revision、取消、goal 转换；旧组件仍在逐条迁移，不是全部事件都已总线化 |
+| 建立总线（harness），组件流式处理，总线做调度与规划 | 🟡 | `harness/bus.js` 实现事件发布/订阅、P0–P3 lane、intent/revision、`AbortController`、cancel、budget、goal ledger、history；`main.js`、`session.js`、`visual-lanes.js`、`media-duck` 已接入 | `harness-bus.test.js` 覆盖 scope、revision、取消、goal 转换；旧组件仍在迁移；`publish` 并发调用订阅者，lane 主要是标签，不是完整全局优先级执行队列 |
 | 桌面任务与通话/多说话人上下文隔离 | ✅ | `bus.js` 支持多 scope；`session.js` 定义 `goalScope()`、`callScope()`、`beginConversationScope()`/`endConversationScope()`；`main.js` 提交 intent 时传入当前 scope；挂断 `endCall()` 递增 `callEpoch` | `harness-bus.test.js`、`camera-call.test.js`、`pilot.test.js` 有 scope 用例；需真实挂断/重拨/协助切换验收 |
-| 多路流水线不互相抢执行，旧结果丢弃 | ✅ | 每个 intent 带单调 revision；异步结果校验 `harness.isCurrent()` 或 goalToken；父请求取消时 `runQuorum` 不等待慢路；P0 打断优先于 P2 规划 | 单元测试覆盖；仍需日志观察复杂并发交错 |
-| 单一事实来源 | 🟡 | 目标状态已向 `HarnessBus` goal ledger 收敛；`GoalState` 改为兼容/投影视图；`session.js` 用 `syncHarnessGoal()` 同步 | `session`/`main` 里仍有少量旧 goal 字段写入，完全消除双写还需要下一轮清理 |
+| 多路流水线不互相抢执行，旧结果丢弃 | ✅ | 每个 intent 带单调 revision；异步结果校验 `harness.isCurrent()` 或 goalToken；父请求取消时 `runQuorum` 不等待慢路；打断通过直接取消独立处理，不等待主规划；尚非全局抢占调度器 | 单元测试覆盖；仍需日志观察复杂并发交错 |
+| 单一事实来源 | 🟡 | 目标状态向 `HarnessBus` 收敛；`GoalState` 是兼容投影；相同目标的已有 ledger 不再被旧投影状态覆盖；生命周期统一失效 token | `session`/`main` 里仍有少量旧 goal 字段写入，完全消除双写还需要下一轮清理 |
 | 常驻屏幕语义 + 空闲预热 + prompt 缓存 | 🟡 | `ScreenSemantic` 在空闲监听时采样；`ScreenDigest` 缓存 hash/OCR/控件；idle prefill 使用稳定前缀；`WebDigest` 可预热网页源码；视频/播放中不无限触发 | 需要真机验证预热命中率、功耗和“语音关闭时不抓屏”的边界 |
 | 监控/诊断上传与回放 | 🟡 | 本地 `diagnostics.jsonl` + 截图缩略图（脱敏）+ 内测构建自动上传 GitHub；`eval-replay.js` 可回放 | 还缺覆盖九条需求的完整回放评测集和 CI 延迟/准确率闸门 |
 
@@ -148,8 +191,8 @@
 | 图标悬浮显示功能说明，移走立即隐藏 | ❌ | 目前按钮只有原生 `title`/`aria-label`（如 `bar.html` 的 Call mode、Camera gestures、Art 等），没有自定义 tooltip | 需在 `bar.html`/`bar.js`/`style.css` 加 `data-tip`、事件代理和自定义浮层，并同步动态 `title` |
 | 通话画画：爱心、圣诞树、名字、自定义文字；自动消退 | ✅ | `festive-art.js` 生成 tree/heart/text SVG，`overlay` 整屏显示，`callArt` 通话面板显示；`main.js` `showFestive()` 30 秒后 `clearFestive()` 自动消退；`name-art.js` 支持清理、逐字询问、确认/重试/取消；`a890d4b`、`7703ff9` | `festive-art.test.js`、`name-art.test.js` 有测试；但“逐笔绘制”和“矢量字母”尚未实现（见下条） |
 | 圣诞树要一笔一笔画；字母画不了；自定义绘画需设计 | ❌/🟡 | 当前 `festive-art.js` 仍是静态 SVG 结构 + CSS 动画（不是逐笔 stroke 引擎）；`textMarkup()` 用 `<text>` 渲染字形，不是 A–Z/0–9 矢量笔画；`name-art.js` 只做输入清洗和逐字确认 | 需要 `DrawingSession` + 带 revision 的矢量场景：先画树干/树层/装饰/星星；A–Z/0–9 用 stroke path；中文有笔画字体则逐笔，否则逐字显示并确认 |
-| 画画默认整屏，而不是通话面板 | ❌ | `main.js` 的 `showFestive()` 仍然是 `surface` 为 `auto` 或 `call` 且处于通话时落到 call surface；通话中默认不是整屏 | 按你的要求应改为默认 `screen`，只有显式 `surface=call` 或点击通话画画按钮才画 call |
-| 通话语音播报延迟、不是异步流式 | 🟡 | `speech-turn.js` + `narrator.js` 有 `sayStream()`；`main.js` 有 `pushReplyStream()`/`finishReplyStream()`；`3db1c9e` 去掉听写 group 对 `pushReplyStream` 的阻断 | 需要真机测量首块延迟；`narrator.sayStream` 目前要等 `takeChunk` 达到一定长度/句末，首次 `listVoices` 也可能增加冷启动 |
+| 画画默认整屏，而不是通话面板 | ✅ | `showFestive()` 默认/auto 统一落 `screen`；仅显式 `surface=call` 且通话开启才画 call；通话按钮仍显式选择 call | 路由自动回归通过；实际 Mac overlay 效果待真机验证，不等于逐笔引擎已实现 |
+| 通话语音播报延迟、不是异步流式 | 🟡 | `speech-turn.js` + `narrator.js` 有 `sayStream()`；`main.js` 有 `pushReplyStream()`/`finishReplyStream()`；`3db1c9e` 去掉听写 group 对 `pushReplyStream` 的阻断 | 需要真机测量首块延迟；`narrator.sayStream` 目前要等 `takeChunk` 达到一定长度/句末，已预热/单飞缓存音色发现，并允许较短的完整中文首句；冷启动收益仍需真机测量 |
 | 通话/视频通话后台诊断可上传 | ✅ | `main.js` 记录 `diagnose("call", ...)`、gesture、art、voice-ready、caption、system-audio、question、voiceprint 等事件；`diagnostics.js` 脱敏和缩略图；内测包 `ANYDIVE_DIAGNOSTICS_UPLOAD=1` 上传 GitHub | 本地/上传链路已有测试；上传仍依赖网络与 `gh` helper，离线时会超时 |
 
 ### 2.9 诊断、Key 缓存与构建
@@ -168,11 +211,11 @@
 | 验证项 | 状态 | 当前情况 |
 | --- | --- | --- |
 | 首轮历史基线 | ✅ | `3db1c9e` 提交说明记录 Linux/Node 22.13：981 项、979 通过、2 跳过；仅为历史记录，最新结果见下一行 |
-| 当前代码全量测试 | ✅ | `9f70d59`，Linux / Node 22.13.0：**1024 项、1022 通过、0 失败、2 跳过**；原 `voice-interruption.test.js` 的 `beginUtterance()` mock 失败已修复 |
+| 当前代码全量测试 | ✅ | `5cc5025`，Linux / Node 22.13.0：**1046 项、1044 通过、0 失败、2 跳过**；原 `voice-interruption.test.js` 的 `beginUtterance()` mock 失败已修复 |
 | macOS 真机验收 | 🟡 | 已有真实日志和诊断，但 150–250 ms 打断、0.5–1 s 响应、外放/耳机/多人声纹、翻译延迟/自然度、PiP/手势、画画笔画都还没有完整的一轮验收报告 |
 | 回放评测集与自动闸门 | 🟡 | 有 `app/eval-replay.js` 和大量单元测试；还没有覆盖九条硬需求的标准化“截图 + 指令 + 正确目标 + 延迟/准确率”评测集 |
 
-修改的 33 个 JavaScript 文件全部通过 `node --check` 与 touched-files Prettier；`git diff --check` 通过。全仓 Prettier 仍有 5 个接手前告警（`controls/mac.js`、`speaker-directory.js`、`voiceprint.js`、`goal-state.test.js`、`shortcuts.test.js`），未顺手格式化无关文件。
+相对 `95c1df3` 修改的 44 个 JavaScript 文件全部通过 `node --check` 与 touched-files Prettier；`git diff --check` 通过。全仓 Prettier 仍有 5 个接手前告警（`controls/mac.js`、`speaker-directory.js`、`voiceprint.js`、`goal-state.test.js`、`shortcuts.test.js`），未顺手格式化无关文件。
 
 ## 3. 关键机制是怎么工作的
 
@@ -184,6 +227,7 @@
 - `intent()` 每次递增 revision，并 abort 上一个 controller；异步请求回来前必须检查 revision 或 `goalToken()`。
 - `scopes` 支持 `desktop` 和 `call:<epoch>:<speakerId>`；纯通话时保存桌面 goal/working memory，挂断恢复；`endCall()` 递增 `callEpoch`，防止旧通话回调污染新通话。
 - goal ledger 支持 `begin/replace/update/pause/resume/complete/cancel/stack/pop`，记录 `objective/constraints/updates/plan/pendingQuestion/blockers/outcome`。
+- `pause/stack/pop/resume` 推进 revision；终态不可复活，已完成任务的后续修改使用新 Goal id；历史淘汰不 abort 其他 scope/栈引用的任务。
 - 本轮已提交增量增加 `goalToken()`、`blockGoal()`、`resolveGoalBlock()`，要求异步写回只能修改 token 对应的 goal；`completeGoal` 遇到未解决问题或 blocker 会拒绝完成。
 
 ### 3.2 Goal 边界与对话状态
@@ -222,6 +266,7 @@
 
 ### 3.4 Preselect → Commit 与多路 Grounding
 
+0. **partial 不启动 App**：删除遗留提前启动旁路；完整 final 进入与文字相同的 `submit` 路径，本地快捷键仍可快执行。
 1. **ScreenDigest** 缓存最近画面 hash、OCR、控件和视觉中心；`screen-fast-path.preselectTarget()` 可在 partial 阶段给出本地候选。
 2. **Planner 与 Grounding 并行**：`groundScreenshot` 按 `refine` 或 1/2/4/6/9 crop 发起 `runQuorum`，先到/共识即取消慢路；`fuse()` 融合坐标；`groundRefine()` 对规划点局部放大再定位。
 3. **Commit 屏障**：真正执行前校验目标 revision 和当前 `displayRevision`；画面变化则重新观察；planner fallback 只用于诊断，不能单独授权点击。
@@ -233,6 +278,7 @@
 - **视频系统音**：`ensureSystemAudio()` → `SystemAudio` → `AudioCaptions`/`Silero` → `translateText()` → 字幕/TTS；视频静音或无语音时由 `screenCaptionActive()` 回到 OCR。
 - **顺序与去重**：`AudioCaptions` 不再在新句到达时 abort 上一句；以链式队列按顺序翻译；`captionEmit` 对重复字幕做相似度去重；`CaptionSpeechQueue` 控制积压和丢弃。
 - **停止**：`stopCaptions()` 取消 `LiveCaptions`、`CaptionGate`、`AudioCaptions`、字幕语音队列、`speechTurn` 和 overlay。
+- **设置音色**：Language & playback 里可选本机已安装音色、自动按语言选声、试听/停止/刷新；偏好不跨语言强套，试听不抢当前任务，停止仅作用于自己的 token。沿用系统引擎，不新增供应商/凭证。
 - **流式回复**：`speechTurn.sayStream()` 按可播片段合成/播放；`pushReplyStream()` 在模型流式输出时边收边播，`cancelReplyStream()` 在主人打断时停止。`ReplyStreamGate` 绑定生产者 token，已取消/结束/abort 的旧 delta 不能复活 TTS，旧取消不能停止新回复。
 
 ### 3.6 跨 App 与 handbook
@@ -254,7 +300,10 @@
 | 提交 | 主要完成内容 |
 | --- | --- |
 | `67a68d5` | 新增 AUA 架构与交互总纲文档 |
-| `9f70d59` | 当前代码基线：Goal token/证据义务、语音前导与准入、旧回复 token、视频/屏幕并发与 VLM 手势、应用/游戏手册 |
+| `95c1df3` | 原交付清单与 README 入口；本次在同一文件复盘，不另起一份替代清单 |
+| `f2d9d2a` | 附和/打断边界、现有 ASR context、系统音色选择/试听与流式首句 |
+| `5cc5025` | 本次评审修正：final-only 提交、Goal 生命周期与历史淘汰、说话人 scope、反馈分类、默认整屏画画 |
+| `9f70d59` | 中间代码基线：Goal token/证据义务、语音前导与准入、旧回复 token、视频/屏幕并发与 VLM 手势、应用/游戏手册 |
 | `3db1c9e` | 首轮基线：scoped goals、音频准入、grounded commits、音频/目标边界测试 |
 | `7703ff9` | 通话协助、手势、自定义名字画画、通话诊断 |
 | `a890d4b` | 节日画画、群聊说话人、Andy 自我介绍 |
@@ -286,8 +335,8 @@
 
 ### 5.1 提交与验证状态
 
-- 代码基线：`9f70d59 feat(aua): harden duplex harness and concurrent visual perception`，在 `95c1df3` 上继续；本轮代码与增量说明已提交。
-- 全量：Linux / Node 22.13.0，**1024 项、1022 通过、0 失败、2 跳过**。旧的 991 项/3 个 mock 失败记录已被本轮回归取代。
+- 代码基线：`5cc5025 fix(aua): enforce goal lifetimes and final-only voice commits`，在 `95c1df3` 上继续；本轮代码与增量说明已提交。
+- 全量：Linux / Node 22.13.0，**1046 项、1044 通过、0 失败、2 跳过**。旧的 991 项/3 个 mock 失败记录已被本轮回归取代。
 - 私有日志与截图未加入提交；测试采用合成数据。逻辑测试不等于 Mac 真机准确率或端到端延迟验收。
 - 本轮没有实现原生音频全双工。Harness 管理多路流式信息、取消与结果准入；AEC 不可用时保留播放保护，不为宣传全双工绕过它。
 
@@ -296,14 +345,15 @@
 1. **真实近似全双工验收**：纯通话只读屏幕已接通；外放+主人说话+VLM/TTS 并发时的误打断率、p50/p95、采样率/功耗仍未形成真机报告。
 2. **PiP 摄像头小窗**：没有独立可拖动窗口，也没有位置持久化、置顶和悬浮条隐藏时的独立显示。
 3. **图标 hover tooltip**：只有原生 `title`/`aria-label`，没有自定义即时显示/移走隐藏。
-4. **画画引擎**：圣诞树仍是静态 SVG 动画，不是逐笔 stroke；字母/数字仍是 `<text>`；中文逐字确认已做输入侧，但矢量笔画未做；`showFestive()` 在 callMode 下默认仍画 call surface，不是整屏。
+4. **画画引擎**：圣诞树仍是静态 SVG 动画，不是逐笔 stroke；字母/数字仍是 `<text>`；中文逐字确认已做输入侧，但矢量笔画未做；`showFestive()` 默认整屏路由已修，实际 Mac overlay 与逐笔效果仍需分别验收。
 5. **来宾身份完整闭环**：`VoiceprintStore` 有 guests API，但 UI/IPC 缺少来宾录制、列表、重命名、删除；`voiceprintStatus()` 不含 guests；通话改名未全部持久化。
 6. **翻译细节**：译文 overlay 固定在底部，未贴近原字幕区域；通话模式未启动系统音翻译；上一帧语音与下一帧的精确队列裁剪、自然英文分段和延迟尚未做完整真机验收。
-7. **流式 TTS 延迟**：`pushReplyStream` 阻断已修复，但 `narrator.sayStream` 首块门槛、首次 `listVoices` 冷启动、通话后 `voice-ready` 变慢仍需实测和优化。
+7. **流式 TTS 延迟**：`pushReplyStream` 阻断已修复，但 `narrator.sayStream` 短完整首句和音色缓存/预热已优化；通话后 `voice-ready`、首音和自然度仍需新构建实测。
 8. **动作空间**：`scroll half / page / percent`、`wait_for`、`clipboard read/write`、`undo`、专用 `media/volume/brightness` 语义动作还未全部进入 DSL。
-9. **单一事实来源**：goal 已向 Harness 收敛，但 `main.js`/`session.js`/`GoalState` 仍有少量双写旧字段。
+9. **单一事实来源与调度**：goal 已向 Harness 收敛，但 `main.js`/`session.js`/`GoalState` 仍有双写旧字段；P0–P3 标签与局部取消不等于完整统一抢占调度。
 10. **handbook 运维**：`catalog.js`/`sources.js` 与本地检索测试已提交；热更新、用户覆盖、真实按 App 的回放集未建立。
-11. **回放评测与指标闸门**：有 `eval-replay.js` 和单元测试，但没有覆盖九条需求的统一回放集与 p50/p95 自动闸门。
+11. **通用恢复**：foreground/grounding blocker 不等于 effect ledger；没有通用补偿执行器，不能保证自动撤销所有错发/错付/错误编辑。
+12. **回放评测与指标闸门**：有 `eval-replay.js` 和单元测试，但没有覆盖九条需求的统一回放集与 p50/p95 自动闸门。
 
 ### 5.3 已知风险
 

@@ -85,6 +85,15 @@ DeepSeek 流式回答 → 当前回复 token → 分句 TTS / 播放
 - `completeGoal()` 遇到未回答问题或未解除义务会拒绝完成。Planner checkpoint 能看到这些义务。
 - `TaskState` 的前台核验失败会撤销缓存的 achieved；下一帧不能沿用旧“成功”。只有明确观察到预期 App，才能解除前台恢复义务。
 
+2026-12-25 对顶层契约复盘后补充：
+
+- `pause/stack/pop/resume` 推进 revision；同一个 Goal 再恢复也不能接收原 lifetime 的写回。终态不可复活；完成后的显式追加任务以新 id 关联历史。
+- 空白替换/入栈不应先取消原目标；历史裁剪不能 abort 其他 scope 或栈中仍引用的目标。已有同目标 ledger 的状态不能被旧兼容投影覆盖。
+- 删除主进程 `earlyVoice` 的 partial 原生启动旁路；完整 final 和文字统一走 `submit`，保留本地快捷键快路径、截图预热和投机规划。不用抢跑有副作用的动作来换速度。
+- `submit` 使用本次准入的 speaker 建 intent，而不是上一位说话人的 `env.speaker`。对回答的反馈先作对话判定，不因“这里/刚才”等弱指代词就改写已有 Goal。
+
+当前 P0–P3 主要是事件标签与各调用方的取消逻辑，不是已完成全局抢占调度器；Goal 的兼容双写也未完全消除。
+
 这些结构借鉴 coding harness 的 turn 所有权、取消语义和工具结果反馈，但没有复制一套编码 Agent 到桌面。Goal ledger 当前仍是进程内状态，不是跨崩溃持久化事务。
 
 ## 3. 恢复必须针对真实影响
@@ -131,6 +140,8 @@ DeepSeek 流式回答 → 当前回复 token → 分句 TTS / 播放
 必须继续做 Mac 真机录音/屏幕回放：短指令、轻声、远场、音乐、人声视频、耳机、主人和来宾交替、边回答边改口；记录 first-caption、身份确认、停播、首段 TTS、首次有效动作的 p50/p95，以及误打断率/漏识别率。合成测试不能证明真实识别率或 150–250 ms 打断指标。
 
 本轮未实现：独立 PiP 小窗、完整矢量逐笔画画、guest profile 完整 UI、通话系统音翻译、所有状态消除双写、通用回滚，以及实时游戏对战控制。
+
+默认画画 surface 已修正为 `screen`，只有显式 `surface=call` 或通话面板按钮才画在 call；这是路由修正，不是逐笔引擎已完成。私有 GitHub 真机记录已重新核对与去重，逐项功能验收、case 结论和最新全量结果统一维护在[原交付清单](requirements-implementation-status_zh.md)。
 
 ## 7. Harness 参考资料
 
