@@ -3,6 +3,7 @@
 // paths read the digest instead of waiting for a fresh capture and VLM round
 // trip; the hash keeps every cached value verifiably fresh.
 const { createHash } = require("node:crypto");
+const { abortable } = require("../visual-lanes");
 
 function defaultHash(image) {
   return createHash("sha256").update(String(image)).digest("hex").slice(0, 24);
@@ -24,7 +25,24 @@ class ScreenDigest {
   update(image, description = {}, options = {}) {
     if (!image) return this.current?.digest ?? null;
     const hash = options.hash ?? this.hash(image);
-    if (this.current?.hash === hash) {
+    const context = Object.fromEntries(
+      ["app", "display", "displayId", "displayBounds", "scaleFactor"].map(
+        (key) => [
+          key,
+          description[key] ??
+            (this.current?.hash === hash
+              ? this.current.context?.[key]
+              : null) ??
+            null,
+        ],
+      ),
+    );
+    if (context.displayBounds)
+      context.displayBounds = { ...context.displayBounds };
+    if (
+      this.current?.hash === hash &&
+      JSON.stringify(this.current.context) === JSON.stringify(context)
+    ) {
       this.current.at = this.clock();
       if (options.visualCenters)
         this.current.digest.visualCenters = options.visualCenters;
@@ -35,11 +53,14 @@ class ScreenDigest {
         this.analyzeEntry(this.current, image, description, options);
       return this.current.digest;
     }
+    this.current?.controller?.abort();
     const entry = {
       hash,
+      context,
       at: this.clock(),
       digest: {
         hash,
+        ...context,
         frame: description.frame ?? null,
         app: description.app ?? null,
         visualCenters: options.visualCenters ?? null,
@@ -63,15 +84,22 @@ class ScreenDigest {
       (entry.pending && !entry.analysisSignal?.aborted)
     )
       return entry;
-    entry.analysisSignal = options.signal;
-    const pending = Promise.resolve()
-      .then(() =>
-        options.signal?.aborted ? null : analyze(image, description, options),
-      )
+    entry.controller?.abort();
+    entry.controller = new AbortController();
+    const signal = (entry.analysisSignal = AbortSignal.any(
+      [entry.controller.signal, options.signal].filter(Boolean),
+    ));
+    const pending = abortable(
+      Promise.resolve().then(() => {
+        signal.throwIfAborted();
+        return analyze(image, description, { ...options, signal });
+      }),
+      signal,
+    )
       .then((result) => {
         if (
           this.current !== entry ||
-          options.signal?.aborted ||
+          signal.aborted ||
           entry.pending !== pending
         )
           return entry.digest;
@@ -113,6 +141,7 @@ class ScreenDigest {
     return this.get(options);
   }
   reset() {
+    this.current?.controller?.abort();
     this.current = null;
   }
 }

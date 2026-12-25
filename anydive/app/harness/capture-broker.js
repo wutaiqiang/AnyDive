@@ -24,6 +24,7 @@ class CaptureBroker {
     this.cached = null;
     this.sequence = 0;
     this.generation = 0;
+    this.controller = new AbortController();
   }
   async frame(
     {
@@ -36,12 +37,15 @@ class CaptureBroker {
     },
     capture,
   ) {
-    signal?.throwIfAborted();
+    signal = AbortSignal.any([signal, this.controller.signal].filter(Boolean));
+    signal.throwIfAborted();
+    const sourceRevision = this.harness?.work.sources.screen;
     const generation = this.generation;
     const validContext = () => generation === this.generation && valid();
     const fresh = (entry) =>
       entry &&
       entry.key === key &&
+      entry.sourceRevision === sourceRevision &&
       validContext() &&
       this.clock() - entry.at >= 0 &&
       this.clock() - entry.at <= this.maxAge;
@@ -52,7 +56,13 @@ class CaptureBroker {
       };
     if (background && reusable) {
       const owner = [...this.pending.values()].find(
-        (row) => !row.background && row.reusable && row.key === key,
+        (row) =>
+          !row.background &&
+          row.reusable &&
+          row.key === key &&
+          row.generation === generation &&
+          row.sourceRevision === sourceRevision &&
+          !row.signal?.aborted,
       );
       if (owner) {
         const frame = await abortable(owner.promise, signal);
@@ -70,7 +80,14 @@ class CaptureBroker {
       sources: ["screen"],
     });
     const current = work?.signal || signal;
-    const entry = { key, reusable, background };
+    const entry = {
+      key,
+      reusable,
+      background,
+      generation,
+      sourceRevision,
+      signal: current,
+    };
     const request = (async () => {
       let lease;
       try {
@@ -96,7 +113,7 @@ class CaptureBroker {
         const frame = { ...raw, meta: { ...raw?.meta, captureSequence: id } };
         const at = frame.meta.frameTime ?? started;
         if (reusable && frame.images?.length === 1)
-          this.cached = { key, frame, at };
+          this.cached = { key, frame, at, sourceRevision };
         return frame;
       } finally {
         lease?.release();
@@ -111,6 +128,10 @@ class CaptureBroker {
   clear() {
     this.cached = null;
     this.generation++;
+    this.controller.abort(
+      new DOMException("Capture context changed.", "AbortError"),
+    );
+    this.controller = new AbortController();
   }
 }
 

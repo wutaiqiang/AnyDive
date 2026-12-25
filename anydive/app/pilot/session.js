@@ -544,7 +544,7 @@ class Pilot {
   // paused so the user can say "继续" or give another instruction.
   popGoal(scope = this.activeScope || "desktop") {
     const busNext = this.harness.popGoal({
-      intent: this.harness.current,
+      intent: this.harness.intentCurrent(scope),
       scope,
     });
     // Local snapshots are a receipt cache, never an independent task stack.
@@ -625,7 +625,7 @@ class Pilot {
     const harness = this.harness;
     if (!harness || typeof harness.beginGoal !== "function") return null;
     if (stacked) return harness.goalCurrent(scope) || null;
-    const intent = harness.current;
+    const intent = harness.intentCurrent(scope);
     let current = harness.goalCurrent(scope) || null;
     let result = current;
     if (operation === "new") {
@@ -831,7 +831,7 @@ class Pilot {
     const current = this.harness?.goalCurrent?.(scope);
     if ((this.goal || token) && current?.status === "active")
       this.harness?.pauseGoal?.("paused", {
-        intent: this.harness.current,
+        intent: this.harness.intentCurrent(scope),
         scope,
         ...(token || {}),
       });
@@ -1240,12 +1240,15 @@ class Pilot {
       ? [...this.callSpeakers.values()]
           .filter((row) => row.id !== callSpeaker?.id && row.goal)
           .slice(0, 6)
-          .map((row) => ({
-            speaker: row.name || row.id,
-            role: row.role,
-            objective: excerpt(row.goal, 200),
-            status: row.goalState.status,
-          }))
+          .map((row) => {
+            const current = this.harness.goalCurrent(this.callScope(row.id));
+            return {
+              speaker: row.name || row.id,
+              role: row.role,
+              objective: excerpt(current?.objective || row.goal, 200),
+              status: current?.status || row.goalState.status,
+            };
+          })
       : [];
     const callParticipants = call
       ? [...this.callSpeakers.values()].slice(0, 8).map((row) => ({
@@ -1259,33 +1262,33 @@ class Pilot {
     const goalInfo =
       harnessGoal || goalContext || showGoal
         ? {
-            ...(harnessGoal && {
-              id: harnessGoal.id,
-              scope: harnessGoal.scope,
-              status: harnessGoal.status,
-              revision: harnessGoal.revision,
-              objective: excerpt(harnessGoal.objective, 800),
-              original: excerpt(harnessGoal.original, 400),
-              ...(harnessGoal.updates?.length && {
-                updates: harnessGoal.updates.slice(-3),
-              }),
-              ...(harnessGoal.constraints?.length && {
-                constraints: harnessGoal.constraints.slice(-6),
-              }),
-              ...(harnessGoal.notes?.length && {
-                notes: harnessGoal.notes.slice(-6),
-              }),
-              ...(harnessGoal.pendingQuestion && {
-                pendingQuestion: harnessGoal.pendingQuestion,
-              }),
-              ...(harnessGoal.blockers?.some((row) => !row.resolved) && {
-                blockers: harnessGoal.blockers
-                  .filter((row) => !row.resolved)
-                  .slice(-4),
-              }),
-            }),
-            ...(showGoal || {}),
-            ...(goalContext || {}),
+            ...(!harnessGoal
+              ? { ...(showGoal || {}), ...(goalContext || {}) }
+              : {
+                  id: harnessGoal.id,
+                  scope: harnessGoal.scope,
+                  status: harnessGoal.status,
+                  revision: harnessGoal.revision,
+                  objective: excerpt(harnessGoal.objective, 800),
+                  original: excerpt(harnessGoal.original, 400),
+                  ...(harnessGoal.updates?.length && {
+                    updates: harnessGoal.updates.slice(-3),
+                  }),
+                  ...(harnessGoal.constraints?.length && {
+                    constraints: harnessGoal.constraints.slice(-6),
+                  }),
+                  ...(harnessGoal.notes?.length && {
+                    notes: harnessGoal.notes.slice(-6),
+                  }),
+                  ...(harnessGoal.pendingQuestion && {
+                    pendingQuestion: harnessGoal.pendingQuestion,
+                  }),
+                  ...(harnessGoal.blockers?.some((row) => !row.resolved) && {
+                    blockers: harnessGoal.blockers
+                      .filter((row) => !row.resolved)
+                      .slice(-4),
+                  }),
+                }),
           }
         : null;
     return () => {
@@ -1944,6 +1947,14 @@ class Pilot {
     if (env.visualEnabled?.() === false)
       return require("./text-session").askText(this, text, decision);
     const admittedSpeaker = this.speaker(env.speaker || { role: "owner" });
+    const intentScope = this.goalScope({
+      speakerId: admittedSpeaker.id,
+      assist: this.desktopAssist(admittedSpeaker),
+    });
+    const inkIntent = this.harness.intentCurrent(intentScope);
+    // A cancelled admission cannot pause or mutate somebody else's new Goal.
+    if (inkIntent?.controller.signal.aborted) return;
+    const inkToken = env.screenInkToken?.(inkIntent, admittedSpeaker);
     const previous = this.active;
     const wasRunning = !!this.run;
     if (this.run) {
@@ -1956,17 +1967,24 @@ class Pilot {
     const run = (this.run = new AbortController());
     // A local clear/draw can supersede a model turn without starting another
     // Pilot run. Never assign that old result the new intent's ink revision.
-    const inkIntent = this.harness.current;
     run.speaker = Object.freeze(admittedSpeaker);
-    const signal = run.signal;
+    const signal = AbortSignal.any(
+      [run.signal, inkIntent?.controller.signal].filter(Boolean),
+    );
     const dialogue = this.dialogue;
     dialogue?.cancelBackground("preempted");
     if (dialogue?.ready) {
-      await dialogue.ready;
-      if (signal.aborted || this.run !== run) {
+      try {
+        await require("../visual-lanes").abortable(dialogue.ready, signal);
+      } catch (error) {
         if (this.run === run) this.run = null;
+        if (!signal.aborted) c.fail(error.message);
         return;
       }
+    }
+    if (signal.aborted || this.run !== run) {
+      if (this.run === run) this.run = null;
+      return;
     }
     dialogue?.check();
     if (dialogue && this.memorySession !== dialogue.session) {
@@ -2050,7 +2068,7 @@ class Pilot {
     ) {
       this.goalState.pause();
       this.harness?.pauseGoal?.("paused", {
-        intent: this.harness.current,
+        intent: inkIntent,
       });
       local = tr("Paused · Resume or add instructions");
     } else if (
@@ -2061,7 +2079,7 @@ class Pilot {
       env.clearCheckpoint?.();
       this.goalState.cancel();
       this.harness?.cancelGoal?.("user", {
-        intent: this.harness.current,
+        intent: inkIntent,
       });
       this.goal = "";
       this.endedAt = 0;
@@ -2160,6 +2178,10 @@ class Pilot {
       ? excerpt(previous.text + "\nUser clarification: " + text, 12000)
       : text;
     const priorGoal = this.goal;
+    const priorGoalToken = this.harness.goalToken(this.activeScope);
+    const sideCheckpoint = this.harness.checkpointGoal(this.activeScope);
+    const priorSession = this.session?.snapshot();
+    const priorSessionUncertain = this.session?.uncertain;
     const priorClarification = this.clarification;
     const priorProgress = this.progress;
     const priorLog = this.log;
@@ -2245,7 +2267,7 @@ class Pilot {
     if (planned.operation === "stack" && this.goal && !conversationOnly) {
       this.harness?.stackGoal?.(text, {
         source: voice ? "voice" : "text",
-        intent: this.harness.current,
+        intent: inkIntent,
         scope: "desktop",
       });
       this.goalStack.push({
@@ -2442,19 +2464,34 @@ class Pilot {
       executed: false,
     });
     const goalToken = this.harness.goalToken(this.activeScope);
-    const work = (run.work = this.harness.beginWork({
-      kind: "planner",
-      token: goalToken,
-      signal,
-      authority:
-        !question && !conversationOnly && speaker.role === "owner"
-          ? "control"
-          : "observe",
-      sources: [
-        ...(inCall ? ["call"] : []),
-        ...(!question && !conversationOnly ? ["control"] : []),
-      ],
-    }));
+    let work;
+    try {
+      work = run.work = this.harness.beginWork({
+        kind: "planner",
+        token: goalToken,
+        signal,
+        authority:
+          !question && !conversationOnly && speaker.role === "owner"
+            ? "control"
+            : "observe",
+        sources: [
+          ...(inCall ? ["call"] : []),
+          ...(!question && !conversationOnly ? ["control"] : []),
+        ],
+      });
+    } catch (error) {
+      // Admission can fail before the planner's normal finally block. Do
+      // not strand a busy run or invent an executed task in that case.
+      if (goalToken) this.harness.pauseGoal("work-admission-failed", goalToken);
+      if (this.run === run) {
+        this.active = null;
+        if (conversationOnly) this.endConversationScope();
+        else this.goalState.sync(this.harness.goalCurrent(this.activeScope));
+        this.run = null;
+      }
+      if (!signal.aborted) c.fail(error.message);
+      return;
+    }
     // Goal completion closes planning, not the independent playback queue.
     // A changed source/revision, however, must interrupt its dependent turn.
     const invalidateWork = () => {
@@ -2736,8 +2773,8 @@ class Pilot {
           if (current && current.status === "active") {
             if (/[?？]\s*$/u.test(String(answer || ""))) {
               const waiting = this.harness.setGoalQuestion(answer, {
-                scope: callScope,
-                intent: this.harness.current,
+                ...(goalToken || { scope: callScope }),
+                intent: inkIntent,
               });
               if (waiting) {
                 this.goalState.sync(waiting);
@@ -2746,7 +2783,7 @@ class Pilot {
             } else {
               const done = this.harness.completeGoal(answer, {
                 ...(goalToken || { scope: callScope }),
-                intent: this.harness.current,
+                intent: inkIntent,
               });
               if (done) {
                 this.goalState.sync(done);
@@ -2776,7 +2813,7 @@ class Pilot {
         });
       }
       const completed = this.harness?.completeGoal?.(answer, {
-        intent: this.harness.current,
+        intent: inkIntent,
         ...(goalToken || { scope: this.activeScope || "desktop" }),
       });
       if (goalToken && !completed) {
@@ -3378,8 +3415,9 @@ class Pilot {
           if (ink) {
             if (
               this.run !== run ||
-              this.harness.current !== inkIntent ||
-              (inkIntent && !this.harness.isCurrent(inkIntent.revision))
+              this.harness.intentCurrent(intentScope) !== inkIntent ||
+              (inkIntent &&
+                !this.harness.isCurrent(inkIntent.revision, intentScope))
             ) {
               trace("rejected");
               return;
@@ -3387,7 +3425,7 @@ class Pilot {
             cancelSpeech();
             if (speaker.role !== "owner" || typeof env.screenInk !== "function")
               throw Error(tr("Unsupported screen annotation."));
-            const message = await env.screenInk(ink, combined);
+            const message = await env.screenInk(ink, combined, inkToken);
             combined.throwIfAborted();
             trace("executed");
             this.wire.previous = null;
@@ -3399,17 +3437,57 @@ class Pilot {
             cancelSpeech();
             if (typeof env.assistantControl !== "function")
               throw Error(tr("Assistant control is unavailable."));
-            const message = await env.assistantControl(control);
+            const message = await env.assistantControl(control, combined);
             combined.throwIfAborted();
             trace("executed");
-            this.workingMemory.restore(priorWorking);
-            this.taskMemory = priorTaskMemory;
-            this.goal = priorGoal;
-            this.clarification = priorClarification;
-            this.progress = priorProgress;
-            this.log = priorLog;
-            this.pending = wasPending;
+            // Settings are a side operation, not a new desktop objective.
+            // Reconcile through the ledger; restoring only this.goal would
+            // leave the bus pointing at the discarded settings request.
+            work.signal.removeEventListener("abort", invalidateWork);
+            work.close();
+            const settled = this.harness.finishGoalAside(message, {
+              checkpoint: sideCheckpoint,
+              token: goalToken,
+            });
+            if (!settled) {
+              this.pause();
+              return c.done(tr("Paused · Resume or add instructions"));
+            }
+            const samePrior =
+              settled.id === priorGoalToken?.goalId &&
+              settled.status === "paused";
+            this.goal = settled.objective;
+            this.goalState.sync(settled);
+            this.pending = settled.status === "paused";
+            this.endedAt = settled.endedAt || 0;
+            this.workingMemory.restore(samePrior ? priorWorking : undefined);
+            this.taskMemory = samePrior ? priorTaskMemory : undefined;
+            this.clarification = samePrior ? priorClarification : null;
+            this.progress = samePrior ? priorProgress : 0;
+            this.log = samePrior ? priorLog : [];
+            this.session =
+              samePrior && priorSession
+                ? new VisualSession("", {
+                    ...priorSession,
+                    uncertain: priorSessionUncertain,
+                  })
+                : undefined;
             this.wire.previous = null;
+            if (dialogue && dialogue.active === turn) {
+              dialogue.finish(turn, text, message, "answered", {
+                key: c.key,
+                goal: goalToken,
+                paused:
+                  samePrior && this.session
+                    ? {
+                        ...this.session.snapshot(),
+                        frame: this.sequence,
+                        progress: this.progress,
+                        uncertain: this.session.uncertain,
+                      }
+                    : null,
+              });
+            }
             if (this.run === run && this.active === active) this.active = null;
             return c.done(message || tr("Done"), { kind: "result" });
           }

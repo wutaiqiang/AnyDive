@@ -285,11 +285,13 @@ function chatHistory(checkpoint) {
 
 function toolList(base, desktop = desktopFunction) {
   return [
-    ...(!base.inkOnly ? [{ type: "function", function: desktop }] : []),
+    ...(!base.inkOnly && !base.localOnly
+      ? [{ type: "function", function: desktop }]
+      : []),
     ...(base.allowInk
       ? [{ type: "function", function: require("../screen-ink-tool").tool }]
       : []),
-    ...(base.allowQuestions && !base.inkOnly
+    ...(base.allowQuestions && !base.inkOnly && !base.localOnly
       ? [{ type: "function", function: require("../questions").tool }]
       : []),
     ...(base.allowAssistant && !base.inkOnly
@@ -427,7 +429,11 @@ class ChatTransport {
   async send(base, _input, checkpoint, signal, times, status, stream, hooks) {
     const question = base.tool_choice === "none";
     const observe =
-      !!times.taskId && this.requireTools && !question && !base.inkOnly;
+      !!times.taskId &&
+      this.requireTools &&
+      !question &&
+      !base.inkOnly &&
+      !base.localOnly;
     const desktop = observe
       ? {
           ...desktopFunction,
@@ -464,7 +470,11 @@ class ChatTransport {
             role: "system",
             content:
               base.instructions +
-              formatPrompt(question || base.inkOnly, tools, base.allowInk) +
+              formatPrompt(
+                question || base.inkOnly || base.localOnly,
+                tools,
+                base.allowInk,
+              ) +
               rules,
           },
           ...history,

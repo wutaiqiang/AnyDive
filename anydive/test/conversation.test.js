@@ -761,3 +761,31 @@ test("reference selection inherits exact speaker and Goal provenance, not model-
   assert.equal(selected[1].goal.scope, "call:1:guest-b");
   assert.equal(selected[0].goal.goalId, 4);
 });
+
+test(
+  "memory cancellation settles a hung adapter locally and a late failure cannot clear the new memory job",
+  { timeout: 1500 },
+  async () => {
+    const { HarnessBus } = require("../app/harness/bus");
+    const bus = new HarnessBus();
+    const c = new Conversation({ harness: bus });
+    add(c, "retain this source");
+    const old = Promise.withResolvers();
+    const pending = c.maintain({ summarize: () => old.promise }, "fixture");
+    c.cancelBackground("preempted");
+    await pending;
+    assert.equal(bus.work.active.size, 0);
+    const next = Promise.withResolvers();
+    const fresh = c.maintain({ summarize: () => next.promise }, "fixture");
+    const job = c.background;
+    old.reject(Error("old provider response"));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(c.background, job);
+    assert.equal(bus.work.active.size, 1);
+    next.resolve({ text: "[]" });
+    await fresh;
+    assert.equal(bus.work.active.size, 0);
+    assert.equal(c.turns.length, 1);
+    c.clear();
+  },
+);

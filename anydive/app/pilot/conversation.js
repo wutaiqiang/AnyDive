@@ -492,11 +492,17 @@ class Conversation {
         token: null,
         signal: controller.signal,
       });
-      const reply = await wire.summarize(
-        model,
-        recent ? refs.instructions : instructions,
-        JSON.stringify(input),
-        work?.signal || controller.signal,
+      const signal = work?.signal || controller.signal;
+      // Release local ownership promptly even if an adapter ignores abort.
+      // A late provider result remains observed but cannot publish memory.
+      const reply = await require("../visual-lanes").abortable(
+        wire.summarize(
+          model,
+          recent ? refs.instructions : instructions,
+          JSON.stringify(input),
+          signal,
+        ),
+        signal,
       );
       if (
         this.background !== job ||

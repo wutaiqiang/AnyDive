@@ -451,32 +451,46 @@ async function requestGameMode(value = {}) {
         signal.throwIfAborted();
         const mode = gameMode;
         if (!mode?.endCurrent(context)) throw Error("Game target changed.");
-        const at = performance.now();
-        const sources = await desktopCapturer.getSources({
-          types: ["window"],
-          thumbnailSize: { width: 960, height: 720 },
-        });
-        signal.throwIfAborted();
-        if (mode !== gameMode || !mode.endCurrent(context))
-          throw Error("Game target changed.");
-        const image = sources.find(
-          (s) =>
-            s.id.split(":")[0] === "window" &&
-            s.id.split(":")[1] === String(context.target.id),
-        )?.thumbnail;
-        if (!image || image.isEmpty())
-          throw Error("Cannot capture selected game window.");
-        const bounds = require("./game-end-watch").cropRegion(
-          context.target,
-          context.region,
-          image.getSize(),
+        const frame = await captureBroker.frame(
+          {
+            key: JSON.stringify(["game-end", context.epoch, context.target.id]),
+            signal,
+            background: true,
+            reusable: false,
+            consumer: "game-end",
+            valid: () => mode === gameMode && mode.endCurrent(context),
+          },
+          async (current) => {
+            const at = performance.now();
+            const sources = await desktopCapturer.getSources({
+              types: ["window"],
+              thumbnailSize: { width: 960, height: 720 },
+            });
+            current.throwIfAborted();
+            if (mode !== gameMode || !mode.endCurrent(context))
+              throw Error("Game target changed.");
+            const image = sources.find(
+              (s) =>
+                s.id.split(":")[0] === "window" &&
+                s.id.split(":")[1] === String(context.target.id),
+            )?.thumbnail;
+            if (!image || image.isEmpty())
+              throw Error("Cannot capture selected game window.");
+            const bounds = require("./game-end-watch").cropRegion(
+              context.target,
+              context.region,
+              image.getSize(),
+            );
+            return {
+              images: [
+                "data:image/jpeg;base64," +
+                  image.crop(bounds).toJPEG(78).toString("base64"),
+              ],
+              meta: { frameTime: at },
+            };
+          },
         );
-        return {
-          url:
-            "data:image/jpeg;base64," +
-            image.crop(bounds).toJPEG(78).toString("base64"),
-          at,
-        };
+        return { url: frame.images[0], at: frame.meta.frameTime };
       },
       resourcesPath: process.resourcesPath,
       driver,
@@ -752,6 +766,30 @@ async function gameInput(input, voiceMetrics, speaker) {
     if (mode === gameMode && !mode.closed) status(tr(error.message));
   }
 }
+// Captured once at admission. Another speaker/source becoming globally
+// latest must neither revoke nor relabel an owner's accepted drawing.
+function screenInkToken(intent = harness.current, speaker) {
+  return Object.freeze({
+    revision: intent?.revision,
+    scope: intent?.scope || "desktop",
+    owner: speaker ? speaker.role === "owner" : ownerControls(),
+    display: displayRevision,
+    visual: callVisualEpoch,
+    screen: inkDisplayKey(),
+  });
+}
+function currentInkToken(token) {
+  return (
+    !!token &&
+    token.owner &&
+    (token.revision == null
+      ? !harness.intentCurrent(token.scope)
+      : harness.isCurrent(token.revision, token.scope)) &&
+    token.display === displayRevision &&
+    token.visual === callVisualEpoch &&
+    token.screen === inkDisplayKey()
+  );
+}
 function inkController() {
   return (screenInk ??= new ScreenInkWindow({
     createWindow: (bounds) => windowFor("ink", { focusable: false, ...bounds }),
@@ -764,7 +802,7 @@ function inkController() {
       require("./screen-ink").retentionSeconds(config.inkDuration) * 1000,
     diagnose: (value) => diagnose("ink", value),
     report: (result, token) => {
-      if (token && !harness.isCurrent(token)) return;
+      if (token && !currentInkToken(token)) return;
       status(
         tr(
           result === "drawn"
@@ -781,10 +819,15 @@ function inkController() {
     },
   }));
 }
-function applyScreenInk(request) {
+function applyScreenInk(
+  request,
+  token = screenInkToken(harness.current, speakerDirectory.owner()),
+) {
   try {
+    if (!currentInkToken(token))
+      throw new DOMException("Drawing superseded", "AbortError");
     if (request.action === "ask") {
-      void promptLetters(request).catch(() =>
+      void promptLetters(request, token).catch(() =>
         status(tr("Screen annotation could not be displayed.")),
       );
       return true;
@@ -793,7 +836,7 @@ function applyScreenInk(request) {
       request,
       mac ? require("./mac-speech").macSpeechPinyin : null,
     );
-    inkController().apply(prepared, harness.current?.revision);
+    inkController().apply(prepared, token);
     // Legacy decoration and stroke history have separate ownership. Never
     // clear the stroke layer as a side effect of clearing the old card.
     if (festive?.surface === "screen") clearFestive({ immediate: true });
@@ -817,7 +860,10 @@ function applyScreenInk(request) {
     return false;
   }
 }
-async function runInkSkill(input) {
+async function runInkSkill(
+  input,
+  token = screenInkToken(harness.current, speakerDirectory.owner()),
+) {
   const route = captionRoute();
   if (!route) {
     status("请先在设置中选择并保存模型，才能理解这条绘画请求。");
@@ -829,19 +875,13 @@ async function runInkSkill(input) {
   speechTurn.stop();
   const job = {
     controller: new AbortController(),
-    revision: harness.current?.revision,
-    display: displayRevision,
-    visual: callVisualEpoch,
+    token,
   };
   inkPlanning = job;
-  job.screen = inkDisplayKey();
   const current = () =>
     inkPlanning === job &&
     !job.controller.signal.aborted &&
-    harness.isCurrent(job.revision) &&
-    job.display === displayRevision &&
-    job.visual === callVisualEpoch &&
-    job.screen === inkDisplayKey();
+    currentInkToken(job.token);
   const began = performance.now();
   busy = true;
   ui("busy", true);
@@ -871,7 +911,7 @@ async function runInkSkill(input) {
         exchanges.push({ question: result.question.question, answer });
         continue;
       }
-      if (!applyScreenInk(result.drawing))
+      if (!applyScreenInk(result.drawing, job.token))
         throw Error("Screen annotation could not be displayed.");
       diagnose("ink", {
         stage: "model",
@@ -896,8 +936,7 @@ async function runInkSkill(input) {
     }
   }
 }
-async function promptLetters(request) {
-  const token = harness.current?.revision;
+async function promptLetters(request, token) {
   const reply = await askArtQuestion(
     tr(
       request.pinyin
@@ -905,7 +944,7 @@ async function promptLetters(request) {
         : "What should I write? Chinese and English are supported, up to 32 characters. Please confirm the exact spelling.",
     ),
   );
-  if (reply === null || !harness.isCurrent(token)) return;
+  if (reply === null || !currentInkToken(token)) return;
   const explicit = inkCommand(reply);
   let letters =
     explicit?.action === "art" && explicit.kind === "letters" ? explicit : null;
@@ -944,10 +983,14 @@ async function promptLetters(request) {
     );
     return;
   }
-  applyScreenInk({ ...request, ...letters });
+  applyScreenInk({ ...request, ...letters }, token);
 }
-function clearDrawing(surface = "auto") {
-  if (surface !== "call") applyScreenInk({ action: "clear" });
+function clearDrawing(
+  surface = "auto",
+  token = screenInkToken(harness.current, speakerDirectory.owner()),
+) {
+  if (!currentInkToken(token)) return;
+  if (surface !== "call") applyScreenInk({ action: "clear" }, token);
   if (surface === "auto" || festive?.surface === surface)
     clearFestive({ immediate: true });
 }
@@ -962,9 +1005,11 @@ function clearLocationHint() {
 }
 async function locateHint(request) {
   clearLocationHint();
+  const intent = harness.current;
   const job = {
     controller: new AbortController(),
-    revision: harness.current?.revision,
+    revision: intent?.revision,
+    scope: intent?.scope,
     visual: callVisualEpoch,
     display: displayRevision,
   };
@@ -973,7 +1018,7 @@ async function locateHint(request) {
   const current = () =>
     locationHint === job &&
     !job.controller.signal.aborted &&
-    harness.isCurrent(job.revision) &&
+    harness.isCurrent(job.revision, job.scope) &&
     job.visual === callVisualEpoch &&
     job.display === displayRevision;
   const sameDisplay = () => {
@@ -1004,11 +1049,33 @@ async function locateHint(request) {
     source ||= callMode && cameraOn && !callAssist ? "camera" : "screen";
     const route = captionRoute();
     if (!route) throw Error("Choose a vision model before locating an object.");
-    const signal = AbortSignal.any([
-      job.controller.signal,
-      harness.signal(),
-      AbortSignal.timeout(4000),
-    ]);
+    job.work = harness.beginWork({
+      kind: "observer",
+      token: null,
+      sources: source === "camera" ? ["camera", "call"] : ["screen"],
+      signal: AbortSignal.any([
+        job.controller.signal,
+        intent?.controller.signal,
+        AbortSignal.timeout(4000),
+      ]),
+    });
+    const signal = job.work.signal;
+    const grabScreen = () =>
+      captureBroker.frame(
+        {
+          key: "location:" + job.screenKey,
+          signal,
+          reusable: false,
+          valid: () =>
+            current() &&
+            sameDisplay() &&
+            (!mac || permissionState().screen === "ready"),
+        },
+        (current) => {
+          capture.fence();
+          return capture.frame(null, current);
+        },
+      );
     let image, bounds, frameTime;
     if (source === "camera") {
       if (!callMode || !cameraOn)
@@ -1040,7 +1107,7 @@ async function locateHint(request) {
         display.bounds,
         display.scaleFactor,
       ]);
-      const frame = await capture.frame(null, signal);
+      const frame = await grabScreen();
       image = frame.images[0];
       bounds = { ...capture.display.bounds };
       frameTime = frame.meta.frameTime;
@@ -1063,8 +1130,7 @@ async function locateHint(request) {
       return;
     }
     if (source === "screen") {
-      capture.fence();
-      const fresh = await capture.frame(null, signal);
+      const fresh = await grabScreen();
       if (!current() || signal.aborted) return;
       // Moving the panel to another display during this await need not
       // emit display-metrics-changed. Recheck the actual display at commit.
@@ -1128,6 +1194,7 @@ async function locateHint(request) {
       status(tr("Location failed. No box was drawn."));
     }
   } finally {
+    job.work?.close();
     capture?.stop();
     if (locationHint === job && !job.timer) clearLocationHint();
   }
@@ -1429,7 +1496,15 @@ const browserReference = new (require("./browser-reference").BrowserReference)({
 });
 let webWarmTimer = null,
   webWarmAt = 0,
+  webWarmWork = null,
   webTab = null;
+function webContext() {
+  return JSON.stringify([
+    targetBundlePath(),
+    displayRevision,
+    harness.work.sources.screen,
+  ]);
+}
 function targetBundlePath() {
   if (!mac) return "";
   const active = driver.active?.();
@@ -1499,44 +1574,69 @@ function prewarmWebUrl(value) {
   });
 }
 function scheduleWebPrewarm() {
-  if (!mac || webWarmTimer) return;
+  if (!mac || webWarmTimer || webWarmWork?.current()) return;
   const now = Date.now();
   if (now - webWarmAt < 1200) return;
   webWarmTimer = setTimeout(async () => {
     webWarmTimer = null;
     webWarmAt = Date.now();
     const bundlePath = targetBundlePath();
-    if (!browserFor("", bundlePath)) return;
-    const tab = await readActiveTab({ bundlePath });
-    if (!tab) {
+    if (!browserFor("", bundlePath)) {
       webTab = null;
       return;
     }
-    webTab = { bundlePath, url: tab.url };
-    if (webDigest.get(tab.url, { maxAge: 25000 })) return;
-    const started = performance.now();
-    const page = await webDigest.prefetch(tab.url);
-    diagnose("web", {
-      stage: "web",
-      state: page ? "ready" : "missing",
-      durationMs: Math.round(performance.now() - started),
-      webChars: page?.text?.length || 0,
-    });
+    const context = webContext();
+    let work;
+    const valid = () => work?.current() && webContext() === context;
+    try {
+      work = webWarmWork = harness.beginWork({
+        kind: "observer",
+        token: null,
+        sources: ["screen"],
+        signal: AbortSignal.timeout(4000),
+      });
+      const tab = await require("./visual-lanes").abortable(
+        readActiveTab({ bundlePath }),
+        work.signal,
+      );
+      if (!valid()) return;
+      const url = normalizeWebUrl(tab?.url);
+      if (!url) {
+        webTab = null;
+        return;
+      }
+      webTab = { bundlePath, context, url, at: Date.now() };
+      if (webDigest.get(url, { maxAge: 25000 })) return;
+      const started = performance.now();
+      const page = await webDigest.prefetch(url, { signal: work.signal });
+      if (!valid()) return;
+      diagnose("web", {
+        stage: "web",
+        state: page ? "ready" : "missing",
+        durationMs: Math.round(performance.now() - started),
+        webChars: page?.text?.length || 0,
+      });
+    } catch {
+      if (valid()) webTab = null;
+    } finally {
+      work?.close();
+      if (webWarmWork === work) webWarmWork = null;
+    }
   }, 40);
   webWarmTimer.unref?.();
 }
 function currentWebPage() {
-  if (!mac) return null;
-  const bundlePath = targetBundlePath();
-  if (!browserFor("", bundlePath)) return null;
-  // Only return a page that belongs to the active tab we last observed.
-  // After an app switch the cached latest page could belong to another
-  // browser or tab; treating it as current misleads the planner.
-  if (webTab) {
-    if (webTab.bundlePath !== bundlePath) return null;
-    return webDigest.get(webTab.url, { maxAge: 60000 });
-  }
-  return webDigest.latest({ maxAge: 60000 });
+  if (
+    !mac ||
+    !webTab ||
+    webTab.context !== webContext() ||
+    Date.now() - webTab.at > 2500 ||
+    Date.now() < webTab.at
+  )
+    return null;
+  // No generic latest-page fallback. URL-bound memory is evidence only after
+  // this browser/tab was actually observed in the current source generation.
+  return webDigest.get(webTab.url, { maxAge: 60000 });
 }
 function semanticAccess() {
   return (semanticAccessInstance ??= mac ? platformAccess() : null);
@@ -1563,40 +1663,81 @@ function screenSummary(controls, words) {
     .join(" ")
     .slice(0, 1200);
 }
-async function analyzeScreen(image, { signal } = {}) {
-  let controls = [];
-  if (mac) {
-    try {
-      const snapshot = await semanticAccess()?.snapshot({ signal });
-      if (snapshot) {
-        controls = require("./controls/map")
-          .controlMap(snapshot, primary().bounds)
-          .slice(0, 48)
-          .map(({ role, name, x, y }) => [role, name, x, y]);
-      }
-    } catch {}
-  }
-  // AX labels already carry the active window's semantic control names
-  // (including Chinese). Only pay for pixel OCR when the AX tree is empty.
-  let words = null,
-    width,
-    height;
-  if (!controls.length) {
-    const result = await require("./pointing").readWords(image, signal);
-    if (result) {
-      words = result.words;
-      width = result.width;
-      height = result.height;
-    }
-  }
-  return {
-    controls,
-    words,
-    width,
-    height,
-    app: activeAppName(),
-    summary: screenSummary(controls, words),
+async function analyzeScreen(image, description = {}, options = {}) {
+  const work = harness.beginWork({
+    kind: "observer",
+    token: null,
+    sources: ["screen"],
+    signal: options.signal || description.signal,
+  });
+  const signal = work.signal;
+  const revision = displayRevision;
+  const app = description.app || activeAppName();
+  // AX uses desktop DIP coordinates; the screenshot may be on an external
+  // display (including negative origins), not the system's primary display.
+  const bounds =
+    description.displayBounds ||
+    sharedCapture().display?.bounds ||
+    primary().bounds;
+  const selected = sharedCapture().display;
+  const displayId = description.displayId ?? selected?.id;
+  const scaleFactor = description.scaleFactor ?? selected?.scaleFactor;
+  const check = () => {
+    work.check();
+    const current = sharedCapture().display;
+    if (
+      revision !== displayRevision ||
+      app !== activeAppName() ||
+      (displayId != null &&
+        (current?.id !== displayId ||
+          JSON.stringify(current.bounds) !== JSON.stringify(bounds) ||
+          current.scaleFactor !== scaleFactor))
+    )
+      throw new DOMException("Screen analysis context changed.", "AbortError");
   };
+  try {
+    check();
+    let controls = [];
+    if (mac) {
+      try {
+        const snapshot = await require("./visual-lanes").abortable(
+          semanticAccess()?.snapshot({ signal }),
+          signal,
+        );
+        check();
+        if (snapshot) {
+          controls = require("./controls/map")
+            .controlMap(snapshot, bounds)
+            .slice(0, 48)
+            .map(({ role, name, x, y }) => [role, name, x, y]);
+        }
+      } catch (error) {
+        check();
+      }
+    }
+    // AX names include Chinese; OCR is only a fallback, never an extra
+    // mandatory model/CPU hop in front of the owner request.
+    let words = null,
+      width,
+      height;
+    if (!controls.length) {
+      const result = await require("./visual-lanes").abortable(
+        require("./pointing").readWords(image, signal),
+        signal,
+      );
+      check();
+      if (result) ({ words, width, height } = result);
+    }
+    return {
+      controls,
+      words,
+      width,
+      height,
+      summary: screenSummary(controls, words),
+    };
+  } finally {
+    work.close();
+  }
 }
 const ui = (name, data) =>
   bar && !bar.isDestroyed() && bar.webContents.send("ui", name, data);
@@ -2128,6 +2269,8 @@ function desktopCaptureKey() {
   return JSON.stringify([
     displayRevision,
     sharedCapture().display?.id,
+    sharedCapture().display?.bounds,
+    sharedCapture().display?.scaleFactor,
     activeAppName(),
   ]);
 }
@@ -2269,7 +2412,13 @@ function clearFestive({ immediate = false } = {}) {
   }
   ui("festive", null);
 }
-function showFestive(shape, surface = "auto", text = "") {
+function showFestive(
+  shape,
+  surface = "auto",
+  text = "",
+  token = screenInkToken(harness.current, speakerDirectory.owner()),
+) {
+  if (!currentInkToken(token)) return false;
   if (!["tree", "heart", "text"].includes(shape)) return false;
   const content = shape === "text" ? normalizeArtText(text) : "";
   if (shape === "text" && !content) return false;
@@ -2283,11 +2432,14 @@ function showFestive(shape, surface = "auto", text = "") {
   if (ink) {
     // Validate the replacement before removing old decorative state.
     if (
-      !applyScreenInk({
-        action: "art",
-        kind: shape === "text" ? "letters" : shape,
-        text: content,
-      })
+      !applyScreenInk(
+        {
+          action: "art",
+          kind: shape === "text" ? "letters" : shape,
+          text: content,
+        },
+        token,
+      )
     )
       return false;
     return true;
@@ -2457,26 +2609,36 @@ async function askArtQuestion(question, options = [], signal) {
     namePromptActive = Math.max(0, namePromptActive - 1);
   }
 }
-async function confirmNameDraw(surface, name) {
+async function confirmNameDraw(surface, name, token) {
   const confirm = await askArtQuestion(
     tr("I heard the name “{name}”. Start drawing?", { name }),
     [tr("Yes, draw it"), tr("Start over"), tr("Cancel")],
   );
-  if (confirm === null || nameChoice(confirm) === "cancel") return false;
+  if (
+    confirm === null ||
+    !currentInkToken(token) ||
+    nameChoice(confirm) === "cancel"
+  )
+    return false;
   const choice = nameChoice(confirm);
-  if (choice === "retry") return collectNameByCharacter(surface);
+  if (choice === "retry") return collectNameByCharacter(surface, token);
   if (choice === "confirm" || cleanName(confirm, { max: 16 }) === name) {
-    showFestive("text", surface, name);
+    showFestive("text", surface, name, token);
     return true;
   }
   return false;
 }
-async function collectNameByCharacter(surface) {
+async function collectNameByCharacter(surface, token) {
   const countReply = await askArtQuestion(
     tr("How many characters are in the name?"),
     ["1", "2", "3", "4"],
   );
-  if (countReply === null || nameChoice(countReply) === "cancel") return false;
+  if (
+    countReply === null ||
+    !currentInkToken(token) ||
+    nameChoice(countReply) === "cancel"
+  )
+    return false;
   let count = nameCount(countReply);
   if (!count) {
     const direct = cleanName(countReply, { max: 16 });
@@ -2485,7 +2647,7 @@ async function collectNameByCharacter(surface) {
       nameChoice(countReply) === "" &&
       !/^(?:开始|画|名字|确定|可以|好的?|不知道|不确定)/u.test(direct)
     )
-      return confirmNameDraw(surface, direct);
+      return confirmNameDraw(surface, direct, token);
   }
   if (count < 1 || count > 12) count = 0;
   const chars = [];
@@ -2500,7 +2662,7 @@ async function collectNameByCharacter(surface) {
         ),
         [tr("Start drawing"), tr("Cancel")],
       );
-      if (reply === null) return false;
+      if (reply === null || !currentInkToken(token)) return false;
       const choice = nameChoice(reply);
       if (choice === "cancel") return false;
       if (choice === "confirm") {
@@ -2525,13 +2687,19 @@ async function collectNameByCharacter(surface) {
     if (!added) return false;
   }
   if (!chars.length) return false;
-  return confirmNameDraw(surface, chars.join(""));
+  return confirmNameDraw(surface, chars.join(""), token);
 }
-async function promptNameArt(surface, { charByChar = false } = {}) {
+async function promptNameArt(
+  surface,
+  {
+    charByChar = false,
+    token = screenInkToken(harness.current, speakerDirectory.owner()),
+  } = {},
+) {
   if (nameRun) return nameRun;
   nameRun = (async () => {
     try {
-      if (charByChar) return await collectNameByCharacter(surface);
+      if (charByChar) return await collectNameByCharacter(surface, token);
       let candidate = "";
       for (let attempt = 0; attempt < 3; attempt++) {
         const reply = candidate
@@ -2551,13 +2719,13 @@ async function promptNameArt(surface, { charByChar = false } = {}) {
               ),
               [tr("Ask one character at a time"), tr("Cancel")],
             );
-        if (reply === null) return false;
+        if (reply === null || !currentInkToken(token)) return false;
         const choice = nameChoice(reply);
         if (choice === "cancel") return false;
         if (choice === "char-by-char")
-          return await collectNameByCharacter(surface);
+          return await collectNameByCharacter(surface, token);
         if (candidate && choice === "confirm") {
-          showFestive("text", surface, candidate);
+          showFestive("text", surface, candidate, token);
           return true;
         }
         if (candidate && choice === "retry") {
@@ -2580,7 +2748,7 @@ async function promptNameArt(surface, { charByChar = false } = {}) {
           candidate = characterFromReply(reply);
           continue;
         }
-        return await collectNameByCharacter(surface);
+        return await collectNameByCharacter(surface, token);
       }
       return false;
     } catch (error) {
@@ -2663,19 +2831,23 @@ function screenSemanticReader() {
       !(callMode && !callAssist) &&
       permissionState().screen === "ready",
     grab: async (signal) => {
+      const capture = sharedCapture();
+      if (!capture.display) capture.select(config.pilot?.display || 1);
       const revision = displayRevision,
-        app = activeAppName();
+        app = activeAppName(),
+        key = desktopCaptureKey();
       const frame = await sharedScreenFrame(null, signal, undefined, true);
       if (
         !frame?.images?.[0] ||
         signal?.aborted ||
         revision !== displayRevision ||
-        app !== activeAppName()
+        app !== activeAppName() ||
+        key !== desktopCaptureKey()
       )
         return null;
       return {
         frame,
-        context: { revision, app },
+        context: { revision, app, key },
         image: frame.images[0],
         description: { ...frame.meta, app },
       };
@@ -2821,8 +2993,10 @@ function captionError(error) {
 }
 // Voice or text commands for live caption translation run before the model so
 // the request is executed instead of answered in prose.
-async function captionAction(command) {
-  if (command.action === "page") return pageTranslateAction(command);
+async function captionAction(command, options = {}) {
+  options.signal?.throwIfAborted();
+  if (command.action === "page") return pageTranslateAction(command, options);
+  pageTranslation.cancel();
   if (command.action === "stop") {
     if (captions) stopCaptions();
     else {
@@ -2854,80 +3028,130 @@ async function captionAction(command) {
 // snapshot when available and falls back to a single screenshot, so a
 // "translate this page" request produces a finite result instead of leaving a
 // live caption loop running over the page.
-async function pageSnapshot() {
-  if (!mac) return null;
-  let url = "";
+const pageTranslation = new (require("./page-translation").PageTranslation)({
+  harness,
+  snapshot: pageSnapshot,
+  frame: pageFrame,
+  translatePage,
+  translateImage: translateCaption,
+});
+async function pageUrl(signal, source) {
+  if (!mac || !browserFor("", source.bundlePath)) return "";
+  const tab = await require("./visual-lanes").abortable(
+    readActiveTab({ bundlePath: source.bundlePath }),
+    signal,
+  );
+  return normalizeWebUrl(tab?.url) || "";
+}
+async function pageSnapshot(signal, source) {
   try {
-    const bundlePath = targetBundlePath();
-    if (browserFor("", bundlePath)) {
-      const tab = await readActiveTab({ bundlePath });
-      if (tab?.url) url = normalizeWebUrl(tab.url) || "";
-    }
-  } catch {}
-  if (!url) return null;
-  const cached = webDigest.get(url, { maxAge: 60000 });
-  if (cached?.text) return cached;
-  try {
-    const page = await webDigest.prefetch(url, { maxAge: 60000 });
+    source.url = await pageUrl(signal, source);
+    signal.throwIfAborted();
+    if (!source.url) return null;
+    const cached = webDigest.get(source.url, { maxAge: 60000 });
+    if (cached?.text) return cached;
+    const page = await webDigest.prefetch(source.url, {
+      maxAge: 60000,
+      signal,
+    });
+    signal.throwIfAborted();
     return page?.text ? page : null;
-  } catch {
+  } catch (error) {
+    signal.throwIfAborted();
     return null;
   }
 }
-async function pageFrame() {
+async function pageFrame(signal, source) {
   const capture = sharedCapture();
-  if (!capture.display) capture.select(1);
-  capture.fence();
-  const shot = await capture.image(null, AbortSignal.timeout(15000));
-  const image = nativeImage.createFromDataURL(shot.url);
+  const frame = await captureBroker.frame(
+    { key: source.key, signal, reusable: false, valid: source.valid },
+    async (current) => {
+      capture.fence();
+      const shot = await capture.image(null, current);
+      return { images: [shot.url] };
+    },
+  );
+  const image = nativeImage.createFromDataURL(frame.images[0]);
   if (image.isEmpty()) return null;
   const scaled =
     image.getSize().width > 1200 ? image.resize({ width: 1200 }) : image;
   return "data:image/jpeg;base64," + scaled.toJPEG(80).toString("base64");
 }
-async function pageTranslateAction(command = {}) {
+async function pageTranslateAction(command = {}, options = {}) {
+  options.signal?.throwIfAborted();
   if (captions) stopCaptions();
   const route = captionRoute();
   if (!route) {
     status(tr("Choose a model in Settings to translate captions."));
     return false;
   }
+  if (mac && permissionState().screen !== "ready") {
+    status(tr("Allow screen recording for AnyDive in System Settings."));
+    return false;
+  }
+  const capture = sharedCapture();
+  try {
+    if (!capture.display) capture.select(config.pilot?.display || 1);
+  } catch (error) {
+    diagnose("caption", {
+      stage: "captions",
+      state: "failed",
+      ...require("./diagnostics").errorFields(error),
+    });
+    status(tr("Page translation failed. Check the model key and connection."));
+    return false;
+  }
+  const source = { key: desktopCaptureKey(), bundlePath: targetBundlePath() };
+  const requestEpoch = epoch;
+  const signal = AbortSignal.any(
+    [options.signal, AbortSignal.timeout(30000)].filter(Boolean),
+  );
+  source.valid = () =>
+    epoch === requestEpoch &&
+    desktopCaptureKey() === source.key &&
+    targetBundlePath() === source.bundlePath &&
+    (!mac || permissionState().screen === "ready");
   const requested =
     command.target || captionLastCode || captionLanguage(config, locale);
   captionLastCode = requested;
   if (command.speak) setSpeakReplies(true, "caption-control");
   const target = languageName(requested);
   status(tr("Translating the page…"));
+  const pending = pageTranslation.run(route, {
+    signal,
+    token: options.token,
+    source,
+    valid: source.valid,
+    target,
+    // A manual tab change need not change foreground app or display revision.
+    // Confirm the original URL before publishing, never fetch the new page.
+    validate: async (current) =>
+      !source.url || source.url === (await pageUrl(current, source)),
+  });
+  const revision = pageTranslation.revision;
+  const owned = () =>
+    revision === pageTranslation.revision &&
+    !options.signal?.aborted &&
+    source.valid();
+  const current = () => owned() && !signal.aborted;
   try {
-    const page = await pageSnapshot();
-    let source = "";
-    let translation = "";
-    if (page) {
-      const reply = await translatePage(route, page, { target });
-      source = reply.source || page.title || "";
-      translation = reply.translation;
-    }
-    if (!translation) {
-      const image = await pageFrame();
-      if (!image) throw Error(tr("No page text to translate."));
-      const reply = await translateCaption(route, image, { target });
-      source = reply.source || "";
-      translation = reply.translation;
-    }
-    if (!translation) throw Error(tr("No page text to translate."));
-    ui("translation", { source, translation });
+    const { source: text, translation } = await pending;
+    if (!current()) return false;
+    ui("translation", { source: text, translation });
     diagnose("caption", {
       stage: "captions",
       state: "completed",
       target: requested,
-      sourceChars: source.length,
+      sourceChars: text.length,
       translationChars: translation.length,
     });
     if (config.speakReplies)
-      captionSpeechQueue().push(translation, { key: source || translation });
+      captionSpeechQueue().push(translation, { key: text || translation });
     status(tr("Page translated."));
     return true;
   } catch (error) {
+    // Replacement/cancellation is normal scheduling, not a Key/network error.
+    if (!owned() || error?.name === "AbortError") return false;
     diagnose("caption", {
       stage: "captions",
       state: "failed",
@@ -3000,6 +3224,7 @@ async function startCaptions(targetOverride) {
   return true;
 }
 function stopCaptions() {
+  pageTranslation.cancel();
   if (!captions) {
     captionOverlay(null);
     if (!voice) stopSystemAudio();
@@ -4769,6 +4994,7 @@ function watchEscape() {
     });
 }
 function cancel() {
+  pageTranslation.cancel();
   replyCaptionStream?.cancel();
   replyCaption?.clear();
   cancelInkPlanning();
@@ -5992,6 +6218,17 @@ function visualRoute() {
     )
     .digest("hex");
 }
+function currentScreenDigest(digest) {
+  const display = sharedCapture().display;
+  return (
+    digest.app === activeAppName() &&
+    (!digest.displayId || digest.displayId === display?.id) &&
+    (!digest.displayBounds ||
+      JSON.stringify(digest.displayBounds) ===
+        JSON.stringify(display?.bounds)) &&
+    (digest.scaleFactor == null || digest.scaleFactor === display?.scaleFactor)
+  );
+}
 function pilotEnvironment(prepare) {
   const desktopContext = () =>
     !activeGame() && ownerControls() && (!callMode || callAssist);
@@ -6041,14 +6278,39 @@ function pilotEnvironment(prepare) {
                 beforeSnapshot: prepareScreenSnapshot,
               })
           : null;
+      const assist = callAssist;
+      const revision = displayRevision;
+      const current = AbortSignal.any(
+        [signal, AbortSignal.timeout(options.timeoutMs ?? 650)].filter(Boolean),
+      );
       try {
         if (reference) reference.select(config.pilot?.display || 1);
         else if (lane === "screen" && !visualLanes.display("screen"))
           visualLanes.select("screen", config.pilot?.display || 1);
-        return await visualLanes.frame(lane, null, signal, undefined, {
-          timeoutMs: options.timeoutMs ?? 650,
-          ...(reference && { source: reference }),
-        });
+        const grab = (signal) =>
+          visualLanes.frame(lane, null, signal, undefined, {
+            timeoutMs: options.timeoutMs ?? 650,
+            ...(reference && { source: reference }),
+          });
+        if (lane === "camera") return await grab(current);
+        return await captureBroker.frame(
+          {
+            key: JSON.stringify([
+              "call-reference",
+              revision,
+              assist,
+              reference?.display?.id || visualLanes.display("screen")?.id,
+            ]),
+            signal: current,
+            reusable: false,
+            valid: () =>
+              callMode &&
+              callAssist === assist &&
+              displayRevision === revision &&
+              (!mac || permissionState().screen === "ready"),
+          },
+          grab,
+        );
       } catch {
         return null;
       } finally {
@@ -6077,7 +6339,7 @@ function pilotEnvironment(prepare) {
     localPreselect: (text) => {
       if (!desktopContext()) return null;
       const digest = screenDigest.get();
-      if (!digest?.analyzed) return null;
+      if (!digest?.analyzed || !currentScreenDigest(digest)) return null;
       return require("./harness/screen-fast-path").preselectTarget(
         text,
         digest.controls,
@@ -6089,7 +6351,8 @@ function pilotEnvironment(prepare) {
           if (!desktopContext()) return null;
           const sample = screenSemantic?.latestFrame();
           return sample?.context?.revision === displayRevision &&
-            sample.context.app === activeAppName()
+            sample.context.app === activeAppName() &&
+            sample.context.key === desktopCaptureKey()
             ? sample
             : null;
         },
@@ -6136,11 +6399,12 @@ function pilotEnvironment(prepare) {
       (!mac || permissionState().screen === "ready"),
     screenInkState: () =>
       screenInk?.snapshot() || { revision: 0, drawing: false, pieces: [] },
-    screenInk(request, signal) {
+    screenInkToken,
+    screenInk(request, signal, token) {
       signal?.throwIfAborted();
-      if (!ownerControls())
-        throw Error("Guests can chat but cannot change screen drawings.");
-      if (!applyScreenInk(request))
+      if (!currentInkToken(token))
+        throw new DOMException("Drawing superseded", "AbortError");
+      if (!applyScreenInk(request, token))
         throw Error("Screen annotation could not be displayed.");
       return tr(
         request.action === "clear"
@@ -6150,7 +6414,8 @@ function pilotEnvironment(prepare) {
             : "Drawing on screen, one stroke at a time…",
       );
     },
-    async assistantControl(control) {
+    async assistantControl(control, signal) {
+      signal?.throwIfAborted();
       if (!ownerControls())
         throw Error("Guests can chat but cannot change assistant settings.");
       if (control.action === "reply_voice") {
@@ -6159,14 +6424,18 @@ function pilotEnvironment(prepare) {
       }
       if (control.action === "live_translation") {
         if (!control.enabled) {
-          await captionAction({ action: "stop", target: "" });
+          await captionAction({ action: "stop", target: "" }, { signal });
           return tr("Live caption translation is off.");
         }
-        const ok = await captionAction({
-          action: "start",
-          target: control.target || "",
-          speak: control.speak === true,
-        });
+        const ok = await captionAction(
+          {
+            action: "start",
+            target: control.target || "",
+            speak: control.speak === true,
+          },
+          { signal },
+        );
+        signal?.throwIfAborted();
         if (!ok)
           throw Error(
             tr(
@@ -6366,23 +6635,12 @@ function connect(preparedKey) {
     allowScreenInk: () => ownerControls(),
     screenInkState: () =>
       screenInk?.snapshot() || { revision: 0, drawing: false, pieces: [] },
-    screenInkToken: () => ({
-      revision: harness.current?.revision,
-      display: displayRevision,
-      visual: callVisualEpoch,
-      screen: inkDisplayKey(),
-    }),
+    screenInkToken,
     screenInk(request, signal, token) {
       signal?.throwIfAborted();
-      if (
-        !ownerControls() ||
-        !harness.isCurrent(token?.revision) ||
-        token.display !== displayRevision ||
-        token.visual !== callVisualEpoch ||
-        token.screen !== inkDisplayKey()
-      )
+      if (!currentInkToken(token))
         throw new DOMException("Drawing superseded", "AbortError");
-      if (!applyScreenInk(request))
+      if (!applyScreenInk(request, token))
         throw Error("Screen annotation could not be displayed.");
       return tr(
         request.action === "clear"
@@ -8312,6 +8570,14 @@ async function submit(input, voiceMetrics, speaker) {
   )
     return;
   if (!guest) {
+    // ASR has already filtered feedback; typed local commands need the same
+    // output cancellation as model-backed commands (without disabling TTS).
+    if (!filler(input)) {
+      clearCaptionSpeech();
+      cancelReplyStream();
+      speechTurn.stop();
+    }
+    pageTranslation.cancel();
     clearLocationHint();
     cancelInkPlanning();
   }
@@ -8494,7 +8760,7 @@ async function submit(input, voiceMetrics, speaker) {
   }
   // A new spoken sentence is not an implicit eraser. Already accepted overlay
   // strokes keep playing; explicit clear/undo/stop/new drawing own that layer.
-  harness.intent(input, {
+  const intent = harness.intent(input, {
     source: voiceMetrics ? "voice" : "text",
     scope:
       live?.pilot?.goalScope?.({
@@ -8502,18 +8768,31 @@ async function submit(input, voiceMetrics, speaker) {
         speakerId: who.id || "owner",
       }) || "desktop",
   });
+  // Ordinary text/settings input must not acquire a display dependency merely
+  // because the application also supports drawing.
+  const inkAdmission =
+    ink || art || drawingSkill ? screenInkToken(intent, who) : null;
   if (ink) {
-    applyScreenInk(ink);
+    if (busy || live?.pilot?.run) {
+      live?.interrupt();
+      finish("");
+    }
+    applyScreenInk(ink, inkAdmission);
     return;
   }
-  if (drawingSkill) return runInkSkill(input);
+  if (drawingSkill) return runInkSkill(input, inkAdmission);
   if (art) {
-    if (art.action === "clear") clearDrawing(art.surface);
+    if (busy || live?.pilot?.run) {
+      live?.interrupt();
+      finish("");
+    }
+    if (art.action === "clear") clearDrawing(art.surface, inkAdmission);
     else if (art.action === "ask")
       void promptNameArt(art.surface, {
+        token: inkAdmission,
         charByChar: art.mode === "char-by-char",
       });
-    else showFestive(art.shape, art.surface, art.text);
+    else showFestive(art.shape, art.surface, art.text, inkAdmission);
     diagnose("art", {
       action: art.action,
       shape: art.shape || "",
@@ -8527,6 +8806,7 @@ async function submit(input, voiceMetrics, speaker) {
   }
   if (locating) {
     live?.interrupt();
+    if (busy) finish("");
     cancelReplyStream();
     speechTurn.stop();
     void locateHint(locating);
@@ -8534,6 +8814,10 @@ async function submit(input, voiceMetrics, speaker) {
   }
   const spoken = !guest && speechCommand(input);
   if (spoken) {
+    if (busy || live?.pilot?.run) {
+      live?.interrupt();
+      finish("");
+    }
     setSpeakReplies(spoken === "on", "voice-command");
     status(tr(spoken === "on" ? "Spoken replies on" : "Spoken replies off"));
     return;
@@ -8545,18 +8829,11 @@ async function submit(input, voiceMetrics, speaker) {
       media: mediaPlaying(),
     });
   if (caption) {
-    // A planner task asked to control translation would otherwise finish
-    // asynchronously after the user stops it and turn captions back on.
-    if (
-      caption.action === "stop" &&
-      live &&
-      (busy || live.pilot?.run) &&
-      /翻译|字幕|translate|caption/i.test(live.pilot.goal || "")
-    ) {
-      live.interrupt({ preserveSpeech: true });
-      finish(tr("Live caption translation is off."));
+    if (busy || live?.pilot?.run) {
+      live?.interrupt();
+      finish("");
     }
-    await captionAction(caption);
+    await captionAction(caption, { signal: intent.controller.signal });
     return;
   }
   if ((windows || debugModel) && !live?.pilot?.pending && !suspended?.pending) {
@@ -9275,6 +9552,9 @@ else
         ensureSystemSpeech();
       }
       displayRevision++;
+      captureBroker.clear();
+      screenDigest.reset();
+      screenSemantic?.cancelRefresh();
       screenInk?.clear();
       guard.takeFrame(); // Never reuse an image cached under the previous layout.
       if (presentation) presentation.place();

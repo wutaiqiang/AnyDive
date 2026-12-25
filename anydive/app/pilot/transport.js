@@ -242,7 +242,7 @@ class Transport {
         prompt_cache_key: this.cacheKey,
       }),
       tools: [
-        ...(!base.inkOnly
+        ...(!base.inkOnly && !base.localOnly
           ? [
               this.wrapped
                 ? { type: "function", ...desktopFunction }
@@ -254,7 +254,7 @@ class Transport {
         ...(base.allowInk
           ? [{ type: "function", ...require("../screen-ink-tool").tool }]
           : []),
-        ...(base.allowQuestions && !base.inkOnly
+        ...(base.allowQuestions && !base.inkOnly && !base.localOnly
           ? [{ type: "function", ...questions.tool, strict: true }]
           : []),
         ...(base.allowAssistant && !base.inkOnly
@@ -266,6 +266,7 @@ class Transport {
     delete options.allowAssistant;
     delete options.allowInk;
     delete options.inkOnly;
+    delete options.localOnly;
     if (base.tool_choice === "none") {
       delete options.tools;
       delete options.parallel_tool_calls;

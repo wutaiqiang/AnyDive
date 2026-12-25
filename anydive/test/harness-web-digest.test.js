@@ -74,3 +74,89 @@ test("web digest ignores invalid URLs and backs off failed fetches", async () =>
   assert.equal(await digest.prefetch("https://example.com/a"), null);
   assert.equal(calls, 2);
 });
+
+test("reset fences old prewarm from repopulating page memory or overwriting a new fetch", async () => {
+  const old = Promise.withResolvers(),
+    fresh = Promise.withResolvers();
+  let count = 0;
+  const signals = [];
+  const digest = new WebDigest({
+    fetchHtml: (_, { signal }) => {
+      signals.push(signal);
+      return ++count === 1 ? old.promise : fresh.promise;
+    },
+  });
+  const before = digest.prefetch("https://example.com/a");
+  digest.reset();
+  const after = digest.prefetch("https://example.com/a");
+  fresh.resolve("<title>New</title><p>new page</p>");
+  assert.equal((await after).title, "New");
+  old.resolve("<title>Old</title><p>old page</p>");
+  assert.equal(await before, null);
+  assert.equal(digest.get("https://example.com/a").title, "New");
+  assert(signals[0].aborted);
+});
+
+test("a cancelled borrower does not stop a shared page prewarm", async () => {
+  const late = Promise.withResolvers(),
+    a = new AbortController(),
+    b = new AbortController();
+  let shared;
+  const digest = new WebDigest({
+    fetchHtml: (_, { signal }) => {
+      shared = signal;
+      return late.promise;
+    },
+  });
+  const first = digest.prefetch("https://example.com/a", { signal: a.signal });
+  const second = digest.prefetch("https://example.com/a", { signal: b.signal });
+  a.abort();
+  assert.equal(await first, null);
+  assert(!shared.aborted);
+  late.resolve("<title>Shared</title><p>data</p>");
+  assert.equal((await second).title, "Shared");
+  assert.equal(digest.pending.size, 0);
+});
+
+test("last cancelled reader releases a stalled fetch without caching a failure", async () => {
+  const late = Promise.withResolvers(),
+    controller = new AbortController();
+  let shared;
+  const digest = new WebDigest({
+    fetchHtml: (_, { signal }) => {
+      shared = signal;
+      return late.promise;
+    },
+  });
+  const pending = digest.prefetch("https://example.com/a", {
+    signal: controller.signal,
+  });
+  controller.abort();
+  assert.equal(await pending, null);
+  assert(shared.aborted);
+  late.resolve("<title>Late</title><p>ignored</p>");
+  await new Promise(setImmediate);
+  assert.equal(digest.get("https://example.com/a"), null);
+  assert.equal(digest.failures.size, 0);
+  assert.equal(digest.pending.size, 0);
+});
+
+test("page prewarm concurrency is bounded and aborted cache reads return nothing", async () => {
+  const late = Promise.withResolvers();
+  const digest = new WebDigest({
+    maxEntries: 1,
+    fetchHtml: () => late.promise,
+  });
+  const first = digest.prefetch("https://example.com/a");
+  assert.equal(await digest.prefetch("https://example.com/b"), null);
+  late.resolve("<title>Cached</title><p>data</p>");
+  await first;
+  const controller = new AbortController();
+  controller.abort();
+  assert.equal(
+    await digest.prefetch("https://example.com/a", {
+      signal: controller.signal,
+    }),
+    null,
+  );
+});

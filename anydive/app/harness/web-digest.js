@@ -2,6 +2,7 @@
 // the authenticated runtime DOM), keeps a compact text/link summary keyed by
 // URL, and never lets a slow or broken page block the voice path.
 const { normalizeUrl } = require("../browser-tabs");
+const { abortable } = require("../visual-lanes");
 
 const namedEntities = {
   amp: "&",
@@ -171,6 +172,7 @@ class WebDigest {
     this.pending = new Map();
     this.failures = new Map();
     this.lastError = "";
+    this.generation = 0;
   }
   get(url, { maxAge = this.maxAge } = {}) {
     const normalized = normalizeUrl(url);
@@ -196,65 +198,81 @@ class WebDigest {
     return best?.page || null;
   }
   async prefetch(url, { signal, force = false, maxAge = this.maxAge } = {}) {
+    if (signal?.aborted) return null;
     const normalized = normalizeUrl(url);
     if (!normalized || typeof this.fetchHtml !== "function") return null;
     const cached = this.get(normalized, { maxAge });
     if (cached && !force) return cached;
-    if (this.pending.has(normalized)) return this.pending.get(normalized);
-    const failure = this.failures.get(normalized);
-    if (!force && failure && this.clock() - failure.at < this.retryAfter)
-      return null;
-    const task = (async () => {
-      try {
-        const result = await this.fetchHtml(normalized, { signal });
-        if (signal?.aborted) return null;
-        if (
-          !result ||
-          (typeof result.html !== "string" && typeof result !== "string")
-        ) {
-          this.failures.set(normalized, { at: this.clock() });
-          return null;
-        }
-        const html = typeof result === "string" ? result : result.html;
-        if (typeof html !== "string" || !html.trim()) {
-          this.failures.set(normalized, { at: this.clock() });
-          return null;
-        }
-        const page = parsePage(
-          html,
-          normalizeUrl(result?.url || normalized) || normalized,
-        );
-        // Keep the timestamp on the cache entry only. Serialsing it into the
-        // planner checkpoint would change the request prefix on every
-        // refetch and break provider prompt-cache hits for an unchanged page.
-        const at = this.clock();
-        this.cache.delete(normalized);
-        this.cache.set(normalized, {
-          at,
-          page,
-        });
-        while (this.cache.size > this.maxEntries)
-          this.cache.delete(this.cache.keys().next().value);
-        this.failures.delete(normalized);
-        this.lastError = "";
-        return page;
-      } catch (error) {
-        if (!signal?.aborted) {
-          this.lastError = String(error?.message || error || "fetch failed");
-          this.failures.set(normalized, { at: this.clock() });
-          while (this.failures.size > this.maxEntries * 4)
-            this.failures.delete(this.failures.keys().next().value);
-        }
+    let entry = this.pending.get(normalized);
+    if (!entry) {
+      const failure = this.failures.get(normalized);
+      if (!force && failure && this.clock() - failure.at < this.retryAfter)
         return null;
-      } finally {
-        if (this.pending.get(normalized) === task)
-          this.pending.delete(normalized);
+      if (this.pending.size >= this.maxEntries) return null;
+      const generation = this.generation;
+      entry = { controller: new AbortController(), readers: new Set() };
+      const current = entry.controller.signal;
+      const valid = () => !current.aborted && generation === this.generation;
+      const fail = (error = "") => {
+        if (!valid()) return;
+        this.lastError = String(error?.message || error);
+        this.failures.set(normalized, { at: this.clock() });
+        while (this.failures.size > this.maxEntries * 4)
+          this.failures.delete(this.failures.keys().next().value);
+      };
+      this.pending.set(normalized, entry);
+      entry.promise = (async () => {
+        try {
+          const result = await abortable(
+            this.fetchHtml(normalized, { signal: current }),
+            current,
+          );
+          if (!valid()) return null;
+          const html = typeof result === "string" ? result : result?.html;
+          if (typeof html !== "string" || !html.trim()) {
+            fail();
+            return null;
+          }
+          const page = parsePage(
+            html,
+            normalizeUrl(result?.url || normalized) || normalized,
+          );
+          // Time belongs to cache metadata, not the stable planner prefix.
+          this.cache.delete(normalized);
+          this.cache.set(normalized, { at: this.clock(), page });
+          while (this.cache.size > this.maxEntries)
+            this.cache.delete(this.cache.keys().next().value);
+          this.failures.delete(normalized);
+          this.lastError = "";
+          return page;
+        } catch (error) {
+          fail(error);
+          return null;
+        } finally {
+          if (this.pending.get(normalized) === entry)
+            this.pending.delete(normalized);
+        }
+      })();
+    }
+    // Callers share one fetch, not its cancellation ownership. Closing one
+    // observer may not abort another foreground reader of the same page.
+    const reader = {};
+    entry.readers.add(reader);
+    try {
+      return await abortable(entry.promise, signal);
+    } catch {
+      return null;
+    } finally {
+      entry.readers.delete(reader);
+      if (!entry.readers.size && this.pending.get(normalized) === entry) {
+        this.pending.delete(normalized);
+        entry.controller.abort();
       }
-    })();
-    this.pending.set(normalized, task);
-    return task;
+    }
   }
   reset() {
+    this.generation++;
+    for (const entry of this.pending.values()) entry.controller.abort();
     this.cache.clear();
     this.pending.clear();
     this.failures.clear();

@@ -92,3 +92,78 @@ test("cancelled same-hash analysis cannot overwrite or block a new analysis", as
   await new Promise(setImmediate);
   assert.equal(digest.get().summary, "current");
 });
+
+for (const changed of [
+  { app: "Mail" },
+  { displayId: 2 },
+  { displayBounds: { x: -1200, y: 0, width: 1200, height: 800 } },
+  { scaleFactor: 2 },
+]) {
+  test(`identical pixels cannot reuse semantic controls after context changes: ${JSON.stringify(changed)}`, async () => {
+    const digest = new ScreenDigest();
+    const context = {
+      app: "Safari",
+      displayId: 1,
+      displayBounds: { x: 0, y: 0, width: 1200, height: 800 },
+      scaleFactor: 1,
+    };
+    digest.update("same", context, {
+      analyze: async () => ({ controls: [["button", "old", 100, 100]] }),
+    });
+    await digest.wait();
+    const fresh = digest.update(
+      "same",
+      { ...context, ...changed },
+      { analyze: async () => ({ controls: [["button", "new", 800, 800]] }) },
+    );
+    assert.equal(fresh.controls, null);
+    assert.equal((await digest.wait()).controls[0][1], "new");
+  });
+}
+
+test("replacing/resetting a digest aborts analysis and releases a noncooperative reader", async () => {
+  const digest = new ScreenDigest(),
+    started = Promise.withResolvers(),
+    late = Promise.withResolvers();
+  let signal;
+  digest.update(
+    "old",
+    { app: "Mail" },
+    {
+      analyze: (_, __, options) => {
+        signal = options.signal;
+        started.resolve();
+        return late.promise;
+      },
+    },
+  );
+  await started.promise;
+  const waiting = digest.wait();
+  digest.reset();
+  assert.equal(await waiting, null);
+  assert(signal.aborted);
+  digest.update(
+    "fresh",
+    { app: "Safari" },
+    { analyze: async () => ({ summary: "current" }) },
+  );
+  await digest.wait();
+  late.resolve({ summary: "old" });
+  await new Promise(setImmediate);
+  assert.equal(digest.get().summary, "current");
+});
+
+test("digest owns its geometry snapshot even if the caller mutates the display bounds", async () => {
+  const digest = new ScreenDigest(),
+    bounds = { x: 0, y: 0, width: 800, height: 600 };
+  digest.update(
+    "same",
+    { displayBounds: bounds },
+    { analyze: async () => ({ summary: "old" }) },
+  );
+  await digest.wait();
+  bounds.width = 1200;
+  const changed = digest.update("same", { displayBounds: bounds });
+  assert.equal(changed.analyzed, false);
+  assert.equal(changed.summary, null);
+});

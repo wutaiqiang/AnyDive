@@ -377,3 +377,123 @@ test("a paused worker retires only its own question, never a newer or replacemen
   bus.setGoalQuestion("Replace destination?");
   assert.equal(bus.clearGoalQuestion({ ...token, questionId: next.id }), null);
 });
+
+test("assistant-side settlement restores authoritative task constraints but never its old execution token", () => {
+  const bus = new HarnessBus();
+  bus.beginGoal("prepare a draft");
+  bus.rememberGoal("do not send", { kind: "constraint" });
+  bus.pauseGoal();
+  const prior = bus.goalCurrent(),
+    oldToken = bus.goalToken();
+  bus.intent("turn captions on");
+  const checkpoint = bus.checkpointGoal();
+  bus.replaceGoal("turn captions on");
+  const child = bus.goalToken();
+  const settled = bus.finishGoalAside("captions on", {
+    checkpoint,
+    token: child,
+  });
+  assert.equal(settled.id, prior.id);
+  assert.equal(settled.status, "paused");
+  assert.equal(settled.objective, prior.objective);
+  assert.deepEqual(settled.constraints, ["do not send"]);
+  assert(settled.revision > oldToken.revision);
+  assert.equal(bus.goal(child.goalId).status, "completed");
+  assert.equal(bus.updateGoal("late write", oldToken), null);
+  assert.equal(
+    bus.finishGoalAside("again", { checkpoint, token: bus.goalToken() }),
+    null,
+  );
+});
+
+test("assistant-side settlement removes only the current settings refinement from the same task", () => {
+  const bus = new HarnessBus();
+  bus.beginGoal("prepare draft");
+  bus.pauseGoal();
+  const prior = bus.goalCurrent();
+  bus.intent("change voice");
+  const checkpoint = bus.checkpointGoal();
+  bus.updateGoal("change voice", { objective: "prepare draft; change voice" });
+  const current = bus.goalToken();
+  const settled = bus.finishGoalAside("voice set", {
+    checkpoint,
+    token: current,
+  });
+  assert.equal(settled.id, prior.id);
+  assert.equal(settled.objective, prior.objective);
+  assert.deepEqual(settled.updates, prior.updates);
+  assert(settled.revision > current.revision);
+});
+
+for (const interference of [
+  "new-intent",
+  "new-goal",
+  "effect",
+  "stack",
+  "cancel",
+  "reset",
+]) {
+  test(`an assistant-side bookmark cannot undo ${interference}`, () => {
+    const bus = new HarnessBus();
+    bus.beginGoal("original");
+    bus.intent("change voice");
+    const checkpoint = bus.checkpointGoal();
+    bus.replaceGoal("change voice");
+    const token = bus.goalToken();
+    if (interference === "new-intent") bus.intent("new command");
+    if (interference === "new-goal") bus.replaceGoal("new command");
+    if (interference === "effect")
+      bus.effects.prepare({ action: "press", text: "enter" }, { token });
+    if (interference === "stack") bus.stackGoal("nested task");
+    if (interference === "cancel") bus.cancelGoal();
+    if (interference === "reset") bus.reset();
+    const before = bus.goalCurrent();
+    assert.equal(bus.finishGoalAside("old reply", { checkpoint, token }), null);
+    assert.deepEqual(bus.goalCurrent(), before);
+  });
+}
+
+test("completed goals are not resurrected by a later assistant setting", () => {
+  const bus = new HarnessBus();
+  bus.beginGoal("done task");
+  bus.completeGoal();
+  const completed = bus.goalCurrent();
+  bus.intent("voice on");
+  const checkpoint = bus.checkpointGoal();
+  bus.beginGoal("voice on");
+  const settled = bus.finishGoalAside("on", {
+    checkpoint,
+    token: bus.goalToken(),
+  });
+  assert.equal(settled.status, "completed");
+  assert.notEqual(settled.id, completed.id);
+  assert.equal(bus.goal(completed.id).status, "completed");
+});
+
+test("assistant-side restoration uses full Goal records, never the bounded model summary", () => {
+  const bus = new HarnessBus();
+  bus.beginGoal("prepare draft");
+  for (let i = 0; i < 10; i++) {
+    bus.updateGoal("clarification " + i);
+    bus.rememberGoal("constraint " + i, { kind: "constraint" });
+    bus.rememberGoal("note " + i);
+  }
+  bus.pauseGoal();
+  const id = bus.goalToken().goalId;
+  const before = bus.goals.get(id);
+  const records = structuredClone({
+    updates: before.updates,
+    constraints: before.constraints,
+    notes: before.notes,
+  });
+  assert.equal(bus.goalCurrent().constraints.length, 8);
+  bus.intent("voice on");
+  const checkpoint = bus.checkpointGoal();
+  bus.replaceGoal("voice on");
+  bus.finishGoalAside("on", { checkpoint, token: bus.goalToken() });
+  const restored = bus.goals.get(id);
+  assert.deepEqual(restored.updates, records.updates);
+  assert.deepEqual(restored.constraints, records.constraints);
+  assert.deepEqual(restored.notes, records.notes);
+  assert.equal(restored.status, "paused");
+});

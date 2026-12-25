@@ -81,11 +81,31 @@ ASR/TTS 是两个可关闭的通道，不是“交互会话开关”：
 - ASR/TTS 同时关闭时，文字和图像路径照常独立使用。Logo 折叠状态新增独立半透明、click-through、无焦点字幕：流式更新，最终短答停留约 9 秒；全文仍在主面板。字幕不是绘图，不启用 TTS。
 - 一个 Goal 里每次模型响应使用独立输出 token：工具撤销自己的临时解说后，后续回答仍能继续流式发声。只读 inspect 不再被误算为真实桌面动作而静音。
 
-仍有专用捕获路径没有迁入 broker，例如显式纯通话只读屏幕参考、部分页面翻译/游戏专用采样；本地设备/CPU/所有动作也不是一个全局抢占队列。
+本次续作又把纯通话显式屏幕参考、一次性页面翻译、定位提示及游戏结束区域采样迁入 broker（详见下节）。仍有 legacy `media()` 等专用捕获路径未统一，本地设备/CPU/所有动作也不是一个全局抢占队列。
+
+## 12/26 继续复盘：跨管线所有权与组合场景
+
+本节接续 `a57b3ef` / `941624b`，不是重新交付一个“第一阶段”。这些修改针对任务、记忆、截图和输出之间的契约，不是放松权限或扩大重试。
+
+| 问题 | 修改机制 | 对应代码与回归 |
+| --- | --- | --- |
+| 页面翻译迟到后还能输出；停止翻译、切换来源不能及时释放请求 | 独立 `PageTranslation` 只读 worker；绑定提交时 signal，不新建/替换桌面 Goal；snapshot/截图/模型/最终 URL 核查均 race 取消，最终结果还需通过应用、屏幕与活动页面校验 | `page-translation.js`、`main.js`、`page-translation.test.js`、`voice-interruption.test.js` |
+| 多个网页消费者共用请求，一个取消误伤另一个；reset 后旧内容重填新缓存 | WebDigest 按请求保留 reader 集合，最后一个 reader 离开才取消；generation 阻止旧请求覆盖缓存，等待数有界。预热 worker 独立注册，活动 tab 与 app/display/source 锁定，不再用“最近抓过的任意页面”冒充当前页 | `harness/web-digest.js`、对应单测 |
+| 相同像素跨 App/外接屏/DPR 被错误视为相同语义上下文 | ScreenDigest 同时比较图像和捕获几何，保存 bounds 副本；每次分析有取消 controller。AX 在捕获屏幕 bounds 下归一化，OCR 只作失败回退；结果接受前再次检查显示器和 App | `harness/screen-digest.js`、`pilot/capture.js`、主进程 AX 回归 |
+| broker clear 后新任务借到了尚未退场的旧 promise | 每个借用检查 generation/source/signal；clear 即刻释放本地等待，即使旧捕获适配器不合作，也不能复活或污染缓存 | `harness/capture-broker.js`、对应单测 |
+| 调设置后 bus Goal 指向设置请求，本地却恢复旧任务；恢复丢约束 | Harness 内部不透明 checkpoint；仅在同 scoped intent、同栈、无新 effect、精确 Goal token 下协调旁路操作。保留完整账本而非截短的 model summary；旧 Goal 只恢复为新 revision 的 paused 状态，不恢复截图、点击队列或执行权 | `harness/bus.js`、`pilot/session.js`、`pilot/text-session.js`、Goal/Pilot 回归 |
+| 关闭看屏后文字输入不能调助手设置，或调设置吃掉未回答问题 | 新增 `localOnly` 工具权限，区别于更严格的 `inkOnly`。只暴露 assistant/显式绘画，不暴露 desktop/ask_user；owner 设置旁路保留原问题，来宾不能取得权限。Qwen 走真实 transport + mock HTTP 核验 payload | `pilot/text-session.js`、`pilot/transport.js`、`windows/chat.js`、Pilot 回归 |
+| 新的本地指令没启动下一次 Pilot.ask，旧 planner 仍返回动作/发言 | planner 捕获自己的 scope intent signal；直接绘画/清除等快路也能撤销旧工作并清除 busy。另一位来宾/摄像头 intent 不因此取消无关桌面工作 | `pilot/session.js`、`main.js`、主进程语音/文字接线回归 |
+| 绘画把迟到结果标成全局“最新输入”，或借用另一说话人的状态 | 在请求准入时捕获身份、scope/revision 和显示器几何；主进程提交与渲染 ACK 使用同一 token。新的同 scope 输入/换屏拒绝旧结果，独立来宾输入不会把 owner 的画作改属给来宾；已接受动画生命周期不随普通说话被清掉 | `main.js`、Pilot 与主进程交叉 scope 绘画测试 |
+| 等待记忆恢复时已改 Goal；取消/准入失败留下假 busy run | 先等待可取消恢复并确认仍拥有本轮，再修改文字 Goal。视觉入口也检查已取消 admission；容量不足、恢复失败均释放本轮，不暂停无关任务，不让取消路径创建新 Goal | `pilot/text-session.js`、`pilot/session.js`、Pilot 回归 |
+| 摘要适配器不响应 abort，内存工作 promise 长期占住 | 压缩等待 race 本地取消；迟到 provider 成功/失败均不能发布内容或清除下一份摘要工作。历史来源仍保留，前台无需等压缩模型 | `pilot/conversation.js`、`conversation.test.js` |
+| 游戏结束观察因前台截图抢占就被永久关掉；重复缓存帧被算两次确认 | 游戏观察请求使用 P2；抢占/排队上限只让路、清除跨间隙证据，不撤销订阅。两次确认必须来自不同捕获时间；无效/未来时间戳拒绝。真实 provider 失败和总预算仍停止，不无限重试 | `game-end-watch.js`、`game-mode.js`、真实 CaptureBroker 组合回归 |
+
+纯通话只读桌面参考使用独立 snapshot Capture，清理它不会停止进程级 native 主截图源。不同消费者共享准入，不等于把相机、麦克风、本地跟踪都串进同一把截图锁。
 
 ## 本轮验证记录
 
-- Node 全量最近一次：**1569 项，1567 通过、2 跳过、0 失败**（约 23.2 秒）。
+- `a57b3ef` / `941624b` 时的 Node 基线：**1569 项，1567 通过、2 跳过、0 失败**。下列原有记录属于该基线；本次续作结果另列在本节末尾。
 - 新回归覆盖：来源粒度取消、跨 scope intent、旧记忆写回、来宾权限、真实 executor 未知输入、主人核对后新截图重规划、迟到确认、Goal 恢复/出栈、动态计划前缀、DeepSeek/Qwen 真 transport mock 的无屏文字路由。
 - 真实 Chromium：相机开启不启动 ASR/TTS；关 ASR 后相机帧继续、文本可提交。8 个 PCM 块只有一次 playing/ended，duck 生效；相同播放流录为 Opus/WebM 并解码得到约 **0.84 秒非静音音频**。这不是 Mac 外放 AEC 成绩，也不是演示影片。
 - 从暂存区独立导出代码（不含工作区残留）再跑全量：同为 **1569 项 / 1567 通过 / 2 跳过 / 0 失败**。
@@ -93,6 +113,15 @@ ASR/TTS 是两个可关闭的通道，不是“交互会话开关”：
 - 字幕 renderer 在 280/720 px 宽度通过两行布局、Unicode、HTML 不执行、pointer-events 测试；Electron 原生窗口穿透/焦点/外接屏仍需 Mac 测试。
 - 修改文件格式与 `git diff --check` 检查。仓库全量 Prettier 另有 4 个原有未改文件报格式警告（`controls/mac.js`、`ink-data/README.md`、`goal-state.test.js`、`shortcuts.test.js`），没有把它说成全仓格式检查通过。
 - 本轮再次读取私有仓库增量：最新包时间为 **2026-12-26 00:06:02（北京时间）**，包内仍是旧构建 `f34427b`；它只能作为历史症状证据，不证明本次代码真机有效。原始转写、截图、联系人、Key 均未加入分支。
+
+### 本次续作的最终自动验证
+
+- 从暂存区独立导出（不含未提交残留/私有日志），使用 Node 22 重跑全量：**1635 项，1633 通过、2 跳过、0 失败**，约 22.1 秒。相较 `941624b` 基线新增 66 项；没有删除原来的权限/取消/inkOnly 检查。
+- 导出检查曾发现普通文字提交不该因为绘画而提前依赖显示器对象；已将几何获取限制在绘画路径，保留原 typed-command 回归，修复后重新导出并跑完整套件。
+- 完整 Chromium `verify-bar-layout.js` / `verify-bar-interaction.js` 再跑通过：视频设置滚动与拖动、昵称声纹/授权、单输入框、看屏状态/tooltip、相机镜像标注、悬浮球展开、游戏预览/暂停、实际 SVG 笔画 start/finish/cancel，以及 DOM 私密输入过滤。
+- 修改过的 JavaScript Prettier 检查、暂存区 `git diff --check` 通过。历史 Markdown 表格没有为格式化整篇重排；全仓仍有前述 4 个原有格式警告。
+- 推送前再次 fetch fork 并核对私有诊断仓库；没有新的同事提交需要合并，也没有更新构建的真机日志。仍不能把旧构建 `f34427b` 的记录当成本次通过。
+- **没有 Mac 编译、真人声纹/外放 AEC、点击命中率/首声/打断 p50/p95，也没有三条完整 demo 录像。** 原生编译由同事处理；这里的自动检查只是回归证据，不是整体验收或性能承诺。
 
 ## 十二组需求覆盖与缺口
 
@@ -111,4 +140,4 @@ ASR/TTS 是两个可关闭的通道，不是“交互会话开关”：
 | UI/沉浸                | 既有 pin/手动收起保留；独立流式短字幕                         | Mac 原生 resize、遮挡、焦点、hover 全矩阵未验收                   |
 | 录制/诊断/Key          | internal 开关保留；新增 work/effect 技术字段；音轨浏览器回归  | Mac 音频混录/清晰度/异常退出与三条真实 demo 视频未完成            |
 
-这些是持续工作的可验证记录，不是“100 多项功能全部完成”或“99% 全双工”的声明。编译仍交给同事，本环境不冒充 Mac 真机。
+这些是持续工作的可验证记录，不是“100 多项功能全部完成”或“99% 全双工”的声明。一次 push 不构成验收，不把 mock 的成功算成 Mac 实机点击、语音或录制成绩。编译仍交给同事，本环境不冒充 Mac 真机。

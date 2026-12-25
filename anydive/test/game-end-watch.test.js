@@ -143,3 +143,72 @@ test("game-region crop preserves non-primary/negative monitor coordinates and re
     /matches/,
   );
 });
+
+test(
+  "foreground capture preemption yields game-end observation without switching off its subscription",
+  { timeout: 1500 },
+  async (t) => {
+    const { HarnessBus } = require("../app/harness/bus");
+    const { CaptureBroker } = require("../app/harness/capture-broker");
+    const broker = new CaptureBroker({ harness: new HarnessBus() });
+    const entered = Promise.withResolvers();
+    const reports = [];
+    const f = fixture(t, { report: (state) => reports.push(state) });
+    f.watch.capture = async (_, signal) => {
+      await broker.frame(
+        { key: "game", signal, background: true, reusable: false },
+        () => {
+          entered.resolve();
+          return new Promise(() => {});
+        },
+      );
+      assert.fail("Preempted game image cannot reach the model.");
+    };
+    const pending = f.watch.offer();
+    await entered.promise;
+    await broker.frame({ key: "desktop", reusable: false }, async () => ({
+      images: ["fresh"],
+    }));
+    await pending;
+    assert(f.watch.goal);
+    assert.deepEqual(f.ends, []);
+    assert.deepEqual(reports, ["yielded"]);
+    assert.equal(broker.scheduler.snapshot().active, 0);
+    f.watch.capture = async () => ({ url: "image", at: f.advance() });
+    f.advance();
+    await f.watch.offer();
+    assert.deepEqual(f.ends, []);
+    f.advance();
+    await f.watch.offer();
+    assert.deepEqual(f.ends, ["completed"]);
+  },
+);
+
+test("a cached game frame cannot count twice toward end-of-round confirmation", async (t) => {
+  let calls = 0;
+  const f = fixture(t, {
+    intervalMs: 0,
+    capture: async () => ({ url: "image", at: 0 }),
+    detect: async () => {
+      calls++;
+      return "game-over";
+    },
+  });
+  await f.watch.offer();
+  f.advance(100);
+  await f.watch.offer();
+  assert.equal(calls, 1);
+  assert.deepEqual(f.ends, []);
+  assert(f.watch.goal);
+});
+
+for (const at of [undefined, NaN, 100]) {
+  test(`invalid game frame clock (${at}) cannot produce an end event`, async (t) => {
+    const f = fixture(t, {
+      capture: async () => ({ url: "image", at }),
+      detect: () => assert.fail(),
+    });
+    await f.watch.offer();
+    assert.deepEqual(f.ends, ["failed"]);
+  });
+}

@@ -101,6 +101,7 @@ class GameMode {
       route,
       clock: now,
       current: (context) => this.endCurrent(context),
+      report: (state) => this.report({ state, reason: "game-end-" + state }),
       ended: (reason, context) => {
         this.report({
           state:

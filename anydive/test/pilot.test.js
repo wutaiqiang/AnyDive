@@ -4795,12 +4795,17 @@ test("guest, stale turn and malformed drawing calls cannot commit an overlay", a
       return "drawing";
     };
     if (scenario === "stale" || scenario === "superseded") {
-      f.pilot.harness.intent("draw a tree");
+      f.pilot.harness.intent("draw a tree", {
+        scope: f.pilot.callScope("owner"),
+      });
       const send = f.pilot.wire.send;
       f.pilot.wire.send = async (...args) => {
         const result = await send(...args);
         if (scenario === "stale") f.pilot.pause();
-        else f.pilot.harness.intent("clear drawings");
+        else
+          f.pilot.harness.intent("clear drawings", {
+            scope: f.pilot.callScope("owner"),
+          });
         return result;
       };
     }
@@ -5201,3 +5206,349 @@ test("post-tool answers receive a new stream token so cancelled prose cannot mut
   assert.equal(finished[0].token, chunks[1].token);
   assert(!cancelled.includes(chunks[1].token));
 });
+
+test("checkpoints cannot let a stale compatibility question overwrite authoritative task identity", () => {
+  const f = setup([]);
+  const bus = f.pilot.harness;
+  bus.beginGoal("authoritative draft");
+  bus.rememberGoal("never send", { kind: "constraint" });
+  f.pilot.goalState.start("obsolete");
+  f.pilot.goalState.revision = 999;
+  f.pilot.goalState.pendingQuestion = { text: "obsolete question" };
+  const snapshot = checkpointContext(
+    f.pilot.checkpointFor("continue", false, {})(),
+  );
+  assert.equal(snapshot.goal.objective, "authoritative draft");
+  assert.equal(snapshot.goal.revision, bus.goalCurrent().revision);
+  assert.deepEqual(snapshot.goal.constraints, ["never send"]);
+  assert.equal(snapshot.goal.pendingQuestion, undefined);
+});
+
+test("assistant settings preserve the actual paused bus Goal and invalidate its old screen view", async () => {
+  const f = setup([
+    assistantCall(
+      { action: "reply_voice", enabled: false, target: "" },
+      "voice",
+    ),
+  ]);
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.visualSession = true;
+  f.pilot.env.assistantControl = async (_, signal) => {
+    assert(!signal.aborted);
+    return "muted";
+  };
+  const bus = f.pilot.harness;
+  bus.beginGoal("prepare draft");
+  bus.rememberGoal("never send", { kind: "constraint" });
+  bus.pauseGoal();
+  const before = bus.goalCurrent();
+  f.pilot.goal = before.objective;
+  f.pilot.goalState.sync(before);
+  f.pilot.pending = true;
+  f.pilot.session = new (require("../app/pilot/visual-session").VisualSession)(
+    before.objective,
+  );
+  f.pilot.session.click = [100, 100];
+  f.pilot.workingMemory.start(before.objective);
+  bus.intent("mute future narration");
+  await f.pilot.ask("以后只显示文字，不要读出来");
+  assert.deepEqual(f.errors, []);
+  assert.equal(bus.goalCurrent().id, before.id);
+  assert.equal(bus.goalCurrent().objective, before.objective);
+  assert.equal(bus.goalCurrent().status, "paused");
+  assert.deepEqual(bus.goalCurrent().constraints, ["never send"]);
+  assert.equal(f.pilot.goal, bus.goalCurrent().objective);
+  assert.equal(f.pilot.goalState.revision, bus.goalCurrent().revision);
+  assert.equal(f.pilot.session.click, undefined);
+});
+
+test("text-only owner can change assistant settings without screen tools, while guest cannot", async () => {
+  for (const owner of [true, false]) {
+    const f = setup([
+      assistantCall(
+        { action: "reply_voice", enabled: true, target: "" },
+        "voice",
+      ),
+    ]);
+    f.pilot.env.visualEnabled = () => false;
+    f.pilot.env.speaker = {
+      id: owner ? "owner" : "guest",
+      role: owner ? "owner" : "guest",
+    };
+    let changes = 0;
+    f.pilot.env.assistantControl = async (_, signal) => {
+      assert(signal);
+      changes++;
+      return "voice on";
+    };
+    await f.pilot.ask("请以后朗读你的回答");
+    assert.equal(f.frames(), 0);
+    assert.equal(f.ctx.events.length, 0);
+    assert.equal(changes, owner ? 1 : 0);
+    assert.equal(f.bases[0].allowAssistant, owner ? true : undefined);
+    if (owner) {
+      assert.equal(f.bases[0].localOnly, true);
+      assert.deepEqual(f.errors, []);
+    } else assert.match(f.errors[0], /unavailable/);
+  }
+});
+
+test("Qwen text-only transport offers assistant settings but never desktop or screenshot tools", async () => {
+  const { DeepSeekTransport } = require("../app/deepseek");
+  const requests = [];
+  const wire = new DeepSeekTransport(
+    "fixture-key",
+    async (url, options) => {
+      requests.push(JSON.parse(options.body));
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: null,
+                tool_calls: [
+                  {
+                    id: "a",
+                    type: "function",
+                    function: {
+                      name: "assistant",
+                      arguments: JSON.stringify({
+                        action: "reply_voice",
+                        enabled: true,
+                        target: "",
+                      }),
+                    },
+                  },
+                ],
+              },
+              finish_reason: "tool_calls",
+            },
+          ],
+        }),
+        { headers: { "content-type": "application/json" } },
+      );
+    },
+    false,
+    undefined,
+    {
+      host: "qwen",
+      base: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      model: "fixture-qwen",
+    },
+  );
+  const f = setup([]);
+  f.pilot.wire = wire;
+  f.pilot.env.visualEnabled = () => false;
+  let changed = false;
+  f.pilot.env.assistantControl = async (_, signal) => {
+    signal.throwIfAborted();
+    changed = true;
+    return "voice on";
+  };
+  await f.pilot.ask("以后请读出回答");
+  assert.deepEqual(f.errors, []);
+  assert(changed);
+  assert.deepEqual(
+    requests[0].tools.map((t) => t.function.name),
+    ["assistant"],
+  );
+  assert.equal(f.frames(), 0);
+  assert.deepEqual(f.ctx.events, []);
+});
+
+test("local owner intent supersession aborts an old desktop planner even without another Pilot ask", async () => {
+  const f = setup([]),
+    started = Promise.withResolvers(),
+    late = Promise.withResolvers();
+  const bus = f.pilot.harness;
+  bus.intent("open browser");
+  let signal;
+  f.pilot.wire.send = async (_, __, ___, current) => {
+    signal = current;
+    started.resolve();
+    return late.promise;
+  };
+  const pending = f.pilot.ask("open browser");
+  await started.promise;
+  bus.intent("draw a tree");
+  assert(signal.aborted);
+  late.resolve(batch(1, "click 100,200"));
+  await pending;
+  assert.deepEqual(f.ctx.events, []);
+  assert.deepEqual(f.errors, []);
+  assert.equal(bus.goalCurrent().status, "paused");
+});
+
+test("guest/camera intent does not invalidate an unrelated desktop planner", async () => {
+  const f = setup([]),
+    started = Promise.withResolvers(),
+    late = Promise.withResolvers();
+  const bus = f.pilot.harness;
+  const owner = bus.intent("read screen");
+  let signal;
+  f.pilot.wire.send = async (_, __, ___, current) => {
+    signal = current;
+    started.resolve();
+    return late.promise;
+  };
+  const pending = f.pilot.ask("read screen");
+  await started.promise;
+  bus.intent("hello", { scope: "call:0:guest" });
+  assert(!signal.aborted);
+  assert(bus.isCurrent(owner.revision, "desktop"));
+  late.resolve(batch(1, 'done "read"'));
+  await pending;
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.messages, ["read"]);
+});
+
+for (const visual of [true, false]) {
+  test(`a cancelled ${visual ? "visual" : "text"} admission cannot pause or replace a live Goal`, async () => {
+    const f = setup([]);
+    f.pilot.env.visualEnabled = () => visual;
+    const scope = visual ? "desktop" : "text:owner";
+    const bus = f.pilot.harness;
+    bus.beginGoal("keep existing task", { scope });
+    const before = bus.goalCurrent(scope);
+    bus.intent("obsolete request", { scope }).controller.abort("cancelled");
+    await f.pilot.ask("obsolete request");
+    assert.deepEqual(bus.goalCurrent(scope), before);
+    assert.equal(f.frames(), 0);
+    assert.equal(f.requests.length, 0);
+    assert.equal(f.pilot.run, undefined);
+    assert.deepEqual(f.errors, []);
+  });
+
+  test(
+    `${visual ? "visual" : "text"} memory restoration yields immediately to a new scoped intent without changing its Goal`,
+    { timeout: 1500 },
+    async () => {
+      const f = setup([]);
+      f.pilot.env.visualEnabled = () => visual;
+      const scope = visual ? "desktop" : "text:owner";
+      const bus = f.pilot.harness;
+      const memory = new (require("../app/pilot/conversation").Conversation)({
+        harness: bus,
+      });
+      const ready = Promise.withResolvers();
+      memory.ready = ready.promise;
+      f.pilot.dialogue = memory;
+      bus.intent("old input", { scope });
+      const pending = f.pilot.ask("old input");
+      bus.intent("new input", { scope });
+      bus.beginGoal("new task", { scope });
+      const before = bus.goalCurrent(scope);
+      await pending;
+      assert.deepEqual(bus.goalCurrent(scope), before);
+      assert.equal(f.pilot.run, null);
+      assert.equal(f.requests.length, 0);
+      assert.deepEqual(memory.turns, []);
+      assert.deepEqual(f.errors, []);
+      ready.resolve();
+      memory.clear();
+    },
+  );
+
+  test(`${visual ? "visual" : "text"} model ink keeps its captured token when a guest becomes the global latest intent`, async () => {
+    const f = setup([]);
+    f.pilot.env.visualEnabled = () => visual;
+    const scope = visual ? "desktop" : "text:owner";
+    const bus = f.pilot.harness;
+    const intent = bus.intent("clear my drawing", { scope });
+    const token = Object.freeze({ revision: intent.revision, scope });
+    f.pilot.env.screenInkToken = (captured) => {
+      assert.equal(captured, intent);
+      return token;
+    };
+    let applied = false;
+    f.pilot.env.screenInk = async (_, signal, captured) => {
+      assert(!signal.aborted);
+      assert.equal(captured, token);
+      applied = true;
+      return "cleared";
+    };
+    f.pilot.wire.send = async () => {
+      bus.intent("hello", { scope: "call:0:guest" });
+      return {
+        status: "completed",
+        output: [
+          {
+            type: "function_call",
+            name: "screen_ink",
+            call_id: "ink",
+            arguments: JSON.stringify({ requests: [{ action: "clear" }] }),
+          },
+        ],
+      };
+    };
+    await f.pilot.ask("clear my drawing");
+    assert.equal(applied, true);
+    assert.deepEqual(f.errors, []);
+  });
+}
+
+test("text-only assistant settings preserve an unanswered scoped question rather than completing it", async () => {
+  const f = setup([
+    assistantCall(
+      { action: "reply_voice", enabled: false, target: "" },
+      "voice",
+    ),
+  ]);
+  f.pilot.env.visualEnabled = () => false;
+  const scope = "text:owner",
+    bus = f.pilot.harness;
+  bus.beginGoal("prepare an outline", { scope });
+  bus.setGoalQuestion("Which audience?", { scope });
+  const before = bus.goalCurrent(scope);
+  bus.intent("disable narration", { scope });
+  f.pilot.env.assistantControl = async () => "narration off";
+  await f.pilot.ask("以后不要朗读");
+  const after = bus.goalCurrent(scope);
+  assert.equal(after.id, before.id);
+  assert.equal(after.objective, before.objective);
+  assert.deepEqual(after.pendingQuestion, before.pendingQuestion);
+  assert.equal(after.status, "paused");
+  assert(after.revision > before.revision);
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.messages, ["narration off"]);
+  assert.equal(bus.work.active.size, 0);
+});
+
+for (const visual of [true, false]) {
+  test(`${visual ? "visual" : "text"} planner admission failure cleans its run but not unrelated work`, async () => {
+    const { WorkRegistry } = require("../app/harness/work-context");
+    const f = setup([]);
+    f.pilot.env.visualEnabled = () => visual;
+    const bus = f.pilot.harness;
+    bus.work = new WorkRegistry(bus, { maxActive: 1 });
+    const observer = bus.beginWork({ token: null });
+    await f.pilot.ask("read this page");
+    assert.equal(f.pilot.run, null);
+    assert.match(f.errors[0], /Too many active/);
+    assert.equal(f.requests.length, 0);
+    assert(observer.current());
+    assert.equal(
+      bus.goalCurrent(visual ? "desktop" : "text:owner").status,
+      "paused",
+    );
+    observer.close();
+  });
+
+  test(`${visual ? "visual" : "text"} memory-load failure leaves no phantom run or new Goal`, async () => {
+    const f = setup([]);
+    f.pilot.env.visualEnabled = () => visual;
+    f.pilot.dialogue = {
+      ready: Promise.reject(Error("restore unavailable")),
+      cancelBackground() {},
+    };
+    await f.pilot.ask("read this page");
+    assert.equal(f.pilot.run, null);
+    assert.equal(f.requests.length, 0);
+    assert.deepEqual(f.errors, ["restore unavailable"]);
+    assert.equal(
+      f.pilot.harness.goalCurrent(visual ? "desktop" : "text:owner"),
+      null,
+    );
+  });
+}

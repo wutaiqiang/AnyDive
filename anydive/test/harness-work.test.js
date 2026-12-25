@@ -315,3 +315,14 @@ test("P0 cancellation attempts every key release even if one native release fail
   assert.equal(receipt.releaseErrors, 1);
   assert.match(receipt.error, /release an input/);
 });
+
+test("a control worker for a paused Goal is rejected before it subscribes to any source", () => {
+  const bus = new HarnessBus();
+  start(bus);
+  bus.pauseGoal();
+  const worker = bus.beginWork({ kind: "planner", authority: "control" });
+  assert(worker.signal.aborted);
+  assert.equal(worker.current(), false);
+  assert.equal(bus.work.active.size, 0);
+  assert.throws(worker.check, /expired/);
+});

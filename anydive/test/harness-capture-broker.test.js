@@ -142,3 +142,55 @@ test("clearing capture context fences in-flight frames and detail readers never 
   await rejected;
   assert.equal(broker.cached, null);
 });
+
+test("clearing capture admission releases a stalled foreground without waiting for its adapter", async () => {
+  const broker = new CaptureBroker(),
+    ready = Promise.withResolvers(),
+    late = Promise.withResolvers();
+  const old = broker.frame({ key: "A" }, () => {
+    ready.resolve();
+    return late.promise;
+  });
+  const rejected = assert.rejects(old, { name: "AbortError" });
+  await ready.promise;
+  broker.clear();
+  await rejected;
+  const fresh = await broker.frame({ key: "A" }, async () => ({
+    images: ["fresh"],
+  }));
+  late.resolve({ images: ["late"] });
+  await tick();
+  assert.equal(broker.cached.frame, fresh);
+  assert.equal(broker.scheduler.snapshot().active, 0);
+});
+
+test("a screen source generation cannot borrow the previous generation's cached overview", async () => {
+  const bus = new HarnessBus(),
+    broker = new CaptureBroker({ harness: bus });
+  await broker.frame({ key: "same" }, async () => ({ images: ["old"] }));
+  bus.invalidateSource("screen");
+  const fresh = await broker.frame(
+    { key: "same", background: true },
+    async () => ({ images: ["fresh"] }),
+  );
+  assert.equal(fresh.images[0], "fresh");
+});
+
+test("a new observer cannot borrow a retired foreground promise during clear's microtask gap", async () => {
+  const broker = new CaptureBroker(),
+    started = Promise.withResolvers(),
+    late = Promise.withResolvers();
+  const old = broker.frame({ key: "A" }, () => {
+    started.resolve();
+    return late.promise;
+  });
+  const rejected = assert.rejects(old, { name: "AbortError" });
+  await started.promise;
+  broker.clear();
+  const fresh = broker.frame({ key: "A", background: true }, async () => ({
+    images: ["fresh"],
+  }));
+  assert.equal((await fresh).images[0], "fresh");
+  await rejected;
+  late.resolve({ images: ["obsolete"] });
+});

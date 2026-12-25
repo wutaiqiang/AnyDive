@@ -23,6 +23,7 @@ function parse(message) {
 async function detect(route, frame, signal) {
   const { message } = await chatCompletions(route, {
     profile: "fast",
+    scheduling: { priority: "P2" },
     signal,
     timeoutMs: 4000,
     response_format: { type: "json_object" },
@@ -50,6 +51,7 @@ class GameEndWatch {
     route,
     current,
     ended = () => {},
+    report = () => {},
     detect: detection = detect,
     clock = () => performance.now(),
     intervalMs = 1500,
@@ -62,6 +64,7 @@ class GameEndWatch {
       route,
       current,
       ended,
+      report,
       clock,
       intervalMs,
       timeoutMs,
@@ -117,8 +120,17 @@ class GameEndWatch {
         (async () => {
           const frame = await this.capture(goal.context, job.signal);
           if (job.signal.aborted || !this.current(goal.context)) return "";
-          if (!frame?.url || this.clock() - frame.at > 1500)
+          if (
+            !frame?.url ||
+            !Number.isFinite(frame.at) ||
+            frame.at > this.clock() ||
+            this.clock() - frame.at > 1500
+          )
             throw Error("Game frame expired.");
+          // Two reads of one cached image are not two confirmations. Only
+          // independent, strictly newer captures can end the round.
+          if (frame.at <= (goal.lastFrameAt ?? -Infinity)) return "";
+          goal.lastFrameAt = frame.at;
           const evidence = await this.detect(this.route(), frame, job.signal);
           if (this.clock() - frame.at > this.timeoutMs)
             throw Error("Game result expired.");
@@ -140,8 +152,18 @@ class GameEndWatch {
         goal.evidence = { key: evidence, count: 0, at };
       if (++goal.evidence.count >= 2) this.stop("completed");
       return true;
-    } catch {
-      if (this.goal === goal) this.stop("failed");
+    } catch (error) {
+      if (this.goal !== goal) return false;
+      if (!this.current(goal.context)) this.stop("superseded");
+      else if (
+        !job.signal.aborted &&
+        (error?.name === "AbortError" || error?.code === "HARNESS_QUEUE_FULL")
+      ) {
+        // Capture/model admission yielded to a foreground turn. Retain the
+        // subscription, but never combine confirmations across this gap.
+        goal.evidence = null;
+        this.report("yielded", goal.calls);
+      } else this.stop("failed");
       return false;
     } finally {
       clearTimeout(timer);

@@ -83,6 +83,7 @@ class HarnessBus {
     this.currentGoal = null;
     this.goalSerial = 0;
     this.questionSerial = 0;
+    this.sideCheckpoints = new WeakMap();
     this.current = null;
     this.sequence = 0;
     this.log = [];
@@ -270,6 +271,91 @@ class HarnessBus {
       (revision == null || goal.revision === revision)
       ? goal
       : null;
+  }
+  // Opaque, process-local bookmark for recognizing an assistant-settings
+  // side operation *after* the model selects its tool. No model/summary can
+  // construct it, and it never restores screenshots or executable queues.
+  checkpointGoal(scope = DEFAULT_SCOPE) {
+    const checkpoint = Object.freeze({});
+    const current = this._current(scope);
+    // goalCurrent() is a bounded model projection, not a lossless checkpoint.
+    // Restoring it would silently erase older constraints/notes/updates.
+    const { controller, ...state } = current || {};
+    this.sideCheckpoints.set(checkpoint, {
+      scope,
+      goal: current ? structuredClone(state) : null,
+      intent: this.scopedIntents.get(scope) || null,
+      stack: [...this._scope(scope).stackIds],
+      effects: this.effects.serial,
+    });
+    return checkpoint;
+  }
+  finishGoalAside(outcome, { checkpoint, token } = {}) {
+    const saved = this.sideCheckpoints.get(checkpoint);
+    this.sideCheckpoints.delete(checkpoint);
+    if (!saved || !token || token.scope !== saved.scope) return null;
+    const goal = this._guardedGoal(token);
+    const intent = this.scopedIntents.get(saved.scope) || null;
+    if (
+      !goal ||
+      !["active", "paused"].includes(goal.status) ||
+      intent !== saved.intent ||
+      intent?.controller.signal.aborted ||
+      this.effects.serial !== saved.effects ||
+      JSON.stringify(this._scope(saved.scope).stackIds) !==
+        JSON.stringify(saved.stack)
+    )
+      return null;
+    const prior = saved.goal;
+    if (!prior || !["active", "paused"].includes(prior.status))
+      return this.completeGoal(outcome, token);
+    const parent = this.goals.get(prior.id);
+    if (!parent || parent.scope !== saved.scope) return null;
+    if (goal.id === prior.id) {
+      // Only this turn's one refinement/pause is reversible. Further changes
+      // mean another writer took over; never roll those changes back.
+      if (goal.revision < prior.revision || goal.revision > prior.revision + 1)
+        return null;
+    } else {
+      if (
+        goal.parent !== prior.id ||
+        parent.status !== "superseded" ||
+        parent.revision !== prior.revision ||
+        !this.completeGoal(outcome, token)
+      )
+        return null;
+    }
+    const revision = Math.max(parent.revision, prior.revision) + 1;
+    parent.controller.abort("aside-settled");
+    Object.assign(parent, structuredClone(prior), {
+      revision,
+      status: "paused",
+      pausedAt: this.clock(),
+      updatedAt: this.clock(),
+      endedAt: 0,
+      outcome: "",
+      controller: new AbortController(),
+    });
+    // Resuming requires a new explicit instruction and a fresh visual plan.
+    parent.controller.abort("paused");
+    this._setCurrent(saved.scope, parent);
+    if (intent) intent.goalId = parent.id;
+    void this.publish(
+      "goal.aside-settled",
+      {
+        goalId: parent.id,
+        scope: parent.scope,
+        revision: parent.revision,
+        status: parent.status,
+      },
+      {
+        lane: "P1",
+        source: "goal-ledger",
+        scope: parent.scope,
+        goalId: parent.id,
+      },
+    ).catch(() => {});
+    return goalSummary(parent);
   }
   blockGoal(key, detail = {}, token = {}) {
     const goal = this._guardedGoal(token);
@@ -900,14 +986,21 @@ class HarnessBus {
   text() {
     return this.current?.text ?? "";
   }
-  signal() {
-    return this.current?.controller.signal ?? null;
+  intentCurrent(scope = DEFAULT_SCOPE) {
+    return this.scopedIntents.get(scope) || null;
   }
-  isCurrent(revision) {
+  signal(scope) {
+    const current =
+      scope === undefined ? this.current : this.intentCurrent(scope);
+    return current?.controller.signal ?? null;
+  }
+  isCurrent(revision, scope) {
+    const current =
+      scope === undefined ? this.current : this.intentCurrent(scope);
     return (
-      !!this.current &&
-      !this.current.controller.signal.aborted &&
-      this.current.revision === revision
+      !!current &&
+      !current.controller.signal.aborted &&
+      current.revision === revision
     );
   }
   cancel(reason = "cancelled", { scope } = {}) {
@@ -1023,6 +1116,7 @@ class HarnessBus {
     };
   }
   reset() {
+    this.sideCheckpoints = new WeakMap();
     this.work.reset();
     this.effects.reset();
     this.cancel("reset");

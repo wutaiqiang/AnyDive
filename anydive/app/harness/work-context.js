@@ -145,7 +145,9 @@ class WorkRegistry {
     if (
       combined.aborted ||
       (captured &&
-        (goal?.id !== captured.goalId || goal?.revision !== captured.revision))
+        (goal?.id !== captured.goalId ||
+          goal?.revision !== captured.revision ||
+          (authority === "control" && goal.status !== "active")))
     ) {
       controller.abort(cancelled("Work belongs to an expired goal."));
       retire();

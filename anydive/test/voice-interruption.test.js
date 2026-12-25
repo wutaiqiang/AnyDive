@@ -20,6 +20,8 @@ function desktop(
     matchingDisplay,
     inkPlan,
     sameTarget = () => true,
+    semanticSnapshot,
+    readTab,
   } = {},
 ) {
   let quitCount = 0;
@@ -33,6 +35,12 @@ function desktop(
   const mainPath = require.resolve("../app/main");
   const mainRequire = createRequire(mainPath);
   const stubs = {
+    ...(readTab && {
+      "./browser-tabs": {
+        ...mainRequire("./browser-tabs"),
+        readActiveTab: readTab,
+      },
+    }),
     ...(inkPlan && {
       "./screen-ink-skill": {
         ...mainRequire("./screen-ink-skill"),
@@ -184,7 +192,11 @@ function desktop(
     "./native": {},
     "./linux": { linux: () => ({}) },
     "./controls/platform": {
-      platformAccess: () => ({ close() {}, run: async () => [] }),
+      platformAccess: () => ({
+        close() {},
+        run: async () => [],
+        snapshot: semanticSnapshot || (async () => null),
+      }),
     },
     "./controls/review": {
       approve: async () => true,
@@ -234,6 +246,7 @@ function desktop(
     Buffer,
     AbortController,
     AbortSignal,
+    DOMException,
     fetch: async () =>
       assert.fail("Unexpected network request in desktop test"),
     performance,
@@ -283,6 +296,28 @@ function desktop(
       cancelQuestion() { questions.cancel(); },
       pendingQuestion() { return questions.pending; },
       inkState() { return screenInk?.strokes || []; },
+      inkAdmission(scope = "desktop") { return screenInkToken(harness.intent("draw", {scope})); },
+      inkCommit(token) { return pilotEnvironment(() => {}).screenInk({action:"clear"}, new AbortController().signal, token); },
+      switchInkSpeaker(role, scope) { live.pilot.env.speaker = {id:role, role}; return harness.intent("new input", {scope}); },
+      moveInkDisplay() { displayRevision++; },
+      pageSetup(snapshot, translate) {
+        captionRoute = () => ({host:"direct", base:"https://example.test", model:"fixture", key:"test"});
+        screenCaptureInstance = { display: {id:1, bounds:{x:0,y:0,width:1000,height:1000}, scaleFactor:1}, select(){}, stop(){} };
+        pageTranslation.snapshot = snapshot;
+        pageTranslation.translatePage = translate;
+        pageTranslation.frame = async () => "fixture-image";
+      },
+      pageStart(command = {}) { return pageTranslateAction(command); },
+      pageStop() { return captionAction({action:"stop"}); },
+      captionQueue(push) { captionSpeaker = { push, clear(){} }; config.speakReplies = true; },
+      pageWorkers() { return harness.work.active.size; },
+      screenAnalysis(description, signal) { return analyzeScreen("fixture", description, {signal}); },
+      analysisContext(app, display) { activeAppName = () => app; screenCaptureInstance = {display}; },
+      browserContext(bundle) { targetBundlePath = () => bundle; },
+      warmWeb() { webWarmAt = 0; scheduleWebPrewarm(); },
+      cachedWeb() { return currentWebPage(); },
+      cacheWeb(url, html) { webDigest.fetchHtml = async () => html; return webDigest.prefetch(url); },
+      resetWebContext() { harness.invalidateSource("screen"); },
       inkRoute() { captionRoute = () => ({ host: "direct", base: "https://example.test/v1", model: "fixture", key: "fixture" }); },
       inkAnswer(text) { questions.answer(text); },
       observationSetup(detect) {
@@ -410,7 +445,7 @@ function desktop(
       setOthers(value) { allowOthers = value; },
       semanticActive: () => screenSemanticReader().active(),
       setRealtime(value) { config.deepseekRealtime = value; },
-      close() { dictation?.close(); sceneWatch.stop(); screenSemantic?.stop(); clearIdleTaskTimer(); },
+      close() { pageTranslation.cancel(); webWarmWork?.cancel(); clearTimeout(webWarmTimer); dictation?.close(); sceneWatch.stop(); screenSemantic?.stop(); clearIdleTaskTimer(); },
     };
   `,
     context,
@@ -2318,4 +2353,216 @@ test("screen opt-out cancels a screen worker but leaves the ASR lane running", a
   await f.handlers.get("vision")(f.harness.sender(), false);
   assert.equal(run.signal.aborted, true);
   assert.equal(f.harness.state().voice, true);
+});
+
+test("a new owner drawing cancels an old page translation without publishing text or TTS", async (t) => {
+  const f = desktop(t);
+  const started = Promise.withResolvers(),
+    late = Promise.withResolvers();
+  const spoken = [];
+  f.harness.pageSetup(
+    async () => ({ title: "old page" }),
+    () => {
+      started.resolve();
+      return late.promise;
+    },
+  );
+  f.harness.captionQueue((text) => spoken.push(text));
+  const pending = f.harness.pageStart();
+  await started.promise;
+  await f.harness.submit("在屏幕上画圣诞树");
+  assert.equal(await pending, false);
+  late.resolve({ translation: "obsolete translation" });
+  await tick();
+  assert.equal(f.harness.pageWorkers(), 0);
+  assert(
+    !f.ui.some(
+      ([, kind, data]) =>
+        kind === "translation" && data?.translation === "obsolete translation",
+    ),
+  );
+  assert.deepEqual(spoken, []);
+});
+
+test("stopping page translation cannot report a connection failure or enqueue late speech", async (t) => {
+  const f = desktop(t);
+  const started = Promise.withResolvers(),
+    late = Promise.withResolvers();
+  f.harness.pageSetup(
+    () => {
+      started.resolve();
+      return late.promise;
+    },
+    () => assert.fail(),
+  );
+  const pending = f.harness.pageStart();
+  await started.promise;
+  await f.harness.pageStop();
+  assert.equal(await pending, false);
+  late.resolve({ title: "old" });
+  await tick();
+  assert(
+    !f.ui.some(([, , data]) => /Page translation failed/.test(String(data))),
+  );
+});
+
+test("disabling ASR leaves an explicit page translation alive", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const started = Promise.withResolvers(),
+    late = Promise.withResolvers();
+  f.harness.pageSetup(
+    async () => ({ title: "page" }),
+    () => {
+      started.resolve();
+      return late.promise;
+    },
+  );
+  const pending = f.harness.pageStart();
+  await started.promise;
+  await f.handlers.get("voiceStop")(f.harness.sender());
+  late.resolve({ translation: "current translation" });
+  assert.equal(await pending, true);
+  assert(
+    f.ui.some(
+      ([, kind, data]) =>
+        kind === "translation" && data?.translation === "current translation",
+    ),
+  );
+});
+
+test("AX screen semantics normalize on the captured external display, not primary display", async (t) => {
+  const display = {
+    id: 2,
+    bounds: { x: -1440, y: -120, width: 1440, height: 900 },
+    scaleFactor: 2,
+  };
+  const f = desktop(t, {
+    semanticSnapshot: async () => ({
+      window: "w",
+      controls: [
+        {
+          id: "b",
+          role: "button",
+          name: "Send",
+          x: -760,
+          y: 305,
+          width: 80,
+          height: 50,
+        },
+      ],
+    }),
+  });
+  f.harness.analysisContext("Mail", display);
+  const result = await f.harness.screenAnalysis({
+    app: "Mail",
+    displayId: 2,
+    displayBounds: display.bounds,
+    scaleFactor: 2,
+  });
+  assert.deepEqual(
+    result.controls.map((row) => Array.from(row)),
+    [["button", "Send", 500, 500]],
+  );
+  assert.equal(f.harness.pageWorkers(), 0);
+});
+
+test("screen analysis passes cancellation to AX and never falls through to OCR after source closure", async (t) => {
+  const started = Promise.withResolvers(),
+    late = Promise.withResolvers();
+  let signal;
+  const f = desktop(t, {
+    semanticSnapshot: (options) => {
+      signal = options.signal;
+      started.resolve();
+      return late.promise;
+    },
+  });
+  f.harness.analysisContext("Mail", {
+    id: 1,
+    bounds: { x: 0, y: 0, width: 1000, height: 1000 },
+    scaleFactor: 1,
+  });
+  const pending = f.harness.screenAnalysis({ app: "Mail" });
+  const rejected = assert.rejects(pending, { name: "AbortError" });
+  await started.promise;
+  f.harness.resetWebContext();
+  await rejected;
+  assert(signal.aborted);
+  late.resolve({ window: "old", controls: [] });
+  assert.equal(f.harness.pageWorkers(), 0);
+});
+
+test("web memory never presents an unobserved latest cached page as the current browser", async (t) => {
+  const f = desktop(t);
+  f.harness.browserContext("/Applications/Safari.app");
+  await f.harness.cacheWeb(
+    "https://example.test/old",
+    "<title>Old</title><p>data</p>",
+  );
+  assert.equal(f.harness.cachedWeb(), null);
+});
+
+test("late active-tab observation cannot attach an old browser page after app switch", async (t) => {
+  const started = Promise.withResolvers(),
+    late = Promise.withResolvers();
+  const f = desktop(t, {
+    readTab: () => {
+      started.resolve();
+      return late.promise;
+    },
+  });
+  f.harness.browserContext("/Applications/Safari.app");
+  await f.harness.cacheWeb(
+    "https://example.test/old",
+    "<title>Old</title><p>data</p>",
+  );
+  f.harness.warmWeb();
+  const keepAlive = setTimeout(() => {}, 1000);
+  t.after(() => clearTimeout(keepAlive));
+  await started.promise;
+  f.harness.browserContext("/Applications/Google Chrome.app");
+  late.resolve({ url: "https://example.test/old" });
+  await tick();
+  assert.equal(f.harness.cachedWeb(), null);
+});
+
+test("typed local drawing clears old narration and the busy UI without muting ASR/TTS", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  f.harness.setReplies(true);
+  f.harness.setSpeaking(true);
+  f.harness.setBusy(true);
+  f.fake.pilot.run = new AbortController();
+  await f.harness.submit("在屏幕上画圣诞树");
+  assert.equal(f.harness.speaking(), false);
+  assert.equal(f.harness.state().busy, false);
+  assert.equal(f.harness.state().voice, true);
+  assert.equal(f.harness.state().speakReplies, true);
+});
+
+test("main-process ink keeps owner admission across a guest turn but rejects same-scope replacement and moved displays", (t) => {
+  const f = desktop(t);
+  const token = f.harness.inkAdmission("text:owner");
+  f.harness.switchInkSpeaker("guest", "call:0:guest");
+  assert.match(f.harness.inkCommit(token), /cleared|清除/);
+  f.harness.switchInkSpeaker("owner", "text:owner");
+  assert.throws(() => f.harness.inkCommit(token), { name: "AbortError" });
+  const moved = f.harness.inkAdmission("text:owner");
+  f.harness.moveInkDisplay();
+  assert.throws(() => f.harness.inkCommit(moved), { name: "AbortError" });
+  f.harness.switchInkSpeaker("guest", "call:0:guest");
+  const guest = f.harness.inkAdmission("call:0:guest");
+  f.harness.switchInkSpeaker("owner", "text:owner");
+  assert.throws(() => f.harness.inkCommit(guest), { name: "AbortError" });
+});
+
+test("an owner's local drawing after a guest conversation uses this submitter, not the previous env speaker", async (t) => {
+  const f = desktop(t);
+  f.harness.switchInkSpeaker("guest", "call:0:guest");
+  await f.harness.submit("在屏幕上画圣诞树");
+  assert(f.calls.some((row) => row[0] === "ink" && row[1]?.kind === "tree"));
+  const count = f.calls.filter((row) => row[0] === "ink").length;
+  await f.harness.submit("清除画画", undefined, { id: "guest", role: "guest" });
+  assert.equal(f.calls.filter((row) => row[0] === "ink").length, count);
 });
