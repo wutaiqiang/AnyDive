@@ -105,3 +105,11 @@ test("playback bleed is kept out of the owner voiceprint buffer", () => {
   assert.equal(voiceprintSample(mediaOnly, true), true);
   assert.equal(voiceprintSample(null), true);
 });
+
+test("mixed owner energy admitted by VAD must also reach speaker identification", () => {
+  const mixture = { playing: true, bleed: true, system: 0.02, mic: 0.04 };
+  assert.equal(micGate(0.9, mixture), 0.9);
+  assert.equal(voiceprintSample(mixture), true);
+  assert.equal(voiceprintSample({ ...mixture, mic: 0.025 }), false);
+  assert.equal(voiceprintSample({ playing: true, bleed: true }), false);
+});

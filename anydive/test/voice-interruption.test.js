@@ -134,7 +134,7 @@ function desktop(t, { probability = 0.9 } = {}) {
         return festive?.surface;
       },
       async submittedScope(speaker, assist = false) {
-        callMode = true; callAssist = assist;
+        callMode = true; callAssist = assist; allowOthers = true;
         live.pilot.env.speaker = { id: "previous-speaker" };
         live.pilot.goalScope = ({ speakerId }) => assist ? "desktop" : "call:1:" + speakerId;
         await submit("描述一下现在的情况", {}, speaker);
@@ -228,7 +228,9 @@ function desktop(t, { probability = 0.9 } = {}) {
       speaking: () => speechTurn.speaking,
       callbacks: () => dictation?.cb,
       dictation: () => dictation,
-      state: () => ({ busy, voice, epoch, live: !!live }),
+      state: () => ({ busy, voice, epoch, live: !!live, speakReplies: config.speakReplies }),
+      submit,
+      setOthers(value) { allowOthers = value; },
       close() { dictation?.close(); },
     };
   `,
@@ -406,7 +408,7 @@ test("video sound heard through the speakers is not executed as a command", asyn
   assert.deepEqual(f.calls, ["interrupt", ["ask", "暂停视频"]]);
 });
 
-test("owner onset alone keeps narration, an admitted meaningful partial interrupts", async (t) => {
+test("owner onset and partial dim narration; final cancels it", async (t) => {
   const f = desktop(t);
   await f.voice();
   const cb = f.harness.callbacks();
@@ -422,6 +424,8 @@ test("owner onset alone keeps narration, an admitted meaningful partial interrup
     "identity without semantics is not a stop command",
   );
   cb.caption("选第二个");
+  assert.equal(f.harness.speaking(), true);
+  await cb.final("选第二个", {});
   assert.equal(f.harness.speaking(), false);
   assert.equal(f.harness.state().voice, true);
 });
@@ -590,7 +594,7 @@ test("owner feedback keeps streaming narration and does not submit a replacement
   assert(!f.calls.some((call) => call === "interrupt" || Array.isArray(call)));
 });
 
-test("a partial waiting for owner identity can interrupt later but a feedback partial cannot", async (t) => {
+test("a partial waiting for owner identity dims later, and cancels only on final", async (t) => {
   const f = desktop(t);
   await f.voice();
   const cb = f.harness.callbacks();
@@ -601,6 +605,8 @@ test("a partial waiting for owner identity can interrupt later but a feedback pa
   assert.equal(f.harness.speaking(), true);
   f.harness.setOwner({ known: true, owner: true, score: 0.9 });
   await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(f.harness.speaking(), true);
+  await cb.final("选第二个", {});
   assert.equal(f.harness.speaking(), false);
 });
 
@@ -775,4 +781,87 @@ test("main done finalizes streamed speech only with its producer token", async (
     "第二句。",
     "第二句完整回答。",
   ]);
+});
+
+for (const assist of [null, false, true])
+  test(`stop interrupts only this turn and preserves the next spoken turn (${assist})`, async (t) => {
+    const f = desktop(t);
+    await f.voice();
+    if (assist !== null) f.harness.configureCallContext({ assist });
+    const cb = f.harness.callbacks(),
+      session = f.harness.dictation();
+    f.harness.setOwner({ known: true, owner: true, score: 0.9 });
+    const said = [];
+    f.harness.replySpeech(
+      (text) => said.push(text),
+      (text) => said.push(text),
+    );
+    f.harness.setSpeaking(true);
+    f.harness.setBusy(true);
+    cb.caption("别说了");
+    await cb.final("别说了", {});
+    assert.equal(f.harness.state().voice, true);
+    assert.equal(f.harness.state().speakReplies, true);
+    assert.equal(f.harness.state().busy, false);
+    assert.equal(f.harness.dictation(), session);
+    await cb.final("介绍一下这张图片", {});
+    await tick();
+    assert.ok(
+      f.calls.some(
+        (row) => Array.isArray(row) && row[1] === "介绍一下这张图片",
+      ),
+    );
+    f.harness.pushReply("这是下一轮回复。");
+    await f.harness.finishReply("这是下一轮回复。");
+    assert.ok(said.includes("这是下一轮回复。"));
+  });
+
+test("stopping a pending question keeps ASR alive", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  f.harness.setOwner({ known: true, owner: true, score: 0.9 });
+  const pending = f.harness
+    .question({ question: "选哪个？", options: ["A", "B"] })
+    .catch(() => {});
+  await f.harness.callbacks().final("停止当前回复", {});
+  await pending;
+  assert.equal(f.harness.pendingQuestion(), null);
+  assert.equal(f.harness.state().voice, true);
+});
+
+test("an admitted guest cannot interrupt, change settings, or execute a local shortcut", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  f.harness.configureCallContext({ assist: true });
+  f.harness.setOthers(true);
+  const guest = { id: "profile-1", role: "guest" };
+  f.harness.replySpeech(
+    () => {},
+    () => {},
+  );
+  f.harness.setBusy(true);
+  await f.harness.submit("挂断", {}, guest);
+  assert.equal(f.harness.callSnapshot().active, true);
+  assert.equal(f.harness.state().busy, true);
+  f.harness.setBusy(false);
+  await f.harness.submit("关闭朗读", {}, guest);
+  assert.equal(f.harness.state().speakReplies, true);
+  assert.ok(f.calls.some((row) => Array.isArray(row) && row[1] === "关闭朗读"));
+});
+
+test("a model-stream failure ends only its turn, leaving listening and later narration alive", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const client = f.harness.replyClient();
+  const session = f.harness.dictation();
+  f.harness.replySpeech(
+    () => {},
+    () => {},
+  );
+  client.error("The model stream failed.");
+  assert.equal(f.harness.state().voice, true);
+  assert.equal(f.harness.state().live, true);
+  assert.equal(f.harness.state().speakReplies, true);
+  assert.equal(f.harness.dictation(), session);
+  assert.equal(f.harness.state().busy, false);
 });

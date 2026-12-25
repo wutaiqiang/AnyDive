@@ -2,7 +2,7 @@
 
 > 状态：更新于 2026-12-25（Asia/Shanghai）
 > 分支：`feat/macos-apple-online-fallback`（remote：`fork`，即 `wutaiqiang/AnyDive`）
-> 后端代码基线：`c537527 feat(aua): support official Qwen Flash with scoped encrypted credentials`；追加视频设置滚动修复见 §1.4。
+> 后端代码基线：`c537527 feat(aua): support official Qwen Flash with scoped encrypted credentials`；追加视频设置滚动修复见 §1.4；本轮真机 case、沉浸界面与语音边界修复见 §1.5。
 > 关联总纲：[AUA 架构与交互总纲](aua-architecture-principles_zh.md)
 
 本文档逐项记录用户此前提出的需求，以及每项需求是怎么完成的：改了什么机制、落在哪些文件和提交、用什么验证、还差什么。
@@ -94,6 +94,26 @@
 - 修复：设置开启时由 `main` 统一滚动，按真实视口限制高度；设置不再嵌套滚动。窗口请求高度仍取自然内容高度，避免从小悬浮条打开设置后无法扩展；观察子区尺寸变化，切页/退出时重置真正的滚动容器。不关闭或重建摄像头，不调整通话/任务取消策略。
 - `test/bar-layout.test.js` 增加 5 项逻辑回归。`scripts/verify-bar-layout.js` 使用真实 HTML/CSS、生产 resize 代码、原生 `BarBounds` 预算与合成视频轨道，验证滚轮到底、保存按钮命中、音色选项焦点、小工作区、切页、退出恢复。旧代码在同一脚本中复现：670 px 视口内保存按钮底部约 953 px。
 - 已在 Linux / Chromium 133 验证，不等于 macOS Electron 真机验收。可复跑：`ANYDIVE_LAYOUT_BROWSER=/path/to/chromium node scripts/verify-bar-layout.js`。不读取真实 Key、相机或麦克风，不发模型请求。
+
+
+### 1.5 2026-12-25 真机 case 与沉浸交互增量
+
+本轮重新拉取私有诊断：**154 个包、16,682 条去重记录**，最新记录为 **2026-12-25 10:33:35（Asia/Shanghai）**。只公开抽象结论，不提交转写、截图、联系人、会话 ID 或凭证。以下是新代码的自动回归结果，**不是新构建的 Mac 真机验收**。
+
+| 问题 | 确认 / 修改 | 边界 |
+| --- | --- | --- |
+| 设置页面移不动，视频开启后滚不到底 | 主面板是唯一 scrollport；新增置顶拖动条，独立于滚动表单和视频。指针捕获触发主进程按系统光标移动窗口；字段仍是 no-drag，拖动不触发提交 | Chromium 真实鼠标/滚轮验证通过；Mac 非激活面板、多屏、缩放与输入法仍待验 |
+| 总挡在前台 | 原生窗口收缩为 **64×64**，可见半透明圆球 **40×40**；点击展开、拖动不误展开。实际操作、语音空闲、离开通话面板时收起；设置、未发送文本和待答问题不做离焦自动收起。透明角落透传鼠标，目标与球重叠时临时隐藏，完成只恢复球 | 不只是把 HTML 隐藏；没有全屏透明可点击层。纯文字问答仍恢复可读面板；展开由用户显式触发，不因新状态不断抢焦点 |
+| 通话控件过多 | 视频上方只留文字输入/发送；下方保留实时看屏、语音输入、朗读输出、控制/预览、设置、收起、挂断；删除 Gesture/Art 按钮，来宾开关移入设置。视频支持 ± 和拖动缩放 | 摄像头流在缩放/收起/设置时不重启；隐藏预览不代表停止向已配置模型发送相机帧 |
+| 说“别念了”后下一轮没有声音 | 日志中短停止被解析为永久关闭朗读；现在短停止只取消当前轮，保留 ASR 和朗读偏好。明确“关闭朗读”仍修改偏好。模型失败也不再连带关掉听写 | 停播后下一轮、挂起问题、失败后重试均有回归；不能据旧日志声称 TTS 引擎自身故障 |
+| 主人说话先降低播报，讲完再换轮 | 主人准入后当前 TTS 降至 25%，跨音频块保持；最终有效新指令停止旧播报/队列，附和恢复音量，明确短停止可立即停。迟到 volume ID 不影响新回复 | 仍是 Harness 近似全双工；延迟、外放/耳机与多人效果未真机测定 |
+| 外放视频时主人漏识别 | 修正 VAD 已允许较强混合人声、声纹缓冲却仍丢弃同一音频的不一致；没有降低身份阈值或把音量当身份 | 新日志仍有系统音 `read-failed`；无足够证据证明外放场景已恢复。**未更换/安装 ASR 引擎** |
+| 昵称/来宾管理 | 设置 → Permissions 新增主人昵称、来宾同意后声纹录入、列表/改名/重录/删除，通话中可编辑；客人模板加密保存，不保存录制 PCM。录制 token 隔离重入和迟到授权 | 来宾仅聊天：不能操作桌面、改设置或打断主人；关闭设置时迟到录音请求不能再开麦。录音质量仍需真机验收 |
+| Qwen stream failed 与点击失败 | 同一失败出现在双图和单屏，且失败时 completed=0；补充只允许安全机器码/请求 ID 的 SSE 错误诊断，错误流不释放半截工具 | **供应商底层原因未知，未声称已修复 Qwen 路由**。另有 grounding 重规划/单路远距离点位记录；未放宽提交校验 |
+| 减号、冗长回答 | 本地 say 输入按语境朗读独立减号、负数/明确算式，不改显示文字、路径、日期或范围；默认回答 1–3 个短句，保留操作与安全约束 | 新供应商和“温柔声音包”未安装；沿用系统音色设置 |
+| 屏幕画线/圈注 | 独立 click-through SVG 层，明确本地指令支持线/圈/箭头/框、颜色/方位、上一笔撤销/清除；最多 64 笔，按 display 与 revision 校验，收到渲染 ACK 才报告成功 | 不是任意对象定位，也不是自由手绘/完整画画引擎；真实 macOS overlay 待验。摄像头实时 bounding box **仍未实现** |
+
+回归命令：`node --test`、`ANYDIVE_LAYOUT_BROWSER=/path/to/chromium node scripts/verify-bar-layout.js`、`... node scripts/verify-bar-interaction.js`、`git diff --check`。完整计数见 §5.1。浏览器脚本执行完整生产 renderer（含设置/通话），但 native IPC 使用替身，不能替代 Mac 验收。
 
 ## 2. 需求与实现对照
 
@@ -202,17 +222,17 @@
 
 | 你提的需求 | 状态 | 我是怎么完成的 | 验证 / 遗留 |
 | --- | --- | --- | --- |
-| 电话按钮和通话界面：摄像头、语音、挂断、第三者语音、桌面协助 | ✅ | `bar.html` 的 `#callPanel` 提供 Camera、Voice、Others、Desktop assist、End call；`main.js` 的 `setCall()` 维护 `callMode/cameraOn/gestureMode/callAssist`；`109f2d6` 起逐步完善 | `camera-call.test.js`、`window-lifecycle.test.js` 有测试；真机 UI/动画/权限需验收 |
+| 电话按钮和通话界面：摄像头、语音、挂断、第三者语音、桌面协助 | ✅ | `bar.html` 的 `#callPanel` 统一实时看屏/语音输入/朗读输出，保留控制/预览、设置、缩放/收起及挂断；视频上方仅文本输入；`main.js` 的 `setCall()` 维护 `callMode/cameraOn/gestureMode/callAssist`；`109f2d6` 起逐步完善 | `camera-call.test.js`、`window-lifecycle.test.js` 有测试；真机 UI/动画/权限需验收 |
 | 通话模式也要有 goal 与上下文管理 | ✅ | 纯通话使用 `call:<epoch>:<speakerId>` scope；`beginConversationScope()` 保存桌面 goal/working memory，`endConversationScope()` 恢复；通话中的 `pendingQuestion` 绑定到对应 call goal；挂断 `endCall()` 递增 epoch 清理旧上下文 | `camera-call.test.js`、`harness-bus.test.js` 覆盖 scope 用例；真实多人长通话需继续验收 |
 | 电话里叫 Andy，是 AnyDive 的个人助手；开场问候/自我介绍 | 🟡 | call prompt 保留 Andy 人设，所有通话模式共享自然称呼规则；按 speaker entry 记住已介绍，只在初次/纠正/消歧时自然称呼，不每句冠名字 | 单测已同步并覆盖重复介绍；真实多人连贯性与语音自然度仍需验收 |
 | 纯通话不操作电脑；问屏幕内容时只读回答；无权限要如实说明 | 🟡 | 已接通 `secondaryFrame({lane:"screen"})`，只在明确屏幕问题且系统权限允许时取独立只读 snapshot；相机关闭也可用；不开放桌面工具，清理不停止共享原生屏幕流 | `camera-call`、主进程权限测试通过；Mac 系统权限与实际抓屏仍需验收 |
-| 一对多通话，支持第三方语音接入、来宾身份/称呼 | 🟡 | `speakerDirectory` + `speaker-gate` + `voiceprint` 多 profile；通话 UI 显示参会者和改名表单；`Others` 控制是否接第三者语音 | `speaker-directory.test.js`、`voiceprint.test.js`、`camera-call.test.js` 部分覆盖；来宾 profile 录制/管理 UI 未完成 |
-| 主人昵称 + 声纹在 UI 设置，通话中也可加入；来宾同理 | 🟡 | 设置页已有“Owner voiceprint”录制/重置；`voiceprintStatus/Enroll/Reset` IPC；`setCall()` 支持通话中改主人名并写 `ownerName`；`VoiceprintStore` 已支持 guest CRUD API | guests 的 IPC、设置页列表/录制/重命名/删除，以及通话改名写入 profile 还没完成；`voiceprintStatus()` 目前不含 guests 列表 |
+| 一对多通话，支持第三方语音接入、来宾身份/称呼 | 🟡 | `speakerDirectory` + `speaker-gate` + `voiceprint` 多 profile；通话 UI 显示参会者和改名表单；设置中的“允许来宾聊天”控制准入 | `speaker-directory.test.js`、`voiceprint.test.js`、`camera-call.test.js` 覆盖客人强制聊天、工具拒绝与 scope；profile UI 已补，声纹质量仍待真机 |
+| 主人昵称 + 声纹在 UI 设置，通话中也可加入；来宾同理 | 🟡 | 设置页已有“Owner voiceprint”录制/重置；`voiceprintStatus/Enroll/Reset` IPC；`setCall()` 支持通话中改主人名并写 `ownerName`；`VoiceprintStore` 已支持 guest CRUD API | 新增 `speakerProfiles` / `voiceprintRecording` IPC，设置可即时编辑；客人模板加密持久化、录入需同意和时效 token；Mac 采集仍待验 |
 | 摄像头对话：能实时识别视频内容并回答 | 🟡 | camera/screen 独立 lane，取帧并发且可取消；缓存帧保留真实时间，融合逐图标来源，超过 1500 ms 时差不配对；显式屏幕问题保留新屏幕，不混入旧摄像头 | 是最新帧/有界采样，不是原生连续视频模型；图像融合、过期/取消测试通过，真实摄像头与 VLM 性能待测 |
 | 摄像头手势：比手势作答/选择 | 🟡 | `gesture-vlm.js` 直接图片请求，不提供 tools，不强依赖原生 Vision；严格 JSON、两帧稳定、单飞/1800 ms 时效、question/scope/goal/intent/display/route 校验；通话面板常驻提示帧可能发往远程 VLM，涵盖选项自动手势 | 单测和主进程接线通过；模拟格式不兼容 HTTP 400 时单次请求安全失败，不盲重试；真实路由 JSON 支持/延迟/准确率未测。手势不是主人身份，协助模式不自动授权动作 |
 | 边打电话边操作 UI（通话协助），桌面流与摄像头流分两路 | 🟡 | `visual-lanes.js` 分离 `screen` 与 `camera`；`callAssist` 时 `primaryVisualLane` 走屏幕、`secondaryFrame` 走摄像头；Harness/事件带 lane/source；通话协助的桌面动作受 Harness 和执行器约束 | 双路和纯通话按需只读屏幕均已接通；模式变化取消旧请求/问题/TTS 的体验及真机并发流畅度未验收 |
 | 屏幕协助时显示可移动摄像头小窗（PiP） | ❌ | 目前没有独立的 PiP `BrowserWindow`；摄像头画面只在通话面板或作为帧输入使用 | 需要新窗口、拖动/记住位置、置顶/透明、仅 callAssist+camera 显示、不随悬浮条 park 隐藏、转发 `cameraFrame` |
-| 图标悬浮显示功能说明，移走立即隐藏 | ❌ | 目前按钮只有原生 `title`/`aria-label`（如 `bar.html` 的 Call mode、Camera gestures、Art 等），没有自定义 tooltip | 需在 `bar.html`/`bar.js`/`style.css` 加 `data-tip`、事件代理和自定义浮层，并同步动态 `title` |
+| 图标悬浮显示功能说明，移走立即隐藏 | ❌ | 目前按钮只有原生 `title`/`aria-label`（含按钮与 logo 功能说明），没有自定义 tooltip | 需在 `bar.html`/`bar.js`/`style.css` 加 `data-tip`、事件代理和自定义浮层，并同步动态 `title` |
 | 通话画画：爱心、圣诞树、名字、自定义文字；自动消退 | ✅ | `festive-art.js` 生成 tree/heart/text SVG，`overlay` 整屏显示，`callArt` 通话面板显示；`main.js` `showFestive()` 30 秒后 `clearFestive()` 自动消退；`name-art.js` 支持清理、逐字询问、确认/重试/取消；`a890d4b`、`7703ff9` | `festive-art.test.js`、`name-art.test.js` 有测试；但“逐笔绘制”和“矢量字母”尚未实现（见下条） |
 | 圣诞树要一笔一笔画；字母画不了；自定义绘画需设计 | ❌/🟡 | 当前 `festive-art.js` 仍是静态 SVG 结构 + CSS 动画（不是逐笔 stroke 引擎）；`textMarkup()` 用 `<text>` 渲染字形，不是 A–Z/0–9 矢量笔画；`name-art.js` 只做输入清洗和逐字确认 | 需要 `DrawingSession` + 带 revision 的矢量场景：先画树干/树层/装饰/星星；A–Z/0–9 用 stroke path；中文有笔画字体则逐笔，否则逐字显示并确认 |
 | 画画默认整屏，而不是通话面板 | ✅ | `showFestive()` 默认/auto 统一落 `screen`；仅显式 `surface=call` 且通话开启才画 call；通话按钮仍显式选择 call | 路由自动回归通过；实际 Mac overlay 效果待真机验证，不等于逐笔引擎已实现 |
@@ -235,7 +255,7 @@
 | 验证项 | 状态 | 当前情况 |
 | --- | --- | --- |
 | 首轮历史基线 | ✅ | `3db1c9e` 提交说明记录 Linux/Node 22.13：981 项、979 通过、2 跳过；仅为历史记录，最新结果见下一行 |
-| 当前代码全量测试 | ✅ | 视频设置布局修复后，Linux / Node 22.13.0：**1083 项、1081 通过、0 失败、2 跳过**；新增 5 项布局回归。Qwen 基线 `c537527` 为 1078 项、1076 通过；另有独立 Chromium 滚轮/命中验证，见 §1.4 |
+| 当前代码全量测试 | ✅ | 本轮 Linux / Node 22.13.0：**1113 项、1111 通过、0 失败、2 跳过**；另有完整 renderer 的 Chromium 通话/设置/拖动/沉浸球/录音竞态与 SVG 验证，见 §1.5；旧视频布局基线为 1083 项 |
 | macOS 真机验收 | 🟡 | 已有真实日志和诊断，但 150–250 ms 打断、0.5–1 s 响应、外放/耳机/多人声纹、翻译延迟/自然度、PiP/手势、画画笔画都还没有完整的一轮验收报告 |
 | 回放评测集与自动闸门 | 🟡 | 有 `app/eval-replay.js` 和大量单元测试；还没有覆盖九条硬需求的标准化“截图 + 指令 + 正确目标 + 延迟/准确率”评测集 |
 
@@ -373,7 +393,7 @@ Qwen 接入轮修改的 9 个 JavaScript 文件通过 `node --check`，10 个代
 ### 5.1 提交与验证状态
 
 - 代码基线：`c537527 feat(aua): support official Qwen Flash with scoped encrypted credentials`，在 `95c1df3` 上持续复盘；回复 token 基线为 `148f116`，预热和通话生命周期基线为 `c3db7f5`。
-- 全量：视频设置布局修复后，Linux / Node 22.13.0，**1083 项、1081 通过、0 失败、2 跳过**。旧的 991 项/3 个 mock 失败，以及 1046、1066、1069、1078 项结果均只作历史记录。
+- 全量：本轮 Linux / Node 22.13.0，**1113 项、1111 通过、0 失败、2 跳过**。此前 991、1046、1066、1069、1078、1083 项结果只作历史记录。
 - 私有日志与截图未加入提交；测试采用合成数据。逻辑测试不等于 Mac 真机准确率或端到端延迟验收。
 - 本轮没有实现原生音频全双工。Harness 管理多路流式信息、取消与结果准入；AEC 不可用时保留播放保护，不为宣传全双工绕过它。
 
@@ -382,8 +402,8 @@ Qwen 接入轮修改的 9 个 JavaScript 文件通过 `node --check`，10 个代
 1. **真实近似全双工验收**：纯通话只读屏幕已接通；外放+主人说话+VLM/TTS 并发时的误打断率、p50/p95、采样率/功耗仍未形成真机报告。
 2. **PiP 摄像头小窗**：没有独立可拖动窗口，也没有位置持久化、置顶和悬浮条隐藏时的独立显示。
 3. **图标 hover tooltip**：只有原生 `title`/`aria-label`，没有自定义即时显示/移走隐藏。
-4. **画画引擎**：圣诞树仍是静态 SVG 动画，不是逐笔 stroke；字母/数字仍是 `<text>`；中文逐字确认已做输入侧，但矢量笔画未做；`showFestive()` 默认整屏路由已修，实际 Mac overlay 与逐笔效果仍需分别验收。
-5. **来宾身份完整闭环**：`VoiceprintStore` 有 guests API，但 UI/IPC 缺少来宾录制、列表、重命名、删除；`voiceprintStatus()` 不含 guests；通话改名未全部持久化。
+4. **画画引擎**：本轮独立屏幕圈注层已支持基础图形、撤销/清除和渲染 ACK，但还不是自由手绘/目标定位。圣诞树仍是静态 SVG 动画，不是逐笔 stroke；字母/数字仍是 `<text>`；中文逐字确认已做输入侧，但矢量笔画未做；`showFestive()` 默认整屏路由已修，实际 Mac overlay 与逐笔效果仍需分别验收。
+5. **来宾身份真机质量**：昵称/录入/列表/重命名/删除 UI 与 IPC 已补，客人权限隔离有回归；仍需检验录入质量、多人误识别和现场同意流程。
 6. **翻译细节**：译文 overlay 固定在底部，未贴近原字幕区域；通话模式未启动系统音翻译；上一帧语音与下一帧的精确队列裁剪、自然英文分段和延迟尚未做完整真机验收。
 7. **流式 TTS 延迟**：`pushReplyStream` 阻断已修复，但 `narrator.sayStream` 短完整首句和音色缓存/预热已优化；通话后 `voice-ready`、首音和自然度仍需新构建实测。
 8. **动作空间**：`scroll half / page / percent`、`wait_for`、`clipboard read/write`、`undo`、专用 `media/volume/brightness` 语义动作还未全部进入 DSL。
@@ -395,7 +415,7 @@ Qwen 接入轮修改的 9 个 JavaScript 文件通过 `node --check`，10 个代
 ### 5.3 已知风险
 
 - 最低可评估声纹窗口为 0.5 秒，不代表端到端延迟；不能对外宣称已达 150–250 ms 打断；要降低延迟需要在真实噪声场景中重新验证阈值和窗口。
-- `MediaDuck` 在 VAD onset 时可能早于声纹确认触发，非主人说话或短噪声时可能多降音量；需在日志中观察 `duck` 与 `audio.gate` 的对应关系。
+- 本轮 VAD onset 的 duck 已增加主人准入检查，不能用旧 owner verdict 或音量直接授予权限；仍需观察 `duck` 与 `audio.gate` 的对应关系和现场误降音量率。
 - `handbook/sources.js` 记录部分国内站点为 `blocked-403`，表示来源页不可直接抓取；handbook 内容不能把不可得来源当成已核实快捷键。
 - 本轮完整回归是 Linux/Node 22.13 逻辑测试；macOS 真机的权限、焦点、文本输入法和实际点击命中仍未等价于单元测试。
 - 部分视觉路由可能不支持 `response_format: json_object`。模拟 HTTP 400 只证明单次失败策略，不证明真实兼容，也未实现不兼容路由的持续熔断；不能静默放宽解析/改 tools 或换供应商。相机/协助切换的统一取消是安全边界，是否需要更平滑的显式续接仍待真机反馈。
@@ -406,7 +426,7 @@ Qwen 接入轮修改的 9 个 JavaScript 文件通过 `node --check`，10 个代
 2. 在准确率不回退的前提下再调预算/预热：现有并发取帧、单飞感知、旧 delta 屏障是结构性提速，尚无真机提速比例；不要缩短核验流程冒充性能改善。
 3. 补 PiP、hover tooltip、独立 DrawingSession 与逐笔矢量场景；目前静态 SVG 不等于画画引擎。
 4. 完整恢复系统仍需 effect ledger / compensation executor：切回 App 不等于撤销错发、错付；不盲目 Cmd+Z 或关闭用户窗口。
-5. 补来宾 profile UI/IPC、翻译字幕定位、通话系统音翻译、语义动作与标准化回放评测集。
+5. 验收来宾 profile UI/IPC，补翻译字幕定位、通话系统音翻译、摄像头 frame-bound bounding box、语义动作与标准化回放评测集。
 
 ## 7. 关联文档
 

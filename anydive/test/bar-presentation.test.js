@@ -1,0 +1,148 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { BarPresentation } = require("../app/bar-presentation");
+const { BarBounds } = require("../app/bar-bounds");
+const { Visibility } = require("../app/visibility");
+const WindowDrag = require("../app/window-drag");
+function fixture() {
+  let bounds = { x: 150, y: 40, width: 478, height: 600 },
+    pointer = { x: 170, y: 50 },
+    visible = true;
+  const calls = [];
+  const window = {
+    isDestroyed: () => false,
+    isVisible: () => visible,
+    isFocused: () => false,
+    getBounds: () => ({ ...bounds }),
+    setBounds: (b) => {
+      bounds = b;
+    },
+    setIgnoreMouseEvents: (...args) => calls.push(["ignore", ...args]),
+    hide: () => {
+      visible = false;
+    },
+    showInactive: () => {
+      visible = true;
+    },
+  };
+  const p = new BarPresentation({
+    window,
+    layout: new BarBounds(),
+    area: () => ({ x: -1000, y: 20, width: 2000, height: 850 }),
+    cursor: () => pointer,
+    notify: (b) => calls.push(["immersive", b]),
+    release: () => calls.push(["release"]),
+  });
+  p.resize(600, false, "mac", 478);
+  return {
+    p,
+    window,
+    calls,
+    pointer: (p) => {
+      pointer = p;
+    },
+  };
+}
+test("automatic collapse changes the native footprint; stale resize cannot reopen it", () => {
+  const f = fixture();
+  f.p.setImmersive(true);
+  assert.equal(f.window.getBounds().width, 64);
+  assert.equal(f.window.getBounds().height, 64);
+  f.p.resize(601, false, "mac", 478);
+  assert.equal(f.window.getBounds().width, 64);
+  f.p.resize(64, false, "orb", 478);
+  f.p.setImmersive(false);
+  assert.equal(f.window.getBounds().width, 478);
+  assert.equal(f.window.getBounds().height, 601);
+  assert.equal(f.calls.filter((c) => c[0] === "release").length, 1);
+});
+test("settings always expand and veto automatic folding", () => {
+  const f = fixture();
+  f.p.setImmersive(true);
+  f.p.resize(1400, true, "mac", 800);
+  assert.equal(f.p.immersive, false);
+  assert.equal(f.window.getBounds().width, 480);
+  assert.equal(f.window.getBounds().height, 670);
+  assert.equal(f.p.setImmersive(true), false);
+});
+test("native cursor drag moves settings across negative coordinates and survives resize", () => {
+  const f = fixture();
+  f.p.resize(600, true, "mac");
+  const before = f.window.getBounds();
+  f.p.move("start");
+  f.pointer({ x: -200, y: 200 });
+  f.p.move("move");
+  f.p.move("end");
+  const after = f.window.getBounds();
+  assert.equal(after.x, before.x - 370);
+  assert.equal(after.y, before.y + 150);
+  f.p.resize(600, true, "mac");
+  assert.deepEqual(f.window.getBounds(), after);
+  f.p.move("start");
+  f.pointer({ x: 99999, y: 99999 });
+  f.p.move("move");
+  f.p.move("end");
+  assert.deepEqual(f.window.getBounds(), {
+    x: 520,
+    y: 270,
+    width: 480,
+    height: 600,
+  });
+});
+test("transparent orb corners ignore clicks; expansion always restores mouse input", () => {
+  const f = fixture();
+  f.p.setImmersive(true);
+  let b = f.window.getBounds();
+  f.pointer({ x: b.x + 2, y: b.y + 2 });
+  f.p.hitTest();
+  assert.equal(f.calls.at(-1)[1], true);
+  f.pointer({ x: b.x + 32, y: b.y + 32 });
+  f.p.hitTest();
+  assert.equal(f.calls.at(-1)[1], false);
+  f.p.setImmersive(false);
+  assert.deepEqual(
+    f.calls.findLast((c) => c[0] === "ignore"),
+    ["ignore", false],
+  );
+});
+test("an orb overlapping the click target parks and restores only its small footprint", () => {
+  const f = fixture();
+  f.p.setImmersive(true);
+  const v = new Visibility(f.window);
+  const b = f.window.getBounds();
+  assert.equal(v.park({ x: b.x - 1, y: b.y - 1 }), false);
+  assert.equal(v.park({ x: b.x + 32, y: b.y + 32 }), true);
+  v.restore();
+  assert.equal(f.window.isVisible(), true);
+  assert.equal(f.window.getBounds().width, 64);
+  assert.equal(f.p.immersive, true);
+});
+test("orb click expands, dragging does not, and keyboard activation still works", () => {
+  const element = { setPointerCapture() {} },
+    sent = [];
+  let clicks = 0;
+  WindowDrag.bind(
+    element,
+    (p) => sent.push(p),
+    () => clicks++,
+  );
+  const event = {
+    pointerId: 1,
+    button: 0,
+    screenX: 20,
+    screenY: 20,
+    preventDefault() {},
+  };
+  element.onpointerdown(event);
+  element.onpointerup({ ...event, type: "pointerup" });
+  element.onclick({ detail: 1 });
+  assert.equal(clicks, 1);
+  element.onpointerdown(event);
+  element.onpointermove({ ...event, screenX: 30 });
+  element.onpointerup({ ...event, type: "pointerup" });
+  element.onclick({ detail: 1 });
+  assert.equal(clicks, 1);
+  element.onclick({ detail: 0 });
+  assert.equal(clicks, 2);
+  assert.deepEqual(sent, ["start", "end", "start", "move", "end"]);
+});

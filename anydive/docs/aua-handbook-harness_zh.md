@@ -164,7 +164,7 @@ DeepSeek 流式回答 → 当前回复 token → 分句 TTS / 播放
 
 必须继续做 Mac 真机录音/屏幕回放：短指令、轻声、远场、音乐、人声视频、耳机、主人和来宾交替、边回答边改口；记录 first-caption、身份确认、停播、首段 TTS、首次有效动作的 p50/p95，以及误打断率/漏识别率。合成测试不能证明真实识别率或 150–250 ms 打断指标。
 
-本轮未实现：独立 PiP 小窗、图标自定义 hover tooltip、完整矢量逐笔画画、guest profile 完整 UI、通话系统音翻译、所有状态消除双写、全局 P0–P3 抢占调度器、通用 effect ledger / 回滚、真实回放 ground truth 与 p50/p95 自动闸门，以及实时游戏对战控制。
+本轮未实现：独立 PiP 小窗、图标自定义 hover tooltip、完整矢量逐笔画画、摄像头 frame-bound bounding box、通话系统音翻译、所有状态消除双写、全局 P0–P3 抢占调度器、通用 effect ledger / 回滚、真实回放 ground truth 与 p50/p95 自动闸门，以及实时游戏对战控制。
 
 默认画画 surface 已修正为 `screen`，只有显式 `surface=call` 或通话面板按钮才画在 call；这是路由修正，不是逐笔引擎已完成。私有 GitHub 真机记录已重新核对与去重，逐项功能验收、case 结论和最新全量结果统一维护在[原交付清单](requirements-implementation-status_zh.md)。
 
@@ -176,3 +176,12 @@ DeepSeek 流式回答 → 当前回复 token → 分句 TTS / 播放
 - [OpenAI：Harness engineering](https://openai.com/index/harness-engineering/)
 - [Anthropic：Effective harnesses for long-running agents](https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents)
 - Codex 固定参考版本 `6d81c1ff938eb52a6984cbe0e7f5de7938a2c6c2`：[`state/active_turn.rs`](https://github.com/openai/codex/blob/6d81c1ff938eb52a6984cbe0e7f5de7938a2c6c2/codex-rs/core/src/state/active_turn.rs)、[`tasks/admission.rs`](https://github.com/openai/codex/blob/6d81c1ff938eb52a6984cbe0e7f5de7938a2c6c2/codex-rs/core/src/tasks/admission.rs)、[`tasks/lifecycle.rs`](https://github.com/openai/codex/blob/6d81c1ff938eb52a6984cbe0e7f5de7938a2c6c2/codex-rs/core/src/tasks/lifecycle.rs)。对应借鉴：区分 session/turn/work，异步准入不阻塞调度，取消或替换后不得把结果安装到另一轮。
+
+### 2026-12-25 真机反馈追加
+
+- 设置页新增固定拖动条；沉浸球同时收缩原生窗口，不让隐藏的视频矩形截获页面点击。设置/录入不自动收起，主动展开才拿焦点；点击目标与球重叠时继续走提交前隐藏屏障。
+- 通话控件收敛为实时看屏、语音输入、朗读输出，保留控制/预览、设置和挂断；相机缩放/隐藏不重启输入流。移除手势/画画按钮，不代表偷偷关闭已经启用的感知权限。
+- “停/别念了”只取消当前轮；主人有效新指令先 duck、final 后停播，来宾不能抢占。模型失败保留下一轮收音，错误码只记录安全字段。
+- guest profile 录入/管理 UI 已补，需本人同意；声纹加密持久化，原始录音不保存。来宾 scope 即使在主人协助模式下也不开放控制工具。
+- 基础屏幕圈注使用单独 click-through SVG 窗口，有 revision/display/ACK 屏障；不宣称任意目标定位或完整逐笔画画。
+- Qwen 上游失败原因、Mac 外放声纹/系统音 `read-failed`、现场拖动/音频延迟仍未验收。详见[交付清单 §1.5](requirements-implementation-status_zh.md#15-2026-12-25-真机-case-与沉浸交互增量)。

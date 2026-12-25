@@ -318,3 +318,48 @@ test("OhMyGPT repeated empty stop events preserve usage but cannot append output
   ])
     await assert.rejects(read(extra), /invalid response/);
 });
+
+test("chunked SSE errors keep only allowlisted codes and request IDs, never release a tool", async () => {
+  const id = "01234567-89ab-cdef-0123-456789abcdef";
+  for (const eventHeader of ["event: error\r\n", ""]) {
+    const stream = streaming();
+    const read = readMessage(stream.response);
+    const data =
+      delta(calls(tool(args))) +
+      eventHeader +
+      event({
+        error: {
+          code: "InvalidParameter",
+          message: "SECRET_KEY_AND_PROMPT",
+          request_id: id,
+        },
+      });
+    for (const byte of Buffer.from(data)) stream.send([byte]);
+    await assert.rejects(read, (error) => {
+      assert.match(error.message, /Code: InvalidParameter/);
+      assert.match(error.message, /01234567-89ab-cdef-0123-456789abcdef/);
+      assert.doesNotMatch(error.message, /SECRET/);
+      assert.equal(error.code, "InvalidParameter");
+      return true;
+    });
+    assert.equal(stream.cancelled, 1);
+  }
+});
+test("untrusted provider fields cannot leak via diagnostics", async () => {
+  for (const code of [
+    "SECRET_KEY",
+    "AccessDenied.SECRET",
+    "InvalidParameter\nprivate",
+  ]) {
+    await assert.rejects(
+      readMessage(
+        response(
+          event({
+            error: { code, request_id: "private-prompt", message: "SECRET" },
+          }),
+        ),
+      ),
+      { message: "The model stream failed." },
+    );
+  }
+});

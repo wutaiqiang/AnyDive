@@ -1683,3 +1683,150 @@ details[open] .historyMeta b:after {
   padding: 6px;
   border-radius: 8px;
 }
+
+#speakerProfiles {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.profileEdit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0;
+}
+.profileEdit input {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+#speakerProfiles .hint {
+  font-size: 12px;
+  opacity: 0.8;
+}
+
+html.inCall
+  #command
+  :is(
+    #callButton,
+    #vision,
+    #captionTranslate,
+    #modeBadge,
+    #replyAudio,
+    #taskStatus,
+    #stop
+  ),
+html.inCall #identity {
+  display: none !important;
+}
+html.inCall #prompt {
+  min-height: 32px;
+}
+main[data-call-width]:not([data-call-width=""]) {
+  max-height: calc(100vh - var(--panel-top) - var(--panel-bottom));
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+html.inCall #callStage {
+  max-height: none;
+}
+#callResize {
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  z-index: 8;
+  cursor: nwse-resize;
+  touch-action: none;
+  color: white;
+}
+
+/* A call has one text composer above one toolbar, never duplicated toggles. */
+html.inCall #command > img {
+  display: none;
+}
+#command > :is(#captionTranslate, #taskStatus) {
+  display: none !important;
+}
+#callControls > :is(#callCamera, #callOthers) {
+  display: none !important;
+}
+#callControls > #gear {
+  margin-left: auto;
+}
+#callControls > #replyAudio {
+  display: grid;
+  place-items: center;
+}
+
+html.immersive {
+  --panel-top: 12px;
+  --panel-bottom: 12px;
+}
+html.immersive main {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  margin: 12px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: hidden;
+}
+html.immersive main > :not(#immersiveOrb) {
+  display: none !important;
+}
+#immersiveOrb {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  color: var(--ink);
+  background: light-dark(#ffffff66, #18243888);
+  backdrop-filter: blur(10px);
+  border: 1px solid #8296bf66;
+  -webkit-app-region: no-drag;
+  padding: 8px;
+}
+
+/* A permanent grip, outside the settings form and pinned in the sole
+   scrollport. Neither the camera nor scrolling can take it away. */
+#windowHandle {
+  display: none;
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  height: 22px;
+  background: var(--surface);
+  border-radius: 26px 26px 0 0;
+  cursor: grab;
+  touch-action: none;
+  -webkit-app-region: no-drag;
+  align-items: center;
+  justify-content: center;
+}
+main:has(#settings:not([hidden])) > #windowHandle {
+  display: flex;
+}
+#windowHandle > span {
+  width: 40px;
+  height: 4px;
+  border-radius: 4px;
+  background: var(--muted);
+  opacity: 0.45;
+  pointer-events: none;
+}
+#windowHandle:active,
+#immersiveOrb:active {
+  cursor: grabbing;
+}
+#immersiveOrb {
+  touch-action: none;
+}
+
+html.immersive main:has(#settings[hidden]) {
+  --panel-top: 12px;
+  --panel-bottom: 12px;
+  margin: 12px;
+}
+
+html:not(.mac) #windowHandle {
+  -webkit-app-region: drag;
+}

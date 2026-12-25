@@ -72,14 +72,14 @@ class SpeakerDirectory {
     const blended = new Float32Array(guest.embedding.length);
     for (let i = 0; i < blended.length; i++)
       blended[i] =
-        guest.embedding[i] * (1 - weight) +
-        (embedding[i] || 0) * weight;
+        guest.embedding[i] * (1 - weight) + (embedding[i] || 0) * weight;
     guest.embedding = Array.from(l2normalize(blended));
     guest.turns = (guest.turns || 1) + 1;
   }
   // Identify without creating a new guest cluster (safe during speculation).
   peek(verdict) {
-    if (!verdict?.known || verdict.owner) return this.owner();
+    if ((verdict?.known && verdict.owner) || verdict?.reason === "unenrolled")
+      return this.owner();
     if (verdict.speakerId) {
       const existing = this.guests.find(
         (guest) => guest.id === String(verdict.speakerId),
@@ -87,9 +87,7 @@ class SpeakerDirectory {
       return {
         id: String(verdict.speakerId),
         name: String(
-          verdict.speakerName ||
-            existing?.name ||
-            this.translate("Guest"),
+          verdict.speakerName || existing?.name || this.translate("Guest"),
         ),
         role: "guest",
         known: true,

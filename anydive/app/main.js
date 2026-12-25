@@ -137,6 +137,7 @@ const {
   requestMacDesktop,
 } = require("./permissions");
 const { compact, BarBounds } = require("./bar-bounds");
+const { BarPresentation } = require("./bar-presentation");
 const { Visibility, watchActiveWindow } = require("./visibility");
 const { Guard, needsReview } = require("./controls/guard");
 const { platformAccess } = require("./controls/platform");
@@ -173,6 +174,7 @@ const { language, translate } = require("./i18n");
 let locale = "en";
 const tr = (text, values) => translate(locale, text, values);
 let visibility;
+let presentation;
 const windowsProviders = [
   "deepseek",
   "custom",
@@ -233,6 +235,31 @@ if (process.platform !== "win32")
   ipcMain.handle("account", (_, login) => account(login));
 const { Capture } = require("./pilot/capture");
 const { CameraCapture } = require("./pilot/camera-capture");
+const { command: inkCommand } = require("./screen-ink");
+const { ScreenInkWindow } = require("./screen-ink-window");
+let screenInk;
+function inkController() {
+  return (screenInk ??= new ScreenInkWindow({
+    createWindow: (bounds) => windowFor("ink", { focusable: false, ...bounds }),
+    display: () =>
+      bar && !bar.isDestroyed()
+        ? screen.getDisplayMatching(bar.getBounds())
+        : primary(),
+    report: (result, token) => {
+      if (token && !harness.isCurrent(token)) return;
+      status(
+        tr(
+          result === "drawn"
+            ? "Screen annotation drawn"
+            : result === "cleared"
+              ? "Screen annotations cleared"
+              : "Screen annotation could not be displayed.",
+        ),
+      );
+    },
+  }));
+}
+ipcMain.on("inkRendered", (event, value) => screenInk?.accept(event, value));
 const { SpeakerDirectory } = require("./speaker-directory");
 const { LiveCaptions } = require("./live-captions");
 const { CaptionSpeechQueue } = require("./caption-speech");
@@ -281,6 +308,7 @@ const {
   replyKind,
   spokenReply,
   speechCommand,
+  turnStopCommand,
   captionCommand,
   artCommand,
   filler,
@@ -1054,9 +1082,15 @@ function finishReplyStream(text, token) {
   const generation = current.generation;
   void current.turn
     .end(text)
-    .catch(() => {
-      if (voice && generation === replyGeneration)
+    .catch((error) => {
+      if (
+        error?.name !== "AbortError" &&
+        voice &&
+        generation === replyGeneration
+      ) {
+        diagnosticError("narration", error, { stage: "voice" });
         ui("speechError", tr("Speech playback failed."));
+      }
     })
     .finally(() => {
       if (generation === replyGeneration) replySpeaking = false;
@@ -1077,6 +1111,7 @@ let bargeTimer = 0;
 function cancelBargeIn() {
   clearTimeout(bargeTimer);
   bargeTimer = 0;
+  playback.duck(false);
 }
 function armBargeIn() {
   clearTimeout(bargeTimer);
@@ -1084,10 +1119,12 @@ function armBargeIn() {
     bargeTimer = 0;
     if (!speechTurn.speaking) return;
     const text = speechTurn.candidate?.text;
-    if (!text) return;
+    if (!speechTurn.candidate) return;
     if (speechTurn.candidate.question !== (questions.pending || null)) return;
     const owner = ownerGate().sync();
-    if (!micDecision(text, owner, "interrupt").accept) return;
+    if (!micDecision(text || "", owner, "interrupt").accept) return;
+    playback.duck(true);
+    if (!text) return;
     speechTurn.caption(text, { question: questions.pending });
     if (!speechTurn.speaking) {
       resetGesture();
@@ -1503,7 +1540,10 @@ const callState = () => ({
 // can opt in to a third voice (for example a second person in front of the
 // camera); echo and playback filters still apply.
 const othersAllowed = () => callMode && allowOthers;
-const primaryVisualLane = () => (callMode && !callAssist ? "camera" : "screen");
+const ownerControls = () =>
+  !live?.pilot?.env.speaker || live.pilot.env.speaker.role === "owner";
+const primaryVisualLane = () =>
+  callMode && (!callAssist || !ownerControls()) ? "camera" : "screen";
 // pilotEnv is assembled with object spread, so keep one stable dispatcher whose
 // methods follow the active visual source when a call is toggled mid-voice.
 const captureBridge = {
@@ -2033,8 +2073,12 @@ function speakerBleed() {
 function micDecision(
   text,
   owner,
-  purpose = speechTurn.speaking ? "interrupt" : "command",
+  purpose = speechTurn.speaking || busy || questions.pending
+    ? "interrupt"
+    : "command",
 ) {
+  if (voiceprintRecording || voiceprintBusy)
+    return { accept: false, reason: "enrollment" };
   return classifyMic({
     text,
     owner,
@@ -2099,11 +2143,12 @@ async function answerQuestion(input) {
   if (!pending) return;
   speechTurn.stop();
   if (
-    /^(?:停|暂停|停一下|取消|停止|停止任务|取消任务|pause|cancel|stop|cancel task)[.。!！?？]*$/iu.test(
+    turnStopCommand(input) ||
+    /^(?:取消|停止任务|取消任务|cancel|cancel task)[.。!！?？]*$/iu.test(
       input.trim(),
     )
   )
-    return stop();
+    return interruptCurrentTurn();
   try {
     if (scoped()) await activateScope(epoch);
     else await release();
@@ -2177,6 +2222,7 @@ function voiceprintStore() {
 }
 let voiceprintModel;
 let voiceprintBusy = false;
+let voiceprintRecording = null;
 const voiceprints = () => (voiceprintModel ??= new VoiceprintModel());
 function voiceprintStatus() {
   if (!mac) return { supported: false, enrolled: false };
@@ -2888,7 +2934,7 @@ async function setCall(next = {}) {
         stop();
       callMode = true;
       cameraOn = false;
-      allowOthers = false;
+      allowOthers = config.callGuests === true;
       callAssist = false;
       gestureMode = false;
       resetGesture();
@@ -2981,19 +3027,20 @@ async function setCall(next = {}) {
   if (
     callMode &&
     typeof next.speaker === "string" &&
-    typeof next.name === "string" &&
-    speakerDirectory.rename(next.speaker, next.name)
+    typeof next.name === "string"
   ) {
-    diagnose("call", { state: "speaker-renamed", stage: "call" });
     if (next.speaker === "owner") {
-      try {
-        const nextConfig = { ...config, ownerName: speakerDirectory.ownerName };
-        fs.writeFileSync(configPath, JSON.stringify(nextConfig), {
-          mode: 0o600,
-        });
-        config = nextConfig;
-      } catch {}
-    }
+      saveOwnerName(next.name);
+    } else if (
+      voiceprintStore()
+        .guests()
+        .some((row) => row.id === next.speaker)
+    ) {
+      voiceprintStore().renameGuest(next.speaker, next.name);
+      speakerDirectory.rename(next.speaker, next.name);
+      ownerGateInstance?.reset();
+    } else speakerDirectory.rename(next.speaker, next.name);
+    diagnose("call", { state: "speaker-renamed", stage: "call" });
   }
   if (visualChanged) {
     if (callMode && !callAssist) {
@@ -3099,14 +3146,112 @@ ipcMain.handle("previewVoice", async (event, value = {}) => {
     if (voicePreview === run) voicePreview = null;
   }
 });
+function publishSpeakers() {
+  if (callMode)
+    ui("callSpeakers", {
+      active: speakerDirectory.active,
+      list: speakerDirectory.list(),
+    });
+}
+function saveOwnerName(name) {
+  const value = typeof name === "string" ? name.trim() : "";
+  if (!value || [...value].length > 40 || /[\p{Cc}]/u.test(value))
+    throw Error("Enter a nickname of 1–40 characters.");
+  const next = { ...config, ownerName: value };
+  accounts.write(configPath, next);
+  config = next;
+  speakerDirectory.rename("owner", value);
+  publishSpeakers();
+}
+function profileView() {
+  return {
+    ownerName: config.ownerName || "",
+    ...voiceprintStatus(),
+    guests: voiceprintStore().guests(),
+    allowGuests: config.callGuests === true,
+  };
+}
+ipcMain.handle("speakerProfiles", (event, next = {}) => {
+  checkBarSender(event);
+  if (!mac) throw Error("Unavailable");
+  if (voiceprintBusy || voiceprintRecording)
+    throw Error("Finish voiceprint recording first.");
+  if (next.action === "guests") {
+    if (typeof next.enabled !== "boolean") throw Error("Unavailable");
+    const prefs = { ...config, callGuests: next.enabled };
+    accounts.write(configPath, prefs);
+    config = prefs;
+    if (callMode) {
+      if (!next.enabled && !ownerControls()) interruptCurrentTurn();
+      allowOthers = next.enabled;
+      ui("call", callState());
+    }
+  } else if (next.action === "owner") saveOwnerName(next.name);
+  else if (next.action === "rename" || next.action === "remove") {
+    if (
+      !voiceprintStore()
+        .guests()
+        .some((row) => row.id === next.id)
+    )
+      throw Error("Guest profile not found.");
+    if (next.action === "remove") {
+      voiceprintStore().removeGuest(next.id);
+      speakerDirectory.remove(next.id);
+    } else {
+      const value = typeof next.name === "string" ? next.name.trim() : "";
+      if (!value || [...value].length > 40 || /[\p{Cc}]/u.test(value))
+        throw Error("Enter a nickname of 1–40 characters.");
+      voiceprintStore().renameGuest(next.id, value);
+      speakerDirectory.rename(next.id, value);
+    }
+    ownerGateInstance?.reset();
+    publishSpeakers();
+  } else if (next.action != null) throw Error("Unsupported profile action.");
+  return profileView();
+});
+let voiceprintRecordingSequence = 0;
+let voiceprintRecordingTimer;
+function endVoiceprintRecording(token) {
+  if (voiceprintRecording !== token) return;
+  voiceprintRecording = null;
+  clearTimeout(voiceprintRecordingTimer);
+  ownerGateInstance?.reset();
+  dictation?.invalidate();
+}
+ipcMain.handle("voiceprintRecording", (event, value = {}) => {
+  checkBarSender(event);
+  if (!mac) throw Error("Unavailable");
+  if (value.stop === true) {
+    endVoiceprintRecording(value.token);
+    return;
+  }
+  if (voiceprintBusy || voiceprintRecording)
+    throw Error("Voiceprint enrollment is already running.");
+  if (busy || questions.pending || speechTurn.speaking) interruptCurrentTurn();
+  const token = (voiceprintRecording = ++voiceprintRecordingSequence);
+  dictation?.invalidate();
+  clearTimeout(voiceprintRecordingTimer);
+  voiceprintRecordingTimer = setTimeout(
+    () => endVoiceprintRecording(token),
+    30000,
+  );
+  voiceprintRecordingTimer.unref?.();
+  return token;
+});
 ipcMain.handle("voiceprintStatus", (event) => {
   checkBarSender(event);
   return voiceprintStatus();
 });
 ipcMain.handle("voiceprintEnroll", async (event, payload) => {
-  checkBar(event);
+  checkBarSender(event);
   if (!mac) throw Error("Unavailable");
   if (voiceprintBusy) throw Error("Voiceprint enrollment is already running.");
+  const token = payload?.token;
+  if (!voiceprintRecording || voiceprintRecording !== token)
+    throw Error("Voiceprint recording expired.");
+  const guest = payload?.role === "guest";
+  if (guest && payload?.consent !== true)
+    throw Error("Guest consent is required.");
   const samples = voiceprintSamples(payload?.samples);
   const sampleRate = Number(payload?.sampleRate);
   if (!Number.isFinite(sampleRate) || sampleRate < 8000 || sampleRate > 48000)
@@ -3119,18 +3264,30 @@ ipcMain.handle("voiceprintEnroll", async (event, payload) => {
   voiceprintBusy = true;
   try {
     const embedding = await voiceprints().embedWindowed(samples, sampleRate);
-    const status = {
-      supported: true,
-      ...voiceprintStore().save(embedding, { durationSec: seconds }),
-    };
-    ownerGate().reset();
-    return status;
+    if (voiceprintRecording !== token)
+      throw Error("Voiceprint recording expired.");
+    if (guest) {
+      const profile = voiceprintStore().saveGuest({
+        id: payload.id,
+        name: payload.name,
+        embedding,
+        durationSec: seconds,
+      });
+      speakerDirectory.adopt({ ...profile, embedding });
+      publishSpeakers();
+      return profileView();
+    }
+    voiceprintStore().save(embedding, { durationSec: seconds });
+    return profileView();
   } finally {
+    endVoiceprintRecording(token);
     voiceprintBusy = false;
   }
 });
 ipcMain.handle("voiceprintReset", (event) => {
-  checkBar(event);
+  checkBarSender(event);
+  if (voiceprintBusy || voiceprintRecording)
+    throw Error("Finish voiceprint recording first.");
   if (!mac) throw Error("Unavailable");
   const status = { supported: true, ...voiceprintStore().reset() };
   ownerGate().reset();
@@ -3196,6 +3353,7 @@ async function ensureTargetFocus() {
 function show() {
   if (!bar || bar.isDestroyed()) return;
   if (visibility) visibility.parked = false;
+  presentation?.setImmersive(false);
   if (!questions.pending && (!busy || !autonomous())) dictation?.invalidate();
   if (
     !questions.pending &&
@@ -3372,12 +3530,35 @@ function stop(message = "", settings = false) {
   }
   status(message);
 }
+function interruptCurrentTurn(message) {
+  // Abort the current work and queued output, but retain the ASR session,
+  // microphone and the user's spoken-reply preference for the next turn.
+  duck.restore();
+  cancelBargeIn();
+  clearCaptionSpeech();
+  voiceTurnGate.reset();
+  live?.interrupt();
+  harness.cancel("turn-interrupt");
+  cancel();
+  finish(
+    message ||
+      tr(
+        voice
+          ? "Paused · Listening for your next instruction."
+          : "Paused · Add instructions or resume",
+      ),
+  );
+}
 function updateTrayMenu() {
   if (!tray) return;
   taskStatus?.render();
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: tr("Show AnyDive"), click: show },
+      {
+        label: tr("Clear screen annotations"),
+        click: () => screenInk?.clear(),
+      },
       ...(supportsPilot
         ? [
             {
@@ -3959,8 +4140,10 @@ async function act(
   metrics,
   revision,
 ) {
-  if (callMode && !callAssist)
-    throw Error("Call conversation cannot operate the desktop.");
+  if (!ownerControls() || (callMode && !callAssist))
+    throw Error(
+      "Only the owner with desktop assist may operate the desktop during a call.",
+    );
   if (executing === epoch || reviewing())
     throw Error("Paused · Another action is pending.");
   if (windows) {
@@ -4010,6 +4193,8 @@ async function act(
       await release();
       if (token !== epoch) throw Error("Cancelled");
     }
+    if (mac && !previewing() && presentation?.setImmersive(true))
+      visibility?.restore();
     return await execute(steps, batch.direct, metrics, revision, progress);
   } catch (error) {
     if (error instanceof Reobserve && revision !== undefined && token === epoch)
@@ -4431,7 +4616,7 @@ function visualRoute() {
     .digest("hex");
 }
 function pilotEnvironment(prepare) {
-  const desktopContext = () => !callMode || callAssist;
+  const desktopContext = () => ownerControls() && (!callMode || callAssist);
   return {
     options: config.pilot,
     sample,
@@ -4560,6 +4745,8 @@ function pilotEnvironment(prepare) {
       !previewing() &&
       (!mac || permissionState().screen === "ready"),
     async assistantControl(control) {
+      if (!ownerControls())
+        throw Error("Guests can chat but cannot change assistant settings.");
       if (control.action === "reply_voice") {
         setSpeakReplies(control.enabled);
         return tr(control.enabled ? "Spoken replies on" : "Spoken replies off");
@@ -4591,7 +4778,7 @@ function pilotEnvironment(prepare) {
     async prepare() {
       // A call uses the camera (or voice only); it must not park the bar or
       // require screen recording permission.
-      if (callMode && !callAssist) return;
+      if (callMode && (!callAssist || !ownerControls())) return;
       if (mac && permissionState().screen !== "ready")
         throw Error("Allow screen recording for AnyDive in System Settings.");
       await prepare();
@@ -4604,7 +4791,11 @@ function pilotEnvironment(prepare) {
         driver: windows ? windowsPilotDriver() : driver,
         postedMoves: mac,
         ...(mac && {
-          progress: () => taskStatus?.update("Executing"),
+          progress: () => {
+            taskStatus?.update("Executing");
+            if (presentation?.setImmersive(true)) visibility?.restore();
+          },
+          beforePointer: (point) => visibility.park(point),
           ensureFocus: () => ensureTargetFocus(),
           switchApp: (name, open) =>
             open ? openProgram(name) : switchProgram(name),
@@ -5035,11 +5226,13 @@ function connect(preparedKey) {
     finishReply: (text, token) => finishReplyStream(text, token),
     cancelReply: (token) => cancelReplyStream(token),
     error: (message) => {
+      if (client !== live) return;
       diagnosticError("model", message, {
         stage: "model",
         provider: provider(),
       });
-      stop(tr(redact(message, key)));
+      if (voice && dictation) interruptCurrentTurn(tr(redact(message, key)));
+      else stop(tr(redact(message, key)));
       if (
         mode === "chatgpt" &&
         /Sign in with ChatGPT|available ChatGPT vision model|Codex CLI/.test(
@@ -5595,11 +5788,12 @@ if (mac)
     if (!bar.isFocused()) bar.focus();
     if (!bar.webContents.isFocused()) bar.webContents.focus();
   });
-ipcMain.on("resize", (event, height, settings, mode) => {
+ipcMain.on("resize", (event, height, settings, mode, callWidth) => {
   if (
     !bar ||
     bar.isDestroyed() ||
     event.sender !== bar.webContents ||
+    event.senderFrame !== bar.webContents.mainFrame ||
     !Number.isFinite(height) ||
     typeof settings !== "boolean"
   )
@@ -5612,13 +5806,57 @@ ipcMain.on("resize", (event, height, settings, mode) => {
         ? "replies"
         : "mac"
       : undefined;
+  if (presentation) {
+    presentation.resize(
+      height,
+      settings,
+      mode === "orb" ? "orb" : barMode,
+      callMode ? callWidth : undefined,
+    );
+    return;
+  }
   const bounds = bar.getBounds();
-  const area = screen.getDisplayMatching(bounds).workArea;
-  const next = layout.place(area, bounds, height, settings, barMode);
+  const next = layout.place(
+    screen.getDisplayMatching(bounds).workArea,
+    bounds,
+    height,
+    settings,
+    barMode,
+    callMode ? callWidth : undefined,
+  );
   if (Object.keys(next).some((key) => next[key] !== bounds[key]))
     bar.setBounds(next);
 });
-ipcMain.on("stop", (_, reason) => stop("", reason === "settings"));
+ipcMain.on("immersive", (event, value) => {
+  checkBarSender(event);
+  if (typeof value !== "boolean") return;
+  const changed = presentation?.setImmersive(value);
+  if (changed && !value) {
+    // Only an explicit expansion takes keyboard focus. Auto collapse and
+    // task completion never activate AnyDive over the target app.
+    rememberFrontmost();
+    bar.show();
+    bar.focus();
+    bar.webContents.focus();
+  }
+});
+ipcMain.on("barDrag", (event, phase) => {
+  checkBarSender(event);
+  if (mac && ["start", "move", "end"].includes(phase))
+    presentation?.move(phase);
+});
+ipcMain.on("orbHitTest", (event) => {
+  checkBarSender(event);
+  presentation?.hitTest();
+});
+ipcMain.on("stop", (event, reason) => {
+  if (reason === "settings" && mac && callMode) {
+    checkBarSender(event);
+    if (busy || questions.pending) interruptCurrentTurn();
+    return;
+  }
+  stop("", reason === "settings");
+});
 ipcMain.on("hide", hideBar);
 ipcMain.on("audio", (_, bytes) => {
   if (voice && !reviewing()) {
@@ -5834,7 +6072,10 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           noteMedia();
           // Lower speaker playback while the owner talks over it so the
           // microphone hears the command; restored when the utterance ends.
-          void duck.maybeDuck();
+          if (micDecision("", ownerGate().sync(), "interrupt").accept) {
+            void duck.maybeDuck();
+            if (speechTurn.speaking) playback.duck(true);
+          }
           if (speechTurn.speaking && !playback.blocksMicrophone) armBargeIn();
         }
         if (speechTurn.candidate || questions.pending) return;
@@ -5901,6 +6142,8 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           !text?.trim() ||
           filler(text) ||
           speechCommand(text) ||
+          turnStopCommand(text) ||
+          inkCommand(text) ||
           artCommand(text, { active: !!festive }) ||
           systemMedia(text, process.platform)
         )
@@ -6005,7 +6248,9 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         const gate = micDecision(
           text,
           owner,
-          speechTurn.candidate ? "interrupt" : undefined,
+          speechTurn.candidate || busy || questions.pending
+            ? "interrupt"
+            : undefined,
         );
         void harness
           ?.publish?.(
@@ -6365,7 +6610,18 @@ async function submit(input, voiceMetrics, speaker) {
   if (!input.trim()) return;
   const who =
     speaker && typeof speaker === "object" ? speaker : speakerDirectory.owner();
-  if (callMode) {
+  const guest = who.role !== "owner";
+  // Guest admission never grants controls, settings changes or preemption.
+  if (
+    guest &&
+    (!othersAllowed() || busy || questions.pending || speechTurn.speaking)
+  )
+    return;
+  if (turnStopCommand(input)) {
+    if (!guest) interruptCurrentTurn();
+    return;
+  }
+  if (callMode && !guest) {
     const command = input.trim();
     if (
       /^(?:挂断|结束通话|关闭电话|退出电话|结束电话|hang up|end call)[。.!！]?$/iu.test(
@@ -6462,22 +6718,25 @@ async function submit(input, voiceMetrics, speaker) {
       void promptGestureChoice();
       return;
     }
-    if (/^(?:停|暂停|别说了|安静|stop|pause)[。.!！]?$/iu.test(command)) {
-      if (replySpeaking || replyStream || speechTurn.speaking) {
-        cancelReplyStream();
-        speechTurn.stop();
-        return;
-      }
-    }
   }
   harness.intent(input, {
     source: voiceMetrics ? "voice" : "text",
     scope:
       live?.pilot?.goalScope?.({
+        assist: callAssist && !guest,
         speakerId: who.id || "owner",
       }) || "desktop",
   });
-  const art = artCommand(input, { active: !!festive });
+  const ink = !guest && inkCommand(input);
+  if (ink) {
+    try {
+      inkController().apply(ink, harness.current?.revision);
+    } catch (error) {
+      status(tr(error.message));
+    }
+    return;
+  }
+  const art = !guest && artCommand(input, { active: !!festive });
   if (art) {
     if (art.action === "clear") clearFestive();
     else if (art.action === "ask")
@@ -6496,16 +6755,18 @@ async function submit(input, voiceMetrics, speaker) {
     });
     return;
   }
-  const spoken = speechCommand(input);
+  const spoken = !guest && speechCommand(input);
   if (spoken) {
     setSpeakReplies(spoken === "on");
     status(tr(spoken === "on" ? "Spoken replies on" : "Spoken replies off"));
     return;
   }
-  const caption = captionCommand(input, {
-    active: !!captions,
-    media: mediaPlaying(),
-  });
+  const caption =
+    !guest &&
+    captionCommand(input, {
+      active: !!captions,
+      media: mediaPlaying(),
+    });
   if (caption) {
     // A planner task asked to control translation would otherwise finish
     // asynchronously after the user stops it and turn captions back on.
@@ -6529,7 +6790,7 @@ async function submit(input, voiceMetrics, speaker) {
   taskStartedAt = submitted;
   const visual = visualInput();
   let saved;
-  const desktopContext = !callMode || callAssist;
+  const desktopContext = !guest && (!callMode || callAssist);
   if (
     desktopContext &&
     mac &&
@@ -6677,7 +6938,8 @@ async function submit(input, voiceMetrics, speaker) {
     diagnosticError("model", e, { stage: "model", provider: provider() });
     if (token === epoch) {
       const message = tr(redact(e.message));
-      if (!pauseWindowsTask(message)) stop(message);
+      if (voice && dictation) interruptCurrentTurn(message);
+      else if (!pauseWindowsTask(message)) stop(message);
     }
   }
 }
@@ -6686,6 +6948,7 @@ function windowFor(file, options) {
     frame: false,
     transparent: true,
     resizable: false,
+    movable: true,
     hasShadow: false,
     show: false,
     alwaysOnTop: true,
@@ -6742,6 +7005,7 @@ function cleanup() {
   gestureMode = false;
   resetGesture();
   cameraCaptureInstance?.setEnabled(false);
+  screenInk?.close();
   semanticAccessInstance?.close?.();
   stopCaptions();
   audioCaptions?.stop();
@@ -7088,14 +7352,51 @@ else
     visibility = new Visibility(bar, barFocused, (state) =>
       diagnose("ui", { state, stage: "main" }),
     );
-    // Keep the call panel and its live preview on screen while a call is on.
+    if (mac)
+      presentation = new BarPresentation({
+        window: bar,
+        layout,
+        area: (bounds) => screen.getDisplayMatching(bounds).workArea,
+        cursor: () => screen.getCursorScreenPoint(),
+        notify: (value) => ui("immersive", value),
+        release: () => {
+          void release();
+        },
+      });
     const park = visibility.park.bind(visibility);
-    visibility.park = (point) =>
-      callMode && !callAssist ? false : park(point);
+    visibility.park = (point) => {
+      // Before pointer commit an overlapping orb must still get out of the
+      // way. Completion restores only the orb, never the large call panel.
+      if (!mac || point) return park(point);
+      // Text-only questions still restore their readable answer panel. Only
+      // actual desktop execution (progress/act), voice or a call stays an orb.
+      if (!voice && !callMode && !presentation?.immersive) return park();
+      if (
+        showingSettings ||
+        questions.pending ||
+        barFocused() ||
+        !bar.isVisible()
+      )
+        return false;
+      return presentation?.setImmersive(true) || false;
+    };
     bar.on("blur", () => {
       rememberFrontmost();
       // The frontmost application changes asynchronously on macOS.
       setTimeout(rememberFrontmost, 150);
+      // Switching back to another app should not leave a foreground video
+      // window behind. Do not fold settings, pending questions or a draft.
+      if (mac)
+        setTimeout(() => {
+          if (
+            callMode &&
+            !showingSettings &&
+            !questions.pending &&
+            !bar.isDestroyed() &&
+            !barFocused()
+          )
+            ui("autoImmerse");
+        }, 200);
     });
     position(compact.height);
     if (process.platform === "win32")
@@ -7163,8 +7464,10 @@ else
     const refreshDisplay = () => {
       if (bar.isDestroyed()) return;
       displayRevision++;
+      screenInk?.clear();
       guard.takeFrame(); // Never reuse an image cached under the previous layout.
-      position(bar.getBounds().height);
+      if (presentation) presentation.place();
+      else position(bar.getBounds().height);
     };
     screen.on("display-metrics-changed", refreshDisplay);
     screen.on("display-added", refreshDisplay);

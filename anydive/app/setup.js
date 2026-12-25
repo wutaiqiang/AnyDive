@@ -45,6 +45,11 @@ let prefs,
   checking = false,
   permissionsOnlyView = false,
   voiceprintCapture = null,
+  voiceprintSaving = false,
+  voiceprintSession = null,
+  voiceprintOpening = false,
+  voiceprintGeneration = 0,
+  speakerProfilesState = { guests: [] },
   voiceprintState = { enrolled: false };
 const tested = new Set();
 const selected = () => $("provider").value;
@@ -1496,13 +1501,17 @@ async function refreshPermissions() {
 }
 function renderVoiceprint() {
   const recording = voiceprintCapture;
+  $("guestEnroll").disabled =
+    checking || !!recording || voiceprintSaving || voiceprintOpening;
   const enrolled = !!voiceprintState.enrolled;
   $("voiceprintEnroll").textContent = recording
     ? tr("Recording…")
     : tr(enrolled ? "Re-record voiceprint" : "Record voiceprint");
-  $("voiceprintEnroll").disabled = checking || !!recording;
+  $("voiceprintEnroll").disabled =
+    checking || !!recording || voiceprintSaving || voiceprintOpening;
   $("voiceprintReset").hidden = !enrolled || !!recording;
-  $("voiceprintReset").disabled = checking || !!recording;
+  $("voiceprintReset").disabled =
+    checking || !!recording || voiceprintSaving || voiceprintOpening;
   $("voiceprintStatus").textContent = recording
     ? tr("Recording voiceprint… {seconds}s", {
         seconds: Math.max(0, Math.ceil(recording.remaining / 1000)),
@@ -1511,31 +1520,160 @@ function renderVoiceprint() {
       ? tr("Voiceprint enrolled")
       : tr("Voiceprint not enrolled");
 }
+function showSpeakerProfiles(state) {
+  speakerProfilesState = state;
+  $("allowGuestChat").checked = state.allowGuests === true;
+  if (document.activeElement !== $("ownerNickname"))
+    $("ownerNickname").value = state.ownerName || "";
+  $("guestProfiles").replaceChildren(
+    ...(state.guests || []).map((profile) => {
+      const row = document.createElement("div");
+      row.className = "profileEdit";
+      const name = document.createElement("input");
+      name.maxLength = 40;
+      name.value = profile.name;
+      name.setAttribute("aria-label", tr("Guest nickname"));
+      const save = document.createElement("button");
+      save.type = "button";
+      save.textContent = tr("Save nickname");
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = tr("Remove");
+      const record = document.createElement("button");
+      record.type = "button";
+      record.textContent = tr("Re-record voiceprint");
+      const update = async (action) => {
+        try {
+          save.disabled = remove.disabled = record.disabled = true;
+          showSpeakerProfiles(
+            await anydive.invoke("speakerProfiles", {
+              action,
+              id: profile.id,
+              name: name.value,
+            }),
+          );
+          $("speakerProfileStatus").textContent = tr("Saved");
+        } catch (e) {
+          warning(message(e));
+        } finally {
+          save.disabled = remove.disabled = record.disabled = false;
+        }
+      };
+      save.onclick = () => update("rename");
+      remove.onclick = () => update("remove");
+      record.onclick = () =>
+        enrollVoiceprint({
+          role: "guest",
+          id: profile.id,
+          name: name.value.trim(),
+          consent: $("guestConsent").checked,
+        });
+      row.append(name, save, record, remove);
+      return row;
+    }),
+  );
+}
+$("ownerNicknameSave").onclick = async () => {
+  const button = $("ownerNicknameSave");
+  button.disabled = true;
+  try {
+    showSpeakerProfiles(
+      await anydive.invoke("speakerProfiles", {
+        action: "owner",
+        name: $("ownerNickname").value,
+      }),
+    );
+    $("speakerProfileStatus").textContent = tr("Saved");
+  } catch (e) {
+    warning(message(e));
+  } finally {
+    button.disabled = false;
+  }
+};
+$("allowGuestChat").onchange = async () => {
+  const input = $("allowGuestChat");
+  input.disabled = true;
+  try {
+    showSpeakerProfiles(
+      await anydive.invoke("speakerProfiles", {
+        action: "guests",
+        enabled: input.checked,
+      }),
+    );
+  } catch (e) {
+    input.checked = speakerProfilesState.allowGuests === true;
+    warning(message(e));
+  } finally {
+    input.disabled = false;
+  }
+};
+$("guestEnroll").onclick = () =>
+  enrollVoiceprint({
+    role: "guest",
+    name: $("guestNickname").value.trim(),
+    consent: $("guestConsent").checked,
+  });
 async function refreshVoiceprint() {
   if (prefs?.platform !== "darwin" || permissionsOnlyView) {
     $("voiceprintRow").hidden = true;
+    $("speakerProfiles").hidden = true;
     return;
   }
   $("voiceprintRow").hidden = false;
-  if (voiceprintCapture) return renderVoiceprint();
+  $("speakerProfiles").hidden = false;
+  if (voiceprintCapture || voiceprintSaving || voiceprintOpening)
+    return renderVoiceprint();
   try {
-    voiceprintState = await anydive.invoke("voiceprintStatus");
+    voiceprintState = await anydive.invoke("speakerProfiles");
+    showSpeakerProfiles(voiceprintState);
   } catch {
     voiceprintState = { enrolled: false };
   }
   if (!voiceprintCapture) renderVoiceprint();
 }
 function stopVoiceprintCapture() {
+  voiceprintGeneration++;
+  voiceprintOpening = false;
+  const token = voiceprintSession;
+  voiceprintSession = null;
+  if (token)
+    void anydive
+      .invoke("voiceprintRecording", { stop: true, token })
+      .catch(() => {});
   const capture = voiceprintCapture;
   if (!capture) return;
   voiceprintCapture = null;
   capture.stop();
 }
-async function enrollVoiceprint() {
-  if (voiceprintCapture || checking || prefs?.platform !== "darwin") return;
+async function enrollVoiceprint(profile = {}) {
+  if (
+    voiceprintCapture ||
+    voiceprintSaving ||
+    voiceprintOpening ||
+    voiceprintSession ||
+    checking ||
+    prefs?.platform !== "darwin"
+  )
+    return;
   warning();
   let mic, context, processor;
+  const opening = generation,
+    recordingGeneration = ++voiceprintGeneration;
+  voiceprintOpening = true;
+  let token;
   try {
+    if (profile.role === "guest" && !$("guestConsent").checked)
+      throw Error(tr("Guest consent is required."));
+    token = await anydive.invoke("voiceprintRecording");
+    if (
+      recordingGeneration !== voiceprintGeneration ||
+      opening !== generation ||
+      $("settings").hidden
+    ) {
+      await anydive.invoke("voiceprintRecording", { stop: true, token });
+      return;
+    }
+    voiceprintSession = token;
     mic = await navigator.mediaDevices.getUserMedia({
       audio: {
         channelCount: 1,
@@ -1543,15 +1681,31 @@ async function enrollVoiceprint() {
         noiseSuppression: true,
       },
     });
+    if (
+      voiceprintSession !== token ||
+      opening !== generation ||
+      $("settings").hidden
+    )
+      throw Error("Recording cancelled.");
     context = new AudioContext({ sampleRate: 16000 });
     await context.audioWorklet.addModule("audio.js");
+    if (
+      voiceprintSession !== token ||
+      recordingGeneration !== voiceprintGeneration ||
+      $("settings").hidden
+    )
+      throw Error("Recording cancelled.");
     processor = new AudioWorkletNode(context, "pcm");
   } catch (e) {
     mic?.getTracks().forEach((t) => t.stop());
     context?.close().catch(() => {});
-    warning(tr("Could not start voiceprint recording.") + " " + message(e));
+    if (recordingGeneration === voiceprintGeneration) {
+      stopVoiceprintCapture();
+      warning(tr("Could not start voiceprint recording.") + " " + message(e));
+    }
     return;
   }
+  voiceprintOpening = false;
   const rate = context.sampleRate;
   const chunks = [];
   const duration = 5000;
@@ -1586,6 +1740,7 @@ async function enrollVoiceprint() {
   } catch (e) {
     voiceprintCapture = null;
     cleanup();
+    stopVoiceprintCapture();
     warning(tr("Could not start voiceprint recording.") + " " + message(e));
     return;
   }
@@ -1605,9 +1760,13 @@ async function enrollVoiceprint() {
   cleanup();
   if (voiceprintCapture === capture) voiceprintCapture = null;
   renderVoiceprint();
-  if (!keep || $("settings").hidden) return;
+  if (!keep || $("settings").hidden || voiceprintSession !== token) {
+    stopVoiceprintCapture();
+    return;
+  }
   const total = chunks.reduce((n, chunk) => n + chunk.length, 0);
   if (total < rate * 1.5) {
+    stopVoiceprintCapture();
     warning(tr("Recording was too short. Try again."));
     return;
   }
@@ -1617,16 +1776,25 @@ async function enrollVoiceprint() {
     pcm.set(chunk, offset);
     offset += chunk.length;
   }
+  voiceprintSaving = true;
+  renderVoiceprint();
   $("voiceprintStatus").textContent = tr("Saving voiceprint…");
   $("voiceprintEnroll").disabled = $("voiceprintReset").disabled = true;
   try {
     voiceprintState = await anydive.invoke("voiceprintEnroll", {
       samples: pcm,
       sampleRate: rate,
+      token,
+      ...profile,
     });
+    if (recordingGeneration === voiceprintGeneration && !$("settings").hidden)
+      showSpeakerProfiles(voiceprintState);
   } catch (e) {
-    warning(tr("Could not save the voiceprint.") + " " + message(e));
+    if (recordingGeneration === voiceprintGeneration)
+      warning(tr("Could not save the voiceprint.") + " " + message(e));
   }
+  voiceprintSaving = false;
+  stopVoiceprintCapture();
   renderVoiceprint();
 }
 async function resetVoiceprint() {
@@ -1773,6 +1941,7 @@ async function openSettings(
   permissionsOnly = false,
   preferredProvider = "",
 ) {
+  setImmersive(false);
   anydive.send("stop", "settings");
   prefs = saved || (await anydive.invoke("settings"));
   delete $("speechVoice").dataset.loaded;

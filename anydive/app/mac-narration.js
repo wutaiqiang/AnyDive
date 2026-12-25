@@ -206,6 +206,37 @@ function decodeWave(bytes) {
   return { samples, sampleRate };
 }
 
+// Normalize only the spoken copy. Paths, options, dates, ranges and list
+// markers retain their meaning; never rewrite model/tool text or UI answers.
+function spokenSymbols(text, locale = "") {
+  const zh = /^zh/i.test(locale) || /\p{Script=Han}/u.test(text);
+  const minus = zh ? "减号" : "minus";
+  const subtract = zh ? "减" : " minus ";
+  const negative = zh ? "负" : "negative ";
+  let value = text.replace(
+    /([「『“”"'])[-−]([」』“”"'])/gu,
+    "$1" + minus + "$2",
+  );
+  if (/^\s*[-−]\s*[。.!！]?\s*$/u.test(value))
+    return value.replace(/[-−]/u, minus);
+  // An isolated ASCII sign inside prose, but not a Markdown bullet.
+  value = value.replace(
+    /(?<=[^\n]\s)[-−](?=\s*[,，。.!！?？]|\s+(?:表示|是|叫|means|sign))/gu,
+    minus,
+  );
+  // Explicit equations and standalone arithmetic. 3-5 in prose stays a range.
+  value = value.replace(
+    /(?<![\w/.-])\d+(?:\.\d+)?\s*[-−]\s*\d+(?:\.\d+)?\s*=\s*[-−]?\d+(?:\.\d+)?(?![\w/.-])/gu,
+    (part) =>
+      part.replace(/[-−]/u, subtract).replace(/(?<==\s*)[-−](?=\d)/u, negative),
+  );
+  if (/^\s*\d+(?:\.\d+)?\s*[-−]\s*\d+(?:\.\d+)?\s*[。.!！]?\s*$/u.test(value))
+    value = value.replace(/[-−]/u, subtract);
+  if (/^\s*[-−]\d+(?:\.\d+)?\s*[。.!！]?\s*$/u.test(value))
+    value = value.replace(/[-−]/u, negative);
+  return value;
+}
+
 async function synthesize(
   text,
   rate,
@@ -254,7 +285,10 @@ async function synthesize(
       signal.addEventListener("abort", abort, { once: true });
       child.stdin.on("error", () => {});
       if (signal.aborted) abort();
-      else child.stdin.end(text.replace(/[\[\]]/g, " "));
+      else
+        child.stdin.end(
+          spokenSymbols(text, voice?.locale).replace(/[\[\]]/g, " "),
+        );
     });
     signal.throwIfAborted();
     return decodeWave(await fs.readFile(output));
@@ -264,6 +298,7 @@ async function synthesize(
 }
 
 module.exports = {
+  spokenSymbols,
   speechRate,
   chunks,
   takeChunk,

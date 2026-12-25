@@ -128,3 +128,44 @@ test("shipped CAM++ model embeds 16 kHz audio", async (t) => {
   }
   assert(Math.abs(Math.sqrt(norm) - 1) < 1e-4);
 });
+
+test("guest profiles are encrypted, cannot impersonate owner, and survive owner reset", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "voiceprint-guests-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "profiles.dat");
+  const storage = {
+    isEncryptionAvailable: () => true,
+    encryptString: (s) => Buffer.from(s).reverse(),
+    decryptString: (b) => Buffer.from(b).reverse().toString(),
+  };
+  const store = new VoiceprintStore(file, storage);
+  const embedding = new Float32Array(192);
+  embedding[0] = 1;
+  store.save(embedding);
+  const guest = store.saveGuest({
+    name: "来宾昵称",
+    embedding,
+    durationSec: 5,
+  });
+  assert.match(guest.id, /^profile-/);
+  assert.equal(guest.embedding, undefined);
+  assert(!fs.readFileSync(file).includes(Buffer.from("来宾昵称")));
+  assert.equal(fs.statSync(file).mode & 0o077, 0);
+  for (const id of ["owner", "guest-1", "profile-madeup"])
+    assert.throws(
+      () => store.saveGuest({ id, name: "冒名", embedding }),
+      /not found/,
+    );
+  assert.throws(
+    () => store.saveGuest({ name: "静音", embedding: new Float32Array(192) }),
+    /required/,
+  );
+  store.renameGuest(guest.id, "新昵称");
+  store.reset();
+  const loaded = new VoiceprintStore(file, storage);
+  assert.equal(loaded.status().enrolled, false);
+  assert.equal(loaded.guests()[0].name, "新昵称");
+  assert.equal(loaded.profiles()[0].embedding.length, 192);
+  loaded.removeGuest(guest.id);
+  assert.equal(fs.existsSync(file), false);
+});

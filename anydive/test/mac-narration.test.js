@@ -410,3 +410,35 @@ test("a failed system synthesis is retried once", async () => {
   assert.equal(failures, 0);
   assert.equal(f.calls.filter((call) => call.args.includes("-o")).length, 1);
 });
+
+test("local TTS speaks minus symbols without rewriting paths, dates or prose ranges", () => {
+  const { spokenSymbols } = require("../app/mac-narration");
+  for (const [text, expected] of [
+    ["-", "减号"],
+    ["−", "减号"],
+    ["「-」表示减号", "「减号」表示减号"],
+    ["3-5=-2", "3减5=负2"],
+    ["-12", "负12"],
+  ])
+    assert.equal(spokenSymbols(text, "zh-CN"), expected);
+  assert.equal(spokenSymbols("-", "en-US"), "minus");
+  assert.equal(spokenSymbols("3 − 2", "en-US"), "3  minus  2");
+  for (const text of [
+    "- 第一项",
+    "2026-12-25",
+    "大概 3-5 分钟",
+    "foo-bar/path",
+    "运行 --help",
+  ])
+    assert.equal(spokenSymbols(text, "zh-CN"), text);
+});
+test("minus normalization is applied to say stdin, not the display text", async () => {
+  const f = fixture();
+  const text = "「-」";
+  await synthesize(text, 1, new AbortController().signal, f.spawn, {
+    name: "Tingting",
+    locale: "zh-CN",
+  });
+  assert.equal(f.calls[0].text, "「减号」");
+  assert.equal(text, "「-」");
+});

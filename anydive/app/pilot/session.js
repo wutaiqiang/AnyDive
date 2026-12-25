@@ -399,10 +399,12 @@ class Pilot {
   }
   goalScope({
     call = this.env.call?.() === true,
-    assist = this.env.callAssist?.() === true,
-    speakerId = "owner",
+    assist = this.desktopAssist() === true,
+    speakerId = this.speaker().id,
   } = {}) {
-    return call && !assist ? this.callScope(speakerId) : "desktop";
+    return call && (!assist || speakerId !== "owner")
+      ? this.callScope(speakerId)
+      : "desktop";
   }
   // Keep the Harness goal ledger authoritative while still allowing restored
   // or pre-populated Pilot fixtures to seed it without losing their status.
@@ -748,7 +750,7 @@ class Pilot {
     this.env.screenSemantic?.pause?.();
     // A call answers from the live camera frame, so the onset snapshot would
     // only duplicate the image already attached to the question.
-    if (this.env.call?.() && !this.env.callAssist?.()) return;
+    if (this.env.call?.() && !this.desktopAssist()) return;
     const capture = this.env.capture;
     const ctrl = (this.onset = new AbortController());
     // Park the controller window before capturing so the onset frame does
@@ -899,6 +901,9 @@ class Pilot {
     this.desktopWorking = null;
     return true;
   }
+  desktopAssist() {
+    return this.env.callAssist?.() === true && this.speaker().role === "owner";
+  }
   speaker() {
     const raw = this.env.speaker;
     if (!raw || typeof raw !== "object")
@@ -985,14 +990,14 @@ class Pilot {
       parallel_tool_calls: false,
       instructions: question
         ? (this.env.call?.()
-            ? this.env.callAssist?.()
+            ? this.desktopAssist()
               ? interaction.callAssistAnswerOnly
               : interaction.cameraAnswerOnly
             : interaction.answerOnly) +
           "\n" +
           c.preferences
         : pilotInstructions(assisted, visualHints) +
-          (this.env.callAssist?.()
+          (this.desktopAssist()
             ? "\n" + interaction.callAssistInstructions
             : "") +
           (task ? "\n" + policy : "") +
@@ -1018,7 +1023,7 @@ class Pilot {
       ...(app && { app }),
       ...(this.env.call?.() && {
         call: true,
-        ...(this.env.callAssist?.() && { callAssist: true }),
+        ...(this.desktopAssist() && { callAssist: true }),
         camera: this.env.camera?.() === true,
         ...(speaker && {
           speaker: speaker.name || speaker.id,
@@ -1062,7 +1067,7 @@ class Pilot {
   checkpointFor(text, question, image, goal = this.goal, extra = {}) {
     const windows = (this.env.platform ?? process.platform) === "win32";
     const call = this.env.call?.() === true;
-    const callAssist = call && this.env.callAssist?.() === true;
+    const callAssist = call && this.desktopAssist() === true;
     const conversationOnly = call && !callAssist;
     const camera = call && this.env.camera?.() === true;
     const speechPhonetics = extra.speechPhonetics ?? this.phoneticHint(text);
@@ -1237,7 +1242,7 @@ class Pilot {
   // Nothing is executed or announced until ask() confirms the final text.
   speculate(text, metrics) {
     const inCall = this.env.call?.() === true;
-    const callAssist = inCall && this.env.callAssist?.() === true;
+    const callAssist = inCall && this.desktopAssist() === true;
     const conversationOnly = inCall && !callAssist;
     if (conversationOnly) {
       const speaker = this.speaker();
@@ -1393,7 +1398,7 @@ class Pilot {
     cap.select(this.screen);
     if (voice) cap.fence();
     const revision = env.displayRevision?.();
-    const extraLane = env.callAssist?.()
+    const extraLane = this.desktopAssist()
       ? "camera"
       : record.needsExtra && env.call?.()
         ? "screen"
@@ -1516,7 +1521,7 @@ class Pilot {
   prefillAllowed() {
     return (
       this.listening &&
-      (!this.env.call?.() || this.env.callAssist?.()) &&
+      (!this.env.call?.() || this.desktopAssist()) &&
       !this.run &&
       !this.active &&
       !this.previewTurn &&
@@ -1562,7 +1567,7 @@ class Pilot {
         this.screen,
         this.env.displayRevision?.(),
         this.env.call?.() === true,
-        this.env.callAssist?.() === true,
+        this.desktopAssist() === true,
         this.env.camera?.() === true,
         this.env.app?.(),
       ]),
@@ -1806,7 +1811,7 @@ class Pilot {
     // explicitly enabled, call turns use the normal action pipeline while the
     // speaker remains labelled and the camera is attached as a second lane.
     const inCall = env.call?.() === true;
-    const callAssist = inCall && env.callAssist?.() === true;
+    const callAssist = inCall && this.desktopAssist() === true;
     const conversationOnly = inCall && !callAssist;
     const speaker = this.speaker();
     const callEntry = inCall ? this.callSpeaker(speaker.id, speaker) : null;

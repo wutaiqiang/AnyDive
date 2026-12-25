@@ -1,0 +1,389 @@
+// Node + a local Chromium executable. No Electron profile, credentials,
+// microphone, desktop input or network service is used by this fixture.
+// ANYDIVE_LAYOUT_BROWSER=/path/to/chromium node scripts/verify-bar-layout.js
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { spawn } = require("node:child_process");
+const { BarBounds } = require("../app/bar-bounds");
+
+const executable = process.env.ANYDIVE_LAYOUT_BROWSER;
+if (!executable) throw Error("Set ANYDIVE_LAYOUT_BROWSER to a local Chromium.");
+const directory = fs.mkdtempSync(
+  path.join(os.tmpdir(), "anydive-interaction-"),
+);
+const child = spawn(
+  executable,
+  [
+    "--headless",
+    "--no-sandbox",
+    "--disable-gpu",
+    "--disable-background-networking",
+    "--no-first-run",
+    "--remote-debugging-pipe",
+    "--user-data-dir=" + directory,
+  ],
+  { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] },
+);
+let sequence = 0;
+let buffer = "";
+const pending = new Map();
+const send = (method, params = {}, sessionId) =>
+  new Promise((resolve, reject) => {
+    const id = ++sequence;
+    pending.set(id, { resolve, reject });
+    child.stdio[3].write(
+      JSON.stringify({ id, method, params, sessionId }) + "\0",
+    );
+  });
+child.stdio[4].setEncoding("utf8");
+child.stdio[4].on("data", (chunk) => {
+  buffer += chunk;
+  let end;
+  while ((end = buffer.indexOf("\0")) !== -1) {
+    const message = JSON.parse(buffer.slice(0, end));
+    buffer = buffer.slice(end + 1);
+    const request = pending.get(message.id);
+    if (!request) continue;
+    pending.delete(message.id);
+    if (message.error) request.reject(Error(message.error.message));
+    else request.resolve(message.result);
+  }
+});
+child.stderr.on("data", () => {});
+child.once("error", failPending);
+child.once("exit", (code) => failPending(Error("Chromium exited: " + code)));
+function failPending(error) {
+  for (const request of pending.values()) request.reject(error);
+  pending.clear();
+}
+const deadline = setTimeout(() => {
+  failPending(Error("Layout verification timed out"));
+  child.kill("SIGKILL");
+}, 45000);
+
+async function verify() {
+  const { targetId } = await send("Target.createTarget", {
+    url: "about:blank",
+  });
+  const { sessionId } = await send("Target.attachToTarget", {
+    targetId,
+    flatten: true,
+  });
+  const cdp = (method, params) => send(method, params, sessionId);
+  const run = async (expression) => {
+    const result = await cdp("Runtime.evaluate", {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+      replMode: true,
+    });
+    if (result.exceptionDetails)
+      throw Error(
+        result.exceptionDetails.exception?.description ||
+          result.exceptionDetails.text,
+      );
+    return result.result.value;
+  };
+  const viewport = (width, height) =>
+    cdp("Emulation.setDeviceMetricsOverride", {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+  const root = path.join(__dirname, "../app");
+  const original = fs.readFileSync(path.join(root, "bar.html"), "utf8");
+  const html = original
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gu, "")
+    .replace(
+      /<link rel="stylesheet" href="([^"]+)"\s*\/>/gu,
+      (_, file) =>
+        "<style>" + fs.readFileSync(path.join(root, file), "utf8") + "</style>",
+    );
+  await cdp("Page.enable");
+  const { frameTree } = await cdp("Page.getFrameTree");
+  await viewport(478, 670);
+  await cdp("Page.setDocumentContent", { frameId: frameTree.frame.id, html });
+  await run(`
+    const requests = [], handlers = {}, errors = [];
+    const storage = new Map();
+    Object.defineProperty(window, "sessionStorage", {value: {getItem: k => storage.get(k) ?? null, setItem: (k,v) => storage.set(k,v), removeItem: k => storage.delete(k)}});
+    const anydive = {
+      on: (name, fn) => { handlers[name] = fn; },
+      send: (...args) => requests.push(args),
+      invoke: async (name, value) => {
+        requests.push(['invoke', name, value]);
+        if (name === 'settings') return new Promise(() => {});
+        if (name === 'speakerProfiles') return { supported: true, enrolled: true, ownerName: '测试主人', guests: [{id: 'profile-test', name: '测试来宾'}], allowGuests: true };
+        if (name === 'permissions') return { input: true, screen: true, mic: true, speech: true };
+        if (name === 'history') return { sessions: [] };
+        if (name === 'replyAudio') return value;
+        if (name === 'systemVoices') return [];
+        if (name === 'diagnostics') return {};
+        throw Error('Unexpected IPC: ' + name);
+      }
+    };
+    window.addEventListener('error', event => errors.push(event.message));
+    window.addEventListener('unhandledrejection', event => errors.push(String(event.reason)));
+    const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    void 0;
+  `);
+  for (const match of original.matchAll(/<script src="([^"]+)"><\/script>/gu)) {
+    await run(fs.readFileSync(path.join(root, match[1]), "utf8"));
+  }
+  await run(`
+    prefs = {
+      platform: 'darwin', provider: 'api', onboarded: true, locale: 'zh-CN', language: 'zh-CN',
+      languages: [{id: 'zh-CN', label: 'Chinese'}], models: {api: 'fixture'}, defaults: {deepseek: 'fixture'},
+      credentials: {api: {saved: false}}, liveModels: {}, speechModels: {transcription: [], realtime: []},
+      pilot: {}, performance: [], shortcut: 'Ctrl + Space', version: 'fixture',
+      replyControl: true, speakReplies: true, vision: true, dryRun: true,
+    };
+    setUiLanguage('zh-CN'); applyLanguage(prefs);
+    const canvas = document.createElement('canvas'); canvas.width = 320; canvas.height = 180;
+    canvas.getContext('2d').fillRect(0, 0, 320, 180);
+    const camera = canvas.captureStream(1);
+    cameraStream = camera; $('cameraVideo').srcObject = camera; await $('cameraVideo').play();
+    voice = true; callOn = true; cameraOn = true; callAssist = true;
+    showCall(); refresh(); await frame();
+    void 0;
+  `);
+  async function checkCall(label) {
+    const state = await run(`(() => {
+      const visible = e => !e.hidden && e.getClientRects().length > 0;
+      return {
+        top: [...$('command').querySelectorAll('button')].filter(visible).map(e => e.id),
+        toolbar: ['replyAudio','modeBadge','gear'].every(id => $(id).parentElement === $('callControls')),
+        removed: !$('callGestureToggle') && !$('callArtToggle'),
+        cameraLive: camera.getVideoTracks()[0].readyState === 'live' && cameraStream === camera,
+        duplicate: ['replyAudio','modeBadge','gear'].some(id => document.querySelectorAll('#' + id).length !== 1),
+      };
+    })()`);
+    assert.deepEqual(state.top, ["go"], label + JSON.stringify(state));
+    assert(
+      state.toolbar && state.removed && state.cameraLive && !state.duplicate,
+      label,
+    );
+    console.log(label + ": passed");
+  }
+  await checkCall(
+    "full renderer: one text composer, one toolbar, preserved camera",
+  );
+  await run(
+    `await openSettings(prefs); tabs('Permissions'); await frame(); void 0;`,
+  );
+  const pinned =
+    await run(`panel.scrollTop = panel.scrollHeight; await frame(); (() => {
+    const rect = $('windowHandle').getBoundingClientRect();
+    return { top: rect.top, hit: document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)?.closest('#windowHandle') != null,
+      region: getComputedStyle($('ownerNickname')).webkitAppRegion, owner: $('ownerNickname').value, guest: $('guestProfiles').querySelector('input').value };
+  })()`);
+  assert(
+    pinned.hit && pinned.top >= 0 && pinned.top < 50,
+    JSON.stringify(pinned),
+  );
+  assert.equal(pinned.region, "no-drag");
+  assert.equal(pinned.owner, "测试主人");
+  assert.match(pinned.guest, /测试来宾/);
+  await cdp("Input.dispatchMouseEvent", {
+    type: "mousePressed",
+    button: "left",
+    clickCount: 1,
+    x: 240,
+    y: pinned.top + 10,
+  });
+  await cdp("Input.dispatchMouseEvent", {
+    type: "mouseMoved",
+    button: "left",
+    buttons: 1,
+    x: 280,
+    y: pinned.top + 25,
+  });
+  await cdp("Input.dispatchMouseEvent", {
+    type: "mouseReleased",
+    button: "left",
+    clickCount: 1,
+    x: 280,
+    y: pinned.top + 25,
+  });
+  assert.deepEqual(
+    await run(`requests.filter(r => r[0] === 'barDrag').map(r => r[1])`),
+    ["start", "move", "end"],
+  );
+  console.log(
+    "scrolled settings retain a real draggable grip and editable profiles: passed",
+  );
+  await run(`
+    const originalInvoke = anydive.invoke;
+    let finishBegin, microphoneRequests = 0;
+    anydive.invoke = async (name, value) => {
+      if (name === 'voiceprintRecording' && !value) return new Promise(resolve => { finishBegin = resolve; });
+      if (name === 'voiceprintRecording') { requests.push(['recording-end', value.token]); return; }
+      return originalInvoke(name, value);
+    };
+    Object.defineProperty(navigator, 'mediaDevices', {value: {getUserMedia: async () => { microphoneRequests++; throw Error('Unexpected microphone'); }}});
+    const enrollment = enrollVoiceprint();
+    await frame(); closeSettings(); finishBegin(41); await enrollment;
+    void 0;
+  `);
+  assert.equal(await run("microphoneRequests"), 0);
+  assert.equal(
+    await run(`requests.some(r => r[0] === 'recording-end' && r[1] === 41)`),
+    true,
+  );
+  console.log(
+    "closing settings during enrollment setup never opens a late microphone: passed",
+  );
+  await run(
+    `closeSettings(); input.value = '未发送的文字'; await handlers.ui('autoImmerse'); void 0;`,
+  );
+  assert.equal(await run("immersive"), false);
+  await run(`input.value = ''; await handlers.ui('autoImmerse'); void 0;`);
+  assert.equal(await run("immersive"), true);
+  await viewport(64, 64);
+  const orb = await run(`await frame(); (() => {
+    const r = $('immersiveOrb').getBoundingClientRect();
+    return { x:r.x, y:r.y, width:r.width, height:r.height, cameraLive: camera.getVideoTracks()[0].readyState === 'live',
+      visible: [...panel.children].filter(e => e.getClientRects().length && getComputedStyle(e).display !== 'none').map(e => e.id) };
+  })()`);
+  assert.deepEqual(orb, {
+    x: 12,
+    y: 12,
+    width: 40,
+    height: 40,
+    cameraLive: true,
+    visible: ["immersiveOrb"],
+  });
+  await cdp("Input.dispatchMouseEvent", {
+    type: "mousePressed",
+    button: "left",
+    clickCount: 1,
+    x: 32,
+    y: 32,
+  });
+  await cdp("Input.dispatchMouseEvent", {
+    type: "mouseReleased",
+    button: "left",
+    clickCount: 1,
+    x: 32,
+    y: 32,
+  });
+  await viewport(478, 670);
+  assert.equal(await run("immersive"), false);
+  await checkCall(
+    "orb expands back to the same live call without duplicate controls",
+  );
+  await run(`$('command').requestSubmit(); void 0;`);
+  assert.equal(
+    await run(`requests.some(r => r[0] === 'invoke' && r[1] === 'voice')`),
+    false,
+  );
+  await run(`await applyCall({active:false}); await frame(); void 0;`);
+  assert.equal(
+    await run(
+      `['replyAudio','modeBadge','gear'].every(id => $(id).parentElement === $('command'))`,
+    ),
+    true,
+  );
+  assert.equal(
+    await run(`document.documentElement.classList.contains('inCall')`),
+    false,
+  );
+  assert.deepEqual(await run("errors"), []);
+  console.log(
+    "call exit restores compact controls; empty text submit does not toggle ASR: passed",
+  );
+  // A second renderer checks the independent SVG surface, not just its parser.
+  const inkTarget = await send("Target.createTarget", { url: "about:blank" });
+  const inkSession = await send("Target.attachToTarget", {
+    targetId: inkTarget.targetId,
+    flatten: true,
+  });
+  const inkCDP = (method, params) => send(method, params, inkSession.sessionId);
+  const inkRun = async (expression) => {
+    const result = await inkCDP("Runtime.evaluate", {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+      replMode: true,
+    });
+    if (result.exceptionDetails)
+      throw Error(
+        result.exceptionDetails.exception?.description ||
+          result.exceptionDetails.text,
+      );
+    return result.result.value;
+  };
+  await inkCDP("Page.enable");
+  await inkCDP("Page.bringToFront");
+  await inkCDP("Emulation.setDeviceMetricsOverride", {
+    width: 640,
+    height: 400,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  const inkFrame = await inkCDP("Page.getFrameTree");
+  const inkHTML = fs
+    .readFileSync(path.join(root, "ink.html"), "utf8")
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gu, "");
+  await inkCDP("Page.setDocumentContent", {
+    frameId: inkFrame.frameTree.frame.id,
+    html: inkHTML,
+  });
+  await inkRun(
+    `const sent = [], handlers = {}; const anydive = {on:(name,fn)=>{handlers[name]=fn;}, send:(...v)=>sent.push(v)}; void 0;`,
+  );
+  for (const file of ["screen-ink.js", "ink.js"])
+    await inkRun(fs.readFileSync(path.join(root, file), "utf8"));
+  const ink = require("../app/screen-ink");
+  const inkBounds = { width: 640, height: 400 };
+  const scene = {
+    ...inkBounds,
+    revision: 1,
+    strokes: ["画圆", "画横线", "画箭头", "画方框"].map((text, i) =>
+      ink.stroke(ink.command(text), i + 1, inkBounds),
+    ),
+  };
+  await inkRun(
+    `handlers.ink(${JSON.stringify(scene)}); await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); void 0;`,
+  );
+  assert.deepEqual(await inkRun(`sent.at(-1)`), [
+    "inkRendered",
+    { revision: 1, count: 4, width: 640, height: 400 },
+  ]);
+  assert.deepEqual(
+    await inkRun(
+      `[...document.querySelector('#ink').children].map(e=>e.tagName)`,
+    ),
+    ["ellipse", "path", "path", "rect"],
+  );
+  await inkRun(
+    `handlers.ink({width:640,height:400,revision:2,strokes:[]}); handlers.ink(${JSON.stringify(scene)}); await new Promise(resolve=>requestAnimationFrame(resolve)); void 0;`,
+  );
+  assert.equal(
+    await inkRun(`document.querySelector('#ink').childElementCount`),
+    0,
+  );
+  console.log(
+    "production SVG renders shapes, acknowledges dimensions, and rejects stale frames after clear: passed",
+  );
+}
+verify()
+  .catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    clearTimeout(deadline);
+    const stopped = require("node:events").once(child, "exit");
+    child.kill();
+    await stopped;
+    fs.rmSync(directory, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 50,
+    });
+  });

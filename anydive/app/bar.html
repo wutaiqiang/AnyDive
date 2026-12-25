@@ -13,12 +13,28 @@
   </head>
   <body>
     <main>
+      <div
+        id="windowHandle"
+        title="Drag to move AnyDive"
+        aria-label="Drag to move AnyDive"
+      >
+        <span></span>
+      </div>
+      <button
+        type="button"
+        id="immersiveOrb"
+        hidden
+        title="Expand AnyDive"
+        aria-label="Expand AnyDive"
+      >
+        A
+      </button>
       <form id="command">
         <img
           src="../assets/icon.svg"
           width="26"
           alt="AnyDive"
-          title="Drag to move AnyDive"
+          title="AnyDive · Type or speak, share the screen, and control spoken replies. Drag this logo to move the panel."
         />
         <div id="entry">
           <input
@@ -168,37 +184,29 @@
           <div id="callStageTools">
             <button
               type="button"
-              id="callGestureToggle"
-              aria-pressed="false"
-              aria-label="Camera gestures"
-              aria-describedby="callGesturePrivacy"
-              title="Camera gestures"
+              id="callSmaller"
+              title="Smaller video"
+              aria-label="Smaller video"
             >
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path
-                  d="M8 11V5.5a1.5 1.5 0 0 1 3 0V10m0-5.5a1.5 1.5 0 0 1 3 0V10m0-4.5a1.5 1.5 0 0 1 3 0V11m0-3.5a1.5 1.5 0 0 1 3 0V15c0 4-2.7 6.5-6.8 6.5-3.5 0-5.8-1.8-7.4-4.7l-2-3.5a1.5 1.5 0 0 1 2.5-1.7L8 14"
-                />
-              </svg>
-              <span>Gesture</span>
+              −
             </button>
             <button
               type="button"
-              id="callArtToggle"
-              aria-pressed="false"
-              aria-label="Draw Christmas tree"
-              title="Draw Christmas tree"
+              id="callLarger"
+              title="Larger video"
+              aria-label="Larger video"
             >
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path
-                  d="M12 2.5 14.2 8l5.8 2-5.8 2L12 17.5 9.8 12 4 10l5.8-2L12 2.5Z"
-                />
-                <path
-                  d="m18.7 15.2.9 2.3 2.4.9-2.4.9-.9 2.3-.9-2.3-2.3-.9 2.3-.9.9-2.3Z"
-                />
-              </svg>
-              <span>Art</span>
+              +
             </button>
           </div>
+          <button
+            type="button"
+            id="callResize"
+            title="Drag to resize video"
+            aria-label="Drag to resize video"
+          >
+            ↘
+          </button>
           <div id="callGestureState" hidden>
             <span id="callGestureText"></span>
           </div>
@@ -283,7 +291,15 @@
                 d="m15.8 6.4 1.2 2.4 2.4 1.2-2.4 1.2-1.2 2.4-1.2-2.4L12.2 10l2.4-1.2 1.2-2.4Z"
               />
             </svg>
-            <span>Assist</span>
+            <span>Screen</span>
+          </button>
+          <button
+            type="button"
+            id="callCollapse"
+            title="Hide preview · Camera stays on"
+            aria-label="Hide preview · Camera stays on"
+          >
+            −
           </button>
           <button type="button" id="callEnd" aria-label="End call">
             <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -812,6 +828,45 @@
             </div>
             <button type="button" id="cameraPerm"></button>
           </div>
+          <section id="speakerProfiles" hidden>
+            <label for="ownerNickname">Owner nickname</label>
+            <div class="profileEdit">
+              <input
+                id="ownerNickname"
+                maxlength="40"
+                autocomplete="off"
+              /><button type="button" id="ownerNicknameSave">
+                Save nickname
+              </button>
+            </div>
+            <p class="hint">
+              Nicknames update during a call without restarting video or
+              listening.
+            </p>
+            <label class="row"
+              >Allow guests to chat in calls<input
+                type="checkbox"
+                id="allowGuestChat"
+            /></label>
+            <b>Guest voiceprints</b>
+            <p class="hint">
+              Guests can chat only. They cannot control the computer, change
+              settings or interrupt the owner. Voiceprints and guest names are
+              encrypted locally; recordings are not saved.
+            </p>
+            <div id="guestProfiles"></div>
+            <label for="guestNickname">Guest nickname</label>
+            <input id="guestNickname" maxlength="40" autocomplete="off" />
+            <label class="row"
+              >The guest agrees to save their voiceprint on this Mac<input
+                type="checkbox"
+                id="guestConsent"
+            /></label>
+            <button type="button" id="guestEnroll">
+              Record guest voiceprint
+            </button>
+            <p id="speakerProfileStatus" role="status"></p>
+          </section>
           <div class="permission" id="voiceprintRow" hidden>
             <div>
               <b>Owner voiceprint</b>
@@ -1079,6 +1134,7 @@
     <script src="i18n.js"></script>
     <script src="voice-playback.js"></script>
     <script src="festive-art.js"></script>
+    <script src="window-drag.js"></script>
     <script src="bar.js"></script>
     <script src="gateway-url.js"></script>
     <script src="windows/trace-view.js"></script>

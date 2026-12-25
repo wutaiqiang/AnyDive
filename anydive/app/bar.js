@@ -4,6 +4,10 @@ const defaultPrompt = input.placeholder;
 let commandDone;
 function applyLanguage(settings) {
   document.documentElement.classList.toggle(
+    "mac",
+    settings.platform === "darwin",
+  );
+  document.documentElement.classList.toggle(
     "internal",
     settings.modelDebug === true || settings.build?.channel === "internal",
   );
@@ -50,6 +54,8 @@ let voice = false,
   cameraTimer = 0,
   cameraVersion = 0,
   cameraStartedVoice = false,
+  callWidth = 478,
+  immersive = false,
   version = 0;
 const video = document.createElement("video");
 video.muted = true;
@@ -60,16 +66,23 @@ function resizeBar() {
   const settings = !$("settings").hidden;
   // Measure the wanted content height, not the viewport-clamped scrollport.
   // Otherwise opening settings from a compact bar can never grow the window.
-  const contentHeight = settings
-    ? panel.scrollHeight +
-      parseFloat(style.borderTopWidth) +
-      parseFloat(style.borderBottomWidth)
-    : panel.offsetHeight;
+  const contentHeight =
+    settings || panel.dataset.callWidth
+      ? panel.scrollHeight +
+        parseFloat(style.borderTopWidth) +
+        parseFloat(style.borderBottomWidth)
+      : panel.offsetHeight;
   const height =
     contentHeight +
     parseFloat(style.marginTop) +
     parseFloat(style.marginBottom);
-  anydive.send("resize", height, settings, panel.dataset.mode);
+  anydive.send(
+    "resize",
+    immersive ? 64 : height,
+    settings,
+    immersive ? "orb" : panel.dataset.mode,
+    ...(panel.dataset.callWidth ? [Number(panel.dataset.callWidth)] : []),
+  );
 }
 const barResizeObserver = new ResizeObserver(resizeBar);
 barResizeObserver.observe(panel);
@@ -227,12 +240,21 @@ function showCall() {
   button.setAttribute("aria-pressed", String(callOn));
   button.title = tr(callOn ? "End call" : "Call");
   button.setAttribute("aria-label", button.title);
-  const panel = $("callPanel");
+  document.documentElement.classList.toggle("inCall", callOn);
+  panel.dataset.callWidth = callOn ? String(callWidth) : "";
+  // Move, do not duplicate: one preference and handler for each control.
+  for (const id of ["replyAudio", "modeBadge", "gear"]) {
+    const button = $(id),
+      container = callOn ? $("callControls") : $("command");
+    if (button.parentElement !== container)
+      container.insertBefore(button, callOn ? $("callCollapse") : $("go"));
+  }
+  const callPanel = $("callPanel");
   if (callOn) {
-    panel.hidden = false;
-    panel.classList.remove("closing");
-  } else if (!panel.classList.contains("closing")) {
-    panel.hidden = true;
+    callPanel.hidden = false;
+    callPanel.classList.remove("closing");
+  } else if (!callPanel.classList.contains("closing")) {
+    callPanel.hidden = true;
   }
   const badge = $("callBadgeText");
   if (badge)
@@ -260,6 +282,7 @@ function showCall() {
   camera.title = tr(cameraOn ? "Turn camera off" : "Turn camera on");
   camera.setAttribute("aria-label", camera.title);
   const voiceButton = $("callVoice");
+  voiceButton.querySelector("span").textContent = tr("Voice input");
   voiceButton.setAttribute("aria-pressed", String(voice));
   voiceButton.title = tr(voice ? "Turn voice off" : "Turn voice on");
   voiceButton.setAttribute("aria-label", voiceButton.title);
@@ -268,17 +291,14 @@ function showCall() {
   othersButton.title = tr(callOthers ? "Only my voice" : "Allow other voices");
   othersButton.setAttribute("aria-label", othersButton.title);
   const assistButton = $("callAssist");
+  assistButton.querySelector("span").textContent = tr("Live screen");
   assistButton.setAttribute("aria-pressed", String(callAssist));
   assistButton.title = tr(
-    callAssist ? "Turn desktop assist off" : "Operate desktop during the call",
+    callAssist
+      ? "Turn screen sharing off"
+      : "Share screen · Only the owner can request actions",
   );
   assistButton.setAttribute("aria-label", assistButton.title);
-  const gestureButton = $("callGestureToggle");
-  gestureButton.setAttribute("aria-pressed", String(callGesture));
-  gestureButton.title = tr(
-    callGesture ? "Turn gestures off" : "Use camera gestures",
-  );
-  gestureButton.setAttribute("aria-label", gestureButton.title);
   const statusText = $("callStatusText");
   if (statusText) {
     statusText.textContent = narrating
@@ -684,22 +704,6 @@ $("callAssist").onclick = async () => {
     refresh();
   }
 };
-$("callGestureToggle").onclick = async () => {
-  const button = $("callGestureToggle");
-  button.disabled = true;
-  try {
-    await anydive.invoke("call", {
-      gesture: !callGesture,
-      ...(!callGesture && !cameraOn ? { camera: true } : {}),
-    });
-  } catch (error) {
-    fail(error);
-  } finally {
-    button.disabled = false;
-    showCall();
-    refresh();
-  }
-};
 $("callVoice").onclick = async () => {
   const button = $("callVoice");
   button.disabled = true;
@@ -721,16 +725,71 @@ $("callVoice").onclick = async () => {
     refresh();
   }
 };
-$("callArtToggle").onclick = async () => {
-  const current = callArt?.shape;
-  const next =
-    current === "tree" ? "heart" : current === "heart" ? null : "tree";
-  try {
-    await anydive.invoke("art", { shape: next, surface: "call" });
-  } catch (error) {
-    fail(error);
-  }
+function resizeCall(width) {
+  callWidth = Math.max(398, Math.min(900, Math.round(width)));
+  panel.dataset.callWidth = callOn ? String(callWidth) : "";
+  resizeBar();
+}
+$("callSmaller").onclick = () => resizeCall(callWidth - 100);
+$("callLarger").onclick = () => resizeCall(callWidth + 100);
+let callDrag;
+$("callResize").onpointerdown = (event) => {
+  if (event.button !== 0) return;
+  callDrag = {
+    id: event.pointerId,
+    x: event.screenX,
+    y: event.screenY,
+    width: window.innerWidth,
+  };
+  event.currentTarget.setPointerCapture(event.pointerId);
+  event.preventDefault();
 };
+$("callResize").onpointermove = (event) => {
+  if (callDrag?.id !== event.pointerId) return;
+  resizeCall(
+    callDrag.width +
+      Math.max(
+        event.screenX - callDrag.x,
+        ((event.screenY - callDrag.y) * 16) / 9,
+      ),
+  );
+};
+$("callResize").onpointerup = $("callResize").onpointercancel = () => {
+  callDrag = null;
+};
+$("callResize").onkeydown = (event) => {
+  if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key))
+    return;
+  event.preventDefault();
+  resizeCall(
+    callWidth + (["ArrowRight", "ArrowDown"].includes(event.key) ? 50 : -50),
+  );
+};
+function setImmersive(value, notify = true) {
+  immersive = value === true && $("settings").hidden;
+  if (notify) anydive.send("immersive", immersive);
+  document.documentElement.classList.toggle("immersive", immersive);
+  $("immersiveOrb").hidden = !immersive;
+  resizeBar();
+}
+WindowDrag.bind(
+  $("immersiveOrb"),
+  (phase) => anydive.send("barDrag", phase),
+  () => {
+    setImmersive(false);
+    input.focus();
+  },
+);
+WindowDrag.bind($("windowHandle"), (phase) => anydive.send("barDrag", phase));
+// The compact command logo remains a native drag target. Double-clicks in a
+// native drag region are not delivered to JavaScript; collapse via its button.
+window.addEventListener("mousemove", () => {
+  if (immersive) anydive.send("orbHitTest");
+});
+window.addEventListener("mouseleave", () => {
+  if (immersive) anydive.send("orbHitTest");
+});
+$("callCollapse").onclick = () => setImmersive(true);
 $("callEnd").onclick = async () => {
   try {
     animateCallPanel(false);
@@ -753,16 +812,10 @@ function refresh() {
         (prefs.provider === "custom" && !prefs.replyControl)));
   const vision = $("vision");
   if (vision) {
-    vision.hidden = !prefs?.visionProvider;
+    vision.hidden = callOn || !prefs?.visionProvider;
     vision.disabled = busy;
     vision.setAttribute("aria-pressed", String(!!prefs?.visionEnabled));
-    vision.textContent = tr(
-      prefs?.autoInput
-        ? "Auto vision"
-        : prefs?.visionEnabled
-          ? "Vision on"
-          : "Vision",
-    );
+    vision.textContent = tr("Live screen");
     vision.title = tr(
       prefs?.visionEnabled
         ? "Turn off screen sharing"
@@ -770,11 +823,11 @@ function refresh() {
       { provider: prefs?.visionProvider },
     );
   }
-  $("go").disabled = textOnly && !text;
-  $("go").classList.toggle("text", text || textOnly);
+  $("go").disabled = (textOnly || callOn) && !text;
+  $("go").classList.toggle("text", text || textOnly || callOn);
   $("go").classList.toggle("voice", voice);
   $("go").title =
-    text || textOnly
+    text || textOnly || callOn
       ? tr("Run command")
       : voice
         ? tr("End voice")
@@ -924,7 +977,8 @@ $("command").onsubmit = async (e) => {
     anydive.send("command", input.value, activeQuestion);
     input.value = "";
     refresh();
-  } else if (voice) anydive.send("stop");
+  } else if (callOn) return;
+  else if (voice) anydive.send("stop");
   else if (!$("go").disabled) await beginVoice();
 };
 async function beginVoice(automatic = false) {
@@ -1071,7 +1125,14 @@ anydive.on("ui", async (name, data) => {
     case "model":
       displayModel(prefs.provider, data);
       break;
+    case "autoImmerse":
+      if (!input.value.trim() && $("settings").hidden) setImmersive(true);
+      break;
+    case "immersive":
+      setImmersive(data, false);
+      break;
     case "focus":
+      setImmersive(false);
       if (data && !matchMedia("(prefers-reduced-motion: reduce)").matches)
         panel.animate(
           [

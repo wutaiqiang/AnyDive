@@ -1,4 +1,4 @@
-const { filler } = require("./interaction");
+const { filler, turnStopCommand } = require("./interaction");
 // A VAD onset during playback is only a candidate interruption. Do not
 // execute a prefix, pause a pending question or stop TTS on an echo.
 const normalized = (text) =>
@@ -108,11 +108,13 @@ class SpeechTurn {
     };
   }
   end() {
+    this.playback.duck?.(false);
     this.current = null;
     this.until = this.clock.now() + 500;
     this.changed(false);
   }
   stop() {
+    this.playback.duck?.(false);
     this.narrator.stop();
     this.playback.stop();
     if (this.current) this.end();
@@ -130,23 +132,26 @@ class SpeechTurn {
   caption(text, { question } = {}) {
     const candidate = this.candidate;
     if (!candidate) return true;
-    if (!question && speechFeedback(text)) return false;
+    if (!question && speechFeedback(text)) {
+      this.playback.duck?.(false);
+      return false;
+    }
     if (!questionAnswer(text, question) && echo(text, candidate.reply))
       return false;
-    // Ignore an unstable first syllable. A final answer can still be one word.
-    if (
-      normalized(text).length >= 2 ||
-      stopCommand.test(normalized(text)) ||
-      questionAnswer(text, question)
-    )
-      this.stop();
+    // Meaningful owner speech dims the reply while recognition continues.
+    // Only an explicit stop cancels on a partial; other requests cancel on final.
+    if (turnStopCommand(text)) this.stop();
+    else this.playback.duck?.(true);
     return true;
   }
   final(text, { question } = {}) {
     const candidate = this.candidate;
     this.candidate = null;
     if (!candidate) return true;
-    if (!question && speechFeedback(text)) return false;
+    if (!question && speechFeedback(text)) {
+      this.playback.duck?.(false);
+      return false;
+    }
     if (!questionAnswer(text, question) && echo(text, candidate.reply))
       return false;
     this.stop();

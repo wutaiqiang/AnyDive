@@ -1,0 +1,104 @@
+// Window presentation only: never restart a call, microphone, model or task.
+// The main process owns the native footprint; hiding HTML alone is not enough.
+class BarPresentation {
+  constructor({ window, layout, area, cursor, notify, release = () => {} }) {
+    this.window = window;
+    this.layout = layout;
+    this.area = area;
+    this.cursor = cursor;
+    this.notify = notify;
+    this.release = release;
+    this.expanded = { height: 62, settings: false, mode: "mac" };
+    this.immersive = false;
+  }
+  resize(height, settings, mode, callWidth) {
+    if (this.window.isDestroyed()) return;
+    // Old renderer measurements may arrive after an automatic collapse. They
+    // can update the saved size, but cannot enlarge the native orb window.
+    if (mode !== "orb" || settings)
+      this.expanded = { height, settings, mode, callWidth };
+    if (settings && this.immersive) this.setImmersive(false);
+    this.place();
+  }
+  place() {
+    const current = this.window.getBounds();
+    const { height, settings, mode, callWidth } = this.expanded;
+    const next = this.layout.place(
+      this.area(current),
+      current,
+      this.immersive ? 64 : height,
+      settings,
+      this.immersive ? "orb" : mode,
+      callWidth,
+    );
+    if (Object.keys(next).some((key) => next[key] !== current[key]))
+      this.window.setBounds(next);
+  }
+  setImmersive(value) {
+    if (
+      this.window.isDestroyed() ||
+      (value && this.expanded.settings) ||
+      this.immersive === value
+    )
+      return false;
+    this.immersive = value;
+    this.drag = null;
+    this.window.setIgnoreMouseEvents(false);
+    this.place();
+    this.notify(value);
+    if (value) {
+      this.hitTest();
+      this.release();
+    }
+    return true;
+  }
+  move(phase) {
+    if (this.window.isDestroyed() || !this.window.isVisible()) return;
+    if (phase === "start") {
+      this.drag = { point: this.cursor(), bounds: this.window.getBounds() };
+    } else if (phase === "end") {
+      this.drag = null;
+      this.hitTest();
+    } else if (phase === "move" && this.drag) {
+      const point = this.cursor();
+      const { bounds, point: start } = this.drag;
+      const area = this.area({ ...point, width: 1, height: 1 });
+      // Re-read the current size: a pending resize must not undo this drag.
+      const current = this.window.getBounds();
+      this.window.setBounds({
+        ...current,
+        x: Math.round(
+          Math.max(
+            area.x,
+            Math.min(
+              bounds.x + point.x - start.x,
+              area.x + area.width - current.width,
+            ),
+          ),
+        ),
+        y: Math.round(
+          Math.max(
+            area.y,
+            Math.min(
+              bounds.y + point.y - start.y,
+              area.y + area.height - current.height,
+            ),
+          ),
+        ),
+      });
+    }
+  }
+  hitTest() {
+    if (!this.immersive || this.drag || this.window.isDestroyed()) return;
+    const bounds = this.window.getBounds(),
+      point = this.cursor();
+    // Transparent corners forward mouse movement, but never consume clicks.
+    const outside =
+      Math.hypot(
+        point.x - bounds.x - bounds.width / 2,
+        point.y - bounds.y - bounds.height / 2,
+      ) > 20;
+    this.window.setIgnoreMouseEvents(outside, { forward: true });
+  }
+}
+module.exports = { BarPresentation };

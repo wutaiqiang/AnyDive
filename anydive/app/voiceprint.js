@@ -348,6 +348,7 @@ class VoiceprintStore {
               (guest) =>
                 guest &&
                 typeof guest.id === "string" &&
+                /^profile-[A-Za-z0-9-]{1,48}$/.test(guest.id) &&
                 valid(guest.embedding),
             )
             .slice(-MAX_GUEST_PROFILES)
@@ -445,8 +446,18 @@ class VoiceprintStore {
     const value = String(name || "")
       .trim()
       .slice(0, 40);
-    if (!value) throw Error("Guest name is required.");
-    if (!embedding || !embedding.length)
+    if (
+      !value ||
+      [...String(name).trim()].length > 40 ||
+      /[\p{Cc}]/u.test(value)
+    )
+      throw Error("Enter a nickname of 1–40 characters.");
+    if (
+      !embedding ||
+      embedding.length !== EMBEDDING_DIM ||
+      !Array.from(embedding).every(Number.isFinite) ||
+      !Array.from(embedding).some((v) => v !== 0)
+    )
       throw Error("Guest voiceprint is required.");
     const state = this._readState() || { owner: null, guests: [] };
     let guestId =
@@ -454,12 +465,10 @@ class VoiceprintStore {
     let existing = guestId
       ? state.guests.find((guest) => guest.id === guestId)
       : null;
-    if (!existing && !guestId) {
-      let serial = 1;
-      while (state.guests.some((guest) => guest.id === "profile-" + serial))
-        serial++;
-      guestId = "profile-" + serial;
-    }
+    if (guestId && !existing) throw Error("Guest profile not found.");
+    if (!existing && state.guests.length >= MAX_GUEST_PROFILES)
+      throw Error("Guest profile limit reached. Remove a profile first.");
+    if (!guestId) guestId = "profile-" + require("node:crypto").randomUUID();
     const now = new Date().toISOString();
     const row = {
       ...(existing || {}),

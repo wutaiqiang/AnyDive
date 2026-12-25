@@ -124,10 +124,18 @@ class VoicePlayback {
       }
       return;
     }
+    if (!value.samples && (value.volume === 0.25 || value.volume === 1)) {
+      if (id === this.current && id === this.latest) {
+        this.volume = value.volume;
+        if (this.gain) this.gain.gain.value = this.volume;
+      }
+      return;
+    }
     if (id <= this.latest) return;
     this.latest = id;
     this.stop();
     this.current = id;
+    this.volume = value.volume === 0.25 ? 0.25 : 1;
     try {
       await this.open();
       if (this.current !== id) return;
@@ -148,7 +156,7 @@ class VoicePlayback {
         mic?.readyState === "live" &&
         mic.getSettings().echoCancellation === true;
       this.report({ id, state: "playing", echoControlled });
-      this.gain.gain.value = 1;
+      this.gain.gain.value = this.volume;
       this.audio.muted = false;
       await this.audio.play();
       if (this.current !== id) return;

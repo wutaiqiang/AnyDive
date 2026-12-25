@@ -460,6 +460,44 @@ const korean = {
 };
 
 const simplifiedChinese = {
+  "Live screen": "实时看屏",
+  "Voice input": "语音输入",
+  "Expand AnyDive": "展开 AnyDive",
+  "AnyDive \u00b7 Type or speak, share the screen, and control spoken replies. Drag this logo to move the panel.":
+    "AnyDive：输入文字或语音、实时看屏、开关朗读。拖动 Logo 可移动面板。",
+  "Hide preview \u00b7 Camera stays on": "隐藏预览（相机继续工作）",
+  "Expand video preview": "展开视频预览",
+  "Allow guests to chat in calls": "允许来宾在通话中聊天",
+
+  "Screen annotation drawn": "已绘制屏幕标注",
+  "Screen annotations cleared": "已清除屏幕标注",
+  "Screen annotation could not be displayed.": "屏幕标注未能显示，请重试。",
+  "Clear screen annotations": "清除屏幕标注",
+  "Smaller video": "缩小视频",
+  "Larger video": "放大视频",
+  "Drag to resize video": "拖动缩放视频",
+  "Turn screen sharing off": "关闭看屏幕",
+  "Share screen \u00b7 Only the owner can request actions":
+    "看屏幕（只有主人可请求操作）",
+
+  "Owner nickname": "主人昵称",
+  "Guest nickname": "来宾昵称",
+  "Guest voiceprints": "来宾声纹",
+  "Save nickname": "保存昵称",
+  "Record guest voiceprint": "录入来宾声纹",
+  "Nicknames update during a call without restarting video or listening.":
+    "昵称可在通话中更新，不重启视频或监听。",
+  "Guests can chat only. They cannot control the computer, change settings or interrupt the owner. Voiceprints and guest names are encrypted locally; recordings are not saved.":
+    "来宾只能聊天，不能控制电脑、修改设置或打断主人。声纹和来宾昵称仅加密保存在本机，不保存录音。",
+  "The guest agrees to save their voiceprint on this Mac":
+    "来宾同意在本机保存声纹",
+  "Guest consent is required.": "请先征得来宾同意并勾选保存声纹。",
+  "Finish voiceprint recording first.": "请先完成声纹录入。",
+  "Enter a nickname of 1\u201340 characters.": "请输入 1–40 字的昵称。",
+  Saved: "已保存",
+  "Paused \u00b7 Listening for your next instruction.":
+    "已暂停，继续听你的下一条指令。",
+
   Trace: "执行轨迹",
   "Model output": "模型输出",
   Grounding: "截屏定位",
@@ -1399,6 +1437,8 @@ const simplifiedChinese = {
 };
 
 const traditionalChinese = {
+  "Live screen": "即時看螢幕",
+  "Voice input": "語音輸入",
   Trace: "執行軌跡",
   "Model output": "模型輸出",
   Grounding: "截圖定位",

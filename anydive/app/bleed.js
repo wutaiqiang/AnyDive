@@ -169,7 +169,13 @@ function micGate(probability, state, outputSpeaking = false) {
 // start speaking over it. While AnyDive itself is talking, keep sampling so
 // an interruption can still be recognized.
 function voiceprintSample(state, outputSpeaking = false) {
-  return !(state?.bleed && !outputSpeaking);
+  // Use the same mixed-voice evidence as micGate. Previously VAD admitted
+  // the louder owner but enrollment sampling threw that very audio away,
+  // leaving ownerVerdict short/quiet and rejecting the final command.
+  return (
+    !(state?.bleed && !outputSpeaking) ||
+    (state.system > 0 && state.mic > state.system * 1.35)
+  );
 }
 
 module.exports = {

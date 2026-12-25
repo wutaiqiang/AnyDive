@@ -9,6 +9,7 @@ const {
   replyKind,
   spokenReply,
   speechCommand,
+  turnStopCommand,
 } = require("../app/interaction");
 
 test("clarifying a lookup target does not turn its factual answer into an operation notice", () => {
@@ -204,17 +205,7 @@ test("only answers are read aloud; action results stay on screen", () => {
 });
 
 test("short spoken commands can turn replies on or off", () => {
-  for (const text of [
-    "别读了",
-    "不要朗读了",
-    "不用念了",
-    "静音",
-    "闭嘴",
-    "只显示文字就行",
-    "stop reading",
-    "don't read it aloud",
-    "mute",
-  ])
+  for (const text of ["静音", "只显示文字就行", "don't read it aloud", "mute"])
     assert.equal(speechCommand(text), "off", text);
   for (const text of ["朗读", "念出来", "打开朗读", "read aloud", "unmute"])
     assert.equal(speechCommand(text), "on", text);
@@ -357,4 +348,30 @@ test("subtitle-only stop phrases stop an active caption session", () => {
     });
   // Without an active caption session it belongs to the player's subtitle menu.
   assert.equal(captionCommand("关掉字幕", { active: false }), null);
+});
+
+test("turn interruption is not a permanent mute preference or a media command", () => {
+  for (const value of [
+    "停",
+    "别说了",
+    "别读了",
+    "不要朗读了",
+    "不用念了",
+    "闭嘴",
+    "stop reading",
+    "请停止回答。",
+    "等一下！",
+    "别忙了",
+  ]) {
+    assert.equal(turnStopCommand(value), true, value);
+    assert.equal(speechCommand(value), null, value);
+  }
+  for (const value of [
+    "暂停视频",
+    "停止翻译",
+    "关闭语音",
+    "关闭朗读",
+    "stop reading this article and open mail",
+  ])
+    assert.equal(turnStopCommand(value), false, value);
 });

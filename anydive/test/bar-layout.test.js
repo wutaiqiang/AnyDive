@@ -19,6 +19,7 @@ function fixture(settings = false) {
   const observed = [];
   const requests = [];
   const context = vm.createContext({
+    immersive: false,
     document: { querySelector: () => panel },
     $: () => ({ hidden: !settings }),
     getComputedStyle: () => ({

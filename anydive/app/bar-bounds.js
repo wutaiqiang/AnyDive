@@ -1,21 +1,26 @@
 const compact = { width: 360, height: 62 };
 
 class BarBounds {
-  place(area, current, height, settings = false, mode) {
+  place(area, current, height, settings = false, mode, callWidth) {
     const width = Math.min(
       area.width,
       settings
         ? 480
-        : mode === "composer"
-          ? 720
-          : mode === "activity"
-            ? 466
-            : mode === "replies"
-              ? compact.width + 118
-              : mode === "mac"
-                ? compact.width + 38
-                : compact.width,
+        : mode === "orb"
+          ? 64
+          : Number.isFinite(callWidth)
+            ? Math.max(398, Math.min(900, callWidth))
+            : mode === "composer"
+              ? 720
+              : mode === "activity"
+                ? 466
+                : mode === "replies"
+                  ? compact.width + 118
+                  : mode === "mac"
+                    ? compact.width + 38
+                    : compact.width,
     );
+    if (mode === "orb" && !settings) height = 64;
     height = Math.min(
       area.height,
       670,

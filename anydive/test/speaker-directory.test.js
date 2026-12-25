@@ -8,7 +8,7 @@ const translate = (text, values) =>
 
 test("speaker directory matches the owner, guests and clusters unknown voices", () => {
   const directory = new SpeakerDirectory({ threshold: 0.5, translate });
-  assert.equal(directory.identify({ known: false }).role, "owner");
+  assert.equal(directory.identify({ known: false }).role, "guest");
   assert.equal(
     directory.identify({ known: true, owner: true, score: 0.9 }).id,
     "owner",

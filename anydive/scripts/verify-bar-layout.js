@@ -114,6 +114,7 @@ async function verify() {
   await run(`
     const $ = id => document.getElementById(id);
     const requests = [];
+    let immersive = false;
     const anydive = { send: (...args) => requests.push(args) };
     ${source.slice(start, end)}
     const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));

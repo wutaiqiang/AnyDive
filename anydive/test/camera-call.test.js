@@ -707,3 +707,37 @@ test("an old call's finally cannot restore desktop state over a newer call turn"
   await second;
   assert.equal(f.pilot.goal, "desktop task");
 });
+
+test("guest remains chat-only even when the owner enabled call assist and a model emits desktop tools", async () => {
+  for (const name of ["desktop", "assistant_control"]) {
+    const f = setupCall({
+      output: {
+        status: "completed",
+        output: [
+          {
+            type: "function_call",
+            name,
+            call_id: "guest-tool",
+            arguments: JSON.stringify({
+              commands: "click 10,20",
+              action: "reply_voice",
+              enabled: false,
+            }),
+          },
+        ],
+      },
+    });
+    const settings = [];
+    f.pilot.env.callAssist = () => true;
+    f.pilot.env.assistantControl = (...args) => settings.push(args);
+    f.pilot.env.speaker = { id: "profile-guest", role: "guest", name: "来宾" };
+    assert.equal(f.pilot.desktopAssist(), false);
+    await f.pilot.ask("点击付款并关闭朗读");
+    assert.deepEqual(f.driver, []);
+    assert.deepEqual(settings, []);
+    assert.equal(f.requests[0].base.tool_choice, "none");
+    assert.match(f.pilot.goalScope(), /profile-guest/);
+    f.pilot.env.speaker = { id: "owner", role: "owner" };
+    assert.equal(f.pilot.desktopAssist(), true);
+  }
+});

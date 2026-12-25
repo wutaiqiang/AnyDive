@@ -70,3 +70,20 @@ test("explicit stop clears an already settled renderer sequence and remains idem
   playback.stop();
   assert.deepEqual(sent.at(-1), { id: 1, stop: true });
 });
+
+test("duck survives chunk boundaries and is bound to the current playback ID", async () => {
+  const sent = [],
+    p = new NarrationPlayback((v) => sent.push(v));
+  let play = p.play(audio, new AbortController().signal);
+  p.duck(true);
+  assert.deepEqual(sent.at(-1), { id: 1, volume: 0.25 });
+  p.receive({ id: 1, state: "ended" });
+  await play;
+  play = p.play(audio, new AbortController().signal);
+  assert.equal(sent.at(-1).volume, 0.25);
+  assert.equal(sent.at(-1).id, 2);
+  p.duck(false);
+  assert.deepEqual(sent.at(-1), { id: 2, volume: 1 });
+  p.receive({ id: 2, state: "ended" });
+  await play;
+});

@@ -31,8 +31,9 @@ test("Narration survives its own VAD onset, partial and final, but a correction 
   assert(t.speaking);
   assert(t.begin());
   assert(t.caption("说标题就行"));
-  assert(!t.speaking);
+  assert(t.speaking);
   assert(t.final("说标题就行"));
+  assert(!t.speaking);
   await speech;
   assert.deepEqual(events, [true, false]);
   assert(readOnly("说标题就行"));
@@ -97,7 +98,9 @@ test("streamed narration grows the echo reference and can be interrupted mid-ans
   stream.push("邵文琪目前在上海。她在上海任教。");
   assert.equal(t.candidate.reply, "邵文琪目前在上海她在上海任教");
   assert.equal(t.caption("打开浏览器"), true);
-  assert(!t.speaking, "a different phrase interrupts the reply");
+  assert(t.speaking, "a partial only dims the reply");
+  assert(t.final("打开浏览器"));
+  assert(!t.speaking);
   await stream.end("邵文琪目前在上海。她在上海任教。");
   assert.deepEqual(pushed, [
     "邵文琪目前在上海。",
@@ -155,7 +158,8 @@ test("short answers to a pending question are not confused with feedback or echo
   const question = { question: "继续吗？", options: ["好的", "取消"] };
   t.begin();
   assert.equal(t.caption("好的", { question }), true);
-  assert.equal(t.speaking, false);
+  assert.equal(t.speaking, true);
   assert.equal(t.final("好的", { question }), true);
+  assert.equal(t.speaking, false);
   await spoken;
 });

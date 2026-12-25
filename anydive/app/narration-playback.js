@@ -5,6 +5,7 @@ class NarrationPlayback {
     this.send = send;
     this.sequence = 0;
     this.quietUntil = 0;
+    this.ducked = false;
   }
   get blocksMicrophone() {
     return (
@@ -45,7 +46,7 @@ class NarrationPlayback {
       this.pending = { id, finish, started: false, echoControlled: false };
       signal.addEventListener("abort", abort, { once: true });
       try {
-        this.send({ id, samples, sampleRate });
+        this.send({ id, samples, sampleRate, volume: this.ducked ? 0.25 : 1 });
       } catch (error) {
         finish(error);
       }
@@ -62,6 +63,11 @@ class NarrationPlayback {
       this.pending.finish(Error("Speech playback failed."));
     else return false;
     return true;
+  }
+  duck(active) {
+    this.ducked = active === true;
+    if (this.pending)
+      this.send({ id: this.pending.id, volume: this.ducked ? 0.25 : 1 });
   }
   stop() {
     if (this.pending) {

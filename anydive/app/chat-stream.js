@@ -16,6 +16,27 @@ function parse(text) {
 const object = (value) =>
   !!value && typeof value === "object" && !Array.isArray(value);
 
+// Never expose raw provider messages: they can contain prompts, images or keys.
+// Preserve only known machine-readable codes and UUID request IDs for diagnosis.
+function streamFailure(value) {
+  const error = value?.error || value || {};
+  const code = typeof error.code === "string" ? error.code : "";
+  const allowed =
+    /^(?:InvalidParameter(?:\.(?:Unsupported|Required|DataInspection))?|InvalidApiKey|InvalidApiKeyOrToken|Throttling(?:\.(?:RateQuota|AllocationQuota))?|Throttling\.AllocationQuota|AllocationQuota\.FreeTierOnly|Arrearage|AccessDenied(?:\.Unpurchased)?|ModelNotFound|UnsupportedOperation|InternalError|InternalServerError|ServiceUnavailable|ServiceUnavailableError|RequestTimeOut|RequestTimeout|DataInspectionFailed|BadRequest|invalid_request_error|insufficient_quota|rate_limit_exceeded|invalid_api_key|context_length_exceeded)$/;
+  const safeCode = allowed.test(code) ? code : "";
+  const id = value?.request_id || error.request_id;
+  const requestId =
+    typeof id === "string" && /^[a-f\d-]{32,64}$/i.test(id) ? id : "";
+  return Object.assign(
+    Error(
+      "The model stream failed." +
+        (safeCode ? " Code: " + safeCode + "." : "") +
+        (requestId ? " Request: " + requestId + "." : ""),
+    ),
+    { code: safeCode || "model_stream_error", requestId },
+  );
+}
+
 async function* events(body, signal, onBytes) {
   if (!body?.getReader) invalid();
   const reader = body.getReader();
@@ -25,7 +46,8 @@ async function* events(body, signal, onBytes) {
   let size = 0,
     partial = "",
     data = "",
-    lastCR = false;
+    lastCR = false,
+    errorEvent = false;
   try {
     while (true) {
       signal?.throwIfAborted();
@@ -47,9 +69,16 @@ async function* events(body, signal, onBytes) {
         if (line.startsWith("data:") || line === "data") {
           data += "\n" + line.slice(line[5] === " " ? 6 : 5);
         } else if (/^event:\s*error\s*$/i.test(line)) {
-          throw Error("The model stream failed.");
+          errorEvent = true;
         } else if (!line && data) {
           signal?.throwIfAborted();
+          if (errorEvent) {
+            let detail;
+            try {
+              detail = JSON.parse(data);
+            } catch {}
+            throw streamFailure(detail);
+          }
           if (data.trim() === "[DONE]") return;
           yield parse(data);
           data = "";
@@ -57,6 +86,7 @@ async function* events(body, signal, onBytes) {
       }
       partial += text.slice(start);
     }
+    if (errorEvent) throw streamFailure();
   } finally {
     signal?.removeEventListener("abort", cancel);
     cancel();
@@ -139,7 +169,7 @@ async function readMessage(
     signal?.throwIfAborted();
     const chunk = normalizeChunk ? normalizeChunk(raw) : raw;
     if (chunk?.error != null || chunk?.type === "error")
-      throw Error("The model stream failed.");
+      throw streamFailure(chunk);
     if (!Array.isArray(chunk?.choices)) invalid();
     if (chunk.id != null) {
       generation ??= chunk.id;

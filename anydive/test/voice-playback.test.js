@@ -56,3 +56,22 @@ test("stopping a started source stops and disconnects it", () => {
   assert.equal(disconnected, true);
   assert.equal(playback.source, null);
 });
+
+test("volume updates affect only the current playing generation, never revive stopped audio", async () => {
+  const p = new VoicePlayback(
+    () => {},
+    () => null,
+  );
+  p.latest = p.current = 2;
+  p.gain = { gain: { value: 1 } };
+  await p.receive({ id: 1, volume: 0.25 });
+  assert.equal(p.gain.gain.value, 1);
+  await p.receive({ id: 2, volume: 0.25 });
+  assert.equal(p.gain.gain.value, 0.25);
+  await p.receive({ id: 2, volume: 1 });
+  assert.equal(p.gain.gain.value, 1);
+  p.current = null;
+  p.gain.gain.value = 0;
+  await p.receive({ id: 2, volume: 1 });
+  assert.equal(p.gain.gain.value, 0);
+});

@@ -168,10 +168,7 @@ test("call gesture privacy is visible before opt-in and localized, including imp
   const element = html.match(/<p id="callGesturePrivacy">([\s\S]*?)<\/p>/);
   assert(element, "notice is not hidden behind a hover tooltip");
   const notice = element[1].trim().replace(/\s+/g, " ");
-  assert.match(
-    html,
-    /id="callGestureToggle"[^>]*aria-describedby="callGesturePrivacy"/,
-  );
+  assert.doesNotMatch(html, /id="callGestureToggle"|id="callArtToggle"/);
   assert.match(notice, /configured vision model.*remote/);
   assert.match(notice, /gesture choices during calls/);
   assert.match(
