@@ -249,6 +249,12 @@ i:last-child {
   animation: callPanelOut 170ms ease-in forwards;
   pointer-events: none;
 }
+#callGesturePrivacy {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
 #callStage {
   position: relative;
   width: 100%;

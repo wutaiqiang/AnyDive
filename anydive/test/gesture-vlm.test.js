@@ -148,3 +148,24 @@ test("a completed result that exceeded the frame age budget is not published", a
   });
   assert.equal(await lane.offer(image, {}, {}), false);
 });
+
+test("an unsupported JSON response format fails closed without tool calls or blind retries", async () => {
+  let requests = 0;
+  await assert.rejects(
+    detectGesture(
+      { base: "https://example.com/v1", model: "incompatible-vision" },
+      image,
+      {
+        request: async (_, options) => {
+          requests++;
+          const body = JSON.parse(options.body);
+          assert.deepEqual(body.response_format, { type: "json_object" });
+          assert.equal(body.tools, undefined);
+          return { ok: false, status: 400 };
+        },
+      },
+    ),
+    /returned 400/,
+  );
+  assert.equal(requests, 1);
+});

@@ -2457,7 +2457,7 @@ class Pilot {
         return c.done(answer, {
           kind,
           question,
-          ...(streamed && { streamed: true }),
+          ...(streamed && { streamed: true, replyToken: speechToken }),
         });
       }
       const completed = this.harness?.completeGoal?.(answer, {
@@ -2499,7 +2499,11 @@ class Pilot {
         answer = answer ? answer + "\n" + note : note;
       }
       this.wire.previous = null;
-      c.done(answer, { kind, question, ...(streamed && { streamed: true }) });
+      c.done(answer, {
+        kind,
+        question,
+        ...(streamed && { streamed: true, replyToken: speechToken }),
+      });
     };
     try {
       if (windows && !voice && env.activateTarget) {

@@ -159,3 +159,27 @@ test("default interface is English and independent of command language", () => {
   );
   assert.equal(translate("zh-Hans", "Task cancelled"), "任务已取消");
 });
+
+test("call gesture privacy is visible before opt-in and localized, including implicit choices", () => {
+  const html = require("node:fs").readFileSync(
+    require("node:path").join(__dirname, "../app/bar.html"),
+    "utf8",
+  );
+  const element = html.match(/<p id="callGesturePrivacy">([\s\S]*?)<\/p>/);
+  assert(element, "notice is not hidden behind a hover tooltip");
+  const notice = element[1].trim().replace(/\s+/g, " ");
+  assert.match(
+    html,
+    /id="callGestureToggle"[^>]*aria-describedby="callGesturePrivacy"/,
+  );
+  assert.match(notice, /configured vision model.*remote/);
+  assert.match(notice, /gesture choices during calls/);
+  assert.match(
+    translate("zh-Hans", notice),
+    /远程服务.*手势选项答题.*关闭摄像头/,
+  );
+  assert.match(
+    translate("zh-Hant", notice),
+    /遠端服務.*手勢選項答題.*關閉攝影機/,
+  );
+});

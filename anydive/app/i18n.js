@@ -1373,6 +1373,8 @@ const simplifiedChinese = {
   "Show 1, 2 or 3 fingers to choose.": "请比出 1、2 或 3 根手指进行选择。",
   "Gesture answer: {answer}": "手势选择：{answer}",
   "Use camera gestures": "使用摄像头手势",
+  "Gesture detection sends camera frames to your configured vision model, which may be remote. This also applies to gesture choices during calls. Turn off the camera to stop sending.":
+    "手势检测会将相机画面发送给当前配置的视觉模型（可能是远程服务）；通话中的手势选项答题也会发送。关闭摄像头可停止发送。",
   "Turn gestures off": "关闭手势",
   First: "第一个",
   Second: "第二个",
@@ -1886,6 +1888,8 @@ const traditionalChinese = {
   "Show 1, 2 or 3 fingers to choose.": "請比出 1、2 或 3 根手指進行選擇。",
   "Gesture answer: {answer}": "手勢選擇：{answer}",
   "Use camera gestures": "使用攝影機手勢",
+  "Gesture detection sends camera frames to your configured vision model, which may be remote. This also applies to gesture choices during calls. Turn off the camera to stop sending.":
+    "手勢偵測會將相機畫面傳送給目前設定的視覺模型（可能是遠端服務）；通話中的手勢選項答題也會傳送。關閉攝影機可停止傳送。",
   "Turn gestures off": "關閉手勢",
   First: "第一個",
   Second: "第二個",

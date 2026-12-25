@@ -41,6 +41,7 @@ function desktop(t, { probability = 0.9 } = {}) {
         askForMediaAccess: async () => true,
         isTrustedAccessibilityClient: () => true,
       },
+      safeStorage: { isEncryptionAvailable: () => false },
       globalShortcut: {
         isRegistered: () => false,
         register: () => true,
@@ -102,6 +103,8 @@ function desktop(t, { probability = 0.9 } = {}) {
     Buffer,
     AbortController,
     AbortSignal,
+    fetch: async () =>
+      assert.fail("Unexpected network request in desktop test"),
     performance,
     console,
     setTimeout,
@@ -205,6 +208,12 @@ function desktop(t, { probability = 0.9 } = {}) {
         questions.cancel();
         await pending;
         return { answered, armed, admitted: !!context };
+      },
+      replyClient() {
+        live = null;
+        config.recordHistory = false;
+        sessionKey = "test-only-key";
+        return connect(sessionKey);
       },
       replySpeech(push, say) {
         config.speakReplies = true;
@@ -731,4 +740,39 @@ test("visual mode changes stop completed narration and drop old ASR finals witho
         Array.isArray(call) && call[0] === "ask" && call[1] === "暂停视频",
     ),
   );
+});
+
+test("main done finalizes streamed speech only with its producer token", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const client = f.harness.replyClient();
+  t.after(() => client.close());
+  const chunks = [];
+  f.harness.replySpeech(
+    (text) => chunks.push(text),
+    () => assert.fail("duplicate non-streamed playback"),
+  );
+  const first = {};
+  assert.equal(client.streamReply("第一句。", first), true);
+  // Unlike Pilot's normal path, this producer delegates finalization to done.
+  client.done("第一句完整回答。", {
+    kind: "answer",
+    streamed: true,
+    replyToken: first,
+  });
+  assert.deepEqual(chunks, ["第一句。", "第一句完整回答。"]);
+  client.done("重复结束", { streamed: true, replyToken: first });
+  assert.equal(chunks.length, 2);
+  const second = {};
+  assert.equal(client.streamReply("第二句。", second), true);
+  client.done("旧结果", { streamed: true, replyToken: first });
+  client.done("缺少所有权", { streamed: true });
+  assert.equal(chunks.length, 3);
+  client.done("第二句完整回答。", { streamed: true, replyToken: second });
+  assert.deepEqual(chunks, [
+    "第一句。",
+    "第一句完整回答。",
+    "第二句。",
+    "第二句完整回答。",
+  ]);
 });

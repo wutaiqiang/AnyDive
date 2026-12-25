@@ -5009,7 +5009,9 @@ function connect(preparedKey) {
       });
       finish(message);
       if (details?.streamed) {
-        finishReplyStream(message);
+        // Pilot normally closes speech before done(). Keep this idempotent
+        // for other producers, but never infer ownership from the live stream.
+        finishReplyStream(message, details.replyToken);
         return;
       }
       // Desktop mode reads only answers aloud. Calls are voice-first, so the

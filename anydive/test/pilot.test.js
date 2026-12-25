@@ -1646,11 +1646,13 @@ test("a streamed prefix has an accurate partial receipt on a malformed suffix", 
 test("a streamed answer reaches speech before done and is marked streamed", async () => {
   const f = setup([]);
   const speech = { pushes: [], finished: null, cancelled: 0 };
-  f.pilot.c.streamReply = (text) => {
+  f.pilot.c.streamReply = (text, token) => {
+    (speech.tokens ??= []).push(token);
     speech.pushes.push(text);
     return true;
   };
-  f.pilot.c.finishReply = (text) => {
+  f.pilot.c.finishReply = (text, token) => {
+    speech.finishedToken = token;
     speech.finished = text;
   };
   f.pilot.c.cancelReply = () => speech.cancelled++;
@@ -1689,6 +1691,9 @@ test("a streamed answer reaches speech before done and is marked streamed", asyn
   assert.equal(speech.finished, "你好，世界。");
   assert.equal(details.streamed, true);
   assert.equal(details.kind, "answer");
+  assert.equal(details.replyToken, speech.finishedToken);
+  assert(speech.tokens.every((token) => token === details.replyToken));
+  assert.equal(details.replyToken.signal.aborted, false);
 });
 
 test("a tool call cancels any streamed narration before it is spoken", async () => {

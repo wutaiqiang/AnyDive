@@ -171,6 +171,7 @@
               id="callGestureToggle"
               aria-pressed="false"
               aria-label="Camera gestures"
+              aria-describedby="callGesturePrivacy"
               title="Camera gestures"
             >
               <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -211,6 +212,11 @@
             ></span>
           </div>
         </div>
+        <p id="callGesturePrivacy">
+          Gesture detection sends camera frames to your configured vision model,
+          which may be remote. This also applies to gesture choices during
+          calls. Turn off the camera to stop sending.
+        </p>
         <div id="callParticipants" hidden></div>
         <form id="callRename" hidden>
           <input
