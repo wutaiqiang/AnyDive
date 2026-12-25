@@ -4571,3 +4571,30 @@ test("pure calls warm only the connection and never idle-capture camera or deskt
   assert.equal(warms, 0);
   f.pilot.close();
 });
+
+test("Pilot requests reuse the explicitly labelled startup timezone snapshot", async () => {
+  const clock = require("../app/system-clock");
+  const initial = clock.initializeSystemTime(() =>
+    Object.freeze({
+      observed:
+        "application-startup-only; not the current time of later requests",
+      utc: "2026-12-24T18:00:00.000Z",
+      local: "2026-12-25T02:00:00+08:00",
+      timeZone: "Asia/Shanghai",
+      utcOffsetMinutes: 480,
+    }),
+  );
+  const f = setup([batch(1, 'done "first"'), batch(2, 'done "second"')]);
+  await f.pilot.ask("what is the startup timezone?");
+  await f.pilot.ask("repeat that startup timezone");
+  assert.deepEqual(f.errors, []);
+  for (const [, snapshot] of f.requests)
+    assert.deepEqual(checkpointContext(snapshot).startupSystemTime, initial);
+  assert.equal(f.requests.length, 2);
+  assert.equal(
+    clock.initializeSystemTime(() => {
+      throw Error("must not refresh");
+    }),
+    initial,
+  );
+});

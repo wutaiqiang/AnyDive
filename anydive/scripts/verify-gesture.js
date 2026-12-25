@@ -12,6 +12,11 @@ assert.ok(size > 0 && size < infoBuffer.length);
 const capability = JSON.parse(infoBuffer.toString("utf8", 0, size));
 assert.equal(capability.available, true);
 assert.equal(capability.framework, "Vision");
+assert.equal(capability.motionProtocol, 1);
+const target = lib.func(
+  "int32_t anydive_game_target(int32_t, _Out_ void *, int32_t)",
+);
+assert.ok(target(0, Buffer.alloc(1024), 1024) < 0);
 assert.equal(detect(Buffer.alloc(0), 0, Buffer.alloc(1024), 1024), -1);
 assert.ok(
   detect(Buffer.from("not an image"), 12, Buffer.alloc(1024), 1024) < 0,

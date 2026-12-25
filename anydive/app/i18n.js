@@ -1954,6 +1954,144 @@ const traditionalChinese = {
     "我聽到的名字是「{name}」，開始畫嗎？",
 };
 
+// Air control is opt-in and separate from call gestures.
+Object.assign(simplifiedChinese, {
+  "Air control": "隔空控制",
+  "Air control · Agree on a mapping first": "隔空控制 · 先约定映射",
+  "Open the game or app yourself. Select its content area, preview the pointer, then explicitly enable input. Esc pauses. One visible hand only.":
+    "先自行打开游戏或应用。圈定内容区域，预览光标，再确认启用。Esc 暂停；画面中仅保留一只手。",
+  "Select window in 3 seconds": "选择目标窗口（3 秒后）",
+  "What operation does this game or app need?": "这个游戏或应用需要什么操作？",
+  "Move pointer": "移动光标",
+  "Hold left button and slide": "按住左键并滑动",
+  "Single left click": "单击左键",
+  "Single key press": "按一次指定键",
+  "Which hand gesture triggers the operation?": "用什么手势触发？",
+  "Hand movement · Local tracking only": "手移动 · 仅本地跟踪",
+  "OK / pinch · VLM": "OK / 捏合 · VLM",
+  "Fist · VLM": "握拳 · VLM",
+  "One finger · VLM": "一根手指 · VLM",
+  "Thumbs up · VLM": "竖拇指 · VLM",
+  "Confirm the key from the game's controls": "请按游戏当前键位确认按键",
+  "Match mirrored preview": "与镜像预览方向一致",
+  "Allow camera frames to my configured VLM for gesture recognition":
+    "允许将相机帧发送到我配置的 VLM 识别手势",
+  "Preview mapping": "预览映射",
+  "Calibrate movement range": "校准活动范围",
+  "Enable this mapping": "确认启用这组映射",
+  "Pause input": "暂停控制",
+  "Exit air control": "退出隔空控制",
+  "Local position tracking; no camera frames sent to a model. In drag mode, enabling holds the left button while your hand moves.":
+    "仅本地跟踪位置，不向模型发送相机帧。拖动模式启用后，手移动时会按住左键划动。",
+  "Discrete gestures use your configured VLM and may respond more slowly.":
+    "离散手势使用你配置的 VLM，响应可能较慢。",
+  "Position follows locally. Discrete gestures use your configured VLM and may respond more slowly. No continuous key holding in this version.":
+    "位置在本地连续跟踪；离散手势使用你配置的 VLM，触发会慢一些。本版按键仅按一次，不持续按住。",
+  "Hand lost · Input released. Preview again to resume.":
+    "手已丢失，已释放输入；请重新预览后启用。",
+  "Multiple hands · Input released. Show one hand only.":
+    "检测到多只手，已释放输入；请仅保留一只手。",
+  "Hand position jumped · Preview again.": "手的位置突变；请重新预览。",
+  "Tracking is too slow · Input released.": "跟踪帧已过期，已释放输入。",
+  "Target changed · Input released. Select the area again if it moved.":
+    "目标已变化，已释放输入；窗口移动后请重新选择区域。",
+  "Physical input detected · Air control paused.":
+    "检测到实际鼠标或键盘输入，隔空控制已暂停。",
+  "VLM gesture expired · Input released.": "VLM 手势已过期，已释放输入。",
+  "VLM gesture failed · Check the vision route.":
+    "VLM 手势识别失败，请检查视觉路由。",
+  "Local motion tracker unavailable. Build the updated macOS app.":
+    "本地跟踪器不可用，请使用包含更新原生组件的 Mac 构建。",
+  "Local motion tracker timed out.": "本地跟踪器超时。",
+  "Move farther left, right, up and down, then recalibrate.":
+    "请向左、右、上、下扩大活动范围后重新校准。",
+  "Range calibrated · Preview before enabling.":
+    "活动范围已校准，请先预览再启用。",
+  "No target window found. Select again and click the target window.":
+    "未找到目标窗口；请重新选择，并在倒计时内点击目标窗口。",
+  "Camera stopped · Input released.": "相机已停止，已释放输入。",
+  "Starting local motion tracker…": "正在启动本地位置跟踪…",
+  "Choose an area and mapping first.": "请先选择区域并约定操作映射。",
+  "Click the target window now. Then drag around its content area.":
+    "现在点击目标窗口；随后拖动圈定内容区域。",
+  "Preview only · No mouse or keyboard input.":
+    "仅预览，不产生鼠标或键盘输入。",
+  "Move across your comfortable range for 2.5 seconds.":
+    "请在舒适的上下左右范围移动 2.5 秒。",
+  "Focusing target · Waiting for a fresh hand position…":
+    "正在聚焦目标，等待新的手位置…",
+  "Input enabled · Esc pauses. Losing the hand releases input.":
+    "已启用控制；Esc 暂停，丢手立即释放。",
+  "Input paused · Preview again before resuming.":
+    "控制已暂停；恢复前请重新预览。",
+  "Drag around the game or app content area. Esc cancels.":
+    "拖动圈定游戏或应用的内容区域；Esc 取消。",
+  "Choose a supported game mapping.": "请选择支持的操作映射。",
+  "Select a valid game area.": "请圈定有效的操作区域。",
+  "Select the target area first.": "请先选择目标区域。",
+  "Confirm camera-frame sharing for VLM gestures.":
+    "使用 VLM 手势前，请确认允许发送相机帧。",
+  "Configure a vision model before using VLM gestures.":
+    "请先配置视觉模型，再使用 VLM 手势。",
+  "Accessibility permission is required.": "需要辅助功能权限才能控制鼠标键盘。",
+  "Preview one open hand before enabling input.":
+    "请先用一只张开的手预览，再启用控制。",
+  "Wait for a fresh VLM gesture result.": "请等待新的 VLM 手势结果。",
+  "Finish the call or task before starting air control.":
+    "请先结束通话或任务，再进入隔空控制。",
+});
+
+Object.assign(simplifiedChinese, {
+  "Move the AnyDive panel away from the selected area, then preview again.":
+    "请把 AnyDive 面板移出控制区域，再重新预览。",
+  "Executing one game command · Hand control paused.":
+    "正在执行单条游戏指令，手势控制已暂停。",
+  "Local processing: {ms} ms": "本地处理耗时：{ms} ms",
+  "Game command completed · Preview again to resume gestures.":
+    "游戏指令已完成；恢复手势前请重新预览。",
+  "Text and owner voice commands remain available: pause, press space, move right 100, swipe left. A command pauses hand control; resume goes to preview, not automatic input. Calls remain separate.":
+    "可继续用文字或主人语音说：暂停、按空格、向右移动100、向左划一下。新指令暂停手势；说继续只回预览，不自动接管。通话模式仍需单独切换。",
+  "You can select an area and use text without turning on the camera. VLM gestures share frames during preview and control, may incur API fees, and stop requesting frames while paused.":
+    "选好区域后，无需开启相机也能用文字操作。VLM 手势在预览和控制时发送相机帧，可能产生 API 费用；暂停后停止请求。",
+  "Game commands: pause, preview, enable control, click, press space, move right 100, swipe left. Mapping: OK映射为点击. Unrecognized commands do not operate the desktop.":
+    "支持：暂停、预览、启用控制、点击、按空格、向右移动100、向左划一下、OK映射为点击。未识别的指令不会转成桌面操作。",
+  "Mapping updated · Preview and explicitly enable again.":
+    "映射已更新；请重新预览，并明确启用控制。",
+  "Switch from Preview to Control before enabling game input.":
+    "请先从预览切换为控制模式，才能发送游戏输入。",
+  "Game command completed · Gestures do not resume automatically.":
+    "游戏指令已处理；手势不会自动恢复。",
+  "Game voice commands require the existing dictation route. Use text or enable Apple Speech/realtime dictation.":
+    "游戏语音需要现有听写管线。请用文字，或在设置中启用 Apple Speech／实时听写。",
+  "Unsupported game command.": "不支持这条游戏指令。",
+  "Move the pointer inside the selected area before clicking.":
+    "请先把鼠标移入已选区域，再点击。",
+  "Motion tracker is busy. Try again.": "跟踪器仍在处理上一帧；请稍后重试。",
+});
+
+Object.assign(simplifiedChinese, {
+  "Current reply stopped · Voice input remains available.":
+    "已停止本轮朗读，语音输入仍可用。",
+});
+
+Object.assign(simplifiedChinese, {
+  "Understanding the instruction · Input paused.": "正在理解指令，控制已暂停。",
+  "Describe what you want in your own words. The configured model can ask about game controls and propose an operation or named binding. Confirm the exact operation below before it can take effect. This discussion sends text, not screenshots, and may incur API fees.":
+    "可以直接描述你的想法。已配置的模型会追问游戏键位，并提出操作或命名绑定；请确认下方实际操作后才生效。此协商只发送文字、不发送截图，可能产生 API 费用。",
+  "Confirm this proposal": "确认这次建议",
+  "Cancel proposal": "取消建议",
+  "Binding saved for this selected window · No input executed.":
+    "绑定已保存到本次窗口会话，尚未执行输入。",
+  "Configure a model to discuss game controls, or use direct commands.":
+    "请配置模型来协商游戏操作，或先使用直接指令。",
+  "Game instructions are too long.": "游戏指令太长，请分开描述。",
+  "Invalid game proposal.": "模型建议格式无效，未执行操作；请重新描述。",
+  "The game proposal expired. Please describe the operation again.":
+    "建议已过期，请重新描述操作。",
+  "At most 12 named game bindings per session.":
+    "本次会话最多保存 12 个命名绑定。",
+});
+
 const translations = {
   __proto__: null,
   ko: korean,

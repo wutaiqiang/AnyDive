@@ -1192,6 +1192,9 @@ class Pilot {
         ...(conversation && { conversation }),
         ...(call && { conversationStyle: interaction.callConversationStyle }),
         request: question ? text : goal,
+        ...(require("../system-clock").startupSystemTime() && {
+          startupSystemTime: require("../system-clock").startupSystemTime(),
+        }),
         pausedGoal: question && !conversationOnly ? this.goal : undefined,
         ...(callSpeaker && {
           speaker: {

@@ -17,6 +17,7 @@ const {
   Menu,
   Tray,
 } = require("electron");
+require("./system-clock").initializeSystemTime();
 const nativeFetch =
   typeof globalThis.fetch === "function" ? globalThis.fetch : null;
 let activeFetch = nativeFetch;
@@ -242,6 +243,253 @@ const { CameraCapture } = require("./pilot/camera-capture");
 const { command: inkCommand } = require("./screen-ink");
 const { ScreenInkWindow } = require("./screen-ink-window");
 let screenInk;
+let gameMode;
+let gameOverlay;
+const activeGame = () => gameMode && !gameMode.closed;
+function closeGame(reason = "closed") {
+  gameMode?.close(reason);
+  gameOverlay?.close();
+}
+ipcMain.handle("gameMode", async (event, value = {}) => {
+  checkBarSender(event);
+  if (!mac) throw Error("Air control requires macOS.");
+  if (value?.action === "open") {
+    if (callMode || busy || reviewing())
+      throw Error("Finish the call or task before starting air control.");
+    if (gameMode && !gameMode.closed) return gameMode.snapshot();
+    // Keep an existing admitted ASR session, but never keep a desktop task or
+    // its speculative work alive beside the game's exclusive input lease.
+    if (voice && dictation) interruptCurrentTurn();
+    else stop();
+    if (live?.pilot) {
+      live.pilot.listening = false;
+      live.pilot.pause?.();
+    }
+    screenSemantic?.stop();
+    gameOverlay = new (require("./game-overlay-window").GameOverlayWindow)({
+      createWindow: (bounds) => windowFor("game-overlay", { ...bounds }),
+      label: tr("Drag around the game or app content area. Esc cancels."),
+      onSelect: (region, epoch) => {
+        if (gameMode?.regionSelected(region, epoch)) {
+          bar?.showInactive();
+          presentation?.setImmersive(false);
+        }
+      },
+      onFailure: () => gameMode?.close("overlay-failed"),
+    });
+    gameMode = new (require("./game-mode").GameMode)({
+      resourcesPath: process.resourcesPath,
+      driver,
+      cursor: () => screen.getCursorScreenPoint(),
+      trusted: () => systemPreferences.isTrustedAccessibilityClient(false),
+      route: () => captionRoute(),
+      state: (state) => {
+        ui("game", state);
+        if (state.phase === "off" && !busy && !voice && !callMode)
+          globalShortcut.unregister("Escape");
+      },
+      sample: (ticket) => ui("game-sample", ticket),
+      select: (target, epoch) => gameOverlay.choose(target, epoch),
+      overlay: (scene) => gameOverlay.update(scene),
+      focus: (pid) => {
+        presentation?.setImmersive(true);
+        driver.focus?.(pid);
+      },
+      blockedPoint: (p) => {
+        if (!bar || bar.isDestroyed() || !bar.isVisible()) return false;
+        const b = bar.getBounds();
+        return (
+          p.x >= b.x &&
+          p.y >= b.y &&
+          p.x < b.x + b.width &&
+          p.y < b.y + b.height
+        );
+      },
+      report: (values) => diagnose("game-mode", { stage: "action", ...values }),
+    });
+    watchEscape();
+    return gameMode.snapshot();
+  }
+  const mode = gameMode;
+  if (!mode || mode.closed) return mode?.snapshot() || { phase: "off" };
+  switch (value.action) {
+    case "select":
+      bar.hide();
+      try {
+        await mode.chooseTarget();
+        if (mode === gameMode && mode.phase !== "selecting") bar.showInactive();
+      } catch (error) {
+        if (mode === gameMode) bar.showInactive();
+        throw error;
+      }
+      break;
+    case "configure":
+      mode.configure(value.mapping);
+      break;
+    case "calibrate":
+      mode.calibrate();
+      break;
+    case "activate":
+      if (previewing())
+        throw Error(
+          tr("Switch from Preview to Control before enabling game input."),
+        );
+      mode.activate();
+      break;
+    case "pause":
+      mode.pause(value.reason === "camera-ended" ? value.reason : "paused");
+      break;
+    case "confirm":
+      await confirmGameProposal(mode, value.id);
+      break;
+    case "close":
+      closeGame();
+      break;
+    default:
+      throw Error("Unknown air control request.");
+  }
+  return gameMode.snapshot();
+});
+ipcMain.on("gameFrame", (event, value) => {
+  if (
+    !bar ||
+    bar.isDestroyed() ||
+    event.sender !== bar.webContents ||
+    event.senderFrame !== bar.webContents.mainFrame
+  )
+    return;
+  gameMode?.frame(value?.id, value?.epoch, value?.image, value?.sessionId);
+});
+ipcMain.on("gameRegion", (event, value) => gameOverlay?.accept(event, value));
+async function confirmGameProposal(mode, id) {
+  const proposal = mode.takeProposal(id);
+  if (proposal.kind === "binding") {
+    mode.dialogue.bind(proposal.name, proposal.command);
+    mode.publish();
+    status(tr("Binding saved for this selected window · No input executed."));
+  } else if (proposal.kind === "mapping") {
+    mode.configure({
+      ...proposal.mapping,
+      mirror: mode.session.rule?.mirror ?? true,
+      consent: mode.consent === true,
+    });
+    ui("game", { ...mode.snapshot(), mappingChanged: true });
+    status(tr("Mapping updated · Preview and explicitly enable again."));
+  } else {
+    if (previewing())
+      throw Error(
+        tr("Switch from Preview to Control before enabling game input."),
+      );
+    if (await mode.executeCommand(proposal.command))
+      status(
+        tr("Game command completed · Gestures do not resume automatically."),
+      );
+  }
+}
+async function gameInput(input, voiceMetrics, speaker) {
+  const mode = gameMode;
+  if (speaker.role !== "owner") return;
+  const { command, help } = require("./game-command");
+  let value = command(input);
+  if (!value && turnStopCommand(input)) {
+    // Do not call desktop finish(): it unregisters Escape in text-only mode.
+    // This stops only the reply, keeping the game's input lease and ASR alive.
+    cancelBargeIn();
+    cancelReplyStream();
+    speechTurn.stop();
+    duck.restore();
+    status(tr("Current reply stopped · Voice input remains available."));
+    return;
+  }
+  value ||= mode.dialogue?.lookup(input);
+  cancelBargeIn();
+  cancelReplyStream();
+  speechTurn.stop();
+  duck.restore();
+  live?.pilot?.abortPreview();
+  try {
+    if (!value) {
+      const result = await mode.consult(input);
+      if (result && mode === gameMode) {
+        presentation?.setImmersive(false);
+        bar?.showInactive();
+        status(result.summary);
+        if (voiceMetrics) readReply(result.summary);
+      }
+      return;
+    }
+    if (value.type === "help") {
+      mode.pause("new-command");
+      status(tr(help));
+      return;
+    }
+    switch (value.type) {
+      case "confirm":
+        await confirmGameProposal(mode, mode.proposal?.id);
+        return;
+      case "close":
+        closeGame("new-command");
+        break;
+      case "pause":
+        mode.pause("new-command");
+        break;
+      case "preview":
+        mode.preview();
+        break;
+      case "calibrate":
+        mode.calibrate();
+        break;
+      case "activate":
+        if (previewing())
+          throw Error(
+            "Switch from Preview to Control before enabling game input.",
+          );
+        mode.activate();
+        break;
+      case "mapping":
+        mode.pause("new-command");
+        mode.configure({
+          ...mode.session.rule,
+          ...value.patch,
+          mirror: mode.session.rule?.mirror ?? true,
+          consent: mode.consent === true,
+        });
+        // The renderer reflects the rule, but cannot grant VLM consent or
+        // start a camera merely because an ASR transcript mentioned a gesture.
+        ui("game", { ...mode.snapshot(), mappingChanged: true });
+        status(tr("Mapping updated · Preview and explicitly enable again."));
+        return;
+      default:
+        if (previewing()) {
+          mode.pause("preview");
+          throw Error(
+            "Switch from Preview to Control before enabling game input.",
+          );
+        }
+        if (!(await mode.executeCommand(value))) return;
+    }
+    if (mode !== gameMode) return;
+    diagnose("game-mode", {
+      stage: "action",
+      source: voiceMetrics ? "voice" : "text",
+      state: "completed",
+      reason: "command-complete",
+    });
+    status(
+      tr(
+        value.type === "preview"
+          ? "Preview only · No mouse or keyboard input."
+          : value.type === "activate"
+            ? "Focusing target · Waiting for a fresh hand position…"
+            : value.type === "calibrate"
+              ? "Move across your comfortable range for 2.5 seconds."
+              : "Game command completed · Gestures do not resume automatically.",
+      ),
+    );
+  } catch (error) {
+    if (mode === gameMode && !mode.closed) status(tr(error.message));
+  }
+}
 function inkController() {
   return (screenInk ??= new ScreenInkWindow({
     createWindow: (bounds) => windowFor("ink", { focusable: false, ...bounds }),
@@ -1618,6 +1866,7 @@ function screenSemanticReader() {
     digest: screenDigest,
     active: () =>
       mac &&
+      !activeGame() &&
       !!voice &&
       !scoped() &&
       !busy &&
@@ -2927,6 +3176,7 @@ ipcMain.handle("permissions", async (event, action) => {
 let callChangeSequence = 0;
 let callVisualEpoch = 0;
 async function setCall(next = {}) {
+  closeGame("mode-change");
   if (typeof next !== "object" || next === null || Array.isArray(next))
     throw Error("Invalid call request.");
   const change = ++callChangeSequence;
@@ -3491,6 +3741,18 @@ function hideBar() {
 function watchEscape() {
   if (!globalShortcut.isRegistered("Escape"))
     globalShortcut.register("Escape", () => {
+      if (gameMode && !gameMode.closed) {
+        if (
+          gameMode.session.phase === "active" ||
+          gameMode.arming ||
+          gameMode.commandToken
+        )
+          gameMode.pause("escape");
+        else closeGame("escape");
+        presentation?.setImmersive(false);
+        bar?.showInactive();
+        return;
+      }
       if (callMode) {
         if (callAssist && (busy || live?.pilot?.run || questions.pending)) {
           if (questions.pending) questions.cancel();
@@ -3541,6 +3803,7 @@ function clearIdleTaskTimer() {
   idleTimer = null;
 }
 function stop(message = "", settings = false) {
+  closeGame("stop-button");
   driver.endKeyboardWatch?.();
   duck.restore();
   suspended =
@@ -4208,6 +4471,8 @@ async function act(
   metrics,
   revision,
 ) {
+  if (gameMode && !gameMode.closed)
+    throw Error("Pause and exit air control before running desktop actions.");
   if (!ownerControls() || (callMode && !callAssist))
     throw Error(
       "Only the owner with desktop assist may operate the desktop during a call.",
@@ -4684,7 +4949,8 @@ function visualRoute() {
     .digest("hex");
 }
 function pilotEnvironment(prepare) {
-  const desktopContext = () => ownerControls() && (!callMode || callAssist);
+  const desktopContext = () =>
+    !activeGame() && ownerControls() && (!callMode || callAssist);
   return {
     options: config.pilot,
     sample,
@@ -5935,7 +6201,13 @@ ipcMain.on("stop", (event, reason) => {
   stop("", reason === "settings");
 });
 ipcMain.on("hide", hideBar);
-ipcMain.on("audio", (_, bytes) => {
+ipcMain.on("audio", (event, bytes) => {
+  if (
+    activeGame() &&
+    (event?.sender !== bar?.webContents ||
+      event?.senderFrame !== bar?.webContents?.mainFrame)
+  )
+    return;
   if (voice && !reviewing()) {
     const pcm = samples(bytes);
     if (systemAudio?.running) {
@@ -5965,10 +6237,17 @@ ipcMain.on("audio", (_, bytes) => {
   }
 });
 ipcMain.handle("voice", async (_, automatic = false) => {
+  if (activeGame()) checkBarSender(_);
   const requested = epoch;
   const speech = configuredSpeech(config);
   const source = speechSource(config);
   const cloud = source && speech.realtimeSpeech;
+  if (activeGame() && !cloud)
+    throw Error(
+      tr(
+        "Game voice commands require the existing dictation route. Use text or enable Apple Speech/realtime dictation.",
+      ),
+    );
   const apple =
     mac && cloud && source === "deepseekVoice" && config.appleSpeech === true;
   const voiceSource = apple ? "macos" : "provider";
@@ -6098,9 +6377,16 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     let turn = 0;
     let utteranceQuestion;
     let utteranceVisualEpoch;
+    let utteranceGame;
     const currentVisualUtterance = () =>
-      utteranceVisualEpoch === undefined ||
-      utteranceVisualEpoch === callVisualEpoch;
+      (utteranceVisualEpoch === undefined ||
+        utteranceVisualEpoch === callVisualEpoch) &&
+      (utteranceGame === undefined ||
+        (utteranceGame === null
+          ? !activeGame()
+          : activeGame() &&
+            utteranceGame.mode === gameMode &&
+            utteranceGame.epoch === gameMode.epoch));
     let captionRecorded = false;
     const model = custom?.model || speech.speechModel;
     const newVoiceRow = (text) =>
@@ -6140,6 +6426,9 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         if (first) {
           turn++;
           utteranceVisualEpoch = callVisualEpoch;
+          utteranceGame = activeGame()
+            ? { mode: gameMode, epoch: gameMode.epoch }
+            : null;
           utteranceQuestion = questions.pending || null;
           captionRecorded = false;
           ownerGate().beginUtterance(preRollMs);
@@ -6165,7 +6454,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         // A VAD onset can be audio played by this computer (a video, music or
         // another voice). Keep a running task alive until a finalized,
         // non-echo transcript actually arrives; only then may it interrupt.
-        if (first) client.pilot?.speaking();
+        if (first && !activeGame()) client.pilot?.speaking();
         if (!busy) status(tr("Listening to you…"));
       },
       clear() {
@@ -6203,6 +6492,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         if (client === live && !busy) client.pilot?.abortPreview();
       },
       speculate(text, metrics) {
+        if (activeGame()) return;
         if (!currentVisualUtterance()) return;
         if (client !== live || !voice || busy || questions.pending) return;
         if (!client.pilot || client.pilot.run || previewing() || scoped())
@@ -6243,7 +6533,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         if (client === live && speechTurn.speaking && p >= 0.6) {
           if (!bargeTimer && !playback.blocksMicrophone) armBargeIn();
         }
-        if (client === live && (busy || (mac && p >= 0.6)))
+        if (!activeGame() && client === live && (busy || (mac && p >= 0.6)))
           client.pilot?.candidate(p, busy);
         ui("level", p);
       },
@@ -6601,9 +6891,11 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     client.pilot &&
     (windows || callMode || permissionState().screen === "ready")
   ) {
-    try {
-      client.pilot.listen();
-    } catch {}
+    if (!activeGame()) {
+      try {
+        client.pilot.listen();
+      } catch {}
+    }
     // A call uses the camera and microphone; system-audio capture belongs to
     // desktop screen mode.
     if (!callMode) {
@@ -6632,12 +6924,19 @@ ipcMain.handle("voice", async (_, automatic = false) => {
   status(tr("Listening…"));
   // Hands-free listening should not leave the controller bar on top of the
   // screen (or inside captured frames). The menu bar shows the state.
-  if (!callMode && !captions && !questions.pending && !showingSettings)
+  if (
+    !activeGame() &&
+    !callMode &&
+    !captions &&
+    !questions.pending &&
+    !showingSettings
+  )
     visibility?.park();
   const rate = cloud ? 24000 : client.rate || 24000;
   ownerGate(rate).reset();
   return {
     capture:
+      !activeGame() &&
       !callMode &&
       provider() !== "deepseek" &&
       !scoped() &&
@@ -6649,6 +6948,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
 });
 ipcMain.on("warm", async (event) => {
   if (event.sender === bar?.webContents) prewarmVoice();
+  if (activeGame()) return;
   if (usingPilot()) {
     if (event.sender !== bar?.webContents || busy || voice || live) return;
     const token = epoch;
@@ -6696,6 +6996,12 @@ ipcMain.on("warm", async (event) => {
   }
 });
 ipcMain.on("command", (event, input, id) => {
+  if (
+    activeGame() &&
+    (event?.sender !== bar?.webContents ||
+      event?.senderFrame !== bar?.webContents?.mainFrame)
+  )
+    return;
   if (typeof input !== "string" || !input.trim()) return;
   if (
     id !== undefined &&
@@ -6713,6 +7019,7 @@ async function submit(input, voiceMetrics, speaker) {
   const who =
     speaker && typeof speaker === "object" ? speaker : speakerDirectory.owner();
   const guest = who.role !== "owner";
+  if (activeGame()) return gameInput(input, voiceMetrics, who);
   // Guest admission never grants controls, settings changes or preemption.
   if (
     guest &&
@@ -7067,13 +7374,15 @@ function windowFor(file, options) {
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (e) => e.preventDefault());
-  win.webContents.on("render-process-gone", (_, details) =>
-    diagnose("renderer-exit", details),
-  );
+  win.webContents.on("render-process-gone", (_, details) => {
+    if (win === bar) closeGame("renderer-failed");
+    diagnose("renderer-exit", details);
+  });
   win.loadFile(path.join(__dirname, file + ".html"));
   return win;
 }
 function cleanup() {
+  closeGame("closed");
   duck.restore();
   questions.cancel();
   speechTurn.clear();
@@ -7553,6 +7862,10 @@ else
         stop("", !!(live?.pilot?.pending || suspended?.pending));
       });
     app.on("activate", show);
+    if (mac) {
+      powerMonitor.on("lock-screen", () => closeGame("mode-change"));
+      powerMonitor.on("suspend", () => closeGame("mode-change"));
+    }
     app.on("second-instance", (_, argv) => {
       if (argv.includes("--stop")) {
         stop();
@@ -7564,6 +7877,7 @@ else
       }
     });
     const refreshDisplay = () => {
+      closeGame("display-changed");
       if (bar.isDestroyed()) return;
       displayRevision++;
       screenInk?.clear();
@@ -7582,6 +7896,7 @@ else
   });
 let savingHistory = false;
 app.on("before-quit", (event) => {
+  closeGame("closed");
   if (savingHistory) return;
   const flushHistory = journal?.durable && journal.rows.length;
   if (!flushHistory && !conversation?.settings.restore) return;

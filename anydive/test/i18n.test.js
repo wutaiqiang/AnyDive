@@ -2,6 +2,22 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { language, translate, translateDocument } = require("../app/i18n");
 
+test("air control labels distinguish local tracking, opt-in VLM and explicit enabling", () => {
+  assert.equal(translate("zh-Hans", "Air control"), "隔空控制");
+  assert.match(
+    translate(
+      "zh-Hans",
+      "Allow camera frames to my configured VLM for gesture recognition",
+    ),
+    /允许.*相机帧.*VLM/,
+  );
+  assert.match(translate("zh-Hans", "Enable this mapping"), /确认启用/);
+  assert.match(
+    translate("zh-Hans", "Preview only · No mouse or keyboard input."),
+    /不产生鼠标或键盘输入/,
+  );
+});
+
 test("Korean regional variants select Korean and unsupported UI locales fall back to English", () => {
   for (const locale of ["ko", "ko-KR", "ko_KR", "KO-kp"])
     assert.equal(language(locale), "ko");

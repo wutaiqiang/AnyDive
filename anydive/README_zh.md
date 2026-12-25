@@ -153,6 +153,8 @@ npm run demo -- "scroll up by 4 notches"
 
 本轮 Goal 证据约束、近似全双工、微信/邮件与英雄联盟/王者荣耀手册的实现和能力边界，见 [Goal、近似全双工与应用手册](docs/aua-handbook-harness_zh.md)。
 
+macOS [隔空控制初版](docs/game-motion-mode_zh.md)：单手本地位置 + VLM 离散姿态，支持选区、预览、校准，以及文字/主人语音的暂停、单键、移动和有界划动。未做 Mac 构建与真机验收，需重建 native dylib；不是自动玩游戏。另有自然语言追问、需确认的操作提案与会话命名绑定；[完整设计](docs/air-control-roadmap_zh.md) 纳入多映射、持键/组合键、应用配置与恢复，区分实现/设计。初始化时读取一次设备时间/时区，仅作为明确标注的启动快照。
+
 后续实测请使用 [Mac 真机验收模板](docs/mac-acceptance_zh.md)，当前 p50/p95 均未测。中英混读和用户自行安装的语音组件见 [可选离线 ASR/TTS 方案](docs/offline-speech-options_zh.md)；新候选尚未接入，不自动安装或更换默认引擎。
 
 使用 Qwen 官方北京 API，见 [Qwen 模型选择与本机密钥](docs/qwen-official_zh.md)：选择 `qwen3.8-flash`，Key 在设置中加密保存并按接口隔离；无需下载模型，不会自动切换现有 DeepSeek 配置。

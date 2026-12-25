@@ -12,6 +12,7 @@ function desktop(t, { probability = 0.9 } = {}) {
   const ipcMain = new EventEmitter();
   ipcMain.handle = (name, handler) => handlers.set(name, handler);
   const calls = [];
+  const shortcutEvents = [];
   const ui = [];
   const mainPath = require.resolve("../app/main");
   const mainRequire = createRequire(mainPath);
@@ -45,8 +46,11 @@ function desktop(t, { probability = 0.9 } = {}) {
       safeStorage: { isEncryptionAvailable: () => false },
       globalShortcut: {
         isRegistered: () => false,
-        register: () => true,
-        unregister: () => {},
+        register: (key) => {
+          shortcutEvents.push(["register", key]);
+          return true;
+        },
+        unregister: (key) => shortcutEvents.push(["unregister", key]),
       },
       session: {},
       powerMonitor: {},
@@ -127,6 +131,8 @@ function desktop(t, { probability = 0.9 } = {}) {
         tray = { setToolTip() {}, setContextMenu() {} };
       },
       setBusy(value) { busy = value; },
+      setGame(value) { gameMode = value; },
+      setPreview(value) { config.dryRun = value; },
       setEarlyVoice(value) { config.earlyVoice = value; },
       drawSurface(surface, active = true) {
         callMode = active;
@@ -295,11 +301,12 @@ function desktop(t, { probability = 0.9 } = {}) {
     handlers,
     ipcMain,
     calls,
+    shortcutEvents,
     ui,
     fake,
     harness,
     async voice() {
-      const result = await handlers.get("voice")(null, false);
+      const result = await handlers.get("voice")(harness.sender(), false);
       t.after(() => harness.close());
       return result;
     },
@@ -1029,4 +1036,130 @@ test("main diagnostics distinguish muted replies from a temporary interruption w
   assert.equal(interruption.speakReplies, true);
   assert.equal(rows.filter((r) => r.event === "speech-preference").length, 2);
   assert.doesNotMatch(JSON.stringify(rows), /PRIVATE_REPLY/);
+});
+
+function gameStub() {
+  const events = [];
+  const mode = {
+    epoch: 1,
+    session: { rule: { action: "drag", trigger: "continuous", mirror: true } },
+    pause(reason) {
+      this.epoch++;
+      events.push(["pause", reason]);
+    },
+    preview() {
+      this.epoch++;
+      events.push(["preview"]);
+    },
+    close() {
+      this.closed = true;
+      this.epoch++;
+      events.push(["close"]);
+    },
+    async consult(text) {
+      this.pause("new-command");
+      return null;
+    },
+    async executeCommand(value) {
+      this.epoch++;
+      events.push(["command", value]);
+      return true;
+    },
+  };
+  return { mode, events };
+}
+test("game mode retains dictation and routes text/final owner speech without a Pilot request", async (t) => {
+  const f = desktop(t),
+    g = gameStub();
+  f.harness.setGame(g.mode);
+  await f.voice();
+  assert.equal(g.mode.closed, undefined);
+  const cb = f.harness.callbacks();
+  cb.begin({ first: true, preRollMs: 0 });
+  cb.speculate("按空格", { partial: true });
+  cb.caption("按空格");
+  assert.deepEqual(g.events, []);
+  await cb.final("按空格", {});
+  await tick();
+  assert.equal(g.events[0][0], "command");
+  assert.equal(g.events[0][1].key, "space");
+  await f.harness.submit("向右划一下");
+  assert.equal(g.events.at(-1)[1].type, "swipe");
+  assert.equal(f.harness.state().voice, true);
+  assert.equal(g.mode.closed, undefined);
+  assert(!f.calls.some((e) => Array.isArray(e) && e[0] === "ask"));
+});
+test("game guests, unknown instructions and preview cannot dispatch inputs", async (t) => {
+  const f = desktop(t),
+    g = gameStub();
+  f.harness.setGame(g.mode);
+  await f.harness.submit("按空格", {}, { role: "guest", id: "guest" });
+  assert.deepEqual(g.events, []);
+  await f.harness.submit("帮我攻击敌人");
+  assert.equal(g.events.at(-1)[0], "pause");
+  f.harness.setPreview(true);
+  await f.harness.submit("按空格");
+  assert(g.events.every((e) => e[0] === "pause"));
+  assert(!f.calls.some((e) => Array.isArray(e) && e[0] === "ask"));
+});
+test("voice finals from before a newer game instruction cannot reclaim input", async (t) => {
+  const f = desktop(t),
+    g = gameStub();
+  f.harness.setGame(g.mode);
+  await f.voice();
+  const cb = f.harness.callbacks();
+  cb.begin({ first: true, preRollMs: 0 });
+  await f.harness.submit("暂停");
+  const count = g.events.length;
+  await cb.final("按空格", {});
+  await tick();
+  assert.equal(g.events.length, count);
+});
+
+test("stop narration in game mode preserves the mode, its Escape handler and dictation", async (t) => {
+  const f = desktop(t),
+    g = gameStub();
+  f.harness.setGame(g.mode);
+  await f.voice();
+  f.harness.setReplies(true);
+  const count = f.shortcutEvents.length;
+  await f.harness.submit("别念了");
+  assert.equal(
+    f.shortcutEvents.length,
+    count,
+    "stopping narration must not unregister game Escape",
+  );
+  assert.equal(f.harness.state().voice, true);
+  assert.equal(f.harness.state().speakReplies, true);
+  assert.deepEqual(g.events, []);
+  await f.harness.submit("按空格");
+  assert.equal(g.events.at(-1)[1].key, "space");
+});
+
+test("owner confirmation saves a semantic binding without input; the confirmed name later uses the bounded action path", async (t) => {
+  const f = desktop(t),
+    g = gameStub();
+  const bindings = new Map();
+  g.mode.dialogue = {
+    bind: (name, value) => bindings.set(name, value),
+    lookup: (name) => bindings.get(name),
+  };
+  g.mode.proposal = { id: 73 };
+  g.mode.takeProposal = (id) => {
+    assert.equal(id, 73);
+    return {
+      kind: "binding",
+      name: "攻击",
+      command: { type: "key", key: "space" },
+    };
+  };
+  g.mode.publish = () => {};
+  f.harness.setGame(g.mode);
+  await f.harness.submit("确认这个绑定", {}, { id: "guest", role: "guest" });
+  assert.equal(bindings.size, 0);
+  await f.harness.submit("确认这个绑定");
+  assert.deepEqual(g.events, []);
+  assert.equal(bindings.get("攻击").key, "space");
+  await f.harness.submit("攻击");
+  assert.equal(g.events.at(-1)[1].key, "space");
 });

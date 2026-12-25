@@ -295,6 +295,118 @@ async function verify() {
   console.log(
     "call exit restores compact controls; empty text submit does not toggle ASR: passed",
   );
+  // Exercise the production air-control UI with a synthetic camera and a
+  // fake controller. No native input, credentials or model requests occur.
+  await run(`
+    let airState = {sessionId: 90, epoch: 1, phase: 'setup', selected: true};
+    const invokeBeforeAir = anydive.invoke;
+    anydive.invoke = async (name, value) => {
+      if (name !== 'gameMode') return invokeBeforeAir(name, value);
+      requests.push(['invoke', name, value]);
+      if (value.action === 'configure') airState = {...airState, epoch: airState.epoch + 1, phase: 'preview', rule: value.mapping, canActivate: true};
+      if (value.action === 'activate') airState = {...airState, phase: 'active'};
+      if (value.action === 'pause') airState = {...airState, epoch: airState.epoch + 1, phase: 'paused'};
+      if (value.action === 'confirm') airState = {...airState, epoch: airState.epoch + 1, phase: 'paused', proposal: null, conversation: ''};
+      if (value.action === 'close') airState = {...airState, phase: 'off'};
+      if (value.action === 'open') airState = {...airState, sessionId: airState.sessionId + 1, phase: 'setup'};
+      return airState;
+    };
+    const airCanvas = document.createElement('canvas'); airCanvas.width = 320; airCanvas.height = 240;
+    airCanvas.getContext('2d').fillRect(0, 0, 320, 240);
+    const airCamera = airCanvas.captureStream(30);
+    let airCameraRequests = 0;
+    navigator.mediaDevices.getUserMedia = async (options) => { airCameraRequests++; if (options.audio !== false) throw Error('Air control requested audio'); return airCamera; };
+    await $('gameButton').onclick();
+    $('gameAction').value = 'drag'; $('gameAction').onchange();
+    await $('gamePreview').onclick(); await frame();
+    void 0;
+  `);
+  assert.equal(
+    await run(`$('gamePanel').hidden || $('gameBegin').disabled`),
+    false,
+  );
+  assert.equal(await run("airCameraRequests"), 1);
+  await run(
+    `await handlers.ui('game-sample', {id: 12, epoch: airState.epoch, sessionId: airState.sessionId}); void 0;`,
+  );
+  assert.equal(
+    await run(`requests.filter(r => r[0] === 'gameFrame').length`),
+    1,
+  );
+  assert.equal(
+    await run(
+      `requests.some(r => r[0] === 'invoke' && r[1] === 'gameMode' && r[2].action === 'activate')`,
+    ),
+    false,
+  );
+  await run(
+    `await $('gameBegin').onclick(); await frame(); setImmersive(false); await handlers.ui('game', airState); void 0;`,
+  );
+  assert.equal(
+    await run("immersive"),
+    false,
+    "expanding an active session must not immediately collapse again",
+  );
+  await run(
+    `$('gameAction').value = 'click'; $('gameAction').onchange(); await frame(); void 0;`,
+  );
+  assert.equal(await run("$('gameBegin').disabled"), true);
+  assert.equal(await run("$('gameConsentRow').hidden"), false);
+  assert.equal(await run("airState.phase"), "paused");
+  await run(`
+    $('gameConsent').checked = true; $('gameConsent').onchange();
+    await $('gamePreview').onclick(); await frame();
+    const staleAir = {...airState};
+    $('gameConsent').checked = false; $('gameConsent').onchange(); await frame();
+    void 0;
+  `);
+  assert.equal(
+    await run("airState.phase"),
+    "paused",
+    "revoking consent in preview stops the old mapping",
+  );
+  assert.equal(
+    await run("GameUI.apply(staleAir)"),
+    false,
+    "old snapshots cannot restore preview after pause",
+  );
+  await run(`
+    airState = {...airState, conversation: '攻击用空格 <img src=x>', proposal: {id: 771, operation: '攻击 → key space'}};
+    await handlers.ui('game', airState); await frame(); void 0;
+  `);
+  assert.equal(await run("$('gameConfirm').hidden"), false);
+  assert.equal(await run("$('gameDiscussionText').children.length"), 0);
+  assert.equal(
+    await run("$('gameProposedOperation').textContent"),
+    "攻击 → key space",
+  );
+  await run(`await $('gameConfirm').onclick(); void 0;`);
+  assert.equal(
+    await run(
+      `requests.some(r => r[0] === 'invoke' && r[1] === 'gameMode' && r[2].action === 'confirm' && r[2].id === 771)`,
+    ),
+    true,
+  );
+  await run(`await $('gameClose').onclick(); await frame(); void 0;`);
+  assert.equal(await run("airCamera.getVideoTracks()[0].readyState"), "ended");
+  console.log(
+    "air-control UI previews without input, requires consent, pauses edited mappings and preserves explicit expansion: passed",
+  );
+  await run(`
+    await $('gameButton').onclick();
+    let grantAir;
+    navigator.mediaDevices.getUserMedia = () => new Promise(resolve => { grantAir = resolve; });
+    const pendingAir = $('gamePreview').onclick();
+    await frame(); await $('gameClose').onclick();
+    const lateAir = airCanvas.captureStream(30); grantAir(lateAir); await pendingAir;
+    void 0;
+  `);
+  assert.equal(await run("lateAir.getVideoTracks()[0].readyState"), "ended");
+  assert.equal(await run("$('gameVideo').srcObject"), null);
+  assert.deepEqual(await run("errors"), []);
+  console.log(
+    "closing air control before camera permission resolves never opens a late camera: passed",
+  );
   // A second renderer checks the independent SVG surface, not just its parser.
   const inkTarget = await send("Target.createTarget", { url: "about:blank" });
   const inkSession = await send("Target.attachToTarget", {

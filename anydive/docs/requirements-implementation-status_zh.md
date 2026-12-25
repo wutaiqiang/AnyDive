@@ -2,7 +2,7 @@
 
 > 状态：更新于 2026-12-25（Asia/Shanghai）
 > 分支：`feat/macos-apple-online-fallback`（remote：`fork`，即 `wutaiqiang/AnyDive`）
-> 后端代码基线：`c537527 feat(aua): support official Qwen Flash with scoped encrypted credentials`；追加视频设置滚动修复见 §1.4；本轮真机 case、沉浸界面与语音边界修复见 §1.5；请求/TTS 诊断与三层验收见 §1.7；动作捕捉游戏模式设计见 §1.8。
+> 后端代码基线：`c537527 feat(aua): support official Qwen Flash with scoped encrypted credentials`；追加视频设置滚动修复见 §1.4；本轮真机 case、沉浸界面与语音边界修复见 §1.5；请求/TTS 诊断与三层验收见 §1.7；隔空控制初版见 §1.8；启动时间快照见 §1.9。
 > 关联总纲：[AUA 架构与交互总纲](aua-architecture-principles_zh.md)
 
 本文档逐项记录用户此前提出的需求，以及每项需求是怎么完成的：改了什么机制、落在哪些文件和提交、用什么验证、还差什么。
@@ -143,11 +143,21 @@
 
 实现位于 `runtime-diagnostics.js`、`model-error.js`、`model-request.js`、`chat-stream.js`、`diagnostics.js`、`main.js`、`narrator.js`、`narration-playback.js`、`voice-playback.js` 和 `scripts/build-info.js`。新增合成 HTTP/SSE、日志失效、语音选择/播放失败、取消与下一轮恢复回归。详见 [内部诊断字段](internal-test_zh.md)。
 
-### 1.8 游戏模式改为动作捕捉优先（设计，未实现）
+### 1.8 隔空控制初版（已接通，Mac 未验收）
 
-用户自己打开游戏；独立「游戏模式」按钮进入，主动问映射，先显示虚拟光标试映射，再确认是否开始真实鼠标操作。先选一款鼠标拖动式切水果游戏，具体版本/输入方式待用户现场确认；不是默认自主玩英雄联盟或王者荣耀。
+- 独立按钮、目标窗口/区域选择、相机预览/校准、虚拟光标、移动/拖动/点击/单键映射已接通。用户先打开游戏；切水果是首个真机候选，不仅限于游戏，也不承诺英雄联盟/王者荣耀实时对战。
+- 采用用户确认的混合路线：连续位置在 macOS Vision Worker 本地处理；离散姿态复用配置的 VLM。连续划动无需 VLM；离散手势在预览/操作期间发帧，需显式同意，暂停停止请求。语音不代替该同意。
+- 文字与现有 owner 听写保留：`暂停`、`按空格`、`向右移动100`、`向左划一下`、`OK映射为点击` 等有界指令接入同一控制权。新指令先撤销手势/旧 epoch；partial、来宾和迟到的旧 final 不执行，普通 Pilot 不抢鼠标。更多自然语言走可取消的模型协商/追问与确认提案；可定义最多 12 个会话命名绑定，如 `攻击 → space`。模型建议从不直接执行，不猜游戏键位。
+- 预览绝不注入输入；暂停/失焦/真实输入接管/过期/锁屏/故障会释放本模式持有的按钮。文字划动逐段核对窗口并有独立过期释放；恢复回预览，再显式启用。不把 `180 ms` 过期策略写成实测延迟。
+- 初版限制：一只手/一个映射、单键非持续按住、映射不持久化、未自动理解任意游戏键位；通话与普通桌面任务仍互斥，但支持现有独立 ASR。自适应仅限显式舒适范围校准与速度相关滤波。
 
-自适应仅限经校准的范围/增益/防抖，不偷偷改变手势/按键含义或授权对象；丢手、失焦、目标变化、退出时释放本模式持有的输入。连续轨迹走本地低延迟通道，语言/VLM 负责理解和建议，动作只经当前映射与目标绑定提交。**按钮、连续捕捉、预览光标与游戏输入链路均尚未实现**；现有离散 VLM 手势/游戏 handbook 不算完成。实现契约与验收见 [游戏模式：动作捕捉与受控映射](game-motion-mode_zh.md)。
+实现见 `game-mode.js`、`game-motion.js`、`game-command.js`、`game-dialogue.js`、`game-ui.js`、`game-tracking-worker.js`、`game-overlay*`、`Gesture.swift` 与 `main.js`。须同事重建带 `motionProtocol: 1` 的 native dylib；此轮未编译 Mac，真机性能、准确率、窗口穿透和权限异常仍待验收。完整边界见 [隔空控制](game-motion-mode_zh.md)；持续键/组合键、多映射、profile、场景理解、通话协同与恢复纳入 [完整设计](air-control-roadmap_zh.md)，设计项不冒充已交付。
+
+### 1.9 软件初始化时间与时区
+
+`system-clock.js` 在软件初始化读取一次运行设备的本地日期/时间、UTC 时间、IANA 时区与 UTC offset，不硬编码北京、不查询 IP 地理位置、不轮询。不可变快照带「仅启动时观测，不是后续请求的当前时间」标签，供 Pilot（含 DeepSeek/Qwen 桌面/通话）与 DeepSeek 文本请求复用；识别手势无需时间信息。帧租约/取消/延迟仍用单调时钟。
+
+已测上海跨午夜、纽约夏令时/冬令时、印度半小时时差与 UTC；启动后修改系统时间/时区不会自动更新快照，重启应用才重新读取。这不是实时钟或定时任务功能。
 
 ## 2. 需求与实现对照
 
@@ -289,7 +299,7 @@
 | 验证项 | 状态 | 当前情况 |
 | --- | --- | --- |
 | 首轮历史基线 | ✅ | `3db1c9e` 提交说明记录 Linux/Node 22.13：981 项、979 通过、2 跳过；仅为历史记录，最新结果见下一行 |
-| 当前代码全量测试 | ✅ | 本轮 Linux / Node 22.13.0：**1130 项、1128 通过、0 失败、2 跳过**；本轮重跑 Chromium 布局与完整 renderer 交互脚本，通过设置滚动/拖动、通话/球切换、录音授权竞态与 SVG ACK；诊断增量见 §1.7，语音时序基线为 `c87b1d7` |
+| 当前代码全量测试 | ✅ | 本轮 Linux / Node 22.13.0：**1188 项、1186 通过、0 失败、2 跳过**；本轮重跑 Chromium 布局与完整 renderer 交互脚本，通过设置滚动/拖动、通话/球切换、录音授权竞态与 SVG ACK；隔空控制/owner 指令/启动时区增量见 §1.8–1.9，诊断基线为 `1e2c8fe` |
 | macOS 真机验收 | 🟡 | 已有真实日志和诊断，但 150–250 ms 打断、0.5–1 s 响应、外放/耳机/多人声纹、翻译延迟/自然度、PiP/手势、画画笔画都还没有完整的一轮验收报告 |
 | 回放评测集与自动闸门 | 🟡 | 有 `app/eval-replay.js` 和大量单元测试；还没有覆盖九条硬需求的标准化“截图 + 指令 + 正确目标 + 延迟/准确率”评测集 |
 
@@ -428,8 +438,8 @@ Qwen 接入轮修改的 9 个 JavaScript 文件通过 `node --check`，10 个代
 
 ### 5.1 提交与验证状态
 
-- 代码基线：`c87b1d7 fix(voice): keep narration ducked until a valid replacement commits` 加本次请求/TTS 结构化诊断与验收文档；后端基线为 `c537527`，回复 token 为 `148f116`，预热和通话生命周期为 `c3db7f5`。
-- 全量：本轮 Linux / Node 22.13.0，**1130 项、1128 通过、0 失败、2 跳过**；修改的 JavaScript 通过语法和 touched-files Prettier，两个 Chromium 布局/交互脚本通过，`git diff --check` 通过。此前 991–1117 项结果只作历史记录。
+- 代码基线：`1e2c8fe fix(diagnostics): trace model failures and narration lifecycles` 加本次隔空控制、文字/owner 语音控制与启动时间快照；后端基线为 `c537527`，回复 token 为 `148f116`，预热和通话生命周期为 `c3db7f5`。
+- 全量：本轮 Linux / Node 22.13.0，**1188 项、1186 通过、0 失败、2 跳过**；修改的 JavaScript 通过语法和 touched-files Prettier，两个 Chromium 布局/交互脚本通过，`git diff --check` 通过。此前 991–1117 项结果只作历史记录。
 - 私有日志与截图未加入提交；测试采用合成数据。逻辑测试不等于 Mac 真机准确率或端到端延迟验收。
 - 本轮没有实现原生音频全双工。Harness 管理多路流式信息、取消与结果准入；AEC 不可用时保留播放保护，不为宣传全双工绕过它。
 
@@ -447,7 +457,7 @@ Qwen 接入轮修改的 9 个 JavaScript 文件通过 `node --check`，10 个代
 10. **handbook 运维**：`catalog.js`/`sources.js` 与本地检索测试已提交；热更新、用户覆盖、真实按 App 的回放集未建立。
 11. **通用恢复**：foreground/grounding blocker 不等于 effect ledger；没有通用补偿执行器，不能保证自动撤销所有错发/错付/错误编辑。
 12. **回放评测与指标闸门**：有 `eval-replay.js` 和单元测试，但没有覆盖九条需求的统一回放集与 p50/p95 自动闸门。
-13. **游戏动作捕捉**：独立入口、映射问答、本地连续追踪、虚拟光标校准、真实游戏输入及安全释放均未接通；本轮只确定契约与验收，不宣传为已支持。
+13. **隔空控制真机闭环**：独立入口、手部追踪、VLM 姿态、文字/owner 语音控制与释放已接通；native 构建、实际游戏兼容、跟手性、权限/进程故障仍未验收。仅单手/单映射，不自动识别游戏键位，不持久化映射，不支持持续按键/自主对战。
 
 ### 5.3 已知风险
 
@@ -470,7 +480,7 @@ Qwen 接入轮修改的 9 个 JavaScript 文件通过 `node --check`，10 个代
 - [AUA 架构与交互总纲](aua-architecture-principles_zh.md)
 - [Harness 近似全双工、Goal 与本轮增量](aua-handbook-harness_zh.md)
 - [Mac 真机验收模板与宣传前放行（当前未测）](mac-acceptance_zh.md)
-- [游戏模式：动作捕捉与受控映射（设计，未实现）](game-motion-mode_zh.md)
+- [隔空控制：混合追踪与文字/语音输入（Mac 未验收）](game-motion-mode_zh.md)
 - [中英混读与可选离线 ASR/TTS（候选，未接入）](offline-speech-options_zh.md)
 - [Qwen 官方北京 API、模型选择与本机密钥](qwen-official_zh.md)
 - [本地桌面指令](commands_zh.md)

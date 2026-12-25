@@ -800,6 +800,7 @@ $("callEnd").onclick = async () => {
   }
 };
 function refresh() {
+  globalThis.GameUI?.refresh();
   showCall();
   showTaskStatus();
   showReplyMode();
@@ -1079,6 +1080,12 @@ anydive.on("ui", async (name, data) => {
   switch (name) {
     case "call":
       await applyCall(data);
+      break;
+    case "game":
+      globalThis.GameUI?.apply(data);
+      break;
+    case "game-sample":
+      globalThis.GameUI?.sample(data);
       break;
     case "callSpeakers": {
       const list = Array.isArray(data?.list) ? data.list : [];

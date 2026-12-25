@@ -217,7 +217,11 @@ async function query(
   };
   let correction = "";
   const handbook = require("./handbook").prompt(text);
-  const user = handbook ? text + "\n\n" + handbook : text;
+  const rawUser = handbook ? text + "\n\n" + handbook : text;
+  const clock = require("./system-clock").startupSystemTime();
+  const user = clock
+    ? JSON.stringify({ startupSystemTime: clock, request: rawUser })
+    : rawUser;
   for (;;) {
     timeout.throwIfAborted();
     metrics.requests++;

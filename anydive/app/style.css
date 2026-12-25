@@ -1708,6 +1708,7 @@ html.inCall
   #command
   :is(
     #callButton,
+    #gameButton,
     #vision,
     #captionTranslate,
     #modeBadge,
@@ -1745,6 +1746,55 @@ html.inCall #command > img {
 }
 #command > :is(#captionTranslate, #taskStatus) {
   display: none !important;
+}
+
+html.inGame main {
+  max-height: calc(100vh - var(--panel-top) - var(--panel-bottom));
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+#gamePanel {
+  padding: 4px 16px 14px;
+}
+#gamePanel h3 {
+  margin: 4px 0;
+  font-size: 14px;
+}
+#gamePanel p {
+  font-size: 12px;
+  color: var(--muted);
+}
+#gamePanel > label:not(.row) {
+  display: block;
+  margin-top: 8px;
+  font-size: 12px;
+}
+#gamePanel select {
+  width: 100%;
+  padding: 5px;
+  margin: 4px 0;
+  -webkit-app-region: no-drag;
+}
+#gamePanel .row input {
+  width: 18px;
+}
+#gameVideo {
+  width: 100%;
+  max-height: 150px;
+  object-fit: contain;
+  transform: scaleX(-1);
+  border-radius: 8px;
+  background: #102033;
+}
+.gameActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.gameActions button,
+#gameSelect {
+  font-size: 12px;
+  padding: 7px;
 }
 #callControls > :is(#callCamera, #callOthers) {
   display: none !important;

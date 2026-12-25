@@ -1,0 +1,24 @@
+html,
+body {
+  margin: 0;
+  overflow: hidden;
+  background: transparent;
+  user-select: none;
+}
+canvas {
+  width: 100vw;
+  height: 100vh;
+  display: block;
+}
+#hint {
+  position: fixed;
+  top: 8px;
+  left: 12px;
+  max-width: calc(100vw - 24px);
+  color: white;
+  background: #102033b8;
+  border-radius: 8px;
+  padding: 5px 10px;
+  font: 14px system-ui;
+  pointer-events: none;
+}

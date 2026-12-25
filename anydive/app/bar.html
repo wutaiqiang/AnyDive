@@ -84,6 +84,19 @@
         </button>
         <button
           type="button"
+          id="gameButton"
+          hidden
+          aria-pressed="false"
+          aria-label="Air control"
+          title="Air control"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m5 3 13 9-7 1-3 7Z" />
+            <path d="M17 3v4m-2-2h4" />
+          </svg>
+        </button>
+        <button
+          type="button"
           id="replyAudio"
           hidden
           aria-pressed="false"
@@ -159,6 +172,102 @@
         <button type="button" id="runTask" hidden>Run</button>
       </form>
       <div id="traceLive" hidden></div>
+      <section id="gamePanel" hidden>
+        <h3>Air control · Agree on a mapping first</h3>
+        <p>
+          Open the game or app yourself. Select its content area, preview the
+          pointer, then explicitly enable input. Esc pauses. One visible hand
+          only.
+        </p>
+        <button type="button" id="gameSelect">
+          Select window in 3 seconds
+        </button>
+        <p>
+          Describe what you want in your own words. The configured model can ask
+          about game controls and propose an operation or named binding. Confirm
+          the exact operation below before it can take effect. This discussion
+          sends text, not screenshots, and may incur API fees.
+        </p>
+        <div id="gameDiscussion" hidden>
+          <p id="gameDiscussionText"></p>
+          <p id="gameProposedOperation"></p>
+          <button type="button" id="gameConfirm" hidden>
+            Confirm this proposal
+          </button>
+          <button type="button" id="gameReject">Cancel proposal</button>
+        </div>
+        <p id="gameBindings"></p>
+        <p>
+          Text and owner voice commands remain available: pause, press space,
+          move right 100, swipe left. A command pauses hand control; resume goes
+          to preview, not automatic input. Calls remain separate.
+        </p>
+        <p>
+          You can select an area and use text without turning on the camera. VLM
+          gestures share frames during preview and control, may incur API fees,
+          and stop requesting frames while paused.
+        </p>
+        <label for="gameAction"
+          >What operation does this game or app need?</label
+        >
+        <select id="gameAction">
+          <option value="move">Move pointer</option>
+          <option value="drag">Hold left button and slide</option>
+          <option value="click">Single left click</option>
+          <option value="key">Single key press</option>
+        </select>
+        <label for="gameTrigger"
+          >Which hand gesture triggers the operation?</label
+        >
+        <select id="gameTrigger">
+          <option value="continuous">
+            Hand movement · Local tracking only
+          </option>
+          <option value="ok">OK / pinch · VLM</option>
+          <option value="fist">Fist · VLM</option>
+          <option value="one">One finger · VLM</option>
+          <option value="thumbUp">Thumbs up · VLM</option>
+        </select>
+        <label for="gameKey">Confirm the key from the game's controls</label>
+        <select id="gameKey">
+          <option value="space">Space</option>
+          <option value="enter">Enter</option>
+          <option value="up">↑</option>
+          <option value="down">↓</option>
+          <option value="left">←</option>
+          <option value="right">→</option>
+          <option value="w">W</option>
+          <option value="a">A</option>
+          <option value="s">S</option>
+          <option value="d">D</option>
+          <option value="q">Q</option>
+          <option value="e">E</option>
+          <option value="r">R</option>
+          <option value="f">F</option>
+          <option value="1">1</option>
+          <option value="2">2</option>
+          <option value="3">3</option>
+          <option value="4">4</option>
+        </select>
+        <label class="row"
+          >Match mirrored preview<input type="checkbox" id="gameMirror" checked
+        /></label>
+        <label class="row" id="gameConsentRow" hidden
+          >Allow camera frames to my configured VLM for gesture
+          recognition<input type="checkbox" id="gameConsent"
+        /></label>
+        <p id="gameHint"></p>
+        <video id="gameVideo" muted playsinline></video>
+        <p id="gameStatus" role="status"></p>
+        <div class="gameActions">
+          <button type="button" id="gamePreview">Preview mapping</button
+          ><button type="button" id="gameCalibrate">
+            Calibrate movement range</button
+          ><button type="button" id="gameBegin">Enable this mapping</button
+          ><button type="button" id="gamePause">Pause input</button
+          ><button type="button" id="gameClose">Exit air control</button>
+        </div>
+      </section>
       <section id="windowsList" hidden>
         <input
           type="search"
@@ -1136,6 +1245,7 @@
     <script src="festive-art.js"></script>
     <script src="window-drag.js"></script>
     <script src="bar.js"></script>
+    <script src="game-ui.js"></script>
     <script src="gateway-url.js"></script>
     <script src="windows/trace-view.js"></script>
     <script src="windows/bar.js"></script>

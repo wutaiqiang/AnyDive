@@ -2,6 +2,7 @@ import Foundation
 import Vision
 import ImageIO
 import CoreGraphics
+import CryptoKit
 
 // Local hand-pose detection through the macOS Vision framework. JavaScript
 // passes one camera frame and receives only compact gesture labels and
@@ -33,6 +34,41 @@ private func point(_ points: [VNHumanHandPoseObservation.JointName: VNRecognized
 
 private func rounded(_ value: Double) -> Double {
     return (value * 1000).rounded() / 1000
+}
+
+// Motion tracking exports geometry only. Discrete gesture admission for air
+// control comes from the configured VLM, never these local pose labels.
+private func trackingHand(_ points: [VNHumanHandPoseObservation.JointName: VNRecognizedPoint]) -> [String: Any]? {
+    guard let wrist = point(points, .wrist),
+          let index = point(points, .indexMCP),
+          let middle = point(points, .middleMCP) else { return nil }
+    return [
+        "x": rounded(1 - Double((wrist.location.x + index.location.x + middle.location.x) / 3)),
+        "y": rounded(1 - Double((wrist.location.y + index.location.y + middle.location.y) / 3)),
+        "confidence": rounded(Double(min(wrist.confidence, min(index.confidence, middle.confidence)))),
+    ]
+}
+
+@_cdecl("anydive_game_target")
+public func gameTarget(_ pid: Int32, _ out: UnsafeMutablePointer<UInt8>, _ capacity: Int32) -> Int32 {
+    guard pid > 0, let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return -1 }
+    for row in rows {
+        guard (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
+              (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+              let id = row[kCGWindowNumber as String] as? NSNumber,
+              let rect = row[kCGWindowBounds as String] as? [String: Any],
+              let x = rect["X"] as? Double, let y = rect["Y"] as? Double,
+              let width = rect["Width"] as? Double, let height = rect["Height"] as? Double,
+              width >= 80, height >= 80 else { continue }
+        let title = row[kCGWindowName as String] as? String ?? ""
+        let stamp = SHA256.hash(data: Data(title.utf8)).map { String(format: "%02x", $0) }.joined()
+        let value: [String: Any] = ["pid": pid, "id": id, "stamp": stamp,
+            "x": x.rounded(), "y": y.rounded(), "width": width.rounded(), "height": height.rounded()]
+        guard let encoded = try? JSONSerialization.data(withJSONObject: value), encoded.count <= Int(capacity) else { return -2 }
+        encoded.copyBytes(to: out, count: encoded.count)
+        return Int32(encoded.count)
+    }
+    return -3
 }
 
 private func analyzeHand(_ points: [VNHumanHandPoseObservation.JointName: VNRecognizedPoint]) -> [String: Any]? {
@@ -126,6 +162,7 @@ public func gestureInfo(_ out: UnsafeMutablePointer<UInt8>, _ capacity: Int32) -
         "available": true,
         "maxHands": 2,
         "framework": "Vision",
+        "motionProtocol": 1,
     ]
     guard let data = try? JSONSerialization.data(withJSONObject: payload),
           data.count <= Int(capacity) else { return -1 }
@@ -153,16 +190,18 @@ public func gestureDetect(_ bytes: UnsafePointer<UInt8>,
         return -3
     }
     var hands: [[String: Any]] = []
+    var tracking: [[String: Any]] = []
     for observation in request.results ?? [] {
-        guard let points = try? observation.recognizedPoints(.all),
-              let hand = analyzeHand(points) else { continue }
-        hands.append(hand)
+        guard let points = try? observation.recognizedPoints(.all) else { continue }
+        if let hand = analyzeHand(points) { hands.append(hand) }
+        if let hand = trackingHand(points) { tracking.append(hand) }
     }
     hands.sort {
         ($0["confidence"] as? Double ?? 0) > ($1["confidence"] as? Double ?? 0)
     }
     let payload: [String: Any] = [
         "hands": hands,
+        "tracking": tracking.count == (request.results?.count ?? 0) ? tracking : [],
         "width": image.width,
         "height": image.height,
     ]
