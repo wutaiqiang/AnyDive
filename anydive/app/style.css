@@ -1911,6 +1911,30 @@ main[data-user-height="true"] {
   scrollbar-gutter: stable;
   overscroll-behavior-y: contain;
 }
+/* A manually sized call owns TWO independent dimensions. Only the camera
+   image keeps its aspect ratio; the surrounding stage fills the chosen space.
+   Settings retain their ordinary scroll layout, even during a call. */
+html.inCall main[data-user-height="true"]:has(#settings[hidden]) {
+  display: flex;
+  flex-direction: column;
+}
+html.inCall main[data-user-height="true"]:has(#settings[hidden]) > * {
+  flex-shrink: 0;
+}
+html.inCall main[data-user-height="true"]:has(#settings[hidden]) #callPanel {
+  flex: 1 0 auto;
+}
+html.inCall main[data-user-height="true"]:has(#settings[hidden]) #callStage {
+  flex: 1 0 120px;
+  min-height: 120px;
+  aspect-ratio: auto;
+}
+html.inCall #cameraVideo {
+  object-fit: contain;
+  /* Intrinsic video dimensions must not set the resizable stage's height. */
+  position: absolute;
+  inset: 0;
+}
 
 /* A call has one text composer above one toolbar, never duplicated toggles. */
 html.inCall #command > img {

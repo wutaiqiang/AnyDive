@@ -22,6 +22,7 @@ function render(scene) {
   latest = scene;
   cancelAnimationFrame(frame);
   tip.style.visibility = "hidden";
+  surface.dataset.drawing = "false";
   nodes.clear();
   strokes.replaceChildren();
   surface.setAttribute("viewBox", `0 0 ${scene.width} ${scene.height}`);
@@ -107,43 +108,49 @@ function play(value) {
   const prepared = rows.map((row) => ({
     ...row,
     node: nodes.get(row.id),
-    length: nodes.get(row.id).getTotalLength(),
   }));
+  surface.dataset.drawing = "true";
+  let cursor = 0,
+    tipVisible = false;
+  const showTip = (visible) => {
+    if (tipVisible === visible) return;
+    tipVisible = visible;
+    tip.style.visibility = visible ? "visible" : "hidden";
+  };
   function step(now) {
     if (latest !== scene) return;
     const elapsed = motion.matches ? Infinity : now - began;
-    tip.style.visibility = "hidden";
-    for (const row of prepared) {
-      const done = elapsed >= row.end;
-      const active = elapsed >= row.start;
-      if (!active) continue; // Future strokes were hidden by render().
-      if (done) {
-        if (!row.done) {
-          row.node.style.visibility = "visible";
-          row.node.dataset.complete = "true";
-          row.node.style.strokeDasharray = "none";
-          row.done = true;
-        }
-        continue;
-      }
+    // Advance once through the timeline. Completed/future strokes do not
+    // participate in each frame and we only measure the active SVG path.
+    while (cursor < prepared.length && elapsed >= prepared[cursor].end) {
+      const row = prepared[cursor++];
+      row.node.style.visibility = "visible";
+      row.node.dataset.complete = "true";
+      row.node.style.strokeDasharray = "none";
+    }
+    const row = prepared[cursor];
+    if (row && elapsed >= row.start) {
       if (!row.active) {
+        row.length = row.node.getTotalLength();
+        row.node.style.strokeDasharray = `${row.length} ${row.length}`;
         row.node.style.visibility = "visible";
+        tip.setAttribute("fill", row.node.getAttribute("stroke"));
         row.active = true;
       }
       const progress = Math.max(
         0,
         Math.min(1, (elapsed - row.start) / row.duration),
       );
-      row.node.style.strokeDasharray = `${row.length} ${row.length}`;
       row.node.style.strokeDashoffset = row.length * (1 - progress);
       const point = row.node.getPointAtLength(row.length * progress);
       tip.setAttribute("cx", point.x);
       tip.setAttribute("cy", point.y);
-      tip.setAttribute("fill", row.node.getAttribute("stroke"));
-      tip.style.visibility = "visible";
-    }
-    if (elapsed >= (rows.at(-1)?.end || 0)) receipt("inkFinished", scene);
-    else frame = requestAnimationFrame(step);
+      showTip(true);
+    } else showTip(false);
+    if (elapsed >= (rows.at(-1)?.end || 0)) {
+      surface.dataset.drawing = "false";
+      receipt("inkFinished", scene);
+    } else frame = requestAnimationFrame(step);
   }
   step(began);
 }

@@ -194,3 +194,36 @@ test("pin keeps the idle input panel expanded but never blocks action avoidance"
   f.p.setImmersive(false);
   assert.equal(f.p.autoImmerse(), true);
 });
+
+test("pinned action preparation leaves the panel visible unless the pointer overlaps it", () => {
+  for (const call of [false, true]) {
+    const f = fixture();
+    const v = new Visibility(f.window);
+    f.p.setPinned(true);
+    const before = f.window.getBounds();
+    assert.equal(f.p.prepareInput(v, { call, input: true }), false);
+    assert.equal(f.window.isVisible(), true);
+    assert.equal(f.p.immersive, false);
+    assert.equal(v.park({ x: before.x - 1, y: before.y - 1 }), false);
+    assert.equal(f.window.isVisible(), true);
+    assert.equal(v.park({ x: before.x + 10, y: before.y + 10 }), true);
+    v.restore();
+    assert.deepEqual(f.window.getBounds(), before);
+  }
+});
+
+test("passive waits and marks do not park the video panel; unpinned input still does", () => {
+  const f = fixture();
+  const v = new Visibility(f.window);
+  for (const call of [true, false]) {
+    assert.equal(f.p.prepareInput(v, { call, input: false }), false);
+    assert.equal(f.window.isVisible(), true);
+    assert.equal(f.p.immersive, false);
+  }
+  assert.equal(f.p.prepareInput(v, { call: true, input: true }), true);
+  assert.equal(f.window.isVisible(), false);
+  v.restore();
+  assert.equal(f.p.prepareInput(v, { call: false, input: true }), false);
+  assert.equal(f.window.isVisible(), true);
+  assert.equal(f.p.immersive, true);
+});

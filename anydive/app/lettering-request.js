@@ -13,7 +13,9 @@ function resolveLetteringRequest(request, romanize) {
       !Array.isArray(request.requests) ||
       request.requests.length < 2 ||
       request.requests.length > 4 ||
-      request.requests.some((r) => !r || !["art", "draw"].includes(r.action))
+      request.requests.some(
+        (r) => !r || !["art", "draw", "paths"].includes(r.action),
+      )
     )
       throw Error("Unsupported screen annotation.");
     return {

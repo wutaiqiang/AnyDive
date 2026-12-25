@@ -142,12 +142,12 @@ npm run demo -- "scroll up by 4 notches"
 
 ## 开发与验证
 
-| 命令 | 用途 |
-| --- | --- |
-| `npm run check` | 格式检查和 Node 测试，网关测试需要本机回环端口 |
+| 命令            | 用途                                               |
+| --------------- | -------------------------------------------------- |
+| `npm run check` | 格式检查和 Node 测试，网关测试需要本机回环端口     |
 | `npm run smoke` | 临时 Electron 窗口，模拟模型、麦克风、截图及剪贴板 |
-| `npm run pack` | 在 dist 下生成本机应用目录 |
-| `npm run dist` | 生成本机分发包，禁用发布 |
+| `npm run pack`  | 在 dist 下生成本机应用目录                         |
+| `npm run dist`  | 生成本机分发包，禁用发布                           |
 
 桌面端入口为[主进程](app/main.js)。macOS 和 Windows 的 OpenAI 官方视觉连接以及 Windows 兼容网关使用 [Pilot 视觉执行器](app/pilot/execute.js)。Windows 兼容网关优先使用结构化工具调用，收到完整回复后校验指令，并在每次看屏后重新规划。其他模式使用[动作预检](app/freefall/plan.js)。预览只产生描述和标注。非纯视觉模式继续使用[目标核验](app/controls/guard.js)。后台画面筛选只用于 Gemini Live 及其 OpenRouter 通路，工具结果仍使用新画面。
 
@@ -169,11 +169,12 @@ macOS [隔空控制初版](docs/game-motion-mode_zh.md)：单手本地位置 + V
 
 [微信任务流程](docs/wechat-workflows_zh.md)：强化联系人/群聊搜索和表情发送边界；微信录音发送通道尚未实现，需主人手动录制。
 
-
 ### 桌面绘画与结构辅助（实验）
 
 - [桌面逐笔绘画](docs/screen-drawing_zh.md)：说/输入 `画一棵圣诞树`、`写字母 Hello`；`停止画画` 取消未完成整幅，`撤销上一幅` / `清除画画` 撤销/清空。视频＋看屏时仍画到桌面，不改变通话开关。Mac 真实穿透点击/多屏待验；已加入内置汉字逐笔绘制；实时物体跟踪仍待完善。另见 [定位提示](docs/visual-location_zh.md)：桌面 3 秒、视频采样画面 5 秒，来源/轮次隔离。
   - [复合绘画与模型工具](docs/screen-drawing-tools_zh.md)：圣诞树→中英文短句共用逐笔事务，文字优先树下、空间不足侧边避让；明确命令本地快走，其他表述可调用 `screen_ink`。纯通话只授权主人绘画，不开放桌面动作。
   - [圣诞树 Demo 提速与排版复盘](docs/christmas-demo-tuning_zh.md)：保留大树、短句单行、补字不重画、窗口预热与笔画节奏。
+  - [绘画技能、保留边界与掉帧复盘](docs/screen-ink-skill-review_zh.md)：文本模型共享绘画工具、原创矢量笔画、澄清后续写、普通对话不清图，以及 JoyAI-VL-Interaction 对照。
+- [语音延迟、自由缩放与固定面板复盘](docs/interaction-latency-ui-review_zh.md)
 - [Chrome 页面结构](docs/browser-reference_zh.md)：设置中的实验开关默认关闭；显式开启后，在浏览器权限允许时并行读取有限运行时 DOM，辅助截图理解。只读，不抓 Cookie、不重放网站私有 API；超时回退截图。Mac 权限/兼容性及收益待实测。
 - [Harness 边界清单](docs/harness-boundaries_zh.md)：普通请求式后端也要连续接收输入、及时反馈、取消旧工作；不将局部并发说成原生全双工，也不将尚未完成的全局抢占/通用回滚说成已交付。

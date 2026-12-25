@@ -75,7 +75,7 @@
   const artKinds = [...new Set(Object.values(artNames)), "letters"];
   const artPattern = Object.keys(artNames).join("|");
   const retentionSeconds = (value) =>
-    [0, 10, 30].includes(value) ? value : 10;
+    [0, 10, 30].includes(value) ? value : 30;
   const pinyinLetters = /^[A-Za-zÜü0-9 .,!?+'-]{1,32}$/u;
   const pinyinName = /^[\p{Script=Han}·•\s]{1,16}$/u;
   // "无太强三个字的拼音" names the recipient and the word count; only the

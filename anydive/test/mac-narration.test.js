@@ -499,3 +499,68 @@ test("minus normalization is applied to say stdin, not the display text", async 
   assert.equal(f.calls[0].text, "「减号」");
   assert.equal(text, "「-」");
 });
+
+test("system narration uses resident PCM without a CLI child, but falls back before playback if unavailable", async (t) => {
+  const native = require("../app/mac-native-narration");
+  const childProcess = require("node:child_process");
+  const originalNative = native.systemNarration,
+    originalSpawn = childProcess.spawn;
+  t.after(() => {
+    native.systemNarration = originalNative;
+    childProcess.spawn = originalSpawn;
+  });
+  const pcm = {
+    samples: new Float32Array([0, 0.2]),
+    sampleRate: 24000,
+    backend: "system-resident",
+  };
+  native.systemNarration = () => ({
+    synthesize: async (_text, _rate, signal) => {
+      signal.throwIfAborted();
+      return pcm;
+    },
+  });
+  childProcess.spawn = assert.fail;
+  assert.equal(
+    await synthesize(
+      "你好",
+      1,
+      new AbortController().signal,
+      childProcess.spawn,
+      { name: "fixture", locale: "zh-CN" },
+    ),
+    pcm,
+  );
+  const f = fixture();
+  childProcess.spawn = f.spawn;
+  native.systemNarration = () => ({
+    synthesize: async () => {
+      throw Error("older voice");
+    },
+  });
+  const audio = await synthesize(
+    "你好",
+    1,
+    new AbortController().signal,
+    childProcess.spawn,
+    { name: "fixture", locale: "zh-CN" },
+  );
+  assert.equal(audio.backend, "system-cli");
+  assert.equal(f.calls.length, 1);
+  const controller = new AbortController();
+  native.systemNarration = () => ({
+    synthesize: async () => {
+      controller.abort();
+      throw controller.signal.reason;
+    },
+  });
+  await assert.rejects(
+    synthesize("旧回复", 1, controller.signal, childProcess.spawn),
+    { name: "AbortError" },
+  );
+  assert.equal(
+    f.calls.length,
+    1,
+    "cancel must never fall back and speak again",
+  );
+});

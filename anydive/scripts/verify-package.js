@@ -33,6 +33,7 @@ module.exports = async ({
           "-Xlinker",
           "@rpath/" + name + ".dylib",
           "packaging/native/" + name + ".swift",
+          ...(name === "Speech" ? ["packaging/native/Narration.swift"] : []),
           "-o",
           join(root, name + ".dylib"),
         ],

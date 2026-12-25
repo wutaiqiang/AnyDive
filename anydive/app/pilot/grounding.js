@@ -194,8 +194,9 @@ function weightedPoint(items) {
 // Crop results are mapped to the full display before clustering. Missing
 // answers are counted but do not vote for a coordinate. A candidate that
 // agrees with the planner refines it; multiple agreeing crops can override it;
-// one isolated crop needs useful confidence and must not conflict with an
-// equally strong cluster.
+// one isolated crop can only refine a nearby planner point. A large correction
+// needs independent agreeing crops; timeout/cancelled/none routes are not votes
+// for the one remaining answer.
 function fuse(
   candidates = [],
   fallback,
@@ -279,7 +280,8 @@ function fuse(
   if (
     planner &&
     distance(top, planner) <= plannerTolerance &&
-    (top.votes >= 2 || top.confidence >= 0.5)
+    (top.votes >= 2 || top.confidence >= 0.5) &&
+    (!second || top.score >= second.score * 1.35)
   )
     return chosen("refined", top);
   if (
@@ -306,12 +308,23 @@ function fuse(
   if (
     top.votes === 1 &&
     single.confidence >= 0.85 &&
+    (!planner || distance(single, planner) <= plannerTolerance) &&
     !nearEdge &&
     (!second || top.score >= second.score * 1.5)
   )
     return chosen("single", top);
   return planner
-    ? { ...base, ...planner, confidence: 0, source: "planner", votes: 0 }
+    ? {
+        ...base,
+        ...planner,
+        confidence: 0,
+        source: "planner",
+        votes: 0,
+        rejection:
+          top.votes === 1 && distance(top, planner) > plannerTolerance
+            ? "uncorroborated-shift"
+            : "ambiguous-votes",
+      }
     : null;
 }
 

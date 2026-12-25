@@ -1,14 +1,51 @@
 // A display-only capability: no mouse, keyboard, files, scripts or app input.
 // The fast local parser and the model tool both commit through ScreenInkWindow.
-const { artKinds, positions } = require("./screen-ink");
+const {
+  artKinds,
+  positions,
+  colors,
+  validStroke,
+  validScene,
+} = require("./screen-ink");
 const { isLetteringText, normalizeLetteringText } = require("./ink-art");
 const { DesktopFormatError } = require("./chat-stream");
-const instructions =
+const baseInstructions =
   "Exception to answer-only/no-tools policy: you have screen_ink for the owner's explicitly requested screen drawings, even in a camera/voice call without desktop assist. This draws a click-through local overlay, not mouse strokes in another app. Use it instead of claiming you cannot draw, opening a drawing app, writing a file, or returning ASCII art. It supports the listed templates and Chinese characters from the bundled offline stroke library plus A-Z/a-z/digits text up to 32 characters, preserving the exact requested characters, spelling and case. Write Chinese as Chinese; NEVER romanize unless pinyin is explicitly requested. For homophones or ambiguous names ask the owner to confirm the spelling rather than guess. Use screenDrawingState as the current local overlay truth, not old dialogue. When the owner asks to add/write lettering beside an existing tree, send ONLY letters; never replay the tree. Redraw or add another tree only when explicitly requested. A new tree plus text can be one batch; they animate sequentially. Empty or center placement keeps a large tree; do not pick a corner unless requested. Leave lettering position empty (or auto-tree) for non-overlapping layout: below the tree first, otherwise beside it. Only use above-tree/below-tree when the owner explicitly requests that position. Do not draw just because a camera, screen or prior conversation mentions drawing. Guests cannot use it. This overlay capability never grants desktop input; tools not provided for this turn remain forbidden. Do not claim finished before renderer confirmation.";
+const instructions =
+  baseInstructions +
+  " This is a general drawing skill, not a Christmas-only keyword shortcut. Interpret the full request semantically. Explicit 'on the screen/desktop' drawing or lettering requests use screen_ink in text, voice and camera conversations, regardless of desktop-control mode. If 'draw/write X' has an ambiguous destination, ask once whether the owner means the screen overlay; do not silently type into an app. For subjects without a template, or a requested new design rather than the stock template, use paths to design a simple original line drawing. Use art letters for exact text (including Chinese); never approximate text with guessed outlines. paths contain only normalized display-local integer coordinates 0..1000, M then L/Q/C and optional final Z; use a few clear strokes within 100..900, not raw SVG/code. Each paths stroke has color, width, durationMs and path [{op,points}]. Empty strokes for art/clear/undo/stop. Prefer concise calls without narration before drawing. Templates are an optimization, not the limit of this capability.";
+const pathStroke = {
+  type: "object",
+  properties: {
+    color: { type: "string", enum: Object.keys(colors) },
+    width: { type: "integer", minimum: 2, maximum: 10 },
+    durationMs: { type: "integer", minimum: 80, maximum: 900 },
+    path: {
+      type: "array",
+      minItems: 2,
+      maxItems: 96,
+      items: {
+        type: "object",
+        properties: {
+          op: { type: "string", enum: ["M", "L", "Q", "C", "Z"] },
+          points: {
+            type: "array",
+            maxItems: 6,
+            items: { type: "integer", minimum: 0, maximum: 1000 },
+          },
+        },
+        required: ["op", "points"],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ["color", "width", "durationMs", "path"],
+  additionalProperties: false,
+};
 const tool = {
   name: "screen_ink",
   description:
-    "Draw on the current display's click-through overlay, one stroke at a time; supports Christmas tree (dark red/green, Santa hat), other templates, and Chinese and English lettering (up to 32 characters; missing glyphs fail explicitly). A batch draws in order. Clear/undo/stop affect only this overlay, never applications. Do not use for clicking or typing into an app.",
+    "Draw or write on the current display's click-through overlay, one stroke at a time. Use art for templates or exact Chinese/English lettering (up to 32 characters); use paths for original simple drawings of other subjects. A batch draws in order. Clear/undo/stop affect only this overlay, never applications. Do not use for clicking or typing into an app.",
   strict: true,
   parameters: {
     type: "object",
@@ -20,7 +57,10 @@ const tool = {
         items: {
           type: "object",
           properties: {
-            action: { type: "string", enum: ["art", "clear", "undo", "stop"] },
+            action: {
+              type: "string",
+              enum: ["art", "paths", "clear", "undo", "stop"],
+            },
             kind: { type: "string", enum: ["", ...artKinds] },
             text: { type: "string", maxLength: 32 },
             position: {
@@ -33,8 +73,9 @@ const tool = {
                 "below-tree",
               ],
             },
+            strokes: { type: "array", maxItems: 64, items: pathStroke },
           },
-          required: ["action", "kind", "text", "position"],
+          required: ["action", "kind", "text", "position", "strokes"],
           additionalProperties: false,
         },
       },
@@ -59,18 +100,67 @@ function intent(value) {
     if (!r || typeof r !== "object" || Array.isArray(r)) fail();
     if (
       Object.keys(r).some(
-        (k) => !["action", "kind", "text", "position"].includes(k),
+        (k) => !["action", "kind", "text", "position", "strokes"].includes(k),
       )
     )
       fail();
-    const { action, kind = "", text = "", position = "" } = r;
-    if (!["art", "clear", "undo", "stop"].includes(action)) fail();
+    const { action, kind = "", text = "", position = "", strokes = [] } = r;
+    if (!["art", "paths", "clear", "undo", "stop"].includes(action)) fail();
     if (
       typeof kind !== "string" ||
       typeof text !== "string" ||
       text.length > 32
     )
       fail();
+    if (!Array.isArray(strokes) || strokes.length > 64) fail();
+    if (action === "paths") {
+      if (kind || text || position || !strokes.length) fail();
+      const converted = strokes.map((s, index) => {
+        if (
+          !s ||
+          Object.keys(s).some(
+            (k) => !["color", "width", "durationMs", "path"].includes(k),
+          ) ||
+          !Array.isArray(s.path)
+        )
+          fail();
+        const path = s.path.map((p) => {
+          if (
+            !p ||
+            Object.keys(p).some((k) => !["op", "points"].includes(k)) ||
+            !Array.isArray(p.points)
+          )
+            fail();
+          return [p.op, ...p.points];
+        });
+        const result = {
+          id: index + 1,
+          shape: "path",
+          color: s.color,
+          width: s.width,
+          durationMs: s.durationMs,
+          path,
+        };
+        if (
+          !Number.isInteger(s.width) ||
+          !Number.isInteger(s.durationMs) ||
+          !validStroke(result)
+        )
+          fail();
+        return result;
+      });
+      if (
+        !validScene({
+          revision: 0,
+          width: 1000,
+          height: 1000,
+          strokes: converted,
+        })
+      )
+        fail();
+      return { action: "paths", strokes: converted };
+    }
+    if (strokes.length) fail();
     if (
       ![
         "",

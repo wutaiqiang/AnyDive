@@ -23,10 +23,11 @@ function bridge() {
 }
 const jpeg = (buffer) => "data:image/jpeg;base64," + buffer.toString("base64");
 class Capture {
-  constructor({ screen, capturer, api = bridge() }) {
+  constructor({ screen, capturer, api = bridge(), beforeSnapshot }) {
     this.screen = screen;
     this.capturer = capturer;
     this.api = api;
+    this.beforeSnapshot = beforeSnapshot;
   }
   displays() {
     const p = this.screen.getPrimaryDisplay();
@@ -97,6 +98,8 @@ class Capture {
     return this.encode(image, region, detail, analyze, started, "snapshot");
   }
   async snapshot(high, signal) {
+    await this.beforeSnapshot?.(signal);
+    signal.throwIfAborted();
     const d = this.display;
     const scale = high
       ? d.scaleFactor

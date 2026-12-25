@@ -42,17 +42,17 @@ test("vertical-only resizing works in both directions without changing width", (
   f.element.onpointermove({ ...f.event, screenY: 140 });
   assert.deepEqual(f.updates.at(-1), {
     mode: "call",
-    width: undefined,
+    width: 700,
     height: 440,
   });
   f.element.onpointermove({ ...f.event, screenY: 260 });
   assert.equal(f.updates.at(-1).height, 560);
 });
-test("right-edge dragging does not freeze auto height", () => {
+test("right-edge dragging preserves height instead of resizing the video proportionally", () => {
   const f = fixture("x");
   f.element.onpointerdown(f.event);
   f.element.onpointermove({ ...f.event, screenX: 250, screenY: 900 });
-  assert.equal(f.updates.at(-1).height, undefined);
+  assert.equal(f.updates.at(-1).height, 500);
 });
 test("capture loss, cancellation and blur finish once and fence late pointer events", () => {
   for (const kind of ["pointercancel", "lostpointercapture", "blur"]) {
@@ -75,10 +75,10 @@ test("keyboard uses actual footprint, all four directions, and explicit reset", 
   assert.deepEqual(
     f.updates.map(({ width, height }) => [width, height]),
     [
-      [660, undefined],
-      [740, undefined],
-      [undefined, 460],
-      [undefined, 540],
+      [660, 500],
+      [740, 500],
+      [700, 460],
+      [700, 540],
     ],
   );
   f.element.onkeydown({ key: "Home", preventDefault() {} });

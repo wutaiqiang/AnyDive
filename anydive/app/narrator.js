@@ -35,6 +35,7 @@ function prepareSpeech(text, rate, signal, spawn, voice, trace, engine) {
         attempt: number,
         source: engine ? "sherpa" : "macos",
         sampleRate: audio.sampleRate,
+        speechBackend: audio.backend || (engine ? "local" : "system-cli"),
         audioDurationMs: Math.round(
           (audio.samples.length / audio.sampleRate) * 1000,
         ),
@@ -222,6 +223,19 @@ class Narrator {
     } finally {
       signal.removeEventListener("abort", aborted);
     }
+  }
+  async prewarm(language = "zh-CN", rate = 1) {
+    if (this.speaking || this.enginePreference?.()) return;
+    const engine = require("./mac-native-narration").systemNarration();
+    if (!engine) return;
+    const voice = await this.voiceFor(
+      new AbortController().signal,
+      language === "auto" ? "zh-CN" : language,
+      {},
+      null,
+    );
+    if (!this.speaking)
+      engine.prewarm(voice, require("./mac-narration").speechRate(rate));
   }
   async voiceFor(signal, language, options, engine) {
     if (engine) {

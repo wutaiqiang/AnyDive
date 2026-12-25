@@ -65,6 +65,13 @@ function traceEntry(row, key) {
       )
         ? value.source
         : undefined,
+      rejection: ["uncorroborated-shift", "ambiguous-votes"].includes(
+        value.rejection,
+      )
+        ? value.rejection
+        : undefined,
+      recovery:
+        typeof value.recovery === "boolean" ? value.recovery : undefined,
       x: coordinate(value.x),
       y: coordinate(value.y),
       confidence: confidence(value.confidence),
@@ -168,6 +175,12 @@ function traceEntry(row, key) {
       ? row.prefill
       : undefined,
     grounding: grounding(row.grounding),
+    clickPoint:
+      Array.isArray(row.clickPoint) &&
+      row.clickPoint.length === 2 &&
+      row.clickPoint.every((v) => coordinate(v) !== undefined)
+        ? row.clickPoint.map(coordinate)
+        : undefined,
     timing: timing(row.timing),
   };
 }

@@ -3180,6 +3180,51 @@ test("a grounding failure replans without clicking the planner coordinate", asyn
   assert.match(f.messages.at(-1), /Paused/);
 });
 
+test("a single remote crop cannot cross the Pilot click commit barrier", async () => {
+  const { fuse } = require("../app/pilot/grounding");
+  const f = setup([batch(1, "click 69,720"), batch(2, "click 70,720")]);
+  f.pilot.env.ground = async ({ fallback }) =>
+    fuse(
+      [
+        { state: "cancelled" },
+        { state: "none" },
+        { state: "cancelled" },
+        { state: "point", x: 567, y: 599, confidence: 0.99 },
+      ],
+      fallback,
+    );
+  await f.pilot.ask("adjust the volume");
+  assert.deepEqual(
+    f.ctx.events.filter(([name]) => name === "click"),
+    [],
+  );
+  assert.equal(
+    f.requests.length,
+    2,
+    "only one fresh re-observation, not an endless fan-out",
+  );
+  assert.equal(f.pilot.pending, true);
+});
+
+test("click audit records only a successfully dispatched driver call", async () => {
+  const good = env();
+  good.visualTiming = {};
+  const sent = await run("click 69,720", good);
+  assert.deepEqual(sent.clickPoint, [69, 720]);
+  const bad = env();
+  bad.visualTiming = {};
+  bad.driver.click = () => {
+    throw Error("input unavailable");
+  };
+  const failed = { completed: 0 };
+  await assert.rejects(
+    run("click 69,720", bad, new AbortController(), failed),
+    /input unavailable/,
+  );
+  assert.equal(failed.clickPoint, undefined);
+  assert.equal(failed.completed, 0);
+});
+
 test("all cancelled or ambiguous grounding routes pause after one fresh retry", async () => {
   for (const state of ["cancelled", "none", "point"]) {
     const f = setup([batch(1, "click 400,500"), batch(2, "click 410,510")]);
@@ -4784,4 +4829,14 @@ test("owner gets current overlay state for follow-up lettering, while guests do 
   assert.match(owner, /complete/);
   const guest = JSON.stringify(read({ id: "guest", role: "guest" }));
   assert.doesNotMatch(guest, /screenDrawingState/);
+});
+
+test("failed target focus rejects the keyboard batch instead of typing into AnyDive", async () => {
+  const ctx = env();
+  ctx.ensureFocus = async () => false;
+  await assert.rejects(
+    run('type "private message"\npress enter', ctx),
+    /Could not focus/,
+  );
+  assert.deepEqual(ctx.events, []);
 });

@@ -65,6 +65,10 @@ class ChatCompletions {
         audio = null;
       }
       if (this.pilot) return await this.pilot.ask(text);
+      const allowInk =
+        typeof this.screenInk === "function" &&
+        this.allowScreenInk?.() !== false;
+      const inkToken = this.screenInkToken?.();
       const messages = [
         {
           role: "system",
@@ -73,7 +77,8 @@ class ChatCompletions {
               ? instructions
               : "Answer in text. Screen sharing is off. Ask the user to enable Vision for desktop tasks. Never claim a desktop action was executed.") +
             "\n" +
-            this.preferences,
+            this.preferences +
+            (allowInk ? "\n" + require("./screen-ink-tool").instructions : ""),
         },
         ...(this.memory?.messages() ?? this.history),
       ];
@@ -98,6 +103,18 @@ class ChatCompletions {
         if (turn.signal.aborted) return;
         const content = [
           i ? { type: "text", text: "Current screen." } : prompt,
+          ...(allowInk
+            ? [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    screenDrawingState: this.screenInkState?.() || {
+                      pieces: [],
+                    },
+                  }),
+                },
+              ]
+            : []),
           ...(hint ? [{ type: "text", text: hint }] : []),
           ...(withScreen ? [{ type: "image_url", image_url: { url } }] : []),
         ];
@@ -121,6 +138,15 @@ class ChatCompletions {
               ],
               ...this.options?.(),
             };
+        if (allowInk) {
+          const { strict, ...inkTool } = require("./screen-ink-tool").tool;
+          body.tools = [
+            ...(body.tools || []),
+            responses
+              ? { type: "function", ...inkTool }
+              : { type: "function", function: inkTool },
+          ];
+        }
         const opened = await startRequest({
           url: endpoint,
           headers: {
@@ -170,6 +196,20 @@ class ChatCompletions {
               { role: "assistant", content: message.content },
             ].slice(-8);
           this.done(message.content);
+          return;
+        }
+        if (
+          allowInk &&
+          message.tool_calls?.length === 1 &&
+          message.tool_calls[0]?.id &&
+          message.tool_calls[0].function?.name === "screen_ink"
+        ) {
+          const drawing = require("./screen-ink-tool").intent(
+            JSON.parse(message.tool_calls[0].function.arguments),
+          );
+          const result = await this.screenInk(drawing, turn.signal, inkToken);
+          if (!turn.signal.aborted)
+            this.done(result || "Drawing on screen, one stroke at a time…");
           return;
         }
         if (

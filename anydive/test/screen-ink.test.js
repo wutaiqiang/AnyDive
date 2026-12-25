@@ -992,3 +992,34 @@ test("tree+greeting keeps a large tree, one-line caption, and a bounded lively a
     single.ink.close();
   }
 });
+
+test("original model paths and Chinese text commit as one validated overlay transaction", () => {
+  const f = fixture();
+  const request = require("../app/screen-ink-tool").intent({
+    requests: [
+      {
+        action: "paths",
+        strokes: [
+          {
+            color: "red",
+            width: 6,
+            durationMs: 240,
+            path: [
+              { op: "M", points: [300, 200] },
+              { op: "Q", points: [500, 100, 700, 200] },
+            ],
+          },
+        ],
+      },
+      { action: "art", kind: "letters", text: "你好" },
+    ],
+  });
+  f.ink.apply(resolveLetteringRequest(request), 1);
+  const w = f.created[0];
+  w.webContents.emit("did-finish-load");
+  assert(f.ack(w));
+  assert(f.ink.strokes.some((s) => s.artKind === "letters"));
+  assert(f.ink.strokes.some((s) => !s.artKind && s.shape === "path"));
+  assert(f.finish(w));
+  f.ink.close();
+});

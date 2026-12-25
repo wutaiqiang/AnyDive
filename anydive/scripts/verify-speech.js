@@ -3,6 +3,17 @@
 const assert = require("node:assert/strict");
 const ffi = require("koffi");
 const lib = ffi.load(process.argv[2]);
+const ttsBegin = lib.func("bool anydive_tts_begin(uint32_t, const char *)");
+const ttsRead = lib.func(
+  "int32_t anydive_tts_read(uint32_t, _Out_ void *, int32_t)",
+);
+const ttsCancel = lib.func("void anydive_tts_cancel(uint32_t)");
+const ttsClose = lib.func("void anydive_tts_close()");
+assert.equal(ttsBegin(0, "{}"), false);
+assert.equal(ttsBegin(1, "invalid"), false);
+assert.equal(ttsRead(1, Buffer.alloc(16), 16), -1);
+ttsCancel(1);
+ttsClose();
 const begin = lib.func("bool anydive_speech_begin(uint32_t, uint32_t)");
 const audio = lib.func(
   "bool anydive_speech_audio(uint32_t, uint32_t, const void *, int32_t)",

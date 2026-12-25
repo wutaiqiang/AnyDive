@@ -25,6 +25,63 @@ const ask = (steps) =>
   query("test", "x", new AbortController().signal, async () =>
     response({ steps }),
   );
+test("text-only DeepSeek knows screen_ink without any keyword routing or screen capture", async () => {
+  const drawings = [];
+  const client = new DeepSeek(
+    "fixture",
+    {
+      arm() {},
+      status() {},
+      act: assert.fail,
+      done() {},
+      screenInkToken: () => 7,
+      screenInkState: () => ({ revision: 2, drawing: false, pieces: [] }),
+      screenInk: (value, signal, token) => {
+        assert.equal(token, 7);
+        assert.equal(signal.aborted, false);
+        drawings.push(value);
+      },
+    },
+    async (_, options) => {
+      const body = JSON.parse(options.body);
+      assert.equal(body.tools[0].function.name, "screen_ink");
+      assert.match(body.messages[0].content, /general drawing skill/);
+      assert.equal(body.response_format, undefined);
+      assert.equal(
+        JSON.parse(body.messages[1].content).screenDrawingState.revision,
+        2,
+      );
+      return Response.json({
+        choices: [
+          {
+            message: {
+              content: null,
+              tool_calls: [
+                {
+                  id: "ink",
+                  type: "function",
+                  function: {
+                    name: "screen_ink",
+                    arguments: JSON.stringify({
+                      requests: [
+                        { action: "art", kind: "letters", text: "前程似锦" },
+                      ],
+                    }),
+                  },
+                },
+              ],
+            },
+            finish_reason: "tool_calls",
+          },
+        ],
+      });
+    },
+  );
+  await client.ask("用手写的方式把这四个字留在桌面：前程似锦");
+  assert.equal(drawings.length, 1);
+  assert.equal(drawings[0].text, "前程似锦");
+  client.close();
+});
 test(
   "text planning uses only the requested text and generic schema; preserves order and file references",
   { skip: process.platform === "win32" },

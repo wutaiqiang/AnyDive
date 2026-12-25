@@ -20,6 +20,15 @@ class BarPresentation {
   autoImmerse() {
     return !this.pinned && this.setImmersive(true);
   }
+  prepareInput(visibility, { call = false, input = true } = {}) {
+    // Pin keeps an unobstructing input panel visible. The executor's point-aware
+    // park() still hides it immediately before clicking/dragging through it.
+    // Observations, waits and annotations are not reasons to flash the panel.
+    if (!input || this.pinned) return false;
+    if (call) return visibility?.park() || false;
+    if (this.autoImmerse()) visibility?.restore();
+    return false;
+  }
   resize(height, settings, mode, callWidth, width) {
     if (this.window.isDestroyed()) return;
     // Old renderer measurements may arrive after an automatic collapse. They

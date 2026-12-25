@@ -43,6 +43,14 @@
       .twinkle:nth-child(odd) {
         animation-delay: -1.2s;
       }
+      /* Avoid rerasterizing a blur on every dash update. Finished strokes
+         retain contrast; decorative twinkles resume after the pen finishes. */
+      [data-complete="false"] {
+        filter: none;
+      }
+      svg[data-drawing="true"] .twinkle {
+        animation-play-state: paused;
+      }
       @keyframes twinkle {
         from {
           stroke-opacity: 0.58;

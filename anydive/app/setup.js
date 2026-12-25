@@ -2154,7 +2154,7 @@ async function openSettings(
   $("browserDomRow").hidden = prefs.platform !== "darwin";
   $("browserDom").checked = prefs.browserDom === true;
   $("inkDuration").value = String(
-    [0, 10, 30].includes(prefs.inkDuration) ? prefs.inkDuration : 10,
+    [0, 10, 30].includes(prefs.inkDuration) ? prefs.inkDuration : 30,
   );
   permissionsOnlyView = permissionsOnly;
   $("voiceprintRow").hidden = prefs.platform !== "darwin" || permissionsOnly;

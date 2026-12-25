@@ -24,10 +24,10 @@
         ...drag.size,
         width: axes.includes("x")
           ? drag.size.width + (event.screenX - drag.x) * 2
-          : undefined,
+          : drag.size.width,
         height: axes.includes("y")
           ? drag.size.height + event.screenY - drag.y
-          : undefined,
+          : drag.size.height,
       });
     };
     const finish = (event) => {
@@ -56,8 +56,8 @@
       const initial = size();
       resize({
         ...initial,
-        width: axes.includes("x") && x ? initial.width + x : undefined,
-        height: axes.includes("y") && y ? initial.height + y : undefined,
+        width: axes.includes("x") && x ? initial.width + x : initial.width,
+        height: axes.includes("y") && y ? initial.height + y : initial.height,
       });
       end?.(initial);
     };

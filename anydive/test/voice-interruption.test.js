@@ -18,6 +18,7 @@ function desktop(
     romanize,
     capture,
     matchingDisplay,
+    inkPlan,
     sameTarget = () => true,
   } = {},
 ) {
@@ -32,6 +33,12 @@ function desktop(
   const mainPath = require.resolve("../app/main");
   const mainRequire = createRequire(mainPath);
   const stubs = {
+    ...(inkPlan && {
+      "./screen-ink-skill": {
+        ...mainRequire("./screen-ink-skill"),
+        plan: inkPlan,
+      },
+    }),
     ...(localEngine && {
       "./local-speech": {
         ...mainRequire("./local-speech"),
@@ -276,6 +283,8 @@ function desktop(
       cancelQuestion() { questions.cancel(); },
       pendingQuestion() { return questions.pending; },
       inkState() { return screenInk?.strokes || []; },
+      inkRoute() { captionRoute = () => ({ host: "direct", base: "https://example.test/v1", model: "fixture", key: "fixture" }); },
+      inkAnswer(text) { questions.answer(text); },
       observationSetup(detect) {
         callMode = true; cameraOn = true; callAssist = false; sessionKey = "fixture-only";
         cameraCaptureInstance = { latest: null, clear() {}, setEnabled() {}, fence() {}, stop() {} };
@@ -480,6 +489,61 @@ test("starting voice prewarms ink without drawing or submitting a command", asyn
   await f.voice();
   assert.equal(f.inkPreparations(), 1);
   assert.equal(f.harness.state().voice, true);
+});
+
+test("general drawing uses the configured semantic skill and clarifies before committing", async (t) => {
+  const calls = [];
+  const f = desktop(t, {
+    inkPlan: async (route, input, state, options) => {
+      calls.push({ route, input, state, exchanges: [...options.exchanges] });
+      if (!options.exchanges.length)
+        return { question: { question: "是写在屏幕上吗？", options: [] } };
+      return { drawing: { action: "art", kind: "letters", text: "前程似锦" } };
+    },
+  });
+  t.after(() => f.harness.close());
+  f.harness.inkRoute();
+  const pending = f.harness.submit("帮我写一个祝福语");
+  await tick();
+  assert(f.harness.pendingQuestion());
+  assert.equal(f.harness.inkState().length, 0);
+  f.harness.inkAnswer("在屏幕上写前程似锦");
+  await pending;
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].exchanges[0].answer, "在屏幕上写前程似锦");
+  assert.equal(f.harness.inkState().length, 1);
+  assert.equal(f.harness.state().busy, false);
+});
+
+test("a newer local clear fences a late semantic drawing and releases the busy state", async (t) => {
+  const late = Promise.withResolvers();
+  let signal;
+  const f = desktop(t, {
+    inkPlan: async (_r, _t, _s, options) => {
+      signal = options.signal;
+      return late.promise;
+    },
+  });
+  t.after(() => f.harness.close());
+  f.harness.inkRoute();
+  const pending = f.harness.submit("在屏幕上画一匹马");
+  await tick();
+  assert.equal(f.harness.state().busy, true);
+  await f.harness.submit("清除屏幕上的标注");
+  assert.equal(signal.aborted, true);
+  late.resolve({ drawing: { action: "art", kind: "letters", text: "late" } });
+  await pending;
+  assert.equal(f.harness.inkState().length, 0);
+  assert.equal(f.harness.state().busy, false);
+});
+
+test("ordinary conversation does not implicitly erase an accepted unfinished drawing", async (t) => {
+  const f = desktop(t);
+  t.after(() => f.harness.close());
+  await f.harness.submit("写 Merry Christmas");
+  await f.harness.submit("今天有什么好消息");
+  assert.equal(f.harness.inkState().length, 1);
+  assert(!f.calls.some((c) => Array.isArray(c) && c[0] === "ink-cancel"));
 });
 
 test("voice onset keeps a running task alive; only a finalized transcript interrupts and submits", async (t) => {

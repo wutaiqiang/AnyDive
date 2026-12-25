@@ -167,8 +167,13 @@ async function execute(steps, ctx, signal, receipt) {
           ["press", "hotkey", "type", "paste", "keydown", "keyup"].includes(
             s.action,
           )
-        )
-          await ctx.ensureFocus?.();
+        ) {
+          if ((await ctx.ensureFocus?.()) === false)
+            throw new Reobserve(
+              "Could not focus the target app. No keyboard input was sent.",
+            );
+          signal.throwIfAborted();
+        }
         switch (s.action) {
           case "open":
           case "switch": {
@@ -263,16 +268,16 @@ async function execute(steps, ctx, signal, receipt) {
             if (ctx.beforePointer?.(last)) await wait(35);
             await check(true);
             ctx.verifyClick?.();
-            if (ctx.visualTiming)
-              receipt.clickPoint = [
-                Math.round(((last.x - bounds.x) * 1000) / bounds.width),
-                Math.round(((last.y - bounds.y) * 1000) / bounds.height),
-              ];
             driver.click(
               last,
               s.action === "right" ? "right" : "left",
               s.action === "double" ? 2 : 1,
             );
+            if (ctx.visualTiming)
+              receipt.clickPoint = [
+                Math.round(((last.x - bounds.x) * 1000) / bounds.width),
+                Math.round(((last.y - bounds.y) * 1000) / bounds.height),
+              ];
             dispatched();
             break;
           case "down":

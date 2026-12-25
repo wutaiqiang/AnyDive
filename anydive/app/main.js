@@ -350,6 +350,21 @@ const { ScreenInkWindow } = require("./screen-ink-window");
 const { normalizeLetteringText, isLetteringText } = require("./ink-art");
 const { resolveLetteringRequest } = require("./lettering-request");
 let screenInk;
+let inkPlanning;
+function inkDisplayKey() {
+  const d =
+    bar && !bar.isDestroyed()
+      ? screen.getDisplayMatching(bar.getBounds())
+      : primary();
+  return JSON.stringify([d.id, d.bounds, d.scaleFactor]);
+}
+function cancelInkPlanning() {
+  if (!inkPlanning) return;
+  inkPlanning.controller.abort();
+  inkPlanning = null;
+  busy = false;
+  ui("busy", false);
+}
 let gameMode;
 let gameOverlay;
 const activeGame = () => gameMode && !gameMode.closed;
@@ -758,6 +773,85 @@ function applyScreenInk(request) {
     });
     status(tr(error.message));
     return false;
+  }
+}
+async function runInkSkill(input) {
+  const route = captionRoute();
+  if (!route) {
+    status("请先在设置中选择并保存模型，才能理解这条绘画请求。");
+    return;
+  }
+  // Abort model/desktop work, not already accepted display-only animation.
+  live?.interrupt();
+  cancelReplyStream();
+  speechTurn.stop();
+  const job = {
+    controller: new AbortController(),
+    revision: harness.current?.revision,
+    display: displayRevision,
+    visual: callVisualEpoch,
+  };
+  inkPlanning = job;
+  job.screen = inkDisplayKey();
+  const current = () =>
+    inkPlanning === job &&
+    !job.controller.signal.aborted &&
+    harness.isCurrent(job.revision) &&
+    job.display === displayRevision &&
+    job.visual === callVisualEpoch &&
+    job.screen === inkDisplayKey();
+  const began = performance.now();
+  busy = true;
+  ui("busy", true);
+  status("正在构思屏幕绘画…");
+  inkController().prepare();
+  try {
+    const exchanges = [];
+    for (let i = 0; i < 3; i++) {
+      if (!current()) return;
+      const result = await require("./screen-ink-skill").plan(
+        route,
+        input,
+        screenInk.snapshot(),
+        {
+          signal: job.controller.signal,
+          exchanges,
+        },
+      );
+      if (!current()) return;
+      if (result.question) {
+        const answer = await askArtQuestion(
+          result.question.question,
+          result.question.options,
+          job.controller.signal,
+        );
+        if (answer === null || !current()) return;
+        exchanges.push({ question: result.question.question, answer });
+        continue;
+      }
+      if (!applyScreenInk(result.drawing))
+        throw Error("Screen annotation could not be displayed.");
+      diagnose("ink", {
+        stage: "model",
+        state: "planned",
+        action: result.drawing.action,
+        surface: "screen",
+        durationMs: Math.round(performance.now() - began),
+      });
+      return;
+    }
+    status("绘画内容还不明确，请直接说要在屏幕上画什么或写什么。");
+  } catch (error) {
+    if (current()) {
+      diagnosticError("ink", error, { stage: "model" });
+      status(tr(redact(error.message)));
+    }
+  } finally {
+    if (inkPlanning === job) {
+      inkPlanning = null;
+      busy = false;
+      ui("busy", false);
+    }
   }
 }
 async function promptLetters(request) {
@@ -1551,6 +1645,7 @@ function recordPlanner(entry, key) {
       prefill: t.prefill,
       timing: t.timing,
       grounding: t.grounding,
+      clickPoint: t.clickPoint,
       view:
         plannerView && plannerView.frame === t.frame ? plannerView : undefined,
     });
@@ -1742,7 +1837,16 @@ function prewarmVoice() {
   if (now - voiceWarmAt < 5000) return;
   voiceWarmAt = now;
   void warmVad();
-  if (mac) void narrator.availableVoices().catch(() => {});
+  if (mac) {
+    void narrator.availableVoices().catch(() => {});
+    void narrator
+      .prewarm(
+        config.appleLocale ||
+          (config.interfaceLanguage === "zh-Hans" ? "zh-CN" : "en-US"),
+        config.speechRate ?? 1,
+      )
+      .catch(() => {});
+  }
   if (!config.appleSpeech) return;
   try {
     const locale = config.appleLocale || "auto";
@@ -1759,6 +1863,7 @@ function prewarmVoice() {
 }
 function disposeVoiceWarmup() {
   voiceDisposed = true;
+  require("./mac-native-narration").closeSystemNarration();
   localSpeech.close();
   closeCachedSpeech();
   clearSpeechWarm();
@@ -1968,10 +2073,16 @@ function readReply(text) {
       if (generation === replyGeneration) replySpeaking = false;
     });
 }
+async function prepareScreenSnapshot(signal) {
+  signal?.throwIfAborted();
+  if (mac && visibility?.park()) await delay(55);
+  signal?.throwIfAborted();
+}
 const sharedCapture = () =>
   (screenCaptureInstance ??= new Capture({
     screen,
     capturer: desktopCapturer,
+    beforeSnapshot: prepareScreenSnapshot,
   }));
 const cameraCapture = () =>
   (cameraCaptureInstance ??= new CameraCapture({ nativeImage }));
@@ -2268,10 +2379,10 @@ async function promptGestureChoice() {
     gestureDemo = null;
   }
 }
-async function askArtQuestion(question, options = []) {
+async function askArtQuestion(question, options = [], signal) {
   namePromptActive++;
   try {
-    const pending = questions.ask({ question, options });
+    const pending = questions.ask({ question, options }, signal);
     readReply(question);
     return await pending;
   } catch (error) {
@@ -4552,6 +4663,7 @@ function watchEscape() {
     });
 }
 function cancel() {
+  cancelInkPlanning();
   voicePreviewController?.abort();
   sceneWatch.stop("cancelled");
   clearLocationHint();
@@ -5311,9 +5423,13 @@ async function act(
       if (token !== epoch) throw Error("Cancelled");
     }
     if (mac && !previewing()) {
-      if (callMode || presentation?.pinned) {
-        if (visibility?.park()) await delay(55);
-      } else if (presentation?.autoImmerse()) visibility?.restore();
+      if (
+        presentation?.prepareInput(visibility, {
+          call: callMode,
+          input: steps.some(require("./pilot/execute").sendsInput),
+        })
+      )
+        await delay(55);
     }
     return await execute(steps, batch.direct, metrics, revision, progress);
   } catch (error) {
@@ -5774,7 +5890,12 @@ function pilotEnvironment(prepare) {
         lane === "screen" && !callAssist
           ? scoped()
             ? new WindowCapture(scope)
-            : new Capture({ screen, capturer: desktopCapturer, api: null })
+            : new Capture({
+                screen,
+                capturer: desktopCapturer,
+                api: null,
+                beforeSnapshot: prepareScreenSnapshot,
+              })
           : null;
       try {
         if (reference) reference.select(config.pilot?.display || 1);
@@ -5918,6 +6039,10 @@ function pilotEnvironment(prepare) {
       if (callMode && (!callAssist || !ownerControls())) return;
       if (mac && permissionState().screen !== "ready")
         throw Error("Allow screen recording for AnyDive in System Settings.");
+      // ScreenCaptureKit excludes our application. Hiding the pinned panel
+      // again for every speculative frame makes it blink while the owner talks.
+      // Snapshot fallback still parks immediately before its actual capture.
+      if (mac && !scoped() && sharedCapture().api) return;
       await prepare();
     },
     restoreVisibility: () => visibility?.restore(),
@@ -5928,10 +6053,12 @@ function pilotEnvironment(prepare) {
         driver: windows ? windowsPilotDriver() : driver,
         postedMoves: mac,
         ...(mac && {
-          progress: () => {
+          progress: (step) => {
             taskStatus?.update("Executing");
-            if (callMode || presentation?.pinned) visibility?.park();
-            else if (presentation?.autoImmerse()) visibility?.restore();
+            presentation?.prepareInput(visibility, {
+              call: callMode,
+              input: require("./pilot/execute").sendsInput(step),
+            });
           },
           beforePointer: (point) => visibility.park(point),
           ensureFocus: () => ensureTargetFocus(),
@@ -6087,6 +6214,35 @@ function connect(preparedKey) {
   }
   const client = new Client(key, {
     visualOnly: windows,
+    allowScreenInk: () => ownerControls(),
+    screenInkState: () =>
+      screenInk?.snapshot() || { revision: 0, drawing: false, pieces: [] },
+    screenInkToken: () => ({
+      revision: harness.current?.revision,
+      display: displayRevision,
+      visual: callVisualEpoch,
+      screen: inkDisplayKey(),
+    }),
+    screenInk(request, signal, token) {
+      signal?.throwIfAborted();
+      if (
+        !ownerControls() ||
+        !harness.isCurrent(token?.revision) ||
+        token.display !== displayRevision ||
+        token.visual !== callVisualEpoch ||
+        token.screen !== inkDisplayKey()
+      )
+        throw new DOMException("Drawing superseded", "AbortError");
+      if (!applyScreenInk(request))
+        throw Error("Screen annotation could not be displayed.");
+      return tr(
+        request.action === "clear"
+          ? "Screen annotations cleared"
+          : request.action === "stop"
+            ? "Drawing stopped · Earlier finished drawings are kept."
+            : "Drawing on screen, one stroke at a time…",
+      );
+    },
     ...(usingPilot()
       ? {
           askUser,
@@ -7976,7 +8132,10 @@ async function submit(input, voiceMetrics, speaker) {
       speechTurn.speaking)
   )
     return;
-  if (!guest) clearLocationHint();
+  if (!guest) {
+    clearLocationHint();
+    cancelInkPlanning();
+  }
   const observation = require("./scene-watch").command(input);
   if (!guest && observation) {
     sceneWatch.stop("replaced");
@@ -8135,7 +8294,9 @@ async function submit(input, voiceMetrics, speaker) {
     !ink &&
     artCommand(input, { active: !!festive || !!screenInk?.strokes?.length });
   const locating = !ink && !art && require("./visual-hint").command(input);
-  if (guest && (ink || art || locating)) {
+  const drawingSkill =
+    !ink && !art && !locating && require("./screen-ink-skill").candidate(input);
+  if (guest && (ink || art || locating || drawingSkill)) {
     // A chat-admitted voice is not an owner. Explain the actual boundary,
     // rather than letting the model claim that drawing is unavailable in calls.
     diagnose(locating ? "location-hint" : "ink", {
@@ -8152,7 +8313,8 @@ async function submit(input, voiceMetrics, speaker) {
     );
     return;
   }
-  if (!guest && !ink) screenInk?.cancelPending();
+  // A new spoken sentence is not an implicit eraser. Already accepted overlay
+  // strokes keep playing; explicit clear/undo/stop/new drawing own that layer.
   harness.intent(input, {
     source: voiceMetrics ? "voice" : "text",
     scope:
@@ -8165,6 +8327,7 @@ async function submit(input, voiceMetrics, speaker) {
     applyScreenInk(ink);
     return;
   }
+  if (drawingSkill) return runInkSkill(input);
   if (art) {
     if (art.action === "clear") clearDrawing(art.surface);
     else if (art.action === "ask")

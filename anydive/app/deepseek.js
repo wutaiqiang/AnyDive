@@ -200,6 +200,7 @@ async function query(
   gateway = false,
   selected,
   route,
+  inkContext,
 ) {
   const id = route?.model ?? taskModel(gateway, selected);
   const label = route?.name ?? (gateway ? "OhMyGPT" : "DeepSeek");
@@ -219,9 +220,14 @@ async function query(
   const handbook = require("./handbook").prompt(text);
   const rawUser = handbook ? text + "\n\n" + handbook : text;
   const clock = require("./system-clock").startupSystemTime();
-  const user = clock
-    ? JSON.stringify({ startupSystemTime: clock, request: rawUser })
-    : rawUser;
+  const user =
+    clock || inkContext
+      ? JSON.stringify({
+          ...(clock && { startupSystemTime: clock }),
+          request: rawUser,
+          ...(inkContext && { screenDrawingState: inkContext }),
+        })
+      : rawUser;
   for (;;) {
     timeout.throwIfAborted();
     metrics.requests++;
@@ -246,7 +252,15 @@ async function query(
       {
         profile: "task",
         messages: [
-          { role: "system", content: instructions + correction },
+          {
+            role: "system",
+            content:
+              instructions +
+              correction +
+              (inkContext
+                ? "\n" + require("./screen-ink-tool").instructions
+                : ""),
+          },
           { role: "user", content: user },
         ],
         signal: timeout,
@@ -255,7 +269,20 @@ async function query(
         label,
         errorFor: (status) => Error(label + " HTTP " + status),
         ...(temperature ? { temperature: 0 } : {}),
-        response_format: { type: "json_object" },
+        ...(inkContext
+          ? {
+              tools: [
+                {
+                  type: "function",
+                  function: (() => {
+                    const { strict, ...tool } =
+                      require("./screen-ink-tool").tool;
+                    return tool;
+                  })(),
+                },
+              ],
+            }
+          : { response_format: { type: "json_object" } }),
       },
     );
     metrics.headers += timing.headersMs;
@@ -263,6 +290,20 @@ async function query(
     timeout.throwIfAborted();
     const complete = performance.now();
     try {
+      if (inkContext && message.tool_calls?.length) {
+        if (
+          message.tool_calls.length !== 1 ||
+          !message.tool_calls[0]?.id ||
+          message.tool_calls[0]?.function?.name !== "screen_ink"
+        )
+          throw Error("Unsupported drawing tool request.");
+        return {
+          ink: require("./screen-ink-tool").intent(
+            JSON.parse(message.tool_calls[0].function.arguments),
+          ),
+          metrics,
+        };
+      }
       return { ...decode(message), metrics };
     } catch (error) {
       if (correction || !(error instanceof PlanError)) throw error;
@@ -284,7 +325,10 @@ class DeepSeek {
     const { signal } = (this.turn = new AbortController());
     this.arm();
     this.status(this.translate?.("Thinking…") ?? "Thinking…");
-    const { answer, steps, metrics } = await query(
+    const inkToken = this.screenInkToken?.();
+    const allowInk =
+      typeof this.screenInk === "function" && this.allowScreenInk?.() !== false;
+    const { answer, steps, metrics, ink } = await query(
       this.key,
       text,
       signal,
@@ -292,8 +336,17 @@ class DeepSeek {
       this.gatewayTask === true,
       this.model,
       this.pilotRoute,
+      allowInk
+        ? this.screenInkState?.() || { revision: 0, drawing: false, pieces: [] }
+        : undefined,
     );
     if (signal.aborted) return;
+    if (ink) {
+      const message = await this.screenInk(ink, signal, inkToken);
+      if (!signal.aborted)
+        this.done(message || "Drawing on screen, one stroke at a time…");
+      return;
+    }
     if (answer) return this.done(answer);
     const start = performance.now();
     const feedback = await this.act(steps, false, metrics);

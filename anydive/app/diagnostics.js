@@ -29,6 +29,7 @@ const enums = {
   reasoningMode: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
   responseFormat: ["json_object", "json_schema", "text"],
   audioPhase: ["narration", "voice-selection", "synthesis", "playback"],
+  speechBackend: ["system-resident", "system-cli", "local"],
   audioReason: [
     "audio-connection",
     "audio-buffer",
@@ -681,6 +682,12 @@ function fields(value = {}, event = "") {
       out[key] = value[key];
   const timing = numericFields(value.timing, timingKeys);
   if (timing) out.timing = timing;
+  if (
+    Array.isArray(value.clickPoint) &&
+    value.clickPoint.length === 2 &&
+    value.clickPoint.every((v) => Number.isFinite(v) && v >= 0 && v <= 1000)
+  )
+    out.clickPoint = value.clickPoint.map(Math.round);
   const code = safeCode(value.providerCode);
   if (code) out.providerCode = code;
   const requestId = safeRequestId(value.requestId);
@@ -699,6 +706,24 @@ function fields(value = {}, event = "") {
         100;
     if (enums.groundSource.includes(value.grounding.source))
       g.source = value.grounding.source;
+    if (
+      ["uncorroborated-shift", "ambiguous-votes"].includes(
+        value.grounding.rejection,
+      )
+    )
+      g.rejection = value.grounding.rejection;
+    for (const [field, max] of [
+      ["imageSize", 32768],
+      ["grid", 4],
+    ]) {
+      const pair = value.grounding[field];
+      if (
+        Array.isArray(pair) &&
+        pair.length === 2 &&
+        pair.every((v) => Number.isInteger(v) && v > 0 && v <= max)
+      )
+        g[field] = pair;
+    }
     if (typeof value.grounding.recovery === "boolean")
       g.recovery = value.grounding.recovery;
     if (value.grounding.refine && typeof value.grounding.refine === "object") {

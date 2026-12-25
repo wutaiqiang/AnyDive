@@ -125,7 +125,9 @@ class ScreenInkWindow {
         !Array.isArray(request.requests) ||
         request.requests.length < 2 ||
         request.requests.length > 4 ||
-        request.requests.some((r) => !r || !["art", "draw"].includes(r.action))
+        request.requests.some(
+          (r) => !r || !["art", "draw", "paths"].includes(r.action),
+        )
       )
         throw Error("Unsupported screen annotation.");
       for (const [index, item] of request.requests.entries()) {
@@ -140,15 +142,17 @@ class ScreenInkWindow {
                 (!r.position || r.position === "auto-tree"),
             );
         const strokes =
-          item.action === "art"
-            ? this.artStrokes(
-                item,
-                bounds,
-                [...base, ...additions],
-                safeArea(display),
-                reserveCaption,
-              )
-            : [stroke(item, this.sequence + additions.length + 1, bounds)];
+          item.action === "paths"
+            ? item.strokes
+            : item.action === "art"
+              ? this.artStrokes(
+                  item,
+                  bounds,
+                  [...base, ...additions],
+                  safeArea(display),
+                  reserveCaption,
+                )
+              : [stroke(item, this.sequence + additions.length + 1, bounds)];
         additions.push(...strokes);
       }
     } else {

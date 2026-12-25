@@ -245,6 +245,23 @@ async function synthesize(
   voice,
 ) {
   signal.throwIfAborted();
+  if (spawn === require("node:child_process").spawn) {
+    const resident = require("./mac-native-narration").systemNarration();
+    if (resident) {
+      try {
+        return await resident.synthesize(
+          spokenSymbols(text, voice?.locale).replace(/[\[\]]/g, " "),
+          speechRate(rate),
+          signal,
+          voice,
+        );
+      } catch {
+        // No audio has been played at this boundary. Keep old dylibs and
+        // voices absent from AVFoundation usable, without replaying speech.
+        signal.throwIfAborted();
+      }
+    }
+  }
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "anydive-speech-"));
   try {
     signal.throwIfAborted();
@@ -291,7 +308,7 @@ async function synthesize(
         );
     });
     signal.throwIfAborted();
-    return decodeWave(await fs.readFile(output));
+    return { ...decodeWave(await fs.readFile(output)), backend: "system-cli" };
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }

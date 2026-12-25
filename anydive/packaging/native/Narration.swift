@@ -1,0 +1,135 @@
+import Foundation
+import AVFoundation
+
+// PCM-only output. The JS WebRTC path still owns echo control, ducking,
+// cancellation, and the internal recorder. No system speaker is used here.
+private let narrationLock = NSLock()
+private var narrationJob: NarrationJob?
+private var narrationWriter: NarrationWriter?
+private let maxPCMBytes = 8 * 1024 * 1024
+private final class NarrationJob {
+    let id: UInt32
+    var pcm = Data()
+    var rate: UInt32 = 0
+    var done = false
+    var failed = false
+    init(_ id: UInt32) { self.id = id }
+}
+private final class NarrationWriter: NSObject, AVSpeechSynthesizerDelegate {
+    let synthesizer = AVSpeechSynthesizer()
+    override init() { super.init(); synthesizer.delegate = self }
+    func start(_ job: NarrationJob, _ text: String, _ rate: Float, _ voice: AVSpeechSynthesisVoice) {
+        synthesizer.stopSpeaking(at: .immediate)
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = voice
+        utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate,
+            max(AVSpeechUtteranceMinimumSpeechRate, AVSpeechUtteranceDefaultSpeechRate * rate))
+        synthesizer.write(utterance) { buffer in
+            narrationLock.lock(); defer { narrationLock.unlock() }
+            guard narrationJob === job, !job.done, !job.failed else { return }
+            guard let pcm = buffer as? AVAudioPCMBuffer else { job.failed = true; return }
+            if pcm.frameLength == 0 { job.done = true; return }
+            let frequency = pcm.format.sampleRate
+            guard frequency.isFinite, [16000.0, 22050.0, 24000.0, 44100.0, 48000.0].contains(frequency) else {
+                job.failed = true; return
+            }
+            let sampleRate = UInt32(frequency)
+            guard job.rate == 0 || job.rate == sampleRate,
+                  pcm.format.channelCount > 0, pcm.format.channelCount <= 2,
+                  job.pcm.count + Int(pcm.frameLength) * 4 <= maxPCMBytes else {
+                job.failed = true; return
+            }
+            job.rate = sampleRate
+            let channels = Int(pcm.format.channelCount)
+            var normalized = [UInt32](repeating: 0, count: Int(pcm.frameLength))
+            for i in 0..<Int(pcm.frameLength) {
+                var sample: Float = 0
+                if let floats = pcm.floatChannelData {
+                    for channel in 0..<channels {
+                        sample += pcm.format.isInterleaved ? floats[0][i * channels + channel] : floats[channel][i]
+                    }
+                } else if let ints = pcm.int16ChannelData {
+                    for channel in 0..<channels {
+                        let value = pcm.format.isInterleaved ? ints[0][i * channels + channel] : ints[channel][i]
+                        sample += Float(value) / 32768
+                    }
+                } else { job.failed = true; return }
+                sample /= Float(channels)
+                guard sample.isFinite else { job.failed = true; return }
+                normalized[i] = min(1, max(-1, sample)).bitPattern.littleEndian
+            }
+            normalized.withUnsafeBytes { job.pcm.append(contentsOf: $0) }
+        }
+    }
+}
+private func requestedVoice(_ name: String, _ locale: String) -> AVSpeechSynthesisVoice? {
+    let enhanced = name.hasSuffix(" (Enhanced)")
+    let premium = name.hasSuffix(" (Premium)")
+    let base = name.replacingOccurrences(of: " (Enhanced)", with: "")
+        .replacingOccurrences(of: " (Premium)", with: "")
+    // Never silently switch the user's selected voice or language. If say and
+    // AVFoundation catalogs differ, JS falls back to the original CLI voice.
+    return AVSpeechSynthesisVoice.speechVoices().first {
+        $0.name == base && $0.language.replacingOccurrences(of: "_", with: "-") == locale &&
+        $0.quality.rawValue == (premium ? 3 : enhanced ? 2 : 1)
+    }
+}
+@_cdecl("anydive_tts_begin")
+public func narrationBegin(_ id: UInt32, _ json: UnsafePointer<CChar>) -> Bool {
+    let raw = String(cString: json)
+    guard id > 0, raw.utf8.count <= 65536,
+          let data = raw.data(using: .utf8),
+          let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+          let text = body["text"] as? String, !text.isEmpty, text.count <= 3000,
+          let name = body["voice"] as? String, let locale = body["locale"] as? String,
+          let speed = body["rate"] as? Double, speed.isFinite, speed >= 0.75, speed <= 2,
+          let voice = requestedVoice(name, locale) else { return false }
+    let job = NarrationJob(id)
+    narrationLock.lock(); narrationJob = job; narrationLock.unlock()
+    DispatchQueue.main.async {
+        narrationLock.lock(); let current = narrationJob === job; narrationLock.unlock()
+        guard current else { return }
+        if narrationWriter == nil { narrationWriter = NarrationWriter() }
+        narrationWriter?.start(job, text, Float(speed), voice)
+    }
+    return true
+}
+@_cdecl("anydive_tts_read")
+public func narrationRead(_ id: UInt32, _ out: UnsafeMutablePointer<UInt8>, _ capacity: Int32) -> Int32 {
+    narrationLock.lock(); defer { narrationLock.unlock() }
+    guard let job = narrationJob, job.id == id else { return -1 }
+    if job.failed { return -1 }
+    if !job.done { return 0 }
+    guard !job.pcm.isEmpty, job.pcm.count + 8 <= Int(capacity) else { return -1 }
+    var header = [job.rate.littleEndian, UInt32(job.pcm.count / 4).littleEndian]
+    header.withUnsafeMutableBytes { bytes in out.update(from: bytes.baseAddress!.assumingMemoryBound(to: UInt8.self), count: 8) }
+    job.pcm.copyBytes(to: out.advanced(by: 8), count: job.pcm.count)
+    let count = job.pcm.count + 8
+    narrationJob = nil
+    return Int32(count)
+}
+@_cdecl("anydive_tts_cancel")
+public func narrationCancel(_ id: UInt32) {
+    narrationLock.lock()
+    let matched = narrationJob?.id == id
+    if matched { narrationJob = nil }
+    narrationLock.unlock()
+    if matched {
+        DispatchQueue.main.async {
+            // A cancellation must never stop a newer utterance.
+            narrationLock.lock(); let idle = narrationJob == nil; narrationLock.unlock()
+            if idle { narrationWriter?.synthesizer.stopSpeaking(at: .immediate) }
+        }
+    }
+}
+@_cdecl("anydive_tts_close")
+public func narrationClose() {
+    narrationLock.lock(); narrationJob = nil; narrationLock.unlock()
+    DispatchQueue.main.async {
+        narrationLock.lock(); let idle = narrationJob == nil; narrationLock.unlock()
+        if idle {
+            narrationWriter?.synthesizer.stopSpeaking(at: .immediate)
+            narrationWriter = nil
+        }
+    }
+}

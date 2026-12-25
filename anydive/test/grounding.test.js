@@ -209,7 +209,7 @@ test("coarse-to-fine rejects crop-edge guesses and large jumps", async () => {
   assert.equal(far.crops[0].detail, "far-from-planner");
 });
 
-test("a single grounding route reads the whole screen and falls back to the planner", async () => {
+test("a single route may refine nearby but cannot override a distant planner point", async () => {
   const fallback = { x: 420, y: 610 };
   const run = (reply) =>
     groundScreenshot({
@@ -230,8 +230,12 @@ test("a single grounding route reads the whole screen and falls back to the plan
   assert.equal(unsure.source, "planner");
   assert.deepEqual([unsure.x, unsure.y], [420, 610]);
   const sure = await run('{"found":true,"x":100,"y":200,"confidence":0.9}');
-  assert.equal(sure.source, "single");
-  assert.deepEqual([sure.x, sure.y], [100, 200]);
+  assert.equal(sure.source, "planner");
+  assert.equal(sure.rejection, "uncorroborated-shift");
+  assert.deepEqual([sure.x, sure.y], [420, 610]);
+  const nearby = await run('{"found":true,"x":430,"y":610,"confidence":0.9}');
+  assert.equal(nearby.source, "refined");
+  assert.deepEqual([nearby.x, nearby.y], [430, 610]);
   const borderline = await run(
     '{"found":true,"x":100,"y":200,"confidence":0.75}',
   );
@@ -277,7 +281,7 @@ test("grounding context hides typed values and the planner coordinate", () => {
   assert.doesNotMatch(text, /secret|420|510|more/);
 });
 
-test("fusion trusts one positive while three crops report no target", () => {
+test("fusion trusts a nearby positive while three crops report no target", () => {
   const result = fuse(
     [
       { state: "none" },
@@ -285,9 +289,9 @@ test("fusion trusts one positive while three crops report no target", () => {
       { state: "none" },
       { state: "point", x: 300, y: 400, confidence: 0.9 },
     ],
-    { x: 100, y: 100 },
+    { x: 310, y: 405 },
   );
-  assert.equal(result.source, "single");
+  assert.equal(result.source, "refined");
   assert.deepEqual([result.x, result.y], [300, 400]);
   assert.equal(result.cropCount, 4);
   assert.equal(result.answered, 4);
@@ -324,7 +328,8 @@ test("fusion refines or falls back when agreement is weak", () => {
     x: 200,
     y: 200,
   });
-  assert.equal(single.source, "single");
+  assert.equal(single.source, "planner");
+  assert.equal(single.rejection, "uncorroborated-shift");
 
   const planner = fuse([{ state: "point", x: 800, y: 800, confidence: 0.5 }], {
     x: 200,
@@ -361,13 +366,97 @@ test("fusion falls back to the planner when every crop reports no target", () =>
   assert.equal(result.answered, 4);
 });
 
+test("one surviving route cannot move a left-edge target to the middle of the screen", () => {
+  const { verifiedPoint } = require("../app/pilot/grounding");
+  for (const others of [
+    [{ state: "cancelled" }, { state: "none" }, { state: "cancelled" }],
+    [{ state: "none" }, { state: "none" }, { state: "none" }],
+  ]) {
+    const result = fuse(
+      [...others, { state: "point", x: 567, y: 599, confidence: 0.99 }],
+      { x: 69, y: 720 },
+    );
+    assert.equal(verifiedPoint(result), false);
+    assert.equal(result.rejection, "uncorroborated-shift");
+    assert.deepEqual([result.x, result.y], [69, 720]);
+  }
+});
+
+test("a nearby planner does not break a tie between incompatible crop votes", () => {
+  const { verifiedPoint } = require("../app/pilot/grounding");
+  const result = fuse(
+    [
+      { state: "point", x: 44, y: 741, confidence: 0.93 },
+      { state: "point", x: 567, y: 599, confidence: 0.91 },
+      { state: "none" },
+      { state: "cancelled" },
+    ],
+    { x: 69, y: 720 },
+  );
+  assert.equal(verifiedPoint(result), false);
+  assert.equal(result.rejection, "ambiguous-votes");
+});
+
+test("a lone off-target grid result yields to the already parallel target zoom", async () => {
+  const {
+    groundWithRecovery,
+    verifiedPoint,
+  } = require("../app/pilot/grounding");
+  const lanes = [];
+  const result = await groundWithRecovery({
+    image: "same-frame",
+    goal: "adjust the volume",
+    fallback: { x: 69, y: 720 },
+    columns: 2,
+    rows: 2,
+    crop: () => "crop",
+    ask: async ({ total, index, reference }) => {
+      lanes.push([total, index]);
+      assert.equal(reference, "same-frame");
+      if (total === 1)
+        return '{"found":true,"x":175,"y":500,"confidence":0.94}';
+      return index === 4
+        ? '{"found":true,"x":220,"y":279,"confidence":0.99}'
+        : '{"found":false}';
+    },
+  });
+  assert.equal(
+    lanes.length,
+    5,
+    "four grid routes and one concurrent zoom, no serial widening",
+  );
+  assert.equal(verifiedPoint(result), true);
+  assert.equal(result.recovery, true);
+  assert.deepEqual([result.x, result.y], [70, 720]);
+});
+
+test("an uncorroborated grid shift plus missing zoom remains non-executable", async () => {
+  const {
+    groundWithRecovery,
+    verifiedPoint,
+  } = require("../app/pilot/grounding");
+  const result = await groundWithRecovery({
+    image: "same-frame",
+    fallback: { x: 69, y: 720 },
+    columns: 2,
+    rows: 2,
+    crop: () => "crop",
+    ask: async ({ total, index }) =>
+      total === 4 && index === 4
+        ? '{"found":true,"x":220,"y":279,"confidence":0.99}'
+        : '{"found":false}',
+  });
+  assert.equal(verifiedPoint(result), false);
+  assert.equal(result.rejection, "uncorroborated-shift");
+});
+
 test("groundScreenshot runs crops concurrently and maps a local point to the full screen", async () => {
   let calls = 0;
   const result = await groundScreenshot({
     image: "frame",
     goal: "click the save button",
     commands: 'type "draft"\nclick 500,500',
-    fallback: { x: 500, y: 500 },
+    fallback: { x: 710, y: 610 },
     columns: 2,
     rows: 2,
     crop: (_image, region) =>
@@ -381,7 +470,7 @@ test("groundScreenshot runs crops concurrently and maps a local point to the ful
     },
   });
   assert.equal(calls, 4);
-  assert.equal(result.source, "single");
+  assert.equal(result.source, "refined");
   assert.equal(result.x, 700);
   assert.equal(result.y, 600);
   assert.equal(result.cropCount, 4);
@@ -432,7 +521,7 @@ test("groundScreenshot waits for the last crop while every returned crop says no
     image: "frame",
     goal: "click the save button",
     commands: "click 500,500",
-    fallback: { x: 100, y: 100 },
+    fallback: { x: 710, y: 610 },
     columns: 2,
     rows: 2,
     graceMs: 200,
@@ -443,7 +532,7 @@ test("groundScreenshot waits for the last crop while every returned crop says no
       return '{"found":true,"x":460,"y":281,"confidence":0.9}';
     },
   });
-  assert.equal(result.source, "single");
+  assert.equal(result.source, "refined");
   assert.deepEqual([result.x, result.y], [700, 600]);
   assert.equal(result.cropCount, 4);
   assert.equal(result.answered, 4);
@@ -492,7 +581,7 @@ test("groundScreenshot bounds the total wait when crops stall below quorum", asy
     image: "frame",
     goal: "click the save button",
     commands: "click 500,500",
-    fallback: { x: 900, y: 900 },
+    fallback: { x: 260, y: 160 },
     columns: 2,
     rows: 2,
     deadlineMs: 30,
@@ -513,7 +602,7 @@ test("groundScreenshot bounds the total wait when crops stall below quorum", asy
   });
   assert(slowAborted);
   assert(performance.now() - started < 2000);
-  assert.equal(result.source, "single");
+  assert.equal(result.source, "refined");
   assert.deepEqual([result.x, result.y], [256, 156]);
   assert.equal(result.settled, 4);
   assert.equal(result.answered, 1);
