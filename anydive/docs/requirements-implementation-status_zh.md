@@ -2,7 +2,7 @@
 
 > 状态：更新于 2026-12-25（Asia/Shanghai）
 > 分支：`feat/macos-apple-online-fallback`（remote：`fork`，即 `wutaiqiang/AnyDive`）
-> 代码基线：`148f116 fix(aua): preserve reply ownership and disclose gesture frame uploads`
+> 代码基线：`c537527 feat(aua): support official Qwen Flash with scoped encrypted credentials`
 > 关联总纲：[AUA 架构与交互总纲](aua-architecture-principles_zh.md)
 
 本文档逐项记录用户此前提出的需求，以及每项需求是怎么完成的：改了什么机制、落在哪些文件和提交、用什么验证、还差什么。
@@ -14,7 +14,7 @@
 - 🟠 工作区进行中，尚未提交或尚未通过全部测试。
 - ❌ 尚未实现。
 
-> 本文从 `95c1df3` 原交付清单逐项复盘，更新至 `148f116`（2026-12-25）。`9f70d59` 是 Harness 增量，`f2d9d2a` 是语音边界/现有引擎优化，`5cc5025` 是对顶层契约及私有真机 case 的进一步修正，不是仅补文档；`c3db7f5` 统一空闲观测复用与通话视觉生命周期；`148f116` 补齐回复流完成 token 和手势上传提示。产品定位是 **Harness 近似全双工**，不是原生音频全双工；流式输入输出不意味着可以向已经发出的普通模型请求追加输入。具体机制与限制见 [本轮增量说明](aua-handbook-harness_zh.md)。
+> 本文从 `95c1df3` 原交付清单逐项复盘，更新至 `c537527`（2026-12-25）。`9f70d59` 是 Harness 增量，`f2d9d2a` 是语音边界/现有引擎优化，`5cc5025` 是对顶层契约及私有真机 case 的进一步修正，不是仅补文档；`c3db7f5` 统一空闲观测复用与通话视觉生命周期；`148f116` 补齐回复流完成 token 和手势上传提示；`c537527` 接入官方 Qwen Flash、北京地址与凭证隔离回归。产品定位是 **Harness 近似全双工**，不是原生音频全双工；流式输入输出不意味着可以向已经发出的普通模型请求追加输入。具体机制与限制见 [本轮增量说明](aua-handbook-harness_zh.md)。
 
 ## 1. 总体交付概述
 
@@ -228,13 +228,21 @@
 | 验证项 | 状态 | 当前情况 |
 | --- | --- | --- |
 | 首轮历史基线 | ✅ | `3db1c9e` 提交说明记录 Linux/Node 22.13：981 项、979 通过、2 跳过；仅为历史记录，最新结果见下一行 |
-| 当前代码全量测试 | ✅ | `148f116`，Linux / Node 22.13.0：**1069 项、1067 通过、0 失败、2 跳过**；本轮新增 3 项主进程 token 收尾、手势隐私 UI、格式不兼容回归，并加强 Pilot token 透传断言。上轮 `c3db7f5` 为 1066 项、1064 通过 |
+| 当前代码全量测试 | ✅ | `c537527`，Linux / Node 22.13.0：**1078 项、1076 通过、0 失败、2 跳过**；新增 9 项 Qwen 官方地址、模型参数、流式图片及密钥隔离回归。上轮 `148f116` 为 1069 项、1067 通过 |
 | macOS 真机验收 | 🟡 | 已有真实日志和诊断，但 150–250 ms 打断、0.5–1 s 响应、外放/耳机/多人声纹、翻译延迟/自然度、PiP/手势、画画笔画都还没有完整的一轮验收报告 |
 | 回放评测集与自动闸门 | 🟡 | 有 `app/eval-replay.js` 和大量单元测试；还没有覆盖九条硬需求的标准化“截图 + 指令 + 正确目标 + 延迟/准确率”评测集 |
 
-本轮修改的 7 个 JavaScript 文件通过 `node --check`，9 个代码/UI 文件通过 touched-files Prettier；`git diff --check` 通过。上一轮已检查当时相对 `95c1df3` 修改的 48 个 JavaScript 文件。上一轮全仓 Prettier 有 5 个接手前告警（`controls/mac.js`、`speaker-directory.js`、`voiceprint.js`、`goal-state.test.js`、`shortcuts.test.js`），本轮未顺手格式化无关文件。
+本轮修改的 9 个 JavaScript 文件通过 `node --check`，10 个代码/UI 文件通过 touched-files Prettier；`git diff --check` 通过。上一轮已检查当时相对 `95c1df3` 修改的 48 个 JavaScript 文件。上一轮全仓 Prettier 有 5 个接手前告警（`controls/mac.js`、`speaker-directory.js`、`voiceprint.js`、`goal-state.test.js`、`shortcuts.test.js`），本轮未顺手格式化无关文件。
 
 真机结果仍为 **未测**，不是 0 ms 或已达标。执行时使用 [Mac 真机验收模板](mac-acceptance_zh.md)，分别记录冷热、外放/耳机、模式、真实路由的 p50/p95、失败及误打断；本轮未新增 Mac 真机数据或真实 VLM 路由验证。
+
+### 2.11 官方 Qwen 后端与凭证
+
+| 需求 | 状态 | 实现与验证 | 遗留 |
+| --- | --- | --- | --- |
+| 除 DeepSeek 外使用 Qwen 官方视觉/任务模型 | 🟡 | 增加 `qwen3.8-flash` 托管模型预设，北京地址为默认；保留工作空间官方地址；SSE 图片、任务/快速请求、思考关闭及 low/medium/xhigh 回归 | 未使用用户 Key 实际请求；账户模型权限、工具/JSON 兼容、定位质量及 p50/p95 待测 |
+| API Key 本机保存、重启不重填 | ✅ | 复用钥匙串保护的加密保险库；按角色/供应商/完整地址绑定；新增真实加密文件重启测试及锁定、删除、跨地域隔离、UI 清空输入回归 | 不代表 Mac 钥匙串或覆盖安装真机已验收；存储不可用明确失败，可由用户选择仅会话 |
+| 不借新增模型放松安全或偷换供应商 | ✅ | Qwen 入口只接受官方地址，拒绝重定向；错误不换地域/模型、不把桌面 tools 降成自由文本；旧模型/ASR/TTS 配置不自动迁移 | 使用步骤及真实验证边界见 [Qwen 官方 API 接入](qwen-official_zh.md) |
 
 ## 3. 关键机制是怎么工作的
 
@@ -320,6 +328,7 @@
 | --- | --- |
 | `67a68d5` | 新增 AUA 架构与交互总纲文档 |
 | `95c1df3` | 原交付清单与 README 入口；本次在同一文件复盘，不另起一份替代清单 |
+| `c537527` | 官方 Qwen Flash、官方北京/工作空间地址、思考档位、加密恢复/接口隔离回归 |
 | `148f116` | 回复流 `done` token 一致性、手势上传可见提示、格式不兼容失败回归 |
 | `c3db7f5` | 空闲观测/prefill 复用、取消防迟到、通话只读 snapshot、模式/相机生命周期 |
 | `f2d9d2a` | 附和/打断边界、现有 ASR context、系统音色选择/试听与流式首句 |
@@ -356,8 +365,8 @@
 
 ### 5.1 提交与验证状态
 
-- 代码基线：`148f116 fix(aua): preserve reply ownership and disclose gesture frame uploads`，在 `95c1df3` 上持续复盘；预热和通话生命周期基线为 `c3db7f5`。
-- 全量：Linux / Node 22.13.0，**1069 项、1067 通过、0 失败、2 跳过**。旧的 991 项/3 个 mock 失败、1046 项和 1066 项结果均只作历史记录。
+- 代码基线：`c537527 feat(aua): support official Qwen Flash with scoped encrypted credentials`，在 `95c1df3` 上持续复盘；回复 token 基线为 `148f116`，预热和通话生命周期基线为 `c3db7f5`。
+- 全量：Linux / Node 22.13.0，**1078 项、1076 通过、0 失败、2 跳过**。旧的 991 项/3 个 mock 失败，以及 1046、1066、1069 项结果均只作历史记录。
 - 私有日志与截图未加入提交；测试采用合成数据。逻辑测试不等于 Mac 真机准确率或端到端延迟验收。
 - 本轮没有实现原生音频全双工。Harness 管理多路流式信息、取消与结果准入；AEC 不可用时保留播放保护，不为宣传全双工绕过它。
 
@@ -398,6 +407,7 @@
 - [Harness 近似全双工、Goal 与本轮增量](aua-handbook-harness_zh.md)
 - [Mac 真机验收模板（当前未测）](mac-acceptance_zh.md)
 - [中英混读与可选离线 ASR/TTS（候选，未接入）](offline-speech-options_zh.md)
+- [Qwen 官方北京 API、模型选择与本机密钥](qwen-official_zh.md)
 - [本地桌面指令](commands_zh.md)
 - [macOS 视觉控制](vision_zh.md)
 - [本机运行与本地模型](local_zh.md)

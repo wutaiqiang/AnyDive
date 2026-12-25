@@ -80,6 +80,8 @@ DeepSeek 流式回答 → 当前回复 token → 分句 TTS / 播放
 
 中英混读的候选及接入边界见 [可选离线语音方案](offline-speech-options_zh.md)：只做选型与验收设计，尚未接入 sherpa-onnx / Kokoro，不自动安装模型，不改变现有默认引擎。
 
+`c537527` 增加官方 Qwen `qwen3.8-flash` 预设、北京/工作空间地址配置与 Key 隔离回归，见 [Qwen 官方 API 接入](qwen-official_zh.md)。这只替换文字/视觉任务后端，不改变 ASR/TTS 引擎；不开第三方中转，不因路由出错自动换模型/地区。已有 DeepSeek 和旧 Qwen 配置不自动迁移。
+
 ## 2. Goal 是可验证状态，不是模型最后一句话
 
 - `goalToken()` 捕获 `{scope, goalId, revision}`。异步 plan、memory、question、blocker、completion 写回必须匹配当前 token；终态不能被迟到写回修改。
