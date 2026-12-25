@@ -249,9 +249,9 @@ async function verify() {
   assert.equal(await run(`$('callLocation').hidden`), false);
   assert.deepEqual(
     await run(
-      `['x','y','width','height'].map(k=>$('callLocationImage').querySelector('rect').getAttribute(k))`,
+      `['cx','cy','rx','ry'].map(k=>Math.round(Number($('callLocationImage').querySelector('ellipse').getAttribute(k))))`,
     ),
-    ["32", "36", "96", "72"],
+    [80, 72, 56, 44],
   );
   assert.equal(
     await run(`getComputedStyle($('callLocation')).pointerEvents`),
@@ -263,6 +263,28 @@ async function verify() {
   );
   assert.equal(
     await run(`$('callLocationLabel').textContent.includes('非实时跟踪')`),
+    true,
+  );
+  assert.equal(
+    await run(
+      `getComputedStyle($('callLocationImage').querySelector('ellipse')).animationName`,
+    ),
+    "locationTrace",
+  );
+  await run(
+    `handlers.ui('locationHint', {revision:2, image:canvas.toDataURL('image/png'), width:320, height:180, box:[100,200,300,400], shape:'box'}); void 0;`,
+  );
+  assert.deepEqual(
+    await run(
+      `['x','y','width','height'].map(k=>Math.round(Number($('callLocationImage').querySelector('rect').getAttribute(k))))`,
+    ),
+    [24, 28, 112, 88],
+  );
+  await run(
+    `handlers.ui('locationHint', {revision:1, image:canvas.toDataURL('image/png'), width:320, height:180, box:[100,200,300,400]}); void 0;`,
+  );
+  assert.equal(
+    await run(`!!$('callLocationImage').querySelector('rect')`),
     true,
   );
   await run(`handlers.ui('locationHint', null); void 0;`);
@@ -286,7 +308,7 @@ async function verify() {
   );
   assert.equal(pinned.region, "no-drag");
   assert.equal(pinned.owner, "测试主人");
-  assert.equal(await run(`$('inkDuration').value`), "10");
+  assert.equal(await run(`$('inkDuration').value`), "30");
   assert.match(pinned.guest, /测试来宾/);
   await cdp("Input.dispatchMouseEvent", {
     type: "mousePressed",
@@ -528,6 +550,7 @@ async function verify() {
     const localRequests = [];
     anydive.invoke = async (name, value) => {
       localRequests.push([name, value]);
+      if (name === 'localSpeechStatus') return {python:'ready',asr:{present:true},tts:{present:true}};
       if (name === 'localSpeechVoices') return [{name:'zf_001',locale:'zh-CN'},{name:'af_maple',locale:'en-US'}];
       if (name === 'localSpeechInstall') return "python3 '/fixture/install.py' --install";
       if (name === 'previewVoice') return;
@@ -541,7 +564,10 @@ async function verify() {
     $('pilotExtras').open = true; renderLocalSpeech(); fillVoice();
     await frame(); void 0;
   `);
-  assert.deepEqual(await run(`localRequests`), []);
+  assert.deepEqual(await run(`localRequests.map(r=>r[0])`), [
+    "localSpeechStatus",
+  ]);
+  assert.equal(await run(`$('localSpeechStatus').dataset.error`), "");
   assert.equal(
     await run(`$('voiceChoice').textContent`),
     "Paraformer · 中英双语",
@@ -555,11 +581,12 @@ async function verify() {
     await run(`$('localSpeechCommand').value`),
     "python3 '/fixture/install.py' --install",
   );
-  assert.deepEqual(await run(`localRequests.map(r=>r[0])`), [
-    "localSpeechVoices",
-    "previewVoice",
-    "localSpeechInstall",
-  ]);
+  assert.deepEqual(
+    await run(
+      `localRequests.filter(r=>r[0]!=='localSpeechStatus').map(r=>r[0])`,
+    ),
+    ["localSpeechVoices", "previewVoice", "localSpeechInstall"],
+  );
   assert.deepEqual(
     await run(`localRequests.find(r=>r[0]==='previewVoice')[1].localSpeech`),
     {
