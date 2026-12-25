@@ -1,0 +1,282 @@
+// Node + a local Chromium executable. No Electron profile, credentials,
+// microphone, desktop input or network service is used by this fixture.
+// ANYDIVE_LAYOUT_BROWSER=/path/to/chromium node scripts/verify-bar-layout.js
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { spawn } = require("node:child_process");
+const { BarBounds } = require("../app/bar-bounds");
+
+const executable = process.env.ANYDIVE_LAYOUT_BROWSER;
+if (!executable) throw Error("Set ANYDIVE_LAYOUT_BROWSER to a local Chromium.");
+const directory = fs.mkdtempSync(path.join(os.tmpdir(), "anydive-layout-"));
+const child = spawn(
+  executable,
+  [
+    "--headless",
+    "--no-sandbox",
+    "--disable-gpu",
+    "--disable-background-networking",
+    "--no-first-run",
+    "--remote-debugging-pipe",
+    "--user-data-dir=" + directory,
+  ],
+  { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] },
+);
+let sequence = 0;
+let buffer = "";
+const pending = new Map();
+const send = (method, params = {}, sessionId) =>
+  new Promise((resolve, reject) => {
+    const id = ++sequence;
+    pending.set(id, { resolve, reject });
+    child.stdio[3].write(
+      JSON.stringify({ id, method, params, sessionId }) + "\0",
+    );
+  });
+child.stdio[4].setEncoding("utf8");
+child.stdio[4].on("data", (chunk) => {
+  buffer += chunk;
+  let end;
+  while ((end = buffer.indexOf("\0")) !== -1) {
+    const message = JSON.parse(buffer.slice(0, end));
+    buffer = buffer.slice(end + 1);
+    const request = pending.get(message.id);
+    if (!request) continue;
+    pending.delete(message.id);
+    if (message.error) request.reject(Error(message.error.message));
+    else request.resolve(message.result);
+  }
+});
+child.stderr.on("data", () => {});
+child.once("error", failPending);
+child.once("exit", (code) => failPending(Error("Chromium exited: " + code)));
+function failPending(error) {
+  for (const request of pending.values()) request.reject(error);
+  pending.clear();
+}
+const deadline = setTimeout(() => {
+  failPending(Error("Layout verification timed out"));
+  child.kill("SIGKILL");
+}, 45000);
+
+async function verify() {
+  const { targetId } = await send("Target.createTarget", {
+    url: "about:blank",
+  });
+  const { sessionId } = await send("Target.attachToTarget", {
+    targetId,
+    flatten: true,
+  });
+  const cdp = (method, params) => send(method, params, sessionId);
+  const run = async (expression) => {
+    const result = await cdp("Runtime.evaluate", {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    if (result.exceptionDetails)
+      throw Error(
+        result.exceptionDetails.exception?.description ||
+          result.exceptionDetails.text,
+      );
+    return result.result.value;
+  };
+  const viewport = (width, height) =>
+    cdp("Emulation.setDeviceMetricsOverride", {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+  await cdp("Page.enable");
+  const { frameTree } = await cdp("Page.getFrameTree");
+  const root = path.join(__dirname, "../app");
+  const html = fs
+    .readFileSync(path.join(root, "bar.html"), "utf8")
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gu, "")
+    .replace(
+      /<link rel="stylesheet" href="([^"]+)"\s*\/>/gu,
+      (_, file) =>
+        "<style>" + fs.readFileSync(path.join(root, file), "utf8") + "</style>",
+    );
+  await viewport(398, 62);
+  await cdp("Page.setDocumentContent", {
+    frameId: frameTree.frame.id,
+    html,
+  });
+  // Execute the production resize/observer code, not a second approximation.
+  const source = fs.readFileSync(path.join(root, "bar.js"), "utf8");
+  const start = source.indexOf('const panel = document.querySelector("main");');
+  const end = source.indexOf("const voicePlayback =", start);
+  assert(start >= 0 && end > start);
+  await run(`
+    const $ = id => document.getElementById(id);
+    const requests = [];
+    const anydive = { send: (...args) => requests.push(args) };
+    ${source.slice(start, end)}
+    const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const canvas = document.createElement('canvas');
+    canvas.width = 320; canvas.height = 180;
+    canvas.getContext('2d').fillRect(0, 0, 320, 180);
+    const camera = canvas.captureStream(1);
+    $('cameraVideo').srcObject = camera;
+    $('callStage').classList.add('live');
+    $('callPanel').hidden = false;
+    $('callGesturePrivacy').textContent = 'Synthetic camera privacy notice';
+    $('cameraVideo').play();
+    void 0;
+  `);
+  let bounds;
+  let area = { x: 0, y: 0, width: 1280, height: 800 };
+  const layout = new BarBounds();
+  async function settle() {
+    for (let i = 0; i < 12; i++) {
+      const requested = await run(`frame().then(() => {
+        resizeBar(); return requests.at(-1);
+      })`);
+      const next = layout.place(
+        area,
+        bounds,
+        requested[1],
+        requested[2],
+        "mac",
+      );
+      const unchanged =
+        bounds && next.width === bounds.width && next.height === bounds.height;
+      bounds = next;
+      await viewport(next.width, next.height);
+      if (unchanged) {
+        await run("frame()");
+        return;
+      }
+    }
+    throw Error("Bar viewport did not settle");
+  }
+  async function bottom(label) {
+    await run("document.querySelector('main').scrollTop = 0; frame()");
+    await cdp("Input.dispatchMouseEvent", {
+      type: "mouseWheel",
+      x: bounds.width - 45,
+      y: bounds.height - 100,
+      deltaX: 0,
+      deltaY: 10000,
+    });
+    // Chromium delivers wheel scrolling through the compositor, not directly
+    // through scrollTop. Wait for it before checking that Save is reachable.
+    await run("new Promise(resolve => setTimeout(resolve, 100))");
+    const state = await run(`(async () => {
+      const settings = $('settings');
+      const main = document.querySelector('main');
+      await frame();
+      const rect = $('save').getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      return {
+        height: innerHeight, bottom: rect.bottom, top: rect.top,
+        hit: !!hit?.closest('#save'),
+        cameraLive: camera.getVideoTracks()[0].readyState === 'live' && $('cameraVideo').srcObject === camera,
+        outer: main.scrollTop, inner: settings.scrollTop,
+        maximum: main.scrollHeight - main.clientHeight,
+        mainBottom: main.getBoundingClientRect().bottom,
+      };
+    })()`);
+    assert(
+      state.top >= 0 && state.bottom <= state.height,
+      label + ": " + JSON.stringify(state),
+    );
+    assert(state.hit, label + ": Save must be hit-testable");
+    assert(
+      state.cameraLive,
+      label + ": layout must preserve the camera stream",
+    );
+    assert(
+      state.mainBottom <= state.height,
+      label + ": main exceeds the viewport",
+    );
+    assert.equal(
+      state.inner,
+      0,
+      label + ": settings must not be a nested scrollport",
+    );
+    assert(
+      Math.abs(state.maximum - state.outer) <= 1,
+      label + ": wheel must reach the end",
+    );
+    console.log(label + ": passed");
+  }
+  await settle();
+  await run(`
+    $('command').hidden = true;
+    $('settings').hidden = false;
+    $('connectionPage').hidden = false;
+    $('pilotModels').hidden = false;
+    $('pilotExtras').open = true;
+    $('systemVoiceRow').hidden = false;
+    $('settingsActions').hidden = false;
+    $('callGesturePrivacy').textContent = 'Camera frames may be sent to the configured VLM. '.repeat(3);
+    resizeBar(); void 0;
+  `);
+  await settle();
+  await bottom("camera + expanded voice settings");
+  area = { x: 0, y: 0, width: 350, height: 450 };
+  await settle();
+  await bottom("small work area");
+  const voiceChoice = await run(`(async () => {
+    $('speechVoice').focus();
+    $('speechVoice').scrollIntoView({block: 'center'});
+    await frame();
+    const rect = $('speechVoice').getBoundingClientRect();
+    return !!document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)?.closest('#speechVoice');
+  })()`);
+  assert(
+    voiceChoice,
+    "voice chooser must be reachable above the sticky footer",
+  );
+  console.log("voice chooser focus and hit testing: passed");
+  await run(`
+    $('connectionPage').hidden = true;
+    $('permissionPage').hidden = false;
+    document.querySelector('main').scrollTop = 0;
+    resizeBar(); void 0;
+  `);
+  await settle();
+  await bottom("permissions tab with camera");
+  await run(`$('callPanel').hidden = true; resizeBar(); void 0;`);
+  await settle();
+  await bottom("settings without call panel");
+  await run(`
+    $('settings').hidden = true;
+    $('command').hidden = false;
+    $('callPanel').hidden = false;
+    resizeBar(); void 0;
+  `);
+  await settle();
+  const restored = await run(`({
+    visible: !$('callPanel').hidden,
+    scroll: document.querySelector('main').scrollTop,
+    settings: $('settings').hidden,
+    live: camera.getVideoTracks()[0].readyState,
+  })`);
+  assert.deepEqual(restored, {
+    visible: true,
+    scroll: 0,
+    settings: true,
+    live: "live",
+  });
+  console.log("close settings restores call layout: passed");
+}
+verify()
+  .catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    clearTimeout(deadline);
+    child.kill();
+    await new Promise((resolve) => {
+      if (child.exitCode !== null || child.signalCode) resolve();
+      else child.once("exit", resolve);
+    });
+    fs.rmSync(directory, { recursive: true, force: true, maxRetries: 3 });
+  });

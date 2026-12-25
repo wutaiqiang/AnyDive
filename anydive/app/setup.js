@@ -202,7 +202,7 @@ function tabs(name) {
     ).hidden = name !== tab;
     $("tab" + tab).setAttribute("aria-pressed", String(name === tab));
   }
-  $("settings").scrollTop = 0;
+  panel.scrollTop = 0;
   warning();
   buttons();
   if (page === "Permissions") refreshPermissions();
@@ -1746,6 +1746,7 @@ function closeSettings() {
     void anydive.invoke("previewVoice", { stop: true }).catch(() => {});
   stopVoiceprintCapture();
   generation++;
+  panel.scrollTop = 0;
   $("settings").hidden = true;
   $("command").hidden = false;
   $("identity").hidden = !prefs?.onboarded;

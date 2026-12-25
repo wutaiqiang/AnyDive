@@ -57,13 +57,24 @@ const cameraCanvas = document.createElement("canvas");
 const panel = document.querySelector("main");
 function resizeBar() {
   const style = getComputedStyle(panel);
+  const settings = !$("settings").hidden;
+  // Measure the wanted content height, not the viewport-clamped scrollport.
+  // Otherwise opening settings from a compact bar can never grow the window.
+  const contentHeight = settings
+    ? panel.scrollHeight +
+      parseFloat(style.borderTopWidth) +
+      parseFloat(style.borderBottomWidth)
+    : panel.offsetHeight;
   const height =
-    panel.offsetHeight +
+    contentHeight +
     parseFloat(style.marginTop) +
     parseFloat(style.marginBottom);
-  anydive.send("resize", height, !$("settings").hidden, panel.dataset.mode);
+  anydive.send("resize", height, settings, panel.dataset.mode);
 }
-new ResizeObserver(resizeBar).observe(panel);
+const barResizeObserver = new ResizeObserver(resizeBar);
+barResizeObserver.observe(panel);
+// Content can change while the outer scrollport stays at its maximum size.
+for (const child of panel.children) barResizeObserver.observe(child);
 
 const voicePlayback = new VoicePlayback(
   (value) => anydive.send("narrationState", value),

@@ -2,7 +2,7 @@
 
 > 状态：更新于 2026-12-25（Asia/Shanghai）
 > 分支：`feat/macos-apple-online-fallback`（remote：`fork`，即 `wutaiqiang/AnyDive`）
-> 代码基线：`c537527 feat(aua): support official Qwen Flash with scoped encrypted credentials`
+> 后端代码基线：`c537527 feat(aua): support official Qwen Flash with scoped encrypted credentials`；追加视频设置滚动修复见 §1.4。
 > 关联总纲：[AUA 架构与交互总纲](aua-architecture-principles_zh.md)
 
 本文档逐项记录用户此前提出的需求，以及每项需求是怎么完成的：改了什么机制、落在哪些文件和提交、用什么验证、还差什么。
@@ -87,6 +87,13 @@
 纯通话开始监听时仅复用现有 transport 的连接预热，**不后台上传相机或桌面**；只有明确屏幕问题才取只读屏幕参考。桌面与显式协助模式才允许空闲屏幕语义/prompt 预热。现有 ASR/TTS 引擎、音色设置与供应商不变。
 
 本轮增加 20 个回归用例。全量结果见 2.10；**截图次数减少与取消机制已由逻辑测试验证，真实端到端提速、功耗、缓存命中率和 Mac 通话稳定性仍待真机验收**。
+
+### 1.4 视频开启后设置无法滚到底
+
+- 原因：通话区与固定高度的设置表单叠加，超过原生窗口的 670 px / 工作区上限；`body` 隐藏溢出，表单滚到底后保存按钮仍在窗口外。
+- 修复：设置开启时由 `main` 统一滚动，按真实视口限制高度；设置不再嵌套滚动。窗口请求高度仍取自然内容高度，避免从小悬浮条打开设置后无法扩展；观察子区尺寸变化，切页/退出时重置真正的滚动容器。不关闭或重建摄像头，不调整通话/任务取消策略。
+- `test/bar-layout.test.js` 增加 5 项逻辑回归。`scripts/verify-bar-layout.js` 使用真实 HTML/CSS、生产 resize 代码、原生 `BarBounds` 预算与合成视频轨道，验证滚轮到底、保存按钮命中、音色选项焦点、小工作区、切页、退出恢复。旧代码在同一脚本中复现：670 px 视口内保存按钮底部约 953 px。
+- 已在 Linux / Chromium 133 验证，不等于 macOS Electron 真机验收。可复跑：`ANYDIVE_LAYOUT_BROWSER=/path/to/chromium node scripts/verify-bar-layout.js`。不读取真实 Key、相机或麦克风，不发模型请求。
 
 ## 2. 需求与实现对照
 
@@ -228,11 +235,11 @@
 | 验证项 | 状态 | 当前情况 |
 | --- | --- | --- |
 | 首轮历史基线 | ✅ | `3db1c9e` 提交说明记录 Linux/Node 22.13：981 项、979 通过、2 跳过；仅为历史记录，最新结果见下一行 |
-| 当前代码全量测试 | ✅ | `c537527`，Linux / Node 22.13.0：**1078 项、1076 通过、0 失败、2 跳过**；新增 9 项 Qwen 官方地址、模型参数、流式图片及密钥隔离回归。上轮 `148f116` 为 1069 项、1067 通过 |
+| 当前代码全量测试 | ✅ | 视频设置布局修复后，Linux / Node 22.13.0：**1083 项、1081 通过、0 失败、2 跳过**；新增 5 项布局回归。Qwen 基线 `c537527` 为 1078 项、1076 通过；另有独立 Chromium 滚轮/命中验证，见 §1.4 |
 | macOS 真机验收 | 🟡 | 已有真实日志和诊断，但 150–250 ms 打断、0.5–1 s 响应、外放/耳机/多人声纹、翻译延迟/自然度、PiP/手势、画画笔画都还没有完整的一轮验收报告 |
 | 回放评测集与自动闸门 | 🟡 | 有 `app/eval-replay.js` 和大量单元测试；还没有覆盖九条硬需求的标准化“截图 + 指令 + 正确目标 + 延迟/准确率”评测集 |
 
-本轮修改的 9 个 JavaScript 文件通过 `node --check`，10 个代码/UI 文件通过 touched-files Prettier；`git diff --check` 通过。上一轮已检查当时相对 `95c1df3` 修改的 48 个 JavaScript 文件。上一轮全仓 Prettier 有 5 个接手前告警（`controls/mac.js`、`speaker-directory.js`、`voiceprint.js`、`goal-state.test.js`、`shortcuts.test.js`），本轮未顺手格式化无关文件。
+Qwen 接入轮修改的 9 个 JavaScript 文件通过 `node --check`，10 个代码/UI 文件通过 touched-files Prettier。视频设置布局轮的 4 个 JavaScript 文件通过语法检查，5 个代码/UI 文件通过 touched-files Prettier；`git diff --check` 通过。上一轮已检查当时相对 `95c1df3` 修改的 48 个 JavaScript 文件。上一轮全仓 Prettier 有 5 个接手前告警（`controls/mac.js`、`speaker-directory.js`、`voiceprint.js`、`goal-state.test.js`、`shortcuts.test.js`），本轮未顺手格式化无关文件。
 
 真机结果仍为 **未测**，不是 0 ms 或已达标。执行时使用 [Mac 真机验收模板](mac-acceptance_zh.md)，分别记录冷热、外放/耳机、模式、真实路由的 p50/p95、失败及误打断；本轮未新增 Mac 真机数据或真实 VLM 路由验证。
 
@@ -366,7 +373,7 @@
 ### 5.1 提交与验证状态
 
 - 代码基线：`c537527 feat(aua): support official Qwen Flash with scoped encrypted credentials`，在 `95c1df3` 上持续复盘；回复 token 基线为 `148f116`，预热和通话生命周期基线为 `c3db7f5`。
-- 全量：Linux / Node 22.13.0，**1078 项、1076 通过、0 失败、2 跳过**。旧的 991 项/3 个 mock 失败，以及 1046、1066、1069 项结果均只作历史记录。
+- 全量：视频设置布局修复后，Linux / Node 22.13.0，**1083 项、1081 通过、0 失败、2 跳过**。旧的 991 项/3 个 mock 失败，以及 1046、1066、1069、1078 项结果均只作历史记录。
 - 私有日志与截图未加入提交；测试采用合成数据。逻辑测试不等于 Mac 真机准确率或端到端延迟验收。
 - 本轮没有实现原生音频全双工。Harness 管理多路流式信息、取消与结果准入；AEC 不可用时保留播放保护，不为宣传全双工绕过它。
 

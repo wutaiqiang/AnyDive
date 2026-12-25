@@ -24,7 +24,9 @@ body {
   display: none !important;
 }
 main {
-  margin: 12px 16px 20px;
+  --panel-top: 12px;
+  --panel-bottom: 20px;
+  margin: var(--panel-top) 16px var(--panel-bottom);
   background: var(--surface);
   border-radius: 26px;
   border: 1px solid var(--line);
@@ -32,6 +34,16 @@ main {
     0 5px 15px #111f392a,
     0 1px 3px #142f451c;
   overflow: hidden;
+}
+/* Settings and an active call share one scrollport. The native window may be
+   shorter than its requested height (work area / BarBounds cap); never leave
+   an independently scrolling settings form clipped below that viewport. */
+main:has(#settings:not([hidden])) {
+  max-height: calc(100vh - var(--panel-top) - var(--panel-bottom));
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior-y: contain;
+  scroll-padding-bottom: 70px;
 }
 #command,
 .row,
@@ -43,7 +55,9 @@ footer,
   gap: 6px;
 }
 main:has(#settings[hidden]) {
-  margin: 6px 8px 10px;
+  --panel-top: 6px;
+  --panel-bottom: 10px;
+  margin: var(--panel-top) 8px var(--panel-bottom);
   border-radius: 19px;
   box-shadow:
     0 2px 8px #111f3924,
@@ -696,8 +710,6 @@ html.internal:has(#settings:not([hidden])) #trace {
 }
 #settings {
   padding: 15px 6px 18px;
-  max-height: 540px;
-  overflow: auto;
 }
 header,
 footer,
@@ -812,7 +824,6 @@ footer {
 #settings {
   border: 0;
   padding: 20px 7px 16px;
-  max-height: 590px;
 }
 header {
   -webkit-app-region: drag;
@@ -1236,8 +1247,6 @@ footer button {
 }
 #settings:has(#connectionPage:not([hidden]) #pilotModels:not([hidden])) {
   padding-top: 12px;
-  scroll-padding-bottom: 70px;
-  max-height: 618px;
 }
 #settings:has(#connectionPage:not([hidden]) #pilotModels:not([hidden]))
   #subtitle {
