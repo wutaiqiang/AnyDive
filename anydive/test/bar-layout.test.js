@@ -5,7 +5,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { BarBounds } = require("../app/bar-bounds");
 
-function fixture(settings = false) {
+function fixture(settings = false, measured = false) {
   const source = fs.readFileSync(path.join(__dirname, "../app/bar.js"), "utf8");
   const start = source.indexOf('const panel = document.querySelector("main");');
   const end = source.indexOf("const voicePlayback =", start);
@@ -21,7 +21,16 @@ function fixture(settings = false) {
   const context = vm.createContext({
     immersive: false,
     document: { querySelector: () => panel },
-    $: () => ({ hidden: !settings }),
+    $: (id) =>
+      id === "command" && measured
+        ? {
+            getBoundingClientRect: () => ({ width: 850 }),
+            children: [
+              { id: "entry" },
+              { id: "gear", getBoundingClientRect: () => ({ width: 32 }) },
+            ],
+          }
+        : { hidden: !settings },
     getComputedStyle: () => ({
       marginTop: "12px",
       marginBottom: "20px",
@@ -41,6 +50,7 @@ function fixture(settings = false) {
     observed,
     requests,
     resize: () => vm.runInContext("resizeBar()", context),
+    run: (code) => vm.runInContext(code, context),
   };
 }
 
@@ -53,7 +63,7 @@ test("settings request intrinsic content height, not the clipped viewport", () =
     true,
     "mac",
     null,
-    { min: 0, preferred: 0 },
+    { min: 420, preferred: 0 },
   ]);
   f.panel.offsetHeight = 638;
   f.resize();
@@ -122,4 +132,29 @@ test("changing settings tabs resets the actual scroll owner", () => {
   assert.equal(panel.scrollTop, 0);
   assert.equal(elements.get("permissionPage").hidden, false);
   assert.equal(elements.get("connectionPage").hidden, true);
+});
+
+test("intrinsic toolbar width ignores the current scrollport and can shrink repeatedly", () => {
+  const f = fixture(false, true);
+  for (const width of [480, 700, 900, 700, 480]) {
+    f.panel.scrollWidth = width;
+    f.panel.offsetWidth = width + 2;
+    f.panel.clientWidth = width;
+    f.resize();
+    assert.equal(f.requests.at(-1)[5].min, 154);
+  }
+});
+test("manual heights override content measurement and are isolated per mode", () => {
+  const f = fixture();
+  f.run("barHeight = 310; callHeight = 450; settingsHeight = 600");
+  f.resize();
+  assert.equal(f.requests.at(-1)[1], 310);
+  assert.equal(f.panel.dataset.userHeight, "true");
+  f.panel.dataset.callWidth = "478";
+  f.resize();
+  assert.equal(f.requests.at(-1)[1], 450);
+  f.run("immersive = true");
+  f.resize();
+  assert.equal(f.requests.at(-1)[1], 64);
+  assert.equal(f.panel.dataset.userHeight, "");
 });

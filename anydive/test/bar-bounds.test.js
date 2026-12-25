@@ -69,3 +69,33 @@ test("measured content and the user width widen the compact bar", () => {
     900,
   );
 });
+
+test("repeated expansion and contraction do not ratchet the minimum or lose the anchor", () => {
+  const bar = new BarBounds();
+  let b = bar.place(area, null, 0);
+  const center = b.x + b.width / 2;
+  for (const width of [700, 900, 620, 470, 700, 470]) {
+    b = bar.place(area, b, 180, false, "mac", undefined, {
+      min: 470,
+      preferred: width,
+    });
+    assert.equal(b.width, width);
+    assert.equal(b.x + b.width / 2, center);
+  }
+});
+test("settings can resize independently and video heights can grow and shrink", () => {
+  const bar = new BarBounds();
+  let b = bar.place(area, null, 500, true, "mac", undefined, {
+    preferred: 700,
+  });
+  assert.equal(b.width, 700);
+  b = bar.place(area, b, 300, true, "mac", undefined, { preferred: 420 });
+  assert.equal(b.width, 420);
+  assert.equal(b.height, 300);
+  b = bar.place(area, b, 260, false, "mac", 398);
+  assert.equal(b.width, 398);
+  assert.equal(b.height, 260);
+  b = bar.place(area, b, 600, false, "mac", 700);
+  assert.equal(b.width, 700);
+  assert.equal(b.height, 600);
+});

@@ -7026,8 +7026,9 @@ ipcMain.on("barDrag", (event, phase) => {
 });
 ipcMain.on("barWidth", (event, value) => {
   checkBarSender(event);
-  const width = Math.max(360, Math.min(900, Math.round(Number(value) || 0)));
-  if (!Number.isFinite(width) || width <= 0) return;
+  if (!Number.isFinite(value) || value < 0) return;
+  const width =
+    value === 0 ? 0 : Math.max(360, Math.min(900, Math.round(value)));
   if (config.barWidth === width) return;
   const next = { ...config, barWidth: width };
   if (mac) accounts.write(configPath, next);

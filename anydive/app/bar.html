@@ -14,12 +14,6 @@
   </head>
   <body>
     <main>
-      <button
-        type="button"
-        id="barResize"
-        title="Drag to resize · Arrow keys adjust width"
-        aria-label="Resize AnyDive"
-      ></button>
       <div
         id="windowHandle"
         title="Drag to move AnyDive"
@@ -1415,10 +1409,34 @@
         </footer>
       </form>
     </main>
+    <button
+      type="button"
+      id="barResize"
+      class="windowResize"
+      title="Drag to resize · Double-click to reset"
+      aria-label="Resize AnyDive"
+    >
+      ↘
+    </button>
+    <button
+      type="button"
+      id="barResizeWidth"
+      class="windowResize"
+      title="Drag to adjust width"
+      aria-label="Adjust window width"
+    ></button>
+    <button
+      type="button"
+      id="barResizeHeight"
+      class="windowResize"
+      title="Drag to adjust height"
+      aria-label="Adjust window height"
+    ></button>
     <script src="i18n.js"></script>
     <script src="voice-playback.js"></script>
     <script src="festive-art.js"></script>
     <script src="window-drag.js"></script>
+    <script src="window-resize.js"></script>
     <script src="visual-hint.js"></script>
     <script src="case-recorder.js"></script>
     <script src="bar.js"></script>

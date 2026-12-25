@@ -126,7 +126,11 @@ video.muted = true;
 const cameraCanvas = document.createElement("canvas");
 const panel = document.querySelector("main");
 const MIN_INPUT_WIDTH = 120;
-let barWidth = 0;
+let barWidth = 0,
+  barHeight = 0,
+  callHeight = 0,
+  settingsWidth = 0,
+  settingsHeight = 0;
 // The command row can never shrink below its visible controls plus a usable
 // text field. Measure the rendered controls instead of a fixed window width;
 // macOS adds toolbar buttons over time and a constant silently ate the input.
@@ -151,16 +155,36 @@ function minimumWidth() {
   );
   const gap = parseFloat(rowStyle.columnGap) || 0;
   if (visible.length > 1) row += gap * (visible.length - 1);
-  for (const child of visible)
+  for (const child of visible) {
+    const childStyle = getComputedStyle(child);
     row +=
-      child.id === "entry"
+      (child.id === "entry"
         ? MIN_INPUT_WIDTH
-        : child.getBoundingClientRect().width || 0;
-  return Math.ceil(Math.max(row, Number(panel.scrollWidth) || 0) + box);
+        : child.getBoundingClientRect().width || 0) +
+      (parseFloat(childStyle.marginLeft) || 0) +
+      (parseFloat(childStyle.marginRight) || 0);
+  }
+  // scrollWidth is at least the current viewport width, not an intrinsic
+  // minimum. Using it here ratchets the native minimum upwards after every
+  // expansion and makes both the bar and the video impossible to shrink.
+  const gutter = Math.max(
+    0,
+    (panel.offsetWidth || 0) -
+      (panel.clientWidth || 0) -
+      (parseFloat(style.borderLeftWidth) || 0) -
+      (parseFloat(style.borderRightWidth) || 0),
+  );
+  return Math.ceil(row + box + gutter);
 }
 function resizeBar() {
   const style = getComputedStyle(panel);
   const settings = !$("settings").hidden;
+  const preferredHeight = settings
+    ? settingsHeight
+    : panel.dataset.callWidth
+      ? callHeight
+      : barHeight;
+  panel.dataset.userHeight = !immersive && preferredHeight ? "true" : "";
   // Measure the wanted content height, not the viewport-clamped scrollport.
   // Otherwise opening settings from a compact bar can never grow the window.
   const contentHeight =
@@ -170,16 +194,20 @@ function resizeBar() {
         parseFloat(style.borderBottomWidth)
       : panel.offsetHeight;
   const height =
+    preferredHeight ||
     contentHeight +
-    parseFloat(style.marginTop) +
-    parseFloat(style.marginBottom);
+      parseFloat(style.marginTop) +
+      parseFloat(style.marginBottom);
   anydive.send(
     "resize",
     immersive ? 64 : height,
     settings,
     immersive ? "orb" : panel.dataset.mode,
     panel.dataset.callWidth ? Number(panel.dataset.callWidth) : undefined,
-    { min: minimumWidth(), preferred: barWidth },
+    {
+      min: settings ? 420 : minimumWidth(),
+      preferred: settings ? settingsWidth : barWidth,
+    },
   );
 }
 const barResizeObserver = new ResizeObserver(resizeBar);
@@ -737,6 +765,7 @@ async function applyCall(state) {
     $("callRename").hidden = true;
     // A resized video call must not leave the compact bar at video width.
     callWidth = 478;
+    callHeight = 0;
     animateCallPanel(false);
     stopCameraStream();
     resizeBar();
@@ -860,78 +889,69 @@ function resizeCall(width) {
 }
 $("callSmaller").onclick = () => resizeCall(callWidth - 100);
 $("callLarger").onclick = () => resizeCall(callWidth + 100);
-let callDrag;
-$("callResize").onpointerdown = (event) => {
-  if (event.button !== 0) return;
-  callDrag = {
-    id: event.pointerId,
-    x: event.screenX,
-    y: event.screenY,
-    width: window.innerWidth,
-  };
-  event.currentTarget.setPointerCapture(event.pointerId);
-  event.preventDefault();
-};
-$("callResize").onpointermove = (event) => {
-  if (callDrag?.id !== event.pointerId) return;
-  resizeCall(
-    callDrag.width +
-      Math.max(
-        event.screenX - callDrag.x,
-        ((event.screenY - callDrag.y) * 16) / 9,
-      ),
-  );
-};
-$("callResize").onpointerup = $("callResize").onpointercancel = () => {
-  callDrag = null;
-};
-$("callResize").onkeydown = (event) => {
-  if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key))
-    return;
-  event.preventDefault();
-  resizeCall(
-    callWidth + (["ArrowRight", "ArrowDown"].includes(event.key) ? 50 : -50),
-  );
-};
-// The normal bar can be widened too: a compact command bar still needs room
-// for the text field and every visible control. The panel stays centred on
-// its anchor, so each pixel of pointer travel grows the width by two.
-function setBarWidth(value) {
-  barWidth = Math.max(360, Math.min(900, Math.round(value || 0)));
+// Width/height preferences are isolated per mode. Settings must not leave a
+// compact bar at settings height, nor may a video resize change the text bar.
+function panelResizeMode() {
+  return !$("settings").hidden ? "settings" : callOn ? "call" : "bar";
+}
+function setPanelSize({ mode, width, height }) {
+  if (immersive || mode !== panelResizeMode()) return;
+  if (Number.isFinite(width)) {
+    const value = Math.max(
+      mode === "settings" ? 420 : mode === "call" ? 398 : 360,
+      Math.min(900, Math.round(width)),
+    );
+    if (mode === "settings") settingsWidth = value;
+    else if (mode === "call") {
+      callWidth = value;
+      panel.dataset.callWidth = String(value);
+    } else barWidth = value;
+  }
+  if (Number.isFinite(height)) {
+    const value = Math.max(
+      mode === "settings" ? 240 : mode === "call" ? 220 : 62,
+      Math.min(670, Math.round(height)),
+    );
+    if (mode === "settings") settingsHeight = value;
+    else if (mode === "call") callHeight = value;
+    else barHeight = value;
+  }
   resizeBar();
 }
-function persistBarWidth() {
-  if (!barWidth) return;
-  anydive.send("barWidth", barWidth);
+function persistPanelSize({ mode }) {
+  if (mode === "bar" && panelResizeMode() === mode && barWidth)
+    anydive.send("barWidth", barWidth);
 }
-let barDragSize;
-$("barResize").onpointerdown = (event) => {
-  if (event.button !== 0) return;
-  barDragSize = {
-    id: event.pointerId,
-    x: event.screenX,
-    width: window.innerWidth,
-  };
-  event.currentTarget.setPointerCapture(event.pointerId);
-  event.preventDefault();
-};
-$("barResize").onpointermove = (event) => {
-  if (barDragSize?.id !== event.pointerId) return;
-  setBarWidth(barDragSize.width + (event.screenX - barDragSize.x) * 2);
-};
-$("barResize").onpointerup = $("barResize").onpointercancel = () => {
-  if (!barDragSize) return;
-  barDragSize = null;
-  persistBarWidth();
-};
-$("barResize").onkeydown = (event) => {
-  if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
-  event.preventDefault();
-  setBarWidth(
-    (barWidth || window.innerWidth) + (event.key === "ArrowRight" ? 40 : -40),
-  );
-  persistBarWidth();
-};
+function resetPanelSize() {
+  const mode = panelResizeMode();
+  if (mode === "settings") settingsWidth = settingsHeight = 0;
+  else if (mode === "call") {
+    callHeight = 0;
+    callWidth = 478;
+    panel.dataset.callWidth = String(callWidth);
+  } else {
+    barWidth = barHeight = 0;
+    anydive.send("barWidth", 0);
+  }
+  resizeBar();
+}
+for (const [id, axes] of [
+  ["barResize", "xy"],
+  ["barResizeWidth", "x"],
+  ["barResizeHeight", "y"],
+  ["callResize", "xy"],
+])
+  WindowResize.bind($(id), {
+    axes,
+    size: () => ({
+      mode: panelResizeMode(),
+      width: window.innerWidth,
+      height: window.innerHeight,
+    }),
+    resize: setPanelSize,
+    end: persistPanelSize,
+    reset: resetPanelSize,
+  });
 function setImmersive(value, notify = true) {
   immersive = value === true && $("settings").hidden;
   if (notify) anydive.send("immersive", immersive);

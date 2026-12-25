@@ -1861,35 +1861,55 @@ html.inCall #callStage {
   color: white;
 }
 
-/* A thin strip along the bottom edge widens the compact bar without
-   covering any toolbar button. */
-#barResize {
-  position: absolute;
-  left: 14px;
-  right: 14px;
-  bottom: 0;
-  z-index: 9;
-  height: 6px;
+/* Resize grips belong to the native footprint, not the scrolling content.
+   Keep them available in calls and settings, even at the end of a long form. */
+.windowResize {
+  position: fixed;
+  z-index: 40;
   padding: 0;
   border-radius: 3px;
-  background: var(--blue);
-  opacity: 0;
-  cursor: ew-resize;
+  color: var(--blue);
   touch-action: none;
   -webkit-app-region: no-drag;
-  transition: opacity 120ms ease;
 }
-main:hover > #barResize,
-#barResize:focus-visible {
-  opacity: 0.2;
+#barResize {
+  right: 1px;
+  bottom: 1px;
+  width: 16px;
+  height: 16px;
+  font-size: 14px;
+  line-height: 16px;
+  opacity: 0.7;
+  cursor: nwse-resize;
 }
-#barResize:hover {
-  opacity: 0.55;
+#barResizeWidth {
+  right: 1px;
+  top: 24px;
+  bottom: 18px;
+  width: 6px;
+  cursor: ew-resize;
 }
-html.inCall #barResize,
-html.immersive #barResize,
-main:has(#settings:not([hidden])) > #barResize {
+#barResizeHeight {
+  left: 24px;
+  right: 18px;
+  bottom: 1px;
+  height: 7px;
+  cursor: ns-resize;
+}
+.windowResize:hover,
+.windowResize:focus-visible {
+  background: var(--line);
+  opacity: 1;
+}
+html.immersive .windowResize {
   display: none;
+}
+main[data-user-height="true"] {
+  height: calc(100vh - var(--panel-top) - var(--panel-bottom));
+  max-height: calc(100vh - var(--panel-top) - var(--panel-bottom));
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior-y: contain;
 }
 
 /* A call has one text composer above one toolbar, never duplicated toggles. */

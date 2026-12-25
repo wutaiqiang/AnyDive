@@ -153,6 +153,8 @@ npm run demo -- "scroll up by 4 notches"
 
 产品原则、Harness 总线、九条硬需求和待评审问题见 [AnyDive AUA 架构与交互总纲](docs/aua-architecture-principles_zh.md)；逐项需求的实现方式、验证和遗留项见 [需求与实现交付清单](docs/requirements-implementation-status_zh.md)。
 
+[窗口双向缩放修复](docs/window-resize_zh.md)：右边调宽、下边调高、右下角同时调整；双击恢复自动大小，设置/视频尺寸独立。
+
 本轮 Goal 证据约束、近似全双工、微信/邮件与英雄联盟/王者荣耀手册的实现和能力边界，见 [Goal、近似全双工与应用手册](docs/aua-handbook-harness_zh.md)。
 
 macOS [隔空控制初版](docs/game-motion-mode_zh.md)：单手本地位置 + VLM 离散姿态，支持选区、预览、校准，以及文字/主人语音的暂停、单键、移动和有界划动。未做 Mac 构建与真机验收，需重建 native dylib；不是自动玩游戏。开局前集中协商、整组确认并锁定规则，游玩中不主动追问；需改规则时明确暂停并调整；[完整设计](docs/air-control-roadmap_zh.md) 纳入多映射、持键/组合键、应用配置与恢复，区分实现/设计。初始化时读取一次设备时间/时区，仅作为明确标注的启动快照。

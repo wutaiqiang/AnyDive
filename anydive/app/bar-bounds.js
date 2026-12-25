@@ -21,11 +21,14 @@ class BarBounds {
                 : mode === "mac"
                   ? compact.width + 38
                   : compact.width;
-    // Settings and the orb own their size. Every other mode grows to fit the
-    // controls the renderer actually shows and the width the user dragged to.
+    // Settings have a separate preference; the orb always owns its footprint.
     let resolved;
     if (mode === "orb" && !settings) resolved = Math.min(area.width, 64);
-    else if (settings) resolved = Math.min(area.width, 480);
+    else if (settings)
+      resolved = Math.min(
+        area.width,
+        Math.max(420, Math.min(limits.max, width?.preferred || 480)),
+      );
     else {
       // A call has its own resize handle; the compact preferred width must
       // not leak into the video panel.
