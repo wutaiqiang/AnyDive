@@ -3,7 +3,7 @@ const path = require("node:path");
 // ScreenCaptureKit can capture the audio this computer is playing alongside
 // the screen. The audio-only native stream has separate ownership from the
 // screenshot stream, so camera/preview changes cannot silently terminate ASR.
-function bridge() {
+function bridge({ recording = false } = {}) {
   if (process.platform !== "darwin") return null;
   try {
     const lib = require("koffi").load(
@@ -16,16 +16,17 @@ function bridge() {
         return null;
       }
     };
+    const prefix = recording ? "anydive_record_audio" : "anydive_audio";
     return {
-      start: lib.func("void anydive_audio_start(uint32_t)"),
-      stop: lib.func("void anydive_audio_stop(void)"),
-      read: lib.func("int anydive_audio_read(uint32_t, double, void *, int)"),
+      start: lib.func(`void ${prefix}_start(uint32_t)`),
+      stop: lib.func(`void ${prefix}_stop(void)`),
+      read: lib.func(`int ${prefix}_read(uint32_t, double, void *, int)`),
       time: lib.func("double anydive_time(void)"),
-      calls: optional("int anydive_audio_calls(void)"),
-      samples: optional("int anydive_audio_frames(void)"),
-      failed: optional("int anydive_audio_failed(void)"),
-      stage: optional("int anydive_audio_stage(void)"),
-      code: optional("int anydive_audio_error_code(void)"),
+      calls: optional(`int ${prefix}_calls(void)`),
+      samples: optional(`int ${prefix}_frames(void)`),
+      failed: optional(`int ${prefix}_failed(void)`),
+      stage: optional(`int ${prefix}_stage(void)`),
+      code: optional(`int ${prefix}_error_code(void)`),
     };
   } catch {
     return null;

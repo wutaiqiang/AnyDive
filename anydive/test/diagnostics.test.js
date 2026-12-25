@@ -746,3 +746,28 @@ test("system audio native stage/code and recognition progress survive sanitizati
   assert.equal(report.records[1].captionChars, 16);
   assert.doesNotMatch(JSON.stringify(report), /private/);
 });
+
+test("recording lifecycle reports retain state but never video paths", (t) => {
+  const d = fixture(t);
+  d.record("case-recording", {
+    recordingState: "saved",
+    recording: false,
+    file: "PRIVATE_VIDEO_PATH",
+  });
+  d.record("quit-request", {
+    state: "started",
+    quitSource: "toolbar",
+    recording: true,
+  });
+  d.record("ui", {
+    state: "collapsed",
+    immersive: true,
+    visible: true,
+    recording: true,
+  });
+  const rows = JSON.parse(gunzipSync(sanitizeBundle(d.bundle()))).records;
+  assert.equal(rows[0].recordingState, "saved");
+  assert.equal(rows[1].quitSource, "toolbar");
+  assert.equal(rows[2].immersive, true);
+  assert.doesNotMatch(JSON.stringify(rows), /PRIVATE/);
+});

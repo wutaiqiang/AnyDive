@@ -68,6 +68,7 @@ applyEnvironment(process.env);
 useExistingStorage(app);
 const { buildInfo } = require("./build-info");
 let caseRecording;
+let caseRecordingAudio;
 const caseRecordingClosed = new Set();
 function caseCaptureVisible() {
   return !!caseRecording?.active;
@@ -78,6 +79,7 @@ function refreshCaseCaptureProtection() {
   screenInk?.refreshCaptureProtection?.();
   gameOverlay?.refreshCaptureProtection?.();
   if (!caseRecording?.active) {
+    caseRecordingAudio?.stop();
     for (const done of caseRecordingClosed) done();
     caseRecordingClosed.clear();
   }
@@ -96,6 +98,12 @@ function internalRecorder(event) {
     revision: buildInfo.revision,
     changed: (value) => {
       refreshCaseCaptureProtection();
+      diagnose("case-recording", {
+        recordingState: value.state,
+        recording: !!caseRecording?.active,
+        count: value.bytes,
+        durationMs: value.startedAt ? Date.now() - value.startedAt : undefined,
+      });
       if (value.state === "limit") ui("caseRecordingStop");
     },
   }));
@@ -107,10 +115,27 @@ ipcMain.handle("caseRecording", async (event, request = {}) => {
       const display = screen.getDisplayNearestPoint(
         screen.getCursorScreenPoint(),
       );
-      return await recorder.start({
+      const result = await recorder.start({
         mime: request.mime,
         displayId: display.id,
       });
+      return {
+        ...result,
+        nativeAudio: true,
+        captureWidth: Math.round(display.bounds.width * display.scaleFactor),
+        captureHeight: Math.round(display.bounds.height * display.scaleFactor),
+      };
+    }
+    if (request.action === "audioStart") {
+      const active = recorder.current(request.id);
+      caseRecordingAudio ??=
+        new (require("./case-recording-audio").CaseRecordingAudio)();
+      return caseRecordingAudio.start(active.id, active.displayId);
+    }
+    if (request.action === "audioRead") {
+      recorder.current(request.id);
+      if (!caseRecordingAudio) throw Error("Recording audio is not started.");
+      return caseRecordingAudio.read(request.id);
     }
     if (request.action === "finish")
       return await recorder.finish(request.id, request.sequence, request);
@@ -4670,7 +4695,7 @@ function updateTrayMenu() {
         : []),
       { label: tr("Stop"), click: () => stop() },
       { type: "separator" },
-      { label: tr("Quit AnyDive"), click: () => app.quit() },
+      { label: tr("Quit AnyDive"), click: () => requestQuit("tray") },
     ]),
   );
 }
@@ -7061,8 +7086,8 @@ ipcMain.on("quit", (event) => {
     event?.senderFrame !== bar.webContents.mainFrame
   )
     return;
-  // Use the same bounded history flush and cleanup as the tray Quit command.
-  app.quit();
+  // Recording confirmation and bounded flush are shared with tray/system Quit.
+  requestQuit("toolbar");
 });
 ipcMain.on("audio", (event, bytes) => {
   if (
@@ -8787,7 +8812,15 @@ else
         layout,
         area: (bounds) => screen.getDisplayMatching(bounds).workArea,
         cursor: () => screen.getCursorScreenPoint(),
-        notify: (value) => ui("immersive", value),
+        notify: (value) => {
+          ui("immersive", value);
+          diagnose("ui", {
+            state: value ? "collapsed" : "expanded",
+            immersive: value,
+            visible: bar.isVisible(),
+            recording: !!caseRecording?.active,
+          });
+        },
         release: () => {
           void release();
         },
@@ -8901,36 +8934,81 @@ else
     screen.on("display-added", refreshDisplay);
     screen.on("display-removed", refreshDisplay);
     bar.once("ready-to-show", show);
+    for (const event of ["show", "hide"])
+      bar.on(event, () =>
+        diagnose("ui", {
+          state: event === "show" ? "shown" : "hidden",
+          immersive: presentation?.immersive === true,
+          recording: !!caseRecording?.active,
+        }),
+      );
     bar.on("closed", () => {
+      quitSource = "window-closed";
       cleanup();
       app.quit();
     });
   });
 let savingHistory = false;
-let savingCaseRecording = false;
-app.on("before-quit", (event) => {
-  closeGame("closed");
-  if (caseRecording?.active && !savingCaseRecording) {
-    event.preventDefault();
-    savingCaseRecording = true;
+let quitSource = "system";
+function requestQuit(source) {
+  quitSource = source;
+  app.quit();
+}
+const recordingQuit = new (require("./recording-quit").RecordingQuitGate)({
+  active: () => !!caseRecording?.active,
+  confirm: async () => {
+    const options = {
+      type: "question",
+      message: "正在录制 case，要停止录制并退出 AnyDive 吗？",
+      detail: "退出前会尝试保存视频。选择继续录制，不会关闭悬浮球或语音。",
+      buttons: ["继续录制", "停止录制并退出"],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    };
+    const result = await (bar && !bar.isDestroyed()
+      ? dialog.showMessageBox(bar, options)
+      : dialog.showMessageBox(options));
+    return result.response === 1;
+  },
+  stop: async () => {
     let done;
     const closed = new Promise((resolve) => {
       done = resolve;
       caseRecordingClosed.add(resolve);
     });
-    ui("caseRecordingStop");
-    void Promise.race([closed, delay(10000)])
-      .then(async () => {
-        caseRecordingClosed.delete(done);
-        if (caseRecording?.active)
-          await Promise.race([
-            caseRecording.abort(caseRecording.active.id).catch(() => {}),
-            delay(1500),
-          ]);
-      })
-      .finally(() => app.quit());
-    return;
-  }
+    try {
+      ui("caseRecordingStop");
+      await Promise.race([closed, delay(10000)]);
+      if (caseRecording?.active) {
+        diagnose("case-recording", {
+          recordingState: "timeout",
+          recording: true,
+        });
+        await Promise.race([
+          caseRecording.abort(caseRecording.active.id).catch(() => {}),
+          delay(1500),
+        ]);
+      }
+      if (caseRecording?.active || caseRecording?.result?.state !== "saved")
+        throw Error(
+          "Recording was not finalized; keep the app open for recovery.",
+        );
+    } finally {
+      caseRecordingClosed.delete(done);
+    }
+  },
+  quit: () => app.quit(),
+  report: (state) =>
+    diagnose("quit-request", {
+      state,
+      quitSource,
+      recording: !!caseRecording?.active,
+    }),
+});
+app.on("before-quit", (event) => {
+  if (recordingQuit.handle(event)) return;
+  closeGame("closed");
   if (savingHistory) return;
   const flushHistory = journal?.durable && journal.rows.length;
   if (!flushHistory && !conversation?.settings.restore) return;
@@ -8948,7 +9026,7 @@ app.on("before-quit", (event) => {
   ]).finally(() => app.quit());
 });
 app.on("will-quit", () => {
-  diagnose("quit");
+  diagnose("quit", { quitSource, recording: !!caseRecording?.active });
   diagnosticUpload?.dispose();
   cleanup();
   globalShortcut.unregisterAll();

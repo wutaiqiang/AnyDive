@@ -6,6 +6,28 @@ class VoicePlayback {
     this.report = report;
     this.microphone = microphone;
     this.latest = 0;
+    this.outputListeners = new Set();
+  }
+  // A recording observes the SAME post-gain samples as playback. It neither
+  // re-synthesizes text nor owns/stops the playback context or its tracks.
+  subscribeOutput(listener) {
+    this.outputListeners.add(listener);
+    try {
+      listener(this.output?.stream || null);
+    } catch (error) {
+      this.outputListeners.delete(listener);
+      throw error;
+    }
+    return () => this.outputListeners.delete(listener);
+  }
+  publishOutput(stream) {
+    for (const listener of this.outputListeners) {
+      try {
+        listener(stream);
+      } catch {
+        /* A recorder cannot break speech. */
+      }
+    }
   }
   async open() {
     if (this.opening) return this.opening;
@@ -25,6 +47,7 @@ class VoicePlayback {
     audio.autoplay = true;
     audio.muted = true;
     this.output = output;
+    this.publishOutput(output.stream);
     let connectionFailed = false;
     for (const [from, to] of [
       [sender, receiver],
@@ -197,7 +220,9 @@ class VoicePlayback {
     }
     this.audio?.pause();
     if (this.audio) this.audio.srcObject = null;
+    this.publishOutput(null);
     this.output?.stream.getTracks().forEach((t) => t.stop());
+    this.output = null;
     void this.context?.close().catch(() => {});
     this.opening = null;
     this.context = this.gain = this.audio = null;

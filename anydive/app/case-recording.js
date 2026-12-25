@@ -3,9 +3,14 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
-const MAX_BYTES = 1024 ** 3;
+const MAX_BYTES = 4 * 1024 ** 3;
 const MAX_CHUNK = 16 * 1024 ** 2;
 const MAX_DURATION_MS = 15 * 60 * 1000;
+function bounded(value, max) {
+  return Number.isFinite(value) && value >= 0 && value <= max
+    ? Math.round(value)
+    : 0;
+}
 function extension(mime) {
   if (typeof mime !== "string" || mime.length > 150)
     throw Error("Invalid recording format.");
@@ -172,7 +177,7 @@ class CaseRecording {
     await fs.rename(s.partial, output);
     // The manifest is local, content-free, and never sent to diagnostic upload.
     const meta = {
-      schema: 1,
+      schema: 2,
       revision: this.revision,
       mime: s.mime,
       displayId: s.displayId,
@@ -184,6 +189,18 @@ class CaseRecording {
       bytes: s.bytes,
       systemAudio: details.systemAudio === true,
       microphone: details.microphone === true,
+      assistantAudio: details.assistantAudio === true,
+      systemSignal: details.systemSignal === true,
+      systemAudioState: ["waiting", "capturing", "missing"].includes(
+        details.systemAudioState,
+      )
+        ? details.systemAudioState
+        : "missing",
+      width: bounded(details.width, 8192),
+      height: bounded(details.height, 8192),
+      frameRate: bounded(details.frameRate, 120),
+      videoBitsPerSecond: bounded(details.videoBitsPerSecond, 100_000_000),
+      audioDropped: bounded(details.audioDropped, 1_000_000),
     };
     await fs
       .writeFile(output + ".json", JSON.stringify(meta, null, 2), {

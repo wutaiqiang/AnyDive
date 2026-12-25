@@ -191,3 +191,72 @@ test("late encoder errors from a completed run cannot stop the next recording", 
   assert.equal(f.recorder.phase, "recording");
   await f.recorder.stop();
 });
+
+test("Retina capture is not clamped to 1080p and portrait displays keep aspect ratio", () => {
+  const { captureSize, videoBitrate } = require("../app/case-recorder");
+  assert.deepEqual(captureSize(3024, 1964), { width: 3024, height: 1964 });
+  assert.deepEqual(captureSize(5120, 2880), { width: 3840, height: 2160 });
+  assert.deepEqual(captureSize(2880, 5120), { width: 2160, height: 3840 });
+  assert.equal(videoBitrate(1920, 1080), 12_000_000);
+  assert(videoBitrate(3840, 2160) > 29_000_000);
+});
+test("assistant tap joins and leaves the recording without stopping playback tracks", async () => {
+  let listener,
+    removed = 0;
+  const f = fixture({
+    override: {
+      subscribeAssistant(fn) {
+        listener = fn;
+        fn(null);
+        return () => removed++;
+      },
+    },
+  });
+  await f.recorder.start();
+  const borrowed = f.track("audio");
+  listener(new f.Stream([borrowed]));
+  assert(f.recorder.run.assistantSource);
+  assert.equal(f.states.at(-1).assistantAudio, true);
+  listener(null);
+  assert.equal(f.recorder.run.assistantSource, null);
+  await f.recorder.stop();
+  assert.equal(removed, 1);
+  assert.equal(borrowed.readyState, "live");
+  assert.equal(f.calls.at(-1)[1].assistantAudio, true);
+});
+test("native system audio failure does not discard Andy or microphone and polls are generation fenced", async () => {
+  const f = fixture({
+    override: {
+      subscribeAssistant(fn) {
+        fn(null);
+        return () => {};
+      },
+    },
+  });
+  const invoke = f.recorder.invoke;
+  f.recorder.invoke = async (name, args) => {
+    if (args.action === "start")
+      return {
+        ...(await invoke(name, args)),
+        nativeAudio: true,
+        captureWidth: 3024,
+        captureHeight: 1964,
+      };
+    if (args.action === "audioStart") return { state: "missing" };
+    if (args.action === "audioRead") return { state: "missing", packets: [] };
+    return invoke(name, args);
+  };
+  let constraints;
+  const display = f.recorder.mediaDevices.getDisplayMedia;
+  f.recorder.mediaDevices.getDisplayMedia = async (value) => {
+    constraints = value;
+    return display();
+  };
+  await f.recorder.start();
+  assert.equal(constraints.audio, false);
+  assert.equal(constraints.video.width.max, 3024);
+  assert.equal(f.recorder.run.audio.systemAudio, false);
+  assert.equal(f.recorder.run.audio.assistantAudio, true);
+  await f.recorder.stop();
+  assert.equal(f.calls.at(-1)[1].systemAudioState, "missing");
+});

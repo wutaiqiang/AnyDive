@@ -5,7 +5,7 @@
 })(globalThis, function () {
   function mimeType(MediaRecorder) {
     for (const type of [
-      "video/mp4;codecs=avc1.42001E,mp4a.40.2",
+      "video/mp4;codecs=avc1.420033,mp4a.40.2",
       "video/webm;codecs=vp9,opus",
       "video/webm;codecs=vp8,opus",
       "video/webm",
@@ -21,6 +21,7 @@
       AudioContext,
       MediaStream,
       state = () => {},
+      subscribeAssistant,
     }) {
       Object.assign(this, {
         invoke,
@@ -29,6 +30,7 @@
         AudioContext,
         MediaStream,
         state,
+        subscribeAssistant,
       });
       this.phase = "idle";
     }
@@ -36,6 +38,7 @@
       this.state({
         phase: this.phase,
         ...this.run?.audio,
+        ...this.run?.quality,
         startedAt: this.run?.started,
         mime: this.run?.mime,
         ...extra,
@@ -62,26 +65,23 @@
         if (run.cancelled) throw Error("Recording cancelled.");
         // macOS/Electron may supply an already-ended loopback track. Never
         // equate the existence of a track with working system audio.
+        const capture = captureSize(handle.captureWidth, handle.captureHeight);
+        const videoConstraints = {
+          frameRate: { ideal: 30, max: 30 },
+          width: { ideal: capture.width, max: capture.width },
+          height: { ideal: capture.height, max: capture.height },
+          cursor: "always",
+        };
         let screen;
         try {
           screen = await this.mediaDevices.getDisplayMedia({
-            video: {
-              frameRate: 30,
-              width: { max: 1920 },
-              height: { max: 1080 },
-              cursor: "always",
-            },
-            audio: true,
+            video: videoConstraints,
+            audio: handle.nativeAudio !== true,
           });
         } catch {
           if (run.cancelled) throw Error("Recording cancelled.");
           screen = await this.mediaDevices.getDisplayMedia({
-            video: {
-              frameRate: 30,
-              width: { max: 1920 },
-              height: { max: 1080 },
-              cursor: "always",
-            },
+            video: videoConstraints,
             audio: false,
           });
         }
@@ -104,9 +104,14 @@
         }
         if (mic) run.tracks.push(...mic.getTracks());
         if (run.cancelled) throw Error("Recording cancelled.");
-        const system = screen
-          .getAudioTracks()
-          .filter((track) => track.readyState === "live");
+        // Native recording excludes our app; mixing it with the dedicated
+        // Andy tap cannot record narration twice. Never add Electron loopback
+        // as well as native PCM.
+        const system = handle.nativeAudio
+          ? []
+          : screen
+              .getAudioTracks()
+              .filter((track) => track.readyState === "live");
         const microphone =
           mic
             ?.getAudioTracks()
@@ -114,12 +119,19 @@
         run.audio = {
           systemAudio: system.length > 0,
           microphone: microphone.length > 0,
+          assistantAudio: false,
+          systemSignal: false,
+          systemAudioState: handle.nativeAudio
+            ? "waiting"
+            : system.length
+              ? "capturing"
+              : "missing",
         };
         const audioTracks = [...system, ...microphone];
         const tracks = [video];
-        if (audioTracks.length) {
+        {
           const context = (run.context = new this.AudioContext());
-          const mix = context.createMediaStreamDestination();
+          const mix = (run.mix = context.createMediaStreamDestination());
           run.sources = audioTracks.map((track) => {
             const source = context.createMediaStreamSource(
               new this.MediaStream([track]),
@@ -127,16 +139,62 @@
             source.connect(mix);
             return source;
           });
+          if (this.subscribeAssistant) {
+            run.unsubscribeAssistant = this.subscribeAssistant((stream) => {
+              if (run.released) return;
+              run.assistantSource?.disconnect();
+              run.assistantSource = null;
+              if (stream) {
+                try {
+                  run.assistantSource = context.createMediaStreamSource(stream);
+                  run.assistantSource.connect(mix);
+                  run.audio.assistantAudio = true;
+                } catch {
+                  run.audio.assistantAudio = false;
+                  this.report();
+                }
+              }
+            });
+            // A tap is installed even before the first reply. No microphone
+            // or loudspeaker loopback is required to record Andy.
+            run.audio.assistantAudio = true;
+          }
           await context.resume();
           tracks.push(...mix.stream.getAudioTracks());
         }
         if (run.cancelled) throw Error("Recording cancelled.");
         if (video.readyState === "ended")
           throw Error("Screen sharing ended before recording began.");
+        const settings = video.getSettings?.() || {};
+        run.quality = {
+          width: settings.width || 0,
+          height: settings.height || 0,
+          frameRate: settings.frameRate || 0,
+          videoBitsPerSecond: videoBitrate(
+            settings.width || capture.width,
+            settings.height || capture.height,
+          ),
+        };
         const recorder = (run.recorder = new this.MediaRecorder(
           new this.MediaStream(tracks),
-          { mimeType: run.mime, videoBitsPerSecond: 6_000_000 },
+          {
+            mimeType: run.mime,
+            videoBitsPerSecond: run.quality.videoBitsPerSecond,
+            audioBitsPerSecond: 192000,
+          },
         ));
+        if (handle.nativeAudio) {
+          try {
+            const status = await this.invoke("caseRecording", {
+              action: "audioStart",
+              id: run.id,
+            });
+            run.audio.systemAudioState = status.state;
+          } catch {
+            run.audio.systemAudioState = "missing";
+          }
+          if (run.cancelled) throw Error("Recording cancelled.");
+        }
         run.stopped = new Promise((resolve) => {
           run.resolveStopped = resolve;
         });
@@ -186,6 +244,7 @@
           };
         recorder.start(1000);
         run.started = Date.now();
+        if (handle.nativeAudio) void this.pollNativeAudio(run);
         run.timer = setTimeout(
           () => void this.stop(),
           handle.maxDurationMs || 900000,
@@ -195,6 +254,81 @@
       } catch (error) {
         await this.fail(run, error);
       }
+    }
+    async pollNativeAudio(run) {
+      if (this.run !== run || run.released || run.cancelled) return;
+      try {
+        const result = await this.invoke("caseRecording", {
+          action: "audioRead",
+          id: run.id,
+        });
+        if (this.run !== run || run.released || run.cancelled) return;
+        run.audio.systemAudio = result.state === "capturing";
+        run.audio.systemAudioState = result.state;
+        run.audio.systemSignal ||= result.signal === true;
+        run.audio.audioDropped = result.dropped || 0;
+        // Schedule a bounded live tail. Backlogged packets are dropped, never
+        // replayed seconds late over newer video after a UI stall.
+        const packets = [];
+        let remaining = 5760; // At most 240 ms, even after a renderer stall.
+        for (const packet of (result.packets || []).slice().reverse()) {
+          if (
+            !(packet.pcm instanceof Int16Array) ||
+            !Number.isFinite(packet.start)
+          )
+            continue;
+          const count = Math.min(remaining, packet.pcm.length, 4800);
+          if (!count) break;
+          const offset = packet.pcm.length - count;
+          packets.unshift({
+            start: packet.start + offset / 24,
+            pcm: packet.pcm.slice(offset),
+          });
+          remaining -= count;
+        }
+        for (const packet of packets) this.nativePacket(run, packet);
+        if (result.state !== run.lastAudioState) {
+          run.lastAudioState = result.state;
+          this.report();
+        }
+      } catch {
+        if (run.released) return;
+        run.audio.systemAudio = false;
+        run.audio.systemAudioState = "missing";
+        this.report();
+      }
+      if (!run.released && !run.cancelled)
+        run.audioTimer = setTimeout(() => void this.pollNativeAudio(run), 40);
+    }
+    nativePacket(run, { start, pcm } = {}) {
+      if (
+        !Number.isFinite(start) ||
+        !(pcm instanceof Int16Array) ||
+        !pcm.length ||
+        pcm.length > 4800
+      )
+        return;
+      const context = run.context,
+        now = context.currentTime;
+      if (
+        !Number.isFinite(run.audioOrigin) ||
+        Math.abs(run.audioOrigin + start / 1000 - now) > 0.3
+      )
+        run.audioOrigin = now + 0.06 - start / 1000;
+      const when = Math.max(now, run.audioOrigin + start / 1000);
+      const buffer = context.createBuffer(1, pcm.length, 24000);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < pcm.length; i++) data[i] = pcm[i] / 32768;
+      const source = context.createBufferSource();
+      source.buffer = buffer;
+      source.connect(run.mix);
+      run.pcmSources ??= new Set();
+      run.pcmSources.add(source);
+      source.onended = () => {
+        run.pcmSources.delete(source);
+        source.disconnect();
+      };
+      source.start(when);
     }
     stop() {
       const run = this.run;
@@ -236,6 +370,7 @@
             sequence: run.sequence,
             durationMs: Math.max(0, (run.ended || Date.now()) - run.started),
             ...run.audio,
+            ...run.quality,
           });
           this.phase = "saved";
           this.report({ ...result, ...run.audio });
@@ -251,6 +386,16 @@
       if (run.released) return;
       run.released = true;
       clearTimeout(run.timer);
+      clearTimeout(run.audioTimer);
+      run.unsubscribeAssistant?.();
+      run.assistantSource?.disconnect();
+      for (const source of run.pcmSources || []) {
+        source.onended = null;
+        try {
+          source.stop();
+        } catch {}
+        source.disconnect();
+      }
       if (run.recorder) {
         run.recorder.ondataavailable =
           run.recorder.onerror =
@@ -285,5 +430,25 @@
       this.report({ error: error?.message || "Recording failed.", partial });
     }
   }
-  return { Recorder, mimeType };
+  function captureSize(width = 3840, height = 2160) {
+    if (!(width > 0 && height > 0)) {
+      width = 3840;
+      height = 2160;
+    }
+    const scale = Math.min(
+      1,
+      3840 / Math.max(width, height),
+      2160 / Math.min(width, height),
+    );
+    return {
+      width: Math.max(2, Math.floor((width * scale) / 2) * 2),
+      height: Math.max(2, Math.floor((height * scale) / 2) * 2),
+    };
+  }
+  function videoBitrate(width, height) {
+    return Math.round(
+      Math.max(12_000_000, Math.min(32_000_000, width * height * 30 * 0.12)),
+    );
+  }
+  return { Recorder, mimeType, captureSize, videoBitrate };
 });

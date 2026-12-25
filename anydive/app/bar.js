@@ -47,7 +47,14 @@ function caseRecordingState(value) {
   $("caseRecord").disabled = ["stopping", "saving"].includes(value.phase);
   clearInterval(caseRecordTimer);
   const warning =
-    value.systemAudio === false ? " · 未捕获系统声，请检查系统音频权限" : "";
+    value.systemAudioState === "waiting"
+      ? " · 系统声等待信号"
+      : value.systemAudio === false
+        ? " · 未捕获系统声，请检查系统音频权限或原生组件"
+        : "";
+  const quality =
+    value.width && value.height ? ` · ${value.width}×${value.height}` : "";
+  const assistant = value.assistantAudio === true ? " · Andy 音轨已接入" : "";
   const microphone = value.microphone === false ? " · 未捕获麦克风" : "";
   const render = () => {
     const seconds = Math.max(
@@ -56,9 +63,9 @@ function caseRecordingState(value) {
     );
     $("caseRecordState").textContent =
       value.phase === "recording"
-        ? `录制中 ${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}${warning}${microphone}`
+        ? `录制中 ${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}${quality}${assistant}${warning}${microphone}`
         : value.phase === "saved"
-          ? `已保存 ${value.mime?.includes("mp4") ? "MP4" : "WebM"} · ${value.file}${warning}${microphone}`
+          ? `已保存 ${value.mime?.includes("mp4") ? "MP4" : "WebM"} · ${value.file}${quality}${assistant}${warning}${microphone}`
           : value.error ||
             {
               preparing: "准备屏幕与音频权限…",
@@ -80,6 +87,7 @@ function demoRecorder() {
     AudioContext,
     MediaStream,
     state: caseRecordingState,
+    subscribeAssistant: (listener) => voicePlayback.subscribeOutput(listener),
   }));
 }
 $("caseRecord").onclick = () => {

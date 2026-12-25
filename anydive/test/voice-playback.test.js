@@ -75,3 +75,28 @@ test("volume updates affect only the current playing generation, never revive st
   await p.receive({ id: 2, volume: 1 });
   assert.equal(p.gain.gain.value, 0);
 });
+
+test("recording subscribers follow output reopen and detach without taking playback ownership", () => {
+  const p = new VoicePlayback(
+      () => {},
+      () => null,
+    ),
+    events = [];
+  const unsubscribe = p.subscribeOutput((stream) => events.push(stream));
+  const a = { id: 1 },
+    b = { id: 2 };
+  p.publishOutput(a);
+  p.publishOutput(null);
+  p.publishOutput(b);
+  unsubscribe();
+  p.publishOutput(null);
+  assert.deepEqual(events, [null, a, null, b]);
+  assert.throws(
+    () =>
+      p.subscribeOutput(() => {
+        throw Error("recorder gone");
+      }),
+    /recorder gone/,
+  );
+  assert.equal(p.outputListeners.size, 0);
+});

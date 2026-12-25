@@ -6,6 +6,16 @@ const { normalizeBuild } = require("./build-info");
 const { safeCode, safeRequestId } = require("./model-error");
 
 const enums = {
+  quitSource: ["toolbar", "tray", "system", "window-closed"],
+  recordingState: [
+    "preparing",
+    "recording",
+    "saving",
+    "saved",
+    "failed",
+    "limit",
+    "timeout",
+  ],
   replyKind: ["answer", "result"],
   mode: ["action", "answer"],
   endpointFamily: [
@@ -150,6 +160,8 @@ const enums = {
     "audio",
     "shown",
     "hidden",
+    "collapsed",
+    "expanded",
     "parked",
     "restored",
     "camera-denied",
@@ -457,6 +469,8 @@ const events = new Set([
   "game-mode",
   "start",
   "quit",
+  "quit-request",
+  "case-recording",
   "error",
   "permissions",
   "settings",
@@ -594,6 +608,9 @@ function fields(value = {}, event = "") {
     "available",
     "busy",
     "configured",
+    "recording",
+    "immersive",
+    "visible",
     "echoControlled",
     "interrupted",
     "preview",

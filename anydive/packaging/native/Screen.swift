@@ -9,6 +9,8 @@ private var current: Capture?
 // Audio has its own lifetime: stopping a screenshot/camera lane must not stop
 // media ASR. No screen output is registered on this stream.
 private var currentAudio: Capture?
+// Internal recording owns a third stream; changing ASR/call mode cannot stop it.
+private var currentRecordingAudio: Capture?
 private let context = CIContext(options: [.cacheIntermediates: false])
 private let audioRate = 24000.0
 private let audioFramesPerMs = audioRate / 1000.0
@@ -33,11 +35,13 @@ private final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     var failureCode: Int32 = 0
     var stage: Int32 = 0 // 1 content, 2 display, 3 outputs/start, 4 running, 5 delegate
     let audioOnly: Bool
+    let recordingAudio: Bool
     // Only inspect while holding lock.
-    var isCurrent: Bool { audioOnly ? currentAudio === self : current === self }
-    init(_ display: UInt32, audioOnly: Bool = false) {
+    var isCurrent: Bool { recordingAudio ? currentRecordingAudio === self : (audioOnly ? currentAudio === self : current === self) }
+    init(_ display: UInt32, audioOnly: Bool = false, recordingAudio: Bool = false) {
         id = display
         self.audioOnly = audioOnly
+        self.recordingAudio = recordingAudio
     }
     func start() async {
         do {
@@ -49,7 +53,15 @@ private final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
                 locked { failed = true; failureCode = -4 }
                 return
             }
-            let own = content.applications.filter { $0.processID == getpid() }
+            let bundleID = Bundle.main.bundleIdentifier
+            let own = content.applications.filter {
+                if $0.processID == getpid() { return true }
+                // Electron playback lives in a helper process. Exclude our
+                // application family as well as the main PID for recording.
+                guard recordingAudio, let bundleID = bundleID else { return false }
+                return $0.bundleIdentifier == bundleID ||
+                    $0.bundleIdentifier.lowercased().hasPrefix(bundleID.lowercased() + ".helper")
+            }
             let filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
             let cfg = SCStreamConfiguration()
             let mode = CGDisplayCopyDisplayMode(id)
@@ -227,6 +239,32 @@ public func stopAudio() {
     if let stream = previous { Task { try? await stream.stopCapture() } }
 }
 
+// The recording stream excludes this application. Andy is mixed separately
+// from its real post-duck playback stream, avoiding loopback double narration.
+@_cdecl("anydive_record_audio_start")
+public func startRecordingAudio(_ display: UInt32) {
+    stopRecordingAudio()
+    let next = Capture(display, audioOnly: true, recordingAudio: true)
+    locked { currentRecordingAudio = next }
+    Task { await next.start() }
+}
+@_cdecl("anydive_record_audio_stop")
+public func stopRecordingAudio() {
+    let previous = locked { () -> SCStream? in
+        defer { currentRecordingAudio = nil }
+        return currentRecordingAudio?.stream
+    }
+    if let stream = previous { Task { try? await stream.stopCapture() } }
+}
+@_cdecl("anydive_record_audio_failed")
+public func recordingAudioFailed() -> Int32 {
+    locked { currentRecordingAudio == nil ? -1 : (currentRecordingAudio!.failed ? 1 : 0) }
+}
+@_cdecl("anydive_record_audio_stage")
+public func recordingAudioStage() -> Int32 { locked { currentRecordingAudio?.stage ?? 0 } }
+@_cdecl("anydive_record_audio_error_code")
+public func recordingAudioErrorCode() -> Int32 { locked { currentRecordingAudio?.failureCode ?? 0 } }
+
 @_cdecl("anydive_time")
 public func clockTime() -> Double { now() }
 
@@ -318,11 +356,18 @@ private func readImage(_ id: UInt32, _ after: Double, _ x: Int32, _ y: Int32, _ 
 // clock as `anydive_time`; PCM follows at offset 16.
 @_cdecl("anydive_audio_read")
 public func readAudio(_ id: UInt32, _ after: Double, _ out: UnsafeMutableRawPointer, _ capacity: Int32) -> Int32 {
+    readAudioSource(id, after, out, capacity, recording: false)
+}
+@_cdecl("anydive_record_audio_read")
+public func readRecordingAudio(_ id: UInt32, _ after: Double, _ out: UnsafeMutableRawPointer, _ capacity: Int32) -> Int32 {
+    readAudioSource(id, after, out, capacity, recording: true)
+}
+private func readAudioSource(_ id: UInt32, _ after: Double, _ out: UnsafeMutableRawPointer, _ capacity: Int32, recording: Bool) -> Int32 {
     let deadline = now() + 80
     while true {
         let written: Int32 = autoreleasepool {
             locked { () -> Int32 in
-                guard let c = currentAudio else { return -3 }
+                guard let c = recording ? currentRecordingAudio : currentAudio else { return -3 }
                 guard c.id == id else { return -4 }
                 guard !c.failed else { return -1 }
                 guard !c.audio.isEmpty else { return 0 }
