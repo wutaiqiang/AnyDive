@@ -7,6 +7,86 @@
 const reasoning = require("./pilot/reasoning");
 const { readMessage } = require("./chat-stream");
 const { describeNetworkError } = require("./network");
+const observation = require("./runtime-diagnostics");
+const { responseErrorFields, safeRequestId } = require("./model-error");
+const requests = new WeakMap();
+let requestSequence = 0;
+const requestState = (error, signal) =>
+  error?.name === "TimeoutError" || signal?.reason?.name === "TimeoutError"
+    ? "failed"
+    : error?.name === "AbortError" || signal?.aborted
+      ? "cancelled"
+      : "failed";
+function finishRequest(response, error) {
+  requests
+    .get(response)
+    ?.report(
+      error ? requestState(error) : "completed",
+      error ? require("./diagnostics").errorFields(error) : {},
+    );
+  requests.delete(response);
+}
+function requestSummary(url, body, profile) {
+  let endpointFamily = "other";
+  try {
+    const host = new URL(url).hostname;
+    if (host === "dashscope.aliyuncs.com") endpointFamily = "qwen-beijing";
+    else if (
+      [
+        "dashscope-intl.aliyuncs.com",
+        "dashscope-us.aliyuncs.com",
+        "maas.qwencloudapi.com",
+      ].includes(host)
+    )
+      endpointFamily = "qwen-overseas";
+    else if (host === "api.deepseek.com") endpointFamily = "deepseek";
+    else if (host === "api.openai.com") endpointFamily = "openai";
+  } catch {}
+  let imageCount = 0;
+  for (const message of Array.isArray(body?.messages) ? body.messages : []) {
+    if (!Array.isArray(message?.content)) continue;
+    imageCount += message.content.filter(
+      (p) => p?.type === "image_url" || p?.type === "input_image",
+    ).length;
+  }
+  return {
+    endpointFamily,
+    modelName: body?.model,
+    requestProfile: profile,
+    streamed: body?.stream === true,
+    messageCount: body?.messages?.length,
+    imageCount,
+    toolCount: body?.tools?.length || 0,
+    maxTokens: body?.max_tokens ?? body?.max_completion_tokens,
+    thinking:
+      body?.enable_thinking ??
+      (body?.thinking?.type ? body.thinking.type === "enabled" : undefined),
+    reasoningMode: body?.reasoning_effort,
+    responseFormat: body?.response_format?.type,
+    includeUsage: body?.stream_options?.include_usage === true,
+  };
+}
+function beginRequest(url, body, profile, started) {
+  if (!observation.enabled()) return null;
+  const base = {
+    traceId: ++requestSequence,
+    stage: "model",
+    ...requestSummary(url, body, profile),
+  };
+  let finished = false;
+  const report = (state, values = {}) => {
+    if (finished) return;
+    if (["completed", "failed", "cancelled"].includes(state)) finished = true;
+    observation.record("model-request", {
+      ...base,
+      state,
+      durationMs: Math.round(performance.now() - started),
+      ...values,
+    });
+  };
+  report("started");
+  return { report, base };
+}
 
 function unknownProfile(profile) {
   throw Error("Unknown model request profile: " + String(profile || ""));
@@ -85,10 +165,13 @@ async function startRequest({
   signal,
   timeoutMs = 90000,
   request = fetch,
+  diagnosticBody = body,
+  diagnosticProfile = "task",
 }) {
   const limit = limitSignal(signal, timeoutMs);
   limit?.throwIfAborted?.();
   const started = performance.now();
+  const trace = beginRequest(url, diagnosticBody, diagnosticProfile, started);
   let response;
   try {
     response = await request(url, {
@@ -99,13 +182,33 @@ async function startRequest({
       body: typeof body === "string" ? body : JSON.stringify(body),
     });
   } catch (error) {
+    trace?.report(
+      requestState(error, limit),
+      require("./diagnostics").errorFields(error),
+    );
     throw describeNetworkError(url, error);
+  }
+  const headersMs = performance.now() - started;
+  if (trace) {
+    trace.base.httpStatus = response.status;
+    const id = safeRequestId(
+      response.headers?.get?.("x-request-id") ||
+        response.headers?.get?.("x-dashscope-request-id"),
+    );
+    if (id) trace.base.requestId = id;
+    trace.report("headers", {
+      timing: { headers: Math.round(headersMs) },
+    });
+    if (!response.ok) {
+      const detail = await responseErrorFields(response, limit);
+      trace.report("failed", { reason: "http", ...detail });
+    } else requests.set(response, trace);
   }
   return {
     response,
     signal: limit,
     started,
-    headersMs: performance.now() - started,
+    headersMs,
   };
 }
 
@@ -123,16 +226,17 @@ async function readChat({
 }) {
   let usage;
   let firstTokenMs;
+  let firstByteMs;
   const mark = () => {
     if (firstTokenMs === undefined) firstTokenMs = performance.now() - started;
   };
   const message = await readMessage(
     response,
     signal,
-    onText
+    onText || requests.has(response)
       ? (text) => {
           mark();
-          onText(text);
+          onText?.(text);
         }
       : null,
     label,
@@ -142,15 +246,45 @@ async function readChat({
           onUsage(value);
         }
       : undefined,
-    onToolDelta
+    onToolDelta || requests.has(response)
       ? (call) => {
           mark();
-          onToolDelta(call);
+          onToolDelta?.(call);
         }
       : undefined,
-  );
-  signal?.throwIfAborted?.();
+    undefined,
+    () => {
+      if (firstByteMs !== undefined) return;
+      firstByteMs = performance.now() - started;
+      requests.get(response)?.report("streaming", {
+        timing: { firstByte: Math.round(firstByteMs) },
+      });
+    },
+  )
+    .then((value) => {
+      signal?.throwIfAborted?.();
+      return value;
+    })
+    .catch((error) => {
+      requests.get(response)?.report(requestState(error, signal), {
+        ...require("./diagnostics").errorFields(error),
+        ...(firstTokenMs !== undefined && {
+          firstTokenMs: Math.round(firstTokenMs),
+        }),
+      });
+      requests.delete(response);
+      throw error;
+    });
   const total = performance.now() - started;
+  requests.get(response)?.report("completed", {
+    timing: {
+      total: Math.round(total),
+      ...(firstTokenMs !== undefined && {
+        firstToken: Math.round(firstTokenMs),
+      }),
+    },
+  });
+  requests.delete(response);
   const headers = headersMs ?? 0;
   return {
     message,
@@ -200,6 +334,7 @@ async function chatCompletions(
     signal,
     timeoutMs,
     request,
+    diagnosticProfile: profile,
   });
   if (!opened.response.ok)
     throw errorFor
@@ -230,4 +365,5 @@ module.exports = {
   startRequest,
   readChat,
   chatCompletions,
+  finishRequest,
 };

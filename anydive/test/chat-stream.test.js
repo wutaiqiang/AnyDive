@@ -363,3 +363,23 @@ test("untrusted provider fields cannot leak via diagnostics", async () => {
     );
   }
 });
+
+test("SSE error details survive EOF without a blank delimiter but never complete a partial tool", async () => {
+  for (const ending of ["", "\n"]) {
+    const data =
+      delta(calls(tool(args))) +
+      "event: error\ndata: " +
+      JSON.stringify({
+        code: "ServiceUnavailable",
+        request_id: "01234567-89ab-cdef-0123-456789abcdef",
+        message: "PRIVATE_PROMPT",
+      }) +
+      ending;
+    await assert.rejects(readMessage(response(data)), (error) => {
+      assert.equal(error.code, "ServiceUnavailable");
+      assert.equal(error.requestId, "01234567-89ab-cdef-0123-456789abcdef");
+      assert.doesNotMatch(error.message, /PRIVATE/);
+      return true;
+    });
+  }
+});

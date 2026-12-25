@@ -26,6 +26,63 @@ function fixture(t, options = {}) {
 }
 const unpack = (d) => JSON.parse(gunzipSync(d.bundle()).toString());
 
+test("structured model and speech decisions survive both sanitizer passes without vendor messages", (t) => {
+  const d = fixture(t);
+  const id = "01234567-89ab-cdef-0123-456789abcdef";
+  const error = Object.assign(Error("PRIVATE_PROMPT SECRET_KEY"), {
+    code: "InvalidParameter",
+    requestId: id,
+  });
+  d.record("model-request", {
+    state: "failed",
+    stage: "model",
+    traceId: 42,
+    httpStatus: 200,
+    modelName: "qwen3.8-flash",
+    imageCount: 2,
+    ...errorFields(error),
+    body: "PRIVATE_BODY",
+    headers: "SECRET_KEY",
+  });
+  d.record("speech-preference", {
+    state: "saved",
+    speakReplies: false,
+    voiceEnabled: true,
+    dictationActive: true,
+    reason: "stop-button",
+  });
+  d.record("narration", {
+    state: "skipped",
+    reason: "muted",
+    speakReplies: false,
+    voiceEnabled: true,
+    dictationActive: true,
+  });
+  d.record("turn-interrupt", {
+    state: "cancelled",
+    reason: "user-input",
+    speakReplies: true,
+    voiceEnabled: true,
+  });
+  d.record("model-request", {
+    providerCode: "SECRET_KEY",
+    requestId: "PRIVATE_REQUEST",
+    modelName: "PRIVATE HOST TOKEN",
+    message: "PRIVATE_ERROR",
+  });
+  const report = JSON.parse(gunzipSync(sanitizeBundle(d.bundle())));
+  assert.equal(report.records[0].providerCode, "InvalidParameter");
+  assert.equal(report.records[0].requestId, id);
+  assert.equal(report.records[0].httpStatus, 200);
+  assert.equal(report.records[0].traceId, 42);
+  assert.equal(report.records[1].speakReplies, false);
+  assert.equal(report.records[2].reason, "muted");
+  assert.equal(report.records[3].voiceEnabled, true);
+  assert.equal(report.records[4].providerCode, undefined);
+  assert.equal(report.records[4].requestId, undefined);
+  assert.doesNotMatch(JSON.stringify(report), /PRIVATE|SECRET/);
+});
+
 test("speech stage and stop diagnostics survive upload sanitization without content", (t) => {
   const d = fixture(t);
   d.record("voice-segment", {
@@ -256,6 +313,23 @@ test("production disables diagnostics and incomplete internal manifests cannot e
   assert.equal(d.info().enabled, false);
   assert.equal(fs.existsSync(d.directory), false);
   assert.throws(() => d.bundle(), /unavailable/);
+});
+
+test("local internal packages record the checkout SHA when CI metadata is absent", () => {
+  const sha = "b".repeat(40),
+    ci = "c".repeat(40);
+  assert.equal(
+    buildInfo({ ANYDIVE_INTERNAL_BUILD: "1" }, () => sha).revision,
+    sha,
+  );
+  assert.equal(
+    buildInfo({ GITHUB_SHA: ci }, () => {
+      throw Error("must not query git");
+    }).revision,
+    ci,
+  );
+  assert.equal(buildInfo({}, () => "PRIVATE_PATH").revision, "");
+  assert.equal(buildInfo({}, () => "").revision, "");
 });
 
 test("unwritable log location does not crash the application", (t) => {

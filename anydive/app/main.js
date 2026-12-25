@@ -57,6 +57,10 @@ const diagnose = (event, values) => {
   diagnostics?.record(event, values);
   diagnosticUpload?.changed(event);
 };
+require("./runtime-diagnostics").configure(
+  diagnose,
+  () => diagnostics?.enabled === true,
+);
 const diagnosticError = (stage, error, context = {}) =>
   diagnose("error", {
     ...context,
@@ -1050,8 +1054,35 @@ const speechTurn = new (require("./speech-turn").SpeechTurn)(
 // Answers stream sentence by sentence: synthesis and playback begin while the
 // rest of the model reply is still arriving.
 const replyStreamGate = new (require("./reply-stream-gate").ReplyStreamGate)();
+const omittedReplyTokens = new WeakSet();
+function recordSpeechOmission(reason) {
+  diagnose("narration", {
+    stage: "narration",
+    state: "skipped",
+    reason,
+    speakReplies: config.speakReplies === true,
+    voiceEnabled: voice,
+    dictationActive: !!dictation,
+  });
+}
 function pushReplyStream(partial, token) {
-  if (!mac || !voice || !dictation || !config.speakReplies) return false;
+  if (!mac || !voice || !dictation || !config.speakReplies) {
+    // Once per producer, not once per token. Keep the reason a reply never
+    // reached synthesis without logging the reply itself.
+    if (token && typeof token === "object" && !omittedReplyTokens.has(token)) {
+      omittedReplyTokens.add(token);
+      recordSpeechOmission(
+        !voice
+          ? "voice-off"
+          : !dictation
+            ? "no-dictation"
+            : !config.speakReplies
+              ? "muted"
+              : "unsupported",
+      );
+    }
+    return false;
+  }
   if (!replyStreamGate.admit(token)) return false;
   if (replyStream && replyStream.token !== token) {
     replyStream.turn.cancel();
@@ -1133,7 +1164,18 @@ function armBargeIn() {
   }, BUDGETS.bargeInMs);
 }
 function readReply(text) {
-  if (!supportsPilot || !voice || !dictation || !config.speakReplies) return;
+  if (!supportsPilot || !voice || !dictation || !config.speakReplies) {
+    recordSpeechOmission(
+      !voice
+        ? "voice-off"
+        : !dictation
+          ? "no-dictation"
+          : !config.speakReplies
+            ? "muted"
+            : "unsupported",
+    );
+    return;
+  }
   cancelReplyStream();
   clearCaptionSpeech();
   const generation = ++replyGeneration;
@@ -1144,8 +1186,15 @@ function readReply(text) {
       config.speechRate ?? 1,
       config.appleSpeech ? config.appleLocale : config.language,
     )
-    .catch(() => {
-      if (voice) ui("speechError", tr("Speech playback failed."));
+    .catch((error) => {
+      if (
+        error?.name !== "AbortError" &&
+        voice &&
+        generation === replyGeneration
+      ) {
+        diagnosticError("narration", error);
+        ui("speechError", tr("Speech playback failed."));
+      }
     })
     .finally(() => {
       if (generation === replyGeneration) replySpeaking = false;
@@ -1726,7 +1775,7 @@ async function captionAction(command) {
     status(tr("Live caption translation is off."));
     return true;
   }
-  if (command.speak) setSpeakReplies(true);
+  if (command.speak) setSpeakReplies(true, "caption-control");
   const requested = command.target || captionLastCode || "";
   if (captions && (!requested || requested === captionCode)) {
     status(tr("Live caption translation is on."));
@@ -1787,7 +1836,7 @@ async function pageTranslateAction(command = {}) {
   const requested =
     command.target || captionLastCode || captionLanguage(config, locale);
   captionLastCode = requested;
-  if (command.speak) setSpeakReplies(true);
+  if (command.speak) setSpeakReplies(true, "caption-control");
   const target = languageName(requested);
   status(tr("Translating the page…"));
   try {
@@ -2634,11 +2683,19 @@ ipcMain.handle("taskStatus", (event, enabled) => {
   updateTrayMenu();
   return result;
 });
-function setSpeakReplies(enabled) {
+function setSpeakReplies(enabled, reason = "settings") {
   if (config.speakReplies === enabled) return enabled;
   const next = { ...config, speakReplies: enabled };
   fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
   config = next;
+  diagnose("speech-preference", {
+    stage: "preferences",
+    state: "saved",
+    reason,
+    speakReplies: enabled,
+    voiceEnabled: voice,
+    dictationActive: !!dictation,
+  });
   if (!enabled) {
     cancelReplyStream();
     speechTurn.stop();
@@ -2652,7 +2709,7 @@ ipcMain.handle("replyAudio", (event, enabled) => {
   if (!replyControl() || typeof enabled !== "boolean")
     throw Error("Unavailable");
   if (callMode) callForcedSpeak = false;
-  return setSpeakReplies(enabled);
+  return setSpeakReplies(enabled, "reply-button");
 });
 let startupAccess = mac && process.argv.includes("--request-desktop-access");
 ipcMain.handle("history", (event, operation) => {
@@ -2944,7 +3001,7 @@ async function setCall(next = {}) {
       // A call is meant to be heard. Restore the previous choice on hang-up.
       speakBeforeCall = config.speakReplies === true;
       callForcedSpeak = !speakBeforeCall;
-      if (callForcedSpeak) setSpeakReplies(true);
+      if (callForcedSpeak) setSpeakReplies(true, "call-mode");
       live?.pilot?.abortPreview?.();
       if (live?.pilot && !live.pilot.listening) {
         try {
@@ -2968,7 +3025,7 @@ async function setCall(next = {}) {
       live?.pilot?.endCall?.();
       if (callForcedSpeak) {
         callForcedSpeak = false;
-        setSpeakReplies(speakBeforeCall === true);
+        setSpeakReplies(speakBeforeCall === true, "call-mode");
       }
       if (voice || dictation) stop();
       diagnose("call", { state: "ended", stage: "call" });
@@ -3497,6 +3554,9 @@ function stop(message = "", settings = false) {
       stage: "voice",
       source: mac && config.appleSpeech ? "macos" : "provider",
       state: message ? "failed" : "cancelled",
+      speakReplies: config.speakReplies === true,
+      voiceEnabled: voice,
+      dictationActive: !!dictation,
       ...dictation?.snapshot?.(),
     });
   journal?.finish(message ? "failed" : "interrupted", message);
@@ -3533,6 +3593,14 @@ function stop(message = "", settings = false) {
 function interruptCurrentTurn(message) {
   // Abort the current work and queued output, but retain the ASR session,
   // microphone and the user's spoken-reply preference for the next turn.
+  diagnose("turn-interrupt", {
+    stage: "voice",
+    state: "cancelled",
+    reason: message ? "task-error" : "user-input",
+    speakReplies: config.speakReplies === true,
+    voiceEnabled: voice,
+    dictationActive: !!dictation,
+  });
   duck.restore();
   cancelBargeIn();
   clearCaptionSpeech();
@@ -4748,7 +4816,7 @@ function pilotEnvironment(prepare) {
       if (!ownerControls())
         throw Error("Guests can chat but cannot change assistant settings.");
       if (control.action === "reply_voice") {
-        setSpeakReplies(control.enabled);
+        setSpeakReplies(control.enabled, "model-control");
         return tr(control.enabled ? "Spoken replies on" : "Spoken replies off");
       }
       if (control.action === "live_translation") {
@@ -5750,6 +5818,15 @@ ipcMain.handle("save", (event, prefs) => {
     else delete next.pilotSecrets;
     fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
   }
+  if (config.speakReplies !== next.speakReplies)
+    diagnose("speech-preference", {
+      stage: "preferences",
+      state: "saved",
+      reason: "settings",
+      speakReplies: next.speakReplies === true,
+      voiceEnabled: voice,
+      dictationActive: !!dictation,
+    });
   config = next;
   if (locale !== language(config.interfaceLanguage)) {
     locale = language(config.interfaceLanguage);
@@ -6782,7 +6859,7 @@ async function submit(input, voiceMetrics, speaker) {
   }
   const spoken = !guest && speechCommand(input);
   if (spoken) {
-    setSpeakReplies(spoken === "on");
+    setSpeakReplies(spoken === "on", "voice-command");
     status(tr(spoken === "on" ? "Spoken replies on" : "Spoken replies off"));
     return;
   }

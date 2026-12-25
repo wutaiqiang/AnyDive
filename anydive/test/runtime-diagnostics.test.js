@@ -1,0 +1,251 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { gunzipSync } = require("node:zlib");
+const { createDiagnostics, sanitizeBundle } = require("../app/diagnostics");
+const observation = require("../app/runtime-diagnostics");
+const { chatCompletions, startRequest } = require("../app/model-request");
+const { responseErrorFields } = require("../app/model-error");
+const { NarrationPlayback } = require("../app/narration-playback");
+const route = {
+  host: "qwen",
+  base: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+  model: "qwen3.8-flash",
+  key: "SECRET_KEY",
+};
+const requestId = "01234567-89ab-cdef-0123-456789abcdef";
+function fixture(t) {
+  const directory = fs.mkdtempSync(
+    path.join(os.tmpdir(), "anydive-observation-"),
+  );
+  const log = createDiagnostics({
+    directory,
+    build: { channel: "internal" },
+    version: "0.1.0",
+  });
+  observation.configure((event, values) => log.record(event, values));
+  t.after(() => {
+    observation.configure(null);
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  return () => JSON.parse(gunzipSync(sanitizeBundle(log.bundle()))).records;
+}
+const messages = [
+  {
+    role: "user",
+    content: [
+      { type: "text", text: "PRIVATE_PROMPT" },
+      { type: "image_url", image_url: { url: "PRIVATE_IMAGE" } },
+    ],
+  },
+];
+const answer = () =>
+  new Response(
+    JSON.stringify({
+      choices: [
+        {
+          message: { role: "assistant", content: "PRIVATE_ANSWER" },
+          finish_reason: "stop",
+        },
+      ],
+    }),
+    { headers: { "content-type": "application/json" } },
+  );
+
+test("HTTP failure keeps code, request identity and safe request shape through upload, without retrying", async (t) => {
+  const records = fixture(t);
+  const response = new Response(
+    JSON.stringify({
+      error: {
+        code: "Throttling.RateQuota",
+        message: "PRIVATE_PROMPT SECRET_KEY",
+      },
+      request_id: requestId,
+    }),
+    { status: 429 },
+  );
+  let calls = 0;
+  await assert.rejects(
+    chatCompletions(route, {
+      messages,
+      request: async () => {
+        calls++;
+        return response;
+      },
+    }),
+    /429/,
+  );
+  assert.equal(calls, 1);
+  assert.equal(
+    (await response.json()).error.code,
+    "Throttling.RateQuota",
+    "diagnostics did not consume the caller's body",
+  );
+  const rows = records();
+  assert.deepEqual(
+    rows.map((r) => r.state),
+    ["started", "headers", "failed"],
+  );
+  assert.equal(new Set(rows.map((r) => r.traceId)).size, 1);
+  assert.equal(rows.at(-1).providerCode, "Throttling.RateQuota");
+  assert.equal(rows.at(-1).requestId, requestId);
+  assert.equal(rows.at(-1).httpStatus, 429);
+  assert.equal(rows[0].endpointFamily, "qwen-beijing");
+  assert.equal(rows[0].imageCount, 1);
+  assert.equal(rows[0].modelName, route.model);
+  assert.doesNotMatch(
+    JSON.stringify(rows),
+    /PRIVATE|SECRET|Authorization|https:/,
+  );
+});
+
+test("an HTTP 200 SSE failure retains its provider code and first-byte stage", async (t) => {
+  const records = fixture(t);
+  const data =
+    "event: error\ndata: " +
+    JSON.stringify({
+      code: "InvalidParameter",
+      message: "PRIVATE_PROMPT SECRET_KEY",
+      request_id: requestId,
+    }) +
+    "\n\n";
+  await assert.rejects(
+    chatCompletions(route, {
+      messages,
+      request: async () =>
+        new Response(data, {
+          headers: { "Content-Type": "text/event-stream" },
+        }),
+    }),
+    /InvalidParameter/,
+  );
+  const rows = records();
+  assert.deepEqual(
+    rows.map((r) => r.state),
+    ["started", "headers", "streaming", "failed"],
+  );
+  assert.equal(rows.at(-1).httpStatus, 200);
+  assert.equal(rows.at(-1).providerCode, "InvalidParameter");
+  assert.equal(rows.at(-1).requestId, requestId);
+  assert.equal(rows.at(-1).reason, "stream-error");
+  assert.ok(rows[2].timing.firstByte >= 0);
+  assert.doesNotMatch(JSON.stringify(rows), /PRIVATE|SECRET/);
+});
+
+test("user cancellation and transport failure are distinct, and the next request completes", async (t) => {
+  const records = fixture(t);
+  const controller = new AbortController();
+  const aborted = startRequest({
+    url: route.base,
+    body: { model: route.model },
+    signal: controller.signal,
+    request: async (_, { signal }) => {
+      controller.abort();
+      throw signal.reason;
+    },
+  });
+  await assert.rejects(aborted, { name: "AbortError" });
+  await assert.rejects(
+    startRequest({
+      url: route.base,
+      body: {},
+      request: async () => {
+        throw Object.assign(Error("PRIVATE_NETWORK"), { code: "ECONNRESET" });
+      },
+    }),
+  );
+  await chatCompletions(route, { messages, request: async () => answer() });
+  const terminal = records().filter((r) =>
+    ["completed", "failed", "cancelled"].includes(r.state),
+  );
+  assert.deepEqual(
+    terminal.map((r) => r.state),
+    ["cancelled", "failed", "completed"],
+  );
+  assert.equal(terminal[1].networkCode, "ECONNRESET");
+  assert.equal(new Set(terminal.map((r) => r.traceId)).size, 3);
+  assert.doesNotMatch(JSON.stringify(terminal), /PRIVATE|SECRET/);
+});
+
+test("diagnostics off or a broken logger cannot change request results", async (t) => {
+  t.after(() => observation.configure(null));
+  let observed = 0;
+  observation.configure(
+    () => observed++,
+    () => false,
+  );
+  await chatCompletions(route, { messages, request: async () => answer() });
+  assert.equal(observed, 0);
+  observation.configure(() => {
+    throw Error("logger failure");
+  });
+  const result = await chatCompletions(route, {
+    messages,
+    request: async () => answer(),
+  });
+  assert.equal(result.message.content, "PRIVATE_ANSWER");
+});
+
+test("HTTP diagnostic extraction is bounded and rejects untrusted error fields", async (t) => {
+  const unknown = new Response(
+    JSON.stringify({
+      error: { code: "SECRET_KEY", message: "PRIVATE_PROMPT" },
+      request_id: "PRIVATE_REQUEST",
+    }),
+    { status: 400 },
+  );
+  assert.deepEqual(await responseErrorFields(unknown), {});
+  const oversized = new Response(" ".repeat(16385), {
+    status: 500,
+    headers: { "x-request-id": requestId },
+  });
+  assert.deepEqual(await responseErrorFields(oversized), { requestId });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const stalled = new Response(new ReadableStream({ start() {} }), {
+    status: 500,
+  });
+  const waiting = responseErrorFields(stalled);
+  t.mock.timers.tick(301);
+  assert.deepEqual(await waiting, {});
+  void stalled.body.cancel();
+});
+
+test("playback diagnostics correlate chunks, duck and cancellation without recording audio", async (t) => {
+  const records = fixture(t);
+  const playback = new NarrationPlayback(() => {});
+  const controller = new AbortController();
+  const played = playback.play(
+    { samples: new Float32Array(2400), sampleRate: 24000, speechId: 4 },
+    controller.signal,
+  );
+  playback.receive({ id: 1, state: "playing", echoControlled: true });
+  playback.duck(true);
+  controller.abort();
+  await assert.rejects(played, { name: "AbortError" });
+  const rows = records();
+  assert.deepEqual(
+    rows.map((r) => r.state),
+    ["started", "playing", "ducked", "cancelled"],
+  );
+  assert(rows.every((r) => r.speechId === 4 && r.playbackId === 1));
+  assert.equal(rows.at(-1).wasPlaying, true);
+  assert.equal(rows.at(-1).echoControlled, true);
+  assert.equal(rows.at(-1).ducked, true);
+  assert.doesNotMatch(JSON.stringify(rows), /samples|Float32|PRIVATE/);
+});
+
+test("a playback connection failure has a different reason from user cancellation", async (t) => {
+  const records = fixture(t);
+  const playback = new NarrationPlayback(() => {});
+  const played = playback.play(
+    { samples: new Float32Array(2400), sampleRate: 24000, speechId: 5 },
+    new AbortController().signal,
+  );
+  playback.receive({ id: 1, state: "failed", reason: "audio-connection" });
+  await assert.rejects(played, /playback failed/);
+  assert.equal(records().at(-1).audioReason, "audio-connection");
+  assert.equal(records().at(-1).wasPlaying, false);
+  assert.equal(records().at(-1).state, "failed");
+});

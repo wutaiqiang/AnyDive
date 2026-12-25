@@ -3,10 +3,29 @@ const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { gzipSync, gunzipSync } = require("node:zlib");
 const { normalizeBuild } = require("./build-info");
+const { safeCode, safeRequestId } = require("./model-error");
 
 const enums = {
   replyKind: ["answer", "result"],
   mode: ["action", "answer"],
+  endpointFamily: [
+    "qwen-beijing",
+    "qwen-overseas",
+    "deepseek",
+    "openai",
+    "other",
+  ],
+  requestProfile: ["task", "fast", "prefill", "summary"],
+  reasoningMode: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+  responseFormat: ["json_object", "json_schema", "text"],
+  audioPhase: ["narration", "voice-selection", "synthesis", "playback"],
+  audioReason: [
+    "audio-connection",
+    "audio-buffer",
+    "audio-output",
+    "invalid-audio",
+    "playback-timeout",
+  ],
   speechPhase: ["idle", "recording", "awaiting-final", "settling"],
   networkCode: [
     "ENOTFOUND",
@@ -136,6 +155,8 @@ const enums = {
     "gesture-off",
     "speaker-renamed",
     "detected",
+    "headers",
+    "ducked",
   ],
   intent: ["task", "redirect"],
   speculate: ["partial", "final"],
@@ -155,6 +176,8 @@ const enums = {
     "vad",
     "recognizer",
     "narrator",
+    "narration",
+    "playback",
     "renderer",
     "model",
     "general",
@@ -182,6 +205,14 @@ const enums = {
   reason: [
     "action-result",
     "muted",
+    "voice-off",
+    "no-dictation",
+    "voice-missing",
+    "stream-error",
+    "invalid-response",
+    "synthesis-failed",
+    "playback-failed",
+    "voice-discovery-failed",
     "speech-in-progress",
     "stale-turn",
     "task-error",
@@ -192,6 +223,11 @@ const enums = {
     "microphone-ended",
     "display-ended",
     "stop-button",
+    "reply-button",
+    "voice-command",
+    "model-control",
+    "caption-control",
+    "call-mode",
     "command-submit",
     "renderer-error",
     "shortcut",
@@ -382,6 +418,10 @@ const events = new Set([
   "renderer-exit",
   "export",
   "task",
+  "model-request",
+  "narration",
+  "speech-preference",
+  "turn-interrupt",
   "action",
   "planner",
   "switch",
@@ -423,6 +463,7 @@ const timingKeys = [
   "encode",
   "headers",
   "firstToken",
+  "firstByte",
   "firstAction",
   "network",
   "cached",
@@ -490,6 +531,13 @@ function fields(value = {}, event = "") {
     "call",
     "camera",
     "assist",
+    "speakReplies",
+    "voiceEnabled",
+    "dictationActive",
+    "ducked",
+    "thinking",
+    "wasPlaying",
+    "includeUsage",
   ])
     if (typeof value[key] === "boolean") out[key] = value[key];
   for (const key of [
@@ -523,11 +571,31 @@ function fields(value = {}, event = "") {
     "imageHeight",
     "textLength",
     "options",
+    "traceId",
+    "speechId",
+    "playbackId",
+    "messageCount",
+    "imageCount",
+    "toolCount",
+    "maxTokens",
+    "sampleRate",
+    "audioDurationMs",
+    "attempt",
   ])
     if (Number.isSafeInteger(value[key]) && Math.abs(value[key]) <= 1e9)
       out[key] = value[key];
   const timing = numericFields(value.timing, timingKeys);
   if (timing) out.timing = timing;
+  const code = safeCode(value.providerCode);
+  if (code) out.providerCode = code;
+  const requestId = safeRequestId(value.requestId);
+  if (requestId) out.requestId = requestId;
+  if (
+    event === "model-request" &&
+    typeof value.modelName === "string" &&
+    /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,119}$/.test(value.modelName)
+  )
+    out.modelName = value.modelName;
   if (value.grounding && typeof value.grounding === "object") {
     const g = numericFields(value.grounding, groundingKeys) || {};
     if (Number.isFinite(value.grounding.confidence))
@@ -672,33 +740,56 @@ function errorFields(error) {
   const location = stack.match(/[/\\]app[/\\]([a-z-]+\.js):(\d+):(\d+)/);
   const message =
     typeof error === "string" ? error : String(error?.message || "");
-  const httpStatus = Number(/\bHTTP\s+([45]\d\d)\b/i.exec(message)?.[1]);
+  const status = error?.status ?? error?.httpStatus;
+  const httpStatus =
+    Number.isInteger(status) && status >= 400 && status <= 599
+      ? status
+      : Number(/\bHTTP\s+([45]\d\d)\b/i.exec(message)?.[1]);
+  const providerCode = safeCode(error?.code);
+  const requestId = safeRequestId(error?.requestId);
   const networkCode =
     error?.code ||
     error?.cause?.code ||
     /\b(UND_ERR_[A-Z_]+|E(?:CONNREFUSED|CONNRESET|NOTFOUND|TIMEDOUT|HOSTUNREACH|NETUNREACH|PIPE)|EAI_AGAIN)\b/.exec(
       message,
     )?.[1];
-  const reason = httpStatus
-    ? "http"
-    : error?.name === "TimeoutError"
-      ? "timeout"
-      : error?.name === "AbortError" ||
-          /^(?:Action cancelled|Cancelled)$/.test(message)
-        ? "cancelled"
-        : enums.networkCode.includes(networkCode) ||
-            /^(?:fetch failed|network error)$/i.test(message)
-          ? "network"
-          : message === "Could not ask the default browser to open this page."
-            ? "browser-open"
-            : /^(?:Invalid |Unsupported action|Expected |Use a complete HTTP|Use a website address|Use only the exact fields|The open steps)/.test(
-                  message,
-                )
-              ? "invalid-plan"
-              : undefined;
+  const reason = providerCode
+    ? "stream-error"
+    : httpStatus
+      ? "http"
+      : error?.name === "TimeoutError"
+        ? "timeout"
+        : error?.name === "AbortError" ||
+            /^(?:Action cancelled|Cancelled)$/.test(message)
+          ? "cancelled"
+          : enums.networkCode.includes(networkCode) ||
+              /^(?:fetch failed|network error)$/i.test(message)
+            ? "network"
+            : message === "Could not ask the default browser to open this page."
+              ? "browser-open"
+              : error?.code === "SPEECH_VOICE_MISSING"
+                ? "voice-missing"
+                : /^(?:System speech synthesis|System speech failed|Invalid system speech audio)/.test(
+                      message,
+                    )
+                  ? "synthesis-failed"
+                  : /^System speech voice discovery/.test(message)
+                    ? "voice-discovery-failed"
+                    : /^Speech playback/.test(message)
+                      ? "playback-failed"
+                      : /^The model sent an invalid response/.test(message)
+                        ? "invalid-response"
+                        : /^(?:Invalid |Unsupported action|Expected |Use a complete HTTP|Use a website address|Use only the exact fields|The open steps)/.test(
+                              message,
+                            )
+                          ? "invalid-plan"
+                          : undefined;
   return fields({
     ...(httpStatus ? { httpStatus } : {}),
     networkCode,
+    providerCode,
+    requestId,
+    audioReason: error?.audioReason,
     reason,
     errorKind: error?.name,
     ...(location

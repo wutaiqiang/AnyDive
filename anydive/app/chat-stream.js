@@ -16,26 +16,7 @@ function parse(text) {
 const object = (value) =>
   !!value && typeof value === "object" && !Array.isArray(value);
 
-// Never expose raw provider messages: they can contain prompts, images or keys.
-// Preserve only known machine-readable codes and UUID request IDs for diagnosis.
-function streamFailure(value) {
-  const error = value?.error || value || {};
-  const code = typeof error.code === "string" ? error.code : "";
-  const allowed =
-    /^(?:InvalidParameter(?:\.(?:Unsupported|Required|DataInspection))?|InvalidApiKey|InvalidApiKeyOrToken|Throttling(?:\.(?:RateQuota|AllocationQuota))?|Throttling\.AllocationQuota|AllocationQuota\.FreeTierOnly|Arrearage|AccessDenied(?:\.Unpurchased)?|ModelNotFound|UnsupportedOperation|InternalError|InternalServerError|ServiceUnavailable|ServiceUnavailableError|RequestTimeOut|RequestTimeout|DataInspectionFailed|BadRequest|invalid_request_error|insufficient_quota|rate_limit_exceeded|invalid_api_key|context_length_exceeded)$/;
-  const safeCode = allowed.test(code) ? code : "";
-  const id = value?.request_id || error.request_id;
-  const requestId =
-    typeof id === "string" && /^[a-f\d-]{32,64}$/i.test(id) ? id : "";
-  return Object.assign(
-    Error(
-      "The model stream failed." +
-        (safeCode ? " Code: " + safeCode + "." : "") +
-        (requestId ? " Request: " + requestId + "." : ""),
-    ),
-    { code: safeCode || "model_stream_error", requestId },
-  );
-}
+const { streamFailure } = require("./model-error");
 
 async function* events(body, signal, onBytes) {
   if (!body?.getReader) invalid();
@@ -86,7 +67,18 @@ async function* events(body, signal, onBytes) {
       }
       partial += text.slice(start);
     }
-    if (errorEvent) throw streamFailure();
+    if (errorEvent) {
+      // A provider may close after its final data line without the trailing
+      // blank delimiter. Preserve a complete error object, never release an
+      // unfinished answer or tool just because the transport ended.
+      let detail;
+      if (partial.startsWith("data:"))
+        data += "\n" + partial.slice(5).trimStart();
+      try {
+        detail = JSON.parse(data);
+      } catch {}
+      throw streamFailure(detail);
+    }
   } finally {
     signal?.removeEventListener("abort", cancel);
     cancel();

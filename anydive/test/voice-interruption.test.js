@@ -16,6 +16,7 @@ function desktop(t, { probability = 0.9 } = {}) {
   const mainPath = require.resolve("../app/main");
   const mainRequire = createRequire(mainPath);
   const stubs = {
+    "node:fs": { ...fs, writeFileSync() {} },
     electron: {
       ipcMain,
       app: {
@@ -233,6 +234,8 @@ function desktop(t, { probability = 0.9 } = {}) {
       state: () => ({ busy, voice, epoch, live: !!live, speakReplies: config.speakReplies }),
       submit,
       seedTranscript(text) { voiceTurnGate.accept(text); },
+      recordDiagnostics(rows) { diagnostics = { enabled: true, record: (event, values) => rows.push({event, ...values}) }; },
+      setReplies(enabled) { setSpeakReplies(enabled, "stop-button"); },
       setOthers(value) { allowOthers = value; },
       close() { dictation?.close(); },
     };
@@ -995,4 +998,35 @@ test("rejected echo never poisons deduplication for a later genuine owner instru
   assert(
     f.calls.some((call) => Array.isArray(call) && call[1] === "这是测试回答"),
   );
+});
+
+test("main diagnostics distinguish muted replies from a temporary interruption without per-token logging", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const rows = [];
+  f.harness.recordDiagnostics(rows);
+  f.harness.replySpeech(
+    () => {},
+    () => {},
+  );
+  f.harness.setReplies(false);
+  f.harness.pushReply("PRIVATE_REPLY");
+  f.harness.pushReply("PRIVATE_REPLY_MORE");
+  assert.equal(rows.filter((r) => r.event === "narration").length, 1);
+  assert.equal(rows.find((r) => r.event === "narration").reason, "muted");
+  assert.equal(
+    rows.find((r) => r.event === "speech-preference").speakReplies,
+    false,
+  );
+  f.harness.setReplies(true);
+  f.harness.setOwner({ known: true, owner: true, score: 0.9 });
+  await f.harness.callbacks().final("别念了", {});
+  await tick();
+  const interruption = rows.find((r) => r.event === "turn-interrupt");
+  assert.equal(interruption.reason, "user-input");
+  assert.equal(interruption.voiceEnabled, true);
+  assert.equal(interruption.dictationActive, true);
+  assert.equal(interruption.speakReplies, true);
+  assert.equal(rows.filter((r) => r.event === "speech-preference").length, 2);
+  assert.doesNotMatch(JSON.stringify(rows), /PRIVATE_REPLY/);
 });

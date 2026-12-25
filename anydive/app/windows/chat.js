@@ -2,7 +2,12 @@ const { retryAfter } = require("../pilot/recovery");
 const { randomUUID } = require("node:crypto");
 const { normalizeBaseUrl } = require("../gateway-url");
 const { DesktopFormatError } = require("../chat-stream");
-const { startRequest, readChat, isModernModel } = require("../model-request");
+const {
+  startRequest,
+  readChat,
+  isModernModel,
+  finishRequest,
+} = require("../model-request");
 const {
   parse,
   tool,
@@ -372,8 +377,17 @@ class ChatTransport {
       signal,
       timeoutMs: 90000,
       request: this.request,
+      diagnosticProfile: "prefill",
     });
-    const text = await opened.response.text();
+    let text;
+    try {
+      text = await opened.response.text();
+      opened.signal?.throwIfAborted?.();
+      finishRequest(opened.response);
+    } catch (error) {
+      finishRequest(opened.response, error);
+      throw error;
+    }
     times.headers = performance.now() - start;
     if (!opened.response.ok)
       throw Error(
@@ -447,6 +461,8 @@ class ChatTransport {
         signal,
         timeoutMs: 90000,
         request: this.request,
+        diagnosticBody: request,
+        diagnosticProfile: base.memoryOnly ? "summary" : "task",
       });
     };
     // A gateway may reject the tool envelope for one request because of a
@@ -527,16 +543,25 @@ class ChatTransport {
       timing = {};
     let message;
     if (this.inkling) {
-      message = await this.inkling.read(
-        opened.response,
-        opened.signal,
-        onText,
-        this.label ?? "custom gateway",
-        onUsage,
-        onToolDelta,
-        undefined,
-        times.received,
-      );
+      message = await this.inkling
+        .read(
+          opened.response,
+          opened.signal,
+          onText,
+          this.label ?? "custom gateway",
+          onUsage,
+          onToolDelta,
+          undefined,
+          times.received,
+        )
+        .then((value) => {
+          finishRequest(opened.response);
+          return value;
+        })
+        .catch((error) => {
+          finishRequest(opened.response, error);
+          throw error;
+        });
     } else {
       const read = await readChat({
         response: opened.response,

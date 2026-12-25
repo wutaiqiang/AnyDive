@@ -14,6 +14,7 @@ const {
   listVoices,
 } = require("../app/mac-narration");
 const { Narrator } = require("../app/narrator");
+const observation = require("../app/runtime-diagnostics");
 
 function wave() {
   const data = Buffer.alloc(44 + 4800);
@@ -70,6 +71,62 @@ function fixture(voices = installedVoices) {
   };
   return { calls, spawn };
 }
+
+test("narration diagnostics follow voice selection, synthesis and actual playback with one speech ID", async (t) => {
+  const rows = [];
+  observation.configure((event, row) => rows.push({ event, ...row }));
+  t.after(() => observation.configure(null));
+  const f = fixture();
+  const { NarrationPlayback } = require("../app/narration-playback");
+  const playback = new NarrationPlayback((value) => {
+    if (!value.samples) return;
+    queueMicrotask(() => {
+      playback.receive({
+        id: value.id,
+        state: "playing",
+        echoControlled: true,
+      });
+      playback.receive({ id: value.id, state: "ended" });
+    });
+  });
+  const narrator = new Narrator(f.spawn, "darwin", (audio, signal) =>
+    playback.play(audio, signal),
+  );
+  const stream = narrator.sayStream(1, { language: "zh-CN" });
+  stream.push("PRIVATE_TEXT 第一段结束。第二段继续。");
+  await stream.end();
+  assert(
+    rows.some(
+      (r) => r.audioPhase === "voice-selection" && r.state === "completed",
+    ),
+  );
+  assert(
+    rows.some((r) => r.audioPhase === "synthesis" && r.state === "completed"),
+  );
+  assert(
+    rows.some((r) => r.event === "voice-playback" && r.state === "playing"),
+  );
+  assert.equal(rows.at(-1).state, "completed");
+  assert.equal(new Set(rows.map((r) => r.speechId)).size, 1);
+  assert.doesNotMatch(JSON.stringify(rows), /PRIVATE_TEXT|Tingting|samples/);
+});
+
+test("a missing voice is recorded before a streaming producer calls end", async (t) => {
+  const rows = [];
+  observation.configure((event, row) => rows.push({ event, ...row }));
+  t.after(() => observation.configure(null));
+  const f = fixture("");
+  const narrator = new Narrator(f.spawn, "darwin", () => {
+    throw Error("must not play");
+  });
+  const stream = narrator.sayStream(1, { language: "zh-CN" });
+  stream.push("这是一段足够合成的完整句子。");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(rows.at(-1).state, "failed");
+  assert.equal(rows.at(-1).reason, "voice-missing");
+  await assert.rejects(stream.end(), /No installed system voice/);
+  assert.equal(rows.filter((r) => r.state === "failed").length, 1);
+});
 
 test("Mac system synthesis produces private PCM audio at the selected rate without putting words in argv", async () => {
   const f = fixture();

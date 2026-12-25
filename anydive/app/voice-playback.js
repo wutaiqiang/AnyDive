@@ -66,7 +66,7 @@ class VoicePlayback {
           if (this.receiver === receiver && this.current != null) {
             const id = this.current;
             this.close();
-            this.report({ id, state: "failed" });
+            this.report({ id, state: "failed", reason: "audio-connection" });
           }
         }
       };
@@ -136,9 +136,11 @@ class VoicePlayback {
     this.stop();
     this.current = id;
     this.volume = value.volume === 0.25 ? 0.25 : 1;
+    let phase = "audio-connection";
     try {
       await this.open();
       if (this.current !== id) return;
+      phase = "audio-buffer";
       const { samples, sampleRate } = value;
       if (
         !(samples instanceof Float32Array) ||
@@ -151,6 +153,7 @@ class VoicePlayback {
       const source = (this.source = this.context.createBufferSource());
       source.buffer = buffer;
       source.connect(this.gain);
+      phase = "audio-output";
       const mic = this.microphone();
       const echoControlled =
         mic?.readyState === "live" &&
@@ -174,7 +177,7 @@ class VoicePlayback {
     } catch {
       if (this.current !== id) return;
       this.close();
-      this.report({ id, state: "failed" });
+      this.report({ id, state: "failed", reason: phase });
     }
   }
   close() {

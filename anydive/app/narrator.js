@@ -1,3 +1,61 @@
+const observation = require("./runtime-diagnostics");
+let speechSequence = 0;
+function speechTrace(streamed) {
+  const id = observation.enabled() ? ++speechSequence : undefined;
+  const started = performance.now();
+  const report = (audioPhase, state, values = {}) => {
+    if (id === undefined) return;
+    observation.record("narration", {
+      speechId: id,
+      stage: "narration",
+      audioPhase,
+      state,
+      streamed,
+      durationMs: Math.round(performance.now() - started),
+      ...values,
+    });
+  };
+  report("narration", "started");
+  return { id, report };
+}
+const errorDetails = (error) => require("./diagnostics").errorFields(error);
+function prepareSpeech(text, rate, signal, spawn, voice, trace) {
+  const started = performance.now();
+  const attempt = async (number) => {
+    trace.report("synthesis", number === 1 ? "started" : "retry", {
+      attempt: number,
+      textLength: text.length,
+    });
+    try {
+      const audio = await require("./mac-narration").synthesize(
+        text,
+        rate,
+        signal,
+        spawn,
+        voice,
+      );
+      trace.report("synthesis", "completed", {
+        attempt: number,
+        sampleRate: audio.sampleRate,
+        audioDurationMs: Math.round(
+          (audio.samples.length / audio.sampleRate) * 1000,
+        ),
+        durationMs: Math.round(performance.now() - started),
+      });
+      return trace.id === undefined ? audio : { ...audio, speechId: trace.id };
+    } catch (error) {
+      trace.report("synthesis", signal.aborted ? "cancelled" : "failed", {
+        attempt: number,
+        ...errorDetails(error),
+      });
+      if (signal.aborted || number === 2) throw error;
+      return attempt(2);
+    }
+  };
+  const pending = attempt(1);
+  pending.catch(() => {});
+  return pending;
+}
 class Narrator {
   constructor(
     spawn = require("node:child_process").spawn,
@@ -90,29 +148,22 @@ class Narrator {
     }
   }
   async sayThroughPlayback(text, rate, options) {
-    const {
-      chunks,
-      synthesize,
-      narrationLanguage,
-    } = require("./mac-narration");
+    const { chunks, narrationLanguage } = require("./mac-narration");
     const controller = (this.synthesis = new AbortController());
     const { signal } = controller;
+    const trace = speechTrace(false);
     const parts = chunks(text.slice(0, 3000));
     let voice;
-    const prepare = (part) => {
-      const attempt = (retry) =>
-        synthesize(part, rate, signal, this.spawn, voice).catch((error) => {
-          if (signal.aborted || !retry) throw error;
-          return attempt(false);
-        });
-      const pending = attempt(true);
-      // Prefetch the next sentence while the current one is playing.
-      pending.catch(() => {});
-      return pending;
-    };
+    const prepare = (part) =>
+      prepareSpeech(part, rate, signal, this.spawn, voice, trace);
     try {
       const language = narrationLanguage(text, options.language);
+      trace.report("voice-selection", "started", { locale: language });
       voice = await this.voiceFor(signal, language, options);
+      trace.report("voice-selection", "completed", {
+        locale: voice.locale,
+        supported: true,
+      });
       signal.throwIfAborted();
       let next = parts.length ? prepare(parts[0]) : null;
       for (let i = 0; i < parts.length; i++) {
@@ -121,7 +172,13 @@ class Narrator {
         next = i + 1 < parts.length ? prepare(parts[i + 1]) : null;
         await this.playback(audio, signal);
       }
+      trace.report("narration", "completed");
     } catch (error) {
+      trace.report(
+        "narration",
+        signal.aborted ? "cancelled" : "failed",
+        errorDetails(error),
+      );
       if (!signal.aborted) throw error;
     } finally {
       controller.abort();
@@ -222,13 +279,10 @@ class Narrator {
         },
       };
     }
-    const {
-      takeChunk,
-      synthesize,
-      narrationLanguage,
-    } = require("./mac-narration");
+    const { takeChunk, narrationLanguage } = require("./mac-narration");
     const controller = (this.synthesis = new AbortController());
     const { signal } = controller;
+    const trace = speechTrace(true);
     let source = "";
     let cursor = 0;
     let first = true;
@@ -265,23 +319,23 @@ class Narrator {
         await waitForText();
       }
     };
-    const prepare = (part, voice) => {
-      const attempt = (retry) =>
-        synthesize(part, rate, signal, narrator.spawn, voice).catch((error) => {
-          if (signal.aborted || !retry) throw error;
-          return attempt(false);
-        });
-      const pending = attempt(true);
-      pending.catch(() => {});
-      return pending;
-    };
+    const prepare = (part, voice) =>
+      prepareSpeech(part, rate, signal, narrator.spawn, voice, trace);
     const loop = (async () => {
       try {
         // Choose the voice from real reply text, once the first chunk exists.
         const opening = await nextChunk();
-        if (opening === null) return;
+        if (opening === null) {
+          trace.report("narration", "completed", { textLength: 0 });
+          return;
+        }
         const language = narrationLanguage(source, options.language);
+        trace.report("voice-selection", "started", { locale: language });
         const voice = await narrator.voiceFor(signal, language, options);
+        trace.report("voice-selection", "completed", {
+          locale: voice.locale,
+          supported: true,
+        });
         signal.throwIfAborted();
         let audio = prepare(opening, voice);
         for (;;) {
@@ -297,7 +351,13 @@ class Narrator {
           audio = await following;
           if (audio === null) break;
         }
+        trace.report("narration", "completed");
       } catch (error) {
+        trace.report(
+          "narration",
+          signal.aborted ? "cancelled" : "failed",
+          errorDetails(error),
+        );
         if (!signal.aborted) throw error;
       } finally {
         controller.abort();

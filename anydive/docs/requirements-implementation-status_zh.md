@@ -2,7 +2,7 @@
 
 > 状态：更新于 2026-12-25（Asia/Shanghai）
 > 分支：`feat/macos-apple-online-fallback`（remote：`fork`，即 `wutaiqiang/AnyDive`）
-> 后端代码基线：`c537527 feat(aua): support official Qwen Flash with scoped encrypted credentials`；追加视频设置滚动修复见 §1.4；本轮真机 case、沉浸界面与语音边界修复见 §1.5。
+> 后端代码基线：`c537527 feat(aua): support official Qwen Flash with scoped encrypted credentials`；追加视频设置滚动修复见 §1.4；本轮真机 case、沉浸界面与语音边界修复见 §1.5；请求/TTS 诊断与三层验收见 §1.7；动作捕捉游戏模式设计见 §1.8。
 > 关联总纲：[AUA 架构与交互总纲](aua-architecture-principles_zh.md)
 
 本文档逐项记录用户此前提出的需求，以及每项需求是怎么完成的：改了什么机制、落在哪些文件和提交、用什么验证、还差什么。
@@ -14,7 +14,7 @@
 - 🟠 工作区进行中，尚未提交或尚未通过全部测试。
 - ❌ 尚未实现。
 
-> 本文从 `95c1df3` 原交付清单逐项复盘，更新至 `1b03e29` 后的语音时序补充修复（2026-12-25）。`9f70d59` 是 Harness 增量，`f2d9d2a` 是语音边界/现有引擎优化，`5cc5025` 是对顶层契约及私有真机 case 的进一步修正，不是仅补文档；`c3db7f5` 统一空闲观测复用与通话视觉生命周期；`148f116` 补齐回复流完成 token 和手势上传提示；`c537527` 接入官方 Qwen Flash、北京地址与凭证隔离回归；`1d60d8d` 修复视频设置滚动，`1b03e29` 收敛沉浸交互与语音边界。产品定位是 **Harness 近似全双工**，不是原生音频全双工；流式输入输出不意味着可以向已经发出的普通模型请求追加输入。具体机制与限制见 [本轮增量说明](aua-handbook-harness_zh.md)。
+> 本文从 `95c1df3` 原交付清单逐项复盘，更新至 `c87b1d7` 后的请求/TTS 结构化诊断与验收清单补充（2026-12-25）。`9f70d59` 是 Harness 增量，`f2d9d2a` 是语音边界/现有引擎优化，`5cc5025` 是对顶层契约及私有真机 case 的进一步修正，不是仅补文档；`c3db7f5` 统一空闲观测复用与通话视觉生命周期；`148f116` 补齐回复流完成 token 和手势上传提示；`c537527` 接入官方 Qwen Flash、北京地址与凭证隔离回归；`1d60d8d` 修复视频设置滚动，`1b03e29` 收敛沉浸交互与语音边界。产品定位是 **Harness 近似全双工**，不是原生音频全双工；流式输入输出不意味着可以向已经发出的普通模型请求追加输入。具体机制与限制见 [本轮增量说明](aua-handbook-harness_zh.md)。
 
 ## 1. 总体交付概述
 
@@ -132,6 +132,22 @@
 | 设置、沉浸界面与屏幕标注 | 视频中改设置/拖动/滚动，收起球不遮操作，展开不重启通话；圈线可撤销/清除且穿透点击 | Linux 逻辑/Chromium 回归通过；Mac 原生窗口与 overlay 待验，自定义 tooltip/完整逐笔绘画未实现 |
 
 逐场景使用 [Mac 真机验收模板](mac-acceptance_zh.md)，记录失败和下一轮恢复情况；不能只验第一轮成功，也不能用七类入口都存在代替端到端验收。
+
+### 1.7 请求/TTS 诊断与宣传前验收
+
+- 共享请求边界新增 `model-request` 生命周期：本地 request trace、路由类别、模型、图片数、HTTP 状态、安全错误码/request ID、headers/首字节/首 token/总耗时；区分用户取消、超时、网络、HTTP 与 SSE 失败。HTTP 错误只读取 16 KiB / 300 ms 的副本，不消耗业务响应正文，不增加动作重试；SSE 错误在 EOF 缺少空行时仍保留完整安全字段，不提交半截工具。
+- 本地 TTS 新增 `speechId → playbackId`：区分偏好关闭/语音链路未开而跳过、音色发现/选择、合成重试、播放器实际 ACK、duck 与取消/失败。非流式播报不再吞掉错误；流式失败不用等模型结束才记录。不记录 TTS 正文、PCM、Key 或供应商自由文本。
+- 新字段经过 record/export/upload 同一过滤边界；诊断关闭或写入失败不改变业务结果。模型 request trace 与 speech trace 仍分开，**不是贯穿 Goal 的全局 trace**。本地打包可用 Git HEAD 补上构建 SHA；验收用干净已提交工作区。
+- 原有 Qwen 历史包丢失错误正文，**确切后端根因仍未知**；不能将余额、限流、多图或网络猜测写成结论。新字段需同事从新分支构建后重测；旧包不会自动补数据。
+- [Mac 验收 §7](mac-acceptance_zh.md#7-宣传片之前三层验收而不是看测试总数) 给出自动故障回归、七类真机完整回合和三条宣传排练脚本。主路径连续 10 次只作冒烟，不能据此宣传 p95；拍摄前连续 3 轮完整排练，失败记录并复测，不靠重启/剪辑掩盖。
+
+实现位于 `runtime-diagnostics.js`、`model-error.js`、`model-request.js`、`chat-stream.js`、`diagnostics.js`、`main.js`、`narrator.js`、`narration-playback.js`、`voice-playback.js` 和 `scripts/build-info.js`。新增合成 HTTP/SSE、日志失效、语音选择/播放失败、取消与下一轮恢复回归。详见 [内部诊断字段](internal-test_zh.md)。
+
+### 1.8 游戏模式改为动作捕捉优先（设计，未实现）
+
+用户自己打开游戏；独立「游戏模式」按钮进入，主动问映射，先显示虚拟光标试映射，再确认是否开始真实鼠标操作。先选一款鼠标拖动式切水果游戏，具体版本/输入方式待用户现场确认；不是默认自主玩英雄联盟或王者荣耀。
+
+自适应仅限经校准的范围/增益/防抖，不偷偷改变手势/按键含义或授权对象；丢手、失焦、目标变化、退出时释放本模式持有的输入。连续轨迹走本地低延迟通道，语言/VLM 负责理解和建议，动作只经当前映射与目标绑定提交。**按钮、连续捕捉、预览光标与游戏输入链路均尚未实现**；现有离散 VLM 手势/游戏 handbook 不算完成。实现契约与验收见 [游戏模式：动作捕捉与受控映射](game-motion-mode_zh.md)。
 
 ## 2. 需求与实现对照
 
@@ -273,7 +289,7 @@
 | 验证项 | 状态 | 当前情况 |
 | --- | --- | --- |
 | 首轮历史基线 | ✅ | `3db1c9e` 提交说明记录 Linux/Node 22.13：981 项、979 通过、2 跳过；仅为历史记录，最新结果见下一行 |
-| 当前代码全量测试 | ✅ | 本轮 Linux / Node 22.13.0：**1117 项、1115 通过、0 失败、2 跳过**；`1b03e29` 已通过完整 renderer 的 Chromium 通话/设置/拖动/沉浸球/录音竞态与 SVG 验证，本次仅追加语音主进程逻辑和测试，见 §1.5；旧视频布局基线为 1083 项 |
+| 当前代码全量测试 | ✅ | 本轮 Linux / Node 22.13.0：**1130 项、1128 通过、0 失败、2 跳过**；本轮重跑 Chromium 布局与完整 renderer 交互脚本，通过设置滚动/拖动、通话/球切换、录音授权竞态与 SVG ACK；诊断增量见 §1.7，语音时序基线为 `c87b1d7` |
 | macOS 真机验收 | 🟡 | 已有真实日志和诊断，但 150–250 ms 打断、0.5–1 s 响应、外放/耳机/多人声纹、翻译延迟/自然度、PiP/手势、画画笔画都还没有完整的一轮验收报告 |
 | 回放评测集与自动闸门 | 🟡 | 有 `app/eval-replay.js` 和大量单元测试；还没有覆盖九条硬需求的标准化“截图 + 指令 + 正确目标 + 延迟/准确率”评测集 |
 
@@ -412,8 +428,8 @@ Qwen 接入轮修改的 9 个 JavaScript 文件通过 `node --check`，10 个代
 
 ### 5.1 提交与验证状态
 
-- 代码基线：`1b03e29 fix(macOS): make calls immersive and preserve live voice boundaries` 加本次语音时序补充修复；后端基线为 `c537527`，回复 token 为 `148f116`，预热和通话生命周期为 `c3db7f5`。
-- 全量：本轮 Linux / Node 22.13.0，**1117 项、1115 通过、0 失败、2 跳过**；语音相关 5 个测试文件 **61 项全通过**。此前 991、1046、1066、1069、1078、1083、1113 项结果只作历史记录。
+- 代码基线：`c87b1d7 fix(voice): keep narration ducked until a valid replacement commits` 加本次请求/TTS 结构化诊断与验收文档；后端基线为 `c537527`，回复 token 为 `148f116`，预热和通话生命周期为 `c3db7f5`。
+- 全量：本轮 Linux / Node 22.13.0，**1130 项、1128 通过、0 失败、2 跳过**；修改的 JavaScript 通过语法和 touched-files Prettier，两个 Chromium 布局/交互脚本通过，`git diff --check` 通过。此前 991–1117 项结果只作历史记录。
 - 私有日志与截图未加入提交；测试采用合成数据。逻辑测试不等于 Mac 真机准确率或端到端延迟验收。
 - 本轮没有实现原生音频全双工。Harness 管理多路流式信息、取消与结果准入；AEC 不可用时保留播放保护，不为宣传全双工绕过它。
 
@@ -431,6 +447,7 @@ Qwen 接入轮修改的 9 个 JavaScript 文件通过 `node --check`，10 个代
 10. **handbook 运维**：`catalog.js`/`sources.js` 与本地检索测试已提交；热更新、用户覆盖、真实按 App 的回放集未建立。
 11. **通用恢复**：foreground/grounding blocker 不等于 effect ledger；没有通用补偿执行器，不能保证自动撤销所有错发/错付/错误编辑。
 12. **回放评测与指标闸门**：有 `eval-replay.js` 和单元测试，但没有覆盖九条需求的统一回放集与 p50/p95 自动闸门。
+13. **游戏动作捕捉**：独立入口、映射问答、本地连续追踪、虚拟光标校准、真实游戏输入及安全释放均未接通；本轮只确定契约与验收，不宣传为已支持。
 
 ### 5.3 已知风险
 
@@ -452,7 +469,8 @@ Qwen 接入轮修改的 9 个 JavaScript 文件通过 `node --check`，10 个代
 
 - [AUA 架构与交互总纲](aua-architecture-principles_zh.md)
 - [Harness 近似全双工、Goal 与本轮增量](aua-handbook-harness_zh.md)
-- [Mac 真机验收模板（当前未测）](mac-acceptance_zh.md)
+- [Mac 真机验收模板与宣传前放行（当前未测）](mac-acceptance_zh.md)
+- [游戏模式：动作捕捉与受控映射（设计，未实现）](game-motion-mode_zh.md)
 - [中英混读与可选离线 ASR/TTS（候选，未接入）](offline-speech-options_zh.md)
 - [Qwen 官方北京 API、模型选择与本机密钥](qwen-official_zh.md)
 - [本地桌面指令](commands_zh.md)
