@@ -344,6 +344,15 @@ function desktop(
         const frame = await pilotEnvironment(() => {}).secondaryFrame(new AbortController().signal, { lane });
         return { frame, captures, stops, references };
       },
+      beginWork(sources, { scope = "desktop", kind = "planner" } = {}) {
+        harness.beginGoal("test live goal", { scope });
+        const controller = new AbortController();
+        controller.work = harness.beginWork({ kind, token: harness.goalToken(scope), sources, signal: controller.signal });
+        controller.work.signal.addEventListener("abort", () => controller.abort(controller.work.signal.reason), { once: true });
+        live.pilot.run = controller;
+        return controller;
+      },
+      goalState: () => harness.goalCurrent(),
       changeCall: (next) => setCall(next),
       callSnapshot: () => ({ ...callState(), revision: displayRevision }),
       configureCallContext({ assist = false, camera = false } = {}, onSemantic = () => {}) {
@@ -416,9 +425,9 @@ function desktop(
         calls.push("speaking");
       },
       abortPreview() {},
-      invalidateVisualContext() {
+      invalidateVisualContext({ cancelRun = true } = {}) {
         calls.push("visual-invalidated");
-        this.run?.abort();
+        if (cancelRun) this.run?.abort();
       },
       clearSpeechFrame() {},
       candidate() {},
@@ -1166,7 +1175,7 @@ test("drawing defaults to the screen even in a call; the call surface requires a
   assert.equal(f.harness.drawSurface("call", false), "screen");
 });
 
-test("call camera and assist transitions share one invalidation boundary", async (t) => {
+test("legacy runs keep a conservative invalidation boundary while no-op calls do nothing", async (t) => {
   const f = desktop(t),
     semantics = [];
   f.harness.configureCallContext({}, (event) => semantics.push(event));
@@ -1207,7 +1216,7 @@ test("late camera permission cannot reopen a hung-up call", async (t) => {
   assert.equal(f.harness.callSnapshot().revision, 0);
 });
 
-test("visual mode changes stop completed narration and drop old ASR finals without disabling new speech", async (t) => {
+test("control mode changes fence old ASR finals but preserve independent completed narration", async (t) => {
   const f = desktop(t);
   await f.voice();
   f.harness.configureCallContext();
@@ -1218,8 +1227,8 @@ test("visual mode changes stop completed narration and drop old ASR finals witho
   await f.harness.changeCall({ assist: true });
   assert.equal(
     f.harness.speaking(),
-    false,
-    "playback may outlive the model request",
+    true,
+    "completed playback is independent from the next visual request",
   );
   f.calls.length = 0;
   cb.caption("暂停视频");
@@ -2222,4 +2231,91 @@ test("stopping a preview during voice/model loading prevents late speech", async
   resolve([{ name: "Tingting", locale: "zh-CN" }]);
   await opening;
   assert.equal(said.length, 0);
+});
+
+test("camera switching preserves a screen worker, text question and independent narration", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  f.harness.configureCallContext({ assist: true, camera: true });
+  const run = f.harness.beginWork(["screen", "control"]);
+  const token = f.harness.goalState();
+  f.harness.setSpeaking(true);
+  const waiting = f.harness
+    .question({ question: "Which one?", options: ["A", "B"] })
+    .catch(() => {});
+  await f.harness.changeCall({ camera: false });
+  assert.equal(run.signal.aborted, false);
+  assert.equal(f.harness.speaking(), true);
+  assert(f.harness.pendingQuestion());
+  assert.equal(f.harness.state().voice, true);
+  assert.equal(f.harness.goalState().id, token.id);
+  assert.equal(f.harness.goalState().revision, token.revision);
+  assert.equal(
+    f.harness.callSnapshot().revision,
+    0,
+    "camera changes do not move desktop coordinates",
+  );
+  run.work.close();
+  f.harness.cancelQuestion();
+  await waiting;
+});
+
+test("camera opt-out cancels dependent inference without closing the microphone", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  f.harness.configureCallContext({ camera: true });
+  const run = f.harness.beginWork(["camera", "call"], {
+    scope: "call:1:owner",
+  });
+  await f.harness.changeCall({ camera: false });
+  assert.equal(run.signal.aborted, true);
+  assert.equal(f.harness.state().voice, true);
+  assert.equal(f.harness.callSnapshot().active, true);
+});
+
+test("hanging up retains ASR and unrelated non-call work", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  f.harness.configureCallContext({ camera: false });
+  const run = f.harness.beginWork([]);
+  f.harness.setSpeaking(true);
+  await f.harness.changeCall({ active: false });
+  assert.equal(f.harness.callSnapshot().active, false);
+  assert.equal(f.harness.state().voice, true);
+  assert.equal(run.signal.aborted, false);
+  assert.equal(f.harness.speaking(), true);
+  run.work.close();
+});
+
+test("screen opt-out preserves microphone, text work, pending question and TTS without recycling the client", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const run = f.harness.beginWork([], { scope: "text:owner" });
+  const originalEpoch = f.harness.state().epoch;
+  f.harness.setSpeaking(true);
+  const pending = f.harness
+    .question({ question: "Which topic?", options: ["A", "B"] })
+    .catch(() => {});
+  f.harness.setBusy(true);
+  const setting = await f.handlers.get("vision")(f.harness.sender(), false);
+  assert.equal(setting.visionEnabled, false);
+  assert.equal(run.signal.aborted, false);
+  assert.equal(f.harness.state().voice, true);
+  assert.equal(f.harness.state().live, true);
+  assert.equal(f.harness.state().epoch, originalEpoch);
+  assert.equal(f.harness.speaking(), true);
+  assert(f.harness.pendingQuestion());
+  assert(!f.calls.includes("interrupt"));
+  run.work.close();
+  f.harness.cancelQuestion();
+  await pending;
+});
+
+test("screen opt-out cancels a screen worker but leaves the ASR lane running", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const run = f.harness.beginWork(["screen", "control"]);
+  await f.handlers.get("vision")(f.harness.sender(), false);
+  assert.equal(run.signal.aborted, true);
+  assert.equal(f.harness.state().voice, true);
 });

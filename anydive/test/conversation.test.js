@@ -662,3 +662,102 @@ test("timeouts, invalid source spans, provider failure and opt-out never inject 
   assert.equal(calls, 0);
   c.clear();
 });
+
+test("compression is a read-only Harness worker and late summaries cannot modify a replacement goal", async () => {
+  const { HarnessBus } = require("../app/harness/bus");
+  const bus = new HarnessBus();
+  bus.beginGoal("desktop objective");
+  const token = bus.goalToken();
+  const c = new Conversation({ harness: bus });
+  add(c, "guest preference", "likes tea", {
+    speaker: "visitor",
+    goal: { scope: "call:1:guest", goalId: 2, revision: 1 },
+  });
+  const late = Promise.withResolvers(),
+    entered = Promise.withResolvers();
+  const pending = c.maintain(
+    {
+      summarize: async () => {
+        entered.resolve();
+        return late.promise;
+      },
+    },
+    "fixture",
+  );
+  await entered.promise;
+  const workers = [...bus.work.active.values()];
+  assert.equal(workers.length, 1);
+  assert.equal(workers[0].work.kind, "memory");
+  assert.equal(workers[0].work.authority, "observe");
+  assert.equal(workers[0].work.token, null);
+  c.cancelBackground("preempted");
+  bus.replaceGoal("new task");
+  late.resolve({ text: "[]" });
+  await pending;
+  assert.equal(bus.work.active.size, 0);
+  assert.deepEqual(bus.goalCurrent().notes, []);
+  assert.notEqual(bus.goalCurrent().id, token.goalId);
+  assert.equal(c.context().previousTurns[0].goal.scope, "call:1:guest");
+  c.clear();
+});
+
+test("encrypted memory retains speaker and goal provenance without reviving an executable task", async (t) => {
+  const args = disk(t);
+  const c = new Conversation(args);
+  add(c, "what should we do", "talk about books", {
+    speaker: "visitor",
+    goal: { scope: "call:1:guest", goalId: 7, revision: 3 },
+  });
+  await c.writing;
+  const restored = new Conversation(args);
+  await restored.ready;
+  const row = restored.context().previousTurns[0];
+  assert.equal(row.speaker, "visitor");
+  assert.deepEqual(row.goal, { scope: "call:1:guest", goalId: 7, revision: 3 });
+  assert.equal(restored.active, null);
+  assert.equal(restored.paused, undefined);
+  c.clear();
+  restored.clear();
+});
+
+test("reference selection inherits exact speaker and Goal provenance, not model-supplied authority", () => {
+  const refs = require("../app/pilot/references");
+  const rows = refs.sources(
+    [
+      {
+        id: 1,
+        status: "answered",
+        request: "我的名字叫林",
+        answer: "你好",
+        speaker: "林",
+        goal: { scope: "call:1:guest-a", goalId: 4, revision: 2 },
+      },
+      {
+        id: 2,
+        status: "answered",
+        request: "我的名字叫林",
+        answer: "你好",
+        speaker: "另一个林",
+        goal: { scope: "call:1:guest-b", goalId: 5, revision: 1 },
+      },
+    ],
+    [],
+  );
+  const selected = refs.parse(
+    JSON.stringify(
+      [1, 2].map((id) => ({
+        id,
+        field: "request",
+        kind: "person",
+        quote: "林",
+        speaker: "owner",
+        goal: { scope: "desktop", goalId: 999, revision: 99 },
+      })),
+    ),
+    rows,
+  );
+  assert.equal(selected.length, 2);
+  assert.equal(selected[0].speaker, "林");
+  assert.equal(selected[1].goal.scope, "call:1:guest-b");
+  assert.equal(selected[0].goal.goalId, 4);
+});

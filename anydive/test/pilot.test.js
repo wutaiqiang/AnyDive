@@ -169,7 +169,8 @@ test("a failed app switch is returned to the model instead of ending the task", 
   };
   await f.pilot.ask("切换到微信");
   assert.deepEqual(f.errors, []);
-  assert.deepEqual(f.messages, ["opened"]);
+  assert.match(f.messages.at(-1), /Check the earlier input result/);
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
   const result = JSON.parse(f.requests[1][0][0].output);
   assert.match(result.error, /Could not open Spotlight/);
   assert.equal(result.completed, 0);
@@ -2427,7 +2428,8 @@ test("partial text receipt on barge-in, local status, resume and cancel preserve
   assert.equal(pilot.goal, "original");
   await pilot.ask("继续");
   assert.equal(pilot.goal, "original");
-  assert.equal(messages.at(-1), "ok");
+  assert.match(messages.at(-1), /Check the earlier input result/);
+  assert.equal(pilot.harness.effects.context()[0].state, "unknown");
   await pilot.ask("取消");
   assert.equal(pilot.goal, "");
   assert.deepEqual(pilot.log, []);
@@ -2573,6 +2575,9 @@ test("Windows can act on a mixed follow-up after a completed task, a question an
     if (paused) {
       f.pilot.pending = true;
       f.pilot.goal = "整理页面";
+      // Seed the authoritative ledger, not only the old compatibility view.
+      f.pilot.harness.replaceGoal("整理页面");
+      f.pilot.harness.pauseGoal();
     }
     await f.pilot.ask("当前页面是什么？");
     await f.pilot.ask(update);
@@ -4839,4 +4844,360 @@ test("failed target focus rejects the keyboard batch instead of typing into AnyD
     /Could not focus/,
   );
   assert.deepEqual(ctx.events, []);
+});
+
+test("text-only resident Pilot sends no screenshot, keeps memory and streams TTS without ASR", async () => {
+  const f = setup([
+    {
+      status: "completed",
+      output: [{ type: "message", content: [{ text: "Hello." }] }],
+    },
+  ]);
+  f.pilot.env.visualEnabled = () => false;
+  f.pilot.env.prepare = assert.fail;
+  f.pilot.env.capture.select = assert.fail;
+  f.pilot.env.capture.frame = assert.fail;
+  const spoken = [];
+  f.pilot.c.streamReply = (text, token) => {
+    spoken.push(["partial", text]);
+    assert(!token.signal.aborted);
+    return true;
+  };
+  f.pilot.c.finishReply = (text, token) => {
+    spoken.push(["finish", text]);
+    assert(!token.signal.aborted);
+  };
+  const send = f.pilot.wire.send;
+  f.pilot.wire.send = async (...args) => {
+    args[7].text("Hello.");
+    return send(...args);
+  };
+  f.pilot.listen();
+  f.pilot.speaking();
+  assert.equal(f.pilot.speculate("hello"), null);
+  await f.pilot.ask("hello");
+  assert.equal(f.frames(), 0);
+  assert.equal(f.requests.length, 1);
+  assert(!JSON.stringify(f.requests).includes("input_image"));
+  assert.deepEqual(spoken, [
+    ["partial", "Hello."],
+    ["finish", "Hello."],
+  ]);
+  assert.equal(f.pilot.harness.goalCurrent("text:owner").status, "completed");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.pilot.harness.work.active.size, 0);
+  f.pilot.close();
+});
+
+test("a text-only tool response cannot operate the desktop or revive paused actions", async () => {
+  const f = setup([batch(1, "click 10,10")]);
+  f.pilot.env.visualEnabled = () => false;
+  f.pilot.harness.beginGoal("paused desktop task");
+  f.pilot.harness.pauseGoal();
+  const before = f.pilot.harness.goalCurrent();
+  await f.pilot.ask("open the page");
+  assert.equal(f.frames(), 0);
+  assert.deepEqual(f.ctx.events, []);
+  assert.match(f.messages[0], /Turn on Live screen/);
+  assert.deepEqual(f.pilot.harness.goalCurrent(), before);
+});
+
+test("text-only drawing is still a semantic model tool and never needs a screenshot", async () => {
+  const f = setup([
+    {
+      status: "completed",
+      output: [
+        {
+          type: "function_call",
+          name: "screen_ink",
+          call_id: "ink",
+          arguments: JSON.stringify({ requests: [{ action: "clear" }] }),
+        },
+      ],
+    },
+  ]);
+  f.pilot.env.visualEnabled = () => false;
+  const drawn = [];
+  f.pilot.env.screenInk = async (request) => {
+    drawn.push(request);
+    return "cleared";
+  };
+  await f.pilot.ask("clear the drawing");
+  assert.equal(f.frames(), 0);
+  assert.equal(drawn[0].action, "clear");
+  assert.deepEqual(f.messages, ["cleared"]);
+  assert.deepEqual(f.errors, []);
+});
+
+test("stale compatibility goals cannot replace the current authoritative goal", () => {
+  const f = setup([]);
+  f.pilot.harness.beginGoal("current goal");
+  const token = f.pilot.harness.goalToken();
+  const result = f.pilot.seedGoal("desktop", "obsolete projection", {
+    status: "paused",
+  });
+  assert.equal(result.objective, "current goal");
+  assert.deepEqual(f.pilot.harness.goalToken(), token);
+});
+
+test("text-only DeepSeek/Qwen transport uses its configured endpoint and offers no desktop tool", async () => {
+  const { DeepSeekTransport } = require("../app/deepseek");
+  for (const route of [
+    {
+      host: "direct",
+      base: "https://api.deepseek.com",
+      model: "fixture-deepseek",
+      name: "DeepSeek",
+    },
+    {
+      host: "qwen",
+      base: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      model: "fixture-qwen",
+      name: "Qwen",
+    },
+  ]) {
+    const requests = [];
+    const wire = new DeepSeekTransport(
+      "fixture-key",
+      async (url, options) => {
+        requests.push({ url, body: JSON.parse(options.body) });
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: { role: "assistant", content: "简短回答。" },
+                finish_reason: "stop",
+              },
+            ],
+          }),
+          { headers: { "content-type": "application/json" } },
+        );
+      },
+      false,
+      undefined,
+      route,
+    );
+    const f = setup([]);
+    f.pilot.wire = wire;
+    f.pilot.env.visualEnabled = () => false;
+    await f.pilot.ask("你好，介绍一下自己");
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].body.model, route.model);
+    assert(requests[0].url.startsWith(route.base));
+    assert(
+      !(requests[0].body.tools || []).some(
+        (t) => t.function.name === "desktop",
+      ),
+    );
+    assert(!JSON.stringify(requests[0].body).includes("image_url"));
+    assert.deepEqual(f.messages, ["简短回答。"]);
+    assert.deepEqual(f.errors, []);
+    wire.close();
+  }
+});
+
+test("uncertain repeated input asks the owner and retries only after a fresh capture", async () => {
+  for (const reply of [0, 1, 2, "maybe"]) {
+    const f = setup([
+      batch(1, "press enter"),
+      batch(2, "press enter"),
+      batch(3, "press enter"),
+      batch(4, 'done "submitted"'),
+    ]);
+    let inputs = 0;
+    f.ctx.driver.press = () => {
+      inputs++;
+      if (inputs === 1)
+        throw Error("native error after input may have been posted");
+    };
+    await f.pilot.ask("提交一次");
+    assert.equal(inputs, 1);
+    const original = f.pilot.harness.effects.context()[0];
+    assert.equal(original.state, "unknown");
+    let prompts = 0,
+      questionFrame;
+    f.pilot.c.askUser = async (question) => {
+      prompts++;
+      questionFrame = f.frames();
+      assert.match(
+        question.question,
+        new RegExp(`#${original.id}.*press enter`),
+      );
+      assert(f.pilot.harness.goalCurrent().pendingQuestion);
+      return typeof reply === "number" ? question.options[reply] : reply;
+    };
+    await f.pilot.ask("继续");
+    assert.equal(prompts, 1);
+    assert.equal(inputs, reply === 1 ? 2 : 1);
+    const effects = f.pilot.harness.effects.context();
+    assert.equal(
+      effects[0].state,
+      reply === 0 ? "verified" : reply === 1 ? "failed" : "unknown",
+    );
+    if (reply === 1) {
+      assert(f.frames() > questionFrame);
+      assert.equal(f.messages.at(-1), "submitted");
+    } else assert.match(f.messages.at(-1), /No repeated input/);
+    assert.equal(f.pilot.harness.goalCurrent().pendingQuestion, null);
+    assert.equal(f.pilot.harness.work.active.size, 0);
+  }
+});
+
+test("an uncertain effect confirmation is cancelled with its owning source; late answers cannot reconcile", async () => {
+  const f = setup([batch(1, "press enter"), batch(2, "press enter")]);
+  f.ctx.driver.press = () => {
+    throw Error("native error");
+  };
+  await f.pilot.ask("提交一次");
+  const ready = Promise.withResolvers(),
+    answer = Promise.withResolvers();
+  f.pilot.c.askUser = async (question) => {
+    ready.resolve(question);
+    return answer.promise;
+  };
+  const second = f.pilot.ask("继续");
+  const question = await ready.promise;
+  f.pilot.harness.invalidateSource("control", "permission closed");
+  answer.resolve(question.options[1]);
+  await second;
+  assert.equal(f.pilot.harness.effects.context()[0].state, "unknown");
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+  assert.equal(f.pilot.harness.goalCurrent().pendingQuestion, null);
+  assert.equal(f.pilot.harness.work.active.size, 0);
+});
+
+test("unknown native effect cannot be completed or narrated by a model's done reply", async () => {
+  const f = setup([batch(1, "switch Mail"), batch(2, 'done "已完成"')]);
+  f.ctx.switchApp = async () => {
+    throw Error("native failure");
+  };
+  let finished = 0;
+  f.pilot.c.finishReply = () => finished++;
+  let asked = 0;
+  f.pilot.c.askUser = async (question) => {
+    asked++;
+    assert.match(question.question, /switch/);
+    return question.options[0];
+  };
+  await f.pilot.ask("切换到 Mail");
+  assert.equal(asked, 1);
+  assert.equal(finished, 0);
+  assert.equal(f.pilot.harness.effects.context()[0].state, "verified");
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+  assert.match(f.messages.at(-1), /No repeated input/);
+});
+
+test("settings restore uses authoritative Goal and discards stale task receipts", () => {
+  const f = setup([]);
+  const bus = f.pilot.harness;
+  bus.beginGoal("旧任务");
+  f.pilot.goal = "旧任务";
+  f.pilot.goalState.sync(bus.goalCurrent());
+  f.pilot.pending = true;
+  f.pilot.taskMemory = { original: "旧任务" };
+  f.pilot.log = [{ frame: 1, commands: "press enter", completed: 1 }];
+  const saved = f.pilot.suspendedTask();
+  bus.replaceGoal("新任务");
+  assert.equal(f.pilot.restoreTask(saved), false);
+  assert.equal(f.pilot.goal, "新任务");
+  assert.equal(f.pilot.goalState.id, bus.goalCurrent().id);
+  assert.deepEqual(f.pilot.log, []);
+  assert.equal(f.pilot.taskMemory, undefined);
+});
+
+test("local parked snapshots cannot resurrect a Goal without an authoritative stack", () => {
+  const f = setup([]);
+  f.pilot.harness.beginGoal("当前任务");
+  f.pilot.goalStack = [{ goal: "旧任务", goalState: { id: 999 } }];
+  assert.equal(f.pilot.popGoal(), null);
+  assert.equal(f.pilot.harness.goalCurrent().objective, "当前任务");
+});
+
+test("returning from a call projects desktop changes instead of restoring its stale local copy", () => {
+  const f = setup([]);
+  const bus = f.pilot.harness;
+  bus.beginGoal("旧桌面任务");
+  f.pilot.goal = "旧桌面任务";
+  f.pilot.goalState.sync(bus.goalCurrent());
+  f.pilot.log = [{ commands: "press enter" }];
+  f.pilot.beginConversationScope(f.pilot.callSpeaker());
+  bus.replaceGoal("新的桌面任务");
+  f.pilot.endConversationScope();
+  assert.equal(f.pilot.goal, "新的桌面任务");
+  assert.equal(f.pilot.goalState.id, bus.goalCurrent().id);
+  assert.deepEqual(f.pilot.log, []);
+});
+
+test("action receipts project a bounded unverified plan, never a fabricated success", async () => {
+  const f = setup([batch(1, 'type "draft"'), batch(2, 'done "ok"')]);
+  await f.pilot.ask("输入 draft");
+  const plan = f.pilot.harness.goalCurrent().plan;
+  assert(plan.steps.some((row) => /type/.test(row.text)));
+  assert(plan.steps.every((row) => row.status === "dispatched-unverified"));
+});
+
+test("caption text streams across multiple partials with TTS off and no microphone", async () => {
+  const f = setup([]),
+    parts = [],
+    finished = [];
+  f.pilot.env.visualEnabled = () => false;
+  f.pilot.c.streamText = (text) => parts.push(text);
+  f.pilot.c.finishText = (text) => finished.push(text);
+  f.pilot.c.streamReply = () => false;
+  f.pilot.wire.send = async (...args) => {
+    args[7].text("第一句。");
+    args[7].text("第一句。第二句。");
+    return {
+      status: "completed",
+      output: [
+        {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: "第一句。第二句。" }],
+        },
+      ],
+    };
+  };
+  await f.pilot.ask("只用文字回答");
+  assert.deepEqual(parts, ["第一句。", "第一句。第二句。"]);
+  assert.deepEqual(finished, ["第一句。第二句。"]);
+  assert.equal(f.frames(), 0);
+});
+
+test("post-tool answers receive a new stream token so cancelled prose cannot mute the next response", async () => {
+  const f = setup([]),
+    chunks = [],
+    cancelled = [],
+    finished = [];
+  let rounds = 0;
+  f.pilot.c.streamReply = (text, token) => {
+    chunks.push({ text, token });
+    return true;
+  };
+  f.pilot.c.cancelReply = (token) => cancelled.push(token);
+  f.pilot.c.finishReply = (text, token) => finished.push({ text, token });
+  f.pilot.wire.send = async (...args) => {
+    rounds++;
+    args[7].text(rounds === 1 ? "我先检查。" : "这是检查结果。");
+    if (rounds === 1) {
+      args[7].tool();
+      return batch(1, "inspect");
+    }
+    return {
+      status: "completed",
+      output: [
+        {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: "这是检查结果。" }],
+        },
+      ],
+    };
+  };
+  await f.pilot.ask("检查一下");
+  assert.equal(chunks.length, 2);
+  assert.notEqual(chunks[0].token, chunks[1].token);
+  assert(cancelled.includes(chunks[0].token));
+  assert.equal(finished[0].token, chunks[1].token);
+  assert(!cancelled.includes(chunks[1].token));
 });

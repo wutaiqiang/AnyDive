@@ -26,6 +26,9 @@ const safeText = (s, key) =>
       "[redacted]",
     );
 const tidy = (s, n) => excerpt(safeText(s), n);
+// Provenance is reference data only. Restoring it never restores an active
+// goal, a speaker permission, an action queue or a captured screenshot.
+const { goalReference } = require("./goal-reference");
 function options(config = {}) {
   config ??= {};
   return {
@@ -86,6 +89,7 @@ function compact(t) {
     id: t.id,
     status: t.status,
     ...(t.speaker && { speaker: t.speaker }),
+    ...(goalReference(t.goal) && { goal: goalReference(t.goal) }),
     request: excerpt(t.request, 160),
     answer: excerpt(t.answer, 200),
     ...(t.observations?.length && { observations: t.observations.slice(-2) }),
@@ -106,6 +110,8 @@ function notes(raw, sources) {
       id: n.id,
       text: tidy(n.text, 130),
       status: source.status,
+      ...(source.speaker && { speaker: source.speaker }),
+      ...(goalReference(source.goal) && { goal: goalReference(source.goal) }),
       ...(source.uncertain && { uncertain: true }),
     };
   });
@@ -152,7 +158,15 @@ function progress(data) {
 }
 
 class Conversation {
-  constructor({ scope = "", file, storage, settings, now = Date.now } = {}) {
+  constructor({
+    scope = "",
+    file,
+    storage,
+    settings,
+    now = Date.now,
+    harness,
+  } = {}) {
+    this.harness = harness;
     this.file = file;
     this.storage = storage;
     this.scope = scope;
@@ -253,7 +267,16 @@ class Conversation {
     request,
     answer,
     status,
-    { key, paused, observations, uncertain, screen, dispatched, speaker } = {},
+    {
+      key,
+      paused,
+      observations,
+      uncertain,
+      screen,
+      dispatched,
+      speaker,
+      goal,
+    } = {},
   ) {
     if (!turn || this.active !== turn) return;
     this.active = null;
@@ -276,7 +299,8 @@ class Conversation {
       request: safeText(request, key),
       answer: safeText(answer, key),
       status,
-      ...(speaker && { speaker }),
+      ...(speaker && { speaker: tidy(speaker, 80) }),
+      ...(goalReference(goal) && { goal: goalReference(goal) }),
       ...(uncertain && { uncertain: true }),
       ...(observations?.length && {
         observations: observations
@@ -459,15 +483,27 @@ class Conversation {
       ? { previous: this.references, turns: rows }
       : { earlier: this.notes, turns: rows };
     if (!recent) this.lastAttempt = this.now();
-    let stats;
+    let stats, work;
     try {
+      // Compression is a separate, cancellable worker over frozen past
+      // turns. It never inherits the current desktop goal's action rights.
+      work = this.harness?.beginWork({
+        kind: "memory",
+        token: null,
+        signal: controller.signal,
+      });
       const reply = await wire.summarize(
         model,
         recent ? refs.instructions : instructions,
         JSON.stringify(input),
-        controller.signal,
+        work?.signal || controller.signal,
       );
-      if (this.background !== job) return;
+      if (
+        this.background !== job ||
+        controller.signal.aborted ||
+        work?.signal.aborted
+      )
+        return;
       if (recent) this.referenceCalls++;
       else this.calls++;
       stats = {};
@@ -503,6 +539,8 @@ class Conversation {
         return;
       }
       finish(stats ? "invalid" : "failed", stats);
+    } finally {
+      work?.close();
     }
     next?.();
   }
@@ -559,6 +597,8 @@ class Conversation {
           status: t.status,
           request: safeText(t.request),
           answer: safeText(t.answer),
+          ...(t.speaker && { speaker: tidy(t.speaker, 80) }),
+          ...(goalReference(t.goal) && { goal: goalReference(t.goal) }),
           ...(t.uncertain && { uncertain: true }),
           ...(Array.isArray(t.observations) && {
             observations: t.observations.slice(-3).map((v) => tidy(v, 140)),

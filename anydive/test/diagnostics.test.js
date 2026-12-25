@@ -816,3 +816,36 @@ test("recording lifecycle reports retain state but never video paths", (t) => {
   assert.equal(rows[2].immersive, true);
   assert.doesNotMatch(JSON.stringify(rows), /PRIVATE/);
 });
+
+test("Harness work and effect diagnostics retain causal IDs without text, app titles or raw scope", () => {
+  const { fields } = require("../app/diagnostics");
+  const row = fields(
+    {
+      workId: 8,
+      goalId: 3,
+      goalRevision: 2,
+      effectId: 9,
+      frame: 5,
+      scopeKind: "desktop",
+      workKind: "planner",
+      authority: "control",
+      effectState: "unknown",
+      effectAction: "type",
+      operation: "cancelled",
+      durationMs: 42,
+      app: "Private inbox",
+      text: "secret",
+      scope: "call:private-name",
+      fingerprint: "abc",
+    },
+    "effect",
+  );
+  assert.equal(row.effectId, 9);
+  assert.equal(row.effectState, "unknown");
+  assert.equal(row.goalRevision, 2);
+  assert.equal(row.workKind, "planner");
+  assert(!JSON.stringify(row).includes("Private"));
+  assert(!JSON.stringify(row).includes("private-name"));
+  assert(!JSON.stringify(row).includes("secret"));
+  assert(!JSON.stringify(row).includes("abc"));
+});

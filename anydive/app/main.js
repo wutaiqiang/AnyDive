@@ -89,6 +89,7 @@ function refreshCaseCaptureProtection() {
   if (overlay && !overlay.isDestroyed())
     overlay.setContentProtection(!caseCaptureVisible());
   screenInk?.refreshCaptureProtection?.();
+  replyCaption?.refreshCaptureProtection?.();
   gameOverlay?.refreshCaptureProtection?.();
   if (!caseRecording?.active) {
     caseRecordingAudio?.stop();
@@ -362,6 +363,35 @@ const { ScreenInkWindow } = require("./screen-ink-window");
 const { normalizeLetteringText, isLetteringText } = require("./ink-art");
 const { resolveLetteringRequest } = require("./lettering-request");
 let screenInk;
+let replyCaption;
+let replyCaptionStream;
+function captionStream() {
+  if (!mac) return null;
+  replyCaptionStream ??=
+    new (require("./reply-caption-stream").ReplyCaptionStream)({
+      show: collapsedReply,
+      clear: () => replyCaption?.clear(),
+    });
+  return replyCaptionStream;
+}
+function collapsedReply(text, options) {
+  if (!mac) return;
+  replyCaption ??= new (require("./reply-caption-window").ReplyCaptionWindow)({
+    createWindow: (bounds) =>
+      windowFor("reply-caption", {
+        ...bounds,
+        focusable: false,
+        movable: false,
+      }),
+    area: () =>
+      bar && !bar.isDestroyed()
+        ? screen.getDisplayMatching(bar.getBounds()).workArea
+        : primary().workArea,
+    enabled: () => presentation?.immersive === true && !showingSettings,
+    captureVisible: caseCaptureVisible,
+  });
+  replyCaption.show(text, options);
+}
 let inkPlanning;
 function inkDisplayKey() {
   const d =
@@ -1204,6 +1234,7 @@ function conversationFor(key) {
     conversation?.clear();
     conversation = new Conversation({
       scope,
+      harness,
       settings: memorySettings(),
       file: memoryFile(),
       storage: safeStorage.scoped?.("conversation") ?? safeStorage,
@@ -1328,6 +1359,17 @@ let captions = null,
 let systemAudioWatch = null;
 const bleed = new BleedDetector();
 const harness = new HarnessBus();
+harness.on("work.*", ({ payload }) => diagnose("work", payload));
+harness.on("effect.*", ({ payload }) =>
+  diagnose("effect", {
+    effectId: payload.id,
+    goalId: payload.goalId,
+    goalRevision: payload.revision,
+    frame: payload.frame,
+    effectState: payload.state,
+    effectAction: payload.action?.split(" ")[0],
+  }),
+);
 // Lower the system volume while the owner speaks over a video that is playing
 // through the speakers, then restore it when the utterance ends. Headphones
 // keep playback out of the microphone, so the bleed check stays false there.
@@ -2079,7 +2121,40 @@ const visualLanes = new VisualLanes({
   },
   harness,
 });
+const captureBroker = new (require("./harness/capture-broker").CaptureBroker)({
+  harness,
+});
+function desktopCaptureKey() {
+  return JSON.stringify([
+    displayRevision,
+    sharedCapture().display?.id,
+    activeAppName(),
+  ]);
+}
+function sharedScreenFrame(region, signal, analyze, background = false) {
+  if (mac && permissionState().screen !== "ready")
+    throw Error("Allow screen recording for AnyDive in System Settings.");
+  if (!(callMode ? callAssist : visionEnabled()))
+    throw new DOMException("Screen observation is disabled.", "AbortError");
+  const source = sharedCapture();
+  if (!source.display) source.select(config.pilot?.display || 1);
+  const key = desktopCaptureKey();
+  return captureBroker.frame(
+    {
+      key,
+      signal,
+      background,
+      reusable: !region && !analyze,
+      valid: () =>
+        desktopCaptureKey() === key &&
+        (callMode ? callAssist : visionEnabled()) &&
+        (!mac || permissionState().screen === "ready"),
+    },
+    (current) => visualLanes.frame("screen", region, current, analyze),
+  );
+}
 const sceneWatch = new (require("./scene-watch").SceneWatch)({
+  harness,
   report: (state, attempt) =>
     diagnose("scene-watch", {
       stage: "model",
@@ -2559,7 +2634,9 @@ const captureBridge = {
     const lane = primaryVisualLane();
     const context = browserReferenceContext();
     const [frame, browserPage] = await Promise.all([
-      visualLanes.frame(lane, ...args),
+      lane === "screen" && mac && !scoped()
+        ? sharedScreenFrame(...args)
+        : visualLanes.frame(lane, ...args),
       lane === "screen"
         ? browserReference.read({ signal: args[1] }).catch(() => null)
         : null,
@@ -2580,22 +2657,15 @@ function screenSemanticReader() {
       !activeGame() &&
       (callMode ? callAssist : visionEnabled()) &&
       !scoped() &&
-      !busy &&
       !captions &&
       !audioCaptions?.flowing &&
       !showingSettings &&
-      !dictation?.group &&
-      !live?.pilot?.run &&
-      !live?.pilot?.previewTurn &&
       !(callMode && !callAssist) &&
       permissionState().screen === "ready",
     grab: async (signal) => {
       const revision = displayRevision,
         app = activeAppName();
-      const capture = sharedCapture();
-      if (!capture.display) capture.select(1);
-      capture.fence();
-      const frame = await capture.frame(null, signal);
+      const frame = await sharedScreenFrame(null, signal, undefined, true);
       if (
         !frame?.images?.[0] ||
         signal?.aborted ||
@@ -2630,8 +2700,28 @@ const captionRegion = { x: 0, y: 520, w: 1000, h: 460 };
 async function captionFrame(signal) {
   const capture = sharedCapture();
   if (!capture.display) capture.select(1);
-  const shot = await capture.image(captionRegion, signal);
-  const image = nativeImage.createFromDataURL(shot.url);
+  const instance = captions;
+  const region = captionRegion ? { ...captionRegion } : null;
+  const key = desktopCaptureKey();
+  const frame = await captureBroker.frame(
+    {
+      key: key + JSON.stringify(region),
+      signal,
+      background: true,
+      reusable: false,
+      consumer: "captions",
+      valid: () =>
+        !!instance &&
+        captions === instance &&
+        desktopCaptureKey() === key &&
+        (!mac || permissionState().screen === "ready"),
+    },
+    async (current) => {
+      const shot = await capture.image(region, current);
+      return { images: [shot.url] };
+    },
+  );
+  const image = nativeImage.createFromDataURL(frame.images[0]);
   if (image.isEmpty()) return null;
   const scaled =
     image.getSize().width > 800 ? image.resize({ width: 800 }) : image;
@@ -3556,9 +3646,7 @@ const autonomous = () => pointerMode(config.pointerMode) === "autonomous";
 // the coordinates of a frame. The next model turn keeps the original task.
 let displayRevision = 0;
 const usingPilot = () =>
-  supportsPilot &&
-  (provider() === "custom" || (supportsPilot && provider() === "deepseek")) &&
-  (callMode || visionEnabled());
+  supportsPilot && ["custom", "deepseek"].includes(provider());
 function visionSettings() {
   const enabled = windows || visionEnabled();
   return {
@@ -3567,6 +3655,7 @@ function visionSettings() {
     autoInput: enabled,
   };
 }
+let visionChangeSequence = 0;
 if (!windows)
   ipcMain.handle("vision", async (event, enable) => {
     const recipient = visionProvider();
@@ -3577,23 +3666,39 @@ if (!windows)
       event.senderFrame !== bar.webContents.mainFrame ||
       !recipient ||
       typeof enable !== "boolean" ||
-      busy ||
       reviewing()
     )
       throw Error("Unavailable");
+    const change = ++visionChangeSequence;
     if (enable && pilotProfile() && activeVision().host === "ollama") {
       await routes.checkLocal(activeVision(), true);
-      if (recipient !== visionProvider() || busy || reviewing())
+      if (change !== visionChangeSequence) return visionSettings();
+      if (recipient !== visionProvider() || reviewing())
         throw Error("Unavailable");
     }
-    stop();
+    if (enable === visionEnabled()) return visionSettings();
     const next = {
       ...config,
       autoVisionProvider: enable ? recipient : null,
     };
     fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
     config = next;
-    preloadKey();
+    if (!supportsPilot) {
+      // Non-Pilot legacy clients cannot change their protocol in place.
+      stop();
+    } else {
+      harness.invalidateSource("screen", "Screen subscription changed.");
+      harness.invalidateSource("control", "Screen control permission changed.");
+      captureBroker.clear();
+      screenDigest.reset();
+      displayRevision++;
+      live?.pilot?.invalidateVisualContext?.({ cancelRun: false });
+      if (live) live.visionEnabled = enable;
+      if (!enable && !callAssist && !captions && !scoped())
+        visualLanes.stop("screen");
+      syncScreenObservation();
+      if (enable && live?.pilot?.listening) live.pilot.startIdlePrefill();
+    }
     return visionSettings();
   });
 ipcMain.handle("captionTranslate", async (event, enabled) => {
@@ -4003,8 +4108,6 @@ ipcMain.handle("permissions", async (event, action) => {
 let callChangeSequence = 0;
 let callVisualEpoch = 0;
 async function setCall(next = {}) {
-  sceneWatch.stop("mode-change");
-  closeGame("mode-change");
   if (typeof next !== "object" || next === null || Array.isArray(next))
     throw Error("Invalid call request.");
   const change = ++callChangeSequence;
@@ -4032,29 +4135,42 @@ async function setCall(next = {}) {
   if (change !== callChangeSequence) return callState();
   if (wantsActive && !callMode && (busy || reviewing()))
     throw Error("Finish the current task before starting a call.");
-  const visualChanged =
-    wantsActive !== callMode ||
-    (wantsActive &&
-      (wantsCamera !== cameraOn ||
-        (typeof next.assist === "boolean" && next.assist !== callAssist)));
+  const activeChanged = wantsActive !== callMode;
+  const cameraChanged = wantsCamera !== cameraOn;
+  const assistChanged =
+    wantsActive &&
+    typeof next.assist === "boolean" &&
+    next.assist !== callAssist;
+  const desktopChanged = activeChanged || assistChanged;
+  const visualChanged = desktopChanged || cameraChanged;
   if (visualChanged) {
     clearLocationHint();
     callVisualEpoch++;
-    live?.pilot?.invalidateVisualContext?.();
-    if (live?.pilot?.run) live.interrupt();
-    cancelReplyStream();
-    cancelBargeIn();
-    speechTurn.stop();
-    speechTurn.candidate = null;
-    replyGeneration++;
-    replySpeaking = false;
-    voiceTurnGate.reset();
-    duck.restore();
-    ui("caption", null);
-    questions.cancel();
-    screenSemantic?.stop();
-    screenDigest.reset();
-    displayRevision++;
+    if (activeChanged)
+      harness.invalidateSource("call", "Call lifetime changed.");
+    if (cameraChanged)
+      harness.invalidateSource("camera", "Camera subscription changed.");
+    if (desktopChanged) {
+      harness.invalidateSource("screen", "Desktop source changed.");
+      harness.invalidateSource("control", "Desktop control mode changed.");
+      cancelBargeIn();
+      speechTurn.candidate = null;
+      voiceTurnGate.reset();
+      duck.restore();
+      ui("caption", null);
+      screenSemantic?.stop();
+      screenDigest.reset();
+      displayRevision++;
+    }
+    // Registered workers cancel through their own dependencies. Legacy
+    // clients keep a conservative run fence, not a global ASR/TTS stop.
+    const legacyRun = live?.pilot?.run && !live.pilot.run.work;
+    live?.pilot?.invalidateVisualContext?.({ cancelRun: !!legacyRun });
+    if (legacyRun) live.interrupt();
+    if (activeChanged || (cameraChanged && !wantsCamera)) {
+      sceneWatch.stop("source-closed");
+      closeGame("source-closed");
+    }
   }
   if (typeof next.active === "boolean" && next.active !== callMode) {
     if (next.active) {
@@ -4099,7 +4215,6 @@ async function setCall(next = {}) {
       cameraCapture().setEnabled(false);
       live?.pilot?.abortPreview?.();
       live?.pilot?.endCall?.();
-      if (voice || dictation) stop();
       diagnose("call", { state: "ended", stage: "call" });
     }
   }
@@ -4171,7 +4286,7 @@ async function setCall(next = {}) {
     } else speakerDirectory.rename(next.speaker, next.name);
     diagnose("call", { state: "speaker-renamed", stage: "call" });
   }
-  if (visualChanged) {
+  if (desktopChanged) {
     if (callMode && !callAssist) {
       // Pure calls never keep an idle desktop sampler/stream resident. An
       // explicitly enabled caption session owns its separate screen usage.
@@ -4654,6 +4769,8 @@ function watchEscape() {
     });
 }
 function cancel() {
+  replyCaptionStream?.cancel();
+  replyCaption?.clear();
   cancelInkPlanning();
   voicePreviewController?.abort();
   sceneWatch.stop("cancelled");
@@ -4863,6 +4980,7 @@ function finish(message) {
   captions?.resume();
   taskStatus?.finish(voice, !!live?.pilot?.pending);
   status(message);
+  collapsedReply(message);
   if (windows) ui("resumable", !!live?.pilot?.pending);
   ui("busy", false);
   if (!voice) {
@@ -5894,6 +6012,9 @@ function pilotEnvironment(prepare) {
     call: () => callMode,
     callAssist: () => callAssist,
     camera: () => cameraOn,
+    visualEnabled: visualInput,
+    controlAllowed: () =>
+      ownerControls() && (callMode ? callAssist : visualInput()),
     secondaryFrame: async (signal, options = {}) => {
       const lane = options.lane || "camera";
       if (!callMode || !["screen", "camera"].includes(lane)) return null;
@@ -5977,7 +6098,11 @@ function pilotEnvironment(prepare) {
         if (desktopContext()) screenSemanticReader().start();
       },
       stop: () => syncScreenObservation(),
-      pause: () => screenSemantic?.pause(),
+      // Shared captures serialize through the broker; speech/planning no
+      // longer turn off independent read-only observation.
+      pause: () => {
+        if (!mac || scoped()) screenSemantic?.pause();
+      },
       resume: () => screenSemantic?.resume(),
     },
     webDigest: () => (desktopContext() ? currentWebPage() : null),
@@ -6204,7 +6329,8 @@ function connect(preparedKey) {
       tr("Add an OpenAI API key in Settings for voice and screen requests."),
     );
   const Client = {
-    deepseek: visionEnabled() || callMode ? DeepSeekVision : DeepSeek,
+    deepseek:
+      supportsPilot || visionEnabled() || callMode ? DeepSeekVision : DeepSeek,
     chatgpt: Subscription,
     api: Live,
     gemini: Gemini,
@@ -6532,6 +6658,9 @@ function connect(preparedKey) {
         void narrator.say(message)?.catch(() => {});
     },
     preview: () => visibility?.restore(),
+    streamText: (partial, token) => captionStream()?.push(partial, token),
+    finishText: (text, token) => replyCaptionStream?.finish(text, token),
+    cancelText: (token) => replyCaptionStream?.cancel(token),
     streamReply: (partial, token) => pushReplyStream(partial, token),
     finishReply: (text, token) => finishReplyStream(text, token),
     cancelReply: (token) => cancelReplyStream(token),
@@ -8626,6 +8755,8 @@ function windowFor(file, options) {
   return win;
 }
 function cleanup() {
+  replyCaptionStream?.cancel();
+  replyCaption?.close();
   closeGame("closed");
   duck.restore();
   questions.cancel();
@@ -9031,6 +9162,8 @@ else
         cursor: () => screen.getCursorScreenPoint(),
         notify: (value) => {
           ui("immersive", value);
+          if (value && replyCaption?.text) replyCaption.show(replyCaption.text);
+          else if (!value) replyCaption?.hide();
           diagnose("ui", {
             state: value ? "collapsed" : "expanded",
             immersive: value,

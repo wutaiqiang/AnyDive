@@ -71,6 +71,7 @@ class ScreenWatch {
       partialCount: 0,
       gatedSkips: 0,
       failedCount: 0,
+      yieldedCount: 0,
       latencyMs: 0,
       totalMs: 0,
       firstTokenMs: 0,
@@ -141,7 +142,15 @@ class ScreenWatch {
       try {
         await this.wait(await this.tick(signal), signal);
       } catch (error) {
-        if (!signal.aborted) {
+        if (
+          !signal.aborted &&
+          (error?.name === "AbortError" || error?.code === "HARNESS_QUEUE_FULL")
+        ) {
+          // Capture/model admission yielding to the owner is not an invalid
+          // Key or provider failure. Keep the subscription and retry boundedly.
+          this.stats.yieldedCount++;
+          await this.wait(Math.max(50, this.interval), signal);
+        } else if (!signal.aborted) {
           this.stats.failedCount++;
           this.fail(error);
           await this.wait(this.retry, signal);
@@ -310,6 +319,7 @@ class ScreenWatch {
       partialCount: s.partialCount,
       gatedSkips: s.gatedSkips,
       failedCount: s.failedCount,
+      yieldedCount: s.yieldedCount,
       resultChars: s.resultChars,
     };
   }

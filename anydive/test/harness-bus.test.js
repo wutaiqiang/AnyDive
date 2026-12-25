@@ -338,3 +338,42 @@ test("history eviction does not abort another scope's live or stacked goal", () 
   assert.equal(desktop.aborted, false);
   assert.equal(bus.goalCurrent().status, "active");
 });
+
+test("independent scopes do not cancel one another through the legacy current-intent alias", () => {
+  const bus = new HarnessBus();
+  const owner = bus.intent("continue desktop work");
+  const guest = bus.intent("tell me a joke", { scope: "call:1:guest" });
+  assert.equal(owner.controller.signal.aborted, false);
+  assert.equal(guest.controller.signal.aborted, false);
+  assert.equal(
+    bus.event("task.result", {}, { scope: "desktop" }).intentId,
+    owner.id,
+  );
+  const correction = bus.intent("use the second item");
+  assert.equal(owner.controller.signal.aborted, true);
+  assert.equal(guest.controller.signal.aborted, false);
+  bus.cancel("guest left", { scope: "call:1:guest" });
+  assert.equal(guest.controller.signal.aborted, true);
+  assert.equal(correction.controller.signal.aborted, false);
+  bus.cancel("stop");
+  assert.equal(correction.controller.signal.aborted, true);
+  assert.equal(bus.scopedIntents.size, 0);
+});
+
+test("a paused worker retires only its own question, never a newer or replacement Goal question", () => {
+  const bus = new HarnessBus();
+  bus.beginGoal("save draft");
+  const token = bus.goalToken();
+  const waiting = bus.setGoalQuestion("Where?", token).pendingQuestion;
+  bus.pauseGoal();
+  assert(bus.clearGoalQuestion({ ...token, questionId: waiting.id }));
+  const next = bus.setGoalQuestion("New question").pendingQuestion;
+  assert.equal(
+    bus.clearGoalQuestion({ ...token, questionId: waiting.id }),
+    null,
+  );
+  assert.equal(bus.goalCurrent().pendingQuestion.id, next.id);
+  bus.replaceGoal("replacement");
+  bus.setGoalQuestion("Replace destination?");
+  assert.equal(bus.clearGoalQuestion({ ...token, questionId: next.id }), null);
+});

@@ -21,6 +21,8 @@ const GOAL_STATUSES = Object.freeze([
   "cancelled",
   "superseded",
 ]);
+const { WorkRegistry } = require("./work-context");
+const { EffectLedger } = require("./effect-ledger");
 
 function normalizeLane(value) {
   return Object.hasOwn(LANES, value) ? value : "P2";
@@ -74,14 +76,34 @@ class HarnessBus {
     this.maxGoals = maxGoals;
     this.listeners = new Map();
     this.intents = new Map();
+    this.scopedIntents = new Map();
     this.goals = new Map();
     this.goalOrder = [];
     this.scopes = new Map();
     this.currentGoal = null;
     this.goalSerial = 0;
+    this.questionSerial = 0;
     this.current = null;
     this.sequence = 0;
     this.log = [];
+    this.effects = new EffectLedger({
+      clock,
+      publish: (type, row) => {
+        void this.publish(type, row, {
+          lane: "P1",
+          source: "effect-ledger",
+          scope: row.scope,
+          goalId: row.goalId,
+        }).catch(() => {});
+      },
+    });
+    this.work = new WorkRegistry(this);
+  }
+  beginWork(options) {
+    return this.work.begin(options);
+  }
+  invalidateSource(source, reason) {
+    this.work.invalidate(source, reason);
   }
   _scope(scope = DEFAULT_SCOPE) {
     const key = String(scope || DEFAULT_SCOPE);
@@ -102,7 +124,7 @@ class HarnessBus {
     text,
     { source = "user", lane = "P0", goalId, scope = DEFAULT_SCOPE } = {},
   ) {
-    const previous = this.current;
+    const previous = this.scopedIntents.get(String(scope || DEFAULT_SCOPE));
     if (previous) previous.controller.abort("superseded");
     const scopedGoal = this._current(scope);
     const id = ++this.sequence;
@@ -120,8 +142,14 @@ class HarnessBus {
       controller: new AbortController(),
     };
     this.intents.set(id, record);
-    if (this.intents.size > this.maxIntents)
-      this.intents.delete(this.intents.keys().next().value);
+    if (this.intents.size > this.maxIntents) {
+      const oldest = this.intents.values().next().value;
+      oldest.controller.abort("evicted");
+      if (this.scopedIntents.get(oldest.scope) === oldest)
+        this.scopedIntents.delete(oldest.scope);
+      this.intents.delete(oldest.id);
+    }
+    this.scopedIntents.set(record.scope, record);
     this.current = record;
     return record;
   }
@@ -573,13 +601,19 @@ class HarnessBus {
     const goal = this._guardedGoal({ scope, goalId, revision });
     if (!goal || ["cancelled", "superseded", "completed"].includes(goal.status))
       return null;
-    if (goal.pendingQuestion || goal.blockers.some((row) => !row.resolved)) {
+    const uncertainEffects = this.effects.unresolved(scope, goal.id);
+    if (
+      goal.pendingQuestion ||
+      goal.blockers.some((row) => !row.resolved) ||
+      uncertainEffects.length
+    ) {
       void this.publish(
         "goal.completion-blocked",
         {
           goalId: goal.id,
           scope,
           pendingQuestion: !!goal.pendingQuestion,
+          uncertainEffects,
           blockers: goal.blockers
             .filter((row) => !row.resolved)
             .map((row) => row.key),
@@ -810,6 +844,7 @@ class HarnessBus {
           .slice(0, 8)
       : [];
     goal.pendingQuestion = {
+      id: ++this.questionSerial,
       text,
       options,
       askedAt: this.clock(),
@@ -836,11 +871,22 @@ class HarnessBus {
   clearGoalQuestion({
     goalId,
     revision,
-    intent = this.current,
+    questionId,
     scope = DEFAULT_SCOPE,
   } = {}) {
-    const goal = this._guardedGoal({ goalId, revision, scope });
-    if (!goal || !goal.pendingQuestion) return null;
+    // A cancelled worker may retire exactly its own question after a pause
+    // changed Goal revision. It must never clear a newer question or Goal.
+    const goal = this._guardedGoal({
+      goalId,
+      scope,
+      revision: questionId == null ? revision : undefined,
+    });
+    if (
+      !goal ||
+      !goal.pendingQuestion ||
+      (questionId != null && goal.pendingQuestion.id !== questionId)
+    )
+      return null;
     goal.pendingQuestion = null;
     goal.updatedAt = this.clock();
     return goalSummary(goal);
@@ -864,11 +910,20 @@ class HarnessBus {
       this.current.revision === revision
     );
   }
-  cancel(reason = "cancelled") {
-    const previous = this.current;
-    if (!previous) return;
-    this.current = null;
-    previous.controller.abort(reason);
+  cancel(reason = "cancelled", { scope } = {}) {
+    const records =
+      scope == null
+        ? [...this.scopedIntents.values()]
+        : [this.scopedIntents.get(scope)].filter(Boolean);
+    for (const previous of records) {
+      this.scopedIntents.delete(previous.scope);
+      previous.controller.abort(reason);
+    }
+    if (scope == null || this.current?.scope === scope)
+      this.current =
+        [...this.scopedIntents.values()]
+          .filter((row) => !row.controller.signal.aborted)
+          .sort((a, b) => b.id - a.id)[0] || null;
   }
   on(type, handler) {
     if (!this.listeners.has(type)) this.listeners.set(type, new Set());
@@ -891,6 +946,7 @@ class HarnessBus {
     const intent =
       options.intent ??
       (options.intentId != null ? this.intents.get(options.intentId) : null) ??
+      (options.scope ? this.scopedIntents.get(options.scope) : null) ??
       this.current;
     const scope = options.scope ?? intent?.scope ?? DEFAULT_SCOPE;
     const scopedIntent = intent?.scope === scope ? intent : null;
@@ -967,6 +1023,8 @@ class HarnessBus {
     };
   }
   reset() {
+    this.work.reset();
+    this.effects.reset();
     this.cancel("reset");
     this.intents.clear();
     for (const goal of this.goals.values()) goal.controller?.abort("reset");

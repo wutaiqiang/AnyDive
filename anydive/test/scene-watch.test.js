@@ -266,3 +266,38 @@ test("publication rechecks the original goal authority", async (t) => {
   assert.equal(f.watch.flush(), false);
   assert.deepEqual(f.outputs, []);
 });
+
+test("camera analysis is registered read-only work; source closure fences its late result only", async (t) => {
+  const { HarnessBus } = require("../app/harness/bus");
+  const harness = new HarnessBus();
+  harness.beginGoal("桌面编辑");
+  const desktop = harness.beginWork({
+    kind: "planner",
+    authority: "control",
+    sources: ["screen"],
+  });
+  harness.beginGoal("观察手势", { scope: "call:observation:owner" });
+  const late = deferred(),
+    started = deferred();
+  const f = fixture(t, {
+    harness,
+    detect: async () => {
+      started.resolve();
+      return late.promise;
+    },
+  });
+  f.watch.start("观察手势", {
+    goalToken: harness.goalToken("call:observation:owner"),
+  });
+  const pending = f.watch.offer(f.frame(), {});
+  await started.promise;
+  assert.equal(harness.work.active.size, 2);
+  harness.invalidateSource("camera", "camera disabled");
+  await pending;
+  late.resolve({ phase: "event", key: "old", message: "旧画面" });
+  await tick();
+  assert.equal(desktop.current(), true);
+  assert.equal(harness.work.active.size, 1);
+  assert.deepEqual(f.outputs, []);
+  desktop.close();
+});

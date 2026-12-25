@@ -164,7 +164,14 @@ async function simulate(host, model, mic) {
     assert.deepEqual(fail, []);
     const context = control[1].checkpoint.conversation;
     assert.equal(context.previousTurns[0].request, "打开日历");
-    assert.deepEqual(context.workingContext.references, selection);
+    assert.deepEqual(
+      context.workingContext.references,
+      selection.map((row) => ({
+        ...row,
+        goal: context.previousTurns[0].goal,
+      })),
+    );
+    assert.equal(context.workingContext.references[0].goal.scope, "desktop");
     assert.deepEqual(
       log.filter((e) => e.kind === "context").map((e) => e.references),
       [0, 1],

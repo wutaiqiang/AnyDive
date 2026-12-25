@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld("anydive", {
         "mark",
         "clear",
         "subtitle",
+        "replyCaption",
         "art",
         "ink",
         "inkPlay",

@@ -28,6 +28,7 @@ class Capture {
     this.capturer = capturer;
     this.api = api;
     this.beforeSnapshot = beforeSnapshot;
+    this.generation = 0;
   }
   displays() {
     const p = this.screen.getPrimaryDisplay();
@@ -36,25 +37,36 @@ class Capture {
   select(index = 1) {
     const d = this.displays()[index - 1];
     if (!d) throw Error("Display not available.");
-    if (this.display?.id !== d.id) {
+    if (
+      this.display?.id !== d.id ||
+      this.display?.scaleFactor !== d.scaleFactor ||
+      JSON.stringify(this.display?.bounds) !== JSON.stringify(d.bounds)
+    ) {
       this.stop();
       this.display = d;
       this.index = index;
       this.api?.start(d.id);
       this.fence();
-    }
+    } else this.index = index;
   }
   fence() {
     this.after = this.api?.time() ?? performance.now();
   }
   stop() {
+    this.generation++;
     if (this.display) this.api?.stop();
     this.display = null;
+  }
+  checkDisplay(display, generation) {
+    if (!display || display !== this.display || generation !== this.generation)
+      throw new DOMException("Capture display changed.", "AbortError");
   }
   async image(region, signal, detail, analyze) {
     signal.throwIfAborted();
     const d = this.display,
       started = performance.now();
+    const generation = this.generation;
+    this.checkDisplay(d, generation);
     const pair = !!detail?.w && !!this.api?.pair;
     const { x = 0, y = 0, w = 0, h = 0 } = (pair ? detail : region) || {};
     if (this.api) {
@@ -74,6 +86,7 @@ class Capture {
         ),
       );
       signal.throwIfAborted();
+      this.checkDisplay(d, generation);
       const offset = pair ? 20 : 16;
       const split = pair && count > 0 ? data.readUInt32LE(16) : count;
       if (
@@ -95,12 +108,16 @@ class Capture {
       }
     }
     const image = await this.snapshot(!!w || !!detail?.w, signal);
+    this.checkDisplay(d, generation);
     return this.encode(image, region, detail, analyze, started, "snapshot");
   }
   async snapshot(high, signal) {
+    const d = this.display,
+      generation = this.generation;
+    this.checkDisplay(d, generation);
     await this.beforeSnapshot?.(signal);
     signal.throwIfAborted();
-    const d = this.display;
+    this.checkDisplay(d, generation);
     const scale = high
       ? d.scaleFactor
       : Math.min(
@@ -115,6 +132,7 @@ class Capture {
       },
     });
     signal.throwIfAborted();
+    this.checkDisplay(d, generation);
     const image = primarySource(sources, d)?.thumbnail;
     if (!image || image.isEmpty())
       throw Error("Could not capture the main display.");
@@ -158,6 +176,10 @@ class Capture {
   }
   async frame(region, signal, analyze) {
     const t = performance.now();
+    const display = this.display,
+      generation = this.generation,
+      index = this.index;
+    this.checkDisplay(display, generation);
     const full = await this.image(
       null,
       signal,
@@ -174,7 +196,8 @@ class Capture {
       full.encode += crop.encode;
     }
     const point = this.screen.getCursorScreenPoint(),
-      b = this.display.bounds;
+      b = display.bounds;
+    this.checkDisplay(display, generation);
     const time = Math.round(performance.now());
     // Do not report coordinates from a different display or outside a scoped window.
     const dx = point.x - b.x,
@@ -193,7 +216,7 @@ class Capture {
       meta: {
         time,
         frameTime: Math.round(time - full.age),
-        display: this.index,
+        display: index,
         displays: displayIds,
         coordinate_system: "normalized_1000",
         cursor,

@@ -105,6 +105,7 @@ class LiveCaptions {
       partialCount: s.partialCount,
       gatedSkips: s.gatedSkips,
       translateFailed: s.failedCount,
+      schedulerYields: s.yieldedCount,
       captionChars: s.resultChars,
     };
   }

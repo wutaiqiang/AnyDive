@@ -1,0 +1,117 @@
+const { WorkScheduler } = require("./scheduler");
+const { abortable } = require("../visual-lanes");
+
+// Read-only reuse, never an input authorization cache. Foreground action
+// captures are always fresh. Background semantics may borrow an overview
+// already being captured, preserving its original time and sequence number.
+class CaptureBroker {
+  constructor({
+    harness,
+    clock = () => performance.now(),
+    maxAge = 1000,
+  } = {}) {
+    this.harness = harness;
+    this.clock = clock;
+    this.maxAge = maxAge;
+    this.scheduler = new WorkScheduler({
+      capacity: 1,
+      perResource: 1,
+      foregroundReserve: 0,
+      maxQueued: 8,
+      clock,
+    });
+    this.pending = new Map();
+    this.cached = null;
+    this.sequence = 0;
+    this.generation = 0;
+  }
+  async frame(
+    {
+      key,
+      signal,
+      background = false,
+      reusable = true,
+      consumer = "semantics",
+      valid = () => true,
+    },
+    capture,
+  ) {
+    signal?.throwIfAborted();
+    const generation = this.generation;
+    const validContext = () => generation === this.generation && valid();
+    const fresh = (entry) =>
+      entry &&
+      entry.key === key &&
+      validContext() &&
+      this.clock() - entry.at >= 0 &&
+      this.clock() - entry.at <= this.maxAge;
+    if (background && reusable && fresh(this.cached))
+      return {
+        ...this.cached.frame,
+        metrics: { ...this.cached.frame.metrics, reused: true },
+      };
+    if (background && reusable) {
+      const owner = [...this.pending.values()].find(
+        (row) => !row.background && row.reusable && row.key === key,
+      );
+      if (owner) {
+        const frame = await abortable(owner.promise, signal);
+        signal?.throwIfAborted();
+        if (!validContext())
+          throw new DOMException("Capture context changed.", "AbortError");
+        return { ...frame, metrics: { ...frame.metrics, reused: true } };
+      }
+    }
+    const id = ++this.sequence;
+    const work = this.harness?.beginWork({
+      kind: "observer",
+      token: null,
+      signal,
+      sources: ["screen"],
+    });
+    const current = work?.signal || signal;
+    const entry = { key, reusable, background };
+    const request = (async () => {
+      let lease;
+      try {
+        lease = await this.scheduler.acquire({
+          priority: background ? "P3" : "P1",
+          resource: "screen",
+          signal: current,
+          ...(background && { key: consumer }),
+        });
+        if (!validContext())
+          throw new DOMException("Capture context changed.", "AbortError");
+        const started = this.clock();
+        const raw = await abortable(
+          Promise.resolve().then(() => {
+            lease.signal.throwIfAborted();
+            return capture(lease.signal);
+          }),
+          lease.signal,
+        );
+        lease.signal.throwIfAborted();
+        if (!validContext())
+          throw new DOMException("Capture context changed.", "AbortError");
+        const frame = { ...raw, meta: { ...raw?.meta, captureSequence: id } };
+        const at = frame.meta.frameTime ?? started;
+        if (reusable && frame.images?.length === 1)
+          this.cached = { key, frame, at };
+        return frame;
+      } finally {
+        lease?.release();
+        work?.close();
+        this.pending.delete(id);
+      }
+    })();
+    entry.promise = request;
+    this.pending.set(id, entry);
+    return request;
+  }
+  clear() {
+    this.cached = null;
+    this.generation++;
+  }
+}
+
+module.exports = { CaptureBroker };

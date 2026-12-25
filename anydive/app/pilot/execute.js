@@ -4,6 +4,7 @@ const {
   watchClicks,
   settleWindowsMove,
   Reobserve,
+  PointerAlignmentError,
 } = require("../input-guard");
 const marks = ["box", "label", "highlight", "arrow", "line", "circle", "clear"];
 function sendsInput({ action }) {
@@ -48,6 +49,22 @@ async function execute(steps, ctx, signal, receipt) {
     last = ctx.motion?.origin ?? point(),
     down = false;
   const held = new Set();
+  let effectId = null;
+  const effects = ctx.effects;
+  // Record immediately before crossing the OS boundary. A thrown native
+  // call may have posted input already; cancellation must retain that doubt.
+  function dispatch(step) {
+    ctx.checkWork?.();
+    if (!effects) return;
+    if (effectId == null) {
+      effectId = effects.ledger.prepare(step, {
+        ...effects.context,
+        frame: receipt.frame,
+      });
+      (receipt.effectIds ??= []).push(effectId);
+    }
+    effects.ledger.transition(effectId, "dispatched");
+  }
   const clicks = ctx.clicks ?? watchClicks(driver);
   const inspect = actionGuard({
     clicks,
@@ -69,18 +86,30 @@ async function execute(steps, ctx, signal, receipt) {
       });
       postedFrom = undefined;
       signal.throwIfAborted();
+      ctx.checkWork?.();
       if (!ctx.hesitating?.()) return current;
       await delay(8, null, { signal });
     } while (true);
   }
   function release() {
+    // Abort listeners must never throw: one failing release must not prevent
+    // the other keys/buttons from being released or crash the process.
+    const attempt = (fn) => {
+      try {
+        fn();
+      } catch {
+        receipt.releaseErrors = (receipt.releaseErrors || 0) + 1;
+        receipt.error ||=
+          "Could not release an input. Check held keys/buttons before continuing.";
+      }
+    };
     if (down) {
       down = false;
-      driver.mouseButton(point(), false);
+      attempt(() => driver.mouseButton(point(), false));
     }
     for (const k of held) {
-      driver.modifier(k, false);
       held.delete(k);
+      attempt(() => driver.modifier(k, false));
     }
   }
   async function wait(ms) {
@@ -180,6 +209,7 @@ async function execute(steps, ctx, signal, receipt) {
             if (!ctx.switchApp)
               throw Error("Application switching unavailable.");
             try {
+              dispatch(s);
               await ctx.switchApp(s.text, s.action === "open");
             } catch (error) {
               if (signal.aborted) throw error;
@@ -198,6 +228,7 @@ async function execute(steps, ctx, signal, receipt) {
           case "focus": {
             if (!ctx.focusApp) throw Error("Focusing an app is unavailable.");
             try {
+              dispatch(s);
               await ctx.focusApp(s.text || "");
             } catch (error) {
               if (signal.aborted) throw error;
@@ -216,6 +247,7 @@ async function execute(steps, ctx, signal, receipt) {
           case "open_url": {
             if (!ctx.openUrl) throw Error("Opening a website is unavailable.");
             try {
+              dispatch(s);
               await ctx.openUrl(s.text);
             } catch (error) {
               if (signal.aborted) throw error;
@@ -242,6 +274,7 @@ async function execute(steps, ctx, signal, receipt) {
               if (ctx.beforePointer?.(last)) await wait(35);
               await check(true);
               down = true;
+              dispatch(s);
               driver.mouseButton(last, true);
               dispatched();
             }
@@ -268,11 +301,29 @@ async function execute(steps, ctx, signal, receipt) {
             if (ctx.beforePointer?.(last)) await wait(35);
             await check(true);
             ctx.verifyClick?.();
-            driver.click(
-              last,
-              s.action === "right" ? "right" : "left",
-              s.action === "double" ? 2 : 1,
-            );
+            dispatch(s);
+            try {
+              driver.click(
+                last,
+                s.action === "right" ? "right" : "left",
+                s.action === "double" ? 2 : 1,
+              );
+            } catch (error) {
+              // This typed guard is explicitly pre-click. Generic native
+              // exceptions do NOT carry that guarantee and stay unknown.
+              if (effectId != null && error instanceof PointerAlignmentError)
+                effects.ledger.reconcile(effectId, {
+                  state: "failed",
+                  evidence: {
+                    type: "receipt",
+                    effectId,
+                    at: effects.ledger.clock(),
+                    detail:
+                      "Pointer validation rejected the click before posting input.",
+                  },
+                });
+              throw error;
+            }
             if (ctx.visualTiming)
               receipt.clickPoint = [
                 Math.round(((last.x - bounds.x) * 1000) / bounds.width),
@@ -287,15 +338,18 @@ async function execute(steps, ctx, signal, receipt) {
             if (ctx.beforePointer?.(last)) await wait(35);
             await check(s.action === "down");
             down = s.action === "down";
+            dispatch(s);
             driver.mouseButton(last, down);
             dispatched();
             break;
           case "keydown":
+            dispatch(s);
             held.add(s.text);
             driver.modifier(s.text, true);
             keySent();
             break;
           case "keyup":
+            dispatch(s);
             driver.modifier(s.text, false);
             keySent();
             held.delete(s.text);
@@ -312,12 +366,14 @@ async function execute(steps, ctx, signal, receipt) {
             }
             if (ctx.beforePointer?.(last)) await wait(35);
             await check(true);
+            dispatch(s);
             driver.scroll(s.dy, s.dx);
             dispatched();
             break;
           case "press":
           case "hotkey":
             try {
+              dispatch(s);
               driver.press(s.text);
             } catch (error) {
               // Escape cannot target a system panel (Spotlight) that reports
@@ -331,6 +387,7 @@ async function execute(steps, ctx, signal, receipt) {
             const chars = Array.from(s.text);
             for (let i = 0; i < chars.length; i += 60) {
               await check();
+              dispatch(s);
               driver.type(chars.slice(i, i + 60).join(""));
               keySent();
               receipt.partialCharacters = Math.min(i + 60, chars.length);
@@ -358,6 +415,7 @@ async function execute(steps, ctx, signal, receipt) {
       delete receipt.partialCharacters;
       (receipt.durations ??= []).push(Math.round(performance.now() - started));
       receipt.completed++;
+      effectId = null;
       receipt.at = Math.round(performance.now());
       if (
         [
@@ -374,6 +432,11 @@ async function execute(steps, ctx, signal, receipt) {
         await wait(s.action === "press" && s.text === "meta" ? 250 : 40);
     }
   } finally {
+    if (effectId != null) effects.ledger.transition(effectId, "unknown");
+    if (effects && receipt.effectIds?.length)
+      receipt.effects = effects.ledger
+        .context(effects.context.token.scope)
+        .filter((row) => receipt.effectIds.includes(row.id));
     signal.removeEventListener("abort", release);
     release();
   }

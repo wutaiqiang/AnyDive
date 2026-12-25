@@ -177,3 +177,31 @@ test("polling gaps adapt to model latency and repeated idle replies", () => {
   watch.silentStreak = 2;
   assert.equal(watch.silentDelay(), 1600);
 });
+
+test("scheduler preemption yields capture without a false Key/translation error", async (t) => {
+  let attempts = 0;
+  const errors = [],
+    results = [];
+  const watch = new ScreenWatch({
+    interval: 5,
+    retry: 10,
+    grab: async () => {
+      if (++attempts === 1)
+        throw new DOMException("Preempted by foreground work.", "AbortError");
+      if (attempts === 2)
+        throw Object.assign(Error("queue full"), {
+          code: "HARNESS_QUEUE_FULL",
+        });
+      return "fresh frame";
+    },
+    analyze: async () => ({ key: "line", value: "字幕" }),
+    onError: (error) => errors.push(error),
+    onResult: (value) => results.push(value),
+  });
+  t.after(() => watch.stop());
+  watch.start();
+  await until(() => results.length > 0);
+  assert.equal(watch.snapshot().failedCount, 0);
+  assert.equal(watch.snapshot().yieldedCount, 2);
+  assert.deepEqual(errors, []);
+});

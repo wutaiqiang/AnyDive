@@ -72,6 +72,7 @@ async function observe(route, frame, objective, signal) {
 }
 class SceneWatch {
   constructor({
+    harness,
     detect = observe,
     clock = () => performance.now(),
     current = () => true,
@@ -87,6 +88,7 @@ class SceneWatch {
     pendingMaxAgeMs = 1500,
   } = {}) {
     Object.assign(this, {
+      harness,
       detect,
       clock,
       current,
@@ -224,11 +226,22 @@ class SceneWatch {
         once: true,
       }),
     );
+    let work;
+    const sourceChanged = () => job.abort(work.signal.reason);
     try {
+      work = this.harness?.beginWork({
+        kind: "observer",
+        token: goal.context?.goalToken || null,
+        signal: job.signal,
+        sources: ["camera", "call"],
+      });
+      work?.signal.addEventListener("abort", sourceChanged, { once: true });
+      if (work?.signal.aborted) sourceChanged();
       const value = await Promise.race([
-        Promise.resolve().then(() =>
-          this.detect(route, frame, goal.objective, job.signal),
-        ),
+        Promise.resolve().then(() => {
+          job.signal.throwIfAborted();
+          return this.detect(route, frame, goal.objective, job.signal);
+        }),
         abort,
       ]);
       if (
@@ -274,6 +287,8 @@ class SceneWatch {
       return false;
     } finally {
       clearTimeout(timer);
+      work?.signal.removeEventListener("abort", sourceChanged);
+      work?.close();
       job.abort();
       if (this.job === job) this.job = null;
     }

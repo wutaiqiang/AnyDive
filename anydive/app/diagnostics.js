@@ -7,6 +7,37 @@ const { safeCode, safeRequestId } = require("./model-error");
 const { speechErrorCodes, spawnCodes } = require("./local-speech");
 
 const enums = {
+  workKind: ["planner", "observer", "memory", "speech"],
+  scopeKind: ["desktop", "call", "text", "observation"],
+  authority: ["observe", "control"],
+  laneSource: ["screen", "camera", "call", "control"],
+  effectState: [
+    "prepared",
+    "dispatched",
+    "verified",
+    "failed",
+    "unknown",
+    "compensated",
+  ],
+  effectAction: [
+    "click",
+    "double",
+    "right",
+    "drag",
+    "down",
+    "up",
+    "keydown",
+    "keyup",
+    "press",
+    "hotkey",
+    "type",
+    "paste",
+    "scroll",
+    "focus",
+    "open",
+    "switch",
+    "open_url",
+  ],
   quitSource: ["toolbar", "tray", "system", "window-closed"],
   recordingState: [
     "preparing",
@@ -526,6 +557,8 @@ const events = new Set([
   "planner",
   "switch",
   "goal",
+  "work",
+  "effect",
   "call",
   "gesture",
   "art",
@@ -610,6 +643,17 @@ const viewKeys = [
 // internal builds can replay a bad turn; both are redacted before they get here.
 function fields(value = {}, event = "") {
   const out = {};
+  if (event === "work" || event === "effect") {
+    for (const key of ["workId", "goalId", "goalRevision", "effectId", "frame"])
+      if (Number.isSafeInteger(value[key]) && value[key] >= 0)
+        out[key] = value[key];
+    if (
+      ["started", "closed", "cancelled", "source-changed"].includes(
+        value.operation,
+      )
+    )
+      out.operation = value.operation;
+  }
   if (/^internal-(?:macos|voice)-[0-9]{8}(?:\.[0-9]+)?$/.test(value.tag))
     out.tag = value.tag;
   if (/^[a-f0-9]{40}$/.test(value.revision)) out.revision = value.revision;
@@ -668,6 +712,7 @@ function fields(value = {}, event = "") {
     "partialCount",
     "gatedSkips",
     "translateFailed",
+    "schedulerYields",
     "captionChars",
     "webChars",
     "frame",

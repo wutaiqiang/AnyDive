@@ -460,6 +460,16 @@ const korean = {
 };
 
 const simplifiedChinese = {
+  "Turn on Live screen to operate the desktop. No actions were sent.":
+    "请打开实时看屏后再操作桌面。这次没有执行动作。",
+  "It already happened · Do not repeat": "已经生效，不要重复",
+  "It did not happen · Inspect and retry": "确认未生效，重新观察后重试",
+  "Keep paused": "保持暂停",
+  "An earlier input has an unknown result. Check the application before choosing whether to retry.":
+    "上次操作的结果尚不确定。请检查应用，再决定是否重试。",
+  "Paused · No repeated input was sent.": "已暂停，没有重复操作。",
+  "Paused · Check the earlier input result before continuing. No repeated input was sent.":
+    "已暂停，请先核对上次操作的结果；没有重复执行。",
   Pin: "固定",
   Pinned: "已固定",
   "Pin input panel · Hides temporarily while operating":

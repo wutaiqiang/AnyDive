@@ -1,10 +1,12 @@
-# AnyDive 需求与实现对照（交付清单）
+# AnyDive 需求与实现对照（非整体验收）
 
-> 状态：更新于 2026-12-25（Asia/Shanghai）
+> 状态：持续复盘，更新于 2026-12-26（Asia/Shanghai）
 > 分支：`feat/macos-apple-online-fallback`（remote：`fork`，即 `wutaiqiang/AnyDive`）
 > 后端代码基线：`c537527 feat(aua): support official Qwen Flash with scoped encrypted credentials`；追加视频设置滚动修复见 §1.4；本轮真机 case、沉浸界面与语音边界修复见 §1.5；请求/TTS 诊断与三层验收见 §1.7；隔空控制初版见 §1.8；启动时间快照见 §1.9；开局规则锁见 §1.10；微信工作流见 §1.11。
 > 12/25 晚间真机反馈修复：[缩放、复合画画、本地语音与录屏退出](live-case-fixes-2026-12-25_zh.md)（自动验证与 Mac 实测边界分开记录）。
 > 关联总纲：[AUA 架构与交互总纲](aua-architecture-principles_zh.md)
+
+**12/26 续作，不作为交付终点：** [多流持续执行记录](multistream-runtime-progress_zh.md) 更新了 Goal/工作所有权、记忆来源、未知副作用核对、共享截图调度、独立文字通道和流式短字幕，并按十二组列出未验证项。下文各历史提交数字不是最新版真机成绩，不能把 ✅ 等同于已录出可展示的 Mac case。
 
 本文档逐项记录用户此前提出的需求，以及每项需求是怎么完成的：改了什么机制、落在哪些文件和提交、用什么验证、还差什么。
 

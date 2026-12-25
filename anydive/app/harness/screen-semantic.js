@@ -130,7 +130,8 @@ class ScreenSemantic {
           frame: grabbed.frame,
           context: grabbed.context,
           at: grabbed.frame.meta?.frameTime ?? this.clock(),
-          sequence: ++this.sampleSequence,
+          sequence:
+            grabbed.frame.meta?.captureSequence ?? ++this.sampleSequence,
         };
       }
       const started = this.clock();
