@@ -153,6 +153,8 @@ npm run demo -- "scroll up by 4 notches"
 
 本轮 Goal 证据约束、近似全双工、微信/邮件与英雄联盟/王者荣耀手册的实现和能力边界，见 [Goal、近似全双工与应用手册](docs/aua-handbook-harness_zh.md)。
 
+后续实测请使用 [Mac 真机验收模板](docs/mac-acceptance_zh.md)，当前 p50/p95 均未测。中英混读和用户自行安装的语音组件见 [可选离线 ASR/TTS 方案](docs/offline-speech-options_zh.md)；新候选尚未接入，不自动安装或更换默认引擎。
+
 项目只保留一套桌面端。Freefall 的 Swift 客户端、Python 服务、MCP 服务及独立后台操控模式未合入。移除了上游安装器、自动更新和宣传素材。Windows 的窗口选择、输入检查、构建步骤和测试范围见 [Windows 客户端](docs/windows_zh.md)。
 
 [MIT License](LICENSE)

@@ -44,6 +44,8 @@ npm run opensky -- whisper
 
 Whisper 可能听错。语音识别后可能立即触发点击或输入。请留在键盘旁，使用 **Stop** 结束监听。
 
+中英混说可先用现有多语 Whisper 建立对照，再评估 [流式 Paraformer、SenseVoice 和 Kokoro 等离线候选](offline-speech-options_zh.md)。这些候选尚未接入 AnyDive；现有 Whisper 开关也不等于 ASR/TTS 已能与任意任务后端自由组合。不要为了换语音引擎被迫更换 DeepSeek 后端。
+
 ### 配合 ChatGPT 订阅使用
 
 通过 Codex 登录，选择视觉模型。启用本地 Whisper 后，模型无需原生音频支持，也无需 Ollama 或本地视觉模型。保存并开启监听，尝试 “scroll down”、“a little more” 或 “new tab”。本地快捷指令不会发送截图。询问 “what does this error mean?” 时，ChatGPT 会收到转写和截图，适用订阅计划的限制。
