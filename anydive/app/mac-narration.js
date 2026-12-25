@@ -243,13 +243,16 @@ async function synthesize(
   signal,
   spawn = require("node:child_process").spawn,
   voice,
+  stream = false,
 ) {
   signal.throwIfAborted();
   if (spawn === require("node:child_process").spawn) {
     const resident = require("./mac-native-narration").systemNarration();
     if (resident) {
       try {
-        return await resident.synthesize(
+        return await resident[
+          stream && resident.streaming ? "stream" : "synthesize"
+        ](
           spokenSymbols(text, voice?.locale).replace(/[\[\]]/g, " "),
           speechRate(rate),
           signal,
@@ -314,6 +317,10 @@ async function synthesize(
   }
 }
 
+function synthesizeStream(text, rate, signal, spawn, voice) {
+  return synthesize(text, rate, signal, spawn, voice, true);
+}
+
 module.exports = {
   spokenSymbols,
   speechRate,
@@ -321,6 +328,7 @@ module.exports = {
   takeChunk,
   decodeWave,
   synthesize,
+  synthesizeStream,
   parseVoices,
   narrationLanguage,
   selectVoice,

@@ -10,7 +10,16 @@ function systemNarration() {
     const lib = require("koffi").load(
       require("node:path").join(process.resourcesPath, "Speech.dylib"),
     );
+    let readChunk;
+    try {
+      readChunk = lib.func(
+        "int32_t anydive_tts_read_chunk(uint32_t, _Out_ void *, int32_t)",
+      );
+    } catch {
+      // Missing streaming symbol is a supported older native installation.
+    }
     resident = new ResidentNarration({
+      readChunk,
       begin: lib.func("bool anydive_tts_begin(uint32_t, const char *)"),
       read: lib.func(
         "int32_t anydive_tts_read(uint32_t, _Out_ void *, int32_t)",
@@ -38,6 +47,139 @@ class ResidentNarration {
   synthesize(text, rate, signal, voice) {
     this.cancelWarm();
     return this.run(text, rate, signal, voice);
+  }
+  get streaming() {
+    return typeof this.native.readChunk === "function";
+  }
+  async stream(text, rate, signal, voice) {
+    signal.throwIfAborted();
+    this.cancelWarm();
+    this.pending?.finish(new DOMException("Speech superseded", "AbortError"));
+    const id = ++this.sequence;
+    // Each iterator owns its buffer. A cancelled reader can never mutate the
+    // next output's PCM, even if the native bridge returns late.
+    const buffer = Buffer.alloc(4096 * 4 + 8);
+    let closed = false,
+      failure,
+      timer,
+      wake,
+      sampleRate,
+      total = 0;
+    const finish = (error) => {
+      if (closed) return;
+      closed = true;
+      failure = error;
+      clearTimeout(timer);
+      signal.removeEventListener("abort", abort);
+      this.native.cancel(id);
+      if (this.pending?.id === id) this.pending = null;
+      wake?.();
+    };
+    const abort = () => finish(signal.reason);
+    const timeout = () => {
+      clearTimeout(timer);
+      timer = setTimeout(
+        () => finish(Error("Resident system speech timed out.")),
+        this.timeoutMs,
+      );
+    };
+    this.pending = { id, finish };
+    signal.addEventListener("abort", abort, { once: true });
+    const read = async () => {
+      if (failure) throw failure;
+      signal.throwIfAborted();
+      if (closed) return null;
+      timeout();
+      for (;;) {
+        if (failure) throw failure;
+        signal.throwIfAborted();
+        if (closed) return null;
+        const size = this.native.readChunk(id, buffer, buffer.length);
+        if (size === -2) {
+          if (!total) throw Error("Invalid resident speech audio.");
+          finish();
+          return null;
+        }
+        if (size === 0) {
+          await new Promise((resolve) => {
+            const poll = setTimeout(done, this.intervalMs);
+            function done() {
+              clearTimeout(poll);
+              wake = null;
+              resolve();
+            }
+            wake = done;
+          });
+          continue;
+        }
+        if (size < 12 || size > buffer.length || (size - 8) % 4)
+          throw Error("Invalid resident speech audio.");
+        const frequency = buffer.readUInt32LE(0),
+          count = buffer.readUInt32LE(4);
+        if (
+          ![16000, 22050, 24000, 44100, 48000].includes(frequency) ||
+          (sampleRate && sampleRate !== frequency) ||
+          count !== (size - 8) / 4 ||
+          (total += count) > frequency * 120
+        )
+          throw Error("Invalid resident speech audio.");
+        sampleRate = frequency;
+        const samples = new Float32Array(count);
+        for (let i = 0; i < count; i++) {
+          const value = buffer.readFloatLE(8 + i * 4);
+          if (!Number.isFinite(value) || Math.abs(value) > 1.01)
+            throw Error("Invalid resident speech audio.");
+          samples[i] = Math.max(-1, Math.min(1, value));
+        }
+        // Backpressure is not a synthesis stall: only time an outstanding read,
+        // not time spent waiting for renderer credits/connection setup.
+        clearTimeout(timer);
+        return { samples, sampleRate, backend: "system-resident" };
+      }
+    };
+    try {
+      if (
+        !this.streaming ||
+        !this.native.begin(
+          id,
+          JSON.stringify({
+            text,
+            rate,
+            voice: voice?.name || "",
+            locale: voice?.locale || "",
+          }),
+        )
+      )
+        throw Error("Resident system voice unavailable.");
+      timeout();
+      const first = await read();
+      let consumed = false;
+      return {
+        sampleRate,
+        backend: "system-resident",
+        chunks: {
+          async *[Symbol.asyncIterator]() {
+            if (consumed) throw Error("Speech audio already consumed.");
+            consumed = true;
+            try {
+              signal.throwIfAborted();
+              if (failure) throw failure;
+              yield first;
+              for (;;) {
+                const chunk = await read();
+                if (!chunk) break;
+                yield chunk;
+              }
+            } finally {
+              finish();
+            }
+          },
+        },
+      };
+    } catch (error) {
+      finish(error);
+      throw error;
+    }
   }
   prewarm(voice, rate = 1) {
     const key = JSON.stringify([voice, rate]);

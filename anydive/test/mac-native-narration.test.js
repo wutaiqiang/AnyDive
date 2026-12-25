@@ -122,3 +122,107 @@ test("resident speech times out and remains available for a later turn", async (
   assert.equal(f.engine.pending, null);
   f.engine.close();
 });
+
+function streamingFixture() {
+  const f = fixture();
+  const packets = [];
+  f.native.readChunk = (_, buffer) => {
+    const packet = packets.shift();
+    if (packet === undefined) return 0;
+    if (typeof packet === "number") return packet;
+    buffer.writeUInt32LE(packet.sampleRate || 24000, 0);
+    buffer.writeUInt32LE(packet.samples.length, 4);
+    packet.samples.forEach((value, index) =>
+      buffer.writeFloatLE(value, 8 + index * 4),
+    );
+    return 8 + packet.samples.length * 4;
+  };
+  return { ...f, packets };
+}
+
+test("PCM stream exposes its first block before native completion and drains owned ordered blocks", async (t) => {
+  const f = streamingFixture();
+  t.after(() => f.engine.close());
+  f.packets.push({ samples: [0.25, -0.25] });
+  const audio = await f.engine.stream(
+    "开始",
+    1,
+    new AbortController().signal,
+    voice,
+  );
+  assert(f.engine.pending); // Native job has not finished.
+  const iterator = audio.chunks[Symbol.asyncIterator]();
+  assert.deepEqual([...(await iterator.next()).value.samples], [0.25, -0.25]);
+  f.packets.push({ samples: [0.5] }, -2);
+  assert.deepEqual([...(await iterator.next()).value.samples], [0.5]);
+  assert.equal((await iterator.next()).done, true);
+  assert.equal(f.engine.pending, null);
+});
+
+test("stream cancellation during a native wait drops late blocks and the next turn recovers", async (t) => {
+  const f = streamingFixture();
+  t.after(() => f.engine.close());
+  const controller = new AbortController();
+  f.packets.push({ samples: [0.25] });
+  const audio = await f.engine.stream("旧声音", 1, controller.signal, voice);
+  const iterator = audio.chunks[Symbol.asyncIterator]();
+  await iterator.next();
+  const waiting = iterator.next();
+  controller.abort();
+  await assert.rejects(waiting, { name: "AbortError" });
+  f.packets.push({ samples: [0.5] }, -2);
+  const next = await f.engine.stream(
+    "新声音",
+    1,
+    new AbortController().signal,
+    voice,
+  );
+  const played = [];
+  for await (const chunk of next.chunks) played.push(...chunk.samples);
+  assert.deepEqual(played, [0.5]);
+});
+
+test("rate changes, nonfinite PCM and empty streams fail rather than leaking invalid audio", async (t) => {
+  for (const packet of [
+    { samples: [NaN] },
+    { samples: [0], sampleRate: 16000 },
+    -1,
+  ]) {
+    const f = streamingFixture();
+    t.after(() => f.engine.close());
+    f.packets.push({ samples: [0.25] }, packet);
+    const audio = await f.engine.stream(
+      "声音",
+      1,
+      new AbortController().signal,
+      voice,
+    );
+    const iterator = audio.chunks[Symbol.asyncIterator]();
+    await iterator.next();
+    await assert.rejects(iterator.next(), /Invalid/);
+    assert.equal(f.engine.pending, null);
+  }
+  const f = streamingFixture();
+  t.after(() => f.engine.close());
+  f.packets.push(-2);
+  await assert.rejects(
+    f.engine.stream("无音频", 1, new AbortController().signal, voice),
+    /Invalid/,
+  );
+});
+
+test("a stalled native stream times out even after its first block", async (t) => {
+  const f = streamingFixture();
+  t.after(() => f.engine.close());
+  f.packets.push({ samples: [0.25] });
+  const audio = await f.engine.stream(
+    "声音",
+    1,
+    new AbortController().signal,
+    voice,
+  );
+  const iterator = audio.chunks[Symbol.asyncIterator]();
+  await iterator.next();
+  await assert.rejects(iterator.next(), /timed out/);
+  assert.equal(f.engine.pending, null);
+});

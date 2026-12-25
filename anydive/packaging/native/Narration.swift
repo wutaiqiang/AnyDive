@@ -11,6 +11,7 @@ private final class NarrationJob {
     let id: UInt32
     var pcm = Data()
     var rate: UInt32 = 0
+    var totalFrames = 0
     var done = false
     var failed = false
     init(_ id: UInt32) { self.id = id }
@@ -36,10 +37,12 @@ private final class NarrationWriter: NSObject, AVSpeechSynthesizerDelegate {
             let sampleRate = UInt32(frequency)
             guard job.rate == 0 || job.rate == sampleRate,
                   pcm.format.channelCount > 0, pcm.format.channelCount <= 2,
+                  job.totalFrames + Int(pcm.frameLength) <= Int(sampleRate) * 120,
                   job.pcm.count + Int(pcm.frameLength) * 4 <= maxPCMBytes else {
                 job.failed = true; return
             }
             job.rate = sampleRate
+            job.totalFrames += Int(pcm.frameLength)
             let channels = Int(pcm.format.channelCount)
             var normalized = [UInt32](repeating: 0, count: Int(pcm.frameLength))
             for i in 0..<Int(pcm.frameLength) {
@@ -107,6 +110,25 @@ public func narrationRead(_ id: UInt32, _ out: UnsafeMutablePointer<UInt8>, _ ca
     let count = job.pcm.count + 8
     narrationJob = nil
     return Int32(count)
+}
+// Versioned, pull-based PCM protocol. Keep anydive_tts_read for older clients.
+// 0 = not ready; -1 = failed; -2 = drained/end; positive = 8-byte header + PCM.
+// Draining promptly avoids waiting for the utterance's final synthesis buffer.
+@_cdecl("anydive_tts_read_chunk")
+public func narrationReadChunk(_ id: UInt32, _ out: UnsafeMutablePointer<UInt8>, _ capacity: Int32) -> Int32 {
+    narrationLock.lock(); defer { narrationLock.unlock() }
+    guard let job = narrationJob, job.id == id, !job.failed, capacity >= 12 else { return -1 }
+    if job.pcm.isEmpty {
+        if !job.done { return 0 }
+        narrationJob = nil
+        return job.totalFrames > 0 ? -2 : -1
+    }
+    let count = min(job.pcm.count, (Int(capacity) - 8) / 4 * 4)
+    var header = [job.rate.littleEndian, UInt32(count / 4).littleEndian]
+    header.withUnsafeMutableBytes { bytes in out.update(from: bytes.baseAddress!.assumingMemoryBound(to: UInt8.self), count: 8) }
+    job.pcm.copyBytes(to: out.advanced(by: 8), count: count)
+    job.pcm.removeFirst(count)
+    return Int32(count + 8)
 }
 @_cdecl("anydive_tts_cancel")
 public func narrationCancel(_ id: UInt32) {

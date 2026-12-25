@@ -1,5 +1,7 @@
 # 多流第一阶段：请求调度与感知/发言分离
 
+此文是早前提交的历史记录，不是全部需求已交付的声明。后续实现与验证见 [持续执行记录](multistream-runtime-progress_zh.md)。
+
 日期：2026-12-26。完整目标见 [12 组需求实施拆解](aua-multistream-implementation-plan_zh.md)。
 
 ## 实际接入范围

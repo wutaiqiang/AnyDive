@@ -42,7 +42,9 @@ const narrator = new (require("./narrator").Narrator)(
   undefined,
   process.platform,
   ["darwin", "win32"].includes(process.platform)
-    ? (audio, signal) => playback.play(audio, signal)
+    ? Object.assign((audio, signal) => playback.play(audio, signal), {
+        stream: (audio, signal) => playback.playStream(audio, signal),
+      })
     : undefined,
 );
 narrator.voicePreference = () => config.speechVoice || "";

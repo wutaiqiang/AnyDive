@@ -19,7 +19,16 @@ function speechTrace(streamed) {
   return { id, report };
 }
 const errorDetails = (error) => require("./diagnostics").errorFields(error);
-function prepareSpeech(text, rate, signal, spawn, voice, trace, engine) {
+function prepareSpeech(
+  text,
+  rate,
+  signal,
+  spawn,
+  voice,
+  trace,
+  engine,
+  streaming = false,
+) {
   const started = performance.now();
   const attempt = async (number) => {
     trace.report("synthesis", number === 1 ? "started" : "retry", {
@@ -29,8 +38,52 @@ function prepareSpeech(text, rate, signal, spawn, voice, trace, engine) {
     });
     try {
       const synthesize =
-        engine?.synthesize || require("./mac-narration").synthesize;
+        engine?.synthesize ||
+        require("./mac-narration")[
+          streaming ? "synthesizeStream" : "synthesize"
+        ];
       const audio = await synthesize(text, rate, signal, spawn, voice);
+      if (audio.chunks) {
+        trace.report("synthesis", "ready", {
+          attempt: number,
+          source: "macos",
+          sampleRate: audio.sampleRate,
+          speechBackend: audio.backend,
+          durationMs: Math.round(performance.now() - started),
+        });
+        return {
+          ...audio,
+          chunks: (async function* () {
+            let duration = 0;
+            try {
+              for await (const chunk of audio.chunks) {
+                duration += (chunk.samples.length / chunk.sampleRate) * 1000;
+                yield chunk;
+              }
+              trace.report("synthesis", "completed", {
+                attempt: number,
+                source: "macos",
+                sampleRate: audio.sampleRate,
+                speechBackend: audio.backend,
+                audioDurationMs: Math.round(duration),
+                durationMs: Math.round(performance.now() - started),
+              });
+            } catch (error) {
+              // Once PCM was handed to playback, never retry/replay this text.
+              trace.report(
+                "synthesis",
+                signal.aborted ? "cancelled" : "failed",
+                {
+                  attempt: number,
+                  source: "macos",
+                  ...errorDetails(error),
+                },
+              );
+              throw error;
+            }
+          })(),
+        };
+      }
       trace.report("synthesis", "completed", {
         attempt: number,
         source: engine ? "sherpa" : "macos",
@@ -157,7 +210,16 @@ class Narrator {
     const parts = chunks(text.slice(0, 3000));
     let voice;
     const prepare = (part) =>
-      prepareSpeech(part, rate, signal, this.spawn, voice, trace, engine);
+      prepareSpeech(
+        part,
+        rate,
+        signal,
+        this.spawn,
+        voice,
+        trace,
+        engine,
+        !!this.playback.stream,
+      );
     try {
       const language = narrationLanguage(text, options.language);
       trace.report("voice-selection", "started", { locale: language });
@@ -167,6 +229,18 @@ class Narrator {
         supported: true,
       });
       signal.throwIfAborted();
+      if (this.playback.stream) {
+        let index = 1;
+        await this.playContinuous(
+          parts[0] ?? null,
+          async () => parts[index++] ?? null,
+          prepare,
+          signal,
+          trace,
+        );
+        trace.report("narration", "completed");
+        return;
+      }
       let next = parts.length ? prepare(parts[0]) : null;
       for (let i = 0; i < parts.length; i++) {
         const audio = await next;
@@ -186,6 +260,37 @@ class Narrator {
       controller.abort();
       if (this.synthesis === controller) this.synthesis = null;
     }
+  }
+  playContinuous(first, nextPart, prepare, signal, trace) {
+    // Open the renderer/AEC connection while the first PCM block is synthesized.
+    const initial = first === null ? null : prepare(first);
+    const chunks = (async function* () {
+      let pending = initial;
+      while (pending) {
+        const audio = await pending;
+        signal.throwIfAborted();
+        // Native streaming owns one synthesis job until drained. Full-buffer
+        // engines can safely prepare the following sentence while this plays.
+        let following;
+        if (!audio.chunks) {
+          following = nextPart().then((part) =>
+            part === null ? null : prepare(part),
+          );
+          following.catch(() => {});
+          yield audio;
+        } else {
+          for await (const chunk of audio.chunks) {
+            signal.throwIfAborted();
+            yield chunk;
+          }
+          following = nextPart().then((part) =>
+            part === null ? null : prepare(part),
+          );
+        }
+        pending = await following;
+      }
+    })();
+    return this.playback.stream({ chunks, speechId: trace.id }, signal);
   }
   async availableVoices(signal = new AbortController().signal) {
     signal.throwIfAborted();
@@ -350,7 +455,16 @@ class Narrator {
       }
     };
     const prepare = (part, voice) =>
-      prepareSpeech(part, rate, signal, narrator.spawn, voice, trace, engine);
+      prepareSpeech(
+        part,
+        rate,
+        signal,
+        narrator.spawn,
+        voice,
+        trace,
+        engine,
+        !!narrator.playback.stream,
+      );
     const loop = (async () => {
       try {
         // Choose the voice from real reply text, once the first chunk exists.
@@ -372,6 +486,17 @@ class Narrator {
           supported: true,
         });
         signal.throwIfAborted();
+        if (narrator.playback.stream) {
+          await narrator.playContinuous(
+            opening,
+            nextChunk,
+            (part) => prepare(part, voice),
+            signal,
+            trace,
+          );
+          trace.report("narration", "completed");
+          return;
+        }
         let audio = prepare(opening, voice);
         for (;;) {
           const ready = await audio;

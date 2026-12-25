@@ -122,6 +122,17 @@ class VoicePlayback {
     }
     if (this.gain) this.gain.gain.value = 0;
     clearTimeout(this.endTimer);
+    const streamed = this.streaming;
+    this.streaming = null;
+    for (const source of streamed?.sources || []) {
+      source.onended = null;
+      try {
+        source.stop();
+      } catch {}
+      try {
+        source.disconnect();
+      } catch {}
+    }
     const source = this.source;
     this.source = null;
     if (source) {
@@ -140,13 +151,16 @@ class VoicePlayback {
     const { id } = value || {};
     if (!Number.isSafeInteger(id) || id < this.latest) return;
     if (value.stop) {
-      if (id === this.latest) {
+      if (id >= this.latest) {
+        this.latest = id;
         this.current = null;
         this.stop(true);
         if (this.microphone()?.readyState !== "live") this.close();
       }
       return;
     }
+    if (value.stream) return this.startStream(value);
+    if (value.chunk !== undefined || value.end) return this.appendStream(value);
     if (!value.samples && (value.volume === 0.25 || value.volume === 1)) {
       if (id === this.current && id === this.latest) {
         this.volume = value.volume;
@@ -201,6 +215,113 @@ class VoicePlayback {
       if (this.current !== id) return;
       this.close();
       this.report({ id, state: "failed", reason: phase });
+    }
+  }
+  async startStream({ id, volume }) {
+    if (id <= this.latest) return;
+    this.latest = id;
+    this.stop();
+    this.current = id;
+    this.volume = volume === 0.25 ? 0.25 : 1;
+    const stream = (this.streaming = {
+      sources: new Set(),
+      next: 1,
+      consumed: 0,
+      ended: false,
+      at: 0,
+    });
+    try {
+      await this.open();
+      if (this.current !== id || this.streaming !== stream) return;
+      await this.context.resume();
+      await this.audio.play();
+      if (this.current !== id || this.streaming !== stream) return;
+      this.report({ id, state: "ready" });
+    } catch {
+      if (this.current !== id) return;
+      this.close();
+      this.report({ id, state: "failed", reason: "audio-connection" });
+    }
+  }
+  appendStream(value) {
+    const { id, samples, sampleRate, chunk } = value;
+    const stream = this.streaming;
+    if (id !== this.current || !stream) return;
+    const finish = () => {
+      if (!stream.ended || stream.sources.size) return;
+      // Drain the WebRTC tail only once per reply, not once per PCM block.
+      this.endTimer = setTimeout(() => {
+        if (this.current !== id || this.streaming !== stream) return;
+        this.stop();
+        this.current = null;
+        this.report({ id, state: "ended" });
+        if (this.microphone()?.readyState !== "live") this.close();
+      }, 250);
+    };
+    try {
+      if (value.end) {
+        if (stream.ended || value.chunks !== stream.next - 1)
+          throw Error("Invalid speech end.");
+        stream.ended = true;
+        finish();
+        return;
+      }
+      if (
+        stream.ended ||
+        !Number.isSafeInteger(chunk) ||
+        chunk !== stream.next ||
+        !(samples instanceof Float32Array) ||
+        !samples.length ||
+        ![16000, 22050, 24000, 44100, 48000].includes(sampleRate) ||
+        samples.length > Math.ceil(sampleRate / 10) ||
+        stream.sources.size >= 4 ||
+        samples.some((n) => !Number.isFinite(n) || Math.abs(n) > 1.01)
+      )
+        throw Error("Invalid speech block.");
+      const buffer = this.context.createBuffer(1, samples.length, sampleRate);
+      buffer.copyToChannel(samples, 0);
+      const source = this.context.createBufferSource();
+      source.buffer = buffer;
+      source.connect(this.gain);
+      stream.sources.add(source);
+      const when = Math.max(
+        this.context.currentTime + (chunk === 1 ? 0.04 : 0.005),
+        stream.at,
+      );
+      stream.at = when + samples.length / sampleRate;
+      source.onended = () => {
+        if (this.current !== id || this.streaming !== stream) return;
+        stream.sources.delete(source);
+        source.disconnect();
+        // WebAudio schedules these in order. Fail closed if a backend violates
+        // that contract, rather than granting a credit for an unplayed block.
+        if (chunk !== stream.consumed + 1) {
+          this.close();
+          this.report({ id, state: "failed", reason: "audio-buffer" });
+          return;
+        }
+        stream.consumed = chunk;
+        this.report({ id, state: "consumed", chunk });
+        finish();
+      };
+      this.gain.gain.value = this.volume;
+      this.audio.muted = false;
+      source.start(when);
+      stream.next++;
+      if (chunk === 1) {
+        const mic = this.microphone();
+        this.report({
+          id,
+          state: "playing",
+          echoControlled:
+            mic?.readyState === "live" &&
+            mic.getSettings().echoCancellation === true,
+        });
+      }
+    } catch {
+      if (this.current !== id) return;
+      this.close();
+      this.report({ id, state: "failed", reason: "audio-buffer" });
     }
   }
   close() {
