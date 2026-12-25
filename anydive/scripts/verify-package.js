@@ -63,6 +63,11 @@ module.exports = async ({
     require("./build-info").buildInfo(),
   );
   console.log("Verified packaged build:", JSON.stringify(actualBuild));
+  if (
+    actualBuild.caseRecording &&
+    (actualBuild.channel !== "internal" || electronPlatformName !== "darwin")
+  )
+    throw Error("Case recording is only available in internal macOS builds.");
   if (actualBuild.upload) {
     if (actualBuild.channel !== "internal" || electronPlatformName !== "darwin")
       throw Error(

@@ -36,6 +36,19 @@
           draggable="false"
         />
       </button>
+      <section id="caseRecordingPanel" hidden aria-label="内测录屏">
+        <button
+          type="button"
+          id="caseRecord"
+          title="录制当前屏幕、系统声音和麦克风；仅存本机，不上传"
+        >
+          ● 录制 case
+        </button>
+        <span id="caseRecordState" role="status">仅本机 · 最长 15 分钟</span>
+        <button type="button" id="caseRecordReveal" hidden>
+          打开视频文件夹
+        </button>
+      </section>
       <form id="command">
         <img
           src="../assets/icon.svg"
@@ -290,6 +303,15 @@
           >Allow camera frames to my configured VLM for gesture
           recognition<input type="checkbox" id="gameConsent"
         /></label>
+        <label class="row" id="gameEndConsentRow"
+          >允许将所选游戏区域发给视觉模型，检测结束后停手
+          <input type="checkbox" id="gameEndConsent" />
+        </label>
+        <p>
+          可选 · 最快每 1.5 秒检查一次，最多 3 分钟 / 60
+          次；不会自动重开。仅画面检测可能延迟或误判，Esc 随时停手。
+        </p>
+        <p id="gameEndStatus" role="status"></p>
         <p id="gameHint"></p>
         <video id="gameVideo" muted playsinline></video>
         <p id="gameStatus" role="status"></p>
@@ -1391,6 +1413,7 @@
     <script src="festive-art.js"></script>
     <script src="window-drag.js"></script>
     <script src="visual-hint.js"></script>
+    <script src="case-recorder.js"></script>
     <script src="bar.js"></script>
     <script src="game-ui.js"></script>
     <script src="gateway-url.js"></script>

@@ -11,6 +11,7 @@
 第一阶段仅 Google Chrome / Canary；需系统自动化许可及用户自行开启 Chrome 的“允许来自 Apple 事件的 JavaScript”。失败回到原截图流程。Safari、Edge、Arc 和 CDP/扩展连接器本轮不支持，不能把 AppleScript 模拟测试当真实浏览器兼容验收。
 
 - 读取当前视口内的文字、标题、部分链接/按钮/菜单项及禁用状态；只读顶层文档，不跨 iframe、Shadow DOM、Canvas 或浏览器原生 UI。
+- 可额外只读最多 4 个当前可见顶层 HTML video 的时间、duration、暂停/seeking/静音、音量与 seekable 范围。不含媒体 URL，不调用 play/pause、设时间/音量或页面接口；iframe/Canvas 播放器不支持。数值仅是非原子、页面可伪造的参考；可选精确控制必须操作后核验，无法核验则失败，见 [Case 4](demo-cases-2026-12-25_zh.md#6-case-4网页视频播放--音量--定点跳转可选)。
 - 不读取 input/textarea/select 值、contenteditable 区域、Cookie、localStorage、sessionStorage；不抓包、不复制凭证、不发页面接口、不触发 DOM 点击。
 - 普通窗口、前台窗口、tab ID 与完整 URL 在 AppleScript 前后核对；切换 Goal/视觉模式/前台 App、取消、关闭开关，迟到结果丢弃。
 - URL 去掉 query/fragment/用户名密码；这**不等于通用内容脱敏**，可见正文及路径仍可能含私人信息。网页可见性是样式/视口检查，不承诺识别所有遮挡。

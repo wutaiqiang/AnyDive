@@ -7,6 +7,7 @@
   const video = $("gameVideo"),
     canvas = document.createElement("canvas");
   const reasons = {
+    "game-over": "这局结束了，已停手。要再玩一局吗？",
     "rules-locked": "Rules locked · No automatic questions during play.",
     "edit-rules": "Input paused · Edit rules before resuming play.",
     "consent-revoked": "Camera-frame consent withdrawn · Input paused.",
@@ -93,6 +94,7 @@
     $("gameKey").disabled = locked || $("gameAction").value !== "key";
     // Locking rules must never lock the owner into sharing camera frames.
     $("gameConsent").disabled = locked && !$("gameConsent").checked;
+    $("gameEndConsent").disabled = locked && !$("gameEndConsent").checked;
     $("gameStart").hidden = locked;
     $("gameStart").disabled =
       !state.selected ||
@@ -191,6 +193,15 @@
       dirty = true;
       $("gameConsent").checked = false;
     }
+    $("gameEndConsent").checked = state.endConsent === true;
+    $("gameEndStatus").textContent =
+      state.endNotice === "budget"
+        ? "结束检测预算已用完；已停止上传，需手动重新开启。"
+        : state.endNotice === "failed"
+          ? "结束检测不可用；已停止上传，Esc 可手动停手。"
+          : state.endConsent
+            ? "结束检测已授权 · 仅启用输入时检查所选区域"
+            : "";
     $("gameDiscussion").hidden =
       !state.conversation && !state.proposal && state.phase !== "planning";
     $("gameDiscussionText").textContent =
@@ -209,6 +220,10 @@
     }
     $("gamePanel").hidden = state.phase === "off";
     document.documentElement.classList.toggle("inGame", state.phase !== "off");
+    document.documentElement.classList.toggle(
+      "gamePlaying",
+      state.playing === true,
+    );
     if (state.phase === "off") {
       stopCamera();
       dirty = true;
@@ -221,7 +236,7 @@
       (Number.isFinite(state.latencyMs)
         ? " · " + tr("Local processing: {ms} ms", { ms: state.latencyMs })
         : "");
-    if (state.phase === "active" && !wasActive && !immersive)
+    if (state.phase === "active" && !wasActive && !immersive && !panelPinned)
       setImmersive(true);
     if (state.phase === "off" && reasons[state.reason])
       fail(Error(tr(reasons[state.reason])));
@@ -302,6 +317,10 @@
       controls();
     }
   };
+  $("gameEndConsent").onchange = () =>
+    void invoke(
+      $("gameEndConsent").checked ? "allowEndWatch" : "revokeEndWatch",
+    );
   window.addEventListener("beforeunload", stopCamera);
   globalThis.GameUI = { apply, sample, refresh };
   formChanged();

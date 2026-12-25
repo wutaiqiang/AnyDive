@@ -209,3 +209,14 @@ test("WeChat rules guard identity, immediate-send stickers, existing drafts and 
   assert.match(voice, /TTS playback is not a sent voice message/);
   assert.match(voice, /silently send text instead/);
 });
+test("precise optional video tasks require actual timestamp/volume evidence and bounded corrections", () => {
+  for (const command of [
+    "把视频暂停在第42秒",
+    "Bilibili 音量30%，进度到第80秒",
+    "seek to 42 seconds",
+  ]) {
+    assert.match(tipsFor(command)[0], /Video precision/);
+    assert.match(tipsFor(command)[0], /within 1 s/);
+    assert.match(tipsFor(command)[0], /At most two corrections/);
+  }
+});

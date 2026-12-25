@@ -110,6 +110,8 @@ contextBridge.exposeInMainWorld("anydive", {
         "openDictationSettings",
         "testScreen",
         "getKey",
+        "caseRecording",
+        "caseRecordingChunk",
         "diagnostics",
         "diagnosticEvent",
       ].includes(name)

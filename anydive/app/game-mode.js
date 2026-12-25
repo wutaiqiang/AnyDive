@@ -1,4 +1,5 @@
 const path = require("node:path");
+const { GameEndWatch } = require("./game-end-watch");
 const {
   MotionSession,
   mapping,
@@ -30,6 +31,7 @@ class GameMode {
     focus,
     blockedPoint = () => false,
     report = () => {},
+    captureGameFrame,
   }) {
     Object.assign(this, {
       now,
@@ -94,6 +96,32 @@ class GameMode {
         if (this.session.phase === "active") this.pause("gesture-failed");
       },
     });
+    this.endWatch = new GameEndWatch({
+      capture: captureGameFrame,
+      route,
+      clock: now,
+      current: (context) => this.endCurrent(context),
+      ended: (reason, context) => {
+        this.report({
+          state:
+            reason === "completed"
+              ? "completed"
+              : reason === "failed"
+                ? "failed"
+                : "cancelled",
+          reason: "game-end-" + reason,
+        });
+        if (reason === "completed") {
+          if (!this.endCurrent(context)) return;
+          this.playing = false;
+          this.pause("game-over");
+        } else if (["budget", "failed"].includes(reason)) {
+          this.endConsent = false;
+          this.endNotice = reason;
+          this.publish();
+        }
+      },
+    });
     this.timer = setInterval(() => this.tick(), 25);
     this.timer.unref?.();
     this.publish();
@@ -134,6 +162,8 @@ class GameMode {
       gesture: this.gesture?.gesture || "none",
       rule: this.session.rule,
       consent: this.consent === true,
+      endConsent: this.endConsent === true,
+      endNotice: this.endNotice || "",
       conversation: this.conversation || "",
       proposal: this.proposal
         ? {
@@ -155,7 +185,55 @@ class GameMode {
         (this.session.rule?.trigger === "continuous" || this.freshGesture()),
     };
   }
+  endCurrent(context) {
+    return (
+      !this.closed &&
+      this.endConsent === true &&
+      this.playing &&
+      this.session.phase === "active" &&
+      !this.arming &&
+      !this.commandToken &&
+      context?.epoch === this.epoch &&
+      context.route === this.routeKey() &&
+      this.driver.active() === this.target?.pid &&
+      sameTarget(context.target, this.target) &&
+      this.now() - this.targetVerifiedAt <= MAX_AGE_MS
+    );
+  }
+  allowEndWatch() {
+    this.requireEditing();
+    if (!this.route())
+      throw Error("Configure a vision model for game-end detection.");
+    this.endConsent = true;
+    this.endNotice = "";
+    this.publish();
+  }
+  revokeEndWatch() {
+    this.endConsent = false;
+    this.endNotice = "";
+    this.endWatch.stop("consent-revoked");
+    this.publish();
+  }
+  syncEndWatch() {
+    if (!this.endWatch) return;
+    if (!this.endConsent || !this.playing || this.session.phase !== "active") {
+      this.endWatch.stop("paused");
+      return;
+    }
+    const context = {
+      epoch: this.epoch,
+      route: this.routeKey(),
+      target: this.target && { ...this.target },
+      region: this.region && { ...this.region },
+    };
+    if (!this.endCurrent(context)) return;
+    const old = this.endWatch.goal?.context;
+    if (!old || old.epoch !== context.epoch || old.route !== context.route)
+      this.endWatch.start(context);
+    void this.endWatch.offer();
+  }
   publish() {
+    this.syncEndWatch();
     this.state(this.snapshot());
     if (!this.closed && this.region)
       this.overlay({
@@ -165,6 +243,7 @@ class GameMode {
       });
   }
   invalidate() {
+    this.endWatch?.stop("paused");
     this.dialogue.cancel();
     this.proposal = null;
     this.conversation = "";
@@ -224,6 +303,8 @@ class GameMode {
     this.session.phase = "off";
     this.session.revision++;
     this.consent = false;
+    this.endConsent = false;
+    this.endNotice = "";
     this.phase = "selecting";
     this.region = null;
     this.overlay(null);
@@ -734,6 +815,7 @@ class GameMode {
       !sameTarget(this.target, message.target)
     )
       return this.pause("target-changed");
+    this.targetVerifiedAt = this.now();
     this.latencyMs = Math.round(this.now() - job.at);
     const hands = Array.isArray(message.hands) ? message.hands : [];
     const gesture = this.freshGesture() ? this.gesture.gesture : "none";

@@ -677,3 +677,18 @@ test("extra fields cannot sneak markup or malformed path data into primitive str
   assert.equal(f.ink.strokes[0].markup, undefined);
   f.ink.close();
 });
+test("ink is capture-protected except during explicit internal recording, and restoration keeps mouse passthrough", () => {
+  let recording = false;
+  const f = fixture({ captureVisible: () => recording });
+  f.ink.apply(command("画圆"), 1);
+  const window = f.created[0];
+  assert.equal(window.protected, true);
+  recording = true;
+  f.ink.refreshCaptureProtection();
+  assert.equal(window.protected, false);
+  assert.equal(window.ignore, true);
+  recording = false;
+  f.ink.refreshCaptureProtection();
+  assert.equal(window.protected, true);
+  f.ink.clear();
+});

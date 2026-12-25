@@ -78,6 +78,51 @@ function parseReference(raw) {
       },
     ];
   });
+  const seconds = (v) =>
+    Number.isFinite(v) && v >= 0 && v <= 2592000
+      ? Math.round(v * 1000) / 1000
+      : null;
+  const media =
+    Array.isArray(value.media) && value.media.length <= 4
+      ? value.media.flatMap((row) => {
+          if (
+            !row ||
+            ![row.paused, row.ended, row.seeking, row.muted].every(
+              (v) => typeof v === "boolean",
+            )
+          )
+            return [];
+          return [
+            {
+              currentTime: seconds(row.currentTime),
+              duration: seconds(row.duration),
+              paused: row.paused,
+              ended: row.ended,
+              seeking: row.seeking,
+              muted: row.muted,
+              volume:
+                Number.isFinite(row.volume) &&
+                row.volume >= 0 &&
+                row.volume <= 1
+                  ? row.volume
+                  : null,
+              seekable: Array.isArray(row.seekable)
+                ? row.seekable
+                    .slice(0, 4)
+                    .filter(
+                      (r) =>
+                        Array.isArray(r) &&
+                        r.length === 2 &&
+                        seconds(r[0]) !== null &&
+                        seconds(r[1]) !== null &&
+                        r[1] >= r[0],
+                    )
+                    .map((r) => r.map(seconds))
+                : [],
+            },
+          ];
+        })
+      : [];
   return {
     source: "browser-dom",
     url,
@@ -85,6 +130,7 @@ function parseReference(raw) {
     text: text(value.text, 3200),
     headings: value.headings.map((v) => text(v, 160)).filter(Boolean),
     controls,
+    ...(media.length ? { media } : {}),
     truncated: value.truncated === true,
   };
 }

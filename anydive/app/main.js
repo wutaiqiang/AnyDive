@@ -67,6 +67,68 @@ const { applyEnvironment, useExistingStorage } = require("./compatibility");
 applyEnvironment(process.env);
 useExistingStorage(app);
 const { buildInfo } = require("./build-info");
+let caseRecording;
+const caseRecordingClosed = new Set();
+function caseCaptureVisible() {
+  return !!caseRecording?.active;
+}
+function refreshCaseCaptureProtection() {
+  if (overlay && !overlay.isDestroyed())
+    overlay.setContentProtection(!caseCaptureVisible());
+  screenInk?.refreshCaptureProtection?.();
+  gameOverlay?.refreshCaptureProtection?.();
+  if (!caseRecording?.active) {
+    for (const done of caseRecordingClosed) done();
+    caseRecordingClosed.clear();
+  }
+}
+function internalRecorder(event) {
+  checkBarSender(event);
+  if (
+    !mac ||
+    buildInfo.channel !== "internal" ||
+    buildInfo.caseRecording !== true
+  )
+    throw Error("Case recording is disabled in this build.");
+  return (caseRecording ??= new (require("./case-recording").CaseRecording)({
+    enabled: true,
+    directory: path.join(app.getPath("videos"), "AnyDive Cases"),
+    revision: buildInfo.revision,
+    changed: (value) => {
+      refreshCaseCaptureProtection();
+      if (value.state === "limit") ui("caseRecordingStop");
+    },
+  }));
+}
+ipcMain.handle("caseRecording", async (event, request = {}) => {
+  const recorder = internalRecorder(event);
+  try {
+    if (request.action === "start") {
+      const display = screen.getDisplayNearestPoint(
+        screen.getCursorScreenPoint(),
+      );
+      return await recorder.start({
+        mime: request.mime,
+        displayId: display.id,
+      });
+    }
+    if (request.action === "finish")
+      return await recorder.finish(request.id, request.sequence, request);
+    if (request.action === "abort") return await recorder.abort(request.id);
+    if (request.action === "status") return recorder.snapshot();
+    if (request.action === "reveal" && recorder.last) {
+      shell.showItemInFolder(recorder.last);
+      return true;
+    }
+    throw Error("Invalid recording request.");
+  } finally {
+    refreshCaseCaptureProtection();
+  }
+});
+ipcMain.handle("caseRecordingChunk", (event, request = {}) =>
+  internalRecorder(event).append(request.id, request.sequence, request.data),
+);
+
 let diagnostics;
 let diagnosticUpload;
 const diagnose = (event, values) => {
@@ -287,6 +349,7 @@ async function requestGameMode(value = {}) {
     screenSemantic?.stop();
     gameOverlay = new (require("./game-overlay-window").GameOverlayWindow)({
       createWindow: (bounds) => windowFor("game-overlay", { ...bounds }),
+      captureVisible: caseCaptureVisible,
       label: tr("Drag around the game or app content area. Esc cancels."),
       onSelect: (region, epoch) => {
         if (gameMode?.regionSelected(region, epoch)) {
@@ -297,6 +360,37 @@ async function requestGameMode(value = {}) {
       onFailure: () => gameMode?.close("overlay-failed"),
     });
     gameMode = new (require("./game-mode").GameMode)({
+      captureGameFrame: async (context, signal) => {
+        signal.throwIfAborted();
+        const mode = gameMode;
+        if (!mode?.endCurrent(context)) throw Error("Game target changed.");
+        const at = performance.now();
+        const sources = await desktopCapturer.getSources({
+          types: ["window"],
+          thumbnailSize: { width: 960, height: 720 },
+        });
+        signal.throwIfAborted();
+        if (mode !== gameMode || !mode.endCurrent(context))
+          throw Error("Game target changed.");
+        const image = sources.find(
+          (s) =>
+            s.id.split(":")[0] === "window" &&
+            s.id.split(":")[1] === String(context.target.id),
+        )?.thumbnail;
+        if (!image || image.isEmpty())
+          throw Error("Cannot capture selected game window.");
+        const bounds = require("./game-end-watch").cropRegion(
+          context.target,
+          context.region,
+          image.getSize(),
+        );
+        return {
+          url:
+            "data:image/jpeg;base64," +
+            image.crop(bounds).toJPEG(78).toString("base64"),
+          at,
+        };
+      },
       resourcesPath: process.resourcesPath,
       driver,
       cursor: () => screen.getCursorScreenPoint(),
@@ -304,6 +398,15 @@ async function requestGameMode(value = {}) {
       route: () => captionRoute(),
       state: (state) => {
         ui("game", state);
+        if (
+          state.reason === "game-over" &&
+          gameMode?.announcedEndEpoch !== state.epoch
+        ) {
+          gameMode.announcedEndEpoch = state.epoch;
+          const text = "这局结束了，已停手。要再玩一局吗？";
+          status(text);
+          if (!dictation?.pending && !questions.pending) readReply(text);
+        }
         if (state.phase === "off" && !busy && !voice && !callMode)
           globalShortcut.unregister("Escape");
       },
@@ -311,7 +414,7 @@ async function requestGameMode(value = {}) {
       select: (target, epoch) => gameOverlay.choose(target, epoch),
       overlay: (scene) => gameOverlay.update(scene),
       focus: (pid) => {
-        presentation?.setImmersive(true);
+        presentation?.autoImmerse();
         driver.focus?.(pid);
       },
       blockedPoint: (p) => {
@@ -362,6 +465,12 @@ async function requestGameMode(value = {}) {
       break;
     case "allowConsent":
       mode.allowConsent();
+      break;
+    case "allowEndWatch":
+      mode.allowEndWatch();
+      break;
+    case "revokeEndWatch":
+      mode.revokeEndWatch();
       break;
     case "calibrate":
       mode.calibrate();
@@ -559,6 +668,7 @@ async function gameInput(input, voiceMetrics, speaker) {
 function inkController() {
   return (screenInk ??= new ScreenInkWindow({
     createWindow: (bounds) => windowFor("ink", { focusable: false, ...bounds }),
+    captureVisible: caseCaptureVisible,
     display: () =>
       bar && !bar.isDestroyed()
         ? screen.getDisplayMatching(bar.getBounds())
@@ -8490,10 +8600,24 @@ else
             types: ["screen"],
             thumbnailSize: { width: 0, height: 0 },
           });
+          const recording =
+            buildInfo.channel === "internal" &&
+            buildInfo.caseRecording === true &&
+            caseRecording?.active;
+          const displayId = recording ? recording.displayId : primary().id;
           const video =
-            sources.find((s) => s.display_id === String(primary().id)) ||
+            sources.find((s) => s.display_id === String(displayId)) ||
             (sources.length === 1 ? sources[0] : null);
-          callback(video ? { video } : {});
+          callback(
+            video
+              ? {
+                  video,
+                  ...(recording && req.audioRequested
+                    ? { audio: "loopback" }
+                    : {}),
+                }
+              : {},
+          );
         } catch {
           callback({});
         }
@@ -8507,6 +8631,10 @@ else
       ...(mac ? { type: "panel", acceptFirstMouse: true } : {}),
     });
     if (windows) bar.setContentProtection(true);
+    bar.webContents.on("render-process-gone", () => {
+      if (caseRecording?.active)
+        void caseRecording.abort(caseRecording.active.id).catch(() => {});
+    });
     // Keep editing shortcuts within the active settings panel.
     if (mac)
       bar.webContents.on("before-input-event", (event, input) => {
@@ -8659,8 +8787,30 @@ else
     });
   });
 let savingHistory = false;
+let savingCaseRecording = false;
 app.on("before-quit", (event) => {
   closeGame("closed");
+  if (caseRecording?.active && !savingCaseRecording) {
+    event.preventDefault();
+    savingCaseRecording = true;
+    let done;
+    const closed = new Promise((resolve) => {
+      done = resolve;
+      caseRecordingClosed.add(resolve);
+    });
+    ui("caseRecordingStop");
+    void Promise.race([closed, delay(10000)])
+      .then(async () => {
+        caseRecordingClosed.delete(done);
+        if (caseRecording?.active)
+          await Promise.race([
+            caseRecording.abort(caseRecording.active.id).catch(() => {}),
+            delay(1500),
+          ]);
+      })
+      .finally(() => app.quit());
+    return;
+  }
   if (savingHistory) return;
   const flushHistory = journal?.durable && journal.rows.length;
   if (!flushHistory && !conversation?.settings.restore) return;

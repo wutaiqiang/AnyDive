@@ -23,6 +23,7 @@ function buildInfo(env = process.env, revision = localRevision) {
       : revision(),
     tag: env.GITHUB_REF_NAME,
     upload: env.ANYDIVE_DIAGNOSTICS_UPLOAD === "1",
+    caseRecording: env.ANYDIVE_CASE_RECORDING === "1",
     uploadRepository: env.ANYDIVE_DIAGNOSTICS_REPOSITORY,
     uploadRepositoryId: Number(env.ANYDIVE_DIAGNOSTICS_REPOSITORY_ID),
   });

@@ -132,8 +132,16 @@ test("unchanged image rate-limited, busy/mic activity yields, resumed latest fra
   const signature = Buffer.alloc(256, 128);
   await f.watch.offer({ ...f.frame(), signature }, {});
   f.advance(850);
-  assert.equal(await f.watch.offer({ ...f.frame(), signature }, {}), false);
-  f.advance(1300);
+  // A held settled pose may be confirmed on the next eligible interval; it
+  // must not pay the static-scene 2-second throttle before the first verdict.
   assert.equal(await f.watch.offer({ ...f.frame(), signature }, {}), true);
   assert.equal(f.outputs.length, 1);
+  f.advance(850);
+  assert.equal(await f.watch.offer({ ...f.frame(), signature }, {}), false);
+  f.advance(1300);
+  ready = false;
+  assert.equal(await f.watch.offer({ ...f.frame(), signature }, {}), false);
+  ready = true;
+  assert.equal(await f.watch.offer({ ...f.frame(), signature }, {}), true);
+  assert.equal(f.outputs.length, 1); // Same result is not narrated again.
 });

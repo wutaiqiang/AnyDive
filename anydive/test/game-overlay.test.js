@@ -121,3 +121,17 @@ test("renderer failure closes the overlay and revokes the controller once", () =
   assert.equal(f.failures(), 1);
   assert.equal(f.win.isDestroyed(), true);
 });
+test("internal recording temporarily includes the visible game pointer without intercepting clicks", () => {
+  const f = fixture();
+  let recording = false;
+  f.overlay.captureVisible = () => recording;
+  assert(f.overlay.accept(f.event, f.value));
+  recording = true;
+  f.overlay.refreshCaptureProtection();
+  assert.deepEqual(f.calls.at(-1), ["protected", false]);
+  recording = false;
+  f.overlay.refreshCaptureProtection();
+  assert.deepEqual(f.calls.at(-1), ["protected", true]);
+  assert(f.calls.some((c) => c[0] === "ignore" && c[1] === true));
+  f.overlay.close();
+});

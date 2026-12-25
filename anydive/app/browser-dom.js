@@ -124,6 +124,38 @@ function collectBrowserDom() {
       ...(role === "link" && { href: safeUrl(node.getAttribute("href")) }),
     });
   }
+  // Read visible top-level HTML video state only; never media URLs, network
+  // requests, iframe contents or playback mutations. Values remain untrusted.
+  const media = [];
+  for (const node of document.querySelectorAll("video")) {
+    if (media.length >= 4 || performance.now() - started > 60) break;
+    if (!visible(node)) continue;
+    const seconds = (v) =>
+      Number.isFinite(v) && v >= 0 && v <= 2592000
+        ? Math.round(v * 1000) / 1000
+        : null;
+    const seekable = [];
+    try {
+      for (let i = 0; i < Math.min(4, node.seekable.length); i++) {
+        const start = seconds(node.seekable.start(i)),
+          end = seconds(node.seekable.end(i));
+        if (start !== null && end !== null && end >= start)
+          seekable.push([start, end]);
+      }
+    } catch {
+      /* A source may change during this read-only sample. */
+    }
+    media.push({
+      currentTime: seconds(node.currentTime),
+      duration: seconds(node.duration),
+      paused: node.paused === true,
+      ended: node.ended === true,
+      seeking: node.seeking === true,
+      muted: node.muted === true,
+      volume: Number.isFinite(node.volume) ? node.volume : null,
+      seekable,
+    });
+  }
   return JSON.stringify({
     version: 1,
     url: safeUrl(location.href),
@@ -131,6 +163,7 @@ function collectBrowserDom() {
     text: text.join(" ").slice(0, 3200),
     headings,
     controls,
+    media,
     truncated,
   });
 }

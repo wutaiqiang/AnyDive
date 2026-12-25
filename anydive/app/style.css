@@ -2049,3 +2049,41 @@ html.immersive main[data-call-width] {
 html:not(.mac) #windowHandle {
   -webkit-app-region: drag;
 }
+
+/* Only shown by the separately enabled internal-build recorder. */
+#caseRecordingPanel {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid #ef444440;
+  font-size: 11px;
+}
+#caseRecordingPanel[hidden] {
+  display: none;
+}
+#caseRecord {
+  color: #ef4444;
+  white-space: nowrap;
+  font-size: 12px;
+}
+#caseRecord[aria-pressed="true"] {
+  background: #ef444420;
+}
+#caseRecordState {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+#caseRecordReveal {
+  font-size: 11px;
+}
+/* During play, a pinned panel keeps the real camera preview visible for a
+   screen+hands demonstration. Setup returns on explicit edit; both consent
+   withdrawal controls stay reachable. Keep the panel OUTSIDE the game region. */
+html.gamePlaying
+  #gamePanel
+  > :not(h3):not(#gameStage):not(#gameVideo):not(#gameStatus):not(
+    .gameActions
+  ):not(#gameConsentRow):not(#gameEndConsentRow):not(#gameEndStatus) {
+  display: none;
+}

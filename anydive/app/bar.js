@@ -11,6 +11,11 @@ function applyLanguage(settings) {
     "internal",
     settings.modelDebug === true || settings.build?.channel === "internal",
   );
+  $("caseRecordingPanel").hidden = !(
+    settings.platform === "darwin" &&
+    settings.build?.channel === "internal" &&
+    settings.build?.caseRecording === true
+  );
   showMode(settings.dryRun);
   if (settings.platform === "win32") {
     windowsBar.init();
@@ -28,6 +33,62 @@ function applyLanguage(settings) {
   refresh();
   if (settings.call?.active) void applyCall(settings.call);
 }
+// Independent of voice/display capture: resetting ASR or switching calls must
+// not stop the evidence recording halfway through a case.
+let caseRecorder, caseRecordTimer;
+function caseRecordingState(value) {
+  const active = ["preparing", "recording", "stopping", "saving"].includes(
+    value.phase,
+  );
+  $("caseRecord").setAttribute("aria-pressed", String(active));
+  $("caseRecord").textContent = active ? "■ 停止录制" : "● 录制 case";
+  $("caseRecord").disabled = ["stopping", "saving"].includes(value.phase);
+  clearInterval(caseRecordTimer);
+  const warning =
+    value.systemAudio === false ? " · 未捕获系统声，请检查系统音频权限" : "";
+  const microphone = value.microphone === false ? " · 未捕获麦克风" : "";
+  const render = () => {
+    const seconds = Math.max(
+      0,
+      Math.floor((Date.now() - (value.startedAt || Date.now())) / 1000),
+    );
+    $("caseRecordState").textContent =
+      value.phase === "recording"
+        ? `录制中 ${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}${warning}${microphone}`
+        : value.phase === "saved"
+          ? `已保存 ${value.mime?.includes("mp4") ? "MP4" : "WebM"} · ${value.file}${warning}${microphone}`
+          : value.error ||
+            {
+              preparing: "准备屏幕与音频权限…",
+              stopping: "取消准备…",
+              saving: "正在保存视频…",
+            }[value.phase] ||
+            "仅本机 · 最长 15 分钟";
+  };
+  render();
+  if (value.phase === "recording") caseRecordTimer = setInterval(render, 1000);
+  $("caseRecordReveal").hidden = value.phase !== "saved";
+  resizeBar();
+}
+function demoRecorder() {
+  return (caseRecorder ??= new AnyDiveCaseRecorder.Recorder({
+    invoke: (name, args) => anydive.invoke(name, args),
+    mediaDevices: navigator.mediaDevices,
+    MediaRecorder,
+    AudioContext,
+    MediaStream,
+    state: caseRecordingState,
+  }));
+}
+$("caseRecord").onclick = () => {
+  if ($("caseRecordingPanel").hidden) return;
+  const recording = demoRecorder();
+  if (["preparing", "recording"].includes(recording.phase))
+    void recording.stop();
+  else void recording.start();
+};
+$("caseRecordReveal").onclick = () =>
+  void anydive.invoke("caseRecording", { action: "reveal" }).catch(fail);
 let voice = false,
   busy = false,
   stream,
@@ -1183,6 +1244,9 @@ async function media(kind, arg) {
 }
 anydive.on("ui", async (name, data) => {
   switch (name) {
+    case "caseRecordingStop":
+      await caseRecorder?.stop();
+      return;
     case "locationHint":
       showLocationHint(data);
       return;

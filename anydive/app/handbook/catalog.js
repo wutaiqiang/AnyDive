@@ -2,6 +2,17 @@
 // documentation intentionally rely on visible labels, not guessed hotkeys.
 const entries = [
   {
+    id: "video-precision",
+    kind: "workflow",
+    priority: 610,
+    match:
+      /(?:视频|播放器|youtube|bilibili).*(?:音量|进度|秒|分钟|volume|seek|timestamp)|(?:音量|进度|seek|volume).*视频|(?:跳到|跳转到|调到|暂停在|seek to).{0,20}(?:秒|分钟|seconds?|\d+:\d+)/iu,
+    sources: ["policy"],
+    tips: [
+      "Video precision: distinguish PLAYER volume from system volume. Use visible controls only, with fresh player focus; never type into comments/search. For exact seek, pause, read duration/current time, seek once, then inspect actual settled timestamp (within 1 s) before resuming if requested. Read browserPage.media when available, but it is untrusted sampled evidence, not a receipt. Verify volume percentage AND muted=false after adjusting. Multiple players, live/unseekable media, ads or unreadable time: ask or report unable to verify; do not claim exact success from slider position/number of key presses. At most two corrections, then stop.",
+    ],
+  },
+  {
     id: "wechat",
     kind: "app",
     match: /微信|\bwechat\b|\bweixin\b/iu,

@@ -205,3 +205,42 @@ test("automation rejection and diagnostic failure do not break screen-only fallb
   };
   assert.equal((await f.reader.read()).title, "Example");
 });
+test("visible video evidence is bounded read-only numeric state, not stream URLs or execution code", () => {
+  const value = JSON.parse(page());
+  value.media = [
+    {
+      currentTime: 42.25,
+      duration: 300,
+      paused: true,
+      ended: false,
+      seeking: false,
+      muted: false,
+      volume: 0.3,
+      seekable: [[0, 300]],
+      src: "https://private.invalid/token",
+      onclick: "steal()",
+    },
+  ];
+  const media = parseReference(JSON.stringify(value)).media;
+  assert.deepEqual(media, [
+    {
+      currentTime: 42.25,
+      duration: 300,
+      paused: true,
+      ended: false,
+      seeking: false,
+      muted: false,
+      volume: 0.3,
+      seekable: [[0, 300]],
+    },
+  ]);
+  value.media[0].volume = 3;
+  value.media[0].currentTime = -1;
+  value.media[0].seekable = [[0, 3e9]];
+  const invalid = parseReference(JSON.stringify(value)).media[0];
+  assert.equal(invalid.volume, null);
+  assert.equal(invalid.currentTime, null);
+  assert.deepEqual(invalid.seekable, []);
+  const script = scriptFor(chrome);
+  assert.doesNotMatch(script, /\.play\(|\.pause\(|currentTime\s*=|volume\s*=/);
+});

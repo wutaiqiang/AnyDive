@@ -635,3 +635,48 @@ test("an activated continuous mapping advances from frame events without a speec
     "held drag is not recommitted per frame",
   );
 });
+test("game-end watching is separate explicit consent, releases held input and never resumes automatically", async (t) => {
+  const f = fixture(t, true);
+  let captures = 0;
+  f.mode.endWatch.capture = async () => {
+    captures++;
+    return { url: image, at: f.mode.now() };
+  };
+  f.mode.endWatch.detect = async () => "game-over";
+  f.active();
+  assert.equal(captures, 0); // Local-only gestures never silently upload screen frames.
+  assert.throws(() => f.mode.allowEndWatch(), /locked/);
+  f.mode.editRules();
+  f.mode.allowEndWatch();
+  f.mode.preview();
+  f.active();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(captures, 1);
+  // Keep offering current validated local frames during the interval.
+  for (let i = 0; i < 48; i++) f.frame();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(captures, 2);
+  assert.equal(f.mode.playing, false);
+  assert.equal(f.mode.session.phase, "paused");
+  assert.equal(f.mode.reason, "game-over");
+  assert.equal(f.mode.session.held, false);
+  assert.equal(f.effects.at(-1)[0], "up");
+  const count = f.effects.length;
+  for (let i = 0; i < 10; i++) f.mode.tick();
+  assert.equal(f.effects.length, count);
+});
+test("withdrawing game-screen consent during play cancels detection without granting new input", async (t) => {
+  const f = fixture(t, true);
+  let resolve;
+  f.mode.endWatch.capture = () => new Promise((r) => (resolve = r));
+  f.mode.allowEndWatch();
+  f.active();
+  assert.ok(f.mode.endWatch.job);
+  f.mode.revokeEndWatch();
+  resolve({ url: image, at: f.mode.now() });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(f.mode.endConsent, false);
+  assert.equal(f.mode.endWatch.goal, null);
+  assert.equal(f.mode.session.phase, "active");
+  assert.notEqual(f.mode.reason, "game-over");
+});

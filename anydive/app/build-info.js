@@ -19,6 +19,9 @@ function normalizeBuild(value = {}) {
       ? value.tag
       : "",
     upload,
+    ...(internal && value.caseRecording === true
+      ? { caseRecording: true }
+      : {}),
     ...(upload
       ? { uploadRepository: repository, uploadRepositoryId: repositoryId }
       : {}),

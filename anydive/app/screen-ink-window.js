@@ -10,13 +10,25 @@ class ScreenInkWindow {
     report = () => {},
     lifetime = () => 0,
     diagnose = () => {},
+    captureVisible = () => false,
   }) {
-    Object.assign(this, { createWindow, display, report, lifetime, diagnose });
+    Object.assign(this, {
+      createWindow,
+      display,
+      report,
+      lifetime,
+      diagnose,
+      captureVisible,
+    });
     this.revision = 0;
     this.sequence = 0;
     this.groupSequence = 0;
     this.strokes = [];
     this.expiries = new Map();
+  }
+  refreshCaptureProtection() {
+    if (this.window && !this.window.isDestroyed())
+      this.window.setContentProtection(!this.captureVisible());
   }
   apply(request, token) {
     if (
@@ -170,7 +182,7 @@ class ScreenInkWindow {
         this.window = window;
         this.ready = false;
         window.setIgnoreMouseEvents(true);
-        window.setContentProtection(true);
+        window.setContentProtection(!this.captureVisible());
         window.webContents.once("did-finish-load", () => {
           if (window !== this.window || window.isDestroyed()) return;
           this.ready = true;

@@ -1,6 +1,22 @@
 class GameOverlayWindow {
-  constructor({ createWindow, onSelect, onFailure, label }) {
-    Object.assign(this, { createWindow, onSelect, onFailure, label });
+  constructor({
+    createWindow,
+    onSelect,
+    onFailure,
+    label,
+    captureVisible = () => false,
+  }) {
+    Object.assign(this, {
+      createWindow,
+      onSelect,
+      onFailure,
+      label,
+      captureVisible,
+    });
+  }
+  refreshCaptureProtection() {
+    if (this.window && !this.window.isDestroyed())
+      this.window.setContentProtection(!this.captureVisible());
   }
   choose(target, epoch) {
     this.close();
@@ -10,7 +26,7 @@ class GameOverlayWindow {
     this.scene = { selecting: true, epoch, label: this.label };
     const { x, y, width, height } = target;
     const window = (this.window = this.createWindow({ x, y, width, height }));
-    window.setContentProtection(true);
+    window.setContentProtection(!this.captureVisible());
     window.webContents.once("did-finish-load", () => {
       if (window !== this.window || window.isDestroyed()) return;
       this.ready = true;
