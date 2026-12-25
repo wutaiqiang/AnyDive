@@ -678,3 +678,31 @@ test("diagnostics distinguish transcription, admission and effective action rout
   assert.equal(report.records[2].routeReason, "action");
   assert.doesNotMatch(JSON.stringify(report), /PRIVATE|embedding/);
 });
+
+test("system audio native stage/code and recognition progress survive sanitization without raw text", (t) => {
+  const d = fixture(t);
+  d.record("system-audio", {
+    stage: "system-audio",
+    state: "failed",
+    source: "system-audio",
+    nativeStage: 3,
+    nativeCode: -3801,
+    nativeCalls: 12,
+    nativeSamples: 24000,
+    text: "private media speech",
+    message: "private path",
+  });
+  d.record("system-audio", {
+    stage: "recognizer",
+    state: "completed",
+    source: "system-audio",
+    captionChars: 16,
+    text: "private media speech",
+  });
+  const report = unpack(d);
+  assert.equal(report.records[0].nativeCode, -3801);
+  assert.equal(report.records[0].nativeStage, 3);
+  assert.equal(report.records[0].source, "system-audio");
+  assert.equal(report.records[1].captionChars, 16);
+  assert.doesNotMatch(JSON.stringify(report), /private/);
+});

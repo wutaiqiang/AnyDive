@@ -6,6 +6,9 @@ import CoreAudio
 
 private let lock = NSLock()
 private var current: Capture?
+// Audio has its own lifetime: stopping a screenshot/camera lane must not stop
+// media ASR. No screen output is registered on this stream.
+private var currentAudio: Capture?
 private let context = CIContext(options: [.cacheIntermediates: false])
 private let audioRate = 24000.0
 private let audioFramesPerMs = audioRate / 1000.0
@@ -27,39 +30,63 @@ private final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     var audioCallbacks = 0
     var audioSamples = 0
     var failed = false
-    init(_ display: UInt32) { id = display }
+    var failureCode: Int32 = 0
+    var stage: Int32 = 0 // 1 content, 2 display, 3 outputs/start, 4 running, 5 delegate
+    let audioOnly: Bool
+    // Only inspect while holding lock.
+    var isCurrent: Bool { audioOnly ? currentAudio === self : current === self }
+    init(_ display: UInt32, audioOnly: Bool = false) {
+        id = display
+        self.audioOnly = audioOnly
+    }
     func start() async {
         do {
+            locked { stage = 1 }
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-            guard let display = content.displays.first(where: { $0.displayID == id }),
-                  locked({ current === self }) else { return }
+            guard locked({ isCurrent }) else { return }
+            locked { stage = 2 }
+            guard let display = content.displays.first(where: { $0.displayID == id }) else {
+                locked { failed = true; failureCode = -4 }
+                return
+            }
             let own = content.applications.filter { $0.processID == getpid() }
             let filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
             let cfg = SCStreamConfiguration()
             let mode = CGDisplayCopyDisplayMode(id)
-            cfg.width = mode?.pixelWidth ?? display.width
-            cfg.height = mode?.pixelHeight ?? display.height
+            cfg.width = audioOnly ? 32 : (mode?.pixelWidth ?? display.width)
+            cfg.height = audioOnly ? 32 : (mode?.pixelHeight ?? display.height)
             cfg.showsCursor = true
-            cfg.capturesAudio = true
+            cfg.capturesAudio = audioOnly
             cfg.excludesCurrentProcessAudio = true
             cfg.sampleRate = 48000
             cfg.channelCount = 2
             cfg.minimumFrameInterval = CMTime(value: 1, timescale: 15)
             cfg.pixelFormat = kCVPixelFormatType_32BGRA
             cfg.queueDepth = 5
+            locked { stage = 3 }
             let source = SCStream(filter: filter, configuration: cfg, delegate: self)
-            try source.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
-            try source.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
+            if audioOnly {
+                try source.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
+            } else {
+                try source.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+            }
             try await source.startCapture()
             if !locked({ () -> Bool in
-                guard current === self else { return false }
+                guard isCurrent else { return false }
                 stream = source
+                stage = 4
                 return true
             }) { try? await source.stopCapture() }
-        } catch { locked { failed = true } }
+        } catch {
+            locked { failed = true; failureCode = Int32(clamping: (error as NSError).code) }
+        }
     }
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        locked { failed = true }
+        locked {
+            failed = true
+            stage = 5
+            failureCode = Int32(clamping: (error as NSError).code)
+        }
     }
     private func captureAudio(_ sample: CMSampleBuffer) {
         locked { audioCallbacks += 1 }
@@ -134,7 +161,7 @@ private final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         let stamp = sample.presentationTimeStamp.seconds * 1000
         let pts = stamp.isFinite && abs(stamp - host) < 60000 ? stamp : host
         locked {
-            guard current === self else { return }
+            guard isCurrent else { return }
             let expected = audioBase + Double(audio.count) / audioFramesPerMs
             if audio.isEmpty || abs(expected - pts) > 80 {
                 audio = pcm
@@ -160,7 +187,7 @@ private final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
               let status = meta.first?[.status] as? Int, status == SCFrameStatus.complete.rawValue else { return }
         let pts = sample.presentationTimeStamp.seconds * 1000
         locked {
-            guard current === self else { return }
+            guard isCurrent else { return }
             frames.append((pts,buffer))
             if frames.count > 2 { frames.removeFirst() }
         }
@@ -182,6 +209,24 @@ public func stop() {
     }
     if let stream = previous { Task { try? await stream.stopCapture() } }
 }
+// Separate audio-only ownership. Calls do not allocate screenshot buffers and
+// never reuse/stop the desktop stream, including during permission/start races.
+@_cdecl("anydive_audio_start")
+public func startAudio(_ display: UInt32) {
+    stopAudio()
+    let next = Capture(display, audioOnly: true)
+    locked { currentAudio = next }
+    Task { await next.start() }
+}
+@_cdecl("anydive_audio_stop")
+public func stopAudio() {
+    let previous = locked { () -> SCStream? in
+        defer { currentAudio = nil }
+        return currentAudio?.stream
+    }
+    if let stream = previous { Task { try? await stream.stopCapture() } }
+}
+
 @_cdecl("anydive_time")
 public func clockTime() -> Double { now() }
 
@@ -190,16 +235,21 @@ public func clockTime() -> Double { now() }
 // app tell "nothing is playing" apart from "audio capture is broken".
 @_cdecl("anydive_audio_calls")
 public func audioCalls() -> Int32 {
-    locked { () -> Int32 in Int32(clamping: current?.audioCallbacks ?? 0) }
+    locked { () -> Int32 in Int32(clamping: currentAudio?.audioCallbacks ?? 0) }
 }
 @_cdecl("anydive_audio_frames")
 public func audioFrames() -> Int32 {
-    locked { () -> Int32 in Int32(clamping: current?.audioSamples ?? 0) }
+    locked { () -> Int32 in Int32(clamping: currentAudio?.audioSamples ?? 0) }
 }
 @_cdecl("anydive_audio_failed")
 public func audioFailed() -> Int32 {
-    locked { () -> Int32 in current == nil ? -1 : (current!.failed ? 1 : 0) }
+    locked { () -> Int32 in currentAudio == nil ? -1 : (currentAudio!.failed ? 1 : 0) }
 }
+
+@_cdecl("anydive_audio_stage")
+public func audioStage() -> Int32 { locked { currentAudio?.stage ?? 0 } }
+@_cdecl("anydive_audio_error_code")
+public func audioErrorCode() -> Int32 { locked { currentAudio?.failureCode ?? 0 } }
 
 @_cdecl("anydive_read")
 public func readFrame(_ id: UInt32, _ after: Double, _ x: Int32, _ y: Int32, _ w: Int32, _ h: Int32,
@@ -272,7 +322,9 @@ public func readAudio(_ id: UInt32, _ after: Double, _ out: UnsafeMutableRawPoin
     while true {
         let written: Int32 = autoreleasepool {
             locked { () -> Int32 in
-                guard let c = current, c.id == id, !c.failed else { return -1 }
+                guard let c = currentAudio else { return -3 }
+                guard c.id == id else { return -4 }
+                guard !c.failed else { return -1 }
                 guard !c.audio.isEmpty else { return 0 }
                 var offset = Int(((after - c.audioBase) * audioFramesPerMs).rounded(.up))
                 if offset < 0 { offset = 0 }

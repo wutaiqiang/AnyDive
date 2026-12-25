@@ -32,7 +32,7 @@ python3 scripts/install-local-speech.py --install
 ~/.anydive/speech/models/kokoro-int8-multi-lang-v1_1/
 ```
 
-设置中支持绝对路径和 `~/`；空路径采用上述默认值。选择的是包含模型文件的**目录**，不是单个 ONNX 文件。首次加载比热态慢，检查与试听也会加载模型。不开麦时不会自动启动 ASR。
+设置中支持绝对路径和 `~/`；空路径采用上述默认值。选择的是包含模型文件的**目录**，不是单个 ONNX 文件。首次加载比热态慢，检查与试听也会加载模型。不开麦且不开系统字幕时不会自动启动 ASR。显式开启系统字幕可在不开麦时识别电脑声音。
 
 ## 2. 离线安装 / 自行导入
 
@@ -61,7 +61,8 @@ python3 scripts/install-local-speech.py --install --offline /absolute/path/bundl
 
 ## 3. 接线与边界
 
-- ASR/TTS 是两个隔离的 stdio 子进程，**没有监听网络端口**。TTS 合成长句不能堵住 ASR。
+- ASR 与 TTS 使用隔离的 stdio 子进程，**没有监听网络端口**。TTS 合成长句不能堵住 ASR。
+- 系统音也可使用选中的 Paraformer（否则沿用 Apple），但与主人麦克风分开 recognizer/进程，不串 utterance、声纹或工具权限；同时监听会多占一份 ASR 模型内存，需在 Mac 测 CPU/RAM。系统音跨包拼帧/截图解耦见交付对照 §1.17。
 - 现有采集链路为 24 kHz PCM16，ASR 内部重采样；VAD/声纹/回声、自然停顿、scope 与最终准入复用 `NativeDictation`。partial 可更新字幕/预选，不能直接执行动作。
 - Paraformer 的尾部需要补零上下文；补的是音频数据，不是 `sleep` 等一秒。最终返回仍走同一 final 屏障。
 - TTS 复用 `Narrator → SpeechTurn → NarrationPlayback`。主人开口可 duck；新完整指令到达后撤销旧回复。取消本地合成会终止 **TTS worker，不关闭 ASR**，下轮重建 TTS worker。重建会有冷启动开销。

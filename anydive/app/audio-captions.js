@@ -1,5 +1,5 @@
 // Transcribe the sound this computer plays (a video, a call, music) with the
-// same Apple Speech pipeline as the microphone. Live caption translation can
+// selected local ASR pipeline (Apple Speech or optional sherpa). Live caption translation can
 // use this audio text directly, so a video without on-screen subtitles still
 // gets translated. The same transcript also tells the microphone path that a
 // recognized sentence came from the media, not from the user.
@@ -23,6 +23,7 @@ class AudioCaptions {
     createSpeech,
     createVad,
     onCaption,
+    onTranscript,
     onError,
     onTranslateError = onError,
     same = 0.86,
@@ -41,6 +42,7 @@ class AudioCaptions {
     this.createSpeech = createSpeech;
     this.createVad = createVad;
     this.onCaption = onCaption;
+    this.onTranscript = onTranscript;
     this.onError = onError;
     this.onTranslateError = onTranslateError;
     this.same = same;
@@ -53,6 +55,8 @@ class AudioCaptions {
     this.clock = clock;
     this.dictation = null;
     this.controller = null;
+    this.starting = null;
+    this.tail = new Int16Array(0);
     this.history = [];
     this.recent = [];
     this.partialText = "";
@@ -73,6 +77,9 @@ class AudioCaptions {
       failed: 0,
       dropped: 0,
     };
+  }
+  get startingUp() {
+    return !!this.starting;
   }
   get active() {
     return !!this.dictation && !this.dictation.closed;
@@ -116,14 +123,49 @@ class AudioCaptions {
       this.lastSource = "";
     }
   }
-  async start() {
-    if (this.dictation) return;
+  start() {
+    if (this.starting) return this.starting;
+    if (this.active) return Promise.resolve();
     const controller = new AbortController();
-    const rawVad = await this.createVad();
+    this.controller = controller;
+    const pending = this.open(controller);
+    this.starting = pending;
+    const clear = () => {
+      if (this.starting === pending) this.starting = null;
+    };
+    pending.then(clear, clear);
+    return pending;
+  }
+  async open(controller) {
+    let rawVad;
+    let speech;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      speech?.close?.();
+      void Promise.resolve(rawVad?.close?.()).catch(() => {});
+    };
+    try {
+      rawVad = await this.createVad();
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      throw error;
+    }
+    if (controller.signal.aborted) {
+      release();
+      return;
+    }
+    controller.signal.addEventListener("abort", release, { once: true });
     const vad = {
       score: async (chunk) => {
         const probability = await rawVad.score(chunk);
-        if (probability !== undefined && probability >= 0.55) {
+        if (
+          !controller.signal.aborted &&
+          this.controller === controller &&
+          probability !== undefined &&
+          probability >= 0.55
+        ) {
           this.lastVoice = this.clock();
           // Speech is in progress even before a segment finalizes. Keeping
           // this current lets the microphone path know playback is active
@@ -135,20 +177,20 @@ class AudioCaptions {
       close: () => rawVad.close?.(),
       reset: () => rawVad.reset?.(),
     };
-    let speech;
     try {
       speech = this.createSpeech(this.locale, this.allowOnline);
       if (speech?.ready) await speech.ready;
     } catch (error) {
-      await Promise.resolve(vad.close()).catch(() => {});
+      release();
+      if (controller.signal.aborted) return;
       throw error;
     }
     if (controller.signal.aborted) {
-      speech?.close?.();
-      await Promise.resolve(vad.close()).catch(() => {});
+      release();
       return;
     }
-    this.controller = controller;
+    // NativeDictation owns these resources after successful startup.
+    controller.signal.removeEventListener("abort", release);
     let dictation;
     dictation = new NativeDictation(
       speech,
@@ -157,6 +199,7 @@ class AudioCaptions {
         speechThreshold: () => 0.6,
         begin: () => {},
         caption: (text) => {
+          this.onTranscript?.({ partial: true, chars: text.length });
           this.partialText = text;
           this.partialAt = this.clock();
           if (text && text.trim().length >= 2) this.lastHeardAt = this.clock();
@@ -173,7 +216,9 @@ class AudioCaptions {
         error: (message) => {
           if (this.dictation !== dictation) return;
           this.dictation = null;
+          controller.abort();
           this.controller = null;
+          this.tail = new Int16Array(0);
           this.partialText = "";
           this.partialAt = -Infinity;
           this.onError?.(Error(message));
@@ -196,6 +241,8 @@ class AudioCaptions {
     this.dictation = null;
     this.controller?.abort();
     this.controller = null;
+    this.starting = null;
+    this.tail = new Int16Array(0);
     this.partialText = "";
     this.partialAt = -Infinity;
     this.lastQueuedSource = "";
@@ -216,11 +263,20 @@ class AudioCaptions {
   push(pcm) {
     const dictation = this.dictation;
     if (!dictation || !pcm?.length) return;
-    for (let offset = 0; offset + 480 <= pcm.length; offset += 480) {
+    // Native packets are not aligned to ASR's 480-sample frames. Keep the
+    // remainder across reads rather than discarding the tail of every packet.
+    const samples = new Int16Array(this.tail.length + pcm.length);
+    samples.set(this.tail);
+    samples.set(pcm, this.tail.length);
+    let offset = 0;
+    for (; offset + 480 <= samples.length; offset += 480) {
       const chunk = Buffer.allocUnsafe(960);
-      for (let i = 0; i < 480; i++) chunk.writeInt16LE(pcm[offset + i], i * 2);
+      for (let i = 0; i < 480; i++)
+        chunk.writeInt16LE(samples[offset + i], i * 2);
       dictation.audio(chunk);
     }
+    this.tail =
+      dictation === this.dictation ? samples.slice(offset) : new Int16Array(0);
   }
   remember(text) {
     const normalized = key(text);
@@ -236,6 +292,7 @@ class AudioCaptions {
     const said = String(text || "").trim();
     if (!said || signal.aborted) return;
     this.stats.segments++;
+    this.onTranscript?.({ partial: false, chars: said.length });
     this.lastHeardAt = this.clock();
     this.remember(said);
     const translator = this.translate;

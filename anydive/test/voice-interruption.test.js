@@ -85,6 +85,7 @@ function desktop(
           scaleFactor: 1,
         }),
         getAllDisplays: () => [],
+        getDisplayNearestPoint: () => ({ id: 1 }),
         getCursorScreenPoint: () => ({ x: 0, y: 0 }),
       },
       desktopCapturer: { getSources: async () => [] },
@@ -408,8 +409,8 @@ function desktop(
     fake,
     harness,
     async voice() {
-      const result = await handlers.get("voice")(harness.sender(), false);
       t.after(() => harness.close());
+      const result = await handlers.get("voice")(harness.sender(), false);
       return result;
     },
     async audio() {

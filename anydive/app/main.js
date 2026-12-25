@@ -2618,6 +2618,7 @@ async function startCaptions(targetOverride) {
 function stopCaptions() {
   if (!captions) {
     captionOverlay(null);
+    if (!voice) stopSystemAudio();
     if (!voice && !busy) screenCaptureInstance?.stop();
     return;
   }
@@ -2641,6 +2642,7 @@ function stopCaptions() {
   captionOverlay(null);
   void instance.stop();
   void gate?.close();
+  if (!voice) stopSystemAudio();
   if (!voice && !busy) screenCaptureInstance?.stop();
   ui("translation", null);
   ui("captionTranslate", false);
@@ -2650,12 +2652,30 @@ function stopCaptions() {
 // compared with the microphone so speaker output is not taken for a command.
 function ensureSystemAudio() {
   if (!mac) return;
-  const display = screenCaptureInstance?.display;
+  // Audio capture is independent of screenshots, call/camera and task mode.
+  // Reuse existing consent; never prompt for screen access during a pure call.
+  if (permissionState().screen !== "ready") {
+    diagnose("system-audio", {
+      stage: "system-audio",
+      state: "unavailable",
+      reason: "permission",
+    });
+    return;
+  }
+  const display =
+    screen
+      .getAllDisplays()
+      .find((item) => item.id === screenCaptureInstance?.display?.id) ||
+    screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   if (!display) return;
   if (systemAudio?.running && systemAudio.displayId === display.id) return;
+  bleed.clear();
+  audioCaptions?.stop();
+  audioCaptions = null;
   systemAudio ??= new SystemAudio({
     onError: (message) => {
       const probe = systemAudio?.stats?.() ?? {};
+      const native = systemAudio?.nativeInfo?.() ?? {};
       diagnose("system-audio", {
         stage: "system-audio",
         state: "failed",
@@ -2664,9 +2684,28 @@ function ensureSystemAudio() {
           : "read-failed",
         count: probe.misses ?? 0,
         audioFrames: systemAudioProbe.frames,
+        nativeStage: native.stage,
+        nativeCode: native.code,
+        nativeCalls: native.calls,
+        nativeSamples: native.samples,
       });
     },
+    onState: (state) => {
+      diagnose("system-audio", {
+        stage: "system-audio",
+        state,
+        attempt: systemAudio?.stats?.().restarts || 0,
+      });
+      if (state === "retry" || state === "failed") {
+        clearTimeout(captionSpeechRetryTimer);
+        captionSpeechRetryTimer = null;
+        bleed.clear();
+        audioCaptions?.stop();
+        audioCaptions = null;
+      } else if (state === "started") ensureSystemSpeech();
+    },
     onAudio: ({ start, pcm }) => {
+      captionGate?.push(pcm);
       audioCaptions?.push(pcm);
       for (let offset = 0; offset + 480 <= pcm.length; offset += 480) {
         let total = 0;
@@ -2695,7 +2734,6 @@ function ensureSystemAudio() {
   });
   if (systemAudio.start(display.id)) {
     systemAudioProbe = { frames: 0, peak: 0, logged: false };
-    diagnose("system-audio", { stage: "system-audio", state: "started" });
     // ScreenCaptureKit can accept the stream and never deliver audio (missing
     // system-audio permission or a failed audio output). Report that instead
     // of leaving only a "started" record behind.
@@ -2706,22 +2744,32 @@ function ensureSystemAudio() {
       const info = systemAudio.nativeInfo?.() ?? {};
       diagnose("system-audio", {
         stage: "system-audio",
-        state: "failed",
+        state: info.failed === 1 ? "failed" : "waiting",
         reason: "no-frames",
         audioFrames: Number.isFinite(info.samples) ? info.samples : undefined,
         count: Number.isFinite(info.calls) ? info.calls : undefined,
+        nativeStage: info.stage,
+        nativeCode: info.code,
+        nativeCalls: info.calls,
+        nativeSamples: info.samples,
         media: { frames: 0 },
       });
     }, 6000);
     systemAudioWatch.unref?.();
+  } else {
+    diagnose("system-audio", {
+      stage: "system-audio",
+      state: "unavailable",
+      reason: "capture-failed",
+    });
   }
 }
-// Apple Speech over the computer's own audio. It feeds audio-only live caption
+// Selected local ASR over the computer's own audio. It feeds audio-only live caption
 // translation and lets the microphone path recognize media speech instead of
 // treating it as a user command.
 function ensureSystemSpeech() {
   if (!mac || !systemAudio?.running) return;
-  if (audioCaptions?.active) return;
+  if (audioCaptions?.active || audioCaptions?.startingUp) return;
   const { AudioCaptions } = require("./audio-captions");
   const { MacSpeech } = require("./mac-speech");
   const { Silero } = require("./silero");
@@ -2737,11 +2785,25 @@ function ensureSystemSpeech() {
     target: captionTargetName || languageName(captionLanguage(config, locale)),
     locale: config.appleLocale || "auto",
     allowOnline: config.appleOnline === true,
-    createSpeech: (value, online) => new MacSpeech(value, online, tr),
+    createSpeech: (value, online) =>
+      config.localSpeech?.asr === "sherpa"
+        ? localSpeech.recognizer()
+        : new MacSpeech(value, online, tr),
     createVad: () => Silero.create(),
     onCaption: (value) => captionEmit(value),
+    // Metadata only: passive media content never enters the owner command
+    // callback, persisted transcripts, or an unsolicited model request.
+    onTranscript: ({ partial, chars }) => {
+      diagnose("system-audio", {
+        stage: "recognizer",
+        source: "system-audio",
+        state: partial ? "streaming" : "completed",
+        captionChars: chars,
+      });
+    },
     onTranslateError: (error) => captionError(error),
     onError: (error) => {
+      if (audioCaptions !== instance) return;
       diagnose("caption", {
         stage: "captions",
         source: "system-audio",
@@ -2755,9 +2817,17 @@ function ensureSystemSpeech() {
   void instance
     .start()
     .then(() => {
-      if (audioCaptions === instance) captionSpeechRetries = 0;
+      if (audioCaptions === instance && instance.active) {
+        diagnose("system-audio", {
+          stage: "recognizer",
+          source: config.localSpeech?.asr === "sherpa" ? "sherpa" : "macos",
+          state: "ready",
+        });
+      }
     })
     .catch((error) => {
+      if (audioCaptions !== instance) return;
+      instance.stop();
       if (audioCaptions === instance) audioCaptions = null;
       diagnose("caption", {
         stage: "captions",
@@ -2769,14 +2839,31 @@ function ensureSystemSpeech() {
     });
 }
 function scheduleSystemSpeechRetry() {
-  if (!captions || captionSpeechRetryTimer || captionSpeechRetries >= 5) return;
+  if (
+    (!voice && !captions) ||
+    !systemAudio?.running ||
+    captionSpeechRetryTimer ||
+    captionSpeechRetries >= 5
+  )
+    return;
   const delayMs = Math.min(15000, 1500 * 2 ** captionSpeechRetries);
   captionSpeechRetries++;
   captionSpeechRetryTimer = setTimeout(() => {
     captionSpeechRetryTimer = null;
-    if (captions) ensureSystemSpeech();
+    if (voice || captions) ensureSystemSpeech();
   }, delayMs);
   captionSpeechRetryTimer.unref?.();
+}
+function stopSystemAudio() {
+  clearTimeout(captionSpeechRetryTimer);
+  captionSpeechRetryTimer = null;
+  captionSpeechRetries = 0;
+  clearTimeout(systemAudioWatch);
+  systemAudioWatch = null;
+  audioCaptions?.stop();
+  audioCaptions = null;
+  systemAudio?.stop();
+  bleed.clear();
 }
 function bleedState() {
   if (!systemAudio?.running) return null;
@@ -4335,11 +4422,7 @@ function stop(message = "", settings = false) {
   live?.close();
   live = null;
   stopCaptions();
-  audioCaptions?.stop();
-  audioCaptions = null;
-  clearTimeout(systemAudioWatch);
-  systemAudioWatch = null;
-  systemAudio?.stop();
+  stopSystemAudio();
   speechTurn.clear();
   voice = busy = false;
   taskStatus?.finish();
@@ -7502,14 +7585,11 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         client.pilot.listen();
       } catch {}
     }
-    // A call uses the camera and microphone; system-audio capture belongs to
-    // desktop screen mode.
-    if (!callMode) {
-      ensureSystemAudio();
-      ensureSystemSpeech();
-    }
   }
   voice = true;
+  captionSpeechRetries = 0;
+  ensureSystemAudio();
+  ensureSystemSpeech();
   voiceTurnGate.reset();
   if (callMode) ui("call", callState());
   diagnose("voice-ready", {
@@ -8111,9 +8191,7 @@ function cleanup() {
   screenInk?.close();
   semanticAccessInstance?.close?.();
   stopCaptions();
-  audioCaptions?.stop();
-  audioCaptions = null;
-  systemAudio?.stop();
+  stopSystemAudio();
   auth?.close();
   auth = null;
 }
@@ -8561,6 +8639,10 @@ else
       closeGame("display-changed");
       clearLocationHint();
       if (bar.isDestroyed()) return;
+      if (voice || captions) {
+        ensureSystemAudio();
+        ensureSystemSpeech();
+      }
       displayRevision++;
       screenInk?.clear();
       guard.takeFrame(); // Never reuse an image cached under the previous layout.

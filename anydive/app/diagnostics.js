@@ -83,7 +83,14 @@ const enums = {
     "studio",
     "minicpm",
   ],
-  source: ["macos", "openless", "sherpa", "input-method", "provider"],
+  source: [
+    "macos",
+    "openless",
+    "sherpa",
+    "system-audio",
+    "input-method",
+    "provider",
+  ],
   role: ["owner", "guest", "unknown"],
   model: [
     "deepseek-chat",
@@ -304,6 +311,7 @@ const enums = {
     "no-frames",
     "read-failed",
     "capture-failed",
+    "permission",
   ],
   input: [
     "ready",
@@ -641,6 +649,10 @@ function fields(value = {}, event = "") {
     "maxTokens",
     "sampleRate",
     "audioDurationMs",
+    "nativeStage",
+    "nativeCode",
+    "nativeCalls",
+    "nativeSamples",
     "attempt",
   ])
     if (Number.isSafeInteger(value[key]) && Math.abs(value[key]) <= 1e9)

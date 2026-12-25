@@ -291,3 +291,86 @@ test("continuous system speech is segmented at media cadence", async () => {
   );
   f.audio.stop();
 });
+
+test("arbitrary PCM boundaries retain the exact samples across ASR frames", async () => {
+  const chunks = [];
+  const f = fixture({
+    createVad: async () => ({
+      score: async (chunk) => {
+        chunks.push(Buffer.from(chunk));
+        return 0;
+      },
+      close() {},
+    }),
+  });
+  await f.audio.start();
+  const samples = Int16Array.from({ length: 1440 }, (_, i) => i - 720);
+  f.audio.push(samples.slice(0, 256));
+  f.audio.push(samples.slice(256, 513));
+  f.audio.push(samples.slice(513, 800));
+  f.audio.push(samples.slice(800));
+  await f.audio.dictation.serial;
+  assert.equal(chunks.length, 3);
+  const pcm = Buffer.concat(chunks);
+  assert.deepEqual(
+    Array.from({ length: 1440 }, (_, i) => pcm.readInt16LE(i * 2)),
+    [...samples],
+  );
+  assert.equal(f.audio.tail.length, 0);
+  f.audio.stop();
+});
+
+test("starting system ASR is single-flight and stop while loading VAD cannot resurrect it", async () => {
+  let resolve,
+    speechCount = 0,
+    closes = 0;
+  const f = fixture({
+    createVad: () =>
+      new Promise((ready) => {
+        resolve = ready;
+      }),
+    createSpeech: () => {
+      speechCount++;
+      return {};
+    },
+  });
+  const first = f.audio.start();
+  assert.equal(f.audio.start(), first);
+  f.audio.stop();
+  resolve({ score: async () => 0, close: () => closes++ });
+  await first;
+  assert.equal(speechCount, 0);
+  assert.equal(closes, 1);
+  assert.equal(f.audio.active, false);
+});
+
+test("stop while recognizer loads closes it immediately and ignores its late ready", async () => {
+  let resolve;
+  const f = fixture();
+  f.speech.ready = new Promise((ready) => {
+    resolve = ready;
+  });
+  const first = f.audio.start();
+  await new Promise((ready) => setImmediate(ready));
+  f.audio.stop();
+  assert.equal(f.sent.filter(([event]) => event === "close").length, 1);
+  resolve({ onDevice: true });
+  await first;
+  assert.equal(f.audio.active, false);
+  assert.equal(f.sent.filter(([event]) => event === "close").length, 1);
+});
+
+test("media diagnostics report progress without transcript contents or owner commands", async () => {
+  const events = [];
+  const f = fixture({
+    translate: null,
+    onTranscript: (event) => events.push(event),
+  });
+  await f.audio.start();
+  await speak(f, "open my private mail");
+  assert.equal(events.at(-1).partial, false);
+  assert.equal(events.at(-1).chars, "open my private mail".length);
+  assert.doesNotMatch(JSON.stringify(events), /private/);
+  assert.equal(f.captions.length, 0);
+  f.audio.stop();
+});
