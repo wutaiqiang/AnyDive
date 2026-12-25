@@ -54,7 +54,7 @@ class DeepSeekTransport extends require("./windows/chat").ChatTransport {
     request.stream = this.route?.host !== "ollama";
     if (
       !this.route ||
-      ["gateway", "direct", "openai"].includes(this.route.host)
+      ["gateway", "direct", "openai", "qwen"].includes(this.route.host)
     )
       request.stream_options = { include_usage: true };
     Object.assign(request, parameters(this.model, this.route));

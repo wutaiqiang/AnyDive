@@ -17,7 +17,7 @@ const pilotAccountsUI = (() => {
   function base(role) {
     const h = host(role);
     if (h === "gateway") return prefs.pilotLines[$("gatewayLine").value];
-    if (h !== "compatible" && h !== "direct")
+    if (!["compatible", "direct", "qwen"].includes(h))
       return role === "vision"
         ? prefs.pilotPresets[h]?.base
         : h === "official"
@@ -25,6 +25,7 @@ const pilotAccountsUI = (() => {
           : "";
     let value = $(role + "Base").value.trim();
     try {
+      if (role === "vision" && h === "qwen") return normalizeQwenBase(value);
       if (role === "voice")
         return normalizeBaseUrl(
           value.replace(/^wss:/i, "https:").replace(/^ws:/i, "http:"),
@@ -133,7 +134,7 @@ const pilotAccountsUI = (() => {
           variable: "DEEPSEEK_API_KEY",
         });
     }
-    if (h === "compatible" || h === "direct")
+    if (["compatible", "direct", "qwen"].includes(h))
       $(role + "Base").dataset.endpoint = base(role);
     const active =
       !["apple", "off", "ollama"].includes(h) &&

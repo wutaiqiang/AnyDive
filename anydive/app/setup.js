@@ -309,7 +309,7 @@ const thinkingKey = () =>
   JSON.stringify([
     visionHost(),
     pilotID(),
-    ["compatible", "direct"].includes(visionHost())
+    ["compatible", "direct", "qwen"].includes(visionHost())
       ? $("visionBase").value.trim()
       : "",
   ]);
@@ -343,7 +343,7 @@ function renderThinking() {
   const saved =
     old.host === host &&
     old.model === id &&
-    (!["compatible", "direct"].includes(host) ||
+    (!["compatible", "direct", "qwen"].includes(host) ||
       $("visionBase").value.trim() ===
         (old.base || prefs.credentials.deepseek.baseUrl))
       ? old.effort
@@ -471,7 +471,8 @@ function fillVision(preferred) {
   const selected =
     preferred ??
     (host === old.host &&
-    (host !== "compatible" || $("visionBase").value.trim() === old.base)
+    (!["compatible", "qwen"].includes(host) ||
+      $("visionBase").value.trim() === old.base)
       ? old.model
       : "");
   if (selected && !ids.includes(selected) && host !== "ollama")
@@ -631,8 +632,8 @@ function initPilotModels() {
   $("voiceHost").options[0].textContent = zh ? "关闭" : "Off";
   $("voiceHost").options[1].textContent = zh ? "OpenAI 官方" : "OpenAI";
   $("visionHost").querySelector('[value="qwen"]').textContent = zh
-    ? "阿里云百炼"
-    : "Qwen";
+    ? "Qwen 官方 · 百炼"
+    : "Qwen official";
   for (const id of ["visionHost", "voiceHost"])
     $(id).querySelector('[value="compatible"]').textContent = zh
       ? "自定义 URL"
@@ -674,9 +675,15 @@ function restoreVisionBase() {
   $("visionBase").value =
     host === "direct"
       ? prefs.credentials.deepseek.baseUrl
-      : host === "compatible" && prefs.pilotVision.host === host
-        ? prefs.pilotVision.base || ""
-        : "";
+      : host === "qwen"
+        ? (prefs.pilotVision.host === host && prefs.pilotVision.base) ||
+          prefs.pilotAccounts?.find(
+            (r) => r.role === "vision" && r.host === host,
+          )?.base ||
+          prefs.pilotPresets.qwen.base
+        : host === "compatible" && prefs.pilotVision.host === host
+          ? prefs.pilotVision.base || ""
+          : "";
 }
 
 let systemVoicesGeneration = 0;
@@ -755,15 +762,23 @@ function renderPilotModels() {
     preset = prefs.pilotPresets[host];
   $("api").hidden = host !== "direct";
   $("pilotKeyRow").hidden = !isOtherVision();
-  $("visionBaseRow").hidden = !["compatible", "direct"].includes(host);
+  $("visionBaseRow").hidden = !["compatible", "direct", "qwen"].includes(host);
   $("visionBaseLabel").textContent =
     host === "direct"
       ? zh
         ? "DeepSeek API 地址"
         : "DeepSeek API URL"
-      : zh
-        ? "接口地址 · Chat Completions"
-        : "Base URL · Chat Completions";
+      : host === "qwen"
+        ? zh
+          ? "Qwen 官方 API 地址"
+          : "Official Qwen API URL"
+        : zh
+          ? "接口地址 · Chat Completions"
+          : "Base URL · Chat Completions";
+  $("qwenRouteHint").hidden = host !== "qwen";
+  $("qwenRouteHint").textContent = zh
+    ? "默认北京。地址须与 Key 的地域/工作空间一致；不自动换区。Qwen3.8-Flash-Next 的官方托管模型 ID 为 qwen3.8-flash，不是开源仓库名。"
+    : "Beijing by default. Match the URL to your key's region/workspace; regions never switch automatically. The hosted API model ID is qwen3.8-flash, not the Qwen3.8-Flash-Next repository name.";
   $("visionManualRow").hidden = $("visionChoice").value !== "*";
   $("customVoiceFields").hidden = !customSpeech();
   $("voiceCheckRow").hidden = !realtimeSpeech();
@@ -791,8 +806,9 @@ function renderPilotModels() {
       : "Local · Installed only"
     : useGatewayTask()
       ? line
-      : host === "direct"
-        ? $("visionBase").value.trim() || prefs.credentials.deepseek.baseUrl
+      : host === "direct" || host === "qwen"
+        ? $("visionBase").value.trim() ||
+          (host === "direct" ? prefs.credentials.deepseek.baseUrl : preset.base)
         : host === "compatible"
           ? "Chat Completions"
           : preset.base;
@@ -833,7 +849,7 @@ function renderPilotModels() {
     optionalText = zh ? "可选，仅本次有效" : "Optional for this session";
   const same =
     prefs.pilotVision.host === host &&
-    (!["compatible", "direct"].includes(host) ||
+    (!["compatible", "direct", "qwen"].includes(host) ||
       $("visionBase").value.trim() ===
         (prefs.pilotVision.base || prefs.credentials.deepseek.baseUrl));
   const deepseekCredential = prefs.credentials.deepseek;

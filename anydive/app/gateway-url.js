@@ -27,6 +27,29 @@ function normalizeBaseUrl(value) {
   return url.origin + path;
 }
 
+// Qwen's named provider is official-only. Custom gateways remain a separate
+// provider/account, so editing an address cannot send a saved Qwen key there.
+function normalizeQwenBase(value) {
+  const root = normalizeBaseUrl(value);
+  const url = new URL(root);
+  const official =
+    /^dashscope(?:-intl|-us)?\.aliyuncs\.com$/.test(url.hostname) ||
+    url.hostname === "maas.qwencloudapi.com" ||
+    /^(?:[a-z0-9-]+\.)?(?:cn-beijing|ap-southeast-1|us-east-1)\.maas\.aliyuncs\.com$/.test(
+      url.hostname,
+    );
+  if (
+    url.protocol !== "https:" ||
+    url.port ||
+    !official ||
+    url.pathname !== "/compatible-mode/v1"
+  )
+    throw Error(
+      "Use the official Qwen API URL for your key's region. Choose Custom URL for third-party gateways.",
+    );
+  return root;
+}
+
 const openAIBase = "https://api.openai.com/v1";
 // The main process and Settings must agree on which connection owns speech.
 // Only the official Responses connection may reuse its vision key for voice.
@@ -36,4 +59,9 @@ function realtimeCredential(platform, root, api) {
   return platform === "win32" && (api?.saved || api?.env) ? "api" : null;
 }
 if (typeof module !== "undefined")
-  module.exports = { normalizeBaseUrl, openAIBase, realtimeCredential };
+  module.exports = {
+    normalizeBaseUrl,
+    normalizeQwenBase,
+    openAIBase,
+    realtimeCredential,
+  };

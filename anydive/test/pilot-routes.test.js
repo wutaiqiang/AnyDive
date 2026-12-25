@@ -144,7 +144,9 @@ test("Pilot provider presets route catalogs, text and desktop actions to the sam
       host,
       model: "example",
       line: "direct",
-      base: host === "compatible" ? base : "https://wrong.invalid",
+      base: ["compatible", "qwen"].includes(host)
+        ? base
+        : "https://wrong.invalid",
     });
     const request = async (url, init) => {
       assert.equal(init.redirect, "error");
@@ -346,7 +348,7 @@ test("The same reasoning options reach Pilot and the text planner, including aft
       model,
       effort,
       line: "direct",
-      base: "https://example.org/v1",
+      base: host === "qwen" ? presets.qwen.base : "https://example.org/v1",
     });
     let count = 0;
     const request = async (url, init) => {

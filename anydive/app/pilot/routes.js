@@ -1,4 +1,8 @@
-const { normalizeBaseUrl, openAIBase } = require("../gateway-url");
+const {
+  normalizeBaseUrl,
+  normalizeQwenBase,
+  openAIBase,
+} = require("../gateway-url");
 const {
   endpoint,
   localModel,
@@ -48,7 +52,13 @@ const presets = {
   qwen: {
     name: "Qwen",
     base: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    models: ["qwen3-vl-plus", "qwen3-vl-flash", "qwen-vl-max", "qwen-vl-plus"],
+    models: [
+      "qwen3.8-flash",
+      "qwen3-vl-plus",
+      "qwen3-vl-flash",
+      "qwen-vl-max",
+      "qwen-vl-plus",
+    ],
   },
   ollama: { name: "Ollama", base: endpoint("ollama") + "/v1", models: [] },
   compatible: { name: "OpenAI-compatible", models: [] },
@@ -73,9 +83,15 @@ function resolveVision(
   const root =
     host === "gateway"
       ? gatewayLine(line)
-      : host === "compatible" || host === "direct"
-        ? normalizeBaseUrl(base || p.base)
-        : p.base;
+      : host === "qwen"
+        ? normalizeQwenBase(base || p.base)
+        : host === "compatible" || host === "direct"
+          ? normalizeBaseUrl(base || p.base)
+          : p.base;
+  if (!catalog && host === "qwen" && /^Qwen\/Qwen3\.8-Flash-Next$/i.test(model))
+    throw Error(
+      "Choose qwen3.8-flash for the official Qwen API. Qwen/Qwen3.8-Flash-Next is the open-weight model ID.",
+    );
   if (
     !catalog &&
     (!validId(model) || (host === "ollama" && !localModel(model)))
@@ -127,7 +143,12 @@ function routeFor(route, profile = "task") {
   if (profile !== "fast") throw Error("Unknown route profile: " + profile);
   if (!Object.hasOwn(presets, route.host)) return route;
   if (isFastModel(route.model)) return route;
-  const fast = presets[route.host].models.find(isFastModel);
+  // Preserve the existing Qwen3-VL family choice; a newly listed model is not
+  // permission to silently move old installations to a different family.
+  const fast =
+    route.host === "qwen" && !/^qwen3\.8(?:-|$)/i.test(route.model)
+      ? "qwen3-vl-flash"
+      : presets[route.host].models.find(isFastModel);
   if (!fast) return route;
   const next = { ...route, model: fast };
   try {

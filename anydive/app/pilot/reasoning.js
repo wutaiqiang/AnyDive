@@ -38,6 +38,10 @@ const pilotReasoning = (() => {
     if (/^(?:gpt-oss|o[134])/.test(id)) return rule(standard, false);
     if (/^gemini-2\.5-/.test(id)) return rule(standard, !id.includes("-pro"));
     if (/^gemini-[34]/.test(id)) return rule(standard, false);
+    // Official hosted Qwen3.8 uses effort levels, not Qwen3-VL's token budget.
+    // Default to non-thinking for the interactive desktop/voice hot path.
+    if (host === "qwen" && /^qwen3\.8(?:-|$)/.test(id))
+      return rule(["low", "medium", "xhigh"], true, "none", "qwen38");
     if (
       (host === "qwen" || host === "compatible") &&
       /^qwen3(?:-vl|\.[56])/.test(id)
@@ -78,6 +82,11 @@ const pilotReasoning = (() => {
       return {
         enable_thinking: on,
         ...(on && { thinking_budget: budgets[value] }),
+      };
+    if (format === "qwen38")
+      return {
+        enable_thinking: on,
+        ...(on && { reasoning_effort: value }),
       };
     return { reasoning_effort: value === "on" ? "low" : value };
   }
