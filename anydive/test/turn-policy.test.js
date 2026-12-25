@@ -268,3 +268,102 @@ test("referential feedback stays conversational even while a goal is pending or 
     );
   }
 });
+
+test("spoken desktop requests are not downgraded by pronouns or stale question context", () => {
+  const { questionClarification } = require("../app/pilot/turn-policy");
+  for (const text of [
+    "你点你帮我点",
+    "我说把这个浏览器充满屏幕",
+    "我说把这个浏览器铺满屏幕",
+    "往下挪一点",
+    "你往下挪一点",
+    "把这个窗口往下挪一点",
+  ]) {
+    for (const pending of [false, true]) {
+      const result = classifyInstruction({
+        text,
+        pending,
+        goal: pending ? "打开微信" : "",
+      });
+      assert.equal(result.operation, "new", text);
+      assert.equal(questionClarification(text), false, text);
+    }
+  }
+});
+
+test("an unknown subject-led instruction is left to the planner, not stripped of tools", () => {
+  for (const text of ["你把这个窗口排在左半边", "我想让这个窗口占整个显示器"]) {
+    const result = classifyInstruction({ text, pending: false, goal: "" });
+    assert.equal(result.operation, "new", text);
+  }
+  for (const text of [
+    "这里有一个问题",
+    "字没说完",
+    "怎么把窗口铺满屏幕",
+    "为什么没有点击",
+  ]) {
+    assert.equal(
+      classifyInstruction({ text, pending: false, goal: "" }).operation,
+      "conversation",
+      text,
+    );
+  }
+});
+
+test("repair particles do not merge a self-contained new task into stale work", () => {
+  for (const pending of [true, false]) {
+    for (const text of [
+      "不不不我们玩切西瓜",
+      "不，我们玩个游戏吧",
+      "另外帮我打开邮件",
+      "不，打开邮箱",
+      "然后我们来做另一件事",
+    ]) {
+      const result = classifyInstruction({
+        goal: "点击页面上的视频\nUser update: 点击另一个视频",
+        pending,
+        endedAt: performance.now(),
+        text,
+      });
+      assert.equal(result.operation, "new", text);
+      assert.equal(result.goal, text, text);
+      assert.equal(result.merging, false, text);
+    }
+    for (const text of ["不，选第二个", "改成搜奶茶", "再复制一份"]) {
+      assert.equal(
+        classifyInstruction({
+          goal: "整理页面",
+          pending,
+          endedAt: performance.now(),
+          text,
+        }).operation,
+        "modify",
+        text,
+      );
+    }
+  }
+});
+
+test("a trailing subject keeps a split thought buffered, not answered or merged", () => {
+  for (const text of [
+    "嗯行明白了然后我们",
+    "石头剪刀布吧然后我两只",
+    "你是裁判我是",
+  ]) {
+    assert.equal(incomplete(text), true, text);
+    const gate = new TurnGate();
+    assert.equal(gate.accept(text).buffered, true, text);
+    const result = classifyInstruction({
+      text,
+      pending: true,
+      goal: "打开网页",
+    });
+    assert.equal(result.operation, "ignore", text);
+    assert.equal(result.goal, "打开网页", text);
+  }
+  const gate = new TurnGate();
+  assert.equal(gate.accept("嗯行明白了然后我们").buffered, true);
+  assert.equal(gate.accept("玩个游戏吧").text, "嗯行明白了然后我们玩个游戏吧");
+  for (const text of ["然后我们暂停", "我两只手都举起来了", "我想打开微信"])
+    assert.equal(incomplete(text), false, text);
+});

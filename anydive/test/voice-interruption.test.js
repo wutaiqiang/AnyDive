@@ -7,7 +7,7 @@ const { EventEmitter } = require("node:events");
 const { createRequire } = require("node:module");
 const { setImmediate: tick } = require("node:timers/promises");
 
-function desktop(t, { probability = 0.9, locate } = {}) {
+function desktop(t, { probability = 0.9, locate, gameSetup = false } = {}) {
   let quitCount = 0;
   const handlers = new Map();
   const ipcMain = new EventEmitter();
@@ -18,6 +18,27 @@ function desktop(t, { probability = 0.9, locate } = {}) {
   const mainPath = require.resolve("../app/main");
   const mainRequire = createRequire(mainPath);
   const stubs = {
+    ...(gameSetup && {
+      "./game-mode": {
+        GameMode: class {
+          constructor(options) {
+            calls.push(["game-open"]);
+            options.state(this.snapshot());
+          }
+          snapshot() {
+            return { phase: "setup", playing: false, canActivate: false };
+          }
+          close() {
+            this.closed = true;
+          }
+        },
+      },
+      "./game-overlay-window": {
+        GameOverlayWindow: class {
+          close() {}
+        },
+      },
+    }),
     ...(locate && { "./locate-object": { locateObject: locate } }),
     "node:fs": { ...fs, writeFileSync() {} },
     electron: {
@@ -324,6 +345,7 @@ function desktop(t, { probability = 0.9, locate } = {}) {
       isDestroyed: () => false,
       isFocused: () => false,
       isVisible: () => true,
+      showInactive() {},
       webContents: { send: (...args) => ui.push(args) },
     },
     fake,
@@ -1495,4 +1517,35 @@ test("unspecified lettering asks for content once, then preserves case without t
   const ink = f.calls.filter((c) => Array.isArray(c) && c[0] === "ink");
   assert.equal(ink.at(-1)[1].text, "AbCd");
   assert(!f.calls.some((c) => Array.isArray(c) && c[0] === "ask"));
+});
+
+test("explicit owner setup request switches out of a call without enabling input", async (t) => {
+  const f = desktop(t, { gameSetup: true });
+  f.harness.callDrawingState(true, true);
+  await f.harness.submit("开启游戏模式", {}, { id: "owner", role: "owner" });
+  assert.equal(f.harness.callDrawingState().callMode, false);
+  assert.equal(f.calls.filter(([name]) => name === "game-open").length, 1);
+  const state = f.ui.findLast(
+    ([channel, name]) => channel === "ui" && name === "game",
+  )?.[2];
+  assert.equal(state?.phase, "setup");
+  assert.equal(state?.canActivate, false);
+  assert.equal(
+    f.calls.some(([name]) => ["move", "click", "press"].includes(name)),
+    false,
+  );
+});
+
+test("guest and busy call cannot trigger a game-mode handoff", async (t) => {
+  const f = desktop(t, { gameSetup: true });
+  f.harness.callDrawingState(true, true);
+  await f.harness.submit("开启游戏模式", {}, { id: "guest", role: "guest" });
+  assert.equal(f.harness.callDrawingState().callMode, true);
+  f.harness.setBusy(true);
+  await f.harness.submit("开启游戏模式", {}, { id: "owner", role: "owner" });
+  assert.equal(f.harness.callDrawingState().callMode, true);
+  assert.equal(
+    f.calls.some(([name]) => name === "game-open"),
+    false,
+  );
 });

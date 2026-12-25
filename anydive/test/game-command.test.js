@@ -1,6 +1,19 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { command } = require("../app/game-command");
+const { command, opensSetup } = require("../app/game-command");
+test("only an explicit mode request opens setup, never arbitrary game chatter", () => {
+  for (const text of ["进入隔空控制", "开启游戏模式。", "帮我打开手势追踪"])
+    assert.equal(opensSetup(text), true, text);
+  for (const text of [
+    "我们玩切西瓜",
+    "我两只手玩石头剪刀布",
+    "不要开启游戏模式",
+    "怎么开启游戏模式",
+    "开启游戏模式然后点击",
+    "启用控制",
+  ])
+    assert.equal(opensSetup(text), false, text);
+});
 test("text and final ASR share bounded bilingual commands", () => {
   assert.deepEqual(command("按空格。"), { type: "key", key: "space" });
   assert.deepEqual(command("press W"), { type: "key", key: "w" });

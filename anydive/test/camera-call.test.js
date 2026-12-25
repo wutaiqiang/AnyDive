@@ -741,3 +741,142 @@ test("guest remains chat-only even when the owner enabled call assist and a mode
     assert.equal(f.pilot.desktopAssist(), true);
   }
 });
+
+test("verified spoken commands keep desktop tools after a guest or a read-only question", async () => {
+  for (const text of [
+    "你点你帮我点",
+    "我说把这个浏览器充满屏幕",
+    "我说把这个浏览器铺满屏幕",
+    "你往下挪一点",
+    "往下挪一点",
+  ]) {
+    const f = setupCallAssist([
+      desktopBatch('done "ok"'),
+      desktopBatch('done "ok"'),
+    ]);
+    const routes = [];
+    f.pilot.env.diagnose = (event, value) => {
+      if (event === "task-route") routes.push(value);
+    };
+    f.pilot.env.speaker = { id: "guest-1", role: "guest" };
+    await f.pilot.ask("你好，看看屏幕");
+    f.pilot.env.speaker = { id: "owner", role: "owner", known: true };
+    f.pilot.active = {
+      question: true,
+      executed: false,
+      text: "屏幕上是什么？",
+    };
+    await f.pilot.ask(text);
+    const request = f.requests.at(-1);
+    assert.notEqual(request.base.tool_choice, "none", text);
+    assert.equal(
+      JSON.parse(request.checkpoint[0].content).speaker.role,
+      "owner",
+    );
+    assert.equal(routes.at(-1).actionEnabled, true, text);
+    assert.equal(routes.at(-1).routeReason, "action", text);
+    assert.equal(routes[0].actionEnabled, false);
+    assert.equal(routes[0].routeReason, "guest");
+    f.pilot.close();
+  }
+});
+
+test("an admitted owner turn retains its actor while asynchronous preparation is pending", async () => {
+  const done = desktopBatch('done "ok"');
+  done.output[0].call_id = "finish-after-click";
+  const f = setupCallAssist([desktopBatch("click 10,20"), done]);
+  const entered = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  f.pilot.env.speaker = { id: "owner", role: "owner", known: true };
+  f.pilot.env.prepare = async () => {
+    entered.resolve();
+    await release.promise;
+  };
+  const task = f.pilot.ask("你点你帮我点");
+  await entered.promise;
+  f.pilot.env.speaker = { id: "guest-1", role: "guest" };
+  assert.equal(f.pilot.speculate("往下挪一点", {}, f.pilot.env.speaker), null);
+  assert.equal(f.pilot.activeScope, "desktop");
+  release.resolve();
+  await task;
+  assert.equal(f.driver.length, 1);
+  assert.equal(
+    JSON.parse(f.requests[0].checkpoint[0].content).speaker.role,
+    "owner",
+  );
+  f.pilot.close();
+});
+
+test("speculative guest identity never overwrites the admitted environment", async () => {
+  const f = setupCallAssist([desktopBatch('done "ok"')]);
+  f.pilot.env.speaker = { id: "owner", role: "owner" };
+  const preview = f.pilot.speculate(
+    "点击链接",
+    {},
+    { id: "guest-1", role: "guest" },
+  );
+  await preview.response;
+  assert.equal(f.pilot.env.speaker.role, "owner");
+  assert.equal(f.requests[0].base.tool_choice, "none");
+  assert.equal(
+    JSON.parse(f.requests[0].checkpoint[0].content).speaker.role,
+    "guest",
+  );
+  f.pilot.close();
+});
+
+test("unfinished camera clauses do not start a model request or disturb desktop goals", async () => {
+  const f = setupCall();
+  f.pilot.goal = "打开网页";
+  f.pilot.pending = true;
+  for (const text of [
+    "嗯行明白了然后我们",
+    "石头剪刀布吧然后我两只",
+    "你是裁判我是",
+  ]) {
+    assert.equal(f.pilot.speculate(text), null);
+    await f.pilot.ask(text);
+    assert.equal(f.requests.length, 0);
+    assert.equal(f.pilot.goal, "打开网页");
+    assert.equal(f.pilot.pending, true);
+    assert.equal(f.pilot.activeScope, "desktop");
+  }
+  f.pilot.close();
+});
+
+test("a new game topic after call assist replaces the stale desktop task", async () => {
+  const f = setupCallAssist([desktopBatch('done "ok"')]);
+  f.pilot.goal = "点击页面上的视频";
+  f.pilot.pending = true;
+  const entry = f.pilot.callSpeaker("owner", { role: "owner" });
+  entry.goal = "玩石头剪刀布";
+  f.pilot.beginConversationScope(entry);
+  await f.pilot.ask("不不不我们玩切西瓜");
+  assert.equal(f.pilot.goal, "不不不我们玩切西瓜");
+  assert.equal(
+    JSON.parse(f.requests[0].checkpoint[0].content).request,
+    "不不不我们玩切西瓜",
+  );
+  assert.equal(
+    f.pilot.harness.goalCurrent("desktop").objective,
+    "不不不我们玩切西瓜",
+  );
+  f.pilot.close();
+});
+
+test("camera chat explicitly exposes snapshot-only capability, not a running tracker", async () => {
+  const f = setupCall();
+  await f.pilot.ask("我两只手玩石头剪刀布然后你告诉我谁赢了");
+  const context = JSON.parse(f.requests[0].checkpoint[0].content);
+  assert.deepEqual(context.visualRuntime, {
+    observation: "request-snapshot",
+    autonomousObservation: false,
+    handToMouseTracking: false,
+  });
+  assert.match(
+    f.requests[0].base.instructions,
+    /Never claim that continuous judging/,
+  );
+  assert.equal(f.requests[0].base.tool_choice, "none");
+  f.pilot.close();
+});

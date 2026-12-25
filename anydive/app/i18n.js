@@ -460,6 +460,12 @@ const korean = {
 };
 
 const simplifiedChinese = {
+  Pin: "固定",
+  Pinned: "已固定",
+  "Pin input panel · Hides temporarily while operating":
+    "固定输入面板（执行操作时临时避让，结束后恢复）",
+  "Pinned · Returns after actions without taking focus. Click to unpin":
+    "已固定：操作结束后恢复，不抢焦点。点击取消固定",
   Enabled: "已开启",
   Disabled: "已关闭",
   "Live screen · On": "实时看屏 · 开",
@@ -2003,6 +2009,11 @@ const traditionalChinese = {
 // Air control is opt-in and separate from call gestures.
 Object.assign(simplifiedChinese, {
   "Air control": "隔空控制",
+  "Switch to air control": "转隔空控制",
+  "End call and open air control setup · No input until enabled":
+    "结束通话并打开隔空控制设置 · 启用前不操作电脑",
+  "Air control setup opened · Choose an area and mapping, then preview and enable input.":
+    "已打开隔空控制设置：选择区域和映射，预览后再启用操作。",
   "Air control · Agree on a mapping first": "隔空控制 · 先约定映射",
   "Open the game or app yourself. Select its content area, preview the pointer, then explicitly enable input. Esc pauses. One visible hand only.":
     "先自行打开游戏或应用。圈定内容区域，预览光标，再确认启用。Esc 暂停；画面中仅保留一只手。",

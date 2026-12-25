@@ -21,6 +21,16 @@ const directions = {
   up: [0, -1],
   down: [0, 1],
 };
+// Enter only the setup UI, not tracking or mouse control. Ordinary mentions
+// of games (including camera rock-paper-scissors) are not input consent.
+function opensSetup(text) {
+  return (
+    typeof text === "string" &&
+    /^(?:请|帮我)?(?:进入|打开|开启|启动)(?:游戏模式|隔空控制|手势追踪)[。.!！]?$/u.test(
+      text.trim(),
+    )
+  );
+}
 function command(text) {
   if (typeof text !== "string" || text.length > 160) return null;
   const s = text
@@ -114,4 +124,4 @@ function command(text) {
 }
 const help =
   "Game commands: start playing, pause, preview, enable control, click, press space, move right 100, swipe left. Set mappings before play; use pause and edit controls to change them. Unknown commands never operate the desktop or start questions during play.";
-module.exports = { command, help };
+module.exports = { command, help, opensSetup };

@@ -179,7 +179,7 @@ class SpeakerGate {
   durationSec() {
     return this.count / this.sampleRate;
   }
-  async evaluate() {
+  async evaluate(pcm = this.current(), rate = this.sampleRate) {
     let template;
     try {
       template =
@@ -201,20 +201,20 @@ class SpeakerGate {
       profiles = [];
     }
     if (!template?.length && !profiles.length) return UNKNOWN("unenrolled");
-    const pcm = this.current();
-    if (pcm.length < this.minSamples) return UNKNOWN("short");
-    const active = voiced(pcm, this.sampleRate, this.minRms);
-    const input = active.length >= this.minSamples ? active : pcm;
+    const minSamples = Math.round(this.minSec * rate);
+    if (pcm.length < minSamples) return UNKNOWN("short");
+    const active = voiced(pcm, rate, this.minRms);
+    const input = active.length >= minSamples ? active : pcm;
     // Judge energy on the voiced region, not silence padding around a short
     // command. Do not increase gain or lower the identity threshold.
     if (level(input) < this.minRms) return UNKNOWN("quiet");
     if (typeof this.model?.embedWindowed !== "function")
       return UNKNOWN("unavailable");
     try {
-      const embedding = await this.model.embedWindowed(input, this.sampleRate);
+      const embedding = await this.model.embedWindowed(input, rate);
       // A one-second command gives a noisier embedding; require a clearly
       // different voice before rejecting the owner on short audio.
-      const seconds = input.length / this.sampleRate;
+      const seconds = input.length / rate;
       const threshold =
         seconds >= 0.9 && seconds < 1.5
           ? Math.max(this.shortThreshold, this.threshold - 0.15)
@@ -255,14 +255,15 @@ class SpeakerGate {
   }
   // Warm evaluation while the user is still speaking so final() does not pay
   // the embedding cost. Safe to call on every partial caption.
-  start() {
-    if (this.pending || this.count < this.minSamples) return;
+  start({ force = false } = {}) {
+    if (this.pending || (!force && this.count < this.minSamples)) return;
     const now = this.clock();
-    if (this.lastStart && now - this.lastStart < this.cooldownMs) return;
+    if (!force && this.lastStart && now - this.lastStart < this.cooldownMs)
+      return;
     this.lastStart = now;
     const generation = this.generation;
     const count = this.samplesSeen;
-    const pending = this.evaluate()
+    const pending = this.evaluate(this.current(), this.sampleRate)
       .then((verdict) => {
         if (generation === this.generation) {
           this.last = verdict;
@@ -286,19 +287,20 @@ class SpeakerGate {
       } catch {}
     }
     if (generation !== this.generation) return UNKNOWN("stale");
-    if (this.lastCount && this.last.known) {
-      // Refresh the cached verdict in the background when more audio arrived,
-      // but never make the caller wait for it here.
-      if (this.samplesSeen - this.lastCount >= this.sampleRate * 0.5)
-        this.start();
+    if (
+      this.lastCount &&
+      this.last.known &&
+      this.samplesSeen - this.lastCount < this.sampleRate * 0.5
+    ) {
       return this.last;
     }
-    const count = this.samplesSeen;
-    const verdict = await this.evaluate();
+    // Final admission must use the completed utterance, not an old onset
+    // mismatch (or an old permissive short-clip match). The caller's existing
+    // voiceprint budget bounds this wait; expiry stays UNKNOWN, never owner.
+    this.start({ force: true });
+    if (this.pending) await this.pending;
     if (generation !== this.generation) return UNKNOWN("stale");
-    this.last = verdict;
-    this.lastCount = count;
-    return verdict;
+    return this.last;
   }
 }
 

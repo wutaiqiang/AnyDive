@@ -506,7 +506,16 @@ class Dictation {
     const stop = this.parts.find((p) => spokenControl.test(p.caption));
     const wait = stop
       ? 0
-      : (this.cb.mergeMs ?? 230) - (performance.now() - g.end);
+      : Math.max(
+          (this.cb.mergeMs ?? 230) - (performance.now() - g.end),
+          require("./turn-endpoint").remainingMs(
+            this.cb.turnSettleMs,
+            text,
+            g,
+            this.quiet,
+            performance.now(),
+          ),
+        );
     clearTimeout(this.specTimer);
     this.specTimer = null;
     if (

@@ -393,6 +393,13 @@ class NativeDictation {
     const remaining = Math.max(
       (this.cb.mergeMs ?? 230) - (performance.now() - this.group.end),
       this.group.settleMs - this.quiet * 32,
+      require("./turn-endpoint").remainingMs(
+        this.cb.turnSettleMs,
+        this.transcript(),
+        this.group,
+        this.quiet,
+        performance.now(),
+      ),
     );
     // A one-frame speech tail may be followed by more words after a short
     // pause. Bound that wait: if the source stops entirely, this timer must

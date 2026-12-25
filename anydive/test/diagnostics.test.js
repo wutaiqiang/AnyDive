@@ -650,3 +650,31 @@ test("call, gesture and artwork diagnostics survive uploads without private name
   const uploaded = JSON.parse(gunzipSync(sanitizeBundle(d.bundle())));
   assert.deepEqual(uploaded.records, report.records);
 });
+
+test("diagnostics distinguish transcription, admission and effective action routing without profiles", (t) => {
+  const d = fixture(t);
+  d.record("voice-transcript", { text: "往下挪一点", state: "completed" });
+  d.record("voice-admission", {
+    role: "guest",
+    state: "rejected",
+    reason: "mismatch",
+    owner: false,
+    score: 0.2,
+    seconds: 1.4,
+    embedding: [1, 2],
+  });
+  d.record("task-route", {
+    role: "owner",
+    operation: "new",
+    actionEnabled: true,
+    routeReason: "action",
+    speaker: "PRIVATE NAME",
+  });
+  const report = JSON.parse(gunzipSync(sanitizeBundle(d.bundle())));
+  assert.equal(report.records[0].text, "往下挪一点");
+  assert.equal(report.records[1].owner, false);
+  assert.equal(report.records[1].seconds, 1.4);
+  assert.equal(report.records[2].actionEnabled, true);
+  assert.equal(report.records[2].routeReason, "action");
+  assert.doesNotMatch(JSON.stringify(report), /PRIVATE|embedding/);
+});

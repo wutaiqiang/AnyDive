@@ -235,3 +235,59 @@ test("short commands are embedded from their voiced region, not the silence arou
   assert.ok(seen[0] >= 24000 * 0.8);
   assert.ok(seen[0] < 24000 * 1.5, `embedded ${seen[0]} samples`);
 });
+
+test("final admission refreshes an onset mismatch when the full utterance is available", async () => {
+  let calls = 0;
+  const gate = new SpeakerGate({
+    template: [1, 0],
+    model: {
+      embedWindowed: async () =>
+        new Float32Array(++calls === 1 ? [0, 1] : [1, 0]),
+    },
+    clock: () => 1000,
+  });
+  gate.push(loud(0.6));
+  gate.start();
+  await gate.pending;
+  assert.equal(gate.sync().owner, false);
+  gate.push(loud(0.8));
+  assert.equal((await gate.verdict()).owner, true);
+  assert.equal(calls, 2, "final refresh bypasses warm-up cooldown");
+});
+
+test("final refresh can revoke an early short-clip match, not just promote one", async () => {
+  const gate = new SpeakerGate({
+    template: [1, 0],
+    model: { embedWindowed: async () => new Float32Array([0.3, 0.9539]) },
+  });
+  gate.push(loud(1));
+  gate.start();
+  await gate.pending;
+  assert.equal(gate.sync().owner, true);
+  gate.push(loud(1));
+  const final = await gate.verdict();
+  assert.equal(final.owner, false);
+  assert.equal(final.seconds, 2);
+});
+
+test("PCM and sample count belong to the same snapshot even across async template loading", async () => {
+  const template = Promise.withResolvers();
+  const lengths = [];
+  const gate = new SpeakerGate({
+    template: () => template.promise,
+    model: {
+      embedWindowed: async (pcm) => {
+        lengths.push(pcm.length);
+        return new Float32Array([1, 0]);
+      },
+    },
+  });
+  gate.push(loud(0.6));
+  gate.start();
+  gate.push(loud(0.8));
+  template.resolve([1, 0]);
+  await gate.pending;
+  assert.equal(lengths[0], 0.6 * 24000);
+  await gate.verdict();
+  assert.equal(lengths[1], 1.4 * 24000);
+});

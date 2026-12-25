@@ -145,6 +145,17 @@ summary:hover {
 #quit:hover {
   color: light-dark(#a82c37, #ffabb4);
 }
+#command #pinPanel {
+  display: flex;
+  width: auto;
+  gap: 3px;
+  border-radius: 9px;
+  font-size: 12px;
+}
+#pinPanel[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--line);
+}
 svg {
   width: 20px;
   height: 20px;

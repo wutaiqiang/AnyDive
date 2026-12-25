@@ -82,6 +82,7 @@ contextBridge.exposeInMainWorld("anydive", {
           ? [
               "captionTranslate",
               "call",
+              "pinPanel",
               "gameMode",
               "voiceprintStatus",
               "speakerProfiles",

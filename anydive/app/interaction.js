@@ -3,6 +3,11 @@
 // ("可以帮我暂停这个视频吗"), so it keeps the desktop tools instead of becoming
 // a read-only answer that is spoken back.
 const { asksCharByChar, cleanName } = require("./name-art");
+// Spoken requests often use a short verb or a desired result rather than a
+// menu label. Keep these on the planner path; this is not a local hotkey or a
+// permission grant. The planner still resolves the object and commit safety.
+const spokenAction =
+  /(?:(?:往|向|朝)(?:上|下|左|右)(?:挪|移|滑|滚|拖)|(?:挪动|移到|挪到|移开|挪开)|(?:铺满|充满|占满)(?:整个)?屏幕|最大化|^(?:(?:我说|我是说|你|请|麻烦|帮我|给我|再)\s*)*点(?:一下|这个|那个|第|这里|那里|$)|(?:帮我|给我)点(?:一下|这个|那个|第|这里|那里|$))/u;
 const actionVerbs =
   /(?:打开|開啟|开启|啟動|启动|关闭|關閉|关掉|退出|进入|進入|点击|點擊|双击|点一下|點一下|点开|點開|搜索|查找|筛选|排序|保存|发送|發送|发给|發給|发送给|转发|转发给|转发到|分享给|分享到|转给|删除|刪除|输入|輸入|滚动|滾動|滑动|滑到|切换|切換|切到|返回|刷新|暂停|暫停|播放|停止播放|继续播放|繼續播放|停止|开始播放|翻譯|翻译|转译|字幕|静音|取消静音|声音|音量|亮度|调亮|调暗|放大|缩小|縮小|缩放|全屏|退出全屏|快进|快退|上一(?:个|首|集|条)|下一(?:个|首|集|条)|选择|选中|复制|複製|粘贴|剪切|点赞|收藏|关注|评论|回复|下单|支付|付款|转账|按下|拖动|朗读|讀出|读出来|念出来|\bopen\b|\bclose\b|\bclick\b|\bsearch\b|\bfind\b|\bsave\b|\bsend\b|\bshare\b|\bforward\b|\bdelete\b|\btype\b|\bscroll\b|\bswitch\b|\bpause\b|\bplay\b|\bstop\b|\btranslate\b|\bmute\b|\bunmute\b|\bvolume\b|\bsound\b|\bbrightness\b|\bzoom\b|\bcopy\b|\bpaste\b|\bselect\b|\bchoose\b|\blike\b|\bcomment\b|\breply\b|\bpay\b|\btransfer\b|\bfullscreen\b|\bsubtitle\b|\bcaption\b|\bread\s+(?:it|this|aloud|out loud)\b)/iu;
 
@@ -22,9 +27,10 @@ function readOnly(text) {
   )
     return false;
   if (
-    /^(?:为什么|如何|怎么|怎样|what\b|why\b|how\b|who\b|which\b|where\b|when\b)/iu.test(
+    /^(?:(?:我说|你刚才|你刚刚|你)[，,\s]*)?(?:为什么|如何|怎么|怎样|what\b|why\b|how\b|who\b|which\b|where\b|when\b)/iu.test(
       value,
-    )
+    ) ||
+    /^(?:你(?:知道|觉得|认为)|我(?:想知道|想问))/u.test(value)
   )
     return true;
   for (let i = 0; i < 3; i++)
@@ -40,7 +46,8 @@ function readOnly(text) {
     return true;
   if (
     /^(?:继续|resume\b|continue\b|go to\b|sort\b|filter\b)/iu.test(value) ||
-    actionVerbs.test(value)
+    actionVerbs.test(value) ||
+    spokenAction.test(value)
   )
     return false;
   return (
@@ -62,7 +69,15 @@ function actionRequest(text) {
   const negated =
     /(?:不要|别|不用|先别|不需要|勿|don't|do not|never)\s*(?:再)?(?:帮我)?\s*(?:打开|开启|关闭|关掉|退出|进入|点击|双击|点一下|点开|搜索|查找|筛选|排序|保存|发送|发给|发送给|转发|转发给|转发到|分享给|分享到|转给|删除|输入|滚动|切换|切到|返回|刷新|暂停|播放|停止|开始|翻译|转译|静音|取消静音|全屏|放大|缩小|快进|快退|朗读|读出来|念出来|\bopen\b|\bclose\b|\bclick\b|\bsearch\b|\bfind\b|\bsave\b|\bsend\b|\bshare\b|\bforward\b|\bdelete\b|\btype\b|\bscroll\b|\bswitch\b|\bpause\b|\bplay\b|\bstop\b|\btranslate\b|\bmute\b|\bunmute\b|\bvolume\b|\bsound\b|\bfullscreen\b|\bsubtitle\b|\bcaption\b)/giu;
   if (negated.test(value)) return false;
-  return actionVerbs.test(value) && !readOnly(value);
+  if (
+    /(?:不要|别|不用|先别|不需要|勿).{0,6}(?:挪|移|铺满|充满|占满|最大化|点)/u.test(
+      value,
+    )
+  )
+    return false;
+  return (
+    (actionVerbs.test(value) || spokenAction.test(value)) && !readOnly(value)
+  );
 }
 // Whether an utterance asks for a desktop/media operation that can become a
 // task. This is deliberately narrower than "the model received a sentence":
@@ -153,7 +168,7 @@ function turnStopCommand(text) {
     .trim()
     .replace(/[。.!！?？,，]+$/gu, "")
     .trim();
-  return /^(?:(?:请|麻烦)?(?:停|停止|暂停|停下|停一下|等一下|别忙了|先别说|别说了|闭嘴|别读了|别念了|不要朗读了|不用念了|停止朗读|停止说话|停止回答|停止当前回复|暂停朗读)|stop|pause|wait|hold on|stop talking|(?:stop|quit) reading(?: aloud)?)$/iu.test(
+  return /^(?:(?:请|麻烦)?(?:停|停止|暂停|停下|停一下|等一下|别忙了|先别说|别说了|闭嘴|别读了|别念了|不要朗读了|不用念了|停止朗读|停止说话|停止回答|停止当前回复|暂停朗读|先别回答|不用回答|不用回复|我还没说完|让我想想|等我想想|我想想)|stop|pause|wait|hold on|stop talking|(?:stop|quit) reading(?: aloud)?)$/iu.test(
     value,
   );
 }
@@ -590,7 +605,7 @@ function captionCommand(text, context = {}) {
   return null;
 }
 const conciseReplies =
-  " Default to 1–3 short sentences, conclusion first; report completed actions in one short sentence. Do not repeat plans, background, salutations or the question. Expand when the user asks for details. Never omit necessary uncertainty, safety checks or clarification; this brevity rule applies to spoken/user-facing prose, not internal verification or tool arguments.";
+  " Default to ONE short sentence with the result or next necessary step; use at most two when uncertainty needs explanation. Do not narrate analysis, plans, alternatives, background, salutations or repeat the question. For a failed action, say only what blocked it and one next step; never invent a permission failure. Expand only when asked for details. Never omit necessary uncertainty, safety checks or clarification. This applies to user-facing prose, not internal verification or tool arguments.";
 const instructions =
   " Voice and text can be conversation or an action request. For questions, explanations, summaries or comparisons about the current page or prior result, answer from the screenshot and conversation; do not click, type, navigate or resume an earlier task. If evidence is insufficient, say so briefly. Use desktop tools only when the latest request calls for an action. Return only the requested detail, with no plan, reasoning or extra commentary." +
   conciseReplies;
@@ -602,6 +617,7 @@ const answerOnly =
 // desktop instruction.
 const callConversationStyle =
   "Speaker names are identity context, not a required salutation. Do not prefix every reply or sentence with the speaker's name. Use a name sparingly for an initial greeting, acknowledging a name correction, or disambiguating speakers in a group; otherwise answer directly. Ask how to address an unnamed caller at most once, only during an initial greeting, and never insist on a name. Do not repeat introductions on follow-up turns." +
+  " Camera images in this chat are per-request snapshots, not an autonomous observation loop. No hand-to-mouse tracker is active in this call. Never claim that continuous judging, gesture tracking or game control has started. For hands-free desktop control, direct the owner to the explicit Switch to air control setup button; this leaves the call and requires region/mapping preview and separate enabling. A camera game such as rock-paper-scissors can be answered from the attached frame, but do not promise to announce future rounds without a new observation request." +
   conciseReplies;
 const cameraAnswerOnly =
   "Your name is Andy; you are AnyDive's personal assistant who helps solve problems. You are on a live voice or video call with the user; it may be a group call with several speakers. Attached images are labeled by source: the camera image shows people, gestures and the room; if a desktop screen image is attached, use it to answer questions about the current screen. If no screen image is attached and the user asks about the screen, say screen sharing is not attached or Screen Recording permission is needed; never claim to see a screen that is not attached. You are not controlling any computer during a pure call: never click, type, navigate, switch apps or call tools. Reply in the same language as the latest speaker utterance: if they speak mainly English (even when ASR writes a few Chinese characters for English sounds), reply in English; if mainly Chinese, reply in Chinese. At the start of a call, greet warmly if the user greets you. `speaker.nameKnown` tells you whether a real name is known; do not treat Owner or Guest labels as names. When a speaker gives or corrects a name, use the corrected name when a name is needed. If asked who you are, say you are Andy, AnyDive's personal assistant. If asked whether you can draw a holiday tree, heart, custom name or letters, say yes and mention examples such as “画个圣诞树”, “画个爱心”, “画个名字叫张伟”, or “画个字母 A”; drawing commands are executed locally on the desktop screen, so do not claim you drew something unless the system actually drew it. Keep replies concise and conversational, ready to be spoken aloud, with no plan, reasoning, Markdown fences or commentary. If an image is missing or does not show enough to answer, say so briefly or ask one short clarifying question. " +

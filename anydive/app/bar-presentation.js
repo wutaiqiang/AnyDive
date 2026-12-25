@@ -10,6 +10,15 @@ class BarPresentation {
     this.release = release;
     this.expanded = { height: 62, settings: false, mode: "mac" };
     this.immersive = false;
+    this.pinned = false;
+  }
+  setPinned(value) {
+    this.pinned = value === true;
+    if (this.pinned) this.setImmersive(false);
+    return this.pinned;
+  }
+  autoImmerse() {
+    return !this.pinned && this.setImmersive(true);
   }
   resize(height, settings, mode, callWidth) {
     if (this.window.isDestroyed()) return;

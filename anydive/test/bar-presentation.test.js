@@ -146,3 +146,29 @@ test("orb click expands, dragging does not, and keyboard activation still works"
   assert.equal(clicks, 2);
   assert.deepEqual(sent, ["start", "end", "start", "move", "end"]);
 });
+
+test("pin keeps the idle input panel expanded but never blocks action avoidance", () => {
+  const f = fixture();
+  f.p.setImmersive(true);
+  f.p.setPinned(true);
+  assert.equal(f.p.immersive, false);
+  assert.equal(f.p.autoImmerse(), false);
+  const bounds = f.window.getBounds();
+  const v = new Visibility(f.window);
+  assert.equal(v.park(), true, "screen capture still hides a pinned panel");
+  assert.equal(f.window.isVisible(), false);
+  v.restore();
+  assert.equal(f.window.isVisible(), true);
+  assert.deepEqual(f.window.getBounds(), bounds);
+  assert.equal(f.p.pinned, true);
+  assert.equal(v.park({ x: bounds.x + 10, y: bounds.y + 10 }), true);
+  v.restore();
+  assert.equal(
+    f.p.setImmersive(true),
+    true,
+    "manual collapse still works while pinned",
+  );
+  f.p.setPinned(false);
+  f.p.setImmersive(false);
+  assert.equal(f.p.autoImmerse(), true);
+});

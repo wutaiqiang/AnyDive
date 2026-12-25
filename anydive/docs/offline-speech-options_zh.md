@@ -1,6 +1,6 @@
 # 中英混读与可选离线 ASR / TTS
 
-日期：2026-12-25。**候选与接入设计，未实现的新引擎不能在设置中选择。** 本轮没有下载模型、安装运行时、更换默认引擎或新增供应商/凭证；沿用“先优化现有引擎”的约束。具体模型档位要结合用户 Mac 芯片、内存及真机录音选择。
+日期：2026-12-25。**候选与接入设计，未实现的新引擎不能在设置中选择。** 本轮没有下载模型、安装运行时、更换默认引擎或新增供应商/凭证；按最新反馈重新评估可选开源离线引擎，但不新增云供应商/凭证。具体模型档位要结合用户 Mac 芯片、内存及真机录音选择。
 
 ## 1. 先改善现有链路
 
@@ -20,11 +20,18 @@
 | whisper.cpp 多语模型 | 复用现有本地 Whisper 通路的兼容候选 | 项目支持 Apple Silicon / Metal。滑窗示例不等于天然低延迟流式；中英混读使用多语模型，不选 `.en` |
 | sherpa-onnx + Kokoro v1.1 多语 TTS | 中英及混读、可选音色的本地合成候选 | 官方明确支持中文、英文和混读；AnyDive 尚未接入。试听自然度并测试分句/取消，不以“多语”保证温柔或固定延迟 |
 
-**建议先试两条而非默认全开：** 复用已有 whisper.cpp 通路收集最终转写基线；需要更及时的 partial 时再评测流式 Paraformer。SenseVoice 可作为独立 A/B 候选，Kokoro 作为独立 TTS 候选。DeepSeek 仍处理文字/图片，不因替换 ASR/TTS 就变成原生音频全双工。
+**本轮建议先评测的组合：中英流式 Paraformer INT8 + Kokoro v1.1 多语 INT8，统一采用 sherpa-onnx 运行时。** 这是候选排序，不是实测优胜排名；保留 Apple 为可选回退，与现有 Whisper 多语模型做同场景 A/B。SenseVoiceSmall 是单独的最终转写候选，不默认加到每句话的串行关键路径。DeepSeek/Qwen 仍处理文字/图片，不因替换 ASR/TTS 就变成原生音频全双工。
+
+- Paraformer 官方中英在线模型页列出 INT8 encoder/decoder 示例，文件列表分别约 158 M / 68 M；这只是两个权重的磁盘体积，不含其他文件，也不是内存或延迟保证。模型仓库标注 Apache-2.0。
+- Kokoro 官方多语 v1.1 方案明确列出中文、英文、混读及 INT8 变体；中文/英文声音要逐个试听。Kokoro-82M 模型卡标注 Apache-2.0；发布时仍逐项核对实际导入的模型、音色及前端依赖许可证。
+- 首字/最终字/首音 p50 与 p95、中英 App 名/人名/数字准确率、连续监听 CPU/RAM、取消尾音、崩溃后下一轮可用都要测。不开常驻双 ASR，不为换引擎另造 speaker/Goal 权限通道。
+- **引擎替换不解决“每次要靠语音触发”**：持续观察任务仍需 Goal-owned 帧事件、稳定变化过滤、single-flight/latest-only、语义结果/动作回执去重及取消；普通摄像头聊天当前没有持续裁判调度器。
 
 ### 官方来源
 
-- [sherpa-onnx 中英流式 Paraformer](https://k2-fsa.github.io/sherpa/onnx/pretrained_models/online-paraformer/index.html)
+- [sherpa-onnx 中英流式 Paraformer 模型文件](https://k2-fsa.github.io/sherpa/onnx/pretrained_models/online-paraformer/paraformer-models.html)
+- [中英 Paraformer 模型许可证](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en)
+- [Kokoro-82M 模型卡/许可证](https://huggingface.co/hexgrad/Kokoro-82M)
 - [sherpa-onnx SenseVoice 非流式模型及 int8 文件](https://k2-fsa.github.io/sherpa/onnx/sense-voice/pretrained.html)
 - [sherpa-onnx Kokoro v1.1 多语/混读模型](https://k2-fsa.github.io/sherpa/onnx/tts/pretrained_models/kokoro.html)
 - [whisper.cpp 官方仓库](https://github.com/ggml-org/whisper.cpp)

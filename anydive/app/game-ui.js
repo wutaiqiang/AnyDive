@@ -254,7 +254,9 @@
     });
   }
   $("gameButton").onclick = () =>
-    invoke(state.phase === "off" ? "open" : "close");
+    invoke(state.phase === "off" ? "open" : "close", {
+      endCall: typeof callOn !== "undefined" && callOn === true,
+    });
   $("gameSelect").onclick = () => invoke("select");
   $("gamePreview").onclick = async () => {
     try {

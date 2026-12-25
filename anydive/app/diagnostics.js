@@ -457,6 +457,8 @@ const events = new Set([
   "voice-stop",
   "voice-caption",
   "voice-final",
+  "voice-transcript",
+  "voice-admission",
   "voice-listening",
   "voice-segment",
   "voice-context",
@@ -474,6 +476,7 @@ const events = new Set([
   "renderer-exit",
   "export",
   "task",
+  "task-route",
   "model-request",
   "narration",
   "speech-preference",
@@ -661,6 +664,8 @@ function fields(value = {}, event = "") {
         100;
     if (enums.groundSource.includes(value.grounding.source))
       g.source = value.grounding.source;
+    if (typeof value.grounding.recovery === "boolean")
+      g.recovery = value.grounding.recovery;
     const original = numericFields(value.grounding.original, ["x", "y"]);
     if (original) g.original = original;
     if (Array.isArray(value.grounding.crops))
@@ -736,7 +741,7 @@ function fields(value = {}, event = "") {
       if (text) out[key] = text;
     }
   }
-  if (event === "voice-final") {
+  if (event === "voice-final" || event === "voice-transcript") {
     const text = boundedText(value.text, 400);
     if (text) out.text = text;
   }
@@ -770,11 +775,47 @@ function fields(value = {}, event = "") {
       out.goalRevision = value.revision;
     if (typeof value.uncertain === "boolean") out.uncertain = value.uncertain;
   }
-  if (event === "voiceprint") {
+  if (event === "task-route") {
+    if (
+      [
+        "guest",
+        "assist-off",
+        "ignored",
+        "question-followup",
+        "read-only",
+        "action",
+      ].includes(value.routeReason)
+    )
+      out.routeReason = value.routeReason;
+    if (
+      [
+        "new",
+        "modify",
+        "continue",
+        "stack",
+        "cancel",
+        "interrupt",
+        "ignore",
+        "question",
+        "conversation",
+      ].includes(value.operation)
+    )
+      out.operation = value.operation;
+    if (typeof value.actionEnabled === "boolean")
+      out.actionEnabled = value.actionEnabled;
+  }
+  if (event === "voiceprint" || event === "voice-admission") {
     if (typeof value.owner === "boolean") out.owner = value.owner;
+    if (typeof value.known === "boolean") out.known = value.known;
     if (Number.isFinite(value.score))
       out.score =
         Math.round(Math.min(1, Math.max(0, value.score)) * 1000) / 1000;
+    if (
+      Number.isFinite(value.seconds) &&
+      value.seconds >= 0 &&
+      value.seconds <= 60
+    )
+      out.seconds = Math.round(value.seconds * 10) / 10;
   }
   if (event === "gesture" && Number.isFinite(value.confidence))
     out.confidence =

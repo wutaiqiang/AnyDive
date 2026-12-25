@@ -56,6 +56,7 @@ let voice = false,
   cameraStartedVoice = false,
   callWidth = 478,
   immersive = false,
+  panelPinned = false,
   version = 0;
 const video = document.createElement("video");
 video.muted = true;
@@ -248,12 +249,28 @@ function showCall() {
   $("callCollapse").title = tr("Collapse to orb · Call and camera stay on");
   $("callCollapse").setAttribute("aria-label", $("callCollapse").title);
   // Move, do not duplicate: one preference and handler for each control.
-  for (const id of ["replyAudio", "modeBadge", "gear", "quit"]) {
+  for (const id of [
+    "replyAudio",
+    "modeBadge",
+    "gear",
+    "pinPanel",
+    "gameButton",
+    "quit",
+  ]) {
     const button = $(id),
       container = callOn ? $("callControls") : $("command");
     if (button.parentElement !== container)
       container.insertBefore(button, callOn ? $("callCollapse") : $("go"));
   }
+  showPanelPin();
+  $("gameButtonLabel").hidden = !callOn;
+  $("gameButtonLabel").textContent = tr("Switch to air control");
+  $("gameButton").title = tr(
+    callOn
+      ? "End call and open air control setup · No input until enabled"
+      : "Air control · Agree on a mapping first",
+  );
+  $("gameButton").setAttribute("aria-label", $("gameButton").title);
   const callPanel = $("callPanel");
   if (callOn) {
     callPanel.hidden = false;
@@ -782,6 +799,31 @@ function setImmersive(value, notify = true) {
   $("immersiveOrb").hidden = !immersive;
   resizeBar();
 }
+function showPanelPin() {
+  const button = $("pinPanel");
+  button.hidden = prefs?.platform !== "darwin";
+  button.setAttribute("aria-pressed", String(panelPinned));
+  button.querySelector("span").textContent = tr(panelPinned ? "Pinned" : "Pin");
+  button.title = tr(
+    panelPinned
+      ? "Pinned · Returns after actions without taking focus. Click to unpin"
+      : "Pin input panel · Hides temporarily while operating",
+  );
+  button.setAttribute("aria-label", button.title);
+}
+$("pinPanel").onclick = async () => {
+  const button = $("pinPanel");
+  button.disabled = true;
+  try {
+    panelPinned = await anydive.invoke("pinPanel", !panelPinned);
+    showPanelPin();
+    resizeBar();
+  } catch (error) {
+    fail(error);
+  } finally {
+    button.disabled = false;
+  }
+};
 let locationHintTimer = 0,
   locationHintRevision = -1;
 function showLocationHint(value) {
@@ -1199,7 +1241,13 @@ anydive.on("ui", async (name, data) => {
       displayModel(prefs.provider, data);
       break;
     case "autoImmerse":
-      if (!input.value.trim() && $("settings").hidden) setImmersive(true);
+      if (
+        !callOn &&
+        !panelPinned &&
+        !input.value.trim() &&
+        $("settings").hidden
+      )
+        setImmersive(true);
       break;
     case "immersive":
       setImmersive(data, false);

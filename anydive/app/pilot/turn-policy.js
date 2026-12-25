@@ -28,7 +28,7 @@ const discoursePrefix =
 const actionLike =
   /(?:打开|进入|点击|双击|点一下|点开|搜索|查找|筛选|排序|关闭|保存|发送|发给|发送给|转发|转发给|转发到|分享给|分享到|转给|删除|输入|滚动|切换|返回|刷新|open\b|go to\b|click\b|search\b|find\b|sort\b|filter\b|close\b|save\b|send\b|share\b|forward\b|delete\b|type\b|scroll\b|switch\b)/iu;
 const clarificationPrefix =
-  /^(?:不对|不是|我是说|我说的是|意思是|准确地说|更正|纠正|只要|只说|只讲|只看|简短|再短|详细|具体|换成|改成|换用|用中文|用英文|英文|中文|总结|概括|解释|说明|补充|还有|另外|其实|就是|actually\b|i mean\b|instead\b)/iu;
+  /^(?:(?:不对|不是|我是说|我说的是|意思是|准确地说|更正|纠正)[，,\s]*)?(?:只要|只说|只讲|简短|再短|详细|具体|用中文|用英文|英文|中文|总结|概括|解释|说明|(?:actually|i mean|instead)\s+(?:explain|summarize|in English|in Chinese)\b)/iu;
 function cleanUtterance(text) {
   return String(text)
     .trim()
@@ -39,6 +39,34 @@ function discourseText(text) {
   const value = String(text || "").trim();
   const stripped = value.replace(discoursePrefix, "").trim();
   return stripped || value;
+}
+// Repair particles ("不不不") and connectors ("另外") are not a request
+// to merge goals. A self-contained new instruction after them replaces the
+// old task. Keep relative choices/patches such as "不，选第二个" on the
+// correction path; do not try to infer arbitrary topic similarity here.
+function standaloneRequest(text) {
+  const original = cleanUtterance(text);
+  const value = original
+    .replace(
+      /^(?:(?:不对|不是|错了|不+(?![要用必许能得准再])|no\b|actually\b)[，,\s]*)+/iu,
+      "",
+    )
+    .replace(/^(?:(?:另外|还有|顺便|对了|然后)[，,\s]*)+/u, "");
+  if (/^(?:我们|咱们)(?:一起|来)?(?:玩|做|开始|换|试)/u.test(value))
+    return true;
+  if (
+    /^(?:我(?:想要|想|要)|请(?:你)?|帮我|麻烦(?:你)?|你帮我)/u.test(value) &&
+    hasPredicate(value) &&
+    !ordinalChoice.test(value) &&
+    !supplementaryReference.test(value)
+  )
+    return true;
+  return (
+    value !== original &&
+    interaction.actionRequest(value) &&
+    !ordinalChoice.test(value) &&
+    !supplementaryReference.test(value)
+  );
 }
 function supplement(text) {
   const value = cleanUtterance(text);
@@ -55,6 +83,7 @@ function continuation(text) {
   const value = cleanUtterance(text);
   if (!value) return false;
   if (interaction.filler(value)) return false;
+  if (standaloneRequest(value)) return false;
   if (supplementPrefix.test(value)) return true;
   if (interaction.actionRequest(value)) return false;
   return (
@@ -68,6 +97,7 @@ function correction(text) {
   const value = cleanUtterance(text);
   if (!value) return false;
   if (interaction.filler(value)) return false;
+  if (standaloneRequest(value)) return false;
   if (supplementPrefix.test(value)) return true;
   if (/\binstead$/iu.test(value)) return true;
   if (
@@ -80,15 +110,16 @@ function correction(text) {
   if (interaction.actionRequest(value)) return false;
   return supplementaryReference.test(value) && value.length <= 24;
 }
-// Conversation is a positive classification: greetings, questions and short
-// subject-led remarks. Unknown imperative text stays on the model path instead
+// Conversation is a positive classification: greetings, questions and explicit
+// feedback. A pronoun ("我/你/这") is not evidence of conversation: commands
+// such as "你点你帮我点" must not lose their tools. Unknown text stays on the model path instead
 // of being silently downgraded to chatter.
 function conversationLike(text) {
   if (interaction.smallTalk(text) || interaction.readOnly(text)) return true;
   const value = cleanUtterance(text);
   if (!value || interaction.taskIntent(value)) return false;
   if (!/\p{Script=Han}/u.test(value)) return false;
-  return /^(?:我|你|他|她|它|这|那|刚才|刚刚|其实|感觉|好像|看样子|字|话|语音|视频|声音|画面)/u.test(
+  return /^(?:(?:这里|那里|这边|那边|这个|那个|刚才|刚刚).{0,12}(?:有(?:一个|些|点)?问题|不太对|不对劲)|(?:字|话|语音|声音|回答)(?:还)?(?:没说完|没念完|太长|太短|不清楚)|(?:我)?(?:感觉|觉得|好像).{1,32})$/u.test(
     value,
   );
 }
@@ -198,6 +229,10 @@ function nextGoal({
       redirected: false,
       goal,
     };
+  // An unfinished clause cannot become an answer merely because an earlier
+  // clause looks conversational. Voice-side buffering will join its sequel.
+  if (!resume && !question && incomplete(text))
+    return { merging: false, ignored: true, redirected: false, goal };
   // A positive conversational classification outranks the weak "this/here"
   // reference heuristic and short-fragment filter. Feedback about our answer
   // must not become a task update merely because a goal is still pending.
@@ -213,21 +248,6 @@ function nextGoal({
     return {
       merging: false,
       ignored: false,
-      redirected: false,
-      goal,
-    };
-  // A half sentence ("把", "把第一个回答") has no predicate of its own. It
-  // must never become a new goal or a User update, whatever its length.
-  const incompleteTurn =
-    !resume &&
-    !question &&
-    !interaction.filler(text) &&
-    !interaction.smallTalk(text) &&
-    incomplete(text);
-  if (incompleteTurn)
-    return {
-      merging: false,
-      ignored: true,
       redirected: false,
       goal,
     };
@@ -306,11 +326,10 @@ function questionClarification(text) {
     .replace(/[.。!！?？]+$/u, "")
     .trim();
   if (!value) return false;
-  if (actionLike.test(value) || interaction.actionRequest(value)) return false;
+  if (actionLike.test(value) || interaction.taskIntent(value)) return false;
   return (
     (interaction.readOnly(value) && supplement(value)) ||
-    clarificationPrefix.test(value) ||
-    supplementaryReference.test(value)
+    clarificationPrefix.test(value)
   );
 }
 
@@ -440,6 +459,10 @@ const predicate =
   /(?:打开|開啟|开启|启动|啟動|关闭|關閉|关掉|點擊|点击|双击|点开|点一下|按|敲|搜索|查找|查查|查看|查|下单|支付|付款|转账|点赞|收藏|关注|评论|回复|截图|录屏|輸入|输入|发送|發送|发给|分享|转发|复制|複製|剪切|粘贴|切換|切换|切到|选择|選擇|选中|滾動|滚动|拖动|拖|刷新|播放|暂停|暫停|停止|静音|翻譯|翻译|朗读|读出来|换|換|改|加|删|刪|去掉|保存|下载|上传|截图|返回|回去|回来|进入|進入|退出|整理|合并|处理|完成|准备|弄|放|写|读|听|说|问|找|搜|发|收|买|卖|转|付|拉|调|点|开|关|播|停|选|进|退|翻|滑|滚|填|剪|截|录|存|移|设|装|登|取消|确认|提交|浏览|查询|放大|缩小|\bopen\b|\bclose\b|\bclick\b|\bpress\b|\btype\b|\bsearch\b|\bfind\b|\bsend\b|\bshare\b|\bcopy\b|\bpaste\b|\bswitch\b|\bscroll\b|\bplay\b|\bpause\b|\bstop\b|\brefresh\b|\breload\b)/iu;
 const danglingEnd =
   /(?:然后|而且|并且|还有|另外|以及|或者|但是|不过|把|将|給|给|在|到|就是|比如|例如)$/u;
+// A connector followed only by a subject/measure word is still an unfinished
+// clause, even if an earlier clause contained an action or a question.
+const danglingClause =
+  /(?:然后|而且|并且|但是|不过|另外|还有)[，,\s]*(?:我(?:们)?|你(?:们)?|他(?:们)?|她(?:们)?|咱们)(?:先|再|想|要|来|是|的|(?:[一两二三四五六七八九十]|\d+)(?:只|个|条|张|次|件|位|项)?)?$/u;
 const transitiveEnd =
   /(?:发给|发送给|分享给|转发给|转给|复制到|粘贴到|切换到|切到|打开|关闭|搜索|查找|输入|播放|暂停|刷新)$/u;
 const objectPrefix = /^(?:请|請|麻烦|幫我|帮我|把|将|給|给|跟|和|对|向)/u;
@@ -469,7 +492,8 @@ function incomplete(text) {
     return false;
   // Trailing connectors ("然后把") and a transitive verb still waiting for
   // its object ("把链接发给") end mid-phrase by construction.
-  if (danglingEnd.test(value)) return true;
+  if (danglingEnd.test(value) || danglingClause.test(value)) return true;
+  if (/(?:我|我们|咱们)(?:想|要|是)$/u.test(value)) return true;
   if (objectPrefix.test(value) && transitiveEnd.test(value)) return true;
   if (objectMarker.test(value) && !hasPredicate(value) && value.length <= 10)
     return true;

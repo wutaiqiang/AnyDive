@@ -375,3 +375,25 @@ test("turn interruption is not a permanent mute preference or a media command", 
   ])
     assert.equal(turnStopCommand(value), false, value);
 });
+
+test("thinking aloud or asking for silence stops only this turn, never disables future speech", () => {
+  for (const value of ["让我想想", "我还没说完", "先别回答", "不用回复"]) {
+    assert.equal(turnStopCommand(value), true);
+    assert.equal(speechCommand(value), null);
+  }
+  for (const value of ["让我想想，然后打开微信", "我想想怎么打开设置"]) {
+    assert.equal(turnStopCommand(value), false);
+  }
+});
+
+test("asking why an action failed or whether something is open remains read-only", () => {
+  for (const text of [
+    "你刚才为什么不点击",
+    "你怎么把窗口铺满屏幕",
+    "你知道现在打开了视频吗",
+  ]) {
+    assert.equal(readOnly(text), true, text);
+    assert.equal(actionRequest(text), false, text);
+  }
+  assert.equal(actionRequest("你能不能帮我点一下"), true);
+});

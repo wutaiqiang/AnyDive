@@ -585,3 +585,72 @@ test("crop requests send only local coordinates and the cropped image", async ()
     confidence: 0.9,
   });
 });
+
+test("a timed-out grid gets one parallel bounded zoom lane, not an unverified click", async () => {
+  const {
+    groundWithRecovery,
+    verifiedPoint,
+  } = require("../app/pilot/grounding");
+  const seen = [];
+  const result = await groundWithRecovery({
+    image: "same-frame",
+    goal: "open the selected video",
+    commands: "click 500,500",
+    fallback: { x: 500, y: 500 },
+    columns: 2,
+    rows: 2,
+    deadlineMs: 15,
+    recoveryMs: 100,
+    crop: (image, region) => {
+      assert.equal(image, "same-frame");
+      return JSON.stringify(region);
+    },
+    ask: async ({ total, reference }) => {
+      seen.push(total);
+      assert.equal(reference, "same-frame");
+      if (total === 1) return '{"found":true,"x":500,"y":500,"confidence":0.9}';
+      return new Promise(() => {});
+    },
+  });
+  assert(verifiedPoint(result));
+  assert.equal(result.recovery, true);
+  assert.equal(seen.length, 5);
+  assert.equal(result.x, 500);
+});
+
+test("a stalled or missing zoom never converts the planner fallback into verified evidence", async () => {
+  const {
+    groundWithRecovery,
+    verifiedPoint,
+  } = require("../app/pilot/grounding");
+  const result = await groundWithRecovery({
+    image: "frame",
+    goal: "click save",
+    commands: "click 500,500",
+    fallback: { x: 500, y: 500 },
+    columns: 1,
+    rows: 1,
+    deadlineMs: 10,
+    recoveryMs: 20,
+    crop: () => "crop",
+    ask: () => new Promise(() => {}),
+  });
+  assert.equal(verifiedPoint(result), false);
+  assert.equal(result.source, "planner");
+});
+
+test("cancelled grounding cannot return a late recovery coordinate", async () => {
+  const { groundWithRecovery } = require("../app/pilot/grounding");
+  const controller = new AbortController();
+  const request = groundWithRecovery({
+    image: "frame",
+    fallback: { x: 500, y: 500 },
+    deadlineMs: 100,
+    recoveryMs: 100,
+    crop: () => "crop",
+    signal: controller.signal,
+    ask: () => new Promise(() => {}),
+  });
+  controller.abort();
+  await assert.rejects(request, { name: "AbortError" });
+});

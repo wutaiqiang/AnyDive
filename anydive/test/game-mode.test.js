@@ -619,3 +619,19 @@ test("explicit checkbox consent preserves a pre-game profile for one confirmatio
   f.mode.revokeConsent();
   assert.throws(() => f.mode.allowConsent(), /Rules are locked/);
 });
+
+test("an activated continuous mapping advances from frame events without a speech turn", (t) => {
+  const f = fixture(t);
+  f.active();
+  const before = f.effects.length;
+  const ticketCount = f.tickets.length;
+  f.frame({ hands: [{ x: 0.62, y: 0.5, confidence: 0.99 }] });
+  f.frame({ hands: [{ x: 0.66, y: 0.5, confidence: 0.99 }] });
+  assert(f.effects.length > before);
+  assert(f.tickets.length > ticketCount);
+  assert.equal(
+    f.effects.filter((e) => e[0] === "down").length,
+    1,
+    "held drag is not recommitted per frame",
+  );
+});

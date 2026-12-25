@@ -135,6 +135,7 @@ async function verify() {
         if (name === 'permissions') return { input: true, screen: true, mic: true, speech: true };
         if (name === 'history') return { sessions: [] };
         if (name === 'replyAudio') return value;
+        if (name === 'pinPanel') return value;
         if (name === 'systemVoices') return [];
         if (name === 'diagnostics') return {};
         throw Error('Unexpected IPC: ' + name);
@@ -170,7 +171,7 @@ async function verify() {
       const visible = e => !e.hidden && e.getClientRects().length > 0;
       return {
         top: [...$('command').querySelectorAll('button')].filter(visible).map(e => e.id),
-        toolbar: ['replyAudio','modeBadge','gear','quit'].every(id => $(id).parentElement === $('callControls')),
+        toolbar: ['replyAudio','modeBadge','gear','pinPanel','gameButton','quit'].every(id => $(id).parentElement === $('callControls')),
         removed: !$('callGestureToggle') && !$('callArtToggle'),
         cameraLive: camera.getVideoTracks()[0].readyState === 'live' && cameraStream === camera,
         duplicate: ['replyAudio','modeBadge','gear','quit'].some(id => document.querySelectorAll('#' + id).length !== 1),
@@ -423,6 +424,20 @@ async function verify() {
   );
   assert.equal(await run("immersive"), false);
   await run(`input.value = ''; await handlers.ui('autoImmerse'); void 0;`);
+  assert.equal(
+    await run("immersive"),
+    false,
+    "a call never auto-collapses on blur",
+  );
+  await run(
+    `await $('pinPanel').onclick(); await handlers.ui('autoImmerse'); void 0;`,
+  );
+  assert.equal(await run("panelPinned"), true);
+  assert.equal(await run(`$('pinPanel').getAttribute('aria-pressed')`), "true");
+  assert.equal(await run("immersive"), false);
+  await run(
+    `await $('pinPanel').onclick(); $('callCollapse').onclick(); void 0;`,
+  );
   assert.equal(await run("immersive"), true);
   await viewport(64, 64);
   const orb = await run(`await frame(); (() => {

@@ -718,3 +718,22 @@ test("a suspended Apple recognizer resumes without reopening the native session"
   assert.equal(speech.poll, poll);
   assert.equal(closed, 0);
 });
+
+test("a short pause keeps the same group open; continuation submits once without an intervening response", async (t) => {
+  const f = fixture(t);
+  f.adapter.cb.quietFrames = () => 8;
+  f.adapter.cb.turnSettleMs = require("../app/turn-endpoint").silenceMs;
+  await f.feed(4, 0.9);
+  await f.feed(8, 0);
+  f.emit("final", "把链接发给");
+  assert.equal(f.finals.length, 0);
+  await f.feed(3, 0.9);
+  assert.equal(f.begins.at(-1).first, false);
+  f.emit("partial", "联系人");
+  await f.feed(8, 0);
+  f.emit("final", "联系人");
+  await f.feed(20, 0);
+  f.adapter.flush();
+  assert.equal(f.finals.length, 1);
+  assert.match(f.finals[0].text, /把链接发给.*联系人/u);
+});

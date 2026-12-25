@@ -250,10 +250,14 @@ function closeGame(reason = "closed") {
   gameMode?.close(reason);
   gameOverlay?.close();
 }
-ipcMain.handle("gameMode", async (event, value = {}) => {
-  checkBarSender(event);
+async function requestGameMode(value = {}) {
   if (!mac) throw Error("Air control requires macOS.");
   if (value?.action === "open") {
+    if (busy || reviewing() || (callMode && value.endCall !== true))
+      throw Error("Finish the call or task before starting air control.");
+    // Only the explicit switch button/owner setup command authorizes leaving
+    // the call. Merely mentioning a game never switches modes or grants input.
+    if (callMode) await setCall({ active: false });
     if (callMode || busy || reviewing())
       throw Error("Finish the call or task before starting air control.");
     if (gameMode && !gameMode.closed) return gameMode.snapshot();
@@ -307,6 +311,9 @@ ipcMain.handle("gameMode", async (event, value = {}) => {
       },
       report: (values) => diagnose("game-mode", { stage: "action", ...values }),
     });
+    diagnose("game-mode", { stage: "action", state: "started" });
+    presentation?.setImmersive(false);
+    bar?.showInactive();
     watchEscape();
     return gameMode.snapshot();
   }
@@ -364,6 +371,10 @@ ipcMain.handle("gameMode", async (event, value = {}) => {
       throw Error("Unknown air control request.");
   }
   return gameMode.snapshot();
+}
+ipcMain.handle("gameMode", async (event, value = {}) => {
+  checkBarSender(event);
+  return requestGameMode(value);
 });
 ipcMain.on("gameFrame", (event, value) => {
   if (
@@ -1582,11 +1593,20 @@ const speechTurn = new (require("./speech-turn").SpeechTurn)(
       else if (!busy) taskStatus?.finish(voice, !!live?.pilot?.pending);
       // Listening is hands-free: once a reply has been spoken, hide the bar
       // again so it never covers the screen between utterances.
-      if (voice && !busy && !questions.pending && !captions) {
+      if (
+        voice &&
+        !callMode &&
+        !presentation?.pinned &&
+        !busy &&
+        !questions.pending &&
+        !captions
+      ) {
         clearTimeout(voiceHideTimer);
         voiceHideTimer = setTimeout(() => {
           if (
             voice &&
+            !callMode &&
+            !presentation?.pinned &&
             !busy &&
             !questions.pending &&
             !captions &&
@@ -4311,11 +4331,18 @@ function finish(message) {
         live = null;
         taskStatus?.finish();
       }, idleClientMs);
-  } else if (!captions && !questions.pending) {
+  } else if (
+    !callMode &&
+    !presentation?.pinned &&
+    !captions &&
+    !questions.pending
+  ) {
     clearTimeout(voiceHideTimer);
     voiceHideTimer = setTimeout(() => {
       if (
         voice &&
+        !callMode &&
+        !presentation?.pinned &&
         !busy &&
         !questions.pending &&
         !captions &&
@@ -4874,8 +4901,11 @@ async function act(
       await release();
       if (token !== epoch) throw Error("Cancelled");
     }
-    if (mac && !previewing() && presentation?.setImmersive(true))
-      visibility?.restore();
+    if (mac && !previewing()) {
+      if (callMode || presentation?.pinned) {
+        if (visibility?.park()) await delay(55);
+      } else if (presentation?.autoImmerse()) visibility?.restore();
+    }
     return await execute(steps, batch.direct, metrics, revision, progress);
   } catch (error) {
     if (error instanceof Reobserve && revision !== undefined && token === epoch)
@@ -5475,7 +5505,8 @@ function pilotEnvironment(prepare) {
         ...(mac && {
           progress: () => {
             taskStatus?.update("Executing");
-            if (presentation?.setImmersive(true)) visibility?.restore();
+            if (callMode || presentation?.pinned) visibility?.park();
+            else if (presentation?.autoImmerse()) visibility?.restore();
           },
           beforePointer: (point) => visibility.park(point),
           ensureFocus: () => ensureTargetFocus(),
@@ -5706,21 +5737,14 @@ function connect(preparedKey) {
                   if (live !== client || previewing() || !payload?.image)
                     return null;
                   const { capture, ...input } = payload;
-                  let image = input.image;
-                  if (capture?.display && typeof capture.image === "function") {
-                    try {
-                      const native = await capture.image(
-                        { x: 0, y: 0, w: 1000, h: 1000 },
-                        input.signal,
-                      );
-                      if (native?.url) image = native.url;
-                    } catch {}
-                  }
+                  // Every vote must describe the planner's exact frame.
+                  // Recapturing here mixed coordinates from two screen times.
+                  const image = input.image;
                   if (input.signal?.aborted) return null;
                   const source = nativeImage.createFromDataURL(image);
                   if (source.isEmpty()) return null;
                   const {
-                    groundScreenshot,
+                    groundWithRecovery,
                     groundRefine,
                     createCropAsk,
                     gridForRoutes,
@@ -5772,7 +5796,7 @@ function connect(preparedKey) {
                   const grid = groundGrid
                     ? { columns: groundGrid, rows: groundGrid }
                     : gridForRoutes(mode, size.width, size.height);
-                  const result = await groundScreenshot({
+                  const result = await groundWithRecovery({
                     ...input,
                     image,
                     columns: grid.columns,
@@ -6534,6 +6558,13 @@ ipcMain.on("immersive", (event, value) => {
     bar.webContents.focus();
   }
 });
+ipcMain.handle("pinPanel", (event, value) => {
+  checkBarSender(event);
+  if (typeof value !== "boolean") throw Error("Invalid panel preference.");
+  // A pin keeps the idle composer available; it never exempts the panel from
+  // screenshot/pointer avoidance or changes microphone/call permissions.
+  return presentation?.setPinned(value) === true;
+});
 ipcMain.on("barDrag", (event, phase) => {
   checkBarSender(event);
   if (mac && ["start", "move", "end"].includes(phase))
@@ -6768,6 +6799,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       onsetFrames: () => (speechTurn.protected ? 4 : 2),
       settleMs: () =>
         questions.pending ? BUDGETS.settleQuestionMs : BUDGETS.settleMs,
+      turnSettleMs: (text) => require("./turn-endpoint").silenceMs(text),
       quietFrames: () => BUDGETS.endpointFrames,
       // While the speakers are playing, the VAD stays active and the normal
       // quiet-frame endpoint never fires. Let the dictation close a segment
@@ -6874,6 +6906,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           filler(text) ||
           speechCommand(text) ||
           turnStopCommand(text) ||
+          require("./game-command").opensSetup(text) ||
           inkCommand(text) ||
           artCommand(text, { active: !!festive }) ||
           systemMedia(text, process.platform)
@@ -6882,8 +6915,11 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         if (captionCommand(text)) return;
         if (shortcuts.match(text, config.language)) return;
         if (pointTarget(text, config.language)) return;
-        client.pilot.env.speaker = speakerDirectory.peek(previewOwner);
-        client.pilot.speculate(text, metrics);
+        client.pilot.speculate(
+          text,
+          metrics,
+          speakerDirectory.peek(previewOwner),
+        );
       },
       level(p) {
         if (bargeTimer && p < 0.5)
@@ -6948,6 +6984,14 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       async final(text, metrics) {
         if (!currentVisualUtterance()) return;
         if (client !== live || !voice) return;
+        // Keep the transcript even when identity/echo admission rejects it.
+        // Otherwise diagnostics make "heard but gated" look like dead ASR.
+        diagnose("voice-transcript", {
+          stage: "voice",
+          source: voiceSource,
+          state: "completed",
+          text: redact(text, speechKey),
+        });
         const id = turn;
         const session = dictation;
         const generation = session?.generation;
@@ -6990,6 +7034,17 @@ ipcMain.handle("voice", async (_, automatic = false) => {
             ? "interrupt"
             : undefined,
         );
+        diagnose("voice-admission", {
+          stage: "voice",
+          source: voiceSource,
+          state: gate.accept ? "valid" : "rejected",
+          role: speaker.role,
+          reason: gate.reason,
+          owner: owner.owner,
+          known: owner.known,
+          score: owner.score,
+          seconds: owner.seconds,
+        });
         void harness
           ?.publish?.(
             "audio.gate",
@@ -7289,6 +7344,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
   if (
     !activeGame() &&
     !callMode &&
+    !presentation?.pinned &&
     !captions &&
     !questions.pending &&
     !showingSettings
@@ -7395,6 +7451,20 @@ async function submit(input, voiceMetrics, speaker) {
   if (!guest) clearLocationHint();
   if (turnStopCommand(input)) {
     if (!guest) interruptCurrentTurn();
+    return;
+  }
+  if (!guest && require("./game-command").opensSetup(input)) {
+    try {
+      await requestGameMode({ action: "open", endCall: true });
+      status(
+        tr(
+          "Air control setup opened · Choose an area and mapping, then preview and enable input.",
+        ),
+      );
+    } catch (error) {
+      diagnose("game-mode", { stage: "action", state: "rejected" });
+      status(tr(redact(error.message)));
+    }
     return;
   }
   if (callMode && !guest) {
@@ -7610,10 +7680,15 @@ async function submit(input, voiceMetrics, speaker) {
   // Local commands (shortcuts, Mission Control, scroll, open/switch) must
   // still fast-path while vision is on. Only Windows visual tasks keep the
   // planner in charge of navigation.
-  const local =
+  const matchedShortcut =
     desktopContext &&
     (!visual || mac) &&
     shortcuts.match(input, config.language);
+  // A page-relative nudge is not "wheel at wherever the cursor happens to
+  // be". With a screen available, let the visual pipeline select the content
+  // area and inspect the result instead of reporting a blind wheel as Done.
+  const local =
+    visual && matchedShortcut?.action === "scroll" ? null : matchedShortcut;
   const step = !desktopContext
     ? null
     : local || (visual && systemMedia(input, process.platform)) || null;
@@ -8169,7 +8244,7 @@ else
     visibility.park = (point) => {
       // Before pointer commit an overlapping orb must still get out of the
       // way. Completion restores only the orb, never the large call panel.
-      if (!mac || point) return park(point);
+      if (!mac || point || callMode || presentation?.pinned) return park(point);
       // Text-only questions still restore their readable answer panel. Only
       // actual desktop execution (progress/act), voice or a call stays an orb.
       if (!voice && !callMode && !presentation?.immersive) return park();
@@ -8180,25 +8255,14 @@ else
         !bar.isVisible()
       )
         return false;
-      return presentation?.setImmersive(true) || false;
+      return presentation?.autoImmerse() || false;
     };
     bar.on("blur", () => {
       rememberFrontmost();
       // The frontmost application changes asynchronously on macOS.
       setTimeout(rememberFrontmost, 150);
-      // Switching back to another app should not leave a foreground video
-      // window behind. Do not fold settings, pending questions or a draft.
-      if (mac)
-        setTimeout(() => {
-          if (
-            callMode &&
-            !showingSettings &&
-            !questions.pending &&
-            !bar.isDestroyed() &&
-            !barFocused()
-          )
-            ui("autoImmerse");
-        }, 200);
+      // Calls collapse only on the user's explicit button. Action avoidance
+      // uses native park()/restore(), without changing the presentation mode.
     });
     position(compact.height);
     if (process.platform === "win32")
