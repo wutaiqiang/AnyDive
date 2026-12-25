@@ -67,3 +67,28 @@ test("screen digest backfills a frame cached without an analyzer", async () => {
   assert.equal(result.analyzed, true);
   assert.equal(result.controls[0][1], "发送");
 });
+
+test("cancelled same-hash analysis cannot overwrite or block a new analysis", async () => {
+  const digest = new ScreenDigest();
+  const old = Promise.withResolvers(),
+    started = Promise.withResolvers();
+  const controller = new AbortController();
+  digest.update(
+    "same",
+    {},
+    {
+      signal: controller.signal,
+      analyze: () => {
+        started.resolve();
+        return old.promise;
+      },
+    },
+  );
+  await started.promise;
+  controller.abort();
+  digest.update("same", {}, { analyze: async () => ({ summary: "current" }) });
+  assert.equal((await digest.wait()).summary, "current");
+  old.resolve({ summary: "obsolete" });
+  await new Promise(setImmediate);
+  assert.equal(digest.get().summary, "current");
+});

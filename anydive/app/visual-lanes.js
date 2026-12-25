@@ -227,7 +227,11 @@ class VisualLanes {
       const raw = await abortable(
         Promise.resolve().then(() => {
           laneSignal.throwIfAborted();
-          return this.source(name).frame(region, laneSignal, analyze);
+          return (options.source || this.source(name)).frame(
+            region,
+            laneSignal,
+            analyze,
+          );
         }),
         laneSignal,
       );
@@ -284,4 +288,11 @@ class VisualLanes {
   }
 }
 
-module.exports = { VisualLanes, LANES, mergeFrames, laneName, captureTogether };
+module.exports = {
+  VisualLanes,
+  LANES,
+  mergeFrames,
+  laneName,
+  captureTogether,
+  abortable,
+};

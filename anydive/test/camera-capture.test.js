@@ -88,3 +88,47 @@ test("reading a cached camera image does not rejuvenate its capture timestamp", 
   assert.equal(shot.meta.frameTime, 100);
   assert.equal(shot.metrics.age, 800);
 });
+
+test("camera fence waits for a new arrival even within the same clock tick", async () => {
+  const capture = new CameraCapture({ nativeImage, now: () => 100 });
+  capture.setEnabled(true);
+  capture.push(frame(1));
+  capture.fence();
+  let settled = false;
+  const pending = capture.frame().then((value) => {
+    settled = true;
+    return value;
+  });
+  await new Promise(setImmediate);
+  assert.equal(settled, false);
+  capture.push(frame(2));
+  assert.deepEqual((await pending).images, [frame(2)]);
+  assert.equal(capture.index, 1, "arrival sequence is not a display index");
+});
+
+test("camera overview and detail share one observation even as new frames arrive", async () => {
+  const capture = new CameraCapture({ nativeImage });
+  capture.setEnabled(true);
+  capture.push(frame(1));
+  const wait = capture.wait.bind(capture);
+  let waits = 0;
+  capture.wait = (...args) => {
+    waits++;
+    const first = wait(...args);
+    capture.push(frame(2));
+    return first;
+  };
+  const result = await capture.frame({ x: 0, y: 0, w: 500, h: 500 });
+  assert.equal(waits, 1);
+  assert.equal(result.images[0], frame(1));
+  assert.equal(result.images.length, 2);
+});
+
+test("disabling a camera rejects an already resolved but undelivered observation", async () => {
+  const capture = new CameraCapture({ nativeImage });
+  capture.setEnabled(true);
+  capture.push(frame());
+  const pending = capture.frame();
+  capture.setEnabled(false);
+  await assert.rejects(pending, /unavailable/);
+});

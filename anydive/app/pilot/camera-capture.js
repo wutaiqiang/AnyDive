@@ -11,6 +11,8 @@ class CameraCapture {
     this.nativeImage = nativeImage;
     this.now = now;
     this.index = 1;
+    this.sequence = 0;
+    this.generation = 0;
     this.enabled = false;
     this.after = 0;
     this.latest = null;
@@ -32,12 +34,15 @@ class CameraCapture {
     return this.display;
   }
   fence() {
-    this.after = this.now();
+    // Use arrival sequence as well as time: two renderer frames can arrive
+    // within one clock tick. A fence always asks for a newer observation.
+    this.after = this.sequence;
   }
   stop() {
     this.clear();
   }
   clear() {
+    this.generation++;
     this.latest = null;
     const waiters = [...this.waiters];
     for (const waiter of waiters)
@@ -62,7 +67,14 @@ class CameraCapture {
     if (!image || image.isEmpty()) return false;
     const { width, height } = image.getSize();
     if (!width || !height) return false;
-    this.latest = { url: dataUrl, at: this.now(), width, height, image };
+    this.latest = {
+      url: dataUrl,
+      at: this.now(),
+      sequence: ++this.sequence,
+      width,
+      height,
+      image,
+    };
     this.display.bounds = { x: 0, y: 0, width, height };
     const waiters = [...this.waiters];
     for (const waiter of waiters) waiter.resolve(this.latest);
@@ -71,7 +83,11 @@ class CameraCapture {
   wait(signal, timeoutMs = 2000) {
     if (signal?.aborted)
       return Promise.reject(signal.reason || Error("Aborted"));
-    if (this.latest && this.now() - this.latest.at <= FRESH_MS)
+    if (
+      this.latest &&
+      this.latest.sequence > this.after &&
+      this.now() - this.latest.at <= FRESH_MS
+    )
       return Promise.resolve(this.latest);
     return new Promise((resolve, reject) => {
       const waiter = {
@@ -104,7 +120,11 @@ class CameraCapture {
     });
   }
   async snapshot(high, signal) {
+    const generation = this.generation;
     const latest = await this.wait(signal);
+    signal?.throwIfAborted?.();
+    if (!this.enabled || generation !== this.generation)
+      throw Error("Camera frame unavailable.");
     return latest.image;
   }
   async image(region, signal, detail, analyze) {
@@ -113,7 +133,11 @@ class CameraCapture {
       return { url: "", age: 0, encode: 0, source: "call" };
     }
     const started = this.now();
+    const generation = this.generation;
     const latest = await this.wait(signal);
+    signal?.throwIfAborted?.();
+    if (!this.enabled || generation !== this.generation)
+      throw Error("Camera frame unavailable.");
     const hasRegion = !!(region && region.w);
     const hasDetail = !!(detail && detail.w);
     if (!hasRegion && !hasDetail && typeof analyze !== "function") {
@@ -168,12 +192,17 @@ class CameraCapture {
         metrics: { source: "call", age: 0, encode: 0, capture: 0 },
       };
     }
-    const full = await this.image(null, signal);
+    // Encode overview and detail from the same renderer observation. Two
+    // separate waits can otherwise combine a person's old pose with a new one.
+    const generation = this.generation;
+    const full = await this.image(null, signal, region);
+    signal?.throwIfAborted?.();
+    if (!this.enabled || generation !== this.generation)
+      throw Error("Camera frame unavailable.");
     const images = [];
     if (full.url) images.push(full.url);
     if (region?.w) {
-      const crop = await this.image(region, signal);
-      if (crop.url) images.push(crop.url);
+      if (full.cropUrl) images.push(full.cropUrl);
     }
     const time = Math.round(this.now());
     return {

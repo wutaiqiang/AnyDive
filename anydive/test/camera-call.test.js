@@ -632,3 +632,78 @@ test("feedback about the answer does not revise an existing call goal", async ()
   assert.equal(current.updates.length, 0);
   assert.equal(f.requests[0].base.tool_choice, "none");
 });
+
+test("changing call visual context rejects late replies and clears speculative frames", async () => {
+  const f = setupCall(),
+    started = Promise.withResolvers(),
+    late = Promise.withResolvers();
+  f.pilot.wire.send = () => {
+    started.resolve();
+    return late.promise;
+  };
+  const pending = f.pilot.ask("你看到了什么？");
+  await started.promise;
+  f.pilot.speechFrame = { images: ["old"] };
+  f.pilot.lastPrefill = { ok: true };
+  f.pilot.invalidateVisualContext();
+  assert.equal(f.pilot.run.signal.aborted, true);
+  assert.equal(f.pilot.speechFrame, null);
+  assert.equal(f.pilot.lastPrefill, null);
+  late.resolve({
+    status: "completed",
+    output: [
+      {
+        type: "message",
+        role: "assistant",
+        content: [{ type: "output_text", text: "obsolete reply" }],
+      },
+    ],
+  });
+  await pending;
+  assert.deepEqual(f.replies, []);
+  assert.deepEqual(f.driver, []);
+});
+
+test("an old call's finally cannot restore desktop state over a newer call turn", async () => {
+  const f = setupCall();
+  f.pilot.goal = "desktop task";
+  f.pilot.pending = true;
+  const old = Promise.withResolvers(),
+    newer = Promise.withResolvers();
+  const started = Promise.withResolvers(),
+    nextStarted = Promise.withResolvers();
+  let requests = 0;
+  f.pilot.wire.send = () => {
+    if (++requests === 1) {
+      started.resolve();
+      return old.promise;
+    }
+    nextStarted.resolve();
+    return newer.promise;
+  };
+  const first = f.pilot.ask("第一张图片是什么？");
+  await started.promise;
+  const second = f.pilot.ask("第二张图片是什么？");
+  await nextStarted.promise;
+  const currentGoalState = f.pilot.goalState;
+  old.resolve({ status: "completed", output: [] });
+  await first;
+  assert.equal(f.pilot.goalState, currentGoalState);
+  assert.notEqual(
+    f.pilot.desktopGoalState,
+    null,
+    "new call still owns its conversational projection",
+  );
+  newer.resolve({
+    status: "completed",
+    output: [
+      {
+        type: "message",
+        role: "assistant",
+        content: [{ type: "output_text", text: "这是第二张图片。" }],
+      },
+    ],
+  });
+  await second;
+  assert.equal(f.pilot.goal, "desktop task");
+});

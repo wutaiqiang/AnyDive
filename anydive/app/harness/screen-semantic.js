@@ -1,4 +1,5 @@
 const { ScreenDigest } = require("./screen-digest");
+const { abortable } = require("../visual-lanes");
 
 function sleep(ms, signal) {
   return new Promise((resolve) => {
@@ -45,6 +46,9 @@ class ScreenSemantic {
     this.paused = false;
     this.controller = null;
     this.inflight = null;
+    this.refreshController = null;
+    this.sample = null;
+    this.sampleSequence = 0;
     this.stats = {
       scans: 0,
       analyzed: 0,
@@ -73,19 +77,44 @@ class ScreenSemantic {
     this.paused = false;
     this.controller?.abort("stop");
     this.controller = null;
-    this.inflight = null;
+    this.cancelRefresh();
   }
   pause() {
     this.paused = true;
+    this.cancelRefresh();
   }
   resume() {
     this.paused = false;
   }
+  cancelRefresh() {
+    this.refreshController?.abort();
+    this.refreshController = null;
+    this.inflight = null;
+    this.sample = null;
+  }
+  // Bounded in-memory reuse only. Reading this does not take another picture
+  // or rejuvenate its age; two stability samples must have distinct sequence.
+  latestFrame({ maxAge = 2500 } = {}) {
+    const sample = this.sample;
+    return sample && this.clock() - sample.at <= maxAge ? sample : null;
+  }
   async refresh(signal) {
     if (this.inflight) return this.inflight;
+    if (this.paused || signal?.aborted) return null;
+    const controller = new AbortController();
+    this.refreshController = controller;
+    signal = signal
+      ? AbortSignal.any([signal, controller.signal])
+      : controller.signal;
     const task = (async () => {
       if (signal?.aborted) return null;
-      const grabbed = await this.grab(signal);
+      const grabbed = await abortable(
+        Promise.resolve().then(() => {
+          signal.throwIfAborted();
+          return this.grab(signal);
+        }),
+        signal,
+      );
       if (signal?.aborted) return null;
       const image =
         typeof grabbed === "string" ? grabbed : (grabbed?.image ?? null);
@@ -96,8 +125,17 @@ class ScreenSemantic {
       const description =
         typeof grabbed === "object" ? (grabbed.description ?? {}) : {};
       const hash = this.digest.hash(image);
+      if (grabbed?.frame) {
+        this.sample = {
+          frame: grabbed.frame,
+          context: grabbed.context,
+          at: grabbed.frame.meta?.frameTime ?? this.clock(),
+          sequence: ++this.sampleSequence,
+        };
+      }
       const started = this.clock();
       this.digest.update(image, description, {
+        signal,
         analyze: async (frame, notes, options) => {
           if (typeof this.analyze !== "function") return {};
           return (
@@ -114,17 +152,27 @@ class ScreenSemantic {
         return this.digest.get();
       }
       this.stats.scans++;
-      const result = await this.digest.wait({ maxAge: Infinity });
-      if (signal?.aborted) return result;
+      const result = await abortable(
+        this.digest.wait({ maxAge: Infinity }),
+        signal,
+      );
+      if (signal?.aborted) return null;
       this.stats.analyzed++;
       this.stats.latencyMs = Math.round(this.clock() - started);
       this.stats.lastAt = this.clock();
       this.onUpdate?.(result);
       return result;
     })();
-    const pending = task.finally(() => {
-      if (this.inflight === pending) this.inflight = null;
-    });
+    const pending = task
+      .catch((error) => {
+        if (signal.aborted) return null;
+        throw error;
+      })
+      .finally(() => {
+        if (this.inflight === pending) this.inflight = null;
+        if (this.refreshController === controller)
+          this.refreshController = null;
+      });
     this.inflight = pending;
     return pending;
   }

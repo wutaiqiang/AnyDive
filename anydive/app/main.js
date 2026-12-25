@@ -1543,14 +1543,24 @@ function screenSemanticReader() {
       !(callMode && !callAssist) &&
       permissionState().screen === "ready",
     grab: async (signal) => {
+      const revision = displayRevision,
+        app = activeAppName();
       const capture = sharedCapture();
       if (!capture.display) capture.select(1);
       capture.fence();
       const frame = await capture.frame(null, signal);
-      if (!frame?.images?.[0] || signal?.aborted) return null;
+      if (
+        !frame?.images?.[0] ||
+        signal?.aborted ||
+        revision !== displayRevision ||
+        app !== activeAppName()
+      )
+        return null;
       return {
+        frame,
+        context: { revision, app },
         image: frame.images[0],
-        description: { ...frame.meta, app: activeAppName() },
+        description: { ...frame.meta, app },
       };
     },
     analyze: analyzeScreen,
@@ -2811,9 +2821,12 @@ ipcMain.handle("permissions", async (event, action) => {
   diagnose("permissions", { ...permissionState(), action: action || "poll" });
   return permissionState();
 });
+let callChangeSequence = 0;
+let callVisualEpoch = 0;
 async function setCall(next = {}) {
   if (typeof next !== "object" || next === null || Array.isArray(next))
     throw Error("Invalid call request.");
+  const change = ++callChangeSequence;
   const wantsActive = typeof next.active === "boolean" ? next.active : callMode;
   if (wantsActive && !callMode && (busy || reviewing()))
     throw Error("Finish the current task before starting a call.");
@@ -2828,9 +2841,38 @@ async function setCall(next = {}) {
     try {
       await requestCamera(systemPreferences, (url) => shell.openExternal(url));
     } catch (error) {
+      if (change !== callChangeSequence) return callState();
       diagnose("call", { state: "camera-denied", stage: "call" });
       throw error;
     }
+  }
+  // Camera permission is asynchronous. A later hang-up or camera-off wins;
+  // granting an old permission request must not reopen a superseded call.
+  if (change !== callChangeSequence) return callState();
+  if (wantsActive && !callMode && (busy || reviewing()))
+    throw Error("Finish the current task before starting a call.");
+  const visualChanged =
+    wantsActive !== callMode ||
+    (wantsActive &&
+      (wantsCamera !== cameraOn ||
+        (typeof next.assist === "boolean" && next.assist !== callAssist)));
+  if (visualChanged) {
+    callVisualEpoch++;
+    live?.pilot?.invalidateVisualContext?.();
+    if (live?.pilot?.run) live.interrupt();
+    cancelReplyStream();
+    cancelBargeIn();
+    speechTurn.stop();
+    speechTurn.candidate = null;
+    replyGeneration++;
+    replySpeaking = false;
+    voiceTurnGate.reset();
+    duck.restore();
+    ui("caption", null);
+    questions.cancel();
+    screenSemantic?.stop();
+    screenDigest.reset();
+    displayRevision++;
   }
   if (typeof next.active === "boolean" && next.active !== callMode) {
     if (next.active) {
@@ -2857,8 +2899,6 @@ async function setCall(next = {}) {
       speakBeforeCall = config.speakReplies === true;
       callForcedSpeak = !speakBeforeCall;
       if (callForcedSpeak) setSpeakReplies(true);
-      displayRevision++;
-      screenSemantic?.stop();
       live?.pilot?.abortPreview?.();
       if (live?.pilot && !live.pilot.listening) {
         try {
@@ -2878,9 +2918,7 @@ async function setCall(next = {}) {
       speakerDirectory.reset();
       if (festive?.surface === "call") clearFestive({ immediate: true });
       cameraCapture().setEnabled(false);
-      displayRevision++;
       live?.pilot?.abortPreview?.();
-      if (live?.pilot?.run) live.interrupt();
       live?.pilot?.endCall?.();
       if (callForcedSpeak) {
         callForcedSpeak = false;
@@ -2899,7 +2937,6 @@ async function setCall(next = {}) {
     cameraCapture().setEnabled(cameraOn);
     cameraCapture().clear();
     if (!cameraOn) resetGesture();
-    displayRevision++;
     diagnose("call", {
       state: cameraOn ? "camera-on" : "camera-off",
       stage: "call",
@@ -2921,11 +2958,8 @@ async function setCall(next = {}) {
     typeof next.assist === "boolean" &&
     next.assist !== callAssist
   ) {
-    if (!next.assist && live?.pilot?.run)
-      live.interrupt({ preserveSpeech: true });
     callAssist = next.assist;
     resetGesture();
-    displayRevision++;
     live?.pilot?.abortPreview?.();
     diagnose("call", {
       state: callAssist ? "assist-on" : "assist-off",
@@ -2960,6 +2994,13 @@ async function setCall(next = {}) {
         config = nextConfig;
       } catch {}
     }
+  }
+  if (visualChanged) {
+    if (callMode && !callAssist) {
+      // Pure calls never keep an idle desktop sampler/stream resident. An
+      // explicitly enabled caption session owns its separate screen usage.
+      if (!captions) visualLanes.stop("screen");
+    } else if (voice && live?.pilot?.listening) screenSemanticReader().start();
   }
   ui("call", callState());
   if (callMode) ui("gesture", gestureView());
@@ -4420,18 +4461,27 @@ function pilotEnvironment(prepare) {
         systemPreferences.getMediaAccessStatus("screen") !== "granted"
       )
         return null;
+      // A pure call's read-only reference uses the snapshot API, not the
+      // native shared continuous stream (whose stop is process-wide on Mac).
+      // Its finally can never stop a newer desktop/assist capture.
+      const reference =
+        lane === "screen" && !callAssist
+          ? scoped()
+            ? new WindowCapture(scope)
+            : new Capture({ screen, capturer: desktopCapturer, api: null })
+          : null;
       try {
-        if (lane === "screen" && !visualLanes.display("screen"))
+        if (reference) reference.select(config.pilot?.display || 1);
+        else if (lane === "screen" && !visualLanes.display("screen"))
           visualLanes.select("screen", config.pilot?.display || 1);
         return await visualLanes.frame(lane, null, signal, undefined, {
           timeoutMs: options.timeoutMs ?? 650,
+          ...(reference && { source: reference }),
         });
       } catch {
         return null;
       } finally {
-        // Do not leave a continuous desktop capture running after a pure
-        // call's one-shot reference. Camera and desktop-assist stay independent.
-        if (lane === "screen" && !callAssist) visualLanes.stop("screen");
+        reference?.stop();
       }
     },
     visualLanes: () => visualLanes.snapshotState(),
@@ -4463,6 +4513,16 @@ function pilotEnvironment(prepare) {
       );
     },
     screenSemantic: {
+      ...(mac && {
+        latestFrame: () => {
+          if (!desktopContext()) return null;
+          const sample = screenSemantic?.latestFrame();
+          return sample?.context?.revision === displayRevision &&
+            sample.context.app === activeAppName()
+            ? sample
+            : null;
+        },
+      }),
       start: () => {
         if (desktopContext()) screenSemanticReader().start();
       },
@@ -5720,6 +5780,10 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     }
     let turn = 0;
     let utteranceQuestion;
+    let utteranceVisualEpoch;
+    const currentVisualUtterance = () =>
+      utteranceVisualEpoch === undefined ||
+      utteranceVisualEpoch === callVisualEpoch;
     let captionRecorded = false;
     const model = custom?.model || speech.speechModel;
     const newVoiceRow = (text) =>
@@ -5758,6 +5822,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         client.pilot?.abortPreview();
         if (first) {
           turn++;
+          utteranceVisualEpoch = callVisualEpoch;
           utteranceQuestion = questions.pending || null;
           captionRecorded = false;
           ownerGate().beginUtterance(preRollMs);
@@ -5816,6 +5881,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         if (client === live && !busy) client.pilot?.abortPreview();
       },
       speculate(text, metrics) {
+        if (!currentVisualUtterance()) return;
         if (client !== live || !voice || busy || questions.pending) return;
         if (!client.pilot || client.pilot.run || previewing() || scoped())
           return;
@@ -5857,6 +5923,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         ui("level", p);
       },
       caption(text) {
+        if (!currentVisualUtterance()) return;
         if (client !== live || !voice) return;
         if (
           questions.pending &&
@@ -5902,6 +5969,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         }
       },
       async final(text, metrics) {
+        if (!currentVisualUtterance()) return;
         if (client !== live || !voice) return;
         const id = turn;
         const session = dictation;
@@ -5917,6 +5985,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           dictation !== session ||
           session?.generation !== generation ||
           turn !== id ||
+          !currentVisualUtterance() ||
           epoch !== token
         )
           return;
@@ -6080,6 +6149,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         void submit(text, metrics, speaker);
       },
       async issue(text, metrics, problem) {
+        if (!currentVisualUtterance()) return;
         if (client !== live || !voice) return;
         if (speechTurn.candidate || questions.pending) {
           speechTurn.candidate = null;

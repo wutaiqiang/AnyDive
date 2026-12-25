@@ -27,7 +27,7 @@ const { BUDGETS } = require("../harness/budget");
 const { HarnessBus } = require("../harness/bus");
 const { TaskState } = require("./task-state");
 const { verifiedPoint } = require("./grounding");
-const { mergeFrames, captureTogether } = require("../visual-lanes");
+const { mergeFrames, captureTogether, abortable } = require("../visual-lanes");
 const { GoalState } = require("./goal-state");
 const {
   nextGoal,
@@ -390,6 +390,8 @@ class Pilot {
     this.prefillDigest = "";
     this.prefillAt = 0;
     this.lastPrefill = null;
+    this.prefillFailures = 0;
+    this.prefillRetryAt = 0;
     this.activeScope = "desktop";
   }
   callScope(speakerId = "owner") {
@@ -727,6 +729,7 @@ class Pilot {
     this.env.capture.select(this.screen);
     this.dialogue?.cancelBackground();
     this.listening = true;
+    this.wire.warm?.();
     this.env.screenSemantic?.start?.();
     this.startIdlePrefill();
   }
@@ -734,14 +737,15 @@ class Pilot {
     this.onset?.abort();
     this.onset = null;
     this.speechFrame = null;
+    this.env.screenSemantic?.resume?.();
   }
   speaking() {
     this.dialogue?.cancelBackground("preempted");
-    this.prefillRequest?.abort();
-    this.prefillRequest = null;
+    this.cancelPrefill();
     this.wire.warm?.();
     if (!this.listening) return;
     this.clearSpeechFrame();
+    this.env.screenSemantic?.pause?.();
     // A call answers from the live camera frame, so the onset snapshot would
     // only duplicate the image already attached to the question.
     if (this.env.call?.() && !this.env.callAssist?.()) return;
@@ -762,6 +766,7 @@ class Pilot {
   }
   pause(options = {}) {
     this.dialogue?.cancelBackground("preempted");
+    this.cancelPrefill();
     this.holdUntil = 0;
     this.voiced = false;
     this.calm = 0;
@@ -826,7 +831,15 @@ class Pilot {
     this.workingMemory.restore(workingMemory);
     this.wire.previous = null;
   }
+  invalidateVisualContext() {
+    this.cancelPrefill({ reset: true });
+    this.clearSpeechFrame();
+    this.abortPreview();
+    this.run?.abort();
+    this.wire.previous = null;
+  }
   endCall() {
+    this.invalidateVisualContext();
     this.endConversationScope();
     this.callEpoch++;
     this.callSpeakers.clear();
@@ -1286,6 +1299,7 @@ class Pilot {
       answered: this.answered,
       text,
     }).goal;
+    this.cancelPrefill();
     this.abortPreview();
     const controller = new AbortController();
     const record = {
@@ -1414,7 +1428,7 @@ class Pilot {
       typeof this.env.prefill === "function"
         ? !this.env.prefill()
           ? "off"
-          : this.lastPrefill?.ok && this.lastPrefill.digest === digest
+          : this.prefillMatches(digest)
             ? "warm"
             : "miss"
         : undefined;
@@ -1523,53 +1537,117 @@ class Pilot {
     this.prefillController = controller;
     void this.idlePrefillLoop(controller.signal);
   }
+  cancelPrefill({ reset = false } = {}) {
+    this.prefillRequest?.abort();
+    this.prefillRequest = null;
+    if (reset) {
+      this.prefillDigest = "";
+      this.prefillAt = 0;
+      this.lastPrefill = null;
+      this.prefillFailures = 0;
+      this.prefillRetryAt = 0;
+    }
+  }
   stopIdlePrefill() {
     const controller = this.prefillController;
     this.prefillController = null;
     controller?.abort();
-    this.prefillRequest?.abort();
-    this.prefillRequest = null;
+    this.cancelPrefill();
   }
-  // Warm one screen's stable prefix. The call is best-effort: a provider that
-  // rejects a one-token request must not affect listening or a later task.
+  prefillContext() {
+    return imageDigest(
+      JSON.stringify([
+        this.baseFor(false),
+        this.c.pilotRoute,
+        this.screen,
+        this.env.displayRevision?.(),
+        this.env.call?.() === true,
+        this.env.callAssist?.() === true,
+        this.env.camera?.() === true,
+        this.env.app?.(),
+      ]),
+    );
+  }
+  prefillMatches(digest) {
+    return (
+      this.lastPrefill?.ok &&
+      this.lastPrefill.digest === digest &&
+      this.lastPrefill.context === this.prefillContext() &&
+      performance.now() - this.lastPrefill.at < 30000
+    );
+  }
+  async prefillFrame(signal) {
+    // On macOS the resident semantic reader is the sole idle screenshot
+    // producer. Missing/expired samples are skipped, never recaptured here.
+    if (typeof this.env.screenSemantic?.latestFrame === "function")
+      return this.env.screenSemantic.latestFrame()?.frame || null;
+    await this.env.prepare?.();
+    signal.throwIfAborted();
+    return this.env.capture.frame(null, signal);
+  }
+  // One bounded, cancellable warm operation includes capture and network.
+  // It cannot execute outputs, advance a response chain or publish after a
+  // mode/route/prompt change, even when an adapter ignores AbortSignal.
   async prefillNow(signal, providedFrame) {
-    if (!this.prefillAllowed() || signal?.aborted) return null;
-    let frame = providedFrame;
-    if (!frame) {
-      if (typeof this.env.prepare === "function") {
-        try {
-          await this.env.prepare();
-        } catch {
-          return null;
-        }
-      }
-      frame = await this.env.capture.frame(null, signal);
-    }
-    if (!frame?.images?.[0] || signal?.aborted) return null;
-    const digest = imageDigest(frame.images[0]);
-    const description = this.describeFrame(frame);
-    if (!providedFrame && typeof this.env.screen === "function")
-      this.env.screen(description.frame, frame.images?.[0], {
-        ...description,
-        images: frame.images?.length,
-        stage: "prefill",
-      });
-    const image = this.frameFor(frame, description, null, null);
-    const windows = (this.env.platform ?? process.platform) === "win32";
-    const assisted =
-      windows && require("../windows/grounding").assistedModel(this.c.model);
-    const times = {};
+    if (
+      !this.prefillAllowed() ||
+      signal?.aborted ||
+      this.prefillRequest ||
+      performance.now() < this.prefillRetryAt
+    )
+      return null;
+    const request = new AbortController();
+    this.prefillRequest = request;
+    const context = this.prefillContext();
+    const timeoutMs = Number(this.env.prefillTimeoutMs?.()) || 5000;
+    const timer = setTimeout(() => request.abort(), timeoutMs);
+    const combined = signal
+      ? AbortSignal.any([signal, request.signal])
+      : request.signal;
+    const current = () =>
+      !combined.aborted &&
+      this.prefillRequest === request &&
+      this.prefillAllowed() &&
+      context === this.prefillContext();
+    let digest;
     try {
-      const result = await this.wire.prefill(
-        this.baseFor(false, assisted),
-        this.checkpointFor("", false, image),
-        signal,
-        times,
+      const frame =
+        providedFrame ||
+        (await abortable(this.prefillFrame(combined), combined));
+      if (!current() || !frame?.images?.[0]) return null;
+      digest = imageDigest(frame.images[0]);
+      const description = this.describeFrame(frame);
+      if (
+        !providedFrame &&
+        typeof this.env.screenSemantic?.latestFrame !== "function"
+      )
+        this.env.screen?.(description.frame, frame.images[0], {
+          ...description,
+          images: frame.images.length,
+          stage: "prefill",
+        });
+      const image = this.frameFor(frame, description, null, null);
+      const windows = (this.env.platform ?? process.platform) === "win32";
+      const assisted =
+        windows && require("../windows/grounding").assistedModel(this.c.model);
+      const times = {};
+      const result = await abortable(
+        this.wire.prefill(
+          this.baseFor(false, assisted),
+          this.checkpointFor("", false, image),
+          combined,
+          times,
+        ),
+        combined,
       );
+      if (!current()) return null;
       this.prefillDigest = digest;
       this.prefillAt = performance.now();
+      this.prefillFailures = 0;
+      this.prefillRetryAt = 0;
       this.lastPrefill = {
         digest,
+        context,
         at: this.prefillAt,
         ok: true,
         usage: result?.usage,
@@ -1577,16 +1655,30 @@ class Pilot {
       };
       return this.lastPrefill;
     } catch (error) {
-      if (!signal?.aborted) {
+      // Owner/mode cancellation is not a provider failure. A real error or
+      // deadline backs off instead of spending a request on every idle poll.
+      if (
+        this.prefillRequest === request &&
+        !signal?.aborted &&
+        context === this.prefillContext() &&
+        this.prefillAllowed()
+      ) {
         this.prefillAt = performance.now();
+        this.prefillRetryAt =
+          this.prefillAt +
+          Math.min(60000, 5000 * 2 ** Math.min(this.prefillFailures++, 4));
         this.lastPrefill = {
           digest,
+          context,
           at: this.prefillAt,
           ok: false,
           detail: error?.message,
         };
       }
       return null;
+    } finally {
+      clearTimeout(timer);
+      if (this.prefillRequest === request) this.prefillRequest = null;
     }
   }
   async idlePrefillLoop(signal) {
@@ -1594,55 +1686,73 @@ class Pilot {
     const gap = Number(this.env.prefillGapMs?.());
     const waitMs = Number.isFinite(interval) && interval > 0 ? interval : 2000;
     const minGap = Number.isFinite(gap) && gap >= 0 ? gap : 5000;
-    let candidate = "";
+    let candidate = "",
+      previousSample = null;
     while (this.listening && !signal.aborted) {
       await sleep(waitMs, signal);
       if (signal.aborted || !this.listening) break;
-      if (!this.prefillAllowed()) {
+      if (!this.prefillAllowed() || this.prefillRequest) {
         candidate = "";
         continue;
       }
-      if (typeof this.env.prepare === "function") {
-        try {
-          await this.env.prepare();
-        } catch {
-          candidate = "";
-          continue;
-        }
-      }
-      const frame = await this.env.capture
-        .frame(null, signal)
-        .catch(() => null);
-      const image = frame?.images?.[0];
-      if (!image || signal.aborted) continue;
-      const description = this.describeFrame(frame);
-      if (typeof this.env.screen === "function")
-        this.env.screen(description.frame, image, {
-          ...description,
-          images: frame.images?.length,
-          stage: "prefill",
-        });
-      const digest = imageDigest(image);
-      if (digest === this.prefillDigest) {
-        candidate = digest;
-        continue;
-      }
-      // Require two consecutive stable captures so a playing video or
-      // animation does not create a continuous stream of warm requests.
-      if (digest !== candidate) {
-        candidate = digest;
-        continue;
-      }
-      if (performance.now() - this.prefillAt < minGap) continue;
-      if (!this.prefillAllowed()) continue;
+      const context = this.prefillContext();
       const request = new AbortController();
       this.prefillRequest = request;
       const combined = AbortSignal.any([signal, request.signal]);
+      const timer = setTimeout(() => request.abort(), 2000);
+      let frame;
       try {
-        await this.prefillNow(combined, frame);
+        if (typeof this.env.screenSemantic?.latestFrame === "function") {
+          const sample = this.env.screenSemantic.latestFrame();
+          if (!sample) {
+            candidate = "";
+            continue;
+          }
+          if (sample.sequence === previousSample) continue;
+          previousSample = sample.sequence;
+          frame = sample.frame;
+        } else {
+          frame = await abortable(this.prefillFrame(combined), combined);
+        }
+      } catch {
+        candidate = "";
+        continue;
       } finally {
+        clearTimeout(timer);
         if (this.prefillRequest === request) this.prefillRequest = null;
       }
+      const image = frame?.images?.[0];
+      if (
+        !image ||
+        combined.aborted ||
+        !this.prefillAllowed() ||
+        context !== this.prefillContext()
+      ) {
+        candidate = "";
+        continue;
+      }
+      const digest = imageDigest(image),
+        key = context + ":" + digest;
+      if (typeof this.env.screenSemantic?.latestFrame !== "function") {
+        const description = this.describeFrame(frame);
+        this.env.screen?.(description.frame, image, {
+          ...description,
+          images: frame.images.length,
+          stage: "prefill",
+        });
+      }
+      if (this.prefillMatches(digest)) {
+        candidate = key;
+        continue;
+      }
+      // Require two independently observed stable frames, not two reads of
+      // the same cached sample. Dynamic video never generates endless warms.
+      if (key !== candidate) {
+        candidate = key;
+        continue;
+      }
+      if (performance.now() - this.prefillAt < minGap) continue;
+      await this.prefillNow(signal, frame);
     }
   }
   async ask(text) {
@@ -1658,8 +1768,8 @@ class Pilot {
       this.captureInterrupted(this);
       this.activeBatch = undefined;
     }
-    this.prefillRequest?.abort();
-    this.prefillRequest = null;
+    this.cancelPrefill();
+    this.env.screenSemantic?.pause?.();
     const run = (this.run = new AbortController());
     const signal = run.signal;
     const dialogue = this.dialogue;
@@ -2508,7 +2618,7 @@ class Pilot {
           typeof env.prefill === "function"
             ? !env.prefill()
               ? "off"
-              : this.lastPrefill?.ok && this.lastPrefill.digest === digest
+              : this.prefillMatches(digest)
                 ? "warm"
                 : "miss"
             : undefined;
@@ -3902,7 +4012,7 @@ class Pilot {
       cancelSpeech();
       signal.removeEventListener("abort", onAbort);
       remember(this.pending ? "paused" : "cancelled");
-      if (conversationOnly) this.endConversationScope();
+      if (conversationOnly && this.run === run) this.endConversationScope();
       clearTimeout(timer);
       if (this.run === run) {
         this.run = null;

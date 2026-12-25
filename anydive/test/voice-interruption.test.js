@@ -164,13 +164,30 @@ function desktop(t, { probability = 0.9 } = {}) {
       async screenReference({ active = true, assist = false, camera = false, allowed = true, lane = "screen" } = {}) {
         callMode = active; callAssist = assist; cameraOn = camera;
         systemPreferences.getMediaAccessStatus = () => allowed ? "granted" : "denied";
-        const captures = [], stops = [];
+        const captures = [], stops = [], references = [];
         visualLanes.display = () => null;
         visualLanes.select = () => {};
-        visualLanes.frame = async (source) => { captures.push(source); return { meta: { lane: source }, images: ["frame"] }; };
+        visualLanes.frame = async (source, region, signal, analyze, options) => {
+          captures.push(source);
+          if (options?.source) references.push(options.source);
+          return { meta: { lane: source }, images: ["frame"] };
+        };
         visualLanes.stop = (source) => stops.push(source);
         const frame = await pilotEnvironment(() => {}).secondaryFrame(new AbortController().signal, { lane });
-        return { frame, captures, stops };
+        return { frame, captures, stops, references };
+      },
+      changeCall: (next) => setCall(next),
+      callSnapshot: () => ({ ...callState(), revision: displayRevision }),
+      configureCallContext({ assist = false, camera = false } = {}, onSemantic = () => {}) {
+        callMode = true; callAssist = assist; cameraOn = camera;
+        voice = true;
+        live.pilot.listening = true;
+        screenSemantic = { stop: () => onSemantic("stop"), start: () => onSemantic("start") };
+        visualLanes.stop = (lane) => onSemantic("stop:" + lane);
+      },
+      cameraPermission(promise) {
+        systemPreferences.getMediaAccessStatus = () => "not-determined";
+        systemPreferences.askForMediaAccess = () => promise;
       },
       async gestureAnswer({ assist = false, camera = true, mode = true, options = ["A", "B"] } = {}) {
         callMode = true; callAssist = assist; cameraOn = camera; gestureMode = mode;
@@ -218,6 +235,10 @@ function desktop(t, { probability = 0.9 } = {}) {
         calls.push("speaking");
       },
       abortPreview() {},
+      invalidateVisualContext() {
+        calls.push("visual-invalidated");
+        this.run?.abort();
+      },
       clearSpeechFrame() {},
       candidate() {},
     },
@@ -238,6 +259,7 @@ function desktop(t, { probability = 0.9 } = {}) {
     {
       isDestroyed: () => false,
       isFocused: () => false,
+      isVisible: () => true,
       webContents: { send: (...args) => ui.push(args) },
     },
     fake,
@@ -494,7 +516,22 @@ test("pure calls may fetch a permission-gated one-shot screen reference without 
   const result = await f.harness.screenReference();
   assert.equal(result.frame.meta.lane, "screen");
   assert.equal(result.captures.join(), "screen");
-  assert.equal(result.stops.join(), "screen");
+  assert.equal(
+    result.stops.length,
+    0,
+    "one-shot cleanup must not stop the shared lane",
+  );
+  assert.equal(result.references.length, 1);
+  assert.equal(
+    result.references[0].api,
+    null,
+    "no process-wide native capture stream",
+  );
+  assert.equal(
+    result.references[0].display,
+    null,
+    "private snapshot resource was released",
+  );
   for (const options of [
     { allowed: false },
     { active: false },
@@ -623,4 +660,75 @@ test("drawing defaults to the screen even in a call; the call surface requires a
   assert.equal(f.harness.drawSurface("screen"), "screen");
   assert.equal(f.harness.drawSurface("call"), "call");
   assert.equal(f.harness.drawSurface("call", false), "screen");
+});
+
+test("call camera and assist transitions share one invalidation boundary", async (t) => {
+  const f = desktop(t),
+    semantics = [];
+  f.harness.configureCallContext({}, (event) => semantics.push(event));
+  f.fake.pilot.run = new AbortController();
+  await f.harness.changeCall({ assist: true });
+  assert.equal(f.fake.pilot.run.signal.aborted, true);
+  assert.equal(f.harness.callSnapshot().assist, true);
+  assert.equal(f.harness.callSnapshot().revision, 1);
+  assert.deepEqual(f.calls, ["visual-invalidated", "interrupt"]);
+  assert.deepEqual(semantics, ["stop", "start"]);
+  f.calls.length = 0;
+  semantics.length = 0;
+  await f.harness.changeCall({ assist: true });
+  assert.deepEqual(f.calls, [], "a no-op UI poll must not interrupt a turn");
+  await f.harness.changeCall({ assist: false });
+  assert.deepEqual(f.calls, ["visual-invalidated", "interrupt"]);
+  assert.deepEqual(semantics, ["stop", "stop:screen"]);
+  f.calls.length = 0;
+  await f.harness.changeCall({ camera: true });
+  assert.equal(f.harness.callSnapshot().camera, true);
+  assert.deepEqual(f.calls, ["visual-invalidated", "interrupt"]);
+  f.calls.length = 0;
+  await f.harness.changeCall({ camera: false });
+  assert.deepEqual(f.calls, ["visual-invalidated", "interrupt"]);
+});
+
+test("late camera permission cannot reopen a hung-up call", async (t) => {
+  const f = desktop(t),
+    permission = Promise.withResolvers();
+  f.harness.cameraPermission(permission.promise);
+  const entering = f.harness.changeCall({ active: true, camera: true });
+  await tick();
+  await f.harness.changeCall({ active: false });
+  permission.resolve(true);
+  await entering;
+  assert.equal(f.harness.callSnapshot().active, false);
+  assert.equal(f.harness.callSnapshot().camera, false);
+  assert.equal(f.harness.callSnapshot().revision, 0);
+});
+
+test("visual mode changes stop completed narration and drop old ASR finals without disabling new speech", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  f.harness.configureCallContext();
+  f.harness.setOwner({ known: true, owner: true, score: 0.9 });
+  const cb = f.harness.callbacks();
+  cb.begin({ first: true });
+  f.harness.setSpeaking(true);
+  await f.harness.changeCall({ assist: true });
+  assert.equal(
+    f.harness.speaking(),
+    false,
+    "playback may outlive the model request",
+  );
+  f.calls.length = 0;
+  cb.caption("暂停视频");
+  await cb.final("暂停视频", {});
+  await tick();
+  assert.deepEqual(f.calls, []);
+  cb.begin({ first: true });
+  await cb.final("暂停视频", {});
+  await tick();
+  assert(
+    f.calls.some(
+      (call) =>
+        Array.isArray(call) && call[0] === "ask" && call[1] === "暂停视频",
+    ),
+  );
 });

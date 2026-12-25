@@ -57,11 +57,24 @@ class ScreenDigest {
   }
   analyzeEntry(entry, image, description, options) {
     const analyze = options.analyze ?? this.analyze;
-    if (!analyze || entry.pending) return entry;
-    entry.pending = Promise.resolve()
-      .then(() => analyze(image, description, options))
+    if (
+      !analyze ||
+      options.signal?.aborted ||
+      (entry.pending && !entry.analysisSignal?.aborted)
+    )
+      return entry;
+    entry.analysisSignal = options.signal;
+    const pending = Promise.resolve()
+      .then(() =>
+        options.signal?.aborted ? null : analyze(image, description, options),
+      )
       .then((result) => {
-        if (this.current !== entry) return entry.digest;
+        if (
+          this.current !== entry ||
+          options.signal?.aborted ||
+          entry.pending !== pending
+        )
+          return entry.digest;
         if (result && typeof result === "object") {
           if (result.words) entry.digest.words = result.words;
           if (result.width) entry.digest.width = result.width;
@@ -78,8 +91,9 @@ class ScreenDigest {
       })
       .catch(() => entry.digest)
       .finally(() => {
-        if (entry.pending) entry.pending = null;
+        if (entry.pending === pending) entry.pending = null;
       });
+    entry.pending = pending;
     return entry;
   }
   get({ maxAge = this.maxAge } = {}) {

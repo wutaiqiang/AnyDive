@@ -232,3 +232,24 @@ test("bounded optional capture does not hold a turn and parent abort cancels bot
   controller.abort();
   await assert.rejects(pending, /abort/i);
 });
+
+test("one-shot source overrides do not acquire or stop a shared desktop source", async () => {
+  const f = fixture();
+  let sharedReads = 0,
+    sharedStops = 0;
+  f.screen.frame = async () => {
+    sharedReads++;
+    throw Error("unexpected shared read");
+  };
+  f.screen.stop = () => sharedStops++;
+  const source = {
+    frame: async () => ({ images: ["reference"], meta: { frameTime: 1 } }),
+  };
+  const result = await f.lanes.frame("screen", null, undefined, undefined, {
+    source,
+  });
+  assert.deepEqual(result.images, ["reference"]);
+  assert.equal(result.meta.lane, "screen");
+  assert.equal(sharedReads, 0);
+  assert.equal(sharedStops, 0);
+});

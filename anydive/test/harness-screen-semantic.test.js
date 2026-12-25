@@ -53,3 +53,75 @@ test("resident screen semantic loop stops with its controller", async () => {
   semantic.stop();
   assert.equal(semantic.running, false);
 });
+
+test("semantic frames are reusable without capture or rejuvenating their age", async () => {
+  let now = 100,
+    grabs = 0;
+  const semantic = new ScreenSemantic({
+    clock: () => now,
+    grab: async () => {
+      grabs++;
+      return {
+        image: "screen",
+        frame: { images: ["screen"], meta: { frameTime: 50 } },
+      };
+    },
+  });
+  await semantic.refresh();
+  const sample = semantic.latestFrame();
+  assert.equal(sample.sequence, 1);
+  assert.equal(sample.at, 50);
+  now = 2000;
+  assert.equal(semantic.latestFrame(), sample);
+  assert.equal(grabs, 1);
+  now = 2600;
+  assert.equal(semantic.latestFrame(), null);
+  semantic.stop();
+  assert.equal(semantic.latestFrame(), null);
+});
+
+test("pausing semantic analysis releases the lane and rejects late writes", async () => {
+  const late = Promise.withResolvers(),
+    started = Promise.withResolvers();
+  let updated = 0;
+  const semantic = new ScreenSemantic({
+    grab: async () => ({ image: "same", frame: { images: ["same"] } }),
+    analyze: () => {
+      started.resolve();
+      return late.promise;
+    },
+    onUpdate: () => updated++,
+  });
+  const first = semantic.refresh();
+  await started.promise;
+  semantic.pause();
+  assert.equal(await first, null);
+  assert.equal(semantic.latestFrame(), null);
+  semantic.resume();
+  semantic.analyze = async () => ({ summary: "new" });
+  const fresh = await semantic.refresh();
+  assert.equal(fresh.summary, "new");
+  late.resolve({ summary: "obsolete" });
+  await new Promise(setImmediate);
+  assert.equal(semantic.current.summary, "new");
+  assert.equal(updated, 1);
+});
+
+test("stopping a semantic capture ignores a noncooperative late frame", async () => {
+  const late = Promise.withResolvers(),
+    started = Promise.withResolvers();
+  const semantic = new ScreenSemantic({
+    grab: () => {
+      started.resolve();
+      return late.promise;
+    },
+  });
+  const pending = semantic.refresh();
+  await started.promise;
+  semantic.stop();
+  assert.equal(await pending, null);
+  late.resolve({ image: "old", frame: { images: ["old"] } });
+  await new Promise(setImmediate);
+  assert.equal(semantic.current, null);
+  assert.equal(semantic.latestFrame(), null);
+});

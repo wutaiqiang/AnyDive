@@ -4379,3 +4379,190 @@ test("planner checkpoints keep stable task fields ahead of per-frame fields", as
     "the checkpoint prefix up to the per-frame history stayed identical",
   );
 });
+
+test("prefill is single-flight and a cancelled noncooperative adapter cannot warm a new mode", async () => {
+  const f = setup([]),
+    started = Promise.withResolvers(),
+    late = Promise.withResolvers();
+  f.pilot.env.prefill = () => true;
+  f.pilot.wire.prefill = () => {
+    started.resolve();
+    return late.promise;
+  };
+  f.pilot.listen();
+  const pending = f.pilot.prefillNow();
+  await started.promise;
+  assert.equal(await f.pilot.prefillNow(), null);
+  f.pilot.invalidateVisualContext();
+  assert.equal(await pending, null);
+  late.resolve({ usage: { total_tokens: 1 } });
+  await new Promise(setImmediate);
+  assert.equal(f.pilot.lastPrefill, null);
+  assert.equal(f.pilot.prefillRetryAt, 0);
+  f.pilot.close();
+});
+
+test("prefill readiness is bounded by mode, route, prompt, display and age", async () => {
+  const f = setup([]);
+  let revision = 1,
+    assist = false;
+  f.pilot.env.prefill = () => true;
+  f.pilot.env.displayRevision = () => revision;
+  f.pilot.env.callAssist = () => assist;
+  f.pilot.wire.prefill = async () => ({});
+  f.pilot.listen();
+  const warm = await f.pilot.prefillNow();
+  assert.equal(f.pilot.prefillMatches(warm.digest), true);
+  revision++;
+  assert.equal(f.pilot.prefillMatches(warm.digest), false);
+  revision--;
+  assist = true;
+  assert.equal(f.pilot.prefillMatches(warm.digest), false);
+  assist = false;
+  f.pilot.c.preferences = "changed prompt";
+  assert.equal(f.pilot.prefillMatches(warm.digest), false);
+  await f.pilot.prefillNow();
+  f.pilot.c.model = "another-route";
+  assert.equal(f.pilot.prefillMatches(warm.digest), false);
+  await f.pilot.prefillNow();
+  f.pilot.lastPrefill.at -= 30001;
+  assert.equal(f.pilot.prefillMatches(warm.digest), false);
+  f.pilot.close();
+});
+
+test("an in-flight warm cannot publish after an unannounced prompt change", async () => {
+  const f = setup([]),
+    started = Promise.withResolvers(),
+    late = Promise.withResolvers();
+  f.pilot.env.prefill = () => true;
+  f.pilot.wire.prefill = () => {
+    started.resolve();
+    return late.promise;
+  };
+  f.pilot.listen();
+  const pending = f.pilot.prefillNow();
+  await started.promise;
+  f.pilot.c.preferences = "new prompt";
+  late.resolve({});
+  assert.equal(await pending, null);
+  assert.equal(f.pilot.lastPrefill, null);
+  f.pilot.close();
+});
+
+test("owner onset cancels idle capture before it can send a warm request", async () => {
+  const f = setup([]),
+    started = Promise.withResolvers(),
+    late = Promise.withResolvers();
+  let warms = 0;
+  f.pilot.env.prefill = () => true;
+  f.pilot.env.capture.frame = () => {
+    started.resolve();
+    return late.promise;
+  };
+  f.pilot.wire.prefill = async () => {
+    warms++;
+    return {};
+  };
+  f.pilot.listen();
+  const pending = f.pilot.prefillNow();
+  await started.promise;
+  f.pilot.speaking();
+  assert.equal(await pending, null);
+  f.pilot.clearSpeechFrame();
+  late.resolve({ images: ["obsolete"], meta: {} });
+  await new Promise(setImmediate);
+  assert.equal(warms, 0);
+  assert.equal(f.pilot.lastPrefill, null);
+  f.pilot.close();
+});
+
+test("idle prefill reuses distinct semantic samples and never duplicates screenshots", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = setup([]);
+  let sample = null,
+    captures = 0,
+    warms = 0;
+  f.pilot.env.prefill = () => true;
+  f.pilot.env.prefillIntervalMs = () => 10;
+  f.pilot.env.prefillGapMs = () => 0;
+  f.pilot.env.capture.frame = async () => {
+    captures++;
+    return { images: ["unexpected"] };
+  };
+  f.pilot.env.screenSemantic = { latestFrame: () => sample };
+  f.pilot.wire.prefill = async () => {
+    warms++;
+    return {};
+  };
+  f.pilot.listen();
+  const step = async () => {
+    t.mock.timers.tick(10);
+    await new Promise(setImmediate);
+  };
+  await step();
+  sample = { sequence: 1, frame: { images: ["same"], meta: {} } };
+  await step();
+  await step();
+  assert.equal(
+    warms,
+    0,
+    "reading the same cached sample is not a second observation",
+  );
+  sample = { ...sample, sequence: 2 };
+  await step();
+  assert.equal(warms, 1);
+  assert.equal(captures, 0);
+  f.pilot.close();
+});
+
+test("prefill deadline releases its lane and backs off without delaying listening", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = setup([]),
+    started = Promise.withResolvers(),
+    late = Promise.withResolvers();
+  let warms = 0;
+  f.pilot.env.prefill = () => true;
+  f.pilot.env.prefillTimeoutMs = () => 20;
+  f.pilot.wire.prefill = () => {
+    warms++;
+    started.resolve();
+    return late.promise;
+  };
+  f.pilot.listen();
+  const pending = f.pilot.prefillNow();
+  await started.promise;
+  t.mock.timers.tick(20);
+  assert.equal(await pending, null);
+  assert.equal(f.pilot.prefillRequest, null);
+  assert.equal(f.pilot.lastPrefill.ok, false);
+  assert.equal(await f.pilot.prefillNow(), null);
+  assert.equal(warms, 1);
+  late.resolve({});
+  await new Promise(setImmediate);
+  assert.equal(f.pilot.lastPrefill.ok, false);
+  assert.equal(f.pilot.listening, true);
+  f.pilot.close();
+});
+
+test("pure calls warm only the connection and never idle-capture camera or desktop", async () => {
+  const f = setup([]);
+  let connections = 0,
+    captures = 0,
+    warms = 0;
+  f.pilot.env.call = () => true;
+  f.pilot.env.prefill = () => true;
+  f.pilot.wire.warm = () => connections++;
+  f.pilot.env.capture.frame = async () => {
+    captures++;
+    return { images: ["private"] };
+  };
+  f.pilot.wire.prefill = async () => {
+    warms++;
+  };
+  f.pilot.listen();
+  assert.equal(await f.pilot.prefillNow(), null);
+  assert.equal(connections, 1);
+  assert.equal(captures, 0);
+  assert.equal(warms, 0);
+  f.pilot.close();
+});
