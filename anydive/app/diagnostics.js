@@ -545,6 +545,7 @@ function numericFields(value, keys) {
 }
 
 const timingKeys = [
+  "queue",
   "capture",
   "encode",
   "headers",

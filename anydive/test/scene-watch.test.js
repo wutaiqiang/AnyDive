@@ -145,3 +145,124 @@ test("unchanged image rate-limited, busy/mic activity yields, resumed latest fra
   assert.equal(await f.watch.offer({ ...f.frame(), signature }, {}), true);
   assert.equal(f.outputs.length, 1); // Same result is not narrated again.
 });
+
+test("observation continues while speech is busy; one fresh result waits to publish", async (t) => {
+  let maySpeak = false;
+  const f = fixture(t, { canPublish: () => maySpeak });
+  await f.watch.offer(f.frame(), {});
+  await f.watch.offer(f.frame(), {});
+  assert.equal(f.requests.length, 2);
+  assert.deepEqual(f.outputs, []);
+  assert(f.watch.pending);
+  maySpeak = true;
+  assert.equal(f.watch.flush(), true);
+  assert.deepEqual(f.outputs, ["右手赢了。"]);
+  assert.equal(f.watch.flush(), false);
+  await f.watch.offer(f.frame(), {});
+  assert.equal(f.outputs.length, 1);
+});
+
+test("pending speech is latest-only and old evidence expires without replay", async (t) => {
+  let maySpeak = false;
+  const f = fixture(t, { canPublish: () => maySpeak });
+  await f.watch.offer(f.frame(), {});
+  await f.watch.offer(f.frame(), {});
+  f.watch.detect = async () => ({
+    phase: "event",
+    key: "new",
+    message: "新结果",
+  });
+  f.advance(100);
+  await f.watch.offer(f.frame(), {});
+  await f.watch.offer(f.frame(), {});
+  assert.equal(f.watch.pending.value.message, "新结果");
+  f.advance(1501);
+  maySpeak = true;
+  assert.equal(f.watch.flush(), false);
+  assert.deepEqual(f.outputs, []);
+  assert.equal(f.watch.pending, null);
+});
+
+test("owner pause and a superseding observation discard held speech", async (t) => {
+  let maySpeak = false;
+  const f = fixture(t, { canPublish: () => maySpeak });
+  await f.watch.offer(f.frame(), {});
+  await f.watch.offer(f.frame(), {});
+  f.watch.pause();
+  maySpeak = true;
+  assert.equal(f.watch.flush(), false);
+  assert.deepEqual(f.outputs, []);
+  maySpeak = false;
+  f.watch.start("another round", {});
+  await f.watch.offer(f.frame(), {});
+  await f.watch.offer(f.frame(), {});
+  f.watch.start("new goal", {});
+  maySpeak = true;
+  assert.equal(f.watch.flush(), false);
+  assert.deepEqual(f.outputs, []);
+});
+
+test("a neutral transition clears an undelivered event and rearms the same pose", async (t) => {
+  let maySpeak = false;
+  const f = fixture(t, { canPublish: () => maySpeak });
+  await f.watch.offer(f.frame(), {});
+  await f.watch.offer(f.frame(), {});
+  const detect = f.watch.detect;
+  f.watch.detect = async () => ({ phase: "waiting", key: "", message: "" });
+  await f.watch.offer(f.frame(), {});
+  await f.watch.offer(f.frame(), {});
+  assert.equal(f.watch.pending, null);
+  maySpeak = true;
+  f.watch.detect = detect;
+  await f.watch.offer(f.frame(), {});
+  await f.watch.offer(f.frame(), {});
+  assert.deepEqual(f.outputs, ["右手赢了。"]);
+});
+
+test("an expired completion ends the goal without narrating obsolete evidence", async (t) => {
+  const f = fixture(t, {
+    canPublish: () => false,
+    detect: async () => ({ phase: "complete", key: "done", message: "完成" }),
+  });
+  await f.watch.offer(f.frame(), {});
+  await f.watch.offer(f.frame(), {});
+  f.advance(1501);
+  f.watch.flush();
+  assert.equal(f.watch.goal, null);
+  assert.equal(f.ends.at(-1), "completed");
+  assert.deepEqual(f.outputs, []);
+});
+
+test("scheduler preemption or queue overload does not destroy the observation goal", async (t) => {
+  const f = fixture(t);
+  const detect = f.watch.detect;
+  for (const error of [
+    new DOMException("Preempted", "AbortError"),
+    Object.assign(Error("Busy"), { code: "HARNESS_QUEUE_FULL" }),
+  ]) {
+    f.watch.detect = async () => {
+      throw error;
+    };
+    assert.equal(await f.watch.offer(f.frame(), {}), false);
+    assert(f.watch.goal);
+  }
+  f.watch.detect = detect;
+  await f.watch.offer(f.frame(), {});
+  await f.watch.offer(f.frame(), {});
+  assert.deepEqual(f.outputs, ["右手赢了。"]);
+});
+
+test("publication rechecks the original goal authority", async (t) => {
+  let current = true;
+  let maySpeak = false;
+  const f = fixture(t, {
+    current: () => current,
+    canPublish: () => maySpeak,
+  });
+  await f.watch.offer(f.frame(), {});
+  await f.watch.offer(f.frame(), {});
+  current = false;
+  maySpeak = true;
+  assert.equal(f.watch.flush(), false);
+  assert.deepEqual(f.outputs, []);
+});

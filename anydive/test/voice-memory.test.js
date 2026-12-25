@@ -176,9 +176,10 @@ async function simulate(host, model, mic) {
 }
 
 test("all Pilot routes use the selected model and the same text-only protocol for voice and typed turns", async () => {
-  // Run in parallel with a real quiet period. The timer also keeps this test
-  // alive if the only remaining tasks are unreferenced background jobs.
-  const watchdog = setTimeout(() => {}, 10000);
+  // Exercise every route, but not as dozens of simultaneous independent app
+  // instances sharing one process-wide bounded request queue. Queue overload
+  // and preemption have dedicated scheduler tests. Retain real quiet periods.
+  const watchdog = setTimeout(() => {}, 30000);
   try {
     const jobs = [];
     for (const mic of [false, true]) {
@@ -188,11 +189,15 @@ test("all Pilot routes use the selected model and the same text-only protocol fo
           : host === "compatible"
             ? ["thinkingmachines/Inkling-2-Small", "fixture-vision"]
             : ["local:1b"];
-        for (const model of models) jobs.push(simulate(host, model, mic));
+        for (const model of models) jobs.push(() => simulate(host, model, mic));
       }
-      jobs.push(simulate("responses", "gpt-4.1", mic));
+      jobs.push(() => simulate("responses", "gpt-4.1", mic));
     }
-    await Promise.all(jobs);
+    await Promise.all(
+      Array.from({ length: 8 }, async () => {
+        while (jobs.length) await jobs.shift()();
+      }),
+    );
   } finally {
     clearTimeout(watchdog);
   }

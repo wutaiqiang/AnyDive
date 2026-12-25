@@ -8,6 +8,7 @@ const { createDiagnostics, sanitizeBundle } = require("../app/diagnostics");
 const observation = require("../app/runtime-diagnostics");
 const { chatCompletions, startRequest } = require("../app/model-request");
 const { responseErrorFields } = require("../app/model-error");
+const { WorkScheduler } = require("../app/harness/scheduler");
 const { NarrationPlayback } = require("../app/narration-playback");
 const route = {
   host: "qwen",
@@ -53,6 +54,24 @@ const answer = () =>
     }),
     { headers: { "content-type": "application/json" } },
   );
+
+test("model queue latency survives diagnostic sanitization without endpoint or key", async (t) => {
+  const records = fixture(t);
+  let now = 0;
+  const scheduler = new WorkScheduler({ capacity: 1, clock: () => now });
+  const held = await scheduler.acquire();
+  const pending = chatCompletions(route, {
+    messages,
+    scheduler,
+    request: async () => answer(),
+  });
+  now = 27;
+  held.release();
+  await pending;
+  const rows = records();
+  assert.equal(rows.find((row) => row.state === "headers").timing.queue, 27);
+  assert.doesNotMatch(JSON.stringify(rows), /SECRET|PRIVATE|https:/);
+});
 
 test("HTTP failure keeps code, request identity and safe request shape through upload, without retrying", async (t) => {
   const records = fixture(t);

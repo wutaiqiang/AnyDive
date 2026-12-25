@@ -291,6 +291,7 @@ function desktop(
         sceneWatch.detect = detect; sceneWatch.intervalMs = 0;
       },
       observationState() { return { active: !!sceneWatch.goal, goal: harness.goalCurrent("call:observation:owner") }; },
+      observationFlush() { return sceneWatch.flush(); },
       async observationFrame(sequence) {
         const frame = { sequence, at: performance.now(), url:"data:image/jpeg;base64,AA==" };
         cameraCaptureInstance.latest = frame;
@@ -2069,6 +2070,32 @@ test("guest cannot enable continuous observation or grant desktop control", asyn
     { id: "guest", role: "guest", name: "" },
   );
   assert.equal(f.harness.observationState().active, false);
+});
+
+test("camera perception continues during TTS without interrupting it to announce a result", async (t) => {
+  const f = desktop(t);
+  let observed = 0;
+  f.harness.observationSetup(async () => {
+    observed++;
+    return { phase: "event", key: "round", message: "左手赢。" };
+  });
+  await f.harness.submit("持续观察：我两只手玩石头剪刀布，每轮告诉我谁赢。");
+  f.harness.setSpeaking(true);
+  await f.harness.observationFrame(1);
+  await f.harness.observationFrame(2);
+  assert.equal(observed, 2);
+  assert.equal(
+    f.ui.some((args) => JSON.stringify(args).includes("左手赢。")),
+    false,
+  );
+  f.harness.setSpeaking(false);
+  assert.equal(f.harness.observationFlush(), true);
+  assert(f.ui.some((args) => JSON.stringify(args).includes("左手赢。")));
+  assert.equal(f.harness.observationFlush(), false);
+  assert.equal(
+    f.calls.some((c) => Array.isArray(c) && c[0] === "ask"),
+    false,
+  );
 });
 
 test("stopping a preview during voice/model loading prevents late speech", async (t) => {

@@ -2110,11 +2110,15 @@ const sceneWatch = new (require("./scene-watch").SceneWatch)({
     harness.goalCurrent(context.goalToken.scope)?.revision ===
       context.goalToken.revision &&
     harness.goalCurrent(context.goalToken.scope)?.status === "active",
-  ready: () =>
+  // Observation may continue while a reply/action is in progress. Only its
+  // publication waits; this lane never obtains desktop or speaker authority.
+  ready: () => !showingSettings,
+  canPublish: () =>
     !busy &&
     !questions.pending &&
     !showingSettings &&
     !dictation?.pending &&
+    !replySpeaking &&
     !speechTurn.speaking,
   result: (text) => {
     status(text);
@@ -2579,10 +2583,9 @@ const captureBridge = {
       : frame;
   },
 };
-// One resident semantic reader per listening session. It samples only while
-// the owner is idle and the screen is not already being driven by a task, so
-// it can warm the digest before the next instruction without competing with
-// live execution.
+// Read-only semantics continue during narration/questions. Foreground capture
+// and game tracking still own their capture windows: do not just remove every
+// gate until those paths share a capture lease. This grants no output authority.
 function screenSemanticReader() {
   return (screenSemantic ??= new ScreenSemantic({
     digest: screenDigest,
@@ -2594,9 +2597,7 @@ function screenSemanticReader() {
       !busy &&
       !captions &&
       !audioCaptions?.flowing &&
-      !questions.pending &&
-      !replySpeaking &&
-      !speechTurn.speaking &&
+      !showingSettings &&
       !dictation?.group &&
       !live?.pilot?.run &&
       !live?.pilot?.previewTurn &&

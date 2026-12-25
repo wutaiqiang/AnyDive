@@ -153,6 +153,8 @@ npm run demo -- "scroll up by 4 notches"
 
 产品原则、Harness 总线、九条硬需求和待评审问题见 [AnyDive AUA 架构与交互总纲](docs/aua-architecture-principles_zh.md)；逐项需求的实现方式、验证和遗留项见 [需求与实现交付清单](docs/requirements-implementation-status_zh.md)。
 
+多路常驻管线、dpsk 分工和 12 组需求的实现机制见 [多流实施设计](docs/aua-multistream-implementation-plan_zh.md)；当前已接入的请求调度、摄像头感知/发言分离和未完成项见 [第一阶段交付边界](docs/multistream-phase1_zh.md)。
+
 [窗口双向缩放修复](docs/window-resize_zh.md)：右边调宽、下边调高、右下角同时调整；双击恢复自动大小，设置/视频尺寸独立。
 
 本轮 Goal 证据约束、近似全双工、微信/邮件与英雄联盟/王者荣耀手册的实现和能力边界，见 [Goal、近似全双工与应用手册](docs/aua-handbook-harness_zh.md)。

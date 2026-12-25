@@ -9,7 +9,10 @@ const { readMessage } = require("./chat-stream");
 const { describeNetworkError } = require("./network");
 const observation = require("./runtime-diagnostics");
 const { responseErrorFields, safeRequestId } = require("./model-error");
+const { modelScheduler, modelPriority } = require("./harness/scheduler");
+const { abortable } = require("./visual-lanes");
 const requests = new WeakMap();
+const leases = new WeakMap();
 let requestSequence = 0;
 const requestState = (error, signal) =>
   error?.name === "TimeoutError" || signal?.reason?.name === "TimeoutError"
@@ -25,6 +28,11 @@ function finishRequest(response, error) {
       error ? require("./diagnostics").errorFields(error) : {},
     );
   requests.delete(response);
+  releaseRequest(response);
+}
+function releaseRequest(response) {
+  leases.get(response)?.release();
+  leases.delete(response);
 }
 function requestSummary(url, body, profile) {
   let endpointFamily = "other";
@@ -167,27 +175,57 @@ async function startRequest({
   request = fetch,
   diagnosticBody = body,
   diagnosticProfile = "task",
+  scheduling = {},
+  scheduler = modelScheduler,
 }) {
-  const limit = limitSignal(signal, timeoutMs);
+  let limit = limitSignal(signal, timeoutMs);
   limit?.throwIfAborted?.();
   const started = performance.now();
   const trace = beginRequest(url, diagnosticBody, diagnosticProfile, started);
   let response;
+  let lease;
   try {
-    response = await request(url, {
-      method: "POST",
-      redirect: "error",
+    lease = await scheduler.acquire({
+      ...scheduling,
+      priority: scheduling.priority ?? modelPriority(diagnosticProfile),
+      resource: new URL(url).origin,
       signal: limit,
-      headers: { "Content-Type": "application/json", ...headers },
-      body: typeof body === "string" ? body : JSON.stringify(body),
     });
+    limit = lease.signal;
+    limit.throwIfAborted();
+    // A noncooperative adapter must not hold the caller or publish its late
+    // response after cancellation. Native fetch also receives the same signal.
+    response = await abortable(
+      Promise.resolve()
+        .then(() => {
+          limit.throwIfAborted();
+          return request(url, {
+            method: "POST",
+            redirect: "error",
+            signal: limit,
+            headers: { "Content-Type": "application/json", ...headers },
+            body: typeof body === "string" ? body : JSON.stringify(body),
+          });
+        })
+        .then((value) => {
+          if (limit.aborted) {
+            void value?.body?.cancel?.().catch?.(() => {});
+            limit.throwIfAborted();
+          }
+          return value;
+        }),
+      limit,
+    );
   } catch (error) {
+    lease?.release();
     trace?.report(
       requestState(error, limit),
       require("./diagnostics").errorFields(error),
     );
     throw describeNetworkError(url, error);
   }
+  leases.set(response, lease);
+  if (!response.ok) releaseRequest(response);
   const headersMs = performance.now() - started;
   if (trace) {
     trace.base.httpStatus = response.status;
@@ -197,7 +235,10 @@ async function startRequest({
     );
     if (id) trace.base.requestId = id;
     trace.report("headers", {
-      timing: { headers: Math.round(headersMs) },
+      timing: {
+        headers: Math.round(headersMs),
+        queue: Math.round(lease.queueMs),
+      },
     });
     if (!response.ok) {
       const detail = await responseErrorFields(response, limit);
@@ -209,6 +250,7 @@ async function startRequest({
     signal: limit,
     started,
     headersMs,
+    queueMs: lease.queueMs,
   };
 }
 
@@ -230,36 +272,42 @@ async function readChat({
   const mark = () => {
     if (firstTokenMs === undefined) firstTokenMs = performance.now() - started;
   };
-  const message = await readMessage(
-    response,
+  const message = await abortable(
+    readMessage(
+      response,
+      signal,
+      onText || requests.has(response)
+        ? (text) => {
+            signal?.throwIfAborted();
+            mark();
+            onText?.(text);
+          }
+        : null,
+      label,
+      onUsage
+        ? (value) => {
+            signal?.throwIfAborted();
+            usage = value;
+            onUsage(value);
+          }
+        : undefined,
+      onToolDelta || requests.has(response)
+        ? (call) => {
+            signal?.throwIfAborted();
+            mark();
+            onToolDelta?.(call);
+          }
+        : undefined,
+      undefined,
+      () => {
+        if (firstByteMs !== undefined) return;
+        firstByteMs = performance.now() - started;
+        requests.get(response)?.report("streaming", {
+          timing: { firstByte: Math.round(firstByteMs) },
+        });
+      },
+    ),
     signal,
-    onText || requests.has(response)
-      ? (text) => {
-          mark();
-          onText?.(text);
-        }
-      : null,
-    label,
-    onUsage
-      ? (value) => {
-          usage = value;
-          onUsage(value);
-        }
-      : undefined,
-    onToolDelta || requests.has(response)
-      ? (call) => {
-          mark();
-          onToolDelta?.(call);
-        }
-      : undefined,
-    undefined,
-    () => {
-      if (firstByteMs !== undefined) return;
-      firstByteMs = performance.now() - started;
-      requests.get(response)?.report("streaming", {
-        timing: { firstByte: Math.round(firstByteMs) },
-      });
-    },
   )
     .then((value) => {
       signal?.throwIfAborted?.();
@@ -273,6 +321,7 @@ async function readChat({
         }),
       });
       requests.delete(response);
+      releaseRequest(response);
       throw error;
     });
   const total = performance.now() - started;
@@ -285,6 +334,7 @@ async function readChat({
     },
   });
   requests.delete(response);
+  releaseRequest(response);
   const headers = headersMs ?? 0;
   return {
     message,
@@ -316,6 +366,8 @@ async function chatCompletions(
     onUsage,
     label = "the model",
     errorFor,
+    scheduling,
+    scheduler,
     ...extra
   },
 ) {
@@ -335,6 +387,8 @@ async function chatCompletions(
     timeoutMs,
     request,
     diagnosticProfile: profile,
+    scheduling,
+    scheduler,
   });
   if (!opened.response.ok)
     throw errorFor

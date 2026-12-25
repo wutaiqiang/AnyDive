@@ -10,6 +10,32 @@ const { Transport } = require("../app/pilot/transport");
 const now = 1700000000000;
 const add = (c, q, a = "answer", params = {}) =>
   c.finish(c.start(), q, a, "answered", params);
+
+test("request scheduler preemption preserves memory and does not chain more background work", async () => {
+  for (const error of [
+    new DOMException("Preempted", "AbortError"),
+    Object.assign(Error("Queue full"), { code: "HARNESS_QUEUE_FULL" }),
+  ]) {
+    const c = new Conversation();
+    add(c, "Keep this context", "The last accepted answer");
+    const before = structuredClone(c.context());
+    const events = [];
+    await c.maintain(
+      {
+        summarize: async () => {
+          throw error;
+        },
+      },
+      "fixture",
+      (_kind, status) => events.push(status),
+      () => assert.fail("Preemption started more background work."),
+    );
+    assert.equal(events.at(-1).status, "preempted");
+    assert.equal(c.background, undefined);
+    assert.deepEqual(c.context(), before);
+    c.clear();
+  }
+});
 function disk(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pilot-memory-"));
   t.after(() => fs.rmSync(dir, { force: true, recursive: true }));

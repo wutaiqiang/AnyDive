@@ -489,9 +489,19 @@ class Conversation {
       }
       this.save();
       finish("success", { ...stats, count: items.length });
-    } catch {
+    } catch (error) {
       // Keep the local turn and excerpts. Never persist provider error bodies.
       if (this.background !== job) return;
+      // Request admission may yield this worker without cancelling the
+      // conversation's controller. This is not a provider/memory failure and
+      // must not immediately enqueue another background job behind the user.
+      if (
+        error?.name === "AbortError" ||
+        error?.code === "HARNESS_QUEUE_FULL"
+      ) {
+        finish("preempted", stats);
+        return;
+      }
       finish(stats ? "invalid" : "failed", stats);
     }
     next?.();

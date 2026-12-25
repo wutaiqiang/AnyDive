@@ -1,5 +1,5 @@
 const { Speech } = require("./speech");
-const { startRequest, readChat } = require("./model-request");
+const { startRequest, readChat, finishRequest } = require("./model-request");
 const { instructions } = require("./realtime");
 const { tool, validate, LocalCommands } = require("./commands");
 
@@ -169,7 +169,17 @@ class ChatCompletions {
               label + " returned " + res.status + ". Check model availability.",
           );
         const message = responses
-          ? await responses.read(res, opened.signal)
+          ? await responses
+              .read(res, opened.signal)
+              .then((value) => {
+                opened.signal.throwIfAborted();
+                finishRequest(res);
+                return value;
+              })
+              .catch((error) => {
+                finishRequest(res, error);
+                throw error;
+              })
           : (
               await readChat({
                 response: res,

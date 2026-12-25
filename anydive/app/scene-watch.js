@@ -44,6 +44,7 @@ async function observe(route, frame, objective, signal) {
   const isRps = rps.objective(objective);
   const { message } = await chatCompletions(route, {
     profile: "fast",
+    scheduling: { priority: "P2" },
     signal,
     timeoutMs: 4000,
     response_format: { type: "json_object" },
@@ -75,6 +76,7 @@ class SceneWatch {
     clock = () => performance.now(),
     current = () => true,
     ready = () => true,
+    canPublish = ready,
     result = () => {},
     ended = () => {},
     report = () => {},
@@ -82,12 +84,14 @@ class SceneWatch {
     timeoutMs = 4500,
     durationMs = 180000,
     requests = 90,
+    pendingMaxAgeMs = 1500,
   } = {}) {
     Object.assign(this, {
       detect,
       clock,
       current,
       ready,
+      canPublish,
       result,
       ended,
       report,
@@ -95,6 +99,7 @@ class SceneWatch {
       timeoutMs,
       durationMs,
       requests,
+      pendingMaxAgeMs,
     });
   }
   start(objective, context) {
@@ -110,6 +115,7 @@ class SceneWatch {
     this.evidence = null;
     this.receipt = "";
     this.neutral = 0;
+    this.signature = null;
     this.timer = setTimeout(() => this.stop("budget"), this.durationMs);
     this.timer.unref?.();
   }
@@ -117,14 +123,63 @@ class SceneWatch {
     const goal = this.goal;
     this.goal = null;
     clearTimeout(this.timer);
+    this.clearPending();
     this.job?.abort();
     if (goal) this.ended(reason, goal.context);
   }
   pause() {
     this.job?.abort();
     this.evidence = null;
+    this.clearPending();
+  }
+  clearPending() {
+    clearTimeout(this.publishTimer);
+    this.publishTimer = null;
+    this.pending = null;
+  }
+  flush() {
+    const pending = this.pending;
+    if (!pending) return false;
+    const { goal, value, expiresAt } = pending;
+    if (this.goal !== goal || !this.current(goal.context)) {
+      this.clearPending();
+      return false;
+    }
+    if (this.clock() >= expiresAt) {
+      this.clearPending();
+      // The observable goal ended, but it is too late to narrate old evidence.
+      if (value.phase === "complete") this.stop("completed");
+      return false;
+    }
+    if (!this.canPublish()) return false;
+    this.clearPending();
+    this.result(value.message, goal.context);
+    if (value.phase === "complete" && this.goal === goal)
+      this.stop("completed");
+    return true;
+  }
+  publish(value, goal, at) {
+    this.clearPending();
+    this.pending = {
+      value,
+      goal,
+      expiresAt: Math.min(
+        at + this.timeoutMs,
+        this.clock() + this.pendingMaxAgeMs,
+      ),
+    };
+    const retry = () => {
+      this.publishTimer = null;
+      this.flush();
+      if (this.pending) {
+        this.publishTimer = setTimeout(retry, 100);
+        this.publishTimer.unref?.();
+      }
+    };
+    retry();
   }
   async offer(frame, route) {
+    this.flush();
     const goal = this.goal,
       at = this.clock();
     if (!goal || this.job) return false;
@@ -187,7 +242,10 @@ class SceneWatch {
       this.report("observed", goal.requests);
       if (value.phase === "waiting") {
         this.evidence = null;
-        if (++this.neutral >= 2) this.receipt = "";
+        if (++this.neutral >= 2) {
+          this.receipt = "";
+          this.clearPending();
+        }
         return true;
       }
       this.neutral = 0;
@@ -200,11 +258,15 @@ class SceneWatch {
       this.evidence.count++;
       if (this.evidence.count < 2 || value.key === this.receipt) return true;
       this.receipt = value.key;
-      this.result(value.message, goal.context);
-      if (value.phase === "complete") this.stop("completed");
+      this.publish(value, goal, frame.at);
       return true;
     } catch (error) {
-      if (!job.signal.aborted && this.goal === goal) {
+      if (
+        !job.signal.aborted &&
+        this.goal === goal &&
+        error?.name !== "AbortError" &&
+        error?.code !== "HARNESS_QUEUE_FULL"
+      ) {
         this.report("failed", goal.requests);
         // Avoid an unbounded retry/spend loop on an incompatible VLM route.
         this.stop("failed");
