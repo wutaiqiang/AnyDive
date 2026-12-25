@@ -166,9 +166,9 @@ DeepSeek 流式回答 → 当前回复 token → 分句 TTS / 播放
 
 必须继续做 Mac 真机录音/屏幕回放：短指令、轻声、远场、音乐、人声视频、耳机、主人和来宾交替、边回答边改口；记录 first-caption、身份确认、停播、首段 TTS、首次有效动作的 p50/p95，以及误打断率/漏识别率。合成测试不能证明真实识别率或 150–250 ms 打断指标。
 
-本轮未实现：独立 PiP 小窗、图标自定义 hover tooltip、完整矢量逐笔画画、摄像头 frame-bound bounding box、通话系统音翻译、所有状态消除双写、全局 P0–P3 抢占调度器、通用 effect ledger / 回滚、真实回放 ground truth 与 p50/p95 自动闸门，以及实时游戏对战控制。
+本轮未实现：独立 PiP 小窗、图标自定义 hover tooltip、中文笔画/任意构图规划、摄像头 frame-bound bounding box、通话系统音翻译、所有状态消除双写、全局 P0–P3 抢占调度器、通用 effect ledger / 回滚、真实回放 ground truth 与 p50/p95 自动闸门，以及实时游戏对战控制。
 
-默认画画 surface 已修正为 `screen`，只有显式 `surface=call` 或通话面板按钮才画在 call；这是路由修正，不是逐笔引擎已完成。私有 GitHub 真机记录已重新核对与去重，逐项功能验收、case 结论和最新全量结果统一维护在[原交付清单](requirements-implementation-status_zh.md)。
+默认画画 surface 已修正为 `screen`，只有显式 `surface=call` 或通话面板按钮才画在 call；桌面 tree/heart/大小写英文字母现已接通本地逐笔路径和两阶段回执；旧通话卡片/中文文字仍不是逐笔字库。私有 GitHub 真机记录已重新核对与去重，逐项功能验收、case 结论和最新全量结果统一维护在[原交付清单](requirements-implementation-status_zh.md)。
 
 ## 7. Harness 参考资料
 
@@ -185,5 +185,14 @@ DeepSeek 流式回答 → 当前回复 token → 分句 TTS / 播放
 - 通话控件收敛为实时看屏、语音输入、朗读输出，保留控制/预览、设置和挂断；相机缩放/隐藏不重启输入流。移除手势/画画按钮，不代表偷偷关闭已经启用的感知权限。
 - “停/别念了”只取消当前轮；主人有效新指令先 duck、final 后停播，来宾不能抢占。模型失败保留下一轮收音，错误码只记录安全字段。
 - guest profile 录入/管理 UI 已补，需本人同意；声纹加密持久化，原始录音不保存。来宾 scope 即使在主人协助模式下也不开放控制工具。
-- 基础屏幕圈注使用单独 click-through SVG 窗口，有 revision/display/ACK 屏障；不宣称任意目标定位或完整逐笔画画。
+- 基础屏幕圈注升级为独立 click-through 逐笔场景：revision/display、ready/play/finished 屏障，树/字母本地模板；故障销毁窗口后重建，不宣称任意目标定位、中文笔画或自由手绘。
 - Qwen 上游失败原因、Mac 外放声纹/系统音 `read-failed`、现场拖动/音频延迟仍未验收。详见[交付清单 §1.5](requirements-implementation-status_zh.md#15-2026-12-25-真机-case-与沉浸交互增量)。
+
+
+## 7. 2026-12-25 逐笔绘画与浏览器参考增量
+
+桌面模板逐笔路径、整幅事务撤销/取消、无效替换保留旧状态、故障窗口重建见 [屏幕绘画](screen-drawing_zh.md)。摄像头定位框仍未实现，不能复用持久画布冒充。
+
+默认关闭的 Chrome 运行时 DOM 只读通道见 [浏览器参考](browser-reference_zh.md)：与截图并行但不原子同步；只提供不可信文字/控件参考，不开放 DOM 动作或私有请求重放。失效/超时退回截图，仍共用原 Goal/取消/提交契约。
+
+普通后端不必原生流式才能做到连续交互，但没有产出的回答不能假装已经流出。能力边界、局部背压与尚未完成的全局调度统一列在 [Harness 边界清单](harness-boundaries_zh.md)。

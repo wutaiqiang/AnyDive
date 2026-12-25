@@ -18,9 +18,16 @@ if (process.platform === "darwin") {
 contextBridge.exposeInMainWorld("anydive", {
   on: (name, fn) => {
     if (
-      ["ui", "mark", "clear", "subtitle", "art", "ink", "gameScene"].includes(
-        name,
-      )
+      [
+        "ui",
+        "mark",
+        "clear",
+        "subtitle",
+        "art",
+        "ink",
+        "inkPlay",
+        "gameScene",
+      ].includes(name)
     )
       ipc.on(name, (_, ...args) => fn(...args));
   },
@@ -40,6 +47,7 @@ contextBridge.exposeInMainWorld("anydive", {
         "warm",
         "cameraFrame",
         "inkRendered",
+        "inkFinished",
         "gameFrame",
         "gameRegion",
       ].includes(name)
@@ -85,6 +93,7 @@ contextBridge.exposeInMainWorld("anydive", {
         "pointerMode",
         "groundRoutes",
         "voicePlanMode",
+        "browserDom",
         "interfaceLanguage",
         "routerModels",
         "gatewayModels",

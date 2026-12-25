@@ -9,6 +9,8 @@
 
 2026-12-24 的 Goal/恢复、近似全双工与应用/游戏手册增量见 [实现与边界说明](aua-handbook-harness_zh.md)。总纲中的性能数字仍是目标，不代表真机验收已经达标。
 
+2026-12-25 最新增量：桌面 tree/heart/英文逐笔路径与可选 Chrome DOM 参考已接通，准确范围见 [绘画](screen-drawing_zh.md)、[浏览器](browser-reference_zh.md) 和 [总线边界](harness-boundaries_zh.md)。§6.2/6.3 保留早期复盘背景，当前交付以需求清单为准。
+
 2026-12-25 复盘：以 `95c1df3` 原交付清单逐项核对，私有真机 case 的脱敏结论、修正和自动/真机验收边界见 [交付清单第 1 节](requirements-implementation-status_zh.md#11-对-95c1df3-的复盘结论)。当前代码基线为 `5cc5025`；本总纲定义目标，不代表全部契约已经实现。
 
 ## 0. 阅读方式
@@ -469,7 +471,7 @@ delete done
 | `app/narrator.js`、`narration-playback.js`、`media-duck.js` | 朗读、播放和自动 duck |
 | `app/pilot/camera-capture.js`、`festive-art.js`、`name-art.js` | 摄像头、节日画画和名字卡片 |
 
-### 6.2 明确还缺的部分
+### 6.2 首轮记录的缺口（历史基线，最新状态见交付清单）
 
 1. **单一事实来源尚未完全收口**：`main.js`、`pilot/session.js`、`goalState` 和 Harness goal ledger 之间仍有重复状态；`goalStack`、`callSpeakers` 和 goal 更新需要统一迁移。
 2. **主进程 scope 接线**：`main.js` 的 `harness.intent()` 还没有稳定携带当前 call/speaker scope；纯通话结束、进入协助、挂断时的清理还需要验证。
@@ -493,7 +495,7 @@ delete done
 
 首轮基线（`3db1c9e`）的 Linux/Node 22.13.0 全量测试：981 项，979 通过、2 跳过，`git diff --check` 通过。全仓 Prettier 检查仍有 6 个接手前已有告警，未顺带改写无关文件。以上是逻辑回归，不是 macOS 真机验收；该基线当时的声纹默认最短采样窗口约 0.9 秒，不能据此宣称已经达到 150–250 ms 打断目标。真实点击准确率、音频混响、全屏/多屏和冷启动仍须实测。
 
-**下一步画画设计**：沿用透明 overlay，抽出独立 `DrawingSession` 和带 revision 的矢量场景；简单图形、字母和姓名排版走本地模板，复杂构图让模型产出受限结构数据，禁止执行模型生成的 HTML/JS。预览、逐笔播放、修改、撤销、暂停、清除走 Harness，但不借桌面 click/drag 管线渲染。屏幕标注与在第三方绘图 App 中作画是两种任务；需要分别处理权限、截图排除和动作回执。此项尚未实现，现有节日 SVG 动画不等于统一笔画引擎。
+**下一步画画设计**：沿用透明 overlay，抽出独立 `DrawingSession` 和带 revision 的矢量场景；简单图形、字母和姓名排版走本地模板，复杂构图让模型产出受限结构数据，禁止执行模型生成的 HTML/JS。预览、逐笔播放、修改、撤销、暂停、清除走 Harness，但不借桌面 click/drag 管线渲染。屏幕标注与在第三方绘图 App 中作画是两种任务；需要分别处理权限、截图排除和动作回执。上述为首轮设计：2026-12-25 已落地桌面受限路径播放器、树/字母模板与绘画事务，参见最新绘画文档；复杂构图规划/中文笔画/自由手绘仍未实现，旧通话卡片不等于统一笔画引擎。
 
 ### 6.4 后续增量：Harness 近似全双工
 

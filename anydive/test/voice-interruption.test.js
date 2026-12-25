@@ -68,6 +68,18 @@ function desktop(t, { probability = 0.9 } = {}) {
       dialog: {},
       BrowserWindow: class {},
     },
+    "./screen-ink-window": {
+      ScreenInkWindow: class {
+        apply(request) {
+          calls.push(["ink", request]);
+        }
+        cancelPending() {
+          calls.push(["ink-cancel"]);
+        }
+        clear() {}
+        close() {}
+      },
+    },
     "./native": {},
     "./linux": { linux: () => ({}) },
     "./controls/platform": {
@@ -133,6 +145,10 @@ function desktop(t, { probability = 0.9 } = {}) {
       setBusy(value) { busy = value; },
       setGame(value) { gameMode = value; },
       setPreview(value) { config.dryRun = value; },
+      callDrawingState(enable = false) {
+        if (enable) { callMode = true; cameraOn = true; callAssist = true; }
+        return { callMode, cameraOn, callAssist };
+      },
       setEarlyVoice(value) { config.earlyVoice = value; },
       drawSurface(surface, active = true) {
         callMode = active;
@@ -1234,4 +1250,40 @@ test("owner can confirm all pre-game bindings together without dispatching input
   await f.harness.submit("确认这组规则");
   assert.equal(applied, 1);
   assert.deepEqual(g.events, []);
+});
+
+test("owner tree and vector letters go to the display-only stroke player, never to Pilot or guest control", async (t) => {
+  const f = desktop(t);
+  await f.harness.submit("在屏幕上逐笔画圣诞树");
+  await f.harness.submit("写字母 Hello");
+  const drawings = f.calls.filter((c) => Array.isArray(c) && c[0] === "ink");
+  assert.equal(drawings.length, 2);
+  assert.equal(drawings[0][1].kind, "tree");
+  assert.equal(drawings[1][1].text, "Hello");
+  assert(!f.calls.some((c) => Array.isArray(c) && c[0] === "ask"));
+  await f.harness.submit("画圣诞树", {}, { id: "guest", role: "guest" });
+  assert.equal(
+    f.calls.filter((c) => Array.isArray(c) && c[0] === "ink").length,
+    2,
+  );
+  await f.harness.submit("别念了");
+  assert(!f.calls.some((c) => Array.isArray(c) && c[0] === "ink-cancel"));
+  await f.harness.submit("停止画画");
+  assert.equal(f.calls.at(-1)[1].action, "stop");
+});
+
+test("desktop stroke drawing coexists with camera and screen-assist call state without moving it into the video", async (t) => {
+  const f = desktop(t);
+  const before = JSON.stringify(f.harness.callDrawingState(true));
+  await f.harness.submit("画一棵圣诞树");
+  await f.harness.submit("在屏幕上写字母 ABC");
+  assert.equal(JSON.stringify(f.harness.callDrawingState()), before);
+  assert.equal(
+    f.calls.filter((c) => Array.isArray(c) && c[0] === "ink").length,
+    2,
+  );
+  assert(!f.calls.some((c) => Array.isArray(c) && c[0] === "ask"));
+  assert(!f.ui.some((row) => row[1] === "festive" && row[2]));
+  await f.harness.submit("清除画画");
+  assert.equal(JSON.stringify(f.harness.callDrawingState()), before);
 });

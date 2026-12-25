@@ -1085,6 +1085,25 @@
               screen while idle. Switch modes to compare latency in Trace.
             </p>
           </div>
+          <div id="browserDomRow" hidden>
+            <label class="row" for="browserDom">
+              Read Chrome page structure · Experimental
+              <input
+                type="checkbox"
+                id="browserDom"
+                aria-describedby="browserDomHint"
+              />
+            </label>
+            <p id="browserDomHint">
+              Off by default. Visible page text and control labels may be sent
+              to your configured model. Reads normal Chrome windows only; skips
+              input values, editable areas and private windows. Requires
+              Automation permission and Chrome's Allow JavaScript from Apple
+              Events setting, which you must enable yourself. No cookies,
+              browser storage or page actions are read or replayed. Failure
+              falls back to screenshots.
+            </p>
+          </div>
           <p id="appVersion"></p>
           <details id="diagnosticsPanel" hidden>
             <summary>Internal test diagnostics</summary>

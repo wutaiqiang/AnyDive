@@ -1,19 +1,32 @@
-const { validScene, colors } = window.AnyDiveScreenInk;
+const { validScene, colors, timeline } = window.AnyDiveScreenInk;
 const surface = document.getElementById("ink");
-let latest = null;
-let frame = 0;
+const strokes = document.getElementById("inkStrokes");
+const tip = document.getElementById("inkTip");
+const motion = matchMedia("(prefers-reduced-motion: reduce)");
+let latest = null,
+  frame = 0,
+  startedRevision = -1;
+const nodes = new Map();
+function receipt(name, scene) {
+  if (latest !== scene) return;
+  anydive.send(name, {
+    revision: scene.revision,
+    count: strokes.childElementCount,
+    width: innerWidth,
+    height: innerHeight,
+  });
+}
 function render(scene) {
-  if (!validScene(scene) || (latest && scene.revision < latest.revision))
+  if (!validScene(scene) || (latest && scene.revision <= latest.revision))
     return;
-  const previous = new Set(latest?.strokes.map((s) => s.id));
   latest = scene;
   cancelAnimationFrame(frame);
-  surface.replaceChildren();
+  tip.style.visibility = "hidden";
+  nodes.clear();
+  strokes.replaceChildren();
   surface.setAttribute("viewBox", `0 0 ${scene.width} ${scene.height}`);
+  const playing = new Set(scene.play ?? scene.strokes.map((s) => s.id));
   for (const stroke of scene.strokes) {
-    const [x1, y1, x2, y2] = stroke.points.map(
-      (n, i) => (n * (i % 2 ? scene.height : scene.width)) / 1000,
-    );
     const node = document.createElementNS(
       "http://www.w3.org/2000/svg",
       stroke.shape === "circle"
@@ -24,54 +37,107 @@ function render(scene) {
     );
     node.dataset.stroke = stroke.id;
     node.setAttribute("stroke", colors[stroke.color]);
-    const attributes =
-      stroke.shape === "circle"
-        ? {
-            cx: (x1 + x2) / 2,
-            cy: (y1 + y2) / 2,
-            rx: Math.abs(x2 - x1) / 2,
-            ry: Math.abs(y2 - y1) / 2,
-          }
-        : stroke.shape === "box"
+    node.style.strokeWidth = stroke.width ?? 5;
+    let attributes;
+    if (stroke.shape === "path") {
+      // Only validated opcodes/numbers, never a model-provided SVG string.
+      attributes = {
+        d: stroke.path
+          .map(
+            (c) =>
+              c[0] +
+              c
+                .slice(1)
+                .map(
+                  (n, i) => (n * (i % 2 ? scene.height : scene.width)) / 1000,
+                )
+                .join(" "),
+          )
+          .join(" "),
+      };
+    } else {
+      const [x1, y1, x2, y2] = stroke.points.map(
+        (n, i) => (n * (i % 2 ? scene.height : scene.width)) / 1000,
+      );
+      attributes =
+        stroke.shape === "circle"
           ? {
-              x: Math.min(x1, x2),
-              y: Math.min(y1, y2),
-              width: Math.abs(x2 - x1),
-              height: Math.abs(y2 - y1),
+              cx: (x1 + x2) / 2,
+              cy: (y1 + y2) / 2,
+              rx: Math.abs(x2 - x1) / 2,
+              ry: Math.abs(y2 - y1) / 2,
             }
-          : { d: `M${x1},${y1} L${x2},${y2}` };
-    if (stroke.shape === "arrow") {
-      const angle = Math.atan2(y2 - y1, x2 - x1);
-      attributes.d += ` M${x2 - 18 * Math.cos(angle - 0.5)},${y2 - 18 * Math.sin(angle - 0.5)} L${x2},${y2} L${x2 - 18 * Math.cos(angle + 0.5)},${y2 - 18 * Math.sin(angle + 0.5)}`;
+          : stroke.shape === "box"
+            ? {
+                x: Math.min(x1, x2),
+                y: Math.min(y1, y2),
+                width: Math.abs(x2 - x1),
+                height: Math.abs(y2 - y1),
+              }
+            : { d: `M${x1},${y1} L${x2},${y2}` };
+      if (stroke.shape === "arrow") {
+        const angle = Math.atan2(y2 - y1, x2 - x1);
+        attributes.d += ` M${x2 - 18 * Math.cos(angle - 0.5)},${y2 - 18 * Math.sin(angle - 0.5)} L${x2},${y2} L${x2 - 18 * Math.cos(angle + 0.5)},${y2 - 18 * Math.sin(angle + 0.5)}`;
+      }
     }
     for (const [key, value] of Object.entries(attributes))
       node.setAttribute(key, value);
-    surface.append(node);
-    if (
-      !previous.has(stroke.id) &&
-      !matchMedia("(prefers-reduced-motion: reduce)").matches
-    ) {
-      const length = node.getTotalLength();
-      node.animate(
-        [
-          { strokeDasharray: `${length} ${length}`, strokeDashoffset: length },
-          { strokeDasharray: `${length} ${length}`, strokeDashoffset: 0 },
-        ],
-        { duration: 300, fill: "none" },
-      );
-    }
+    node.style.visibility = playing.has(stroke.id) ? "hidden" : "visible";
+    strokes.append(node);
+    nodes.set(stroke.id, node);
   }
-  frame = requestAnimationFrame(() => {
+  frame = requestAnimationFrame(() => receipt("inkRendered", scene));
+}
+function play(value) {
+  const scene = latest;
+  if (
+    !scene ||
+    value?.revision !== scene.revision ||
+    startedRevision === scene.revision
+  )
+    return;
+  startedRevision = scene.revision;
+  cancelAnimationFrame(frame);
+  const rows = timeline(scene.strokes, scene.play),
+    began = performance.now();
+  const prepared = rows.map((row) => ({
+    ...row,
+    node: nodes.get(row.id),
+    length: nodes.get(row.id).getTotalLength(),
+  }));
+  function step(now) {
     if (latest !== scene) return;
-    anydive.send("inkRendered", {
-      revision: scene.revision,
-      count: surface.childElementCount,
-      width: innerWidth,
-      height: innerHeight,
-    });
-  });
+    const elapsed = motion.matches ? Infinity : now - began;
+    tip.style.visibility = "hidden";
+    for (const row of prepared) {
+      const done = elapsed >= row.end;
+      const active = elapsed >= row.start;
+      row.node.style.visibility = active ? "visible" : "hidden";
+      row.node.dataset.complete = String(done);
+      if (!active) continue;
+      if (done) {
+        row.node.style.strokeDasharray = "none";
+        continue;
+      }
+      const progress = Math.max(
+        0,
+        Math.min(1, (elapsed - row.start) / row.duration),
+      );
+      row.node.style.strokeDasharray = `${row.length} ${row.length}`;
+      row.node.style.strokeDashoffset = row.length * (1 - progress);
+      const point = row.node.getPointAtLength(row.length * progress);
+      tip.setAttribute("cx", point.x);
+      tip.setAttribute("cy", point.y);
+      tip.setAttribute("fill", row.node.getAttribute("stroke"));
+      tip.style.visibility = "visible";
+    }
+    if (elapsed >= (rows.at(-1)?.end || 0)) receipt("inkFinished", scene);
+    else frame = requestAnimationFrame(step);
+  }
+  step(began);
 }
 anydive.on("ink", render);
+anydive.on("inkPlay", play);
 window.addEventListener("resize", () => {
-  if (latest) render(latest);
+  if (latest) receipt("inkRendered", latest);
 });

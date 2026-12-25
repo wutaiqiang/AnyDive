@@ -543,15 +543,20 @@ function inkController() {
         tr(
           result === "drawn"
             ? "Screen annotation drawn"
-            : result === "cleared"
-              ? "Screen annotations cleared"
-              : "Screen annotation could not be displayed.",
+            : result === "drawing"
+              ? "Drawing on screen, one stroke at a time…"
+              : result === "stopped"
+                ? "Drawing stopped · Earlier finished drawings are kept."
+                : result === "cleared"
+                  ? "Screen annotations cleared"
+                  : "Screen annotation could not be displayed.",
         ),
       );
     },
   }));
 }
 ipcMain.on("inkRendered", (event, value) => screenInk?.accept(event, value));
+ipcMain.on("inkFinished", (event, value) => screenInk?.finish(event, value));
 const { SpeakerDirectory } = require("./speaker-directory");
 const { LiveCaptions } = require("./live-captions");
 const { CaptionSpeechQueue } = require("./caption-speech");
@@ -811,6 +816,29 @@ let semanticAccessInstance = null;
 const webDigest = new WebDigest({
   fetchHtml: (url, options) => fetchWebHtml(url, options),
   maxAge: 45000,
+});
+const browserReferenceContext = () =>
+  JSON.stringify([
+    harness.revision(),
+    displayRevision,
+    callVisualEpoch,
+    callMode,
+    callAssist,
+    ownerControls(),
+    config.browserDom === true,
+    epoch,
+  ]);
+const browserReference = new (require("./browser-reference").BrowserReference)({
+  enabled: () =>
+    mac &&
+    config.browserDom === true &&
+    !activeGame() &&
+    !scoped() &&
+    ownerControls() &&
+    (!callMode || callAssist),
+  target: targetBundlePath,
+  context: browserReferenceContext,
+  report: (state) => diagnose("web", { stage: "browser-dom", state }),
 });
 let webWarmTimer = null,
   webWarmAt = 0,
@@ -1521,9 +1549,13 @@ const callArtState = () =>
     ? { shape: festive.shape, ...(festive.text && { text: festive.text }) }
     : null;
 const overlayArtActive = () =>
-  !!festive && festive.surface === "screen" && !overlay?.isDestroyed?.();
+  !!festive &&
+  !festive.ink &&
+  festive.surface === "screen" &&
+  !overlay?.isDestroyed?.();
 function clearFestive({ immediate = false } = {}) {
   const hadOverlay = overlayArtActive();
+  if (festive?.ink) screenInk?.clear();
   clearTimeout(clearFestiveTimer);
   clearFestiveTimer = null;
   clearTimeout(artFadeTimer);
@@ -1557,11 +1589,42 @@ function showFestive(shape, surface = "auto", text = "") {
   // Voice/text drawings belong on the screen by default. Only an explicit
   // call surface (including the call-panel button) draws inside the call.
   const resolved = surface === "call" && callMode ? "call" : "screen";
+  const hadOverlay = overlayArtActive();
+  const ink =
+    resolved === "screen" &&
+    (shape !== "text" || /^[A-Za-z0-9 .,!?+\-]+$/.test(content));
+  if (ink) {
+    // Validate the replacement before removing old decorative state.
+    try {
+      inkController().apply(
+        {
+          action: "art",
+          kind: shape === "text" ? "letters" : shape,
+          text: content,
+        },
+        harness.current?.revision,
+      );
+    } catch (error) {
+      status(tr(error.message));
+      return false;
+    }
+  }
   clearTimeout(clearFestiveTimer);
   clearTimeout(artFadeTimer);
   clearFestiveTimer = null;
   artFadeTimer = null;
   festive = { shape, surface: resolved, ...(content && { text: content }) };
+  if (ink) {
+    // Screen trees/hearts and Latin lettering share the path player. The
+    // explicit call card and existing non-Latin name card remain separate.
+    festive.ink = true;
+    if (hadOverlay && overlay && !overlay.isDestroyed()) {
+      overlay.webContents.send("art", null);
+      if (!overlayMarks && !captionOverlayVisible) overlay.hide();
+    }
+    ui("festive", null);
+    return true;
+  }
   if (resolved === "screen") {
     ui("festive", null);
     if (overlay && !overlay.isDestroyed()) {
@@ -1895,7 +1958,19 @@ const captureBridge = {
   stop: (...args) => visualLanes.stop(primaryVisualLane(), ...args),
   image: (...args) => visualLanes.image(primaryVisualLane(), ...args),
   snapshot: (...args) => visualLanes.snapshot(primaryVisualLane(), ...args),
-  frame: (...args) => visualLanes.frame(primaryVisualLane(), ...args),
+  frame: async (...args) => {
+    const lane = primaryVisualLane();
+    const context = browserReferenceContext();
+    const [frame, browserPage] = await Promise.all([
+      visualLanes.frame(lane, ...args),
+      lane === "screen"
+        ? browserReference.read({ signal: args[1] }).catch(() => null)
+        : null,
+    ]);
+    return browserPage && context === browserReferenceContext()
+      ? { ...frame, browserPage }
+      : frame;
+  },
 };
 // One resident semantic reader per listening session. It samples only while
 // the owner is idle and the screen is not already being driven by a task, so
@@ -2927,6 +3002,18 @@ ipcMain.handle("voicePlanMode", (_, value) => {
   config = updated;
   return next;
 });
+ipcMain.handle("browserDom", (event, enabled) => {
+  checkBarSender(event);
+  if (!mac || typeof enabled !== "boolean")
+    throw Error("Invalid browser reference preference.");
+  const next = { ...config, browserDom: enabled };
+  fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
+  config = next;
+  browserReference.reset();
+  // Revoke old speculative requests and responses when the data permission changes.
+  live?.pilot?.invalidateVisualContext?.();
+  return enabled;
+});
 const previewing = () => !windows && config.dryRun !== false;
 ipcMain.handle("interfaceLanguage", (_, value) => {
   if (value !== "en" && value !== "zh-Hans")
@@ -3142,6 +3229,7 @@ function settings() {
       config.groundRoutes,
     ),
     voicePlanMode: voicePlanMode(),
+    browserDom: config.browserDom === true,
     speed: config.speed || "",
     shortcut,
     autoListen:
@@ -7168,6 +7256,8 @@ async function submit(input, voiceMetrics, speaker) {
       return;
     }
   }
+  const ink = !guest && inkCommand(input);
+  if (!guest && !ink) screenInk?.cancelPending();
   harness.intent(input, {
     source: voiceMetrics ? "voice" : "text",
     scope:
@@ -7176,9 +7266,11 @@ async function submit(input, voiceMetrics, speaker) {
         speakerId: who.id || "owner",
       }) || "desktop",
   });
-  const ink = !guest && inkCommand(input);
   if (ink) {
     try {
+      if (ink.action === "clear") clearFestive({ immediate: true });
+      else if (festive?.ink) festive = null;
+      else if (festive?.surface === "screen") clearFestive({ immediate: true });
       inkController().apply(ink, harness.current?.revision);
     } catch (error) {
       status(tr(error.message));

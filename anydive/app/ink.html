@@ -32,6 +32,11 @@
         stroke-linejoin: round;
         filter: drop-shadow(0 1px 2px #000a);
       }
+      #inkTip {
+        stroke: #fff;
+        stroke-width: 1.5;
+        visibility: hidden;
+      }
     </style>
   </head>
   <body>
@@ -39,7 +44,10 @@
       id="ink"
       xmlns="http://www.w3.org/2000/svg"
       aria-label="Screen annotations"
-    ></svg>
+    >
+      <g id="inkStrokes"></g>
+      <circle id="inkTip" r="4"></circle>
+    </svg>
     <script src="screen-ink.js"></script>
     <script src="ink.js"></script>
   </body>

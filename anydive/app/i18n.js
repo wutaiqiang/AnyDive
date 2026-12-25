@@ -2117,6 +2117,17 @@ Object.assign(simplifiedChinese, {
     "开局前请集中说明游戏、实际键位和想要的操作，一次确认整组规则，再预览并开始。游玩中锁定规则，不主动追问；需要修改时点“暂停并调整规则”。协商只发送文字，不发送截图，可能产生 API 费用。",
 });
 
+Object.assign(simplifiedChinese, {
+  "Read Chrome page structure · Experimental": "读取 Chrome 页面结构 · 实验性",
+  "Off by default. Visible page text and control labels may be sent to your configured model. Reads normal Chrome windows only; skips input values, editable areas and private windows. Requires Automation permission and Chrome's Allow JavaScript from Apple Events setting, which you must enable yourself. No cookies, browser storage or page actions are read or replayed. Failure falls back to screenshots.":
+    "默认关闭。可见页面文字和控件名称可能发送给你配置的模型。只读取 Chrome 普通窗口，跳过输入值、可编辑区域和无痕窗口。需要自动化权限，并由你自行开启 Chrome 的“允许来自 Apple 事件的 JavaScript”。不读取 Cookie 或浏览器存储，不重放页面操作；失败时退回截图。",
+  "Drawing on screen, one stroke at a time…": "正在屏幕上逐笔绘制…",
+  "Drawing stopped · Earlier finished drawings are kept.":
+    "已停止当前绘制，之前完成的图案保留。",
+  "Stroke lettering supports A–Z, a–z and digits, up to 32 characters.":
+    "逐笔字母支持 A–Z、a–z、数字及简单标点，最多 32 个字符。",
+});
+
 const translations = {
   __proto__: null,
   ko: korean,

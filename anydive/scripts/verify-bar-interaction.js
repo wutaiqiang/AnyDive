@@ -500,7 +500,7 @@ async function verify() {
   ]);
   assert.deepEqual(
     await inkRun(
-      `[...document.querySelector('#ink').children].map(e=>e.tagName)`,
+      `[...document.querySelector('#inkStrokes').children].map(e=>e.tagName)`,
     ),
     ["ellipse", "path", "path", "rect"],
   );
@@ -508,11 +508,175 @@ async function verify() {
     `handlers.ink({width:640,height:400,revision:2,strokes:[]}); handlers.ink(${JSON.stringify(scene)}); await new Promise(resolve=>requestAnimationFrame(resolve)); void 0;`,
   );
   assert.equal(
-    await inkRun(`document.querySelector('#ink').childElementCount`),
+    await inkRun(`document.querySelector('#inkStrokes').childElementCount`),
     0,
   );
+  // Readiness is not completion; nothing starts until main shows the window.
+  const sequential = {
+    ...inkBounds,
+    revision: 3,
+    strokes: [
+      { ...ink.stroke(ink.command("画横线"), 10, inkBounds), durationMs: 300 },
+      { ...ink.stroke(ink.command("画箭头"), 11, inkBounds), durationMs: 180 },
+    ],
+    play: [10, 11],
+  };
+  await inkRun(
+    `handlers.ink(${JSON.stringify(sequential)}); await new Promise(r=>requestAnimationFrame(r)); void 0;`,
+  );
+  assert.deepEqual(
+    await inkRun(
+      `[...document.querySelector('#inkStrokes').children].map(n=>n.style.visibility)`,
+    ),
+    ["hidden", "hidden"],
+  );
+  assert.equal(
+    await inkRun(`sent.some(v=>v[0]==='inkFinished' && v[1].revision===3)`),
+    false,
+  );
+  await inkRun(
+    `handlers.inkPlay({revision:3}); await new Promise(r=>setTimeout(r,100)); void 0;`,
+  );
+  assert.deepEqual(
+    await inkRun(
+      `[...document.querySelector('#inkStrokes').children].map(n=>n.style.visibility)`,
+    ),
+    ["visible", "hidden"],
+  );
+  assert.equal(
+    await inkRun(`document.querySelector('#inkTip').style.visibility`),
+    "visible",
+  );
+  await inkRun(
+    `await new Promise(r=>setTimeout(r,650)); handlers.inkPlay({revision:3}); void 0;`,
+  );
+  assert.equal(
+    await inkRun(
+      `sent.filter(v=>v[0]==='inkFinished' && v[1].revision===3).length`,
+    ),
+    1,
+  );
+  assert.deepEqual(
+    await inkRun(
+      `[...document.querySelector('#inkStrokes').children].map(n=>n.dataset.complete)`,
+    ),
+    ["true", "true"],
+  );
+  const { artwork } = require("../app/ink-art");
+  const tree = {
+    ...inkBounds,
+    revision: 4,
+    strokes: artwork({ kind: "tree" }, inkBounds).map((s, i) => ({
+      ...s,
+      id: 20 + i,
+    })),
+  };
+  await inkRun(`handlers.ink(${JSON.stringify(tree)}); handlers.inkPlay({revision:4}); await new Promise(r=>setTimeout(r,80));
+    handlers.ink({width:640,height:400,revision:5,strokes:[],play:[]});
+    handlers.ink(${JSON.stringify(tree)}); handlers.inkPlay({revision:4}); await new Promise(r=>setTimeout(r,400)); void 0;`);
+  assert.equal(
+    await inkRun(`document.querySelector('#inkStrokes').childElementCount`),
+    0,
+  );
+  assert.equal(
+    await inkRun(`sent.some(v=>v[0]==='inkFinished' && v[1].revision===4)`),
+    false,
+  );
+  await inkCDP("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+  });
+  tree.revision = 6;
+  await inkRun(
+    `handlers.ink(${JSON.stringify(tree)}); handlers.inkPlay({revision:6}); void 0;`,
+  );
+  assert.equal(
+    await inkRun(
+      `sent.filter(v=>v[0]==='inkFinished' && v[1].revision===6).length`,
+    ),
+    1,
+  );
+  assert.equal(
+    await inkRun(`document.querySelectorAll('#inkStrokes path').length`),
+    26,
+  );
+  assert.equal(
+    await inkRun(`document.querySelector('#inkTip').style.visibility`),
+    "hidden",
+  );
+  const previewDir = process.env.ANYDIVE_INK_PREVIEW_DIR;
+  const captureInk = async (name) => {
+    if (!previewDir) return;
+    fs.mkdirSync(previewDir, { recursive: true });
+    await inkRun(`document.body.style.background='#101928'; void 0;`);
+    const shot = await inkCDP("Page.captureScreenshot", { format: "png" });
+    fs.writeFileSync(
+      path.join(previewDir, name + ".png"),
+      Buffer.from(shot.data, "base64"),
+    );
+  };
+  await captureInk("tree");
+  const letters = {
+    ...inkBounds,
+    revision: 7,
+    strokes: artwork({ kind: "letters", text: "Hello AnyDive" }, inkBounds).map(
+      (s, i) => ({ ...s, id: 100 + i }),
+    ),
+  };
+  await inkRun(
+    `handlers.ink(${JSON.stringify(letters)}); handlers.inkPlay({revision:7}); void 0;`,
+  );
+  assert.equal(
+    await inkRun(`document.querySelectorAll('#inkStrokes text').length`),
+    0,
+  );
+  assert.equal(
+    await inkRun(`document.querySelectorAll('#inkStrokes path').length`),
+    letters.strokes.length,
+  );
+  await captureInk("letters");
+  await inkRun(
+    `handlers.ink({...${JSON.stringify(letters)},revision:8,strokes:[{id:1,shape:'path',color:'red',path:[['M',0,0],['L',10000,0]]}]}); void 0;`,
+  );
+  assert.equal(
+    await inkRun(`document.querySelectorAll('#inkStrokes path').length`),
+    letters.strokes.length,
+  );
   console.log(
-    "production SVG renders shapes, acknowledges dimensions, and rejects stale frames after clear: passed",
+    "production SVG: sequential paths, start/finish ACKs, cancellation, reduced motion, tree and vector lettering: passed",
+  );
+  // Run the exact production DOM collector against a real renderer, using
+  // a lexical test URL instead of a network request or a signed-in profile.
+  const collector = require("../app/browser-dom").collectBrowserDom.toString();
+  const markup = `<h1>Example page</h1><a href="/next?token=secret#private">Next link</a>
+    <button disabled>Disabled button</button><button aria-label="Menu">...</button>
+    <input value="INPUT_SECRET"><input type="password" value="PASSWORD_SECRET">
+    <textarea>TEXTAREA_SECRET</textarea><div contenteditable>EDITOR_SECRET</div>
+    <div hidden>HIDDEN_SECRET</div><div style="opacity:0"><span>TRANSPARENT_SECRET</span></div>
+    <div style="display:none">DISPLAY_SECRET</div><div style="position:absolute;top:9999px">OFFSCREEN_SECRET</div>
+    <p>Visible article</p><iframe srcdoc="FRAME_SECRET"></iframe>`;
+  await inkRun(`document.body.innerHTML=${JSON.stringify(markup)}; void 0;`);
+  const collected = await inkRun(
+    `JSON.parse((function(location) { return (${collector})(); })({protocol:'https:',href:'https://example.test/page?private=yes'}))`,
+  );
+  assert.match(collected.text, /Visible article/);
+  assert.doesNotMatch(JSON.stringify(collected), /SECRET|secret|private/);
+  assert.equal(collected.url, "https://example.test/page");
+  assert(
+    collected.controls.some(
+      (c) => c.label === "Next link" && c.href === "https://example.test/next",
+    ),
+  );
+  assert(
+    collected.controls.some((c) => c.label === "Disabled button" && c.disabled),
+  );
+  assert.equal(
+    await inkRun(
+      `(function(location) { return (${collector})(); })({protocol:'file:',href:'file:///private'})`,
+    ),
+    "",
+  );
+  console.log(
+    "production browser DOM: visible labels, input/editable/private URL filtering, read-only bounded collection: passed",
   );
 }
 verify()

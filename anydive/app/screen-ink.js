@@ -71,8 +71,16 @@
       .trim()
       .replace(/^(?:(?:请你?|帮我|给我|再)\s*){1,3}/u, "")
       .replace(/^please\s+/iu, "");
+    if (/^(?:停止(?:画画|绘制|绘画)|停画|stop drawing)$/iu.test(text))
+      return { action: "stop" };
     if (
-      /^(?:(?:清除|清空|擦掉|擦除)(?:(?:当前)?(?:屏幕|桌面)(?:上|上的|的)?)?(?:所有)?(?:标注|圈注|画线|笔迹|涂鸦)|(?:clear|erase|remove)(?: all)?(?: screen)? (?:annotations|ink|drawings))$/iu.test(
+      /^(?:撤销|撤回|擦掉)上一(?:幅|次)(?:绘画|画画|图案)?$|^undo (?:the )?(?:last )?drawing$/iu.test(
+        text,
+      )
+    )
+      return { action: "undo" };
+    if (
+      /^(?:(?:清除|清空|擦掉|擦除)(?:(?:当前)?(?:屏幕|桌面)(?:上|上的|的)?)?(?:所有)?(?:标注|圈注|画线|笔迹|涂鸦|画画|绘画|图案)|(?:clear|erase|remove)(?: all)?(?: screen)? (?:annotations|ink|drawings))$/iu.test(
         text,
       )
     )
@@ -83,6 +91,39 @@
       )
     )
       return { action: "undo" };
+    // The explicit call surface keeps its existing decorative card. Screen
+    // paths are a separate, click-through surface, never an app-input tool.
+    let body = text
+      .replace(/^(?:在(?:当前)?(?:屏幕|桌面)(?:上|的)?\s*)/u, "")
+      .replace(
+        /\s*(?:在(?:当前)?(?:屏幕|桌面)上|on (?:the )?(?:screen|desktop))$/iu,
+        "",
+      )
+      .replace(/^(?:一笔一笔地?|逐笔|慢慢地?)\s*/u, "");
+    const art =
+      /^(?:画|画出|绘制)(?:一笔一笔地?|逐笔)?(?:一棵|一个|一颗|棵|个)?(?:漂亮的|好看的)?(圣诞树|爱心)(?:吧)?$/u.exec(
+        body,
+      ) ||
+      /^(?:draw|sketch) (?:a |an )?(christmas tree|xmas tree|heart)$/iu.exec(
+        body,
+      );
+    if (art)
+      return {
+        action: "art",
+        kind: /爱心|heart/iu.test(art[1]) ? "heart" : "tree",
+      };
+    const letters =
+      /^(?:画|画出|写|书写|绘制)(?:一笔一笔地?|逐笔)?(?:出)?\s*(?:字母|英文|单词|文字|数字)\s*[:：]?\s*[“"']?([A-Za-z0-9 .,!?+\-]{1,32})[”"']?$/u.exec(
+        body,
+      ) ||
+      /^(?:draw|write) (?:letters? |text |word )?["']([A-Za-z0-9 .,!?+\-]{1,32})["']$/iu.exec(
+        body,
+      ) ||
+      /^(?:draw|write) (?:letters? |text |word )([A-Za-z0-9 .,!?+\-]{1,32})$/iu.exec(
+        body,
+      );
+    if (letters?.[1].trim())
+      return { action: "art", kind: "letters", text: letters[1].trim() };
     const match = draw.exec(text);
     if (match) {
       if (match[1] && match[5]) return null;
@@ -141,6 +182,58 @@
     };
   }
 
+  function validStroke(s) {
+    if (
+      !s ||
+      !Number.isSafeInteger(s.id) ||
+      s.id <= 0 ||
+      !Object.hasOwn(colors, s.color) ||
+      (s.group !== undefined &&
+        (!Number.isSafeInteger(s.group) || s.group <= 0)) ||
+      (s.width !== undefined &&
+        (!Number.isFinite(s.width) || s.width < 2 || s.width > 10)) ||
+      (s.durationMs !== undefined &&
+        (!Number.isInteger(s.durationMs) ||
+          s.durationMs < 80 ||
+          s.durationMs > 900))
+    )
+      return false;
+    const coordinate = (n) => Number.isInteger(n) && n >= 0 && n <= 1000;
+    if (["line", "arrow", "circle", "box"].includes(s.shape))
+      return (
+        Array.isArray(s.points) &&
+        s.points.length === 4 &&
+        s.points.every(coordinate)
+      );
+    if (
+      s.shape !== "path" ||
+      !Array.isArray(s.path) ||
+      s.path.length < 2 ||
+      s.path.length > 96
+    )
+      return false;
+    const arity = { M: 3, L: 3, Q: 5, C: 7, Z: 1 };
+    return s.path.every(
+      (c, i) =>
+        Array.isArray(c) &&
+        Object.hasOwn(arity, c[0]) &&
+        c.length === arity[c[0]] &&
+        (i === 0 ? c[0] === "M" : c[0] !== "M") &&
+        (c[0] !== "Z" || i === s.path.length - 1) &&
+        c.slice(1).every(coordinate),
+    );
+  }
+  function timeline(strokes, ids = strokes.map((s) => s.id)) {
+    let start = 0;
+    return strokes
+      .filter((s) => ids.includes(s.id))
+      .map((s) => {
+        const duration = s.durationMs ?? 300;
+        const row = { id: s.id, start, duration, end: start + duration };
+        start = row.end + 45;
+        return row;
+      });
+  }
   function validScene(value) {
     return (
       !!value &&
@@ -153,20 +246,18 @@
       value.height > 0 &&
       value.height <= 32768 &&
       Array.isArray(value.strokes) &&
-      value.strokes.length <= 64 &&
+      value.strokes.length <= 256 &&
       new Set(value.strokes.map((s) => s?.id)).size === value.strokes.length &&
-      value.strokes.every(
-        (s) =>
-          s &&
-          Number.isSafeInteger(s.id) &&
-          s.id > 0 &&
-          ["line", "arrow", "circle", "box"].includes(s.shape) &&
-          Object.hasOwn(colors, s.color) &&
-          Array.isArray(s.points) &&
-          s.points.length === 4 &&
-          s.points.every((n) => Number.isInteger(n) && n >= 0 && n <= 1000),
-      )
+      value.strokes.every(validStroke) &&
+      value.strokes.reduce((sum, s) => sum + (s.path?.length || 1), 0) <=
+        4096 &&
+      (value.play === undefined ||
+        (Array.isArray(value.play) &&
+          value.play.length <= value.strokes.length &&
+          new Set(value.play).size === value.play.length &&
+          value.play.every((id) => value.strokes.some((s) => s.id === id)))) &&
+      (timeline(value.strokes, value.play).at(-1)?.end || 0) <= 30000
     );
   }
-  return { command, stroke, validScene, colors };
+  return { command, stroke, validScene, validStroke, timeline, colors };
 });

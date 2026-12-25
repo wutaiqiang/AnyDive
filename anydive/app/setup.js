@@ -1971,6 +1971,8 @@ async function openSettings(
   $("groundRoutes").value = prefs.groundRoutes || "refine";
   $("voicePlanRow").hidden = prefs.platform !== "darwin";
   $("voicePlanMode").value = prefs.voicePlanMode || "both";
+  $("browserDomRow").hidden = prefs.platform !== "darwin";
+  $("browserDom").checked = prefs.browserDom === true;
   permissionsOnlyView = permissionsOnly;
   $("voiceprintRow").hidden = prefs.platform !== "darwin" || permissionsOnly;
   $("appVersion").textContent =
@@ -2426,6 +2428,18 @@ $("voicePlanMode").onchange = async () => {
     warning(message(e));
   } finally {
     select.disabled = false;
+  }
+};
+$("browserDom").onchange = async () => {
+  const checkbox = $("browserDom");
+  checkbox.disabled = true;
+  try {
+    prefs.browserDom = await anydive.invoke("browserDom", checkbox.checked);
+  } catch (error) {
+    checkbox.checked = prefs.browserDom === true;
+    warning(message(error));
+  } finally {
+    checkbox.disabled = false;
   }
 };
 $("interfaceLanguage").onchange = async () => {

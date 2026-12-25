@@ -1,10 +1,10 @@
 // Harness bus for AnyDive's sensor → decision → action pipelines.
 //
 // Components publish typed events instead of calling each other directly.
-// Every utterance creates a new intent with a monotonically increasing
+// Every admitted intent gets a monotonically increasing
 // revision; delayed async results carry that revision and are discarded when
-// a newer intent supersedes them. Lanes express scheduling priority so
-// interrupts and fast paths never wait behind background work.
+// a newer intent supersedes them. Lanes label scheduling priority; they are
+// not yet a global preemptive queue. Subscribers must bound/cancel their work.
 const LANES = Object.freeze({
   P0: 0, // interrupt, cancel, stop
   P1: 1, // local fast paths and pre-selected commits
