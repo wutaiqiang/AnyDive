@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; media-src 'self' blob: mediastream:; style-src 'self' 'unsafe-inline'"
+      content="default-src 'self'; img-src 'self' data:; media-src 'self' blob: mediastream:; style-src 'self' 'unsafe-inline'"
     />
     <title>AnyDive</title>
     <link rel="stylesheet" href="style.css" />
@@ -27,7 +27,14 @@
         title="Expand AnyDive"
         aria-label="Expand AnyDive"
       >
-        A
+        <img
+          src="../assets/icon.svg"
+          width="30"
+          height="30"
+          alt=""
+          aria-hidden="true"
+          draggable="false"
+        />
       </button>
       <form id="command">
         <img
@@ -128,6 +135,7 @@
             <circle cx="13" cy="7" r="2.5" />
             <circle cx="9" cy="17" r="2.5" />
           </svg>
+          <span id="gearLabel" hidden>Settings</span>
         </button>
         <button id="stop" type="button" hidden title="Stop" aria-label="Stop">
           <svg viewBox="0 0 24 24">
@@ -140,6 +148,17 @@
               fill="currentColor"
             />
           </svg>
+        </button>
+        <button
+          id="quit"
+          type="button"
+          title="Quit AnyDive · End calls, listening and tasks"
+          aria-label="Quit AnyDive"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3v9M6.3 5.8a8 8 0 1 0 11.4 0" />
+          </svg>
+          <span>Quit</span>
         </button>
         <button id="go" title="Start voice" aria-label="Start voice">
           <svg class="mic" viewBox="0 0 24 24">
@@ -298,6 +317,16 @@
           <video id="cameraVideo" muted playsinline autoplay></video>
           <div id="callStageEmpty">Camera off</div>
           <div id="callArt" hidden aria-hidden="true"></div>
+          <div id="callLocation" hidden aria-live="polite">
+            <svg
+              id="callLocationImage"
+              preserveAspectRatio="xMidYMid meet"
+              aria-label="Located object in sampled camera frame"
+            ></svg>
+            <small id="callLocationLabel"
+              >Location snapshot · Not live tracking</small
+            >
+          </div>
           <div id="callStageTools">
             <button
               type="button"
@@ -413,10 +442,10 @@
           <button
             type="button"
             id="callCollapse"
-            title="Hide preview · Camera stays on"
-            aria-label="Hide preview · Camera stays on"
+            title="Collapse to orb · Call and camera stay on"
+            aria-label="Collapse to orb · Call and camera stay on"
           >
-            −
+            <b aria-hidden="true">−</b><span>Collapse</span>
           </button>
           <button type="button" id="callEnd" aria-label="End call">
             <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -946,58 +975,66 @@
             <button type="button" id="cameraPerm"></button>
           </div>
           <section id="speakerProfiles" hidden>
-            <label for="ownerNickname">Owner nickname</label>
-            <div class="profileEdit">
-              <input
-                id="ownerNickname"
-                maxlength="40"
-                autocomplete="off"
-              /><button type="button" id="ownerNicknameSave">
-                Save nickname
-              </button>
-            </div>
+            <fieldset id="ownerProfile" class="speakerGroup">
+              <legend>Owner</legend>
+              <label for="ownerNickname">Owner nickname</label>
+              <div class="profileEdit">
+                <input
+                  id="ownerNickname"
+                  maxlength="40"
+                  autocomplete="off"
+                /><button type="button" id="ownerNicknameSave">
+                  Save nickname
+                </button>
+              </div>
+              <div id="voiceprintRow" class="profileVoiceprint" hidden>
+                <p id="voiceprintStatus" role="status"></p>
+                <div class="permissionActions">
+                  <button type="button" id="voiceprintEnroll"></button>
+                  <button type="button" id="voiceprintReset" hidden>
+                    Remove voiceprint
+                  </button>
+                </div>
+              </div>
+              <p class="hint">Only the owner can control the computer.</p>
+            </fieldset>
+            <fieldset id="guestProfileGroup" class="speakerGroup">
+              <legend>Guests</legend>
+              <label class="row"
+                >Allow guests to chat in calls<input
+                  type="checkbox"
+                  id="allowGuestChat"
+              /></label>
+              <p class="hint">
+                Guests can chat only, not control the computer or interrupt the
+                owner.
+              </p>
+              <div id="guestProfiles"></div>
+              <details id="guestAdd" class="guestProfile">
+                <summary>Add guest</summary>
+                <label for="guestNickname">Guest nickname</label>
+                <input id="guestNickname" maxlength="40" autocomplete="off" />
+                <label class="row profileConsent"
+                  >The guest agrees to save their voiceprint on this Mac<input
+                    type="checkbox"
+                    id="guestConsent"
+                /></label>
+                <button type="button" id="guestEnroll">
+                  Record guest voiceprint
+                </button>
+                <p id="guestVoiceprintStatus" role="status"></p>
+              </details>
+            </fieldset>
             <p class="hint">
               Nicknames update during a call without restarting video or
               listening.
             </p>
-            <label class="row"
-              >Allow guests to chat in calls<input
-                type="checkbox"
-                id="allowGuestChat"
-            /></label>
-            <b>Guest voiceprints</b>
             <p class="hint">
-              Guests can chat only. They cannot control the computer, change
-              settings or interrupt the owner. Voiceprints and guest names are
-              encrypted locally; recordings are not saved.
+              Voiceprints and guest names are encrypted on this Mac. Recordings
+              are not saved.
             </p>
-            <div id="guestProfiles"></div>
-            <label for="guestNickname">Guest nickname</label>
-            <input id="guestNickname" maxlength="40" autocomplete="off" />
-            <label class="row"
-              >The guest agrees to save their voiceprint on this Mac<input
-                type="checkbox"
-                id="guestConsent"
-            /></label>
-            <button type="button" id="guestEnroll">
-              Record guest voiceprint
-            </button>
             <p id="speakerProfileStatus" role="status"></p>
           </section>
-          <div class="permission" id="voiceprintRow" hidden>
-            <div>
-              <b>Owner voiceprint</b>
-              <p>
-                Recognize only your voice when deciding whether to interrupt.
-                Enrolled audio stays on this computer.
-              </p>
-              <p id="voiceprintStatus" role="status"></p>
-            </div>
-            <div class="permissionActions">
-              <button type="button" id="voiceprintEnroll"></button>
-              <button type="button" id="voiceprintReset" hidden></button>
-            </div>
-          </div>
           <div id="macAccess" hidden>
             <button type="button" id="desktopPerm">
               Request desktop permissions
@@ -1105,6 +1142,18 @@
             </p>
           </div>
           <p id="appVersion"></p>
+          <div id="inkSettings">
+            <label for="inkDuration">Drawing visibility after completion</label>
+            <select id="inkDuration">
+              <option value="10">10 seconds</option>
+              <option value="30">30 seconds</option>
+              <option value="0">Keep until cleared</option>
+            </select>
+            <p>
+              Applies to new drawings. Say “clear drawings” to remove them at
+              any time.
+            </p>
+          </div>
           <details id="diagnosticsPanel" hidden>
             <summary>Internal test diagnostics</summary>
             <p>
@@ -1271,6 +1320,7 @@
     <script src="voice-playback.js"></script>
     <script src="festive-art.js"></script>
     <script src="window-drag.js"></script>
+    <script src="visual-hint.js"></script>
     <script src="bar.js"></script>
     <script src="game-ui.js"></script>
     <script src="gateway-url.js"></script>
@@ -1281,5 +1331,6 @@
     <script src="pilot/account-ui.js"></script>
     <script src="setup.js"></script>
     <script src="setup-guide.js"></script>
+    <script src="tooltips.js"></script>
   </body>
 </html>

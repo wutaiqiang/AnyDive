@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld("anydive", {
         "art",
         "ink",
         "inkPlay",
+        "inkFade",
         "gameScene",
       ].includes(name)
     )
@@ -40,6 +41,7 @@ contextBridge.exposeInMainWorld("anydive", {
         "barDrag",
         "orbHitTest",
         "stop",
+        "quit",
         "hide",
         "result",
         "audio",

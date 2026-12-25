@@ -24,15 +24,16 @@ test("screen annotation parsing is explicit; unknown targets never become guesse
     "圈出微信图标",
     "画个圆然后点击付款",
     "可以画圆吗",
-    "画猫",
+    "画独角兽",
   ])
     assert.equal(command(input), null, input);
 });
-function fixture() {
+function fixture(options = {}) {
   let display = { id: 1, bounds, scaleFactor: 2 };
   const created = [],
     reports = [];
   const ink = new ScreenInkWindow({
+    ...options,
     display: () => display,
     report: (...r) => reports.push(r),
     createWindow: () => {
@@ -186,6 +187,152 @@ test("stroke art commands are explicit and preserve letter case", () => {
   ])
     assert.equal(command(text), null, text);
 });
+test("natural lettering, fixed placement and named clear commands stay local without guessing prose", () => {
+  assert.deepEqual(command("OK 写一个Merry Christmas在圣诞树的上面"), {
+    action: "art",
+    kind: "letters",
+    text: "Merry Christmas",
+    position: "above-tree",
+  });
+  assert.equal(command("补充写英文字母 AbCd 吧").text, "AbCd");
+  assert.equal(command("在屏幕左上角写字母 ABC").position, "top-left");
+  assert.equal(command("在右边画太阳").position, "right");
+  assert.deepEqual(command("写英文字母"), { action: "ask", kind: "letters" });
+  assert.deepEqual(command("清除屏幕上的圣诞树"), {
+    action: "clear",
+    kind: "tree",
+  });
+  assert.deepEqual(command("让圣诞树消退"), { action: "clear", kind: "tree" });
+  for (const s of [
+    "清楚圣诞树的历史",
+    "不要清除圣诞树",
+    "清除圣诞树然后点击链接",
+    "写邮件给 John",
+    "画在某个人脸上",
+    "让圣诞树",
+  ])
+    assert.equal(command(s), null, s);
+});
+test("all built-in sketches and the full upper/lower alphabet are bounded numeric paths on portrait and wide screens", () => {
+  const { artwork } = require("../app/ink-art");
+  const { artKinds } = require("../app/screen-ink");
+  for (const b of [
+    bounds,
+    { width: 900, height: 1600 },
+    { width: 3440, height: 1440 },
+  ]) {
+    for (const kind of artKinds) {
+      const requests =
+        kind === "letters"
+          ? [
+              "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+              "abcdefghijklmnopqrstuvwxyz",
+              "0123456789 .,!?+-",
+            ].map((text) => ({ kind, text }))
+          : [{ kind }];
+      for (const request of requests) {
+        const strokes = artwork(request, b).map((s, i) => ({
+          ...s,
+          id: i + 1,
+        }));
+        assert(
+          validScene({ ...b, revision: 1, strokes }),
+          JSON.stringify(request),
+        );
+      }
+    }
+  }
+});
+test("completed tree can be cleared by name without erasing supplemental letters or accepting a stale ACK", () => {
+  const f = fixture();
+  f.ink.apply(command("画圣诞树"), 1);
+  const w = f.created[0];
+  w.webContents.emit("did-finish-load");
+  f.ack(w);
+  f.finish(w);
+  f.ink.apply(command("OK 写一个Merry Christmas在圣诞树的上面"), 2);
+  const ys = (kind) =>
+    f.ink.strokes
+      .filter((s) => s.artKind === kind)
+      .flatMap((s) =>
+        s.path.flatMap((c) => c.slice(2).filter((_, i) => i % 2 === 0)),
+      );
+  assert(Math.max(...ys("letters")) < Math.min(...ys("tree")));
+  f.ack(w);
+  f.finish(w);
+  const old = f.ink.revision;
+  f.ink.apply(command("清除屏幕上的圣诞树"), 3);
+  assert(
+    f.ink.strokes.length > 0 &&
+      f.ink.strokes.every((s) => s.artKind === "letters"),
+  );
+  assert.equal(f.ack(w, old), false);
+  f.ink.apply(command("清除画画"), 4);
+  assert.equal(f.ink.strokes.length, 0);
+  assert.equal(w.visible, false);
+  assert.throws(
+    () => f.ink.apply(command("写一个Hello在圣诞树的上面"), 5),
+    /first/,
+  );
+  f.ink.close();
+});
+test("expiry begins only at completion, fades one group and cannot clear a later drawing", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture({ lifetime: () => 10000 });
+  f.ink.apply(command("画圣诞树"), 1);
+  const w = f.created[0];
+  w.webContents.emit("did-finish-load");
+  f.ack(w);
+  t.mock.timers.tick(5000);
+  assert(f.ink.strokes.length);
+  f.finish(w);
+  t.mock.timers.tick(6000);
+  f.ink.apply(command("写字母 AbC"), 2);
+  f.ack(w);
+  f.finish(w);
+  t.mock.timers.tick(4000);
+  assert.equal(w.sent.at(-1)[0], "inkFade");
+  t.mock.timers.tick(450);
+  assert(
+    f.ink.strokes.length && f.ink.strokes.every((s) => s.artKind === "letters"),
+  );
+  f.ink.apply(command("清除画画"), 3);
+  f.ink.apply(command("画太阳"), 4);
+  f.ack(w);
+  f.finish(w);
+  t.mock.timers.tick(6000);
+  assert(f.ink.strokes.every((s) => s.artKind === "sun"));
+  f.ink.close();
+  t.mock.timers.tick(30000);
+  assert.equal(w.visible, false);
+});
+test("expiration never restarts a newer in-flight drawing and keep mode schedules no cleanup", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture({ lifetime: () => 10000 });
+  f.ink.apply(command("画太阳"), 1);
+  const w = f.created[0];
+  w.webContents.emit("did-finish-load");
+  f.ack(w);
+  f.finish(w);
+  t.mock.timers.tick(9900);
+  f.ink.lifetime = () => 0;
+  f.ink.apply(command("写字母 ABC"), 2);
+  f.ack(w);
+  const revision = f.ink.revision;
+  t.mock.timers.tick(200);
+  assert.equal(f.ink.revision, revision);
+  assert.equal(
+    w.sent.some((s) => s[0] === "inkFade"),
+    false,
+  );
+  f.finish(w);
+  t.mock.timers.tick(450);
+  t.mock.timers.tick(30000);
+  assert(
+    f.ink.strokes.length && f.ink.strokes.every((s) => s.artKind === "letters"),
+  );
+  f.ink.close();
+});
 test("paths are numeric bounded pen strokes, never SVG/HTML or unbounded commands", () => {
   const good = {
     id: 1,
@@ -268,6 +415,27 @@ test("tree and all Latin letter cases generate valid paths at different aspect r
     /supports/,
   );
 });
+test("Christmas tree emphasizes red decorations, green branches and a white-trimmed Santa cap", () => {
+  const { artwork } = require("../app/ink-art");
+  const strokes = artwork({ kind: "tree" }, { width: 1000, height: 1000 });
+  assert.equal(strokes.length, 29);
+  assert(strokes.every((s) => ["red", "green", "white"].includes(s.color)));
+  assert(
+    strokes.filter((s) => s.color === "red").length >
+      strokes.filter((s) => s.color === "green").length,
+  );
+  const top = strokes.filter((s) =>
+    s.path.every((c) => c.slice(1).every((n, i) => i % 2 === 0 || n < 280)),
+  );
+  assert.equal(top.length, 7, "cap outline, four hatches, brim and pom-pom");
+  assert(top.some((s) => s.color === "red" && s.path.at(-1)[0] === "Z"));
+  assert(top.some((s) => s.color === "white" && s.path.at(-1)[0] === "Z"));
+  assert(
+    top.every((s) => !s.effect),
+    "cap stays stable; only ornaments twinkle",
+  );
+  assert.equal(strokes.filter((s) => s.effect === "twinkle").length, 8);
+});
 test("stroke timelines are sequential, finite and bounded", () => {
   const { timeline } = require("../app/screen-ink");
   const rows = timeline([
@@ -337,7 +505,7 @@ test("undo removes a whole completed illustration and stop does not fast-forward
   w.webContents.emit("did-finish-load");
   f.ack(w);
   f.finish(w);
-  assert.equal(f.ink.strokes.length, 26);
+  assert.equal(f.ink.strokes.length, 29);
   f.ink.apply({ action: "undo" }, 2);
   assert.equal(f.ink.strokes.length, 0);
   assert.equal(w.visible, false);

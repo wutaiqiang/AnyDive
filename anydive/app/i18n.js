@@ -460,6 +460,39 @@ const korean = {
 };
 
 const simplifiedChinese = {
+  Enabled: "已开启",
+  Disabled: "已关闭",
+  "Live screen · On": "实时看屏 · 开",
+  "Live screen · Off": "实时看屏 · 关",
+  "Live screen is on · Click to turn off":
+    "实时看屏已开启，点击关闭（只有主人可请求操作）",
+  "Live screen is off · Click to turn on":
+    "实时看屏已关闭，点击开启（只有主人可请求操作）",
+  "The target area changed. Please ask again; no box was drawn.":
+    "目标区域已经变化，这次未画框，请重新定位。",
+  "Where should I look?": "要定位桌面屏幕，还是摄像头画面？",
+  "Desktop screen": "桌面屏幕",
+  "Camera image": "摄像头画面",
+  "Location snapshot · Not live tracking": "定位采样画面 · 非实时跟踪",
+  "I couldn't locate that confidently. No box was drawn.":
+    "没有可靠定位到目标，未画框。请描述得更具体些。",
+  "Location failed. No box was drawn.":
+    "这次定位失败，未画框。请检查模型或画面权限后重试。",
+  Collapse: "收起",
+  "Collapse to orb · Call and camera stay on":
+    "收起为悬浮球（通话和相机继续工作，点击球展开）",
+  "Drawing visibility after completion": "画完后的保留时间",
+  "10 seconds": "10 秒",
+  "30 seconds": "30 秒",
+  "Keep until cleared": "保留直到清除",
+  "Applies to new drawings. Say “clear drawings” to remove them at any time.":
+    "对新绘画生效。随时说“清除画画”可立即移除。",
+  "Which English letters should I draw? Type up to 32 characters, keeping the desired case.":
+    "要写哪些英文字母？请输入内容，保留大小写，最多 32 个字符。",
+  "Draw a Christmas tree first, then add lettering above it.":
+    "请先画一棵圣诞树，再在上方补写字母。",
+  "Not enough space above the drawing.":
+    "图案上方空间不足，请先清除后重新排版。",
   "Live screen": "实时看屏",
   "Voice input": "语音输入",
   "Expand AnyDive": "展开 AnyDive",
@@ -481,6 +514,13 @@ const simplifiedChinese = {
     "看屏幕（只有主人可请求操作）",
 
   "Owner nickname": "主人昵称",
+  Guests: "来宾",
+  "Add guest": "添加来宾",
+  "Only the owner can control the computer.": "只有主人可以控制电脑。",
+  "Guests can chat only, not control the computer or interrupt the owner.":
+    "来宾只能聊天，不能控制电脑或打断主人。",
+  "Voiceprints and guest names are encrypted on this Mac. Recordings are not saved.":
+    "声纹和来宾昵称仅加密保存在本机，不保存录音。",
   "Guest nickname": "来宾昵称",
   "Guest voiceprints": "来宾声纹",
   "Save nickname": "保存昵称",
@@ -1371,6 +1411,12 @@ const simplifiedChinese = {
   "Spoken replies on": "已开启语音回复",
   "Spoken replies off": "已关闭语音回复",
   "Owner voiceprint": "主人声纹",
+  "Remove voiceprint": "删除声纹",
+  Quit: "退出",
+  "Quit AnyDive · End calls, listening and tasks":
+    "退出 AnyDive · 结束通话、监听和任务",
+  "This voice was not verified as the owner, so no drawing was changed. Use text input, or re-record the owner voiceprint in Settings.":
+    "这次声音未确认是主人，未修改画面。可用上方文字输入，或在设置中重新录入主人声纹。",
   "Recognize only your voice when deciding whether to interrupt. Enrolled audio stays on this computer.":
     "判断是否打断时只识别你的声音。已录入的音频仅保存在本机。",
   "Record voiceprint": "录入声纹",

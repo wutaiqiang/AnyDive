@@ -1,5 +1,6 @@
 // Original center-line lettering, not text outlines or a downloaded font.
 // Each array is one pen-down stroke. Only numeric M/L/Q/C paths leave here.
+const { template } = require("./ink-templates");
 const L = (...points) =>
   points.reduce(
     (a, _, i) =>
@@ -288,8 +289,8 @@ function ring(x, y, r) {
 }
 function tree() {
   const strokes = [];
-  const add = (path, color = "green", width = 4) =>
-    strokes.push({ path, color, width });
+  const add = (path, color = "green", width = 4, effect) =>
+    strokes.push({ path, color, width, ...(effect && { effect }) });
   add(
     P(
       ["M", 458, 790],
@@ -297,7 +298,7 @@ function tree() {
       ["Q", 500, 929, 542, 911],
       ["L", 542, 790],
     ),
-    "yellow",
+    "red",
     5,
   );
   add(
@@ -340,41 +341,64 @@ function tree() {
     );
   add(
     P(["M", 396, 322], ["Q", 444, 354, 500, 328], ["Q", 556, 300, 603, 330]),
-    "yellow",
-    3,
+    "red",
+    6,
   );
   add(
     P(["M", 325, 489], ["Q", 409, 535, 500, 492], ["Q", 586, 450, 672, 502]),
-    "yellow",
-    3,
+    "red",
+    6,
   );
   add(
     P(["M", 218, 752], ["Q", 350, 811, 500, 758], ["Q", 650, 704, 782, 772]),
-    "yellow",
-    3,
+    "red",
+    6,
   );
   for (const [x, y, r, color] of [
     [477, 295, 12, "red"],
-    [539, 315, 11, "blue"],
-    [392, 467, 15, "blue"],
+    [539, 315, 11, "red"],
+    [392, 467, 15, "red"],
     [518, 445, 14, "red"],
-    [597, 486, 13, "yellow"],
+    [597, 486, 13, "white"],
     [338, 700, 17, "red"],
-    [473, 728, 15, "blue"],
+    [473, 728, 15, "red"],
     [652, 718, 17, "red"],
   ])
-    add(ring(x, y, r), color, 4);
-  const star = [];
-  for (let i = 0; i < 10; i++) {
-    const a = -Math.PI / 2 + (i * Math.PI) / 5,
-      r = i % 2 ? 29 : 67;
-    star.push([i ? "L" : "M", 500 + Math.cos(a) * r, 120 + Math.sin(a) * r]);
-  }
-  star.push(["Z"]);
-  add(star, "yellow", 4);
-  add(L(500, 29, 500, 11), "yellow", 3);
-  add(L(410, 91, 391, 83), "yellow", 3);
-  add(L(590, 91, 609, 83), "yellow", 3);
+    add(ring(x, y, r), color, 5, "twinkle");
+  // A red Santa cap, with a folded tip, white brim and pom-pom. Hatching is
+  // drawn stroke-by-stroke too: no image, filled SVG or separate animation.
+  add(
+    P(
+      ["M", 442, 145],
+      ["C", 456, 105, 463, 30, 511, 30],
+      ["C", 554, 26, 592, 55, 600, 94],
+      ["L", 581, 106],
+      ["Q", 568, 70, 540, 76],
+      ["L", 550, 145],
+      ["Z"],
+    ),
+    "red",
+    6,
+  );
+  for (const [x, y, cx, cy, ex, ey] of [
+    [455, 130, 470, 80, 501, 50],
+    [470, 134, 488, 80, 518, 46],
+    [490, 135, 507, 85, 536, 55],
+    [513, 135, 528, 96, 542, 76],
+  ])
+    add(P(["M", x, y], ["Q", cx, cy, ex, ey]), "red", 6);
+  add(
+    P(
+      ["M", 434, 147],
+      ["Q", 500, 137, 564, 147],
+      ["L", 564, 175],
+      ["Q", 500, 184, 434, 175],
+      ["Z"],
+    ),
+    "white",
+    7,
+  );
+  add(ring(602, 112, 18), "white", 7);
   add(P(["M", 241, 938], ["Q", 500, 965, 759, 938]), "white", 3);
   return { width: 1000, height: 1000, strokes };
 }
@@ -441,15 +465,23 @@ function artwork(request, bounds) {
                 },
               ],
             }
-          : null;
+          : template(request.kind);
   if (!drawing) throw Error("Unsupported screen annotation.");
+  const region = request.region || {
+    x: bounds.width * 0.14,
+    y: bounds.height * 0.12,
+    width: bounds.width * 0.72,
+    height: bounds.height * 0.76,
+  };
   const scale = Math.min(
-    (bounds.width * 0.72) / drawing.width,
-    (bounds.height * (request.kind === "letters" ? 0.48 : 0.76)) /
-      drawing.height,
+    region.width / drawing.width,
+    Math.min(
+      region.height,
+      bounds.height * (request.kind === "letters" ? 0.48 : 0.76),
+    ) / drawing.height,
   );
-  const left = (bounds.width - drawing.width * scale) / 2,
-    top = (bounds.height - drawing.height * scale) / 2;
+  const left = region.x + (region.width - drawing.width * scale) / 2,
+    top = region.y + (region.height - drawing.height * scale) / 2;
   return drawing.strokes.map((s) => {
     let length = 0,
       last;
@@ -460,6 +492,8 @@ function artwork(request, bounds) {
       }
     return {
       shape: "path",
+      artKind: request.kind,
+      ...(s.effect && { effect: s.effect }),
       color: s.color,
       width: s.width,
       durationMs: Math.max(

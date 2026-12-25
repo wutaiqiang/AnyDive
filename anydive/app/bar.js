@@ -242,8 +242,13 @@ function showCall() {
   button.setAttribute("aria-label", button.title);
   document.documentElement.classList.toggle("inCall", callOn);
   panel.dataset.callWidth = callOn ? String(callWidth) : "";
+  $("gearLabel").hidden = !callOn;
+  $("gearLabel").textContent = tr("Settings");
+  $("callCollapse").querySelector("span").textContent = tr("Collapse");
+  $("callCollapse").title = tr("Collapse to orb · Call and camera stay on");
+  $("callCollapse").setAttribute("aria-label", $("callCollapse").title);
   // Move, do not duplicate: one preference and handler for each control.
-  for (const id of ["replyAudio", "modeBadge", "gear"]) {
+  for (const id of ["replyAudio", "modeBadge", "gear", "quit"]) {
     const button = $(id),
       container = callOn ? $("callControls") : $("command");
     if (button.parentElement !== container)
@@ -273,6 +278,7 @@ function showCall() {
   $("callStage").classList.toggle("voice", callOn && voice);
   $("callStage").classList.toggle("hasArt", callOn && !!callArt);
   $("callStage").classList.toggle("assist", callOn && callAssist);
+  if (!callOn || !cameraOn) showLocationHint(null);
   updateCallArtButton();
   renderCallGesture();
   renderCallParticipants();
@@ -291,12 +297,16 @@ function showCall() {
   othersButton.title = tr(callOthers ? "Only my voice" : "Allow other voices");
   othersButton.setAttribute("aria-label", othersButton.title);
   const assistButton = $("callAssist");
-  assistButton.querySelector("span").textContent = tr("Live screen");
+  const assistLabel = assistButton.querySelector("span");
+  assistLabel.replaceChildren(document.createTextNode(tr("Live screen")));
+  const assistState = document.createElement("small");
+  assistState.textContent = tr(callAssist ? "Enabled" : "Disabled");
+  assistLabel.append(assistState);
   assistButton.setAttribute("aria-pressed", String(callAssist));
   assistButton.title = tr(
     callAssist
-      ? "Turn screen sharing off"
-      : "Share screen · Only the owner can request actions",
+      ? "Live screen is on · Click to turn off"
+      : "Live screen is off · Click to turn on",
   );
   assistButton.setAttribute("aria-label", assistButton.title);
   const statusText = $("callStatusText");
@@ -772,6 +782,55 @@ function setImmersive(value, notify = true) {
   $("immersiveOrb").hidden = !immersive;
   resizeBar();
 }
+let locationHintTimer = 0,
+  locationHintRevision = -1;
+function showLocationHint(value) {
+  clearTimeout(locationHintTimer);
+  const container = $("callLocation"),
+    svg = $("callLocationImage");
+  container.hidden = true;
+  svg.replaceChildren();
+  if (
+    !value ||
+    !callOn ||
+    !cameraOn ||
+    !Number.isSafeInteger(value.revision) ||
+    value.revision < locationHintRevision ||
+    !Number.isInteger(value.width) ||
+    value.width <= 0 ||
+    value.width > 32768 ||
+    !Number.isInteger(value.height) ||
+    value.height <= 0 ||
+    value.height > 32768 ||
+    !window.AnyDiveVisualHint.validBox(value.box) ||
+    typeof value.image !== "string" ||
+    value.image.length > 8 * 1024 * 1024 ||
+    !/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(value.image)
+  )
+    return;
+  locationHintRevision = value.revision;
+  svg.setAttribute("viewBox", `0 0 ${value.width} ${value.height}`);
+  const image = document.createElementNS("http://www.w3.org/2000/svg", "image");
+  image.setAttribute("href", value.image);
+  image.setAttribute("width", value.width);
+  image.setAttribute("height", value.height);
+  const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+  for (const [i, key] of ["x", "y", "width", "height"].entries())
+    rect.setAttribute(
+      key,
+      (value.box[i] / 1000) * (i % 2 ? value.height : value.width),
+    );
+  rect.setAttribute("stroke", "#ffd43b");
+  rect.setAttribute("stroke-width", "3");
+  rect.setAttribute("vector-effect", "non-scaling-stroke");
+  rect.setAttribute("fill", "none");
+  svg.append(image, rect);
+  $("callLocationLabel").textContent = tr(
+    "Location snapshot · Not live tracking",
+  );
+  container.hidden = false;
+  locationHintTimer = setTimeout(() => showLocationHint(null), 5000);
+}
 WindowDrag.bind(
   $("immersiveOrb"),
   (phase) => anydive.send("barDrag", phase),
@@ -816,13 +875,16 @@ function refresh() {
     vision.hidden = callOn || !prefs?.visionProvider;
     vision.disabled = busy;
     vision.setAttribute("aria-pressed", String(!!prefs?.visionEnabled));
-    vision.textContent = tr("Live screen");
+    vision.textContent = tr(
+      prefs?.visionEnabled ? "Live screen · On" : "Live screen · Off",
+    );
     vision.title = tr(
       prefs?.visionEnabled
-        ? "Turn off screen sharing"
-        : "Share the main display with {provider}?",
+        ? "Live screen is on · Click to turn off"
+        : "Live screen is off · Click to turn on",
       { provider: prefs?.visionProvider },
     );
+    vision.setAttribute("aria-label", vision.title);
   }
   $("go").disabled = (textOnly || callOn) && !text;
   $("go").classList.toggle("text", text || textOnly || callOn);
@@ -1009,6 +1071,7 @@ $("vision").onclick = async () => {
   }
 };
 $("stop").onclick = () => anydive.send("stop");
+$("quit").onclick = () => anydive.send("quit");
 document.onkeydown = (e) => {
   if (e.isComposing) return;
   if (e.key === "Escape") {
@@ -1078,6 +1141,9 @@ async function media(kind, arg) {
 }
 anydive.on("ui", async (name, data) => {
   switch (name) {
+    case "locationHint":
+      showLocationHint(data);
+      return;
     case "call":
       await applyCall(data);
       break;

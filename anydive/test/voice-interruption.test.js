@@ -7,7 +7,8 @@ const { EventEmitter } = require("node:events");
 const { createRequire } = require("node:module");
 const { setImmediate: tick } = require("node:timers/promises");
 
-function desktop(t, { probability = 0.9 } = {}) {
+function desktop(t, { probability = 0.9, locate } = {}) {
+  let quitCount = 0;
   const handlers = new Map();
   const ipcMain = new EventEmitter();
   ipcMain.handle = (name, handler) => handlers.set(name, handler);
@@ -17,12 +18,15 @@ function desktop(t, { probability = 0.9 } = {}) {
   const mainPath = require.resolve("../app/main");
   const mainRequire = createRequire(mainPath);
   const stubs = {
+    ...(locate && { "./locate-object": { locateObject: locate } }),
     "node:fs": { ...fs, writeFileSync() {} },
     electron: {
       ipcMain,
       app: {
         requestSingleInstanceLock: () => false,
-        quit() {},
+        quit() {
+          quitCount++;
+        },
         on() {},
         isPackaged: false,
         getPath: () => "/tmp",
@@ -70,13 +74,23 @@ function desktop(t, { probability = 0.9 } = {}) {
     },
     "./screen-ink-window": {
       ScreenInkWindow: class {
+        strokes = [];
         apply(request) {
           calls.push(["ink", request]);
+          if (request.action === "clear")
+            this.strokes = request.kind
+              ? this.strokes.filter((s) => s.artKind !== request.kind)
+              : [];
+          else if (request.action === "art")
+            this.strokes.push({ artKind: request.kind });
         }
         cancelPending() {
           calls.push(["ink-cancel"]);
         }
-        clear() {}
+        clear() {
+          calls.push(["ink-clear"]);
+          this.strokes = [];
+        }
         close() {}
       },
     },
@@ -145,16 +159,17 @@ function desktop(t, { probability = 0.9 } = {}) {
       setBusy(value) { busy = value; },
       setGame(value) { gameMode = value; },
       setPreview(value) { config.dryRun = value; },
-      callDrawingState(enable = false) {
-        if (enable) { callMode = true; cameraOn = true; callAssist = true; }
+      callDrawingState(enable = false, assist = true) {
+        if (enable) { callMode = true; cameraOn = true; callAssist = assist; }
         return { callMode, cameraOn, callAssist };
       },
       setEarlyVoice(value) { config.earlyVoice = value; },
       drawSurface(surface, active = true) {
         callMode = active;
+        festive = null;
         showFestive("tree", surface);
         clearTimeout(clearFestiveTimer);
-        return festive?.surface;
+        return festive?.surface || (screenInk?.strokes.length ? "screen" : undefined);
       },
       async submittedScope(speaker, assist = false) {
         callMode = true; callAssist = assist; allowOthers = true;
@@ -167,6 +182,16 @@ function desktop(t, { probability = 0.9 } = {}) {
       question(value) { return questions.ask(value); },
       cancelQuestion() { questions.cancel(); },
       pendingQuestion() { return questions.pending; },
+      inkState() { return screenInk?.strokes || []; },
+      locationSetup() {
+        callMode = true; cameraOn = true; callAssist = false; sessionKey = "fixture-only";
+        cameraCaptureInstance = { fence() {}, setEnabled() {}, clear() {}, stop() {}, display: {bounds:{width:640,height:480}}, frame: async () => ({ images:["data:image/jpeg;base64,AA=="], meta:{frameTime:1} }) };
+      },
+      clearHint() { clearLocationHint(); },
+      installMarks(record) {
+        overlay = { isDestroyed:()=>false, isVisible:()=>true, getBounds:()=>({x:0,y:0,width:1000,height:1000}), setBounds(){}, showInactive(){}, hide(){record(["mark-hidden"]);}, webContents:{send:(...v)=>record(["mark-ipc",...v])} };
+      },
+      markBox() { mark({action:"box",x:100,y:100,w:100,h:100}); },
       stubSystemVoices(say) {
         narrator.availableVoices = async () => [{ name: "Tingting", locale: "zh-CN" }, { name: "Samantha", locale: "en-US" }];
         narrator.say = async (text, rate, options) => say({ text, rate, options });
@@ -314,6 +339,7 @@ function desktop(t, { probability = 0.9 } = {}) {
     },
   );
   return {
+    quitCount: () => quitCount,
     handlers,
     ipcMain,
     calls,
@@ -1271,6 +1297,63 @@ test("owner tree and vector letters go to the display-only stroke player, never 
   await f.harness.submit("停止画画");
   assert.equal(f.calls.at(-1)[1].action, "stop");
 });
+test("only the bar's main frame can request the normal application quit lifecycle", (t) => {
+  const f = desktop(t);
+  const before = f.quitCount();
+  f.ipcMain.emit("quit", { sender: {}, senderFrame: {} });
+  f.ipcMain.emit("quit", { ...f.harness.sender(), senderFrame: {} });
+  assert.equal(f.quitCount(), before);
+  f.ipcMain.emit("quit", f.harness.sender());
+  assert.equal(f.quitCount(), before + 1);
+});
+test("a voiceprint mismatch explains owner-only drawing without a misleading model reply or implicit promotion", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const before = JSON.stringify(f.harness.callDrawingState(true, false));
+  f.harness.setOthers(true);
+  f.harness.setOwner({
+    known: true,
+    owner: false,
+    score: 0.231,
+    reason: "mismatch",
+  });
+  await f.harness.callbacks().final("屏幕上画个圣诞树", {});
+  await tick();
+  assert(
+    !f.calls.some((c) => Array.isArray(c) && ["ink", "ask"].includes(c[0])),
+  );
+  assert(
+    f.ui.some(
+      (r) => r[1] === "status" && /not verified as the owner/.test(r[2]),
+    ),
+  );
+  assert.equal(JSON.stringify(f.harness.callDrawingState()), before);
+  await f.harness.submit("屏幕上画个圣诞树");
+  assert.equal(
+    f.calls.filter((c) => Array.isArray(c) && c[0] === "ink").length,
+    1,
+  );
+  assert.equal(JSON.stringify(f.harness.callDrawingState()), before);
+});
+test("verified owner draws in a pure camera conversation without enabling screen assist", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const before = JSON.stringify(f.harness.callDrawingState(true, false));
+  f.harness.setOwner({
+    known: true,
+    owner: true,
+    score: 0.437,
+    reason: "matched",
+  });
+  await f.harness.callbacks().final("屏幕上画个圣诞树", {});
+  await tick();
+  assert.equal(
+    f.calls.filter((c) => Array.isArray(c) && c[0] === "ink").length,
+    1,
+  );
+  assert(!f.calls.some((c) => Array.isArray(c) && c[0] === "ask"));
+  assert.equal(JSON.stringify(f.harness.callDrawingState()), before);
+});
 
 test("desktop stroke drawing coexists with camera and screen-assist call state without moving it into the video", async (t) => {
   const f = desktop(t);
@@ -1286,4 +1369,130 @@ test("desktop stroke drawing coexists with camera and screen-assist call state w
   assert(!f.ui.some((row) => row[1] === "festive" && row[2]));
   await f.harness.submit("清除画画");
   assert.equal(JSON.stringify(f.harness.callDrawingState()), before);
+});
+test("drawing clear and natural supplemental English take the same local route in video plus screen mode", async (t) => {
+  const f = desktop(t);
+  f.harness.callDrawingState(true);
+  await f.harness.submit("画个圣诞树");
+  await f.harness.submit("OK 写一个Merry Christmas在圣诞树的上面");
+  await f.harness.submit("清除屏幕上的圣诞树");
+  assert.equal(f.harness.inkState().length, 1);
+  assert.equal(f.harness.inkState()[0].artKind, "letters");
+  await f.harness.submit("清除画画");
+  assert.equal(f.harness.inkState().length, 0);
+  assert(!f.calls.some((c) => Array.isArray(c) && c[0] === "ask"));
+});
+test("explicit call decoration clearing does not delete completed desktop ink", async (t) => {
+  const f = desktop(t);
+  f.harness.callDrawingState(true);
+  await f.harness.submit("画圣诞树");
+  await f.harness.submit("在通话里画爱心");
+  await f.harness.submit("清除通话里的爱心");
+  assert(!f.calls.some((c) => Array.isArray(c) && c[0] === "ask"));
+  assert.equal(f.harness.inkState().length, 1);
+  await f.harness.submit("清除圣诞树", {}, { id: "guest", role: "guest" });
+  assert.equal(f.harness.inkState().length, 1);
+});
+test("location hints use a camera snapshot, are read-only, and clear on the next owner turn", async (t) => {
+  const f = desktop(t, { locate: async () => ({ box: [100, 200, 80, 60] }) });
+  f.harness.locationSetup();
+  await f.harness.submit("视频里的杯子在哪儿");
+  await tick();
+  const hint = f.ui.find((r) => r[1] === "locationHint" && r[2]);
+  assert(hint);
+  assert.equal(hint[2].ttl, 5000);
+  assert.equal(hint[2].width, 640);
+  assert(!f.calls.some((c) => Array.isArray(c) && c[0] === "ask"));
+  await f.harness.submit("写字母 ABC");
+  assert.equal(f.ui.filter((r) => r[1] === "locationHint").at(-1)[2], null);
+});
+test("the logged polite lamp request uses the camera marker lane, never a chat denial", async (t) => {
+  let target;
+  const f = desktop(t, {
+    locate: async (_route, _image, text) => {
+      target = text;
+      return { box: [380, 190, 600, 70] };
+    },
+  });
+  f.harness.locationSetup();
+  await f.harness.submit("你能框出 那个吊灯的位置");
+  await tick();
+  assert.equal(target, "那个吊灯");
+  assert(f.ui.some((r) => r[1] === "locationHint" && r[2]?.ttl === 5000));
+  assert(!f.calls.some((c) => Array.isArray(c) && c[0] === "ask"));
+  assert.equal(f.harness.callDrawingState().callAssist, false);
+});
+test("cancelled localization cannot show a late box after a newer turn", async (t) => {
+  let finish;
+  const f = desktop(t, {
+    locate: () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  });
+  f.harness.locationSetup();
+  await f.harness.submit("视频里的杯子在哪儿");
+  await tick();
+  assert(finish);
+  await f.harness.submit("写字母 ABC");
+  finish({ box: [10, 20, 50, 60] });
+  await tick();
+  assert(!f.ui.some((r) => r[1] === "locationHint" && r[2]));
+});
+test("camera hint expires at five seconds without ending capture", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = desktop(t, { locate: async () => ({ box: [100, 200, 80, 60] }) });
+  f.harness.locationSetup();
+  await f.harness.submit("摄像头里杯子在哪");
+  await tick();
+  assert(f.ui.some((r) => r[1] === "locationHint" && r[2]));
+  t.mock.timers.tick(4999);
+  assert(f.ui.filter((r) => r[1] === "locationHint").at(-1)[2]);
+  t.mock.timers.tick(1);
+  assert.equal(f.ui.filter((r) => r[1] === "locationHint").at(-1)[2], null);
+  assert.equal(f.harness.callDrawingState().cameraOn, true);
+});
+test("desktop marker lasts three seconds and an older timer cannot erase a replacement", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = desktop(t);
+  f.harness.installMarks((row) => f.calls.push(row));
+  f.harness.markBox();
+  t.mock.timers.tick(2000);
+  f.harness.markBox();
+  const cleared = () =>
+    f.calls.some(
+      (c) => Array.isArray(c) && c[0] === "mark-ipc" && c[1] === "clear",
+    );
+  t.mock.timers.tick(2999);
+  assert.equal(cleared(), false);
+  t.mock.timers.tick(1);
+  assert.equal(cleared(), true);
+});
+test("camera mode switch invalidates an in-flight marker without giving a guest control", async (t) => {
+  let finish;
+  const f = desktop(t, {
+    locate: () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  });
+  f.harness.locationSetup();
+  await f.harness.submit("视频里的杯子在哪");
+  await tick();
+  await f.harness.submit("清除画画", {}, { id: "guest", role: "guest" });
+  assert(!f.calls.some((c) => Array.isArray(c) && c[0] === "ink"));
+  await f.harness.changeCall({ camera: false });
+  finish({ box: [100, 200, 80, 60] });
+  await tick();
+  assert(!f.ui.some((r) => r[1] === "locationHint" && r[2]));
+});
+test("unspecified lettering asks for content once, then preserves case without the model", async (t) => {
+  const f = desktop(t);
+  await f.harness.submit("写英文字母");
+  assert(f.harness.pendingQuestion());
+  f.ipcMain.emit("command", f.harness.sender(), "AbCd");
+  await tick();
+  const ink = f.calls.filter((c) => Array.isArray(c) && c[0] === "ink");
+  assert.equal(ink.at(-1)[1].text, "AbCd");
+  assert(!f.calls.some((c) => Array.isArray(c) && c[0] === "ask"));
 });

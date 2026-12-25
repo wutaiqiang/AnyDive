@@ -394,7 +394,7 @@ function artCommand(text, context = {}) {
       )
       .trim();
   const placement =
-    /(?:在)?\s*(?:整个)?(?:屏幕|通话界面|通话画面|电话里|电话中|视频画面|视频里|视频中|画面里|画面中)(?:上|里|中)?|(?:on|in)\s+(?:the\s+)?(?:full\s+)?(?:screen|call|video)(?:\s+screen)?/giu;
+    /(?:在)?\s*(?:整个)?(?:屏幕|通话界面|通话画面|通话里|通话中|电话里|电话中|视频画面|视频里|视频中|画面里|画面中)(?:上|里|中)?|(?:on|in)\s+(?:the\s+)?(?:full\s+)?(?:screen|call|video)(?:\s+screen)?/giu;
   const withoutPlacement = body
     .replace(placement, " ")
     .replace(/\s+/g, " ")

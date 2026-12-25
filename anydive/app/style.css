@@ -134,6 +134,17 @@ summary:hover {
   display: grid;
   place-items: center;
 }
+#command #quit {
+  display: flex;
+  width: auto;
+  gap: 3px;
+  padding: 4px 6px;
+  border-radius: 9px;
+  font-size: 12px;
+}
+#quit:hover {
+  color: light-dark(#a82c37, #ffabb4);
+}
 svg {
   width: 20px;
   height: 20px;
@@ -294,6 +305,28 @@ i:last-child {
   background: #000;
   transform: scaleX(-1);
   transition: filter 280ms ease;
+}
+#callLocation {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background: #101928;
+}
+#callLocationImage {
+  width: 100%;
+  height: 100%;
+  transform: scaleX(-1);
+}
+#callLocationLabel {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: #101928dd;
+  color: white;
+  font-size: 11px;
 }
 #callStage.live #cameraVideo {
   animation: callStageIn 300ms ease-out;
@@ -592,6 +625,18 @@ i:last-child {
   background: light-dark(#fff4dc, #3c2e16);
   color: light-dark(#b45309, #fbbf24);
   animation: none;
+}
+#callControls #callAssist svg {
+  display: none;
+}
+#callControls #callAssist > span {
+  display: grid;
+  line-height: 1.15;
+  gap: 2px;
+}
+#callControls #callAssist small {
+  font-size: 10px;
+  font-weight: 600;
 }
 #command #callButton[aria-pressed="true"] {
   background: light-dark(#e6efff, #233856);
@@ -1688,6 +1733,64 @@ details[open] .historyMeta b:after {
   padding: 12px 0;
   border-bottom: 1px solid var(--line);
 }
+.speakerGroup {
+  min-width: 0;
+  scroll-margin-top: 38px;
+  margin: 0 0 10px;
+  padding: 4px 10px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.speakerGroup legend {
+  padding: 0 5px;
+  color: var(--ink);
+  font-weight: 600;
+}
+.speakerGroup label {
+  margin: 6px 0;
+}
+.speakerGroup input[type="checkbox"] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--blue);
+}
+.speakerGroup button {
+  color: var(--blue);
+  background: var(--line);
+  font-size: 12px;
+  padding: 5px 8px;
+}
+.profileVoiceprint,
+.speakerGroup .permissionActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.profileVoiceprint {
+  justify-content: space-between;
+}
+.guestProfile {
+  border-top: 1px solid var(--line);
+}
+.guestProfile summary {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.guestProfile summary small {
+  margin-left: 8px;
+  color: var(--muted);
+}
+.guestProfile[open] {
+  padding-bottom: 6px;
+}
+.speakerGroup .profileConsent {
+  font-size: 12px;
+  font-weight: normal;
+  color: var(--muted);
+}
 .profileEdit {
   display: flex;
   flex-wrap: wrap;
@@ -1701,7 +1804,6 @@ details[open] .historyMeta b:after {
 }
 #speakerProfiles .hint {
   font-size: 12px;
-  opacity: 0.8;
 }
 
 html.inCall
@@ -1819,7 +1921,7 @@ html.immersive main {
   border: 0;
   background: transparent;
   box-shadow: none;
-  overflow: hidden;
+  overflow: visible;
 }
 html.immersive main > :not(#immersiveOrb) {
   display: none !important;
@@ -1829,11 +1931,47 @@ html.immersive main > :not(#immersiveOrb) {
   height: 40px;
   border-radius: 50%;
   color: var(--ink);
-  background: light-dark(#ffffff66, #18243888);
+  background: light-dark(#f5f8fff2, #17243bf2);
   backdrop-filter: blur(10px);
-  border: 1px solid #8296bf66;
+  border: 1px solid #99baff;
   -webkit-app-region: no-drag;
-  padding: 8px;
+  padding: 4px;
+  display: grid;
+  place-items: center;
+  cursor: grab;
+  box-shadow:
+    0 0 6px #477aff88,
+    0 2px 4px #08163155;
+}
+#immersiveOrb img {
+  display: block;
+  pointer-events: none;
+  user-select: none;
+  border-radius: 8px;
+}
+html.immersive #immersiveOrb {
+  animation: orbGlow 2.8s ease-in-out infinite alternate;
+}
+@keyframes orbGlow {
+  from {
+    box-shadow:
+      0 0 4px #477aff66,
+      0 2px 4px #08163155;
+  }
+  to {
+    box-shadow:
+      0 0 10px #6a9bffbb,
+      0 2px 4px #08163155;
+  }
+}
+#immersiveOrb:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  html.immersive #immersiveOrb {
+    animation: none;
+  }
 }
 
 /* A permanent grip, outside the settings form and pinned in the sole
@@ -1875,6 +2013,26 @@ html.immersive main:has(#settings[hidden]) {
   --panel-top: 12px;
   --panel-bottom: 12px;
   margin: 12px;
+  overflow: visible;
+}
+html.immersive main[data-call-width] {
+  overflow: visible;
+}
+#anydiveTooltip {
+  position: fixed;
+  z-index: 10000;
+  max-width: min(280px, calc(100vw - 8px));
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: #162339f5;
+  color: #fff;
+  border: 1px solid #9dbdff88;
+  box-shadow: 0 2px 8px #0005;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  pointer-events: none;
 }
 
 html:not(.mac) #windowHandle {

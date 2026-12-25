@@ -25,6 +25,48 @@ function fixture(t, options = {}) {
   });
 }
 const unpack = (d) => JSON.parse(gunzipSync(d.bundle()).toString());
+test("drawing lifecycle survives sanitization without storing paths or lettering", (t) => {
+  const d = fixture(t);
+  for (const state of [
+    "started",
+    "ready",
+    "completed",
+    "removed",
+    "cancelled",
+    "failed",
+  ])
+    d.record("ink", {
+      state,
+      action: "art",
+      shape: "letters",
+      surface: "screen",
+      inkRevision: 8,
+      count: 26,
+      text: "PRIVATE LETTERS",
+      paths: "PRIVATE PATHS",
+    });
+  const report = JSON.parse(gunzipSync(sanitizeBundle(d.bundle())));
+  assert.equal(report.records.length, 6);
+  assert(
+    report.records.every(
+      (r) => r.inkRevision === 8 && r.count === 26 && r.shape === "letters",
+    ),
+  );
+  assert.doesNotMatch(JSON.stringify(report), /PRIVATE/);
+});
+test("identity routing survives sanitization without recording speaker names or embeddings", (t) => {
+  const d = fixture(t);
+  d.record("voice-final", {
+    role: "guest",
+    speaker: "PRIVATE NAME",
+    embedding: [1, 2],
+  });
+  d.record("ink", { state: "rejected", reason: "owner-only", role: "guest" });
+  const report = JSON.parse(gunzipSync(sanitizeBundle(d.bundle())));
+  assert(report.records.every((r) => r.role === "guest"));
+  assert.equal(report.records[1].reason, "owner-only");
+  assert.doesNotMatch(JSON.stringify(report), /PRIVATE|embedding/);
+});
 
 test("structured model and speech decisions survive both sanitizer passes without vendor messages", (t) => {
   const d = fixture(t);

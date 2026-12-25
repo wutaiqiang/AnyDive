@@ -537,6 +537,9 @@ function inkController() {
       bar && !bar.isDestroyed()
         ? screen.getDisplayMatching(bar.getBounds())
         : primary(),
+    lifetime: () =>
+      require("./screen-ink").retentionSeconds(config.inkDuration) * 1000,
+    diagnose: (value) => diagnose("ink", value),
     report: (result, token) => {
       if (token && !harness.isCurrent(token)) return;
       status(
@@ -554,6 +557,234 @@ function inkController() {
       );
     },
   }));
+}
+function applyScreenInk(request) {
+  try {
+    if (request.action === "ask") {
+      void promptLetters(request).catch(() =>
+        status(tr("Screen annotation could not be displayed.")),
+      );
+      return true;
+    }
+    inkController().apply(request, harness.current?.revision);
+    // Legacy decoration and stroke history have separate ownership. Never
+    // clear the stroke layer as a side effect of clearing the old card.
+    if (festive?.surface === "screen") clearFestive({ immediate: true });
+    diagnose("ink", {
+      state: "planned",
+      action: request.action,
+      shape: request.kind || request.shape,
+      surface: "screen",
+      textLength: request.text?.length || 0,
+    });
+    return true;
+  } catch (error) {
+    diagnose("ink", {
+      state: "failed",
+      action: request.action,
+      surface: "screen",
+      ...require("./diagnostics").errorFields(error),
+    });
+    status(tr(error.message));
+    return false;
+  }
+}
+async function promptLetters(request) {
+  const token = harness.current?.revision;
+  const reply = await askArtQuestion(
+    tr(
+      "Which English letters should I draw? Type up to 32 characters, keeping the desired case.",
+    ),
+  );
+  if (reply === null || !harness.isCurrent(token)) return;
+  const explicit = inkCommand(reply);
+  const letters =
+    explicit?.action === "art" && explicit.kind === "letters"
+      ? explicit
+      : /^[A-Za-z0-9 .,!?+\-]{1,32}$/.test(reply.trim())
+        ? { action: "art", kind: "letters", text: reply.trim() }
+        : null;
+  if (!letters) {
+    status(
+      tr("Stroke lettering supports A–Z, a–z and digits, up to 32 characters."),
+    );
+    return;
+  }
+  applyScreenInk({ ...request, ...letters });
+}
+function clearDrawing(surface = "auto") {
+  if (surface !== "call") applyScreenInk({ action: "clear" });
+  if (surface === "auto" || festive?.surface === surface)
+    clearFestive({ immediate: true });
+}
+let locationHint = null;
+function clearLocationHint() {
+  if (!locationHint) return;
+  locationHint.controller.abort();
+  clearTimeout(locationHint.timer);
+  locationHint = null;
+  ui("locationHint", null);
+  mark({ action: "clear" });
+}
+async function locateHint(request) {
+  clearLocationHint();
+  const job = {
+    controller: new AbortController(),
+    revision: harness.current?.revision,
+    visual: callVisualEpoch,
+    display: displayRevision,
+  };
+  locationHint = job;
+  let capture;
+  const current = () =>
+    locationHint === job &&
+    !job.controller.signal.aborted &&
+    harness.isCurrent(job.revision) &&
+    job.visual === callVisualEpoch &&
+    job.display === displayRevision;
+  try {
+    let source = request.source;
+    if (!source && callMode && callAssist && cameraOn) {
+      const reply = await askArtQuestion(tr("Where should I look?"), [
+        tr("Desktop screen"),
+        tr("Camera image"),
+      ]);
+      if (!current()) return;
+      source = /^(?:桌面屏幕|屏幕|桌面|Desktop screen)$/iu.test(reply || "")
+        ? "screen"
+        : /^(?:摄像头画面|摄像头|视频|Camera image)$/iu.test(reply || "")
+          ? "camera"
+          : null;
+      if (!source) {
+        clearLocationHint();
+        return;
+      }
+    }
+    source ||= callMode && cameraOn && !callAssist ? "camera" : "screen";
+    const route = captionRoute();
+    if (!route) throw Error("Choose a vision model before locating an object.");
+    const signal = AbortSignal.any([
+      job.controller.signal,
+      harness.signal(),
+      AbortSignal.timeout(4000),
+    ]);
+    let image, bounds, frameTime;
+    if (source === "camera") {
+      if (!callMode || !cameraOn)
+        throw Error("Turn on the camera before locating a video object.");
+      const camera = cameraCapture();
+      camera.fence();
+      const frame = await camera.frame(null, signal);
+      image = frame.images[0];
+      bounds = { ...camera.display.bounds };
+      frameTime = frame.meta.frameTime;
+    } else {
+      if (mac && permissionState().screen !== "ready")
+        throw Error("Allow screen recording for AnyDive in System Settings.");
+      if (scoped())
+        throw Error(
+          "Locate objects from the desktop view, outside a scoped task.",
+        );
+      capture = new Capture({ screen, capturer: desktopCapturer, api: null });
+      const display =
+        bar && !bar.isDestroyed()
+          ? screen.getDisplayMatching(bar.getBounds())
+          : primary();
+      const index = capture.displays().findIndex((d) => d.id === display.id);
+      if (index < 0) throw Error("Display not available.");
+      capture.select(index + 1);
+      capture.fence();
+      job.screenKey = JSON.stringify([
+        display.id,
+        display.bounds,
+        display.scaleFactor,
+      ]);
+      const frame = await capture.frame(null, signal);
+      image = frame.images[0];
+      bounds = { ...capture.display.bounds };
+      frameTime = frame.meta.frameTime;
+    }
+    if (!current() || !image) return;
+    const result = await require("./locate-object").locateObject(
+      route,
+      image,
+      request.target,
+      { signal },
+    );
+    if (!current() || signal.aborted) return;
+    if (source === "screen") {
+      const d =
+        bar && !bar.isDestroyed()
+          ? screen.getDisplayMatching(bar.getBounds())
+          : primary();
+      if (job.screenKey !== JSON.stringify([d.id, d.bounds, d.scaleFactor])) {
+        clearLocationHint();
+        return;
+      }
+    }
+    if (!result) {
+      clearLocationHint();
+      status(tr("I couldn't locate that confidently. No box was drawn."));
+      return;
+    }
+    if (source === "screen") {
+      capture.fence();
+      const fresh = await capture.frame(null, signal);
+      if (!current() || signal.aborted) return;
+      if (
+        !require("./locate-object").sameTarget(
+          nativeImage,
+          image,
+          fresh.images[0],
+          result.box,
+        )
+      ) {
+        clearLocationHint();
+        status(
+          tr("The target area changed. Please ask again; no box was drawn."),
+        );
+        return;
+      }
+    }
+    const ttl = source === "camera" ? 5000 : 3000;
+    if (source === "camera") {
+      // A box belongs to the sampled image, not a later live video frame.
+      // The camera keeps capturing; this labelled snapshot expires in 5 s.
+      ui("locationHint", {
+        revision: job.revision,
+        image,
+        width: bounds.width,
+        height: bounds.height,
+        box: result.box,
+        frameTime,
+        ttl,
+      });
+    } else {
+      const [x, y, w, h] = result.box;
+      mark({ action: "box", x, y, w, h }, bounds, ttl);
+    }
+    diagnose("location-hint", {
+      state: "shown",
+      surface: source === "camera" ? "call" : "screen",
+      durationMs: ttl,
+    });
+    job.timer = setTimeout(() => {
+      if (locationHint === job) clearLocationHint();
+    }, ttl);
+    job.timer.unref?.();
+  } catch (error) {
+    if (current()) {
+      clearLocationHint();
+      diagnose("location-hint", {
+        state: "failed",
+        ...require("./diagnostics").errorFields(error),
+      });
+      status(tr("Location failed. No box was drawn."));
+    }
+  } finally {
+    capture?.stop();
+    if (locationHint === job && !job.timer) clearLocationHint();
+  }
 }
 ipcMain.on("inkRendered", (event, value) => screenInk?.accept(event, value));
 ipcMain.on("inkFinished", (event, value) => screenInk?.finish(event, value));
@@ -1549,13 +1780,9 @@ const callArtState = () =>
     ? { shape: festive.shape, ...(festive.text && { text: festive.text }) }
     : null;
 const overlayArtActive = () =>
-  !!festive &&
-  !festive.ink &&
-  festive.surface === "screen" &&
-  !overlay?.isDestroyed?.();
+  !!festive && festive.surface === "screen" && !overlay?.isDestroyed?.();
 function clearFestive({ immediate = false } = {}) {
   const hadOverlay = overlayArtActive();
-  if (festive?.ink) screenInk?.clear();
   clearTimeout(clearFestiveTimer);
   clearFestiveTimer = null;
   clearTimeout(artFadeTimer);
@@ -1595,36 +1822,21 @@ function showFestive(shape, surface = "auto", text = "") {
     (shape !== "text" || /^[A-Za-z0-9 .,!?+\-]+$/.test(content));
   if (ink) {
     // Validate the replacement before removing old decorative state.
-    try {
-      inkController().apply(
-        {
-          action: "art",
-          kind: shape === "text" ? "letters" : shape,
-          text: content,
-        },
-        harness.current?.revision,
-      );
-    } catch (error) {
-      status(tr(error.message));
+    if (
+      !applyScreenInk({
+        action: "art",
+        kind: shape === "text" ? "letters" : shape,
+        text: content,
+      })
+    )
       return false;
-    }
+    return true;
   }
   clearTimeout(clearFestiveTimer);
   clearTimeout(artFadeTimer);
   clearFestiveTimer = null;
   artFadeTimer = null;
   festive = { shape, surface: resolved, ...(content && { text: content }) };
-  if (ink) {
-    // Screen trees/hearts and Latin lettering share the path player. The
-    // explicit call card and existing non-Latin name card remain separate.
-    festive.ink = true;
-    if (hadOverlay && overlay && !overlay.isDestroyed()) {
-      overlay.webContents.send("art", null);
-      if (!overlayMarks && !captionOverlayVisible) overlay.hide();
-    }
-    ui("festive", null);
-    return true;
-  }
   if (resolved === "screen") {
     ui("festive", null);
     if (overlay && !overlay.isDestroyed()) {
@@ -3230,6 +3442,7 @@ function settings() {
     ),
     voicePlanMode: voicePlanMode(),
     browserDom: config.browserDom === true,
+    inkDuration: require("./screen-ink").retentionSeconds(config.inkDuration),
     speed: config.speed || "",
     shortcut,
     autoListen:
@@ -3338,6 +3551,7 @@ async function setCall(next = {}) {
       (wantsCamera !== cameraOn ||
         (typeof next.assist === "boolean" && next.assist !== callAssist)));
   if (visualChanged) {
+    clearLocationHint();
     callVisualEpoch++;
     live?.pilot?.invalidateVisualContext?.();
     if (live?.pilot?.run) live.interrupt();
@@ -3501,7 +3715,7 @@ ipcMain.handle("art", (event, next = {}) => {
   checkBarSender(event);
   const shape = next?.shape;
   if (shape === null || shape === "" || shape === "clear") {
-    clearFestive();
+    clearDrawing(next?.surface || "auto");
   } else if (!showFestive(shape, next?.surface, next?.text)) {
     throw Error("Unsupported drawing.");
   }
@@ -3912,6 +4126,7 @@ function watchEscape() {
     });
 }
 function cancel() {
+  clearLocationHint();
   questions.cancel();
   cancelBargeIn();
   cancelReplyStream();
@@ -4293,9 +4508,14 @@ function captionOverlay(value) {
   overlay.showInactive();
   overlay.webContents.send("subtitle", value);
 }
-function mark(s, bounds = scope?.target?.bounds || primary().bounds) {
+function mark(
+  s,
+  bounds = scope?.target?.bounds || primary().bounds,
+  ttl = 3000,
+) {
   if (!overlay || overlay.isDestroyed()) return;
   if (s.action === "clear") {
+    clearTimeout(clearMarks);
     overlayMarks = false;
     overlay.webContents.send("clear");
     if (!captionOverlayVisible && !overlayArtActive()) overlay.hide();
@@ -4321,7 +4541,7 @@ function mark(s, bounds = scope?.target?.bounds || primary().bounds) {
       overlay.webContents.send("clear");
       if (!captionOverlayVisible && !overlayArtActive()) overlay.hide();
     }
-  }, 7000);
+  }, ttl);
 }
 function spotlightFrontmost() {
   try {
@@ -5966,6 +6186,9 @@ ipcMain.handle("save", (event, prefs) => {
     typeof prefs.speakReplies === "boolean"
       ? prefs.speakReplies
       : config.speakReplies === true;
+  next.inkDuration = require("./screen-ink").retentionSeconds(
+    prefs.inkDuration ?? config.inkDuration,
+  );
   delete next.qwen;
   next.appleSpeech = !!(
     mac &&
@@ -6329,6 +6552,17 @@ ipcMain.on("stop", (event, reason) => {
   stop("", reason === "settings");
 });
 ipcMain.on("hide", hideBar);
+ipcMain.on("quit", (event) => {
+  if (
+    !bar ||
+    bar.isDestroyed() ||
+    event?.sender !== bar.webContents ||
+    event?.senderFrame !== bar.webContents.mainFrame
+  )
+    return;
+  // Use the same bounded history flush and cleanup as the tray Quit command.
+  app.quit();
+});
 ipcMain.on("audio", (event, bytes) => {
   if (
     activeGame() &&
@@ -7151,9 +7385,14 @@ async function submit(input, voiceMetrics, speaker) {
   // Guest admission never grants controls, settings changes or preemption.
   if (
     guest &&
-    (!othersAllowed() || busy || questions.pending || speechTurn.speaking)
+    (!othersAllowed() ||
+      busy ||
+      locationHint ||
+      questions.pending ||
+      speechTurn.speaking)
   )
     return;
+  if (!guest) clearLocationHint();
   if (turnStopCommand(input)) {
     if (!guest) interruptCurrentTurn();
     return;
@@ -7256,7 +7495,28 @@ async function submit(input, voiceMetrics, speaker) {
       return;
     }
   }
-  const ink = !guest && inkCommand(input);
+  const ink = inkCommand(input);
+  const art =
+    !ink &&
+    artCommand(input, { active: !!festive || !!screenInk?.strokes?.length });
+  const locating = !ink && !art && require("./visual-hint").command(input);
+  if (guest && (ink || art || locating)) {
+    // A chat-admitted voice is not an owner. Explain the actual boundary,
+    // rather than letting the model claim that drawing is unavailable in calls.
+    diagnose(locating ? "location-hint" : "ink", {
+      state: "rejected",
+      reason: "owner-only",
+      role: "guest",
+      ...(ink || art ? { action: (ink || art).action } : {}),
+      surface: "screen",
+    });
+    status(
+      tr(
+        "This voice was not verified as the owner, so no drawing was changed. Use text input, or re-record the owner voiceprint in Settings.",
+      ),
+    );
+    return;
+  }
   if (!guest && !ink) screenInk?.cancelPending();
   harness.intent(input, {
     source: voiceMetrics ? "voice" : "text",
@@ -7267,19 +7527,11 @@ async function submit(input, voiceMetrics, speaker) {
       }) || "desktop",
   });
   if (ink) {
-    try {
-      if (ink.action === "clear") clearFestive({ immediate: true });
-      else if (festive?.ink) festive = null;
-      else if (festive?.surface === "screen") clearFestive({ immediate: true });
-      inkController().apply(ink, harness.current?.revision);
-    } catch (error) {
-      status(tr(error.message));
-    }
+    applyScreenInk(ink);
     return;
   }
-  const art = !guest && artCommand(input, { active: !!festive });
   if (art) {
-    if (art.action === "clear") clearFestive();
+    if (art.action === "clear") clearDrawing(art.surface);
     else if (art.action === "ask")
       void promptNameArt(art.surface, {
         charByChar: art.mode === "char-by-char",
@@ -7294,6 +7546,13 @@ async function submit(input, voiceMetrics, speaker) {
       surface: art.surface || "auto",
       call: callMode,
     });
+    return;
+  }
+  if (locating) {
+    live?.interrupt();
+    cancelReplyStream();
+    speechTurn.stop();
+    void locateHint(locating);
     return;
   }
   const spoken = !guest && speechCommand(input);
@@ -8010,6 +8269,7 @@ else
     });
     const refreshDisplay = () => {
       closeGame("display-changed");
+      clearLocationHint();
       if (bar.isDestroyed()) return;
       displayRevision++;
       screenInk?.clear();

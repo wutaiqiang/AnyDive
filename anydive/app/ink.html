@@ -37,6 +37,37 @@
         stroke-width: 1.5;
         visibility: hidden;
       }
+      .twinkle[data-complete="true"] {
+        animation: twinkle 2.4s ease-in-out infinite alternate;
+      }
+      .twinkle:nth-child(odd) {
+        animation-delay: -1.2s;
+      }
+      @keyframes twinkle {
+        from {
+          stroke-opacity: 0.58;
+        }
+        to {
+          stroke-opacity: 1;
+        }
+      }
+      .fading {
+        animation: fadeInk 450ms ease-out both !important;
+      }
+      @keyframes fadeInk {
+        to {
+          opacity: 0;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .twinkle {
+          animation: none !important;
+        }
+        .fading {
+          animation: none !important;
+          opacity: 0;
+        }
+      }
     </style>
   </head>
   <body>

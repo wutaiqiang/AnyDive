@@ -41,6 +41,41 @@
     绿: "green",
     白: "white",
   };
+  const artNames = Object.freeze({
+    圣诞树: "tree",
+    "christmas tree": "tree",
+    "xmas tree": "tree",
+    爱心: "heart",
+    heart: "heart",
+    太阳: "sun",
+    sun: "sun",
+    月亮: "moon",
+    moon: "moon",
+    云朵: "cloud",
+    cloud: "cloud",
+    星星: "star",
+    五角星: "star",
+    star: "star",
+    小花: "flower",
+    花朵: "flower",
+    flower: "flower",
+    房子: "house",
+    小房子: "house",
+    house: "house",
+    小猫: "cat",
+    猫: "cat",
+    cat: "cat",
+    小鱼: "fish",
+    fish: "fish",
+    蝴蝶: "butterfly",
+    butterfly: "butterfly",
+    笑脸: "smile",
+    smile: "smile",
+  });
+  const artKinds = [...new Set(Object.values(artNames)), "letters"];
+  const artPattern = Object.keys(artNames).join("|");
+  const retentionSeconds = (value) =>
+    [0, 10, 30].includes(value) ? value : 10;
   const shapes = {
     圆圈: "circle",
     圆: "circle",
@@ -69,8 +104,27 @@
       .trim()
       .replace(/[。.!！]+$/u, "")
       .trim()
-      .replace(/^(?:(?:请你?|帮我|给我|再)\s*){1,3}/u, "")
+      .replace(/^(?:OK|好的?|好嘞)[，,\s]+/iu, "")
+      .replace(/^(?:(?:请你?|帮我|给我|再|补充)\s*){1,3}/u, "")
       .replace(/^please\s+/iu, "");
+    const clearArt = new RegExp(
+      `^(?:清除|清空|擦掉|擦除|去掉|移除)(?:(?:当前)?(?:屏幕|桌面)(?:上的|上|的)?)?(${artPattern}|英文字母|字母|文字)(?:一下|吧)?$`,
+      "iu",
+    ).exec(text);
+    const fadeArt = new RegExp(
+      `^(?:让)?(${artPattern}|英文字母|字母|文字)(?:消失|消退)$`,
+      "iu",
+    ).exec(text);
+    const englishClear =
+      /^(?:clear|erase|remove) (?:the )?(christmas tree|xmas tree|heart|sun|moon|cloud|star|flower|house|cat|fish|butterfly|smile|letters|text)$/iu.exec(
+        text,
+      );
+    const target = clearArt?.[1] || fadeArt?.[1] || englishClear?.[1];
+    if (target)
+      return {
+        action: "clear",
+        kind: artNames[target.toLowerCase()] || "letters",
+      };
     if (/^(?:停止(?:画画|绘制|绘画)|停画|stop drawing)$/iu.test(text))
       return { action: "stop" };
     if (
@@ -93,27 +147,52 @@
       return { action: "undo" };
     // The explicit call surface keeps its existing decorative card. Screen
     // paths are a separate, click-through surface, never an app-input tool.
-    let body = text
-      .replace(/^(?:在(?:当前)?(?:屏幕|桌面)(?:上|的)?\s*)/u, "")
+    const location = new RegExp(
+      `^在(?:(?:当前)?(?:屏幕|桌面)(?:上|的)?)?(${placePattern})\\s*`,
+      "u",
+    ).exec(text);
+    let position = location ? places[location[1]] : undefined;
+    let body = (location ? text.slice(location[0].length) : text)
+      .replace(/^(?:(?:在)?(?:当前)?(?:屏幕|桌面)(?:上|的)?\s*)/u, "")
       .replace(
         /\s*(?:在(?:当前)?(?:屏幕|桌面)上|on (?:the )?(?:screen|desktop))$/iu,
         "",
       )
       .replace(/^(?:一笔一笔地?|逐笔|慢慢地?)\s*/u, "");
     const art =
-      /^(?:画|画出|绘制)(?:一笔一笔地?|逐笔)?(?:一棵|一个|一颗|棵|个)?(?:漂亮的|好看的)?(圣诞树|爱心)(?:吧)?$/u.exec(
-        body,
-      ) ||
-      /^(?:draw|sketch) (?:a |an )?(christmas tree|xmas tree|heart)$/iu.exec(
+      new RegExp(
+        `^(?:画|画出|绘制)(?:一笔一笔地?|逐笔)?(?:一棵|一个|一颗|一只|一朵|棵|个)?(?:漂亮的|好看的)?(${artPattern})(?:吧)?$`,
+        "u",
+      ).exec(body) ||
+      new RegExp(`^(?:draw|sketch) (?:a |an )?(${artPattern})$`, "iu").exec(
         body,
       );
     if (art)
       return {
         action: "art",
-        kind: /爱心|heart/iu.test(art[1]) ? "heart" : "tree",
+        kind: artNames[art[1].toLowerCase()],
+        ...(position && { position }),
       };
+    const aboveTree =
+      /(?:在圣诞树(?:的)?(?:上面|上方)|above (?:the )?(?:christmas |xmas )?tree)$/iu;
+    if (aboveTree.test(body)) {
+      position = "above-tree";
+      body = body.replace(aboveTree, "").trim();
+    }
+    const top = /^(?:在(?:(?:当前)?(?:屏幕|桌面)(?:的)?)?(?:上方|顶部)\s*)/u;
+    if (top.test(body)) {
+      position = "top";
+      body = body.replace(top, "");
+    }
+    if (
+      /^(?:写|画|书写|绘制)(?:几个|一些|一个)?(?:英文字母|字母|英文|单词|文字|数字)(?:吧)?$|^(?:write|draw) (?:letters|text)$/iu.test(
+        body,
+      )
+    )
+      return { action: "ask", kind: "letters", ...(position && { position }) };
+    body = body.replace(/(?:一下|吧)$/u, "").trim();
     const letters =
-      /^(?:画|画出|写|书写|绘制)(?:一笔一笔地?|逐笔)?(?:出)?\s*(?:字母|英文|单词|文字|数字)\s*[:：]?\s*[“"']?([A-Za-z0-9 .,!?+\-]{1,32})[”"']?$/u.exec(
+      /^(?:画|画出|写|书写|绘制)(?:一笔一笔地?|逐笔)?(?:出)?(?:几个|一些|一个)?\s*(?:英文字母|字母|英文|单词|文字|数字)?\s*[:：]?\s*[“"']?([A-Za-z0-9 .,!?+\-]{1,32})[”"']?$/u.exec(
         body,
       ) ||
       /^(?:draw|write) (?:letters? |text |word )?["']([A-Za-z0-9 .,!?+\-]{1,32})["']$/iu.exec(
@@ -123,7 +202,12 @@
         body,
       );
     if (letters?.[1].trim())
-      return { action: "art", kind: "letters", text: letters[1].trim() };
+      return {
+        action: "art",
+        kind: "letters",
+        text: letters[1].trim(),
+        ...(position && { position }),
+      };
     const match = draw.exec(text);
     if (match) {
       if (match[1] && match[5]) return null;
@@ -195,7 +279,9 @@
       (s.durationMs !== undefined &&
         (!Number.isInteger(s.durationMs) ||
           s.durationMs < 80 ||
-          s.durationMs > 900))
+          s.durationMs > 900)) ||
+      (s.artKind !== undefined && !artKinds.includes(s.artKind)) ||
+      (s.effect !== undefined && s.effect !== "twinkle")
     )
       return false;
     const coordinate = (n) => Number.isInteger(n) && n >= 0 && n <= 1000;
@@ -249,6 +335,10 @@
       value.strokes.length <= 256 &&
       new Set(value.strokes.map((s) => s?.id)).size === value.strokes.length &&
       value.strokes.every(validStroke) &&
+      (value.fading === undefined ||
+        (Array.isArray(value.fading) &&
+          value.fading.length <= 256 &&
+          value.fading.every((g) => Number.isSafeInteger(g) && g > 0))) &&
       value.strokes.reduce((sum, s) => sum + (s.path?.length || 1), 0) <=
         4096 &&
       (value.play === undefined ||
@@ -259,5 +349,16 @@
       (timeline(value.strokes, value.play).at(-1)?.end || 0) <= 30000
     );
   }
-  return { command, stroke, validScene, validStroke, timeline, colors };
+  return {
+    command,
+    stroke,
+    validScene,
+    validStroke,
+    timeline,
+    colors,
+    artNames,
+    artKinds,
+    retentionSeconds,
+    positions,
+  };
 });

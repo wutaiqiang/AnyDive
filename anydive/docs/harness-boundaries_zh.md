@@ -23,6 +23,8 @@
 
 - 已补绘画 ready/finished 两阶段回执、迟到/重复隔离、预算拒绝不破坏旧场景、创建/IPC/超时故障后的重建回归。
 - 已补默认关闭的 Chrome DOM 参考、单飞/截止/退避/撤权与上下文隔离回归；它不是浏览器动作后端，更不是网站私有 API 适配器。
-- 仍待：全局优先级调度、完全单一事实来源、通用副作用账本/补偿、frame-bound 视频 bounding box、Mac 完整 p50/p95 与错误率验收。
+- 仍待：全局优先级调度、完全单一事实来源、通用副作用账本/补偿、连续实时视频目标跟踪、Mac 完整 p50/p95 与错误率验收。
 
 代码/逐项状态见 [交付清单](requirements-implementation-status_zh.md)，实际放行见 [Mac 验收](mac-acceptance_zh.md)。
+
+- 绘画生命周期归 `ScreenInkWindow` 单独所有：按请求组清除、撤销和到期；旧装饰卡片不再持有笔画层状态。临时定位另一路，绑定 intent/source/display/mode；摄像头使用有标识的采样图＋框，不冒充连续追踪。

@@ -4,12 +4,19 @@ const { artwork } = require("./ink-art");
 // Display-only transactions, not desktop input. A renderer-ready ACK reveals
 // the window; a separate completion ACK proves the stroke sequence finished.
 class ScreenInkWindow {
-  constructor({ createWindow, display, report = () => {} }) {
-    Object.assign(this, { createWindow, display, report });
+  constructor({
+    createWindow,
+    display,
+    report = () => {},
+    lifetime = () => 0,
+    diagnose = () => {},
+  }) {
+    Object.assign(this, { createWindow, display, report, lifetime, diagnose });
     this.revision = 0;
     this.sequence = 0;
     this.groupSequence = 0;
     this.strokes = [];
+    this.expiries = new Map();
   }
   apply(request, token) {
     if (
@@ -19,8 +26,18 @@ class ScreenInkWindow {
     )
       throw Error("Unsupported screen annotation.");
     if (request.action === "clear") {
-      this.clear();
+      if (request.kind) {
+        this.cancelPending();
+        this.removeGroups(
+          new Set(
+            this.strokes
+              .filter((s) => s.artKind === request.kind)
+              .map((s) => s.group),
+          ),
+        );
+      } else this.clear();
       this.report("cleared", token);
+      this.event("completed", "clear");
       return;
     }
     if (request.action === "stop") {
@@ -49,7 +66,44 @@ class ScreenInkWindow {
     } else if (request.action === "draw") {
       additions = [stroke(request, this.sequence + 1, bounds)];
     } else if (request.action === "art") {
-      additions = artwork(request, bounds);
+      let region;
+      if (request.position === "above-tree") {
+        const tree = base.filter(
+          (s) => s.artKind === "tree" && !this.expiries.get(s.group)?.fading,
+        );
+        if (!tree.length)
+          throw Error(
+            "Draw a Christmas tree first, then add lettering above it.",
+          );
+        const top =
+          (Math.min(
+            ...tree.flatMap((s) =>
+              s.path.flatMap((c) => c.slice(2).filter((_, i) => i % 2 === 0)),
+            ),
+          ) /
+            1000) *
+          bounds.height;
+        if (top < 40) throw Error("Not enough space above the drawing.");
+        region = {
+          x: bounds.width * 0.1,
+          y: 4,
+          width: bounds.width * 0.8,
+          height: top - 12,
+        };
+      } else if (request.position) {
+        const { positions } = require("./screen-ink");
+        const point = positions[request.position];
+        if (!point) throw Error("Unsupported screen annotation.");
+        const width = bounds.width * 0.44,
+          height = bounds.height * 0.32;
+        region = {
+          x: (bounds.width * point[0]) / 1000 - width / 2,
+          y: (bounds.height * point[1]) / 1000 - height / 2,
+          width,
+          height,
+        };
+      }
+      additions = artwork({ ...request, region }, bounds);
     } else {
       if (
         !Array.isArray(request.strokes) ||
@@ -65,6 +119,8 @@ class ScreenInkWindow {
       color: s?.color,
       width: s?.width,
       durationMs: s?.durationMs,
+      ...(s?.artKind && { artKind: s.artKind }),
+      ...(s?.effect && { effect: s.effect }),
       ...(s?.shape === "path" ? { path: s.path } : { points: s?.points }),
       id: this.sequence + i + 1,
       group,
@@ -93,10 +149,13 @@ class ScreenInkWindow {
     }));
     this.pendingGroup = additions.length ? group : null;
     this.play = play;
+    this.pendingLifetime = Math.max(0, Math.min(30000, this.lifetime() || 0));
+    this.syncExpiries();
     this.revision++;
     this.token = token;
     this.acknowledged = -1;
     this.completed = -1;
+    this.event("started", request.action);
     clearTimeout(this.timer);
     if (!this.strokes.length) {
       this.publish();
@@ -137,6 +196,7 @@ class ScreenInkWindow {
     this.clear();
     if (window && !window.isDestroyed()) window.destroy();
     if (token !== undefined) this.report("failed", token);
+    this.event("failed");
   }
   deadline(ms) {
     clearTimeout(this.timer);
@@ -156,6 +216,9 @@ class ScreenInkWindow {
         height: this.bounds.height,
         strokes: this.strokes,
         play: this.play || [],
+        fading: [...this.expiries]
+          .filter(([, e]) => e.fading)
+          .map(([group]) => group),
       });
     } catch {
       this.fail();
@@ -194,6 +257,7 @@ class ScreenInkWindow {
       return false;
     }
     this.report("drawing", this.token);
+    this.event("ready");
     return true;
   }
   finish(event, value) {
@@ -204,11 +268,86 @@ class ScreenInkWindow {
     )
       return false;
     clearTimeout(this.timer);
+    const group = this.pendingGroup;
     this.completed = this.revision;
     this.pendingGroup = null;
     this.play = [];
     this.report("drawn", this.token);
+    this.event("completed");
+    if (group && this.pendingLifetime) {
+      const entry = {};
+      this.expiries.set(group, entry);
+      entry.timer = setTimeout(() => {
+        if (this.expiries.get(group) !== entry) return;
+        entry.due = true;
+        this.flushExpiries();
+      }, this.pendingLifetime);
+      entry.timer.unref?.();
+    }
+    this.flushExpiries();
     return true;
+  }
+  event(state, action) {
+    this.diagnose({
+      state,
+      ...(action && { action }),
+      count: this.strokes.length,
+      inkRevision: this.revision,
+      stage: "renderer",
+      surface: "screen",
+    });
+  }
+  syncExpiries() {
+    const groups = new Set(this.strokes.map((s) => s.group));
+    for (const [group, e] of this.expiries)
+      if (!groups.has(group)) {
+        clearTimeout(e.timer);
+        clearTimeout(e.fadeTimer);
+        this.expiries.delete(group);
+      }
+  }
+  removeGroups(groups) {
+    if (!groups.size) return;
+    this.strokes = this.strokes.filter((s) => !groups.has(s.group));
+    this.syncExpiries();
+    this.play = [];
+    this.revision++;
+    this.acknowledged = this.completed = this.revision;
+    this.publish();
+    if (!this.strokes.length && this.window && !this.window.isDestroyed())
+      this.window.hide();
+  }
+  flushExpiries() {
+    // Never restart another group's in-flight strokes to remove an older one.
+    if (this.pendingGroup) return;
+    const remove = new Set();
+    for (const [group, entry] of this.expiries) {
+      if (entry.finished) {
+        remove.add(group);
+        continue;
+      }
+      if (!entry.due || entry.fading) continue;
+      entry.fading = true;
+      try {
+        this.window?.webContents.send("inkFade", {
+          revision: this.revision,
+          groups: [group],
+        });
+      } catch {
+        this.fail();
+        return;
+      }
+      entry.fadeTimer = setTimeout(() => {
+        if (this.expiries.get(group) !== entry) return;
+        entry.finished = true;
+        this.flushExpiries();
+      }, 450);
+      entry.fadeTimer.unref?.();
+    }
+    if (remove.size) {
+      this.removeGroups(remove);
+      this.event("removed");
+    }
   }
   cancelPending() {
     if (!this.pendingGroup) return false;
@@ -221,6 +360,9 @@ class ScreenInkWindow {
     // No animated work survives this revision. Late ready/finish ACKs are inert.
     this.acknowledged = this.completed = this.revision;
     this.publish();
+    this.syncExpiries();
+    this.flushExpiries();
+    this.event("cancelled");
     if (!this.strokes.length && this.window && !this.window.isDestroyed())
       this.window.hide();
     return true;
@@ -231,6 +373,7 @@ class ScreenInkWindow {
     this.strokes = [];
     this.play = [];
     this.pendingGroup = null;
+    this.syncExpiries();
     this.token = undefined;
     this.acknowledged = this.completed = this.revision;
     if (this.window && !this.window.isDestroyed()) {

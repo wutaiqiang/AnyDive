@@ -36,6 +36,10 @@ function render(scene) {
           : "path",
     );
     node.dataset.stroke = stroke.id;
+    node.dataset.group = stroke.group || 0;
+    node.dataset.complete = String(!playing.has(stroke.id));
+    if (stroke.effect === "twinkle") node.classList.add("twinkle");
+    if (scene.fading?.includes(stroke.group)) node.classList.add("fading");
     node.setAttribute("stroke", colors[stroke.color]);
     node.style.strokeWidth = stroke.width ?? 5;
     let attributes;
@@ -138,6 +142,17 @@ function play(value) {
 }
 anydive.on("ink", render);
 anydive.on("inkPlay", play);
+anydive.on("inkFade", (value) => {
+  if (
+    !latest ||
+    value?.revision !== latest.revision ||
+    !Array.isArray(value.groups)
+  )
+    return;
+  for (const node of nodes.values())
+    if (value.groups.includes(Number(node.dataset.group)))
+      node.classList.add("fading");
+});
 window.addEventListener("resize", () => {
   if (latest) receipt("inkRendered", latest);
 });

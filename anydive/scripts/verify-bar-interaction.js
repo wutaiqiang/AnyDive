@@ -96,6 +96,14 @@ async function verify() {
   const root = path.join(__dirname, "../app");
   const original = fs.readFileSync(path.join(root, "bar.html"), "utf8");
   const html = original
+    .replaceAll(
+      'src="../assets/icon.svg"',
+      'src="data:image/svg+xml;base64,' +
+        fs
+          .readFileSync(path.join(root, "../assets/icon.svg"))
+          .toString("base64") +
+        '"',
+    )
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gu, "")
     .replace(
       /<link rel="stylesheet" href="([^"]+)"\s*\/>/gu,
@@ -108,6 +116,7 @@ async function verify() {
   await cdp("Page.setDocumentContent", { frameId: frameTree.frame.id, html });
   await run(`
     const requests = [], handlers = {}, errors = [];
+    const profiles = { supported: true, enrolled: true, ownerName: '测试主人', guests: [{id: 'profile-test', name: '测试来宾'}], allowGuests: true };
     const storage = new Map();
     Object.defineProperty(window, "sessionStorage", {value: {getItem: k => storage.get(k) ?? null, setItem: (k,v) => storage.set(k,v), removeItem: k => storage.delete(k)}});
     const anydive = {
@@ -116,7 +125,13 @@ async function verify() {
       invoke: async (name, value) => {
         requests.push(['invoke', name, value]);
         if (name === 'settings') return new Promise(() => {});
-        if (name === 'speakerProfiles') return { supported: true, enrolled: true, ownerName: '测试主人', guests: [{id: 'profile-test', name: '测试来宾'}], allowGuests: true };
+        if (name === 'speakerProfiles') {
+          if (value?.action === 'owner') profiles.ownerName = value.name;
+          if (value?.action === 'guests') profiles.allowGuests = value.enabled;
+          if (value?.action === 'rename') profiles.guests.find(p => p.id === value.id).name = value.name;
+          if (value?.action === 'remove') profiles.guests = profiles.guests.filter(p => p.id !== value.id);
+          return structuredClone(profiles);
+        }
         if (name === 'permissions') return { input: true, screen: true, mic: true, speech: true };
         if (name === 'history') return { sessions: [] };
         if (name === 'replyAudio') return value;
@@ -155,21 +170,105 @@ async function verify() {
       const visible = e => !e.hidden && e.getClientRects().length > 0;
       return {
         top: [...$('command').querySelectorAll('button')].filter(visible).map(e => e.id),
-        toolbar: ['replyAudio','modeBadge','gear'].every(id => $(id).parentElement === $('callControls')),
+        toolbar: ['replyAudio','modeBadge','gear','quit'].every(id => $(id).parentElement === $('callControls')),
         removed: !$('callGestureToggle') && !$('callArtToggle'),
         cameraLive: camera.getVideoTracks()[0].readyState === 'live' && cameraStream === camera,
-        duplicate: ['replyAudio','modeBadge','gear'].some(id => document.querySelectorAll('#' + id).length !== 1),
+        duplicate: ['replyAudio','modeBadge','gear','quit'].some(id => document.querySelectorAll('#' + id).length !== 1),
+        settingsLabel: !$('gearLabel').hidden && $('gearLabel').textContent === '设置',
+        collapseLabel: $('callCollapse').querySelector('span').textContent === '收起' && $('callCollapse').title.includes('通话和相机继续工作'),
       };
     })()`);
     assert.deepEqual(state.top, ["go"], label + JSON.stringify(state));
     assert(
-      state.toolbar && state.removed && state.cameraLive && !state.duplicate,
+      state.toolbar &&
+        state.removed &&
+        state.cameraLive &&
+        !state.duplicate &&
+        state.settingsLabel &&
+        state.collapseLabel,
       label,
     );
     console.log(label + ": passed");
   }
   await checkCall(
     "full renderer: one text composer, one toolbar, preserved camera",
+  );
+  await run(`$('quit').click(); void 0;`);
+  assert.deepEqual(await run(`requests.filter(r => r[0] === 'quit')`), [
+    ["quit"],
+  ]);
+  assert.equal(await run(`$('quit').textContent.trim()`), "退出");
+  const assistPoint = await run(
+    `(() => { const r=$('callAssist').getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()`,
+  );
+  await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", ...assistPoint });
+  await run(`await new Promise(r=>setTimeout(r,240)); void 0;`);
+  assert.equal(
+    await run(`$('callAssist').querySelector('small').textContent`),
+    "已开启",
+  );
+  assert.equal(
+    await run(
+      `!$('anydiveTooltip').hidden && $('anydiveTooltip').textContent.includes('已开启')`,
+    ),
+    true,
+  );
+  assert.equal(
+    await run(`getComputedStyle($('anydiveTooltip')).pointerEvents`),
+    "none",
+  );
+  await run(`callAssist=false; showCall(); await frame(); void 0;`);
+  assert.equal(
+    await run(`$('callAssist').querySelector('small').textContent`),
+    "已关闭",
+  );
+  assert.equal(
+    await run(`$('anydiveTooltip').textContent.includes('已关闭')`),
+    true,
+  );
+  await run(
+    `$('gear').focus(); await new Promise(r=>setTimeout(r,30)); void 0;`,
+  );
+  assert.equal(
+    await run(
+      `!$('anydiveTooltip').hidden && $('anydiveTooltip').textContent === '设置'`,
+    ),
+    true,
+  );
+  await run(
+    `document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'})); callAssist=true; showCall(); void 0;`,
+  );
+  assert.equal(await run(`$('anydiveTooltip').hidden`), true);
+  console.log(
+    "screen sharing has visible on/off state and live, keyboard-accessible renderer tooltips: passed",
+  );
+  await run(
+    `handlers.ui('locationHint', {revision:1, image:canvas.toDataURL('image/png'), width:320, height:180, box:[100,200,300,400], ttl:5000}); void 0;`,
+  );
+  assert.equal(await run(`$('callLocation').hidden`), false);
+  assert.deepEqual(
+    await run(
+      `['x','y','width','height'].map(k=>$('callLocationImage').querySelector('rect').getAttribute(k))`,
+    ),
+    ["32", "36", "96", "72"],
+  );
+  assert.equal(
+    await run(`getComputedStyle($('callLocation')).pointerEvents`),
+    "none",
+  );
+  assert.equal(
+    await run(`getComputedStyle($('callLocationImage')).transform`),
+    "matrix(-1, 0, 0, 1, 0, 0)",
+  );
+  assert.equal(
+    await run(`$('callLocationLabel').textContent.includes('非实时跟踪')`),
+    true,
+  );
+  await run(`handlers.ui('locationHint', null); void 0;`);
+  assert.equal(await run(`$('callLocationImage').childElementCount`), 0);
+  assert.equal(await run(`camera.getVideoTracks()[0].readyState`), "live");
+  console.log(
+    "camera location is a labelled, mirrored, click-through snapshot; clearing keeps capture live: passed",
   );
   await run(
     `await openSettings(prefs); tabs('Permissions'); await frame(); void 0;`,
@@ -186,6 +285,7 @@ async function verify() {
   );
   assert.equal(pinned.region, "no-drag");
   assert.equal(pinned.owner, "测试主人");
+  assert.equal(await run(`$('inkDuration').value`), "10");
   assert.match(pinned.guest, /测试来宾/);
   await cdp("Input.dispatchMouseEvent", {
     type: "mousePressed",
@@ -214,6 +314,88 @@ async function verify() {
   );
   console.log(
     "scrolled settings retain a real draggable grip and editable profiles: passed",
+  );
+  assert.deepEqual(
+    await run(`({
+      owner: ['ownerNickname', 'ownerNicknameSave', 'voiceprintEnroll', 'voiceprintReset', 'voiceprintStatus'].every(id => $(id).closest('#ownerProfile')),
+      guest: ['guestNickname', 'guestEnroll', 'guestConsent', 'guestProfiles'].every(id => $(id).closest('#guestProfileGroup')),
+      compact: !$('guestAdd').open && !$('guestProfiles').firstElementChild.open,
+      summary: $('guestProfiles').querySelector('summary').textContent,
+    })`),
+    { owner: true, guest: true, compact: true, summary: "测试来宾声纹已录入" },
+  );
+  await run(`
+    $('ownerNickname').value = '新主人'; $('ownerNicknameSave').click(); await frame();
+    $('guestProfiles').firstElementChild.open = true;
+    $('guestProfiles').querySelector('input').value = '新来宾';
+    $('guestProfiles').querySelector('button').click(); await frame(); void 0;
+  `);
+  assert.equal(await run(`profiles.ownerName`), "新主人");
+  assert.equal(await run(`profiles.guests[0].name`), "新来宾");
+  assert.equal(await run(`$('guestProfiles').firstElementChild.open`), true);
+  assert.equal(
+    await run(`$('voiceprintReset').textContent.trim()`),
+    "删除声纹",
+  );
+  // Consent on the add form must not authorize another person's re-recording.
+  await run(`
+    $('guestConsent').checked = true;
+    $('guestProfiles').querySelector('[data-guest-record]').click(); await frame(); void 0;
+  `);
+  assert.equal(
+    await run(
+      `requests.some(r => r[0] === 'invoke' && r[1] === 'voiceprintRecording')`,
+    ),
+    false,
+  );
+  assert.equal(await run(`$('guestEnroll').disabled`), false);
+  await run(`
+    voiceprintTarget = {role:'guest', id:'profile-test'};
+    voiceprintCapture = {remaining:3000}; renderVoiceprint(); void 0;
+  `);
+  assert.equal(await run(`$('voiceprintStatus').textContent`), "声纹已录入");
+  assert.match(
+    await run(
+      `$('guestProfiles').querySelector('[data-guest-status]').textContent`,
+    ),
+    /3 秒/,
+  );
+  await run(
+    `voiceprintCapture = null; voiceprintTarget = null; renderVoiceprint(); $('guestAdd').open = true; void 0;`,
+  );
+  await viewport(350, 450);
+  for (const id of [
+    "ownerNickname",
+    "voiceprintEnroll",
+    "guestNickname",
+    "guestEnroll",
+  ]) {
+    const visible = await run(`
+      $('${id}').scrollIntoView({block:'center'}); await frame(); (() => {
+        const r = $('${id}').getBoundingClientRect();
+        return r.x >= 0 && r.right <= innerWidth && document.elementFromPoint(r.x+r.width/2, r.y+r.height/2)?.closest('#${id}') != null;
+      })()
+    `);
+    assert(visible, id + " must remain reachable in compact video settings");
+  }
+  assert.equal(await run(`panel.scrollWidth <= panel.clientWidth`), true);
+  assert.equal(await run(`camera.getVideoTracks()[0].readyState`), "live");
+  await viewport(478, 670);
+  if (process.env.ANYDIVE_INK_PREVIEW_DIR) {
+    await run(`
+      warning(); $('guestAdd').open = false;
+      $('guestProfiles').firstElementChild.open = false;
+      $('ownerProfile').scrollIntoView({block:'start'}); await frame(); void 0;
+    `);
+    fs.mkdirSync(process.env.ANYDIVE_INK_PREVIEW_DIR, { recursive: true });
+    const shot = await cdp("Page.captureScreenshot", { format: "png" });
+    fs.writeFileSync(
+      path.join(process.env.ANYDIVE_INK_PREVIEW_DIR, "profiles.png"),
+      Buffer.from(shot.data, "base64"),
+    );
+  }
+  console.log(
+    "owner and guest nickname/voiceprint groups are compact, editable in calls, scrollable and consent-isolated: passed",
   );
   await run(`
     const originalInvoke = anydive.invoke;
@@ -256,6 +438,33 @@ async function verify() {
     cameraLive: true,
     visible: ["immersiveOrb"],
   });
+  assert.equal(
+    await run(`$('immersiveOrb').querySelector('img').naturalWidth > 0`),
+    true,
+  );
+  assert.equal(
+    await run(`getComputedStyle($('immersiveOrb')).animationName`),
+    "orbGlow",
+  );
+  assert.equal(await run(`getComputedStyle(panel).overflow`), "visible");
+  if (process.env.ANYDIVE_INK_PREVIEW_DIR) {
+    fs.mkdirSync(process.env.ANYDIVE_INK_PREVIEW_DIR, { recursive: true });
+    const shot = await cdp("Page.captureScreenshot", { format: "png" });
+    fs.writeFileSync(
+      path.join(process.env.ANYDIVE_INK_PREVIEW_DIR, "orb.png"),
+      Buffer.from(shot.data, "base64"),
+    );
+  }
+  await cdp("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+  });
+  assert.equal(
+    await run(`getComputedStyle($('immersiveOrb')).animationName`),
+    "none",
+  );
+  await cdp("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-reduced-motion", value: "no-preference" }],
+  });
   await cdp("Input.dispatchMouseEvent", {
     type: "mousePressed",
     button: "left",
@@ -283,7 +492,7 @@ async function verify() {
   await run(`await applyCall({active:false}); await frame(); void 0;`);
   assert.equal(
     await run(
-      `['replyAudio','modeBadge','gear'].every(id => $(id).parentElement === $('command'))`,
+      `['replyAudio','modeBadge','gear','quit'].every(id => $(id).parentElement === $('command'))`,
     ),
     true,
   );
@@ -292,6 +501,8 @@ async function verify() {
     false,
   );
   assert.deepEqual(await run("errors"), []);
+  await run(`$('quit').click(); void 0;`);
+  assert.equal(await run(`requests.filter(r => r[0] === 'quit').length`), 2);
   console.log(
     "call exit restores compact controls; empty text submit does not toggle ASR: passed",
   );
@@ -597,11 +808,21 @@ async function verify() {
   );
   assert.equal(
     await inkRun(`document.querySelectorAll('#inkStrokes path').length`),
-    26,
+    tree.strokes.length,
   );
   assert.equal(
     await inkRun(`document.querySelector('#inkTip').style.visibility`),
     "hidden",
+  );
+  assert.equal(
+    await inkRun(`document.querySelectorAll('.twinkle').length > 0`),
+    true,
+  );
+  assert.equal(
+    await inkRun(
+      `getComputedStyle(document.querySelector('.twinkle')).animationName`,
+    ),
+    "none",
   );
   const previewDir = process.env.ANYDIVE_INK_PREVIEW_DIR;
   const captureInk = async (name) => {
@@ -632,6 +853,21 @@ async function verify() {
   assert.equal(
     await inkRun(`document.querySelectorAll('#inkStrokes path').length`),
     letters.strokes.length,
+  );
+  await inkCDP("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-reduced-motion", value: "no-preference" }],
+  });
+  await inkRun(`handlers.inkFade({revision:6,groups:[0]}); void 0;`);
+  assert.equal(await inkRun(`document.querySelectorAll('.fading').length`), 0);
+  await inkRun(`handlers.inkFade({revision:7,groups:[0]}); void 0;`);
+  assert.equal(
+    await inkRun(`document.querySelectorAll('.fading').length`),
+    letters.strokes.length,
+  );
+  await inkRun(`await new Promise(r=>setTimeout(r,500)); void 0;`);
+  assert.equal(
+    await inkRun(`getComputedStyle(document.querySelector('.fading')).opacity`),
+    "0",
   );
   await captureInk("letters");
   await inkRun(
