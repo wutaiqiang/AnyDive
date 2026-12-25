@@ -95,7 +95,12 @@ test("call mode answers from the camera frame without desktop tools", async () =
   assert.equal(f.requests.length, 1);
   const { base, checkpoint } = f.requests[0];
   assert.equal(base.tool_choice, "none");
-  assert.equal(base.instructions, cameraAnswerOnly + "\n");
+  assert.equal(
+    base.instructions,
+    cameraAnswerOnly +
+      "\n\n" +
+      require("../app/asr-phonetics").phoneticInstructions,
+  );
   assert.deepEqual(f.replies, [
     { text: "这是一只橘猫。", details: { kind: "answer", question: true } },
   ]);

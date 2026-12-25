@@ -15,6 +15,10 @@ function desktop(
     gameSetup = false,
     localEngine = false,
     appleReadiness,
+    romanize,
+    capture,
+    matchingDisplay,
+    sameTarget = () => true,
   } = {},
 ) {
   let quitCount = 0;
@@ -70,7 +74,8 @@ function desktop(
         },
       },
     }),
-    ...(locate && { "./locate-object": { locateObject: locate } }),
+    ...(locate && { "./locate-object": { locateObject: locate, sameTarget } }),
+    ...(capture && { "./pilot/capture": { Capture: capture } }),
     "node:fs": { ...fs, writeFileSync() {} },
     electron: {
       ipcMain,
@@ -85,6 +90,13 @@ function desktop(
         getAppPath: () => "/tmp",
       },
       screen: {
+        getDisplayMatching:
+          matchingDisplay ||
+          (() => ({
+            id: 1,
+            bounds: { x: 0, y: 0, width: 1000, height: 1000 },
+            scaleFactor: 1,
+          })),
         getPrimaryDisplay: () => ({
           id: 1,
           bounds: { x: 0, y: 0, width: 1000, height: 1000 },
@@ -189,7 +201,8 @@ function desktop(
         })),
       macDictationSettingsUrls:
         mainRequire("./mac-speech").macDictationSettingsUrls,
-      macSpeechRomanize: () => [],
+      macSpeechRomanize: romanize || (() => []),
+      macSpeechPinyin: romanize || (() => []),
     },
   };
   const context = vm.createContext({
@@ -259,13 +272,13 @@ function desktop(
         cameraCaptureInstance.latest = frame;
         return sceneWatch.offer(frame, captionRoute());
       },
-      locationSetup() {
-        callMode = true; cameraOn = true; callAssist = false; sessionKey = "fixture-only";
+      locationSetup(assist = false) {
+        callMode = true; cameraOn = true; callAssist = assist; sessionKey = "fixture-only";
         cameraCaptureInstance = { fence() {}, setEnabled() {}, clear() {}, stop() {}, display: {bounds:{width:640,height:480}}, frame: async () => ({ images:["data:image/jpeg;base64,AA=="], meta:{frameTime:1} }) };
       },
       clearHint() { clearLocationHint(); },
       installMarks(record) {
-        overlay = { isDestroyed:()=>false, isVisible:()=>true, getBounds:()=>({x:0,y:0,width:1000,height:1000}), setBounds(){}, showInactive(){}, hide(){record(["mark-hidden"]);}, webContents:{send:(...v)=>record(["mark-ipc",...v])} };
+        overlay = { isDestroyed:()=>false, isVisible:()=>true, getBounds:()=>({x:0,y:0,width:1000,height:1000}), setBounds(bounds){record(["mark-bounds",bounds]);}, showInactive(){}, hide(){record(["mark-hidden"]);}, webContents:{send:(...v)=>record(["mark-ipc",...v])} };
       },
       markBox() { mark({action:"box",x:100,y:100,w:100,h:100}); },
       delayPreviewVoices(promise) { narrator.availableVoices = () => promise; },
@@ -401,6 +414,7 @@ function desktop(
       isDestroyed: () => false,
       isFocused: () => false,
       isVisible: () => true,
+      getBounds: () => ({ x: 0, y: 0, width: 480, height: 600 }),
       showInactive() {},
       webContents: { send: (...args) => ui.push(args) },
     },
@@ -1710,6 +1724,159 @@ test("unspecified lettering asks for content once, then preserves case without t
   const ink = f.calls.filter((c) => Array.isArray(c) && c[0] === "ink");
   assert.equal(ink.at(-1)[1].text, "AbCd");
   assert(!f.calls.some((c) => Array.isArray(c) && c[0] === "ask"));
+});
+test("Chinese name pinyin keeps the complete name and remains a local drawing in a mixed call", async (t) => {
+  const names = [];
+  const f = desktop(t, {
+    romanize: (name) => {
+      names.push(name);
+      return ["zhang", "san"];
+    },
+  });
+  f.harness.callDrawingState(true, true);
+  await f.harness.submit("在屏幕上写张三的拼音");
+  assert.deepEqual(names, ["张三"]);
+  assert.equal(
+    f.calls.filter((c) => Array.isArray(c) && c[0] === "ink").at(-1)[1].text,
+    "zhang san",
+  );
+  assert(!f.calls.some((c) => Array.isArray(c) && c[0] === "ask"));
+  await f.harness.submit("写拼音");
+  assert(f.harness.pendingQuestion());
+  f.ipcMain.emit("command", f.harness.sender(), "好的");
+  await tick();
+  assert.deepEqual(names, ["张三"]);
+  assert.equal(
+    f.calls.filter((c) => Array.isArray(c) && c[0] === "ink").length,
+    1,
+  );
+  await f.harness.submit("写张三的拼音", {}, { id: "guest", role: "guest" });
+  assert.deepEqual(names, ["张三"]);
+});
+
+function hintCapture(display, onFrame = () => {}) {
+  const state = { frames: 0, stopped: 0 };
+  return {
+    state,
+    Capture: class {
+      displays() {
+        return [display];
+      }
+      select(index) {
+        assert.equal(index, 1);
+        this.display = display;
+      }
+      fence() {}
+      async frame() {
+        const count = ++state.frames;
+        await onFrame(count);
+        return {
+          images: ["screen-frame-" + count],
+          meta: { frameTime: count },
+        };
+      }
+      stop() {
+        state.stopped++;
+      }
+    },
+  };
+}
+test("desktop localization during a camera call uses the original fresh target and the chosen external display", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const display = {
+    id: 2,
+    bounds: { x: -1920, y: 40, width: 1920, height: 1080 },
+    scaleFactor: 2,
+  };
+  const captured = hintCapture(display);
+  let target, checked;
+  const f = desktop(t, {
+    capture: captured.Capture,
+    matchingDisplay: () => display,
+    locate: async (_route, image, text) => {
+      target = text;
+      assert.equal(image, "screen-frame-1");
+      return { box: [200, 300, 100, 80] };
+    },
+    sameTarget: (_native, before, after, box) => {
+      checked = { before, after, box };
+      return true;
+    },
+  });
+  f.harness.locationSetup(true);
+  f.harness.installMarks((row) => f.calls.push(row));
+  await f.harness.submit("圈出屏幕上的搜索按钮");
+  await tick();
+  assert.equal(target, "搜索按钮");
+  assert.deepEqual(checked, {
+    before: "screen-frame-1",
+    after: "screen-frame-2",
+    box: [200, 300, 100, 80],
+  });
+  const marker = f.calls.find((c) => c[0] === "mark-ipc" && c[1] === "mark");
+  assert(marker);
+  assert.equal(marker[2].action, "circle");
+  assert.equal(marker[2].location, true);
+  assert.equal(marker[2].x, 200);
+  assert.equal(marker[2].w, 100);
+  const placed = f.calls.find((c) => c[0] === "mark-bounds")[1];
+  assert.deepEqual(JSON.parse(JSON.stringify(placed)), display.bounds);
+  assert.equal(captured.state.stopped, 1);
+  assert(!f.ui.some((r) => r[1] === "locationHint" && r[2]));
+  assert(!f.calls.some((c) => Array.isArray(c) && c[0] === "ask"));
+  t.mock.timers.tick(3000);
+  assert(f.calls.some((c) => c[0] === "mark-ipc" && c[1] === "clear"));
+});
+test("moving displays during the final screenshot cannot reveal a marker on the old screen", async (t) => {
+  const first = {
+    id: 2,
+    bounds: { x: -1920, y: 0, width: 1920, height: 1080 },
+    scaleFactor: 1,
+  };
+  const second = {
+    id: 1,
+    bounds: { x: 0, y: 0, width: 1000, height: 800 },
+    scaleFactor: 2,
+  };
+  let display = first;
+  const captured = hintCapture(first, (count) => {
+    if (count === 2) display = second;
+  });
+  const f = desktop(t, {
+    capture: captured.Capture,
+    matchingDisplay: () => display,
+    locate: async () => ({ box: [100, 100, 80, 60] }),
+  });
+  f.harness.locationSetup(true);
+  f.harness.installMarks((row) => f.calls.push(row));
+  await f.harness.submit("圈出桌面上的按钮");
+  await tick();
+  assert.equal(captured.state.frames, 2);
+  assert.equal(captured.state.stopped, 1);
+  assert(!f.calls.some((c) => c[0] === "mark-ipc" && c[1] === "mark"));
+});
+test("changed target pixels reject desktop localization without drawing a fallback circle", async (t) => {
+  const display = {
+    id: 1,
+    bounds: { x: 0, y: 0, width: 1000, height: 1000 },
+    scaleFactor: 1,
+  };
+  const captured = hintCapture(display);
+  const f = desktop(t, {
+    capture: captured.Capture,
+    matchingDisplay: () => display,
+    sameTarget: () => false,
+    locate: async () => ({ box: [100, 100, 80, 60] }),
+  });
+  f.harness.locationSetup();
+  f.harness.installMarks((row) => f.calls.push(row));
+  await f.harness.submit("圈出桌面上的按钮");
+  await tick();
+  assert.equal(captured.state.stopped, 1);
+  assert(!f.calls.some((c) => c[0] === "mark-ipc" && c[1] === "mark"));
+  assert(
+    f.ui.some((r) => r[1] === "status" && /target area changed/.test(r[2])),
+  );
 });
 
 test("explicit owner setup request switches out of a call without enabling input", async (t) => {

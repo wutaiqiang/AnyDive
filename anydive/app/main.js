@@ -709,7 +709,7 @@ function applyScreenInk(request) {
     }
     const prepared = resolveLetteringRequest(
       request,
-      mac ? require("./mac-speech").macSpeechRomanize : null,
+      mac ? require("./mac-speech").macSpeechPinyin : null,
     );
     inkController().apply(prepared, harness.current?.revision);
     // Legacy decoration and stroke history have separate ownership. Never
@@ -810,6 +810,13 @@ async function locateHint(request) {
     harness.isCurrent(job.revision) &&
     job.visual === callVisualEpoch &&
     job.display === displayRevision;
+  const sameDisplay = () => {
+    const d =
+      bar && !bar.isDestroyed()
+        ? screen.getDisplayMatching(bar.getBounds())
+        : primary();
+    return job.screenKey === JSON.stringify([d.id, d.bounds, d.scaleFactor]);
+  };
   try {
     let source = request.source;
     if (!source && callMode && callAssist && cameraOn) {
@@ -880,15 +887,9 @@ async function locateHint(request) {
       { signal },
     );
     if (!current() || signal.aborted) return;
-    if (source === "screen") {
-      const d =
-        bar && !bar.isDestroyed()
-          ? screen.getDisplayMatching(bar.getBounds())
-          : primary();
-      if (job.screenKey !== JSON.stringify([d.id, d.bounds, d.scaleFactor])) {
-        clearLocationHint();
-        return;
-      }
+    if (source === "screen" && !sameDisplay()) {
+      clearLocationHint();
+      return;
     }
     if (!result) {
       clearLocationHint();
@@ -899,6 +900,12 @@ async function locateHint(request) {
       capture.fence();
       const fresh = await capture.frame(null, signal);
       if (!current() || signal.aborted) return;
+      // Moving the panel to another display during this await need not
+      // emit display-metrics-changed. Recheck the actual display at commit.
+      if (!sameDisplay()) {
+        clearLocationHint();
+        return;
+      }
       if (
         !require("./locate-object").sameTarget(
           nativeImage,
@@ -924,12 +931,17 @@ async function locateHint(request) {
         width: bounds.width,
         height: bounds.height,
         box: result.box,
+        shape: request.shape || "circle",
         frameTime,
         ttl,
       });
     } else {
       const [x, y, w, h] = result.box;
-      mark({ action: "box", x, y, w, h }, bounds, ttl);
+      mark(
+        { action: request.shape || "circle", x, y, w, h, location: true },
+        bounds,
+        ttl,
+      );
     }
     diagnose("location-hint", {
       state: "shown",

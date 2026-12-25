@@ -179,6 +179,26 @@ public func speechRomanize(_ text: UnsafePointer<CChar>, _ out: UnsafeMutablePoi
     return Int32(data.count)
 }
 
+// Handwriting needs to distinguish lü from lu. Keep the existing ASCII ASR
+// vocabulary API unchanged, and expose a separate tone-free pinyin bridge.
+@_cdecl("anydive_speech_pinyin")
+public func speechPinyin(_ text: UnsafePointer<CChar>, _ out: UnsafeMutablePointer<UInt8>, _ capacity: Int32) -> Int32 {
+    let raw = String(cString: text).trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !raw.isEmpty, raw.utf8.count <= 1024,
+          let latin = raw.applyingTransform(.toLatin, reverse: false),
+          let plain = latin.lowercased().decomposedStringWithCanonicalMapping
+              .replacingOccurrences(of: "u\u{0308}", with: "\u{E000}")
+              .applyingTransform(.stripDiacritics, reverse: false) else { return -1 }
+    let syllables = plain.replacingOccurrences(of: "\u{E000}", with: "ü").split(whereSeparator: {
+        !(($0.isASCII && $0.isLetter) || $0 == "ü")
+    }).map(String.init)
+    guard !syllables.isEmpty, syllables.allSatisfy({ $0.count <= 12 }),
+          let data = try? JSONSerialization.data(withJSONObject: syllables),
+          data.count <= Int(capacity) else { return -1 }
+    data.copyBytes(to: out, count: data.count)
+    return Int32(data.count)
+}
+
 @_cdecl("anydive_speech_audio")
 public func speechAudio(_ session: UInt32, _ id: UInt32, _ pcm: UnsafePointer<Int16>, _ count: Int32) -> Bool {
     guard count == 480 else { return false }

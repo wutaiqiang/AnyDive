@@ -76,17 +76,22 @@
   const artPattern = Object.keys(artNames).join("|");
   const retentionSeconds = (value) =>
     [0, 10, 30].includes(value) ? value : 10;
-  const pinyinLetters = /^[A-Za-z0-9 .,!?+'-]{1,32}$/u;
+  const pinyinLetters = /^[A-Za-zÜü0-9 .,!?+'-]{1,32}$/u;
   const pinyinName = /^[\p{Script=Han}·•\s]{1,16}$/u;
   // "无太强三个字的拼音" names the recipient and the word count; only the
-  // name should be romanized. Requiring a number (or 这/那) keeps surnames
-  // such as 李字 intact.
+  // name should be romanized. Require the explicit 字 suffix: the 三 in
+  // 张三 and the 一 in 王一 are part of the name, not a word count.
   const nameCount =
-    /(?:(?:这|那)[一二三四五六七八九十两几0-9]*个?|[一二三四五六七八九十两几0-9]+个?)字?$/u;
-  const notName = /[吧呀啊呢嗯哦的了我你请帮写画好可以来这那]|拼音|屏幕|桌面/u;
+    /(?:(?:这|那)[一二三四五六七八九十两几0-9]*个?|(?:[二三四五六七八九]十[一二三四五六七八九]?|十[一二三四五六七八九]?|[一二三四五六七八九两几]|[0-9]{1,2})个?)字$/u;
+  // Reject acknowledgements and instructions, not individual characters
+  // that also occur in real names (那英、张好、王一).
+  const notName =
+    /^(?:(?:好的?|可以|行|对|是|没问题|嗯|哦|啊|呀|吧)[\s，,！!。.]*)+$|^(?:我|你|他|她|这|那)$|请|帮我|给我|不要|不用|别写|别画|然后|拼音|屏幕|桌面|(?:写|画)(?:吧|呀|啊|一下|出来)/u;
   const normalizePinyin = (value) =>
     String(value)
       .normalize("NFD")
+      .replace(/u\u0308/gu, "ü")
+      .replace(/U\u0308/gu, "Ü")
       .replace(/\p{M}+/gu, "")
       .replace(/[’‘`]/gu, "'")
       .replace(/\s+/gu, " ")
@@ -223,6 +228,12 @@
       };
     const aboveTree =
       /(?:在圣诞树(?:的)?(?:上面|上方)|above (?:the )?(?:christmas |xmas )?tree)$/iu;
+    const aboveTreePrefix =
+      /^(?:在圣诞树(?:的)?(?:上面|上方)|above (?:the )?(?:christmas |xmas )?tree)\s*/iu;
+    if (aboveTreePrefix.test(body)) {
+      position = "above-tree";
+      body = body.replace(aboveTreePrefix, "");
+    }
     if (aboveTree.test(body)) {
       position = "above-tree";
       body = body.replace(aboveTree, "").trim();

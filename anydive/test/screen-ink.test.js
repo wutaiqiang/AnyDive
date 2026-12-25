@@ -196,6 +196,12 @@ test("natural lettering, fixed placement and named clear commands stay local wit
     text: "Merry Christmas",
     position: "above-tree",
   });
+  assert.deepEqual(command("在圣诞树上面写字母 Merry Christmas"), {
+    action: "art",
+    kind: "letters",
+    text: "Merry Christmas",
+    position: "above-tree",
+  });
   assert.equal(command("补充写英文字母 AbCd 吧").text, "AbCd");
   assert.equal(command("在屏幕左上角写字母 ABC").position, "top-left");
   assert.equal(command("在右边画太阳").position, "right");
@@ -281,6 +287,42 @@ test("live praise and word-count phrasing still reach the pinyin drawing command
   assert.equal(romanizeName("无太强三个字"), "无太强");
   assert.equal(romanizeName("好呀好呀写吧"), "");
   assert.equal(romanizeName("张伟"), "张伟");
+});
+test("numeric characters inside a Chinese name are never stripped as word counts", () => {
+  for (const name of ["张三", "李四", "王一", "李十三", "那英", "张好"]) {
+    assert.equal(romanizeName(name), name);
+    assert.equal(command(`写${name}的拼音`)?.text, name);
+    assert.equal(command(`写${name}三个字的拼音`)?.text, name);
+    assert.equal(romanizeName(`${name}这两个字`), name);
+  }
+  for (const input of [
+    "好呀好呀写吧",
+    "好的",
+    "可以",
+    "请写出来",
+    "不要写",
+    "然后点击",
+  ])
+    assert.equal(romanizeName(input), "", input);
+});
+test("pinyin ü keeps its two dots instead of silently changing the name to u", () => {
+  const { artwork, normalizeLetteringText } = require("../app/ink-art");
+  for (const text of ["lǚ", "lǜ", "lü", "lu\u0308\u0300"]) {
+    assert.equal(command(`写拼音 ${text}`).text, "lü");
+    assert.equal(normalizeLetteringText(text), "lü");
+  }
+  assert.equal(normalizeLetteringText("LǙ"), "LÜ");
+  const request = resolveLetteringRequest(command("写吕布的拼音"), () => [
+    "lü",
+    "bu",
+  ]);
+  assert.equal(request.text, "lü bu");
+  const strokes = artwork(request, bounds).map((s, i) => ({ ...s, id: i + 1 }));
+  assert(validScene({ ...bounds, revision: 1, strokes }));
+  assert.equal(
+    artwork({ kind: "letters", text: "lü" }, bounds).length,
+    artwork({ kind: "letters", text: "lu" }, bounds).length + 2,
+  );
 });
 test("all built-in sketches and the full upper/lower alphabet are bounded numeric paths on portrait and wide screens", () => {
   const { artwork } = require("../app/ink-art");

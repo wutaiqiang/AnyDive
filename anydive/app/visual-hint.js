@@ -13,23 +13,33 @@
         "",
       );
     let source;
-    const prefix =
-      /^(?:(?:在)?(?:当前)?(屏幕|桌面|视频|摄像头|镜头|通话画面)(?:里面|上|里|中)?(?:的)?[，,\s]*)/u.exec(
-        body,
-      );
+    const sourcePrefix =
+      /^(?:(?:在)?(?:当前)?(屏幕|桌面|视频|摄像头|镜头|通话画面)(?:(?:里面|上|里|中)(?:的)?|的|(?=[，,\s]|圈出|框出|标出|把))[，,\s]*)/u;
+    const prefix = sourcePrefix.exec(body);
     if (prefix) {
       source = /屏幕|桌面/u.test(prefix[1]) ? "screen" : "camera";
       body = body.slice(prefix[0].length);
     }
     const match =
-      /^(?:圈出|框出|标出)(.+)$|^(.+?)(?:在(?:哪儿|哪里|哪|什么位置|哪个位置))$|^(?:哪个位置|哪里)(?:有|是)(.+)$/u.exec(
+      /^(?:圈出|框出|标出)(.+)$|^(.+?)(?:在(?:哪儿|哪里|哪|什么位置|哪个位置))$|^(?:哪个位置|哪里)(?:有|是)(.+)$|^把(.+?)(?:圈|框|标)(?:出来|起来)(?:吧)?$/u.exec(
         body,
       ) || /^(?:where is|locate|highlight) (.+)$/iu.exec(body);
-    const target = (match?.[1] || match?.[2] || match?.[3] || "")
+    let target = (match?.[1] || match?.[2] || match?.[3] || match?.[4] || "")
       .trim()
       .replace(/(?:吗|吧)$/u, "")
       .replace(/的位置$/u, "")
       .trim();
+    // "圈出屏幕上的按钮" and "屏幕上圈出按钮" have the same source.
+    // Never default an explicitly requested desktop object to the camera.
+    const targetPrefix = sourcePrefix.exec(target);
+    if (targetPrefix) {
+      const targetSource = /屏幕|桌面/u.test(targetPrefix[1])
+        ? "screen"
+        : "camera";
+      if (source && source !== targetSource) return null;
+      source = targetSource;
+      target = target.slice(targetPrefix[0].length).trim();
+    }
     if (
       !target ||
       target.length > 80 ||
@@ -38,7 +48,11 @@
       )
     )
       return null;
-    return { target, ...(source && { source }) };
+    return {
+      target,
+      ...(source && { source }),
+      ...(/^(?:框出)|框(?:出来|起来)(?:吧)?$/u.test(body) && { shape: "box" }),
+    };
   }
   function validBox(box) {
     return (
@@ -83,5 +97,48 @@
       return null;
     return { box: [...v.box] };
   }
-  return { command, parse, validBox };
+  // Padding is display-only. Keep the unexpanded model box for fresh-frame
+  // verification and never send this enclosure to an input executor.
+  function markerBox(box, width, height) {
+    if (
+      !validBox(box) ||
+      ![width, height].every((n) => Number.isInteger(n) && n > 0 && n <= 32768)
+    )
+      return null;
+    const [x, y, w, h] = box;
+    const padding = Math.max(
+      8,
+      Math.min(18, Math.min(w * width, h * height) / 10000),
+    );
+    const px = (padding * 1000) / width,
+      py = (padding * 1000) / height;
+    const left = Math.max(0, x - px),
+      top = Math.max(0, y - py),
+      right = Math.min(1000, x + w + px),
+      bottom = Math.min(1000, y + h + py);
+    return [left, top, right - left, bottom - top];
+  }
+  function createMarker(document, box, width, height, shape = "circle") {
+    const expanded = markerBox(box, width, height);
+    if (!expanded || !["circle", "box"].includes(shape)) return null;
+    const [x, y, w, h] = expanded.map(
+      (n, i) => (n * (i % 2 ? height : width)) / 1000,
+    );
+    const node = document.createElementNS(
+      "http://www.w3.org/2000/svg",
+      shape === "circle" ? "ellipse" : "rect",
+    );
+    const attributes =
+      shape === "circle"
+        ? { cx: x + w / 2, cy: y + h / 2, rx: w / 2, ry: h / 2 }
+        : { x, y, width: w, height: h, rx: Math.min(12, w / 4, h / 4) };
+    for (const [key, value] of Object.entries(attributes))
+      node.setAttribute(key, value);
+    node.setAttribute("class", "locationOutline");
+    node.setAttribute("pathLength", "1");
+    node.setAttribute("fill", "none");
+    node.setAttribute("vector-effect", "non-scaling-stroke");
+    return node;
+  }
+  return { command, parse, validBox, markerBox, createMarker };
 });

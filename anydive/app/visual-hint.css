@@ -1,0 +1,32 @@
+.locationSurface {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+}
+.locationOutline {
+  fill: none;
+  stroke: #ffd43b;
+  stroke-width: 3px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1 1;
+  stroke-dashoffset: 0;
+  pointer-events: none;
+  animation: locationTrace 250ms ease-out both;
+}
+@keyframes locationTrace {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .locationOutline {
+    animation: none;
+  }
+}

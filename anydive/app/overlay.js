@@ -53,6 +53,25 @@ anydive.on("art", showArt);
 anydive.on("clear", () => marks.replaceChildren());
 anydive.on("mark", (s) => {
   if (s.action === "pointer") return showPointer(s);
+  if (s.location === true) {
+    const outline = window.AnyDiveVisualHint.createMarker(
+      document,
+      [s.x, s.y, s.w, s.h],
+      innerWidth,
+      innerHeight,
+      s.action,
+    );
+    if (!outline) return;
+    const surface = document.createElementNS(
+      "http://www.w3.org/2000/svg",
+      "svg",
+    );
+    surface.setAttribute("class", "locationSurface");
+    surface.setAttribute("viewBox", `0 0 ${innerWidth} ${innerHeight}`);
+    surface.append(outline);
+    marks.append(surface);
+    return;
+  }
   const el = document.createElement("div");
   el.className = s.action;
   if (s.action === "circle" || s.action === "highlight") {

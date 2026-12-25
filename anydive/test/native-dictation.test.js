@@ -8,6 +8,7 @@ const {
   appleSpeechReadiness,
   macDictationSettingsUrls,
   macSpeechRomanize,
+  macSpeechPinyin,
   recognitionError,
 } = require("../app/mac-speech");
 
@@ -360,6 +361,32 @@ test("native bridge bounds recognition hints and romanizes short Chinese names l
   assert.equal(romanized, "邵文琪");
   speech.close();
   assert.equal(speech.setContext(["closed"]), 0);
+});
+
+test("pinyin handwriting bridge preserves ü and refuses an old or partly invalid native result", () => {
+  const native = {
+    pinyin(text, out) {
+      assert.equal(text, "吕布");
+      return out.write(JSON.stringify(["lü", "bu"]));
+    },
+  };
+  assert.deepEqual(macSpeechPinyin("吕布", native), ["lü", "bu"]);
+  assert.deepEqual(
+    macSpeechPinyin("吕布", {
+      romanize() {
+        assert.fail("lossy ASR bridge must not be used");
+      },
+    }),
+    [],
+  );
+  for (const invalid of [["lü", "<script>"], ["lü", 1], {}, []]) {
+    assert.deepEqual(
+      macSpeechPinyin("吕布", {
+        pinyin: (_text, out) => out.write(JSON.stringify(invalid)),
+      }),
+      [],
+    );
+  }
 });
 
 test("native consent failure rejects startup without leaving a poller running", async () => {

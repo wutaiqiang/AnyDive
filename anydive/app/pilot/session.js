@@ -35,7 +35,7 @@ const {
   incomplete,
   mergeGoal,
 } = require("./turn-policy");
-const { asrPhonetics } = require("../asr-phonetics");
+const { asrPhonetics, phoneticInstructions } = require("../asr-phonetics");
 
 function attachExtraFrame(frame, extra, readOnlyScreen = false) {
   if (!extra?.images?.length) return frame;
@@ -986,24 +986,27 @@ class Pilot {
       store: false,
       max_output_tokens: 2048,
       parallel_tool_calls: false,
-      instructions: question
-        ? (this.env.call?.()
-            ? this.desktopAssist(speaker)
-              ? interaction.callAssistAnswerOnly
-              : interaction.cameraAnswerOnly
-            : interaction.answerOnly) +
-          "\n" +
-          c.preferences
-        : pilotInstructions(assisted, visualHints) +
-          (this.desktopAssist(speaker)
-            ? "\n" + interaction.callAssistInstructions
-            : "") +
-          (task ? "\n" + policy : "") +
-          (c.macShortcuts ? "\n" + c.macShortcuts : "") +
-          (c.askUser ? interaction.instructions : "") +
-          (c.askUser ? questions.instructions : "") +
-          "\n" +
-          c.preferences,
+      instructions:
+        (question
+          ? (this.env.call?.()
+              ? this.desktopAssist(speaker)
+                ? interaction.callAssistAnswerOnly
+                : interaction.cameraAnswerOnly
+              : interaction.answerOnly) +
+            "\n" +
+            c.preferences
+          : pilotInstructions(assisted, visualHints) +
+            (this.desktopAssist(speaker)
+              ? "\n" + interaction.callAssistInstructions
+              : "") +
+            (task ? "\n" + policy : "") +
+            (c.macShortcuts ? "\n" + c.macShortcuts : "") +
+            (c.askUser ? interaction.instructions : "") +
+            (c.askUser ? questions.instructions : "") +
+            "\n" +
+            c.preferences) +
+        "\n" +
+        phoneticInstructions,
       service_tier: settings.tier,
       ...(/^gpt-[56]/.test(c.model)
         ? { reasoning: { effort: settings.effort }, text: { verbosity: "low" } }

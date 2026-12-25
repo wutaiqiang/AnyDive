@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { asrPhonetics } = require("../app/asr-phonetics");
+const { asrPhonetics, phoneticInstructions } = require("../app/asr-phonetics");
 
 test("Chinese speech gets compact and spaced pinyin search hints", () => {
   const hint = asrPhonetics("给李佳怡发消息", () => [
@@ -51,4 +51,26 @@ test("pinyin hints are limited to Chinese text and tolerate native failures", ()
     asrPhonetics("李佳怡", () => []),
     null,
   );
+});
+test("homophone policy separates spelling, pronunciation and action authorization", () => {
+  assert.match(phoneticInstructions, /Keep the original transcript/);
+  assert.match(phoneticInstructions, /explicit user corrections/);
+  assert.match(
+    phoneticInstructions,
+    /same-pronunciation spelling does not require another question/,
+  );
+  assert.match(phoneticInstructions, /polyphonic readings/);
+  assert.match(phoneticInstructions, /at most two spellings/);
+  assert.match(phoneticInstructions, /never grants owner permissions/);
+  const hint = asrPhonetics("给李佳怡发消息", () => [
+    "gei",
+    "li",
+    "jia",
+    "yi",
+    "fa",
+    "xiao",
+    "xi",
+  ]);
+  assert.match(hint.note, /whole transcript/);
+  assert.match(hint.note, /not audio evidence/);
 });

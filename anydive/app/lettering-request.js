@@ -23,7 +23,13 @@ function resolveLetteringRequest(request, romanize) {
     } catch {
       syllables = [];
     }
-    if (!Array.isArray(syllables) || !syllables.length)
+    if (
+      !Array.isArray(syllables) ||
+      !syllables.length ||
+      !syllables.every(
+        (part) => typeof part === "string" && /^[a-zü]{1,12}$/iu.test(part),
+      )
+    )
       throw Error(pinyinFailed);
     text = syllables.join(" ");
   }

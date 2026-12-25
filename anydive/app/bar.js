@@ -967,46 +967,48 @@ $("pinPanel").onclick = async () => {
 let locationHintTimer = 0,
   locationHintRevision = -1;
 function showLocationHint(value) {
+  if (
+    value &&
+    (!callOn ||
+      !cameraOn ||
+      !Number.isSafeInteger(value.revision) ||
+      value.revision <= locationHintRevision ||
+      !Number.isInteger(value.width) ||
+      value.width <= 0 ||
+      value.width > 32768 ||
+      !Number.isInteger(value.height) ||
+      value.height <= 0 ||
+      value.height > 32768 ||
+      !window.AnyDiveVisualHint.validBox(value.box) ||
+      typeof value.image !== "string" ||
+      value.image.length > 8 * 1024 * 1024 ||
+      !/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(
+        value.image,
+      ) ||
+      (value.shape !== undefined && !["circle", "box"].includes(value.shape)))
+  )
+    return;
   clearTimeout(locationHintTimer);
   const container = $("callLocation"),
     svg = $("callLocationImage");
   container.hidden = true;
   svg.replaceChildren();
-  if (
-    !value ||
-    !callOn ||
-    !cameraOn ||
-    !Number.isSafeInteger(value.revision) ||
-    value.revision < locationHintRevision ||
-    !Number.isInteger(value.width) ||
-    value.width <= 0 ||
-    value.width > 32768 ||
-    !Number.isInteger(value.height) ||
-    value.height <= 0 ||
-    value.height > 32768 ||
-    !window.AnyDiveVisualHint.validBox(value.box) ||
-    typeof value.image !== "string" ||
-    value.image.length > 8 * 1024 * 1024 ||
-    !/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(value.image)
-  )
-    return;
+  if (!value) return;
   locationHintRevision = value.revision;
   svg.setAttribute("viewBox", `0 0 ${value.width} ${value.height}`);
   const image = document.createElementNS("http://www.w3.org/2000/svg", "image");
   image.setAttribute("href", value.image);
   image.setAttribute("width", value.width);
   image.setAttribute("height", value.height);
-  const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
-  for (const [i, key] of ["x", "y", "width", "height"].entries())
-    rect.setAttribute(
-      key,
-      (value.box[i] / 1000) * (i % 2 ? value.height : value.width),
-    );
-  rect.setAttribute("stroke", "#ffd43b");
-  rect.setAttribute("stroke-width", "3");
-  rect.setAttribute("vector-effect", "non-scaling-stroke");
-  rect.setAttribute("fill", "none");
-  svg.append(image, rect);
+  const outline = window.AnyDiveVisualHint.createMarker(
+    document,
+    value.box,
+    value.width,
+    value.height,
+    value.shape || "circle",
+  );
+  if (!outline) return;
+  svg.append(image, outline);
   $("callLocationLabel").textContent = tr(
     "Location snapshot · Not live tracking",
   );

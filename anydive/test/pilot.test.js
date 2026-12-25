@@ -378,6 +378,7 @@ const assistantCall = (value, id = "assistant-1") => ({
 });
 function setup(outputs) {
   const requests = [],
+    bases = [],
     messages = [],
     errors = [],
     ctx = env();
@@ -385,6 +386,7 @@ function setup(outputs) {
   const wire = {
     close() {},
     async send(base, items, snapshot) {
+      bases.push(base);
       requests.push([items, snapshot()]);
       return outputs.shift();
     },
@@ -417,7 +419,15 @@ function setup(outputs) {
       preview: () => false,
     },
   );
-  return { pilot, requests, messages, errors, ctx, frames: () => frames };
+  return {
+    pilot,
+    requests,
+    bases,
+    messages,
+    errors,
+    ctx,
+    frames: () => frames,
+  };
 }
 test("listening owns the resident screen semantic reader", () => {
   const f = setup([]);
@@ -1166,7 +1176,9 @@ test("Pilot chat sends the upstream gateway instructions and scroll tool across 
     assert.equal(
       request[0].content,
       instructions +
-        "\n\nOutput only one desktop tool call for the next batch. No prose, plan, reasoning, or Markdown.",
+        "\n\n" +
+        require("../app/asr-phonetics").phoneticInstructions +
+        "\nOutput only one desktop tool call for the next batch. No prose, plan, reasoning, or Markdown.",
     );
     assert.equal(chatScreen(request), "frame-" + (i + 1));
   }
@@ -4020,6 +4032,28 @@ test("Pilot injects local pinyin for Chinese speech into the checkpoint", async 
   const context = checkpointContext(f.requests[0][1]);
   assert.deepEqual(context.speechPhonetics.syllables, ["li", "jia", "yi"]);
   assert.deepEqual(context.speechPhonetics.search, ["lijiayi", "li jia yi"]);
+  assert.match(
+    f.bases[0].instructions,
+    /Chinese ASR can substitute homophones/,
+  );
+  assert.match(f.bases[0].instructions, /NOT original audio evidence/);
+});
+test("homophone policy reaches desktop, camera and assisted answer prompts even without native pinyin", () => {
+  const f = setup([]);
+  for (const call of [false, true]) {
+    for (const assist of [false, true]) {
+      f.pilot.env.call = () => call;
+      f.pilot.env.callAssist = () => assist;
+      for (const question of [false, true]) {
+        const base = f.pilot.baseFor(question, assist);
+        assert.match(
+          base.instructions,
+          /Chinese ASR can substitute homophones/,
+        );
+        assert.match(base.instructions, /never grants owner permissions/);
+      }
+    }
+  }
 });
 test("Pilot injects prewarmed web page source as untrusted reference context", async () => {
   const f = setup([

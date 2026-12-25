@@ -281,11 +281,21 @@ const alphabet = {
   "-": [L(8, 52, 74, 52)],
   "'": [L(55, 0, 43, 25)],
 };
-const letteringPattern = /^[A-Za-z0-9 .,!?+\-']+$/u;
+alphabet.ü = [...alphabet.u, L(22, 9, 22, 11), L(58, 9, 58, 11)];
+alphabet.Ü = [
+  ...alphabet.U.map((path) =>
+    path.map((c) => [c[0], ...c.slice(1).map((n, i) => (i % 2 ? n + 16 : n))]),
+  ),
+  L(22, 1, 22, 3),
+  L(58, 1, 58, 3),
+];
+const letteringPattern = /^[A-Za-zÜü0-9 .,!?+\-']+$/u;
 function normalizeLetteringText(value) {
   if (typeof value !== "string") return "";
   return value
     .normalize("NFD")
+    .replace(/u\u0308/gu, "ü")
+    .replace(/U\u0308/gu, "Ü")
     .replace(/\p{M}+/gu, "")
     .replace(/[’‘`]/gu, "'")
     .replace(/\s+/gu, " ")

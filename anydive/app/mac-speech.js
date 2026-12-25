@@ -29,6 +29,13 @@ function nativeSpeech() {
       "int32_t anydive_speech_read(uint32_t, _Out_ void *, int32_t)",
     ),
   };
+  // Older Speech.dylib builds still support ASR. Missing handwriting-only
+  // capability must not disable dictation or fall back to lossy ü -> u text.
+  try {
+    binding.pinyin = lib.func(
+      "int32_t anydive_speech_pinyin(const char *, _Out_ void *, int32_t)",
+    );
+  } catch {}
   return binding;
 }
 function speechLocale(language) {
@@ -80,6 +87,27 @@ function macSpeechRomanize(text, native) {
       ? value.filter(
           (part) => typeof part === "string" && /^[a-z]{1,12}$/iu.test(part),
         )
+      : [];
+  } catch {
+    return [];
+  }
+}
+function macSpeechPinyin(text, native) {
+  if (typeof text !== "string" || !text.trim()) return [];
+  try {
+    const api = native || nativeSpeech();
+    if (typeof api.pinyin !== "function") return [];
+    const buffer = Buffer.alloc(2048);
+    const size = api.pinyin(text.trim().slice(0, 128), buffer, buffer.length);
+    if (size <= 0 || size > buffer.length) return [];
+    const value = JSON.parse(buffer.toString("utf8", 0, size));
+    // Never silently draw only the valid half of a name.
+    return Array.isArray(value) &&
+      value.length > 0 &&
+      value.every(
+        (part) => typeof part === "string" && /^[a-zü]{1,12}$/iu.test(part),
+      )
+      ? value
       : [];
   } catch {
     return [];
@@ -260,4 +288,5 @@ module.exports = {
   appleSpeechReadiness,
   macDictationSettingsUrls,
   macSpeechRomanize,
+  macSpeechPinyin,
 };
