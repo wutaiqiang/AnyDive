@@ -7,7 +7,10 @@ const { EventEmitter } = require("node:events");
 const { createRequire } = require("node:module");
 const { setImmediate: tick } = require("node:timers/promises");
 
-function desktop(t, { probability = 0.9, locate, gameSetup = false } = {}) {
+function desktop(
+  t,
+  { probability = 0.9, locate, gameSetup = false, localEngine = false } = {},
+) {
   let quitCount = 0;
   const handlers = new Map();
   const ipcMain = new EventEmitter();
@@ -18,6 +21,28 @@ function desktop(t, { probability = 0.9, locate, gameSetup = false } = {}) {
   const mainPath = require.resolve("../app/main");
   const mainRequire = createRequire(mainPath);
   const stubs = {
+    ...(localEngine && {
+      "./local-speech": {
+        ...mainRequire("./local-speech"),
+        LocalSpeech: class {
+          recognizer() {
+            calls.push("local-recognizer");
+            return {
+              ready: Promise.resolve({ engine: "paraformer" }),
+              begin() {},
+              audio: () => true,
+              end() {},
+              cancel() {},
+              close() {},
+            };
+          }
+          voices() {
+            return Promise.resolve([{ name: "zf_001", locale: "zh-CN" }]);
+          }
+          close() {}
+        },
+      },
+    }),
     ...(gameSetup && {
       "./game-mode": {
         GameMode: class {
@@ -204,6 +229,17 @@ function desktop(t, { probability = 0.9, locate, gameSetup = false } = {}) {
       cancelQuestion() { questions.cancel(); },
       pendingQuestion() { return questions.pending; },
       inkState() { return screenInk?.strokes || []; },
+      observationSetup(detect) {
+        callMode = true; cameraOn = true; callAssist = false; sessionKey = "fixture-only";
+        cameraCaptureInstance = { latest: null, clear() {}, setEnabled() {}, fence() {}, stop() {} };
+        sceneWatch.detect = detect; sceneWatch.intervalMs = 0;
+      },
+      observationState() { return { active: !!sceneWatch.goal, goal: harness.goalCurrent("call:observation:owner") }; },
+      async observationFrame(sequence) {
+        const frame = { sequence, at: performance.now(), url:"data:image/jpeg;base64,AA==" };
+        cameraCaptureInstance.latest = frame;
+        return sceneWatch.offer(frame, captionRoute());
+      },
       locationSetup() {
         callMode = true; cameraOn = true; callAssist = false; sessionKey = "fixture-only";
         cameraCaptureInstance = { fence() {}, setEnabled() {}, clear() {}, stop() {}, display: {bounds:{width:640,height:480}}, frame: async () => ({ images:["data:image/jpeg;base64,AA=="], meta:{frameTime:1} }) };
@@ -213,6 +249,7 @@ function desktop(t, { probability = 0.9, locate, gameSetup = false } = {}) {
         overlay = { isDestroyed:()=>false, isVisible:()=>true, getBounds:()=>({x:0,y:0,width:1000,height:1000}), setBounds(){}, showInactive(){}, hide(){record(["mark-hidden"]);}, webContents:{send:(...v)=>record(["mark-ipc",...v])} };
       },
       markBox() { mark({action:"box",x:100,y:100,w:100,h:100}); },
+      delayPreviewVoices(promise) { narrator.availableVoices = () => promise; },
       stubSystemVoices(say) {
         narrator.availableVoices = async () => [{ name: "Tingting", locale: "zh-CN" }, { name: "Samantha", locale: "en-US" }];
         narrator.say = async (text, rate, options) => say({ text, rate, options });
@@ -305,7 +342,7 @@ function desktop(t, { probability = 0.9, locate, gameSetup = false } = {}) {
       recordDiagnostics(rows) { diagnostics = { enabled: true, record: (event, values) => rows.push({event, ...values}) }; },
       setReplies(enabled) { setSpeakReplies(enabled, "stop-button"); },
       setOthers(value) { allowOthers = value; },
-      close() { dictation?.close(); },
+      close() { dictation?.close(); sceneWatch.stop(); clearIdleTaskTimer(); },
     };
   `,
     context,
@@ -352,7 +389,8 @@ function desktop(t, { probability = 0.9, locate, gameSetup = false } = {}) {
     {
       provider: "deepseek",
       deepseekRealtime: true,
-      appleSpeech: true,
+      appleSpeech: !localEngine,
+      localSpeech: localEngine ? { asr: "sherpa", tts: "kokoro" } : undefined,
       autoVisionProvider: "DeepSeek",
       pilotVision: { host: "direct", model: "deepseek-flash" },
       dryRun: false,
@@ -1548,4 +1586,70 @@ test("guest and busy call cannot trigger a game-mode handoff", async (t) => {
     f.calls.some(([name]) => name === "game-open"),
     false,
   );
+});
+
+test("local ASR starts on the shared admitted dictation route without a speech key", async (t) => {
+  const f = desktop(t, { localEngine: true });
+  assert.equal(
+    await f.handlers.get("checkPilotVoice")(f.harness.sender(), {
+      host: "local",
+      localSpeech: { asr: "sherpa" },
+    }),
+    "Paraformer · 本地中英双语",
+  );
+  await f.handlers.get("voice")();
+  assert.ok(f.calls.includes("local-recognizer"));
+  assert.equal(f.harness.dictation().constructor.name, "NativeDictation");
+  assert.equal(typeof f.harness.callbacks().final, "function");
+});
+
+test("explicit camera observation owns a scoped goal, advances from frames, and is cancelled by owner stop", async (t) => {
+  const f = desktop(t);
+  f.harness.observationSetup(async () => ({
+    phase: "event",
+    key: "left-paper-right-rock",
+    message: "左手赢。",
+  }));
+  await f.harness.submit("持续观察：我两只手玩石头剪刀布，每轮告诉我谁赢。");
+  assert.equal(f.harness.observationState().active, true);
+  assert.equal(
+    f.harness.observationState().goal.scope,
+    "call:observation:owner",
+  );
+  await f.harness.observationFrame(1);
+  await f.harness.observationFrame(2);
+  assert.ok(f.ui.some((args) => JSON.stringify(args).includes("左手赢。")));
+  assert.equal(
+    f.calls.filter((call) => Array.isArray(call) && call[0] === "ask").length,
+    0,
+  );
+  await f.harness.submit("停止持续观察");
+  assert.equal(f.harness.observationState().active, false);
+  assert.equal(f.harness.observationState().goal.status, "cancelled");
+});
+test("guest cannot enable continuous observation or grant desktop control", async (t) => {
+  const f = desktop(t);
+  f.harness.observationSetup(async () => assert.fail("No VLM should run"));
+  await f.harness.submit(
+    "持续观察：帮我点击游戏",
+    {},
+    { id: "guest", role: "guest", name: "" },
+  );
+  assert.equal(f.harness.observationState().active, false);
+});
+
+test("stopping a preview during voice/model loading prevents late speech", async (t) => {
+  const f = desktop(t);
+  const said = [];
+  f.harness.stubSystemVoices((v) => said.push(v));
+  let resolve;
+  const pending = new Promise((r) => (resolve = r));
+  f.harness.delayPreviewVoices(pending);
+  const opening = f.handlers.get("previewVoice")(f.harness.sender(), {
+    voice: "Tingting",
+  });
+  await f.handlers.get("previewVoice")(f.harness.sender(), { stop: true });
+  resolve([{ name: "Tingting", locale: "zh-CN" }]);
+  await opening;
+  assert.equal(said.length, 0);
 });

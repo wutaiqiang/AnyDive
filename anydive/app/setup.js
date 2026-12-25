@@ -64,6 +64,15 @@ const cloudAvailable = () =>
   pilotProfile() ||
   (selected() === "custom" &&
     !!realtimeCredential(prefs?.platform, customRoot, prefs?.credentials.api));
+const localAsr = () => macPilot() && $("voiceHost").value === "local";
+const localSpeechSelection = () => ({
+  asr: localAsr() ? "sherpa" : "existing",
+  tts: $("ttsEngine").value,
+  python: $("localSpeechPython").value.trim(),
+  asrModel: $("localAsrModel").value.trim(),
+  ttsModel: $("localTtsModel").value.trim(),
+  voice: $("localTtsVoice").value || "zf_001",
+});
 const appleSpeech = () => pilotProfile() && $("voiceHost").value === "apple";
 const realtimeSpeech = () =>
   pilotProfile()
@@ -547,17 +556,19 @@ $("checkPilotVoice").onclick = async () => {
       host: $("voiceHost").value,
       line: $("gatewayLine").value,
       model: $("voiceChoice").value,
+      localSpeech: localSpeechSelection(),
       online: appleSpeech() && $("appleOnline").checked,
       ...(customSpeech() ? customSpeechSelection() : {}),
-      key: appleSpeech()
-        ? ""
-        : $(
-            customSpeech()
-              ? "customPilotKey"
-              : gatewaySelected()
-                ? "gatewaySpeechKey"
-                : "deepseekSpeechKey",
-          ).value.trim(),
+      key:
+        appleSpeech() || localAsr()
+          ? ""
+          : $(
+              customSpeech()
+                ? "customPilotKey"
+                : gatewaySelected()
+                  ? "gatewaySpeechKey"
+                  : "deepseekSpeechKey",
+            ).value.trim(),
     });
     if (version === voiceVersion)
       el.textContent =
@@ -582,6 +593,11 @@ $("checkPilotVoice").onclick = async () => {
 function fillVoice() {
   const menu = $("voiceChoice");
   menu.disabled = !realtimeSpeech() || customSpeech();
+  if (localAsr()) {
+    menu.replaceChildren(new Option("Paraformer · 中英双语", "paraformer"));
+    menu.disabled = true;
+    return;
+  }
   if (appleSpeech()) {
     const zh = pilotZh();
     menu.replaceChildren(
@@ -658,19 +674,32 @@ function initPilotModels() {
   $("voiceHost").querySelector('[value="apple"]').textContent = zh
     ? "Apple 语音"
     : "Apple Speech";
+  $("voiceHost").querySelector('[value="local"]').textContent = zh
+    ? "本地 Paraformer · 中英双语"
+    : "Local Paraformer · Chinese + English";
+  $("voiceHost").querySelector('[value="local"]').hidden =
+    prefs.platform !== "darwin";
+  $("ttsEngine").value = prefs.localSpeech?.tts || "system";
+  $("localSpeechPython").value = prefs.localSpeech?.python || "";
+  $("localAsrModel").value = prefs.localSpeech?.asrModel || "";
+  $("localTtsModel").value = prefs.localSpeech?.ttsModel || "";
+  const localVoice = prefs.localSpeech?.voice || "zf_001";
+  $("localTtsVoice").replaceChildren(new Option(localVoice, localVoice));
   $("appleOnline").checked = prefs.appleOnline === true;
   $("speechRate").value = String(prefs.speechRate || 1);
   $("rateLabel").textContent = zh ? "朗读速度" : "Reading speed";
   void loadSystemVoices();
   $("voiceHost").value = !prefs.deepseekRealtime
     ? "off"
-    : prefs.appleSpeech
-      ? "apple"
-      : prefs.customPilotVoice
-        ? "compatible"
-        : prefs.gatewayVoices.includes(prefs.deepseekSpeechModel)
-          ? "gateway"
-          : "official";
+    : prefs.localSpeech?.asr === "sherpa"
+      ? "local"
+      : prefs.appleSpeech
+        ? "apple"
+        : prefs.customPilotVoice
+          ? "compatible"
+          : prefs.gatewayVoices.includes(prefs.deepseekSpeechModel)
+            ? "gateway"
+            : "official";
   $("pilotExtras").open = false;
   $("pilotSpeak").checked = prefs.speakReplies === true;
   fillVision();
@@ -695,7 +724,8 @@ function restoreVisionBase() {
 let systemVoicesGeneration = 0;
 async function loadSystemVoices(refresh = false) {
   const token = ++systemVoicesGeneration;
-  $("systemVoiceRow").hidden = prefs.platform !== "darwin";
+  $("systemVoiceRow").hidden =
+    prefs.platform !== "darwin" || $("ttsEngine").value === "kokoro";
   if (prefs.platform !== "darwin") return;
   const zh = uiLanguage.startsWith("zh");
   const select = $("speechVoice");
@@ -733,6 +763,93 @@ async function loadSystemVoices(refresh = false) {
       $("systemVoiceHint").textContent = String(error.message || error);
   }
 }
+function renderLocalSpeech() {
+  const zh = pilotZh();
+  const localTts = $("ttsEngine").value === "kokoro";
+  $("localSpeechFields").hidden = !macPilot() || (!localAsr() && !localTts);
+  $("localTtsSettings").hidden = !macPilot();
+  $("localTtsVoiceRow").hidden = !localTts;
+  $("systemVoiceRow").hidden = !macPilot() || localTts;
+  $("localSpeechHint").textContent = zh
+    ? "可选、需自行安装；打开设置不会下载。ASR/TTS 在本机运行，不上传音频；文字和截图仍按任务后端设置发送。不自动回退云端。"
+    : "Optional installation. Opening Settings never downloads. Speech runs locally; task text/images still use your task backend. No cloud audio fallback.";
+  $("localAsrPathLabel").textContent = zh
+    ? "Paraformer 模型文件夹"
+    : "Paraformer model folder";
+  $("localTtsPathLabel").textContent = zh
+    ? "Kokoro 模型文件夹"
+    : "Kokoro model folder";
+  $("ttsEngineLabel").textContent = zh ? "朗读引擎" : "Speech output engine";
+  $("ttsEngine").options[0].textContent = zh
+    ? "macOS 系统音色"
+    : "macOS system voices";
+  $("ttsEngine").options[1].textContent = zh
+    ? "本地 Kokoro · 中英双语"
+    : "Local Kokoro · Chinese + English";
+  $("localTtsVoiceLabel").textContent = zh ? "本地音色" : "Local voice";
+  $("localTtsHint").textContent = zh
+    ? "先加载音色，再试听选择。首用需要加载模型；温柔程度请以实际试听为准。"
+    : "Load voices, then preview to choose. First use loads the model; listen to compare styles.";
+  for (const [id, cn, en] of [
+    ["loadLocalVoices", "加载音色", "Load voices"],
+    ["previewLocalVoice", "试听", "Preview"],
+    ["stopLocalVoice", "停止试听", "Stop preview"],
+    ["localSpeechInstall", "安装方法", "Installation"],
+  ])
+    $(id).textContent = zh ? cn : en;
+}
+$("ttsEngine").onchange = renderLocalSpeech;
+$("localSpeechInstall").onclick = async () => {
+  try {
+    $("localSpeechCommand").value = await anydive.invoke("localSpeechInstall");
+    $("localSpeechCommand").hidden = false;
+    $("localSpeechResult").textContent = pilotZh()
+      ? "在终端执行上面命令（需 Python 3.10–3.13），显式下载运行时和模型。离线安装见文档；完成后检查可用性。"
+      : "Run this command in Terminal with Python 3.10–3.13. It explicitly downloads runtime/models. See docs for offline installation.";
+  } catch (error) {
+    $("localSpeechResult").textContent = message(error);
+  }
+};
+$("loadLocalVoices").onclick = async () => {
+  const button = $("loadLocalVoices");
+  button.disabled = true;
+  const selection = localSpeechSelection();
+  const key = JSON.stringify(selection);
+  try {
+    const voices = await anydive.invoke("localSpeechVoices", selection);
+    if (key !== JSON.stringify(localSpeechSelection()) || $("settings").hidden)
+      return;
+    $("localTtsVoice").replaceChildren(
+      ...voices.map((v) => new Option(v.name + " · " + v.locale, v.name)),
+    );
+    if (voices.some((v) => v.name === selection.voice))
+      $("localTtsVoice").value = selection.voice;
+    $("localSpeechResult").textContent = pilotZh()
+      ? "本地 Kokoro 已就绪；可以试听。"
+      : "Local Kokoro ready for preview.";
+  } catch (error) {
+    $("localSpeechResult").textContent = message(error);
+  } finally {
+    button.disabled = false;
+  }
+};
+$("previewLocalVoice").onclick = async () => {
+  const button = $("previewLocalVoice");
+  button.disabled = true;
+  try {
+    await anydive.invoke("previewVoice", {
+      localSpeech: localSpeechSelection(),
+      voice: $("localTtsVoice").value,
+      rate: Number($("speechRate").value),
+    });
+  } catch (error) {
+    $("localSpeechResult").textContent = message(error);
+  } finally {
+    button.disabled = false;
+  }
+};
+$("stopLocalVoice").onclick = () =>
+  void anydive.invoke("previewVoice", { stop: true }).catch(() => {});
 $("previewSystemVoice").onclick = async () => {
   const button = $("previewSystemVoice");
   button.disabled = true;
@@ -788,6 +905,7 @@ function renderPilotModels() {
   $("visionManualRow").hidden = $("visionChoice").value !== "*";
   $("customVoiceFields").hidden = !customSpeech();
   $("voiceCheckRow").hidden = !realtimeSpeech();
+  renderLocalSpeech();
   $("appleSpeechFields").hidden = !appleSpeech();
   const appleOnline = appleSpeech() && $("appleOnline").checked;
   if (appleSpeech()) {
@@ -826,24 +944,29 @@ function renderPilotModels() {
     : zh
       ? "模型"
       : "Model";
-  $("checkPilotVoice").textContent = appleSpeech()
+  $("checkPilotVoice").textContent =
+    appleSpeech() || localAsr()
+      ? zh
+        ? "检查可用性"
+        : "Check support"
+      : zh
+        ? "测试语音"
+        : "Test voice";
+  $("voiceURL").textContent = localAsr()
     ? zh
-      ? "检查可用性"
-      : "Check support"
-    : zh
-      ? "测试语音"
-      : "Test voice";
-  $("voiceURL").textContent = appleSpeech()
-    ? tr(
-        appleOnline
-          ? "Apple speech · online allowed · No speech key"
-          : "Apple speech · on device · No speech key",
-      )
-    : gatewaySelected()
-      ? line
-      : customSpeech()
-        ? "WebSocket · Realtime"
-        : "api.openai.com";
+      ? "本机识别 · 不需要语音 Key"
+      : "Local recognition · No speech key"
+    : appleSpeech()
+      ? tr(
+          appleOnline
+            ? "Apple speech · online allowed · No speech key"
+            : "Apple speech · on device · No speech key",
+        )
+      : gatewaySelected()
+        ? line
+        : customSpeech()
+          ? "WebSocket · Realtime"
+          : "api.openai.com";
   $("visionInfo").textContent = local
     ? zh
       ? "本机 Ollama"
@@ -913,7 +1036,8 @@ function renderPilotModels() {
   $("gatewayVoiceKeyRow").hidden = macPilot()
     ? !gatewaySelected()
     : !needsGateway();
-  $("rateRow").hidden = $("pilotRead").hidden = !realtimeSpeech();
+  $("rateRow").hidden = $("pilotRead").hidden =
+    !macPilot() && !realtimeSpeech();
   $("earlyRow").hidden = true; // Pilot never launches an app via a native shortcut.
   $("earlyLabel").textContent = zh
     ? "控制模式下，听清首句就打开浏览器、日历、备忘录或计算器"
@@ -2316,6 +2440,7 @@ async function save(listen) {
       !$("gatewaySpeechKey").value.trim();
     const needOfficial =
       !appleSpeech() &&
+      !localAsr() &&
       !customSpeech() &&
       realtimeSpeech() &&
       !gatewaySelected() &&
@@ -2367,6 +2492,7 @@ async function save(listen) {
         appleLocale: appleSpeech() ? $("voiceChoice").value : prefs.appleLocale,
         speechRate: Number($("speechRate").value),
         speechVoice: $("speechVoice").value,
+        localSpeech: localSpeechSelection(),
         pilotKey: isOtherVision() ? $("pilotKey").value.trim() : "",
         customPilotVoice: customSpeech() ? customSpeechSelection() : null,
         customPilotKey: customSpeech() ? $("customPilotKey").value.trim() : "",
@@ -2381,11 +2507,12 @@ async function save(listen) {
         realtimeSpeech() &&
         !gatewaySelected() &&
         !customSpeech() &&
-        !appleSpeech()
+        !appleSpeech() &&
+        !localAsr()
           ? $("deepseekSpeechKey").value.trim()
           : "",
       speechModel: pilotProfile()
-        ? appleSpeech()
+        ? appleSpeech() || localAsr()
           ? prefs.deepseekSpeechModel
           : $("voiceChoice").value || prefs.deepseekSpeechModel
         : $("speechModel").value,

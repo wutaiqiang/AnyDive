@@ -27,7 +27,8 @@ function voice(host, line, custom, model) {
   return null;
 }
 function currentVoice(c) {
-  if (!c.deepseekRealtime || c.appleSpeech) return null;
+  if (!c.deepseekRealtime || c.appleSpeech || c.localSpeech?.asr === "sherpa")
+    return null;
   const host = c.customPilotVoice
     ? "compatible"
     : gatewayVoices.includes(c.deepseekSpeechModel)

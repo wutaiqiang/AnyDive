@@ -59,14 +59,14 @@ class SpeechTurn {
   get protected() {
     return this.speaking || this.clock.now() < this.until;
   }
-  async say(text, rate, language, voice) {
+  async say(text, rate, language, voice, engine) {
     this.stop();
     if (!text?.trim()) return;
     const run = (this.current = {});
     this.reply = normalized(text);
     this.changed(true);
     try {
-      await this.narrator.say(text, rate, { language, voice });
+      await this.narrator.say(text, rate, { language, voice, engine });
     } finally {
       if (this.current === run) this.end();
     }

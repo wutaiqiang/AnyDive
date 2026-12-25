@@ -19,23 +19,21 @@ function speechTrace(streamed) {
   return { id, report };
 }
 const errorDetails = (error) => require("./diagnostics").errorFields(error);
-function prepareSpeech(text, rate, signal, spawn, voice, trace) {
+function prepareSpeech(text, rate, signal, spawn, voice, trace, engine) {
   const started = performance.now();
   const attempt = async (number) => {
     trace.report("synthesis", number === 1 ? "started" : "retry", {
       attempt: number,
       textLength: text.length,
+      source: engine ? "sherpa" : "macos",
     });
     try {
-      const audio = await require("./mac-narration").synthesize(
-        text,
-        rate,
-        signal,
-        spawn,
-        voice,
-      );
+      const synthesize =
+        engine?.synthesize || require("./mac-narration").synthesize;
+      const audio = await synthesize(text, rate, signal, spawn, voice);
       trace.report("synthesis", "completed", {
         attempt: number,
+        source: engine ? "sherpa" : "macos",
         sampleRate: audio.sampleRate,
         audioDurationMs: Math.round(
           (audio.samples.length / audio.sampleRate) * 1000,
@@ -46,6 +44,7 @@ function prepareSpeech(text, rate, signal, spawn, voice, trace) {
     } catch (error) {
       trace.report("synthesis", signal.aborted ? "cancelled" : "failed", {
         attempt: number,
+        source: engine ? "sherpa" : "macos",
         ...errorDetails(error),
       });
       if (signal.aborted || number === 2) throw error;
@@ -152,14 +151,16 @@ class Narrator {
     const controller = (this.synthesis = new AbortController());
     const { signal } = controller;
     const trace = speechTrace(false);
+    const engine =
+      options.engine !== undefined ? options.engine : this.enginePreference?.();
     const parts = chunks(text.slice(0, 3000));
     let voice;
     const prepare = (part) =>
-      prepareSpeech(part, rate, signal, this.spawn, voice, trace);
+      prepareSpeech(part, rate, signal, this.spawn, voice, trace, engine);
     try {
       const language = narrationLanguage(text, options.language);
       trace.report("voice-selection", "started", { locale: language });
-      voice = await this.voiceFor(signal, language, options);
+      voice = await this.voiceFor(signal, language, options, engine);
       trace.report("voice-selection", "completed", {
         locale: voice.locale,
         supported: true,
@@ -222,7 +223,20 @@ class Narrator {
       signal.removeEventListener("abort", aborted);
     }
   }
-  async voiceFor(signal, language, options) {
+  async voiceFor(signal, language, options, engine) {
+    if (engine) {
+      const voices = await engine.voices(signal);
+      signal.throwIfAborted();
+      const voice = voices.find(
+        (v) => v.name === (options?.voice || engine.voice),
+      );
+      if (!voice)
+        throw Error(
+          "Selected local voice is unavailable. Refresh voices in Settings.",
+        );
+      options?.onVoice?.({ locale: voice.locale, supported: true });
+      return voice;
+    }
     const { selectVoice } = require("./mac-narration");
     const voices = await this.availableVoices(signal);
     const voice = selectVoice(
@@ -250,6 +264,8 @@ class Narrator {
   sayStream(rate = 1, options = {}) {
     this.stop();
     const narrator = this;
+    const engine =
+      options.engine !== undefined ? options.engine : this.enginePreference?.();
     if (this.directOutput) {
       let text = "";
       let ended = false;
@@ -320,7 +336,7 @@ class Narrator {
       }
     };
     const prepare = (part, voice) =>
-      prepareSpeech(part, rate, signal, narrator.spawn, voice, trace);
+      prepareSpeech(part, rate, signal, narrator.spawn, voice, trace, engine);
     const loop = (async () => {
       try {
         // Choose the voice from real reply text, once the first chunk exists.
@@ -331,7 +347,12 @@ class Narrator {
         }
         const language = narrationLanguage(source, options.language);
         trace.report("voice-selection", "started", { locale: language });
-        const voice = await narrator.voiceFor(signal, language, options);
+        const voice = await narrator.voiceFor(
+          signal,
+          language,
+          options,
+          engine,
+        );
         trace.report("voice-selection", "completed", {
           locale: voice.locale,
           supported: true,

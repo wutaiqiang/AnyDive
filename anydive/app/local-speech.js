@@ -1,0 +1,365 @@
+// Optional, explicitly installed local engines. No sockets, credentials,
+// downloads or cloud fallback. ASR and synthesis have separate processes.
+const path = require("node:path");
+const os = require("node:os");
+const { EventEmitter } = require("node:events");
+const ROOT = path.join(os.homedir(), ".anydive", "speech");
+function localSpeechPreferences(value = {}) {
+  const location = (input, fallback) => {
+    if (input === undefined || input === "") return fallback;
+    if (
+      typeof input !== "string" ||
+      input.length > 4096 ||
+      /[\p{Cc}]/u.test(input)
+    )
+      throw Error("Invalid local speech path.");
+    const expanded = input.startsWith("~/")
+      ? path.join(os.homedir(), input.slice(2))
+      : input;
+    if (!path.isAbsolute(expanded))
+      throw Error("Local speech paths must be absolute.");
+    return path.normalize(expanded);
+  };
+  return {
+    asr: value.asr === "sherpa" ? "sherpa" : "existing",
+    tts: value.tts === "kokoro" ? "kokoro" : "system",
+    python: location(value.python, path.join(ROOT, "venv", "bin", "python3")),
+    asrModel: location(
+      value.asrModel,
+      path.join(
+        ROOT,
+        "models",
+        "sherpa-onnx-streaming-paraformer-bilingual-zh-en",
+      ),
+    ),
+    ttsModel: location(
+      value.ttsModel,
+      path.join(ROOT, "models", "kokoro-int8-multi-lang-v1_1"),
+    ),
+    voice:
+      typeof value.voice === "string" &&
+      /^[a-z]{2}_[a-z0-9_]{1,40}$/u.test(value.voice)
+        ? value.voice
+        : "zf_001",
+  };
+}
+function failure(code) {
+  const messages = {
+    LOCAL_SPEECH_DEPENDENCY:
+      "Local speech runtime is missing. Install sherpa-onnx 2.0.4 in the selected Python environment.",
+    LOCAL_SPEECH_MODEL:
+      "Local speech model files are missing or incompatible. Check the selected model folder.",
+    LOCAL_SPEECH_VOICE:
+      "This voice is not present in the selected Kokoro model. Refresh the voice list.",
+    LOCAL_SPEECH_START:
+      "Could not start local speech. Check the Python executable and installation guide.",
+    LOCAL_SPEECH_TIMEOUT:
+      "Local speech timed out. Retry voice input/output or select the existing engine in Settings.",
+    LOCAL_SPEECH_PROTOCOL:
+      "Local speech returned an invalid or oversized result.",
+    LOCAL_SPEECH_EXIT:
+      "Local speech worker exited. The next attempt will start a new worker.",
+    LOCAL_SPEECH_FAILED:
+      "Local speech inference failed. Check the runtime and model installation.",
+  };
+  const error = Error(messages[code] || messages.LOCAL_SPEECH_FAILED);
+  error.code = Object.hasOwn(messages, code) ? code : "LOCAL_SPEECH_FAILED";
+  return error;
+}
+class SpeechWorker extends EventEmitter {
+  constructor(
+    mode,
+    prefs,
+    { spawn = require("node:child_process").spawn, timeout = 60000 } = {},
+  ) {
+    super();
+    this.ready = new Promise((resolve, reject) => {
+      this.resolve = resolve;
+      this.reject = reject;
+    });
+    this.ready.catch(() => {});
+    this.timer = setTimeout(
+      () => this.fail(failure("LOCAL_SPEECH_TIMEOUT")),
+      timeout,
+    );
+    this.child = spawn(
+      prefs.python,
+      [
+        "-I",
+        "-u",
+        __dirname.includes("app.asar")
+          ? path.join(process.resourcesPath, "local-speech", "worker.py")
+          : path.join(__dirname, "local-speech-worker.py"),
+        mode,
+      ],
+      {
+        shell: false,
+        windowsHide: true,
+        stdio: ["pipe", "pipe", "pipe"],
+        env: {
+          ...Object.fromEntries(
+            ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "SYSTEMROOT", "WINDIR"]
+              .filter((key) => typeof process.env[key] === "string")
+              .map((key) => [key, process.env[key]]),
+          ),
+          PYTHONNOUSERSITE: "1",
+          PYTHONUTF8: "1",
+          OMP_NUM_THREADS: "2",
+        },
+      },
+    );
+    this.child.once("error", () => this.fail(failure("LOCAL_SPEECH_START")));
+    this.child.once("exit", () => this.fail(failure("LOCAL_SPEECH_EXIT")));
+    this.child.stdin.on("error", () => this.fail(failure("LOCAL_SPEECH_EXIT")));
+    this.child.stdin.on("drain", () => {
+      this.blocked = false;
+      this.emit("writable");
+    });
+    this.child.stderr.on("data", () => {}); // Never log text, PCM, paths or library stderr.
+    this.child.stdout.setEncoding("utf8");
+    this.buffer = "";
+    this.child.stdout.on("data", (data) => this.receive(data));
+    this.send({
+      type: "init",
+      model: mode === "asr" ? prefs.asrModel : prefs.ttsModel,
+    });
+  }
+  receive(data) {
+    if (this.closed) return;
+    this.buffer += data;
+    if (this.buffer.length > 16 * 1024 * 1024)
+      return this.fail(failure("LOCAL_SPEECH_PROTOCOL"));
+    let end;
+    while (!this.closed && (end = this.buffer.indexOf("\n")) >= 0) {
+      const line = this.buffer.slice(0, end);
+      this.buffer = this.buffer.slice(end + 1);
+      let event;
+      try {
+        event = JSON.parse(line);
+      } catch {
+        return this.fail(failure("LOCAL_SPEECH_PROTOCOL"));
+      }
+      if (!event || typeof event !== "object")
+        return this.fail(failure("LOCAL_SPEECH_PROTOCOL"));
+      if (event.type === "error") return this.fail(failure(event.code));
+      if (event.type === "ready") {
+        if (this.info) return this.fail(failure("LOCAL_SPEECH_PROTOCOL"));
+        clearTimeout(this.timer);
+        this.info = event;
+        this.resolve(event);
+      } else if (this.info) this.emit("message", event);
+      else return this.fail(failure("LOCAL_SPEECH_PROTOCOL"));
+    }
+  }
+  send(value) {
+    if (this.closed) throw failure("LOCAL_SPEECH_EXIT");
+    // write(false) has ACCEPTED this packet. Reject only a subsequent packet;
+    // NativeDictation owns that queue and retries it after drain.
+    this.blocked =
+      !this.child.stdin.write(JSON.stringify(value) + "\n") || this.blocked;
+  }
+  fail(error) {
+    if (this.closed) return;
+    this.reject(error);
+    this.emit("failure", error);
+    this.close();
+  }
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    clearTimeout(this.timer);
+    this.reject(failure("LOCAL_SPEECH_EXIT"));
+    this.child.kill("SIGKILL");
+    this.emit("closed");
+  }
+}
+class LocalRecognizer {
+  constructor(prefs, options) {
+    this.source = "sherpa";
+    this.worker = new SpeechWorker(
+      "asr",
+      localSpeechPreferences(prefs),
+      options,
+    );
+    this.ready = this.worker.ready;
+    this.timeoutMessage = "Local recognition timed out. Restart voice input.";
+    this.worker.on("message", (e) => {
+      if (e.id !== this.active) return;
+      if (
+        !["partial", "final"].includes(e.type) ||
+        typeof e.text !== "string" ||
+        e.text.length > 16000
+      )
+        return this.worker.fail(failure("LOCAL_SPEECH_PROTOCOL"));
+      this.onEvent?.(e);
+    });
+    this.worker.on("writable", () => this.onWritable?.());
+    this.worker.on("failure", (error) =>
+      this.onEvent?.({ type: "error", message: error.message }),
+    );
+  }
+  begin(id) {
+    this.active = id;
+    this.worker.send({ type: "begin", id });
+  }
+  audio(id, pcm) {
+    if (id !== this.active || this.worker.blocked) return false;
+    this.worker.send({ type: "audio", id, pcm: pcm.toString("base64") });
+    return true;
+  }
+  end(id) {
+    this.worker.send({ type: "end", id });
+  }
+  cancel() {
+    this.active = null;
+    if (!this.worker.closed) this.worker.send({ type: "cancel" });
+  }
+  close() {
+    this.active = null;
+    this.worker.close();
+  }
+}
+class LocalSpeech {
+  constructor(preferences, options) {
+    this.preferences = preferences;
+    this.options = options;
+  }
+  recognizer(prefs = this.preferences()) {
+    return new LocalRecognizer(prefs, this.options);
+  }
+  async tts(prefs = this.preferences(), signal) {
+    signal?.throwIfAborted();
+    const normalized = localSpeechPreferences(prefs);
+    const key = JSON.stringify([normalized.python, normalized.ttsModel]);
+    if (!this.worker || this.worker.closed || this.key !== key) {
+      this.worker?.close();
+      this.key = key;
+      this.worker = new SpeechWorker("tts", normalized, this.options);
+      this.worker.on("failure", () => {});
+    }
+    const worker = this.worker;
+    let abort;
+    const aborted =
+      signal &&
+      new Promise((_, reject) => {
+        abort = () => {
+          reject(signal.reason);
+          worker.close();
+        };
+        signal.addEventListener("abort", abort, { once: true });
+      });
+    try {
+      await (aborted ? Promise.race([worker.ready, aborted]) : worker.ready);
+    } finally {
+      if (abort) signal.removeEventListener("abort", abort);
+    }
+    signal?.throwIfAborted();
+    if (worker.closed || worker !== this.worker)
+      throw failure("LOCAL_SPEECH_EXIT");
+    clearTimeout(this.idle);
+    this.idle = setTimeout(() => {
+      if (!this.pending && this.worker === worker) worker.close();
+    }, 300000);
+    this.idle.unref?.();
+    return worker;
+  }
+  async voices(prefs, signal) {
+    const worker = await this.tts(prefs, signal);
+    const voices = worker.info.voices;
+    if (
+      !Array.isArray(voices) ||
+      !voices.length ||
+      voices.length > 200 ||
+      voices.some(
+        (v) =>
+          !v ||
+          typeof v !== "object" ||
+          !/^[a-z]{2}_[a-z0-9_]{1,40}$/u.test(v.name) ||
+          !/^(?:zh-CN|en-US|en-GB)$/u.test(v.locale),
+      )
+    )
+      throw failure("LOCAL_SPEECH_PROTOCOL");
+    return voices;
+  }
+  async synthesize(text, rate, signal, voice, prefs = this.preferences()) {
+    signal.throwIfAborted();
+    const worker = await this.tts(prefs, signal);
+    signal.throwIfAborted();
+    if (this.pending) throw Error("Local synthesis is already running.");
+    const id = (this.sequence = (this.sequence || 0) + 1);
+    return new Promise((resolve, reject) => {
+      const finish = (error, audio) => {
+        if (this.pending !== id) return;
+        this.pending = null;
+        clearTimeout(timer);
+        signal.removeEventListener("abort", abort);
+        worker.off("message", receive);
+        worker.off("failure", fail);
+        worker.off("closed", closed);
+        if (error) reject(error);
+        else resolve(audio);
+      };
+      const fail = (error) => finish(error);
+      const closed = () => finish(failure("LOCAL_SPEECH_EXIT"));
+      const abort = () => {
+        finish(signal.reason);
+        worker.close();
+      };
+      const receive = (event) => {
+        if (event.id !== id) return;
+        try {
+          if (
+            event.type !== "audio" ||
+            !Number.isInteger(event.sampleRate) ||
+            event.sampleRate < 8000 ||
+            event.sampleRate > 48000 ||
+            typeof event.pcm !== "string" ||
+            !/^[A-Za-z0-9+/]+={0,2}$/u.test(event.pcm)
+          )
+            throw failure("LOCAL_SPEECH_PROTOCOL");
+          const bytes = Buffer.from(event.pcm, "base64");
+          if (
+            !bytes.length ||
+            bytes.length % 4 ||
+            bytes.length > event.sampleRate * 4 * 90
+          )
+            throw failure("LOCAL_SPEECH_PROTOCOL");
+          const samples = new Float32Array(bytes.length / 4);
+          for (let i = 0; i < samples.length; i++) {
+            samples[i] = bytes.readFloatLE(i * 4);
+            if (!Number.isFinite(samples[i]) || Math.abs(samples[i]) > 1.1)
+              throw failure("LOCAL_SPEECH_PROTOCOL");
+          }
+          finish(null, { samples, sampleRate: event.sampleRate });
+        } catch (error) {
+          finish(error);
+          worker.close();
+        }
+      };
+      this.pending = id;
+      const timer = setTimeout(() => {
+        finish(failure("LOCAL_SPEECH_TIMEOUT"));
+        worker.close();
+      }, 45000);
+      worker.on("message", receive);
+      worker.on("failure", fail);
+      worker.on("closed", closed);
+      signal.addEventListener("abort", abort, { once: true });
+      try {
+        worker.send({ type: "synthesize", id, text, rate, voice });
+      } catch (error) {
+        finish(error);
+      }
+    });
+  }
+  close() {
+    clearTimeout(this.idle);
+    this.worker?.close();
+  }
+}
+module.exports = {
+  localSpeechPreferences,
+  SpeechWorker,
+  LocalRecognizer,
+  LocalSpeech,
+};

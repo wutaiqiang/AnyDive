@@ -97,7 +97,19 @@
       "SECURITY.md",
       "SECURITY_zh.md",
       "README.md",
-      "README_zh.md"
+      "README_zh.md",
+      {
+        "from": "app/local-speech-worker.py",
+        "to": "local-speech/worker.py"
+      },
+      {
+        "from": "app/kokoro-voices.json",
+        "to": "local-speech/kokoro-voices.json"
+      },
+      {
+        "from": "scripts/install-local-speech.py",
+        "to": "local-speech/install.py"
+      }
     ],
     "compression": "normal",
     "toolsets": {

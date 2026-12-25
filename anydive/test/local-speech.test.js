@@ -1,0 +1,234 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { EventEmitter } = require("node:events");
+const { setImmediate: tick } = require("node:timers/promises");
+const {
+  SpeechWorker,
+  LocalSpeech,
+  LocalRecognizer,
+  localSpeechPreferences,
+} = require("../app/local-speech");
+const { Narrator } = require("../app/narrator");
+function fixture({ ready = true, autoAudio = false } = {}) {
+  const children = [];
+  const voices = [
+    { name: "zf_001", locale: "zh-CN" },
+    { name: "af_maple", locale: "en-US" },
+  ];
+  const spawn = (file, args, options) => {
+    const child = new EventEmitter();
+    Object.assign(child, {
+      file,
+      args,
+      options,
+      writes: [],
+      stdin: new EventEmitter(),
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+    });
+    child.stdout.setEncoding = () => {};
+    child.push = (v) => child.stdout.emit("data", JSON.stringify(v) + "\n");
+    child.kill = () => {
+      child.killed = true;
+      queueMicrotask(() => child.emit("exit", -1));
+    };
+    child.stdin.write = (v) => {
+      const packet = JSON.parse(v);
+      child.writes.push(packet);
+      if (packet.type === "init" && ready)
+        queueMicrotask(() => child.push({ type: "ready", voices }));
+      if (packet.type === "synthesize" && autoAudio)
+        queueMicrotask(() => child.push(audio(packet.id)));
+      return !child.backpressure;
+    };
+    children.push(child);
+    return child;
+  };
+  return { children, spawn, voices };
+}
+function audio(id) {
+  const bytes = Buffer.alloc(8);
+  bytes.writeFloatLE(0.25);
+  return {
+    type: "audio",
+    id,
+    sampleRate: 24000,
+    pcm: bytes.toString("base64"),
+  };
+}
+
+test("local preferences are independent, explicit and contain no provider or key", () => {
+  const p = localSpeechPreferences({
+    asr: "sherpa",
+    tts: "kokoro",
+    python: "~/speech/python3",
+    voice: "zf_017",
+    key: "NEVER_SAVE",
+  });
+  assert.equal(p.voice, "zf_017");
+  assert.equal(p.asr, "sherpa");
+  assert.ok(p.python.startsWith("/"));
+  assert.doesNotMatch(JSON.stringify(p), /NEVER_SAVE/);
+  assert.equal(localSpeechPreferences().asr, "existing");
+  assert.equal(localSpeechPreferences().tts, "system");
+  assert.throws(
+    () => localSpeechPreferences({ python: "python3; touch /tmp/bad" }),
+    /absolute/,
+  );
+  assert.throws(
+    () => localSpeechPreferences({ ttsModel: "/tmp/x\nINJECT" }),
+    /Invalid/,
+  );
+});
+test("stdio ASR sends 24k PCM unchanged, publishes snapshots, ignores cancelled utterances and handles backpressure without duplication", async (t) => {
+  const f = fixture();
+  const asr = new LocalRecognizer({}, f);
+  t.after(() => asr.close());
+  await asr.ready;
+  const events = [];
+  asr.onEvent = (e) => events.push(e);
+  const child = f.children[0];
+  assert.equal(child.options.shell, false);
+  assert.equal(child.args[0], "-I");
+  asr.begin(1);
+  child.backpressure = true;
+  assert.equal(asr.audio(1, Buffer.alloc(960)), true); // accepted despite write(false)
+  assert.equal(asr.audio(1, Buffer.alloc(960)), false);
+  child.backpressure = false;
+  child.stdin.emit("drain");
+  assert.equal(asr.audio(1, Buffer.alloc(960)), true);
+  child.push({ type: "partial", id: 1, text: "打开" });
+  child.push({ type: "partial", id: 1, text: "打开 Safari" });
+  asr.cancel();
+  child.push({ type: "final", id: 1, text: "旧指令" });
+  asr.begin(2);
+  asr.end(2);
+  child.push({ type: "final", id: 2, text: "现在停一下" });
+  assert.deepEqual(
+    events.map((e) => e.text),
+    ["打开", "打开 Safari", "现在停一下"],
+  );
+  assert.equal(child.writes.filter((p) => p.type === "audio").length, 2);
+});
+test("missing executable, malformed protocol and oversized stdout fail closed", async (t) => {
+  for (const problem of ["exit", "json", "large"]) {
+    const f = fixture({ ready: false });
+    const worker = new SpeechWorker("asr", localSpeechPreferences(), f);
+    t.after(() => worker.close());
+    if (problem === "exit") f.children[0].emit("error", Error("PRIVATE_PATH"));
+    else
+      f.children[0].stdout.emit(
+        "data",
+        problem === "json" ? "{bad\n" : "x".repeat(16 * 1024 * 1024 + 1),
+      );
+    await assert.rejects(
+      worker.ready,
+      (error) =>
+        /^LOCAL_SPEECH_/.test(error.code) &&
+        !error.message.includes("PRIVATE_PATH"),
+    );
+    assert.ok(f.children[0].killed);
+  }
+});
+test("cold-load cancellation and synthesis cancellation kill only TTS; next turn restarts and plays", async (t) => {
+  const f = fixture();
+  const service = new LocalSpeech(() => ({}), f);
+  const asr = service.recognizer();
+  t.after(() => {
+    asr.close();
+    service.close();
+  });
+  await asr.ready;
+  const ac = new AbortController();
+  const pending = service.synthesize("你好", 1, ac.signal, "zf_001");
+  await tick();
+  const stale = f.children[1];
+  ac.abort();
+  await assert.rejects(pending, /abort/i);
+  assert.ok(stale.killed);
+  assert.ok(!f.children[0].killed);
+  const next = service.synthesize(
+    "下一轮",
+    1,
+    new AbortController().signal,
+    "zf_001",
+  );
+  await tick();
+  stale.push(audio(1));
+  f.children[2].push(audio(2));
+  assert.equal((await next).samples[0], 0.25);
+  const cold = fixture({ ready: false });
+  const other = new LocalSpeech(() => ({}), cold);
+  t.after(() => other.close());
+  const ctrl = new AbortController();
+  const wait = other.voices({}, ctrl.signal);
+  ctrl.abort();
+  await assert.rejects(wait, /abort/i);
+  assert.ok(cold.children[0].killed);
+});
+test("invalid PCM is rejected; request ids cannot finish a different synthesis", async (t) => {
+  const f = fixture();
+  const service = new LocalSpeech(() => ({}), f);
+  t.after(() => service.close());
+  const pending = service.synthesize(
+    "你好",
+    1,
+    new AbortController().signal,
+    "zf_001",
+  );
+  await tick();
+  f.children[0].push(audio(123));
+  const value = audio(1);
+  value.pcm = "AAAA";
+  f.children[0].push(value);
+  await assert.rejects(pending, { code: "LOCAL_SPEECH_PROTOCOL" });
+  assert.ok(f.children[0].killed);
+});
+test("Narrator preserves streaming playback and retries after stop with local synthesis, never calls system say", async (t) => {
+  const f = fixture({ autoAudio: true });
+  const service = new LocalSpeech(() => ({}), f);
+  t.after(() => service.close());
+  const played = [];
+  const narrator = new Narrator(
+    () => {
+      throw Error("system invoked");
+    },
+    "darwin",
+    async (a) => {
+      played.push(a);
+    },
+  );
+  narrator.enginePreference = () => ({
+    voice: "zf_001",
+    voices: (signal) => service.voices({}, signal),
+    synthesize: (text, rate, signal, _spawn, voice) =>
+      service.synthesize(text, rate, signal, voice.name),
+  });
+  const stream = narrator.sayStream(1);
+  stream.push("你好。这是第一轮。第二句话接着讲。");
+  await stream.end();
+  assert.ok(played.length >= 2);
+  const old = narrator.sayStream(1);
+  old.push("旧一轮回复。");
+  old.cancel();
+  await old.end();
+  await narrator.say("下一轮恢复朗读。", 1);
+  assert.equal(narrator.speaking, false);
+  assert.ok(
+    f.children
+      .flatMap((c) => c.writes)
+      .some((w) => w.text === "下一轮恢复朗读。"),
+  );
+});
+test("local voice has no cloud credential account even when an old gateway route is saved", () => {
+  const accounts = require("../app/pilot/accounts");
+  assert.equal(
+    accounts.currentVoice({
+      deepseekRealtime: true,
+      deepseekSpeechModel: "gpt-realtime",
+      customPilotVoice: { base: "https://example.com/v1", model: "voice" },
+      localSpeech: { asr: "sherpa" },
+    }),
+    null,
+  );
+});

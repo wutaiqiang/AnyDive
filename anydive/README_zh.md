@@ -155,7 +155,7 @@ npm run demo -- "scroll up by 4 notches"
 
 macOS [隔空控制初版](docs/game-motion-mode_zh.md)：单手本地位置 + VLM 离散姿态，支持选区、预览、校准，以及文字/主人语音的暂停、单键、移动和有界划动。未做 Mac 构建与真机验收，需重建 native dylib；不是自动玩游戏。开局前集中协商、整组确认并锁定规则，游玩中不主动追问；需改规则时明确暂停并调整；[完整设计](docs/air-control-roadmap_zh.md) 纳入多映射、持键/组合键、应用配置与恢复，区分实现/设计。初始化时读取一次设备时间/时区，仅作为明确标注的启动快照。
 
-后续实测请使用 [Mac 真机验收模板](docs/mac-acceptance_zh.md)，当前 p50/p95 均未测。中英混读和用户自行安装的语音组件见 [可选离线 ASR/TTS 方案](docs/offline-speech-options_zh.md)；新候选尚未接入，不自动安装或更换默认引擎。
+后续实测请使用 [Mac 真机验收模板](docs/mac-acceptance_zh.md)，当前 p50/p95 均未测。中英混读和用户自行安装的语音组件见 [可选离线 ASR/TTS 方案](docs/offline-speech-options_zh.md)；本地 Paraformer / Kokoro 已可选接入；不自动安装或更换默认引擎。刚才的反馈与私有真机 case 逐项核对见 [本轮复盘](docs/case-review-2026-12-25_zh.md)。
 
 使用 Qwen 官方北京 API，见 [Qwen 模型选择与本机密钥](docs/qwen-official_zh.md)：选择 `qwen3.8-flash`，Key 在设置中加密保存并按接口隔离；无需下载模型，不会自动切换现有 DeepSeek 配置。
 

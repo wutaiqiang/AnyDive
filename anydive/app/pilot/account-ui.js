@@ -137,7 +137,7 @@ const pilotAccountsUI = (() => {
     if (["compatible", "direct", "qwen"].includes(h))
       $(role + "Base").dataset.endpoint = base(role);
     const active =
-      !["apple", "off", "ollama"].includes(h) &&
+      !["apple", "local", "off", "ollama"].includes(h) &&
       !(role === "vision" && h === "direct" && directEnv());
     $(role + "Saved").hidden =
       h !== "compatible" || $(role + "Saved").options.length < 2;

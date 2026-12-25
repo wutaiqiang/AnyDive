@@ -710,6 +710,7 @@
                     <option value="off">Off</option>
                     <option value="official">OpenAI</option>
                     <option value="apple">Apple Speech</option>
+                    <option value="local">本地 Paraformer · 中英双语</option>
                     <option value="compatible">Custom URL</option>
                     <option value="gateway">OhMyGPT</option>
                   </select></label
@@ -763,6 +764,39 @@
                   Online recognition sends audio to Apple. Turn this off to
                   recognize only on this Mac.
                 </p>
+              </div>
+              <div id="localSpeechFields" hidden>
+                <p id="localSpeechHint"></p>
+                <label class="pilotKey"
+                  ><span>Python · sherpa-onnx 2.0.4</span
+                  ><input
+                    id="localSpeechPython"
+                    spellcheck="false"
+                    autocomplete="off"
+                    placeholder="~/.anydive/speech/venv/bin/python3"
+                /></label>
+                <label class="pilotKey"
+                  ><span id="localAsrPathLabel">Paraformer model folder</span
+                  ><input
+                    id="localAsrModel"
+                    spellcheck="false"
+                    autocomplete="off"
+                /></label>
+                <label class="pilotKey"
+                  ><span id="localTtsPathLabel">Kokoro model folder</span
+                  ><input
+                    id="localTtsModel"
+                    spellcheck="false"
+                    autocomplete="off"
+                /></label>
+                <button type="button" id="localSpeechInstall">安装方法</button>
+                <input
+                  id="localSpeechCommand"
+                  aria-label="Local speech installation command"
+                  readonly
+                  hidden
+                />
+                <p role="status" id="localSpeechResult"></p>
               </div>
               <label class="pilotKey" id="officialVoiceField"
                 ><span>OpenAI API key</span
@@ -825,6 +859,29 @@
                   <option value="2">2×</option>
                 </select></label
               >
+              <div id="localTtsSettings" hidden>
+                <label class="row"
+                  ><span id="ttsEngineLabel">朗读引擎</span
+                  ><select id="ttsEngine">
+                    <option value="system">macOS 系统音色</option>
+                    <option value="kokoro">本地 Kokoro · 中英双语</option>
+                  </select></label
+                >
+                <div id="localTtsVoiceRow" hidden>
+                  <label class="row"
+                    ><span id="localTtsVoiceLabel">本地音色</span
+                    ><select id="localTtsVoice">
+                      <option value="zf_001">zf_001 · 中文</option>
+                    </select></label
+                  >
+                  <div class="row">
+                    <button type="button" id="loadLocalVoices">加载音色</button
+                    ><button type="button" id="previewLocalVoice">试听</button
+                    ><button type="button" id="stopLocalVoice">停止试听</button>
+                  </div>
+                  <p id="localTtsHint"></p>
+                </div>
+              </div>
               <div id="systemVoiceRow" hidden>
                 <label class="row"
                   ><span id="systemVoiceLabel">System voice</span>

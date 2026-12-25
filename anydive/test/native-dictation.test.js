@@ -737,3 +737,20 @@ test("a short pause keeps the same group open; continuation submits once without
   assert.equal(f.finals.length, 1);
   assert.match(f.finals[0].text, /把链接发给.*联系人/u);
 });
+
+test("a final transcript settles when PCM has stopped instead of waiting forever on a frozen quiet counter", (t) => {
+  const f = fixture(t);
+  const now = performance.now();
+  f.adapter.parts = [{ id: 1, done: true, text: "打开浏览器" }];
+  f.adapter.group = {
+    start: now - 500,
+    end: now - 200,
+    final: now - 100,
+    settleMs: 150,
+    endpointMs: 0,
+  };
+  f.adapter.quiet = 0;
+  f.adapter.flush();
+  assert.equal(f.finals.length, 1);
+  assert.equal(f.finals[0].text, "打开浏览器");
+});

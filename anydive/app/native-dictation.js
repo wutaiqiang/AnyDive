@@ -392,7 +392,13 @@ class NativeDictation {
     clearTimeout(this.mergeTimer);
     const remaining = Math.max(
       (this.cb.mergeMs ?? 230) - (performance.now() - this.group.end),
-      this.group.settleMs - this.quiet * 32,
+      require("./turn-endpoint").remainingMs(
+        () => this.group.settleMs,
+        this.transcript(),
+        this.group,
+        this.quiet,
+        performance.now(),
+      ),
       require("./turn-endpoint").remainingMs(
         this.cb.turnSettleMs,
         this.transcript(),

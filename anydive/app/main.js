@@ -46,6 +46,21 @@ const narrator = new (require("./narrator").Narrator)(
     : undefined,
 );
 narrator.voicePreference = () => config.speechVoice || "";
+const { LocalSpeech, localSpeechPreferences } = require("./local-speech");
+const localSpeech = new LocalSpeech(() => config.localSpeech);
+function localNarration(preferences) {
+  const prefs = localSpeechPreferences(preferences);
+  return {
+    voice: prefs.voice,
+    voices: (signal) => localSpeech.voices(prefs, signal),
+    synthesize: (text, rate, signal, _spawn, voice) =>
+      localSpeech.synthesize(text, rate ?? 1, signal, voice.name, prefs),
+  };
+}
+narrator.enginePreference = () =>
+  mac && config.localSpeech?.tts === "kokoro"
+    ? localNarration(config.localSpeech)
+    : null;
 const fs = require("node:fs");
 const path = require("node:path");
 const { applyEnvironment, useExistingStorage } = require("./compatibility");
@@ -1559,6 +1574,7 @@ function prewarmVoice() {
 }
 function disposeVoiceWarmup() {
   voiceDisposed = true;
+  localSpeech.close();
   closeCachedSpeech();
   clearSpeechWarm();
   const vad = cachedVad;
@@ -1781,6 +1797,69 @@ const visualLanes = new VisualLanes({
   },
   harness,
 });
+const sceneWatch = new (require("./scene-watch").SceneWatch)({
+  report: (state, attempt) =>
+    diagnose("scene-watch", {
+      stage: "model",
+      state: state === "observed" ? "detected" : "failed",
+      attempt,
+    }),
+  current: (context) =>
+    callMode &&
+    cameraOn &&
+    context.callEpoch === callVisualEpoch &&
+    context.route === visualRoute() &&
+    harness.goalCurrent(context.goalToken.scope)?.id ===
+      context.goalToken.goalId &&
+    harness.goalCurrent(context.goalToken.scope)?.revision ===
+      context.goalToken.revision &&
+    harness.goalCurrent(context.goalToken.scope)?.status === "active",
+  ready: () =>
+    !busy &&
+    !questions.pending &&
+    !showingSettings &&
+    !dictation?.pending &&
+    !speechTurn.speaking,
+  result: (text) => {
+    status(text);
+    readReply(text);
+  },
+  ended: (reason, context) => {
+    diagnose("scene-watch", {
+      stage: "model",
+      state:
+        reason === "completed"
+          ? "completed"
+          : reason === "failed"
+            ? "failed"
+            : "cancelled",
+    });
+    if (reason === "completed")
+      harness.completeGoal("Observation completed", context.goalToken);
+    else harness.cancelGoal(reason, context.goalToken);
+    if (["budget", "failed"].includes(reason))
+      status(
+        reason === "budget"
+          ? "持续观察已达本轮预算，需重新开启。"
+          : "持续观察失败，已停止；请检查视觉模型连接。",
+      );
+  },
+});
+function offerSceneFrame() {
+  if (!sceneWatch.goal) return;
+  const frame = cameraCaptureInstance?.latest;
+  const route = captionRoute();
+  if (!route) {
+    sceneWatch.stop("failed");
+    return;
+  }
+  if (!frame) return;
+  let signature;
+  try {
+    signature = frame.image.resize({ width: 8, height: 8 }).toBitmap();
+  } catch {}
+  void sceneWatch.offer({ ...frame, signature }, route);
+}
 const gestureLane = new GestureLane({
   isCurrent: (context) => sameGestureContext(context, gestureContext()),
   onResult: handleGestureResult,
@@ -2926,6 +3005,7 @@ const keys = visionKeys(safeStorage);
 const windowsGateway = () =>
   windows && provider() === "custom" && !officialOpenAI();
 function speechSource(prefs) {
+  if (mac && prefs.localSpeech?.asr === "sherpa") return "localSpeech";
   if (supportsPilot && prefs.provider === "deepseek") return "deepseekVoice";
   return prefs.provider === "custom"
     ? realtimeCredential(
@@ -2937,6 +3017,14 @@ function speechSource(prefs) {
 }
 function configuredSpeech(prefs) {
   const voice = voicePreferences(prefs);
+  if (mac && prefs.localSpeech?.asr === "sherpa") {
+    voice.realtimeSpeech =
+      prefs.provider === "deepseek"
+        ? prefs.deepseekRealtime === true
+        : prefs.realtimeSpeech === true;
+    voice.speechModel = "Local Paraformer";
+    return voice;
+  }
   if (supportsPilot && prefs.provider === "deepseek") {
     voice.realtimeSpeech = prefs.deepseekRealtime === true;
     voice.speechModel =
@@ -3385,6 +3473,7 @@ function settings() {
     appleLocale: config.appleLocale || "auto",
     speechRate: require("./mac-narration").speechRate(config.speechRate ?? 1),
     speechVoice: config.speechVoice || "",
+    localSpeech: localSpeechPreferences(config.localSpeech),
     earlyVoice: mac && config.earlyVoice !== false,
     version: app.getVersion(),
     selectedWindow: scope?.target?.name || "",
@@ -3537,6 +3626,7 @@ ipcMain.handle("permissions", async (event, action) => {
 let callChangeSequence = 0;
 let callVisualEpoch = 0;
 async function setCall(next = {}) {
+  sceneWatch.stop("mode-change");
   closeGame("mode-change");
   if (typeof next !== "object" || next === null || Array.isArray(next))
     throw Error("Invalid call request.");
@@ -3760,7 +3850,10 @@ ipcMain.on("cameraFrame", (event, dataUrl) => {
     !cameraOn
   )
     return;
-  if (cameraCapture().push(dataUrl)) maybeDetectGesture(dataUrl);
+  if (cameraCapture().push(dataUrl)) {
+    maybeDetectGesture(dataUrl);
+    offerSceneFrame();
+  }
 });
 ipcMain.handle("openDictationSettings", async (event) => {
   checkBar(event);
@@ -3773,46 +3866,85 @@ ipcMain.handle("systemVoices", async (event, value = {}) => {
   if (value.refresh === true) narrator.voicesAt = 0;
   return narrator.availableVoices();
 });
+ipcMain.handle("localSpeechVoices", async (event, prefs) => {
+  checkBarSender(event);
+  if (!mac) throw Error("Unavailable");
+  if (busy || speechTurn.speaking)
+    throw Error("Finish current speech before checking local voices.");
+  return localSpeech.voices(prefs);
+});
+ipcMain.handle("localSpeechInstall", (event) => {
+  checkBarSender(event);
+  if (!mac) throw Error("Unavailable");
+  const script = app.isPackaged
+    ? path.join(process.resourcesPath, "local-speech", "install.py")
+    : path.join(__dirname, "..", "scripts", "install-local-speech.py");
+  return "python3 '" + script.replaceAll("'", "'\"'\"'") + "' --install";
+});
 let voicePreview = null;
+let voicePreviewController = null;
 ipcMain.handle("previewVoice", async (event, value = {}) => {
   checkBarSender(event);
   if (!mac) throw Error("Unavailable");
   if (value.stop === true) {
+    voicePreviewController?.abort();
+    voicePreviewController = null;
     if (voicePreview && speechTurn.current === voicePreview) speechTurn.stop();
     voicePreview = null;
     return;
   }
   if (busy || questions.pending || speechTurn.speaking)
     throw Error("Finish the current speech before previewing a voice.");
-  const voices = await narrator.availableVoices();
-  if (busy || questions.pending || speechTurn.speaking)
-    throw Error("Finish the current speech before previewing a voice.");
-  const name = require("./mac-narration").voiceName(value.voice);
-  const voice = name
-    ? voices.find((item) => item.name === name)
-    : require("./mac-narration").selectVoice(
-        voices,
-        config.appleLocale && config.appleLocale !== "auto"
-          ? config.appleLocale
-          : /^zh/u.test(config.language || locale)
-            ? "zh-CN"
-            : "en-US",
-      );
-  if (!voice) throw Error("No installed system voice matches this reply.");
-  const sample = /^zh/u.test(voice.locale)
-    ? "你好，我在这里。你可以慢慢说，我们一步一步来。"
-    : "Hello. Take your time. We can work through this together.";
-  const reading = speechTurn.say(
-    sample,
-    require("./mac-narration").speechRate(value.rate ?? config.speechRate ?? 1),
-    voice.locale,
-    voice.name,
-  );
-  const run = (voicePreview = speechTurn.current);
+  voicePreviewController?.abort();
+  const controller = (voicePreviewController = new AbortController());
+  const requested = epoch;
+  const revision = harness.revision();
   try {
-    await reading;
+    const engine =
+      value.localSpeech?.tts === "kokoro"
+        ? localNarration(value.localSpeech)
+        : null;
+    const voices = engine
+      ? await engine.voices(controller.signal)
+      : await narrator.availableVoices(controller.signal);
+    controller.signal.throwIfAborted();
+    if (requested !== epoch || revision !== harness.revision()) return;
+    if (busy || questions.pending || speechTurn.speaking)
+      throw Error("Finish the current speech before previewing a voice.");
+    const name = require("./mac-narration").voiceName(value.voice);
+    const voice = name
+      ? voices.find((item) => item.name === name)
+      : require("./mac-narration").selectVoice(
+          voices,
+          config.appleLocale && config.appleLocale !== "auto"
+            ? config.appleLocale
+            : /^zh/u.test(config.language || locale)
+              ? "zh-CN"
+              : "en-US",
+        );
+    if (!voice) throw Error("No installed system voice matches this reply.");
+    const sample = /^zh/u.test(voice.locale)
+      ? "你好，我在这里。你可以慢慢说，我们一步一步来。"
+      : "Hello. Take your time. We can work through this together.";
+    const reading = speechTurn.say(
+      sample,
+      require("./mac-narration").speechRate(
+        value.rate ?? config.speechRate ?? 1,
+      ),
+      voice.locale,
+      voice.name,
+      engine,
+    );
+    const run = (voicePreview = speechTurn.current);
+    try {
+      await reading;
+    } finally {
+      if (voicePreview === run) voicePreview = null;
+    }
+  } catch (error) {
+    if (!controller.signal.aborted) throw error;
   } finally {
-    if (voicePreview === run) voicePreview = null;
+    if (voicePreviewController === controller) voicePreviewController = null;
   }
 });
 function publishSpeakers() {
@@ -4146,6 +4278,8 @@ function watchEscape() {
     });
 }
 function cancel() {
+  voicePreviewController?.abort();
+  sceneWatch.stop("cancelled");
   clearLocationHint();
   questions.cancel();
   cancelBargeIn();
@@ -4178,7 +4312,12 @@ function stop(message = "", settings = false) {
   if (voice || dictation)
     diagnose("voice-stop", {
       stage: "voice",
-      source: mac && config.appleSpeech ? "macos" : "provider",
+      source:
+        mac && config.localSpeech?.asr === "sherpa"
+          ? "sherpa"
+          : mac && config.appleSpeech
+            ? "macos"
+            : "provider",
       state: message ? "failed" : "cancelled",
       speakReplies: config.speakReplies === true,
       voiceEnabled: voice,
@@ -6113,6 +6252,16 @@ if (supportsPilot) {
   });
   ipcMain.handle("checkPilotVoice", async (event, d) => {
     checkBar(event);
+    if (d.host === "local") {
+      if (!mac) throw Error("Unavailable");
+      const recognizer = localSpeech.recognizer(d.localSpeech);
+      try {
+        await recognizer.ready;
+        return "Paraformer · 本地中英双语";
+      } finally {
+        recognizer.close();
+      }
+    }
     if (d.host === "apple") {
       if (!mac) throw Error("Unavailable");
       if (!["auto", "zh-CN", "zh-TW", "zh-HK", "en-US"].includes(d.model))
@@ -6214,9 +6363,14 @@ ipcMain.handle("save", (event, prefs) => {
     prefs.inkDuration ?? config.inkDuration,
   );
   delete next.qwen;
+  if (mac)
+    next.localSpeech = localSpeechPreferences(
+      prefs.localSpeech ?? config.localSpeech,
+    );
   next.appleSpeech = !!(
     mac &&
     next.provider === "deepseek" &&
+    next.localSpeech?.asr !== "sherpa" &&
     prefs.appleSpeech &&
     prefs.realtimeSpeech &&
     !prefs.remove
@@ -6242,6 +6396,7 @@ ipcMain.handle("save", (event, prefs) => {
     );
   }
   const useDeepSeekVoice =
+    next.localSpeech?.asr !== "sherpa" &&
     !next.appleSpeech &&
     supportsPilot &&
     next.provider === "deepseek" &&
@@ -6468,6 +6623,8 @@ ipcMain.handle("save", (event, prefs) => {
       voiceEnabled: voice,
       dictationActive: !!dictation,
     });
+  if (JSON.stringify(config.localSpeech) !== JSON.stringify(next.localSpeech))
+    localSpeech.close();
   config = next;
   if (locale !== language(config.interfaceLanguage)) {
     locale = language(config.interfaceLanguage);
@@ -6643,7 +6800,8 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     );
   const apple =
     mac && cloud && source === "deepseekVoice" && config.appleSpeech === true;
-  const voiceSource = apple ? "macos" : "provider";
+  const local = mac && cloud && source === "localSpeech";
+  const voiceSource = local ? "sherpa" : apple ? "macos" : "provider";
   diagnose("voice-start", {
     stage: "voice",
     source: voiceSource,
@@ -6703,27 +6861,28 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       throw Error(tr("Enter the OhMyGPT key in Settings."));
     let speechKey;
     try {
-      speechKey = apple
-        ? ""
-        : custom
-          ? customVoiceKey
-          : gateway
-            ? gatewaySpeechKey
-            : source === "deepseekVoice"
-              ? require("./providers").deepSeekVoiceKey(
-                  config,
-                  safeStorage,
-                  deepSeekSpeechKey,
-                )
-              : source === "api"
-                ? readKey("api", config, safeStorage)
-                : client.key;
+      speechKey =
+        apple || local
+          ? ""
+          : custom
+            ? customVoiceKey
+            : gateway
+              ? gatewaySpeechKey
+              : source === "deepseekVoice"
+                ? require("./providers").deepSeekVoiceKey(
+                    config,
+                    safeStorage,
+                    deepSeekSpeechKey,
+                  )
+                : source === "api"
+                  ? readKey("api", config, safeStorage)
+                  : client.key;
     } catch {
       throw Error(
         tr("Could not read the OpenAI Realtime key. Check Settings."),
       );
     }
-    if (!apple && !speechKey && !custom)
+    if (!apple && !local && !speechKey && !custom)
       throw Error(tr("Add an OpenAI API key in Settings first."));
     if (
       source === "deepseekVoice" &&
@@ -6740,7 +6899,11 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     )
       throw Error("Use a separate OpenAI key for Realtime.");
     const { Dictation } = require("./dictation");
-    status(tr(apple ? "Preparing Apple Speech…" : "Preparing realtime voice…"));
+    status(
+      local
+        ? "Preparing local Paraformer…"
+        : tr(apple ? "Preparing Apple Speech…" : "Preparing realtime voice…"),
+    );
     const rawVad = await acquireVad();
     // The microphone also hears the speakers. Compare its envelope with the
     // captured system audio and keep media-only bleed out of the owner's VAD,
@@ -6833,6 +6996,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           // Lower speaker playback while the owner talks over it so the
           // microphone hears the command; restored when the utterance ends.
           if (micDecision("", ownerGate().sync(), "interrupt").accept) {
+            sceneWatch.pause();
             void duck.maybeDuck();
             if (speechTurn.speaking) playback.duck(true);
           }
@@ -6907,6 +7071,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           speechCommand(text) ||
           turnStopCommand(text) ||
           require("./game-command").opensSetup(text) ||
+          require("./scene-watch").command(text) ||
           inkCommand(text) ||
           artCommand(text, { active: !!festive }) ||
           systemMedia(text, process.platform)
@@ -7241,7 +7406,31 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         }
       },
     };
-    if (apple) {
+    if (local) {
+      const recognizer = localSpeech.recognizer();
+      try {
+        await recognizer.ready;
+        if (requested !== epoch || client !== live || voice) {
+          recognizer.close();
+          await vad.close();
+          return;
+        }
+        dictation = new (require("./native-dictation").NativeDictation)(
+          recognizer,
+          vad,
+          callbacks,
+        );
+      } catch (error) {
+        recognizer.close();
+        await vad.close();
+        diagnosticError("recognizer", error, {
+          stage: "recognizer",
+          source: "sherpa",
+        });
+        if (requested === epoch) throw error;
+        return;
+      }
+    } else if (apple) {
       let recognizer;
       try {
         const allowOnline = config.appleOnline === true;
@@ -7449,6 +7638,43 @@ async function submit(input, voiceMetrics, speaker) {
   )
     return;
   if (!guest) clearLocationHint();
+  const observation = require("./scene-watch").command(input);
+  if (!guest && observation) {
+    sceneWatch.stop("replaced");
+    if (observation.action === "stop") {
+      interruptCurrentTurn();
+      return;
+    }
+    if (!callMode || !cameraOn || !captionRoute()) {
+      status("请先开启视频并配置视觉模型，再开始持续观察。");
+      return;
+    }
+    interruptCurrentTurn();
+    const scope = "call:observation:owner";
+    const intent = harness.intent(input, {
+      scope,
+      source: voiceMetrics ? "voice" : "text",
+    });
+    harness.beginGoal(observation.objective, {
+      scope,
+      speakerId: "owner",
+      intent,
+    });
+    diagnose("scene-watch", { stage: "model", state: "started" });
+    sceneWatch.start(observation.objective, {
+      callEpoch: callVisualEpoch,
+      route: visualRoute(),
+      intentRevision: intent.revision,
+      goalToken: harness.goalToken(scope),
+    });
+    status(
+      "持续观察已开启 · 仅看相机，不控制电脑；最多 3 分钟 / 90 次判断。新指令会替换；说‘停止持续观察’可结束。",
+    );
+    offerSceneFrame();
+    return;
+  }
+  if (!guest && sceneWatch.goal && !filler(input))
+    sceneWatch.stop("superseded");
   if (turnStopCommand(input)) {
     if (!guest) interruptCurrentTurn();
     return;

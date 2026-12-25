@@ -521,6 +521,80 @@ async function verify() {
   console.log(
     "call exit restores compact controls; empty text submit does not toggle ASR: passed",
   );
+  // Real local-engine controls: explicit install command only; no download or
+  // microphone on selection, and voice preview does not change the task model.
+  await run(`
+    const beforeLocal = anydive.invoke;
+    const localRequests = [];
+    anydive.invoke = async (name, value) => {
+      localRequests.push([name, value]);
+      if (name === 'localSpeechVoices') return [{name:'zf_001',locale:'zh-CN'},{name:'af_maple',locale:'en-US'}];
+      if (name === 'localSpeechInstall') return "python3 '/fixture/install.py' --install";
+      if (name === 'previewVoice') return;
+      return beforeLocal(name,value);
+    };
+    $('settings').hidden = false; $('connectionPage').hidden = false;
+    $('pilotModels').hidden = false; $('provider').value = 'deepseek';
+    $('voiceHost').value = 'local'; $('ttsEngine').value = 'kokoro';
+    $('localSpeechPython').value = '/Users/test/speech/bin/python3';
+    $('localAsrModel').value = '/Users/test/asr'; $('localTtsModel').value = '/Users/test/tts';
+    $('pilotExtras').open = true; renderLocalSpeech(); fillVoice();
+    await frame(); void 0;
+  `);
+  assert.deepEqual(await run(`localRequests`), []);
+  assert.equal(
+    await run(`$('voiceChoice').textContent`),
+    "Paraformer · 中英双语",
+  );
+  assert.equal(await run(`$('localSpeechFields').hidden`), false);
+  assert.equal(await run(`$('systemVoiceRow').hidden`), true);
+  await run(
+    `$('loadLocalVoices').click(); await frame(); $('localTtsVoice').value='af_maple'; $('previewLocalVoice').click(); await frame(); $('localSpeechInstall').click(); await frame(); void 0;`,
+  );
+  assert.equal(
+    await run(`$('localSpeechCommand').value`),
+    "python3 '/fixture/install.py' --install",
+  );
+  assert.deepEqual(await run(`localRequests.map(r=>r[0])`), [
+    "localSpeechVoices",
+    "previewVoice",
+    "localSpeechInstall",
+  ]);
+  assert.deepEqual(
+    await run(`localRequests.find(r=>r[0]==='previewVoice')[1].localSpeech`),
+    {
+      asr: "sherpa",
+      tts: "kokoro",
+      python: "/Users/test/speech/bin/python3",
+      asrModel: "/Users/test/asr",
+      ttsModel: "/Users/test/tts",
+      voice: "af_maple",
+    },
+  );
+  for (const id of [
+    "localSpeechPython",
+    "localTtsModel",
+    "localTtsVoice",
+    "stopLocalVoice",
+  ]) {
+    assert(
+      await run(
+        `$('${id}').scrollIntoView({block:'center'}); await frame(); (()=>{const r=$('${id}').getBoundingClientRect();return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('#${id}') != null;})()`,
+      ),
+      id + " is reachable",
+    );
+  }
+  await run(
+    `$('ttsEngine').value='system'; $('ttsEngine').dispatchEvent(new Event('change')); void 0;`,
+  );
+  assert.equal(await run(`$('systemVoiceRow').hidden`), false);
+  await run(
+    `anydive.invoke=beforeLocal; $('settings').hidden=true; $('pilotModels').hidden=true; $('provider').value='api'; void 0;`,
+  );
+  assert.deepEqual(await run("errors"), []);
+  console.log(
+    "local speech selection, explicit installation, independent voices and preview/scroll controls: passed",
+  );
   // Exercise the production air-control UI with a synthetic camera and a
   // fake controller. No native input, credentials or model requests occur.
   await run(`

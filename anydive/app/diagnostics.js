@@ -441,6 +441,7 @@ const enums = {
   ],
 };
 const events = new Set([
+  "scene-watch",
   "location-hint",
   "ink",
   "game-mode",
