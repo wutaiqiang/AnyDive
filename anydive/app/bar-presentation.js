@@ -20,18 +20,18 @@ class BarPresentation {
   autoImmerse() {
     return !this.pinned && this.setImmersive(true);
   }
-  resize(height, settings, mode, callWidth) {
+  resize(height, settings, mode, callWidth, width) {
     if (this.window.isDestroyed()) return;
     // Old renderer measurements may arrive after an automatic collapse. They
     // can update the saved size, but cannot enlarge the native orb window.
     if (mode !== "orb" || settings)
-      this.expanded = { height, settings, mode, callWidth };
+      this.expanded = { height, settings, mode, callWidth, width };
     if (settings && this.immersive) this.setImmersive(false);
     this.place();
   }
   place() {
     const current = this.window.getBounds();
-    const { height, settings, mode, callWidth } = this.expanded;
+    const { height, settings, mode, callWidth, width } = this.expanded;
     const next = this.layout.place(
       this.area(current),
       current,
@@ -39,6 +39,7 @@ class BarPresentation {
       settings,
       this.immersive ? "orb" : mode,
       callWidth,
+      width,
     );
     if (Object.keys(next).some((key) => next[key] !== current[key]))
       this.window.setBounds(next);

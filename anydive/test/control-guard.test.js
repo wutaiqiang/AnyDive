@@ -248,12 +248,13 @@ test("an approval applies once to the original target and cannot come from model
 });
 test("if an approved target changes, or a native press fails, never retry with the pointer", async () => {
   for (const options of [
-    { screen: ["changed"] },
-    { press: () => false },
+    { screen: ["changed"], matches: () => false, expect: ["ask", "matches"] },
+    { press: () => false, expect: ["ask", "press"] },
     {
       press: () => {
         throw Error("unavailable");
       },
+      expect: ["ask", "press"],
     },
   ]) {
     const { guard, events } = setup({
@@ -262,8 +263,17 @@ test("if an approved target changes, or a native press fails, never retry with t
     });
     await guard.observe("before");
     await assert.rejects(guard.before(click, noop), /Paused/);
-    assert.deepEqual(events, options.screen ? ["ask"] : ["ask", "press"]);
+    assert.deepEqual(events, options.expect);
   }
+});
+test("a live semantic control survives hover or video changes around it", async () => {
+  const { guard, events } = setup({
+    snapshot: () => view({ ...button, name: "Play" }),
+    screen: ["changed"],
+  });
+  await guard.observe("before");
+  assert.deepEqual(await guard.before(click, noop), { pressed: true });
+  assert.deepEqual(events, ["ask", "matches", "press"]);
 });
 test("a fresh patch is checked at the raw click even if the app lacks controls", async () => {
   const { guard, events } = setup({

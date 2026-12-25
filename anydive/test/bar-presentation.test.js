@@ -147,6 +147,28 @@ test("orb click expands, dragging does not, and keyboard activation still works"
   assert.deepEqual(sent, ["start", "end", "start", "move", "end"]);
 });
 
+test("a drag surface ignores the controls inside it", () => {
+  const element = { setPointerCapture() {} },
+    sent = [];
+  WindowDrag.bind(element, (phase) => sent.push(phase), undefined, {
+    ignore: "button, input",
+  });
+  const base = {
+    pointerId: 2,
+    button: 0,
+    screenX: 10,
+    screenY: 10,
+    preventDefault() {},
+  };
+  element.onpointerdown({
+    ...base,
+    target: { closest: (selector) => (selector.includes("input") ? {} : null) },
+  });
+  assert.deepEqual(sent, []);
+  element.onpointerdown({ ...base, target: { closest: () => null } });
+  assert.deepEqual(sent, ["start"]);
+});
+
 test("pin keeps the idle input panel expanded but never blocks action avoidance", () => {
   const f = fixture();
   f.p.setImmersive(true);

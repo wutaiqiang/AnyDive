@@ -12,6 +12,10 @@ async function runQuorum({
   quorum = 0.8,
   graceMs = 600,
   deadlineMs = 5000,
+  // When the deadline arrives and no usable answer exists yet, wait this much
+  // longer before aborting the remaining routes. A slow route can be the only
+  // one whose crop actually contains the target.
+  emptyGraceMs = 0,
   isQuorum,
   hasWinner,
 } = {}) {
@@ -36,6 +40,7 @@ async function runQuorum({
   const reached = new Promise((resolve) => (resolveQuorum = resolve));
   let graceTimer = null;
   let deadlineTimer = null;
+  let lateTimer = null;
   // deadline aborts before settling so cancelled routes are visible to the
   // caller; quorum/grace settles first and aborts survivors after the
   // caller snapshots their partial results.
@@ -44,6 +49,7 @@ async function runQuorum({
     closed = true;
     if (graceTimer) clearTimeout(graceTimer);
     if (deadlineTimer) clearTimeout(deadlineTimer);
+    if (lateTimer) clearTimeout(lateTimer);
     if (abort) {
       if (immediate) local.abort();
       else abortAfter = true;
@@ -53,9 +59,22 @@ async function runQuorum({
   // The caller's cancellation ends the race even if a route ignores its signal.
   const onAbort = () => finish(true);
   combined.addEventListener("abort", onAbort, { once: true });
-  if (Number(deadlineMs) > 0)
-    deadlineTimer = setTimeout(() => finish(true, true), Number(deadlineMs));
   const meta = () => ({ settled, total, minimum });
+  const onDeadline = () => {
+    if (closed) return;
+    if (
+      Number(emptyGraceMs) > 0 &&
+      hasWinner &&
+      settled < minimum &&
+      !hasWinner(results, meta())
+    ) {
+      lateTimer = setTimeout(() => finish(true, true), Number(emptyGraceMs));
+      return;
+    }
+    finish(true, true);
+  };
+  if (Number(deadlineMs) > 0)
+    deadlineTimer = setTimeout(onDeadline, Number(deadlineMs));
   const check = () => {
     if (closed) return;
     const ready = isQuorum ? isQuorum(results, meta()) : settled >= minimum;

@@ -39,3 +39,33 @@ test("clamp to usable space on a small display", () => {
   const small = { x: 0, y: 22, width: 350, height: 514 };
   assert.deepEqual(new BarBounds().place(small, null, 800, true), small);
 });
+
+test("measured content and the user width widen the compact bar", () => {
+  const bar = new BarBounds();
+  const initial = bar.place(area, null, 0);
+  const content = bar.place(area, initial, 0, false, "mac", undefined, {
+    min: 470,
+  });
+  assert.equal(content.width, 470);
+  const preferred = bar.place(area, content, 0, false, "mac", undefined, {
+    min: 470,
+    preferred: 620,
+  });
+  assert.equal(preferred.width, 620);
+  assert.equal(bar.place(area, preferred, 600, true).width, 480);
+  assert.equal(bar.place(area, preferred, 64, false, "orb").width, 64);
+  assert.equal(
+    bar.place(area, preferred, 0, false, "mac", 478, {
+      min: 0,
+      preferred: 620,
+    }).width,
+    478,
+  );
+  assert.equal(
+    bar.place(area, preferred, 0, false, "mac", undefined, {
+      min: 0,
+      preferred: 5000,
+    }).width,
+    900,
+  );
+});

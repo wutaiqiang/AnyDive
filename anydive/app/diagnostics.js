@@ -179,6 +179,7 @@ const enums = {
     "permissions",
     "key-save",
     "key-check",
+    "voice-check",
     "voice",
     "microphone",
     "vad",
@@ -460,6 +461,7 @@ const events = new Set([
   "settings",
   "key-check",
   "voice-start",
+  "voice-check",
   "voice-ready",
   "voice-audio",
   "voice-activity",
@@ -588,6 +590,8 @@ function fields(value = {}, event = "") {
     "online",
     "onDevice",
     "supported",
+    "available",
+    "busy",
     "configured",
     "echoControlled",
     "interrupted",
@@ -679,6 +683,29 @@ function fields(value = {}, event = "") {
       g.source = value.grounding.source;
     if (typeof value.grounding.recovery === "boolean")
       g.recovery = value.grounding.recovery;
+    if (value.grounding.refine && typeof value.grounding.refine === "object") {
+      const refine = value.grounding.refine;
+      const row = {
+        ...(enums.cropState.includes(refine.state)
+          ? { state: refine.state }
+          : {}),
+        ...(typeof refine.detail === "string" &&
+        /^[a-z][a-z-]{0,39}$/i.test(refine.detail)
+          ? { detail: refine.detail }
+          : {}),
+        ...(Number.isFinite(refine.found)
+          ? { found: Math.min(16, Math.max(0, refine.found)) }
+          : {}),
+        ...(Number.isFinite(refine.confidence)
+          ? {
+              confidence:
+                Math.round(Math.min(1, Math.max(0, refine.confidence)) * 100) /
+                100,
+            }
+          : {}),
+      };
+      if (Object.keys(row).length) g.refine = row;
+    }
     const original = numericFields(value.grounding.original, ["x", "y"]);
     if (original) g.original = original;
     if (Array.isArray(value.grounding.crops))

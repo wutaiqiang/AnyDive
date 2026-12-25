@@ -30,8 +30,10 @@ function applyLanguage(settings) {
     entry?.examples && entry.id !== "en"
       ? "“" + entry.examples[0] + "”"
       : tr(defaultPrompt);
+  barWidth = Number(settings.barWidth) || 0;
   refresh();
   if (settings.call?.active) void applyCall(settings.call);
+  resizeBar();
 }
 // Independent of voice/display capture: resetting ASR or switching calls must
 // not stop the evidence recording halfway through a case.
@@ -123,6 +125,39 @@ const video = document.createElement("video");
 video.muted = true;
 const cameraCanvas = document.createElement("canvas");
 const panel = document.querySelector("main");
+const MIN_INPUT_WIDTH = 120;
+let barWidth = 0;
+// The command row can never shrink below its visible controls plus a usable
+// text field. Measure the rendered controls instead of a fixed window width;
+// macOS adds toolbar buttons over time and a constant silently ate the input.
+function minimumWidth() {
+  const command = $("command");
+  if (!command || typeof command.getBoundingClientRect !== "function") return 0;
+  const style = getComputedStyle(panel);
+  const box =
+    (parseFloat(style.borderLeftWidth) || 0) +
+    (parseFloat(style.borderRightWidth) || 0) +
+    (parseFloat(style.marginLeft) || 0) +
+    (parseFloat(style.marginRight) || 0);
+  const rowStyle = getComputedStyle(command);
+  let row =
+    (parseFloat(rowStyle.paddingLeft) || 0) +
+    (parseFloat(rowStyle.paddingRight) || 0);
+  const visible = [...command.children].filter(
+    (child) =>
+      !child.hidden &&
+      (child.id === "entry" ||
+        (child.getBoundingClientRect?.().width || 0) > 0),
+  );
+  const gap = parseFloat(rowStyle.columnGap) || 0;
+  if (visible.length > 1) row += gap * (visible.length - 1);
+  for (const child of visible)
+    row +=
+      child.id === "entry"
+        ? MIN_INPUT_WIDTH
+        : child.getBoundingClientRect().width || 0;
+  return Math.ceil(Math.max(row, Number(panel.scrollWidth) || 0) + box);
+}
 function resizeBar() {
   const style = getComputedStyle(panel);
   const settings = !$("settings").hidden;
@@ -143,7 +178,8 @@ function resizeBar() {
     immersive ? 64 : height,
     settings,
     immersive ? "orb" : panel.dataset.mode,
-    ...(panel.dataset.callWidth ? [Number(panel.dataset.callWidth)] : []),
+    panel.dataset.callWidth ? Number(panel.dataset.callWidth) : undefined,
+    { min: minimumWidth(), preferred: barWidth },
   );
 }
 const barResizeObserver = new ResizeObserver(resizeBar);
@@ -699,8 +735,11 @@ async function applyCall(state) {
     callAssist = false;
     callGesture = false;
     $("callRename").hidden = true;
+    // A resized video call must not leave the compact bar at video width.
+    callWidth = 478;
     animateCallPanel(false);
     stopCameraStream();
+    resizeBar();
     return;
   }
   setCallArt(active ? state?.art || null : null);
@@ -719,6 +758,7 @@ async function applyCall(state) {
   }
   showCall();
   refresh();
+  resizeBar();
 }
 let callCloseTimer = 0;
 function animateCallPanel(open) {
@@ -853,6 +893,45 @@ $("callResize").onkeydown = (event) => {
     callWidth + (["ArrowRight", "ArrowDown"].includes(event.key) ? 50 : -50),
   );
 };
+// The normal bar can be widened too: a compact command bar still needs room
+// for the text field and every visible control. The panel stays centred on
+// its anchor, so each pixel of pointer travel grows the width by two.
+function setBarWidth(value) {
+  barWidth = Math.max(360, Math.min(900, Math.round(value || 0)));
+  resizeBar();
+}
+function persistBarWidth() {
+  if (!barWidth) return;
+  anydive.send("barWidth", barWidth);
+}
+let barDragSize;
+$("barResize").onpointerdown = (event) => {
+  if (event.button !== 0) return;
+  barDragSize = {
+    id: event.pointerId,
+    x: event.screenX,
+    width: window.innerWidth,
+  };
+  event.currentTarget.setPointerCapture(event.pointerId);
+  event.preventDefault();
+};
+$("barResize").onpointermove = (event) => {
+  if (barDragSize?.id !== event.pointerId) return;
+  setBarWidth(barDragSize.width + (event.screenX - barDragSize.x) * 2);
+};
+$("barResize").onpointerup = $("barResize").onpointercancel = () => {
+  if (!barDragSize) return;
+  barDragSize = null;
+  persistBarWidth();
+};
+$("barResize").onkeydown = (event) => {
+  if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+  event.preventDefault();
+  setBarWidth(
+    (barWidth || window.innerWidth) + (event.key === "ArrowRight" ? 40 : -40),
+  );
+  persistBarWidth();
+};
 function setImmersive(value, notify = true) {
   immersive = value === true && $("settings").hidden;
   if (notify) anydive.send("immersive", immersive);
@@ -943,8 +1022,15 @@ WindowDrag.bind(
   },
 );
 WindowDrag.bind($("windowHandle"), (phase) => anydive.send("barDrag", phase));
-// The compact command logo remains a native drag target. Double-clicks in a
-// native drag region are not delivered to JavaScript; collapse via its button.
+// Frameless macOS panels do not get reliable native drag regions, so the
+// command row and the video stage drive the native move themselves. Real
+// controls keep their own pointer events.
+const dragIgnore =
+  "button, input, textarea, select, a, summary, label, [contenteditable]";
+for (const id of ["command", "callStage"])
+  WindowDrag.bind($(id), (phase) => anydive.send("barDrag", phase), undefined, {
+    ignore: dragIgnore,
+  });
 window.addEventListener("mousemove", () => {
   if (immersive) anydive.send("orbHitTest");
 });

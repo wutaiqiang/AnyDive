@@ -3189,6 +3189,26 @@ test("all cancelled or ambiguous grounding routes pause after one fresh retry", 
     assert.match(f.messages.at(-1), /Paused/);
   }
 });
+test("a successful action clears earlier grounding misses so retries never pause", async () => {
+  const f = setup([
+    batch(1, "click 400,500"),
+    batch(2, "press cmd+s"),
+    batch(3, "click 420,520"),
+    batch(4, "press cmd+s"),
+    batch(5, 'done "ok"'),
+  ]);
+  f.pilot.env.ground = async ({ fallback }) => ({
+    ...fallback,
+    source: "planner",
+    votes: 0,
+    confidence: 0,
+  });
+  await f.pilot.ask("click the save button");
+  assert.equal(f.ctx.events.filter(([name]) => name === "click").length, 0);
+  assert.equal(f.ctx.events.filter(([name]) => name === "key").length, 2);
+  assert.equal(f.pilot.pending, false);
+  assert.equal(f.messages.at(-1), "ok");
+});
 
 test("an invalid grounded point cannot commit or claim completion", async () => {
   const f = setup([batch(1, "click 400,500"), batch(2, 'done "saved"')]);

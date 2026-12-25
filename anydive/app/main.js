@@ -317,8 +317,13 @@ if (process.platform !== "win32")
   ipcMain.handle("account", (_, login) => account(login));
 const { Capture } = require("./pilot/capture");
 const { CameraCapture } = require("./pilot/camera-capture");
-const { command: inkCommand } = require("./screen-ink");
+const {
+  command: inkCommand,
+  romanizeName: inkRomanizeName,
+} = require("./screen-ink");
 const { ScreenInkWindow } = require("./screen-ink-window");
+const { normalizeLetteringText, isLetteringText } = require("./ink-art");
+const { resolveLetteringRequest } = require("./lettering-request");
 let screenInk;
 let gameMode;
 let gameOverlay;
@@ -702,16 +707,21 @@ function applyScreenInk(request) {
       );
       return true;
     }
-    inkController().apply(request, harness.current?.revision);
+    const prepared = resolveLetteringRequest(
+      request,
+      mac ? require("./mac-speech").macSpeechRomanize : null,
+    );
+    inkController().apply(prepared, harness.current?.revision);
     // Legacy decoration and stroke history have separate ownership. Never
     // clear the stroke layer as a side effect of clearing the old card.
     if (festive?.surface === "screen") clearFestive({ immediate: true });
     diagnose("ink", {
       state: "planned",
-      action: request.action,
-      shape: request.kind || request.shape,
+      action: prepared.action,
+      shape: prepared.kind || prepared.shape,
       surface: "screen",
-      textLength: request.text?.length || 0,
+      textLength: prepared.text?.length || 0,
+      ...(request.pinyin && { pinyin: true }),
     });
     return true;
   } catch (error) {
@@ -729,17 +739,39 @@ async function promptLetters(request) {
   const token = harness.current?.revision;
   const reply = await askArtQuestion(
     tr(
-      "Which English letters should I draw? Type up to 32 characters, keeping the desired case.",
+      request.pinyin
+        ? "Which pinyin should I write? Type up to 32 letters, or say a Chinese name."
+        : "Which English letters should I draw? Type up to 32 characters, keeping the desired case.",
     ),
   );
   if (reply === null || !harness.isCurrent(token)) return;
   const explicit = inkCommand(reply);
-  const letters =
-    explicit?.action === "art" && explicit.kind === "letters"
-      ? explicit
-      : /^[A-Za-z0-9 .,!?+\-]{1,32}$/.test(reply.trim())
-        ? { action: "art", kind: "letters", text: reply.trim() }
-        : null;
+  let letters =
+    explicit?.action === "art" && explicit.kind === "letters" ? explicit : null;
+  if (!letters) {
+    const raw = typeof reply === "string" ? reply.trim() : "";
+    const normalized = normalizeLetteringText(raw);
+    if (isLetteringText(normalized))
+      letters = {
+        action: "art",
+        kind: "letters",
+        text: normalized,
+        ...(request.pinyin && { pinyin: true }),
+      };
+    else if (request.pinyin) {
+      // Only a name is worth romanizing. "好呀好呀写吧" confirms the ask; it
+      // must not be turned into a nonsense pinyin drawing.
+      const name = inkRomanizeName(raw);
+      if (name)
+        letters = {
+          action: "art",
+          kind: "letters",
+          text: name,
+          pinyin: true,
+          romanize: true,
+        };
+    }
+  }
   if (!letters) {
     status(
       tr("Stroke lettering supports A–Z, a–z and digits, up to 32 characters."),
@@ -3736,6 +3768,7 @@ function settings() {
     ...speech,
     replyControl: replyControl(),
     speakReplies: config.speakReplies === true,
+    barWidth: Number.isFinite(config.barWidth) ? config.barWidth : 0,
     customBaseUrl: config.customBaseUrl || "",
     language: languageCode(config.language),
     languages: languageCatalog(),
@@ -4053,7 +4086,8 @@ ipcMain.on("cameraFrame", (event, dataUrl) => {
   }
 });
 ipcMain.handle("openDictationSettings", async (event) => {
-  checkBar(event);
+  // Opening system preferences does not change the active speech session.
+  checkBarSender(event);
   if (!mac) throw Error("Unavailable");
   return openDictationSettings();
 });
@@ -6443,8 +6477,35 @@ if (supportsPilot) {
       throw e;
     }
   });
-  ipcMain.handle("checkPilotVoice", async (event, d) => {
-    checkBar(event);
+  ipcMain.handle("checkPilotVoice", async (event, d = {}) => {
+    // This is a readiness probe, not a command or a microphone session.
+    // Checking it during a call must not return a misleading "Unavailable".
+    checkBarSender(event);
+    const context = {
+      stage: "voice-check",
+      source:
+        d.host === "apple"
+          ? "macos"
+          : d.host === "local"
+            ? "sherpa"
+            : "openless",
+      online: d.host === "apple" && d.online === true,
+      voiceEnabled: voice,
+      dictationActive: !!dictation,
+      busy,
+      call: callMode,
+    };
+    diagnose("voice-check", { ...context, state: "started" });
+    try {
+      const result = await probePilotVoice(d, context);
+      diagnose("voice-check", { ...context, state: "completed" });
+      return result;
+    } catch (error) {
+      diagnosticError("voice-check", error, context);
+      throw error;
+    }
+  });
+  async function probePilotVoice(d, context) {
     if (d.host === "local") {
       if (!mac) throw Error("Unavailable");
       const recognizer = localSpeech.recognizer(d.localSpeech);
@@ -6463,6 +6524,14 @@ if (supportsPilot) {
         d.model,
         d.online === true,
       );
+      diagnose("voice-check", {
+        ...context,
+        state: error ? "unavailable" : "ready",
+        locale: info.locale,
+        onDevice: info.onDeviceSupported,
+        supported: info.supported,
+        available: info.available,
+      });
       if (error) throw Error(tr(error));
       return info.locale;
     }
@@ -6504,7 +6573,7 @@ if (supportsPilot) {
         },
       );
     });
-  });
+  }
 }
 if (!windows) {
   ipcMain.handle("localModels", (_, id) => discover(id));
@@ -6856,7 +6925,7 @@ if (mac)
     if (!bar.isFocused()) bar.focus();
     if (!bar.webContents.isFocused()) bar.webContents.focus();
   });
-ipcMain.on("resize", (event, height, settings, mode, callWidth) => {
+ipcMain.on("resize", (event, height, settings, mode, callWidth, width) => {
   if (
     !bar ||
     bar.isDestroyed() ||
@@ -6874,12 +6943,20 @@ ipcMain.on("resize", (event, height, settings, mode, callWidth) => {
         ? "replies"
         : "mac"
       : undefined;
+  const wanted =
+    width && typeof width === "object"
+      ? {
+          min: Number.isFinite(width.min) ? width.min : 0,
+          preferred: Number.isFinite(width.preferred) ? width.preferred : 0,
+        }
+      : undefined;
   if (presentation) {
     presentation.resize(
       height,
       settings,
       mode === "orb" ? "orb" : barMode,
       callMode ? callWidth : undefined,
+      wanted,
     );
     return;
   }
@@ -6891,6 +6968,7 @@ ipcMain.on("resize", (event, height, settings, mode, callWidth) => {
     settings,
     barMode,
     callMode ? callWidth : undefined,
+    wanted,
   );
   if (Object.keys(next).some((key) => next[key] !== bounds[key]))
     bar.setBounds(next);
@@ -6919,6 +6997,16 @@ ipcMain.on("barDrag", (event, phase) => {
   checkBarSender(event);
   if (mac && ["start", "move", "end"].includes(phase))
     presentation?.move(phase);
+});
+ipcMain.on("barWidth", (event, value) => {
+  checkBarSender(event);
+  const width = Math.max(360, Math.min(900, Math.round(Number(value) || 0)));
+  if (!Number.isFinite(width) || width <= 0) return;
+  if (config.barWidth === width) return;
+  const next = { ...config, barWidth: width };
+  if (mac) accounts.write(configPath, next);
+  else fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
+  config = next;
 });
 ipcMain.on("orbHitTest", (event) => {
   checkBarSender(event);

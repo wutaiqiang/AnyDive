@@ -2,7 +2,9 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const { command, stroke, validScene } = require("../app/screen-ink");
+const { romanizeName } = require("../app/screen-ink");
 const { ScreenInkWindow } = require("../app/screen-ink-window");
+const { resolveLetteringRequest } = require("../app/lettering-request");
 const bounds = { x: -1200, y: 20, width: 1200, height: 800 };
 test("screen annotation parsing is explicit; unknown targets never become guessed marks", () => {
   for (const [input, shape, position] of [
@@ -212,6 +214,73 @@ test("natural lettering, fixed placement and named clear commands stay local wit
     "让圣诞树",
   ])
     assert.equal(command(s), null, s);
+});
+test("pinyin lettering is a local command and strips tones without guessing negated prose", () => {
+  assert.deepEqual(command("在屏幕上写拼音 ZhangSan"), {
+    action: "art",
+    kind: "letters",
+    text: "ZhangSan",
+    pinyin: true,
+  });
+  assert.deepEqual(command("写拼音：zhāng sān"), {
+    action: "art",
+    kind: "letters",
+    text: "zhang san",
+    pinyin: true,
+  });
+  assert.deepEqual(command("把张伟的拼音写在屏幕上"), {
+    action: "art",
+    kind: "letters",
+    text: "张伟",
+    pinyin: true,
+    romanize: true,
+  });
+  assert.deepEqual(command("屏幕上写拼音"), {
+    action: "ask",
+    kind: "letters",
+    pinyin: true,
+  });
+  assert.deepEqual(command("清除屏幕上的拼音"), {
+    action: "clear",
+    kind: "letters",
+  });
+  for (const s of [
+    "不要写拼音 ZhangSan",
+    "把拼音发给张三",
+    "写拼音 ZhangSan 然后点击",
+    "写拼音 ZhangSan 的拼音",
+  ])
+    assert.equal(command(s), null, s);
+});
+test("Chinese names resolve to bounded pinyin strokes before the renderer starts", () => {
+  const request = resolveLetteringRequest(
+    command("在屏幕上写张伟的拼音"),
+    (text) => (text === "张伟" ? ["zhang", "wei"] : []),
+  );
+  assert.equal(request.text, "zhang wei");
+  assert.equal(request.pinyin, undefined);
+  assert.equal(request.romanize, undefined);
+  assert.throws(
+    () => resolveLetteringRequest(command("写张伟的拼音"), () => []),
+    /Could not convert that text to pinyin/,
+  );
+  const f = fixture();
+  f.ink.apply(request, 1);
+  assert(f.ink.strokes.length > 0);
+  assert(f.ink.strokes.every((s) => s.artKind === "letters"));
+  f.ink.close();
+});
+test("live praise and word-count phrasing still reach the pinyin drawing command", () => {
+  assert.deepEqual(command("不错不错 在屏幕上写无太强三个字的拼音"), {
+    action: "art",
+    kind: "letters",
+    text: "无太强",
+    pinyin: true,
+    romanize: true,
+  });
+  assert.equal(romanizeName("无太强三个字"), "无太强");
+  assert.equal(romanizeName("好呀好呀写吧"), "");
+  assert.equal(romanizeName("张伟"), "张伟");
 });
 test("all built-in sketches and the full upper/lower alphabet are bounded numeric paths on portrait and wide screens", () => {
   const { artwork } = require("../app/ink-art");

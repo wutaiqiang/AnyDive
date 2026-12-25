@@ -47,7 +47,14 @@ function fixture(settings = false) {
 test("settings request intrinsic content height, not the clipped viewport", () => {
   const f = fixture(true);
   f.resize();
-  assert.deepEqual(f.requests[0], ["resize", 1234, true, "mac"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(f.requests[0])), [
+    "resize",
+    1234,
+    true,
+    "mac",
+    null,
+    { min: 0, preferred: 0 },
+  ]);
   f.panel.offsetHeight = 638;
   f.resize();
   assert.deepEqual(f.requests[1], f.requests[0]);
@@ -56,7 +63,14 @@ test("settings request intrinsic content height, not the clipped viewport", () =
 test("compact bar sizing still follows the rendered height", () => {
   const f = fixture();
   f.resize();
-  assert.deepEqual(f.requests[0], ["resize", 62, false, "mac"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(f.requests[0])), [
+    "resize",
+    62,
+    false,
+    "mac",
+    null,
+    { min: 0, preferred: 0 },
+  ]);
 });
 
 test("observe child changes even when the outer scrollport is capped", () => {

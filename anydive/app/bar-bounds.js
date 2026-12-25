@@ -1,25 +1,46 @@
 const compact = { width: 360, height: 62 };
+// Every visible control in the command bar plus a readable text field must
+// fit. The renderer measures the real intrinsic width; these bounds only keep
+// a malformed or stale request from producing an unusable window.
+const limits = { min: 360, max: 900 };
 
 class BarBounds {
-  place(area, current, height, settings = false, mode, callWidth) {
-    const width = Math.min(
-      area.width,
-      settings
-        ? 480
-        : mode === "orb"
-          ? 64
-          : Number.isFinite(callWidth)
-            ? Math.max(398, Math.min(900, callWidth))
-            : mode === "composer"
-              ? 720
-              : mode === "activity"
-                ? 466
-                : mode === "replies"
-                  ? compact.width + 118
-                  : mode === "mac"
-                    ? compact.width + 38
-                    : compact.width,
-    );
+  place(area, current, height, settings = false, mode, callWidth, width) {
+    const base = settings
+      ? 480
+      : mode === "orb"
+        ? 64
+        : Number.isFinite(callWidth)
+          ? Math.max(398, callWidth)
+          : mode === "composer"
+            ? 720
+            : mode === "activity"
+              ? 466
+              : mode === "replies"
+                ? compact.width + 118
+                : mode === "mac"
+                  ? compact.width + 38
+                  : compact.width;
+    // Settings and the orb own their size. Every other mode grows to fit the
+    // controls the renderer actually shows and the width the user dragged to.
+    let resolved;
+    if (mode === "orb" && !settings) resolved = Math.min(area.width, 64);
+    else if (settings) resolved = Math.min(area.width, 480);
+    else {
+      // A call has its own resize handle; the compact preferred width must
+      // not leak into the video panel.
+      const wanted = Math.max(
+        base,
+        Number.isFinite(width?.min) ? width.min : 0,
+        !Number.isFinite(callWidth) && Number.isFinite(width?.preferred)
+          ? width.preferred
+          : 0,
+      );
+      resolved = Math.max(
+        Math.min(limits.min, area.width),
+        Math.min(wanted, Math.min(limits.max, area.width)),
+      );
+    }
     if (mode === "orb" && !settings) height = 64;
     height = Math.min(
       area.height,
@@ -36,16 +57,16 @@ class BarBounds {
     const x = Math.max(
       area.x,
       Math.min(
-        Math.round(this.center - width / 2),
-        area.x + area.width - width,
+        Math.round(this.center - resolved / 2),
+        area.x + area.width - resolved,
       ),
     );
     const y = Math.max(
       area.y,
       Math.min(this.top, area.y + area.height - height),
     );
-    this.last = { x, y, width, height };
+    this.last = { x, y, width: resolved, height };
     return this.last;
   }
 }
-module.exports = { compact, BarBounds };
+module.exports = { compact, limits, BarBounds };

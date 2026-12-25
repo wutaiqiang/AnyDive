@@ -279,7 +279,22 @@ const alphabet = {
   ],
   "+": [L(8, 52, 74, 52), L(41, 20, 41, 84)],
   "-": [L(8, 52, 74, 52)],
+  "'": [L(55, 0, 43, 25)],
 };
+const letteringPattern = /^[A-Za-z0-9 .,!?+\-']+$/u;
+function normalizeLetteringText(value) {
+  if (typeof value !== "string") return "";
+  return value
+    .normalize("NFD")
+    .replace(/\p{M}+/gu, "")
+    .replace(/[’‘`]/gu, "'")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+function isLetteringText(value) {
+  const text = normalizeLetteringText(value);
+  return !!text && Array.from(text).length <= 32 && letteringPattern.test(text);
+}
 function ring(x, y, r) {
   return P(
     ["M", x, y - r],
@@ -403,17 +418,13 @@ function tree() {
   return { width: 1000, height: 1000, strokes };
 }
 function lettering(text) {
-  if (
-    typeof text !== "string" ||
-    text.length > 32 ||
-    !text.trim() ||
-    !/^[A-Za-z0-9 .,!?+\-]+$/.test(text)
-  )
+  const value = normalizeLetteringText(text);
+  if (typeof text !== "string" || !isLetteringText(value))
     throw Error(
       "Stroke lettering supports A–Z, a–z and digits, up to 32 characters.",
     );
   const rows = [];
-  let rest = text.trim();
+  let rest = value;
   while (rest.length > 12) {
     const at = rest.lastIndexOf(" ", 12),
       end = at > 3 ? at : 12;
@@ -514,4 +525,10 @@ function artwork(request, bounds) {
     };
   });
 }
-module.exports = { artwork, lettering, alphabet };
+module.exports = {
+  artwork,
+  lettering,
+  alphabet,
+  normalizeLetteringText,
+  isLetteringText,
+};

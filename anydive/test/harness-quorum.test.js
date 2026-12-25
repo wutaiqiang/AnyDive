@@ -109,3 +109,37 @@ test("already cancelled work never starts and quorum rounds up", async () => {
   });
   assert.equal(result.minimum, 4);
 });
+
+test("a deadline without any usable answer waits a short empty grace", async () => {
+  let aborted = false;
+  const result = await runQuorum({
+    tasks: [
+      (signal) =>
+        new Promise((resolve, reject) => {
+          const timer = setTimeout(() => resolve({ state: "point" }), 40);
+          signal.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              aborted = true;
+              reject(Error("aborted"));
+            },
+            { once: true },
+          );
+        }),
+      (signal) =>
+        new Promise((_, reject) => {
+          signal.addEventListener("abort", () => reject(Error("aborted")), {
+            once: true,
+          });
+        }),
+    ],
+    quorum: 1,
+    deadlineMs: 10,
+    emptyGraceMs: 60,
+    hasWinner: (list) => list.some((item) => item?.state === "point"),
+  });
+  assert.equal(result.results[0]?.state, "point");
+  assert.equal(result.results[1]?.state, "cancelled");
+  assert(aborted);
+});

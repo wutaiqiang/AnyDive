@@ -495,6 +495,10 @@ const simplifiedChinese = {
     "对新绘画生效。随时说“清除画画”可立即移除。",
   "Which English letters should I draw? Type up to 32 characters, keeping the desired case.":
     "要写哪些英文字母？请输入内容，保留大小写，最多 32 个字符。",
+  "Which pinyin should I write? Type up to 32 letters, or say a Chinese name.":
+    "要写什么拼音？请输入最多 32 个字母，或直接说中文姓名。",
+  "Could not convert that text to pinyin. Please type the pinyin instead.":
+    "无法把这段文字转成拼音，请直接输入拼音。",
   "Draw a Christmas tree first, then add lettering above it.":
     "请先画一棵圣诞树，再在上方补写字母。",
   "Not enough space above the drawing.":
@@ -824,6 +828,10 @@ const simplifiedChinese = {
   "Auto vision": "自动看屏",
   "Paused · The target changed. Ask again.":
     "目标已变化，操作已暂停。请确认画面稳定后重试。",
+  "Paused · Could not verify the click target. Nothing was clicked.":
+    "目标未能通过定位校验，操作已暂停，未执行点击。请重试或指明屏幕上的目标。",
+  "Drag to resize · Arrow keys adjust width": "拖动调整宽度 · 方向键微调",
+  "Resize AnyDive": "调整 AnyDive 宽度",
   "{provider} · Sharing screen": "{provider} · 正在共享屏幕",
   "OpenAI Responses API · Enable Vision in the command bar for desktop actions.":
     "OpenAI Responses API · 保存后在指令栏开启看屏，即可操作桌面。",
@@ -1048,6 +1056,8 @@ const simplifiedChinese = {
   "X11 input via xdotool.": "通过 xdotool 在 X11 中输入。",
   "Install grim to capture your display.": "请安装 grim 以截取屏幕画面。",
   "Drag to move AnyDive": "拖动以移动 AnyDive",
+  "Drag to resize · Arrow keys adjust width": "拖动调整宽度 · 方向键微调",
+  "Resize AnyDive": "调整 AnyDive 宽度",
   "Ask AnyDive…": "问问 AnyDive…",
   Command: "指令",
   Settings: "设置",
@@ -1489,7 +1499,13 @@ const simplifiedChinese = {
 };
 
 const traditionalChinese = {
+  "Paused · Could not verify the click target. Nothing was clicked.":
+    "目標未能通過定位校驗，操作已暫停，未執行點擊。請重試或指明螢幕上的目標。",
   "Live screen": "即時看螢幕",
+  "Which pinyin should I write? Type up to 32 letters, or say a Chinese name.":
+    "要寫什麼拼音？請輸入最多 32 個字母，或直接說中文姓名。",
+  "Could not convert that text to pinyin. Please type the pinyin instead.":
+    "無法把這段文字轉成拼音，請直接輸入拼音。",
   "Voice input": "語音輸入",
   Trace: "執行軌跡",
   "Model output": "模型輸出",
@@ -1663,6 +1679,8 @@ const traditionalChinese = {
   "X11 input via xdotool.": "透過 xdotool 在 X11 中輸入。",
   "Install grim to capture your display.": "請安裝 grim 以擷取螢幕畫面。",
   "Drag to move AnyDive": "拖曳以移動 AnyDive",
+  "Drag to resize · Arrow keys adjust width": "拖動調整寬度 · 方向鍵微調",
+  "Resize AnyDive": "調整 AnyDive 寬度",
   "Ask AnyDive…": "問問 AnyDive…",
   Command: "指令",
   Settings: "設定",

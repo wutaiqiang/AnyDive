@@ -2445,7 +2445,13 @@ class Pilot {
       ) {
         cancelSpeech();
         this.pause();
-        return c.done(tr("Paused · The target changed. Ask again."));
+        return c.done(
+          tr(
+            unverifiedTarget
+              ? "Paused · Could not verify the click target. Nothing was clicked."
+              : "Paused · The target changed. Ask again.",
+          ),
+        );
       }
       // Gateways can answer an interruption in text or with desktop done.
       // Both leave the task resumable until a new action or clarification.
@@ -3668,7 +3674,11 @@ class Pilot {
           record();
           if (pause) {
             this.pause();
-            return c.done(tr("Paused · The target changed. Ask again."));
+            return c.done(
+              tr(
+                "Paused · Could not verify the click target. Nothing was clicked.",
+              ),
+            );
           }
           this.log = this.log.slice(-12);
           this.wire.previous = null;
@@ -3883,6 +3893,8 @@ class Pilot {
                 .some((step) => sendsInput(step) && step.action !== "move")
             ) {
               unverifiedTarget = false;
+              // Only consecutive grounding misses should pause the task.
+              groundingMisses = 0;
               this.harness.resolveGoalBlock(
                 "grounding",
                 {

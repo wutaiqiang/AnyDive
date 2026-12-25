@@ -40,7 +40,12 @@ function patchMatches(old, current, step) {
     second = b.toBitmap();
   if (!first.length || first.length !== second.length) return false;
   let different = 0;
-  const limit = Math.min(320, Math.ceil((first.length / 4) * 0.003));
+  // Click patches cover a 240×108 box around the target: tolerate a hover
+  // highlight, caret or small animated area. Whole-screen checks (type,
+  // record, copy_region) only need to notice an app or window switch.
+  const pixels = Math.max(1, first.length / 4);
+  const fraction = step.action.includes("click") ? 0.015 : 0.06;
+  const limit = Math.max(48, Math.ceil(pixels * fraction));
   for (let i = 0; i < first.length; i += 4) {
     if (
       Math.abs(first[i] - second[i]) +

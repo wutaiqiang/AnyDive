@@ -1,0 +1,36 @@
+const { normalizeLetteringText, isLetteringText } = require("./ink-art");
+
+const unsupported =
+  "Stroke lettering supports A–Z, a–z and digits, up to 32 characters.";
+const pinyinFailed =
+  "Could not convert that text to pinyin. Please type the pinyin instead.";
+
+// Screen lettering is a bounded local stroke scene. Pinyin is the portable
+// fallback for Chinese names until a Chinese stroke library is available.
+function resolveLetteringRequest(request, romanize) {
+  if (!request || request.action !== "art" || request.kind !== "letters")
+    return request;
+  const raw = typeof request.text === "string" ? request.text.trim() : "";
+  if (!raw) throw Error(unsupported);
+  let text = raw;
+  if (
+    (request.pinyin === true || request.romanize === true) &&
+    /\p{Script=Han}/u.test(text)
+  ) {
+    let syllables = [];
+    try {
+      syllables = typeof romanize === "function" ? romanize(text) : [];
+    } catch {
+      syllables = [];
+    }
+    if (!Array.isArray(syllables) || !syllables.length)
+      throw Error(pinyinFailed);
+    text = syllables.join(" ");
+  }
+  text = normalizeLetteringText(text);
+  if (!isLetteringText(text)) throw Error(unsupported);
+  const { pinyin: _pinyin, romanize: _romanize, ...rest } = request;
+  return { ...rest, text };
+}
+
+module.exports = { resolveLetteringRequest };

@@ -5,11 +5,15 @@
 })(globalThis, function () {
   // Native app-region drag consumes click events. Use a captured pointer for
   // the orb (click to expand) and the persistent settings grip instead.
-  function bind(element, send, click) {
+  function bind(element, send, click, options = {}) {
+    const ignore = options.ignore || null;
     let drag,
       suppressClick = false;
     element.onpointerdown = (event) => {
       if (event.button !== 0) return;
+      // A drag surface often contains the real controls (text field, mic,
+      // call buttons). Never steal their pointer events.
+      if (ignore && event.target?.closest?.(ignore)) return;
       drag = {
         id: event.pointerId,
         x: event.screenX,

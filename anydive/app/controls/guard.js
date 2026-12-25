@@ -191,7 +191,13 @@ class Guard {
     {
       const now = await this.read();
       signal.throwIfAborted();
-      if (!this.patchMatches(frame, now, step)) stale();
+      if (!this.patchMatches(frame, now, step)) {
+        // Hover previews, video and carets change pixels without moving the
+        // target. A still-live semantic control at the same bounds settles
+        // "is this still the same target?" without demanding frozen pixels.
+        if (!item?.target || !(await this.access.run("matches", item.target)))
+          stale();
+      }
     }
     await check();
     if (!item) return { frame };
@@ -233,7 +239,7 @@ class Guard {
     signal.throwIfAborted();
     const now = await this.read();
     signal.throwIfAborted();
-    if (!this.patchMatches(frame, now, step)) stale();
+    if (!this.patchMatches(frame, now, step) && !target) stale();
   }
   async after(step, more) {
     if (!mutates(step)) return "";

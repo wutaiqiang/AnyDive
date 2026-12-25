@@ -76,6 +76,47 @@
   const artPattern = Object.keys(artNames).join("|");
   const retentionSeconds = (value) =>
     [0, 10, 30].includes(value) ? value : 10;
+  const pinyinLetters = /^[A-Za-z0-9 .,!?+'-]{1,32}$/u;
+  const pinyinName = /^[\p{Script=Han}·•\s]{1,16}$/u;
+  // "无太强三个字的拼音" names the recipient and the word count; only the
+  // name should be romanized. Requiring a number (or 这/那) keeps surnames
+  // such as 李字 intact.
+  const nameCount =
+    /(?:(?:这|那)[一二三四五六七八九十两几0-9]*个?|[一二三四五六七八九十两几0-9]+个?)字?$/u;
+  const notName = /[吧呀啊呢嗯哦的了我你请帮写画好可以来这那]|拼音|屏幕|桌面/u;
+  const normalizePinyin = (value) =>
+    String(value)
+      .normalize("NFD")
+      .replace(/\p{M}+/gu, "")
+      .replace(/[’‘`]/gu, "'")
+      .replace(/\s+/gu, " ")
+      .trim();
+  function cleanName(value) {
+    const raw = String(value || "")
+      .trim()
+      .replace(/^[“"『「《【]+|[”"』」》】]+$/gu, "")
+      .replace(nameCount, "")
+      .trim();
+    if (!raw || raw.length > 24 || notName.test(raw)) return "";
+    return pinyinName.test(raw) ? raw : "";
+  }
+  // Replies to the lettering prompt arrive as raw speech; "好呀好呀写吧"
+  // is a confirmation, never a name to romanize.
+  function romanizeName(value) {
+    return cleanName(value) || "";
+  }
+  function pinyinRequest(raw) {
+    const value = String(raw || "")
+      .trim()
+      .replace(/^[“"『「《【]+|[”"』」》】]+$/gu, "")
+      .trim();
+    if (!value || value.length > 64) return null;
+    const text = normalizePinyin(value);
+    if (pinyinLetters.test(text)) return { text };
+    const name = cleanName(value);
+    if (name) return { text: name, romanize: true };
+    return null;
+  }
   const shapes = {
     圆圈: "circle",
     圆: "circle",
@@ -105,18 +146,25 @@
       .replace(/[。.!！]+$/u, "")
       .trim()
       .replace(/^(?:OK|好的?|好嘞)[，,\s]+/iu, "")
+      // Live speech often prefixes praise before the actual request, e.g.
+      // “不错不错 在屏幕上写无太强三个字的拼音”.
+      .replace(
+        /^(?:(?:不错|很好|真棒|漂亮|厉害|可以|棒|对|嗯|哦|啊)(?:[\s,，、。!！~]+|$))+/u,
+        "",
+      )
+      .replace(/^(?:不错|很好|真棒|漂亮|厉害|可以|棒){2,}[\s,，、。!！~]*/u, "")
       .replace(/^(?:(?:请你?|帮我|给我|再|补充)\s*){1,3}/u, "")
       .replace(/^please\s+/iu, "");
     const clearArt = new RegExp(
-      `^(?:清除|清空|擦掉|擦除|去掉|移除)(?:(?:当前)?(?:屏幕|桌面)(?:上的|上|的)?)?(${artPattern}|英文字母|字母|文字)(?:一下|吧)?$`,
+      `^(?:清除|清空|擦掉|擦除|去掉|移除)(?:(?:当前)?(?:屏幕|桌面)(?:上的|上|的)?)?(${artPattern}|英文字母|字母|文字|拼音字母|拼音)(?:一下|吧)?$`,
       "iu",
     ).exec(text);
     const fadeArt = new RegExp(
-      `^(?:让)?(${artPattern}|英文字母|字母|文字)(?:消失|消退)$`,
+      `^(?:让)?(${artPattern}|英文字母|字母|文字|拼音字母|拼音)(?:消失|消退)$`,
       "iu",
     ).exec(text);
     const englishClear =
-      /^(?:clear|erase|remove) (?:the )?(christmas tree|xmas tree|heart|sun|moon|cloud|star|flower|house|cat|fish|butterfly|smile|letters|text)$/iu.exec(
+      /^(?:clear|erase|remove) (?:the )?(christmas tree|xmas tree|heart|sun|moon|cloud|star|flower|house|cat|fish|butterfly|smile|letters|text|pinyin)$/iu.exec(
         text,
       );
     const target = clearArt?.[1] || fadeArt?.[1] || englishClear?.[1];
@@ -190,7 +238,50 @@
       )
     )
       return { action: "ask", kind: "letters", ...(position && { position }) };
+    if (
+      /^(?:写|画|书写|绘制)\s*(?:一下|几个|一些|一个|个)?\s*[:：]?\s*(?:拼音字母|拼音)(?:吧)?$|^(?:write|draw)\s+(?:the\s+)?pinyin$/iu.test(
+        body,
+      )
+    )
+      return {
+        action: "ask",
+        kind: "letters",
+        pinyin: true,
+        ...(position && { position }),
+      };
     body = body.replace(/(?:一下|吧)$/u, "").trim();
+    const pinyinRaw =
+      /^(?:写|画|书写|绘制)\s*(?:一下|一个|一些|几个|个)?\s*(.+?)\s*的\s*(?:拼音字母|拼音)$/u.exec(
+        body,
+      )?.[1] ||
+      /^(?:write|draw)\s+(?:the\s+)?pinyin\s+(?:of|for)\s+(.+)$/iu.exec(
+        body,
+      )?.[1] ||
+      /^(?:write|draw)\s+(.+?)[’']s\s+pinyin$/iu.exec(body)?.[1] ||
+      /^(?:写|画|书写|绘制)\s*(?:一下|一个|一些|几个|个)?\s*[:：]?\s*(?:拼音字母|拼音)\s*[:：]?\s*(.+)$/u.exec(
+        body,
+      )?.[1] ||
+      /^(?:write|draw)\s+(?:the\s+)?pinyin\s*[:：]?\s*(.+)$/iu.exec(
+        body,
+      )?.[1] ||
+      /^把\s*(.+?)\s*的\s*(?:拼音字母|拼音)\s*(?:写|画)(?:一下|出来)?$/u.exec(
+        body,
+      )?.[1] ||
+      /^把\s*(?:拼音字母|拼音)\s*[:：]?\s*(.+?)\s*(?:写|画)(?:一下|出来)?$/u.exec(
+        body,
+      )?.[1];
+    if (pinyinRaw != null) {
+      const pinyin = pinyinRequest(pinyinRaw);
+      if (pinyin)
+        return {
+          action: "art",
+          kind: "letters",
+          text: pinyin.text,
+          pinyin: true,
+          ...(pinyin.romanize && { romanize: true }),
+          ...(position && { position }),
+        };
+    }
     const letters =
       /^(?:画|画出|写|书写|绘制)(?:一笔一笔地?|逐笔)?(?:出)?(?:几个|一些|一个)?\s*(?:英文字母|字母|英文|单词|文字|数字)?\s*[:：]?\s*[“"']?([A-Za-z0-9 .,!?+\-]{1,32})[”"']?$/u.exec(
         body,
@@ -360,5 +451,6 @@
     artKinds,
     retentionSeconds,
     positions,
+    romanizeName,
   };
 });

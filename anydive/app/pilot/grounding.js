@@ -342,6 +342,7 @@ async function groundScreenshot({
   quorum = 0.8,
   graceMs = 200,
   deadlineMs = 800,
+  emptyGraceMs = 250,
   crop,
   ask,
 }) {
@@ -399,6 +400,7 @@ async function groundScreenshot({
     quorum,
     graceMs,
     deadlineMs,
+    emptyGraceMs,
     // Answer quorum counts only point/none crops; a positive answer lets the
     // remaining slow crops be cancelled at once, while all-none waits graceMs.
     isQuorum: (list, { minimum }) => answered(list) >= minimum,
@@ -613,7 +615,18 @@ async function groundWithRecovery(options) {
     if (verifiedPoint(grid)) return grid;
     const refined = await zoom;
     options.signal?.throwIfAborted();
-    return verifiedPoint(refined) ? { ...refined, recovery: true } : grid;
+    if (verifiedPoint(refined)) return { ...refined, recovery: true };
+    return {
+      ...grid,
+      refine: refined
+        ? {
+            state: refined.crops?.[0]?.state || refined.source,
+            detail: refined.crops?.[0]?.detail,
+            found: refined.found,
+            confidence: refined.confidence,
+          }
+        : "failed",
+    };
   } finally {
     clearTimeout(timer);
     recovery.abort();

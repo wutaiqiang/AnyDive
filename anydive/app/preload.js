@@ -39,6 +39,7 @@ contextBridge.exposeInMainWorld("anydive", {
         "resize",
         "immersive",
         "barDrag",
+        "barWidth",
         "orbHitTest",
         "stop",
         "quit",
