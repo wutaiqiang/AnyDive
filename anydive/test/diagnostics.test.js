@@ -25,6 +25,46 @@ function fixture(t, options = {}) {
   });
 }
 const unpack = (d) => JSON.parse(gunzipSync(d.bundle()).toString());
+test("voice readiness records survive upload sanitization without settings secrets", (t) => {
+  const d = fixture(t);
+  d.record("voice-check", {
+    state: "unavailable",
+    stage: "voice-check",
+    source: "macos",
+    online: false,
+    available: true,
+    onDevice: false,
+    supported: true,
+    voiceEnabled: true,
+    dictationActive: true,
+    busy: true,
+    call: true,
+    locale: "zh-CN",
+    key: "PRIVATE_KEY",
+    base: "PRIVATE_URL",
+    localSpeech: { modelDir: "PRIVATE_PATH" },
+  });
+  d.record("error", {
+    state: "failed",
+    stage: "voice-check",
+    source: "macos",
+    errorKind: "Error",
+    message: "PRIVATE_MESSAGE",
+  });
+  const report = JSON.parse(gunzipSync(sanitizeBundle(d.bundle())));
+  assert.equal(report.records.length, 2);
+  const row = report.records[0];
+  assert.equal(row.event, "voice-check");
+  assert.equal(row.stage, "voice-check");
+  assert.equal(row.onDevice, false);
+  assert.equal(row.available, true);
+  assert.equal(row.online, false);
+  assert.equal(row.busy, true);
+  assert.equal(row.call, true);
+  assert.equal(row.locale, "zh-CN");
+  assert.equal(report.records[1].stage, "voice-check");
+  assert.doesNotMatch(JSON.stringify(report), /PRIVATE/);
+});
 test("drawing lifecycle survives sanitization without storing paths or lettering", (t) => {
   const d = fixture(t);
   for (const state of [

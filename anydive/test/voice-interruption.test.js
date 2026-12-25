@@ -9,7 +9,13 @@ const { setImmediate: tick } = require("node:timers/promises");
 
 function desktop(
   t,
-  { probability = 0.9, locate, gameSetup = false, localEngine = false } = {},
+  {
+    probability = 0.9,
+    locate,
+    gameSetup = false,
+    localEngine = false,
+    appleReadiness,
+  } = {},
 ) {
   let quitCount = 0;
   const handlers = new Map();
@@ -105,7 +111,7 @@ function desktop(
       },
       session: {},
       powerMonitor: {},
-      shell: { openExternal: async () => {} },
+      shell: { openExternal: async (url) => calls.push(["external", url]) },
       clipboard: {},
       Menu: {},
       Tray: class {
@@ -170,7 +176,19 @@ function desktop(
         cancel() {}
         close() {}
       },
-      appleSpeechReadiness: () => ({ info: { locale: "zh-CN" }, error: "" }),
+      appleSpeechReadiness:
+        appleReadiness ||
+        (() => ({
+          info: {
+            locale: "zh-CN",
+            supported: true,
+            available: true,
+            onDeviceSupported: true,
+          },
+          error: "",
+        })),
+      macDictationSettingsUrls:
+        mainRequire("./mac-speech").macDictationSettingsUrls,
       macSpeechRomanize: () => [],
     },
   };
@@ -724,6 +742,142 @@ test("a partial waiting for owner identity dims later, and cancels only on final
   assert.equal(f.harness.speaking(), true);
   await cb.final("选第二个", {});
   assert.equal(f.harness.speaking(), false);
+});
+
+test("Apple readiness and Dictation settings remain usable during a busy live call", async (t) => {
+  const checked = [];
+  const f = desktop(t, {
+    appleReadiness: (...args) => {
+      checked.push(args);
+      return {
+        info: {
+          locale: "zh-CN",
+          supported: true,
+          available: true,
+          onDeviceSupported: false,
+        },
+        error: "",
+      };
+    },
+  });
+  await f.voice();
+  f.harness.callDrawingState(true);
+  f.harness.setBusy(true);
+  f.harness.setSpeaking(true);
+  const recognizer = f.harness.dictation();
+  const before = f.harness.state();
+  f.calls.length = 0;
+  const records = [];
+  f.harness.recordDiagnostics(records);
+  assert.equal(
+    await f.handlers.get("checkPilotVoice")(f.harness.sender(), {
+      host: "apple",
+      model: "zh-CN",
+      online: true,
+    }),
+    "zh-CN",
+  );
+  assert.deepEqual(checked, [["zh-CN", true]]);
+  assert.equal(
+    await f.handlers.get("openDictationSettings")(f.harness.sender()),
+    true,
+  );
+  assert.equal(
+    f.calls.filter((v) => Array.isArray(v) && v[0] === "external").length,
+    1,
+  );
+  assert.equal(f.harness.dictation(), recognizer);
+  assert.deepEqual(f.harness.state(), before);
+  assert.equal(f.harness.speaking(), true);
+  assert(!f.calls.includes("interrupt"));
+  assert(
+    records.some(
+      (r) =>
+        r.event === "voice-check" &&
+        r.state === "ready" &&
+        r.voiceEnabled &&
+        r.dictationActive &&
+        r.busy &&
+        r.call &&
+        r.online &&
+        !r.onDevice,
+    ),
+  );
+  await assert.rejects(
+    f.handlers.get("checkPilotVoice")({}, { host: "apple", model: "zh-CN" }),
+    /Unavailable/,
+  );
+  await assert.rejects(
+    f.handlers.get("openDictationSettings")({}),
+    /Unavailable/,
+  );
+  assert.equal(
+    checked.length,
+    1,
+    "unauthorized sender cannot probe the engine",
+  );
+});
+
+test("a real Apple asset failure stays actionable and is diagnosed without credentials", async (t) => {
+  const f = desktop(t, {
+    appleReadiness: () => ({
+      info: {
+        locale: "zh-CN",
+        supported: true,
+        available: true,
+        onDeviceSupported: false,
+      },
+      error:
+        "On-device recognition is unavailable for this language or Mac. Enable Dictation and download its language in System Settings, or allow Apple online recognition in AnyDive Settings.",
+    }),
+  });
+  await f.voice();
+  const records = [];
+  f.harness.recordDiagnostics(records);
+  await assert.rejects(
+    f.handlers.get("checkPilotVoice")(f.harness.sender(), {
+      host: "apple",
+      model: "zh-CN",
+      online: false,
+      key: "PRIVATE_KEY",
+      base: "PRIVATE_URL",
+    }),
+    /On-device recognition/,
+  );
+  assert(
+    records.some(
+      (r) =>
+        r.event === "voice-check" &&
+        r.state === "unavailable" &&
+        !r.onDevice &&
+        !r.online,
+    ),
+  );
+  assert(
+    records.some(
+      (r) =>
+        r.event === "error" &&
+        r.stage === "voice-check" &&
+        r.state === "failed",
+    ),
+  );
+  assert.doesNotMatch(JSON.stringify(records), /PRIVATE/);
+  assert.equal(f.harness.state().voice, true);
+});
+
+test("a local ASR readiness probe is independent of the active recognizer", async (t) => {
+  const f = desktop(t, { localEngine: true });
+  await f.voice();
+  const recognizer = f.harness.dictation();
+  assert.equal(
+    await f.handlers.get("checkPilotVoice")(f.harness.sender(), {
+      host: "local",
+      localSpeech: { asr: "sherpa" },
+    }),
+    "Paraformer · 本地中英双语",
+  );
+  assert.equal(f.harness.dictation(), recognizer);
+  assert.equal(f.harness.state().voice, true);
 });
 
 test("installed voice list and preview are sender-gated and never interrupt active speech", async (t) => {
