@@ -1,6 +1,6 @@
 // Layout in display-local logical pixels, never global desktop coordinates.
 // Occupancy describes our existing ink, not a claim of semantic screen vision.
-const { lettering } = require("./ink-art");
+const { letteringForRegion } = require("./ink-art");
 function inkBox(strokes, bounds) {
   const xs = [],
     ys = [];
@@ -82,7 +82,7 @@ function letteringRegion(request, bounds, strokes, area) {
   const obstacles = [...grouped.values()]
     .map((s) => inkBox(s, bounds))
     .filter(Boolean);
-  const drawing = lettering(request.text);
+
   let regions = [area];
   if (tree) {
     const bottom = tree.y + tree.height,
@@ -99,7 +99,10 @@ function letteringRegion(request, bounds, strokes, area) {
     throw Error("Draw a Christmas tree first, then add lettering beside it.");
   }
   const score = (r) =>
-    Math.min(r.width / drawing.width, r.height / drawing.height);
+    letteringForRegion(request.text, {
+      ...r,
+      height: Math.min(r.height, bounds.height * 0.48),
+    }).scale;
   for (const candidate of regions) {
     const clipped = intersect(candidate, area);
     if (!clipped) continue;

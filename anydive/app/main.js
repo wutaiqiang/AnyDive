@@ -1735,6 +1735,7 @@ function prewarmRecognizer(locale, allowOnline, translate) {
 }
 function prewarmVoice() {
   if (!mac || !config.onboarded || voice || busy) return;
+  inkController().prepare();
   const speech = configuredSpeech(config);
   if (!speech.realtimeSpeech) return;
   const now = performance.now();
@@ -5864,6 +5865,8 @@ function pilotEnvironment(prepare) {
       !reviewing() &&
       !previewing() &&
       (!mac || permissionState().screen === "ready"),
+    screenInkState: () =>
+      screenInk?.snapshot() || { revision: 0, drawing: false, pieces: [] },
     screenInk(request, signal) {
       signal?.throwIfAborted();
       if (!ownerControls())
@@ -7126,6 +7129,7 @@ ipcMain.on("audio", (event, bytes) => {
 });
 ipcMain.handle("voice", async (_, automatic = false) => {
   if (activeGame()) checkBarSender(_);
+  if (mac && !voice) inkController().prepare();
   const requested = epoch;
   const speech = configuredSpeech(config);
   const source = speechSource(config);

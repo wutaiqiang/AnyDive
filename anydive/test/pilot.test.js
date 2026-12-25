@@ -4760,3 +4760,28 @@ test("guest, stale turn and malformed drawing calls cannot commit an overlay", a
     if (scenario === "guest") assert.equal(f.bases[0].allowInk, undefined);
   }
 });
+
+test("owner gets current overlay state for follow-up lettering, while guests do not", async (t) => {
+  const f = setup([]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.screenInk = () => {};
+  f.pilot.env.screenInkState = () => ({
+    revision: 7,
+    drawing: false,
+    pieces: [{ kind: "tree", complete: true }],
+  });
+  const read = (actor) =>
+    f.pilot.checkpointFor(
+      "写上 Merry Christmas",
+      true,
+      { images: [], meta: {} },
+      "",
+      { speaker: actor },
+    )();
+  const owner = JSON.stringify(read({ id: "owner", role: "owner" }));
+  assert.match(owner, /screenDrawingState/);
+  assert.match(owner, /ONLY letters/);
+  assert.match(owner, /complete/);
+  const guest = JSON.stringify(read({ id: "guest", role: "guest" }));
+  assert.doesNotMatch(guest, /screenDrawingState/);
+});

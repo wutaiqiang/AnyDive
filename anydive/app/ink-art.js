@@ -457,7 +457,7 @@ function tree() {
   add(P(["M", 241, 938], ["Q", 500, 965, 759, 938]), "white", 3);
   return { width: 1000, height: 1000, strokes };
 }
-function lettering(text) {
+function lettering(text, columns = 12) {
   const value = normalizeLetteringText(text);
   if (typeof text !== "string" || !isLetteringText(value))
     throw Error(
@@ -465,9 +465,10 @@ function lettering(text) {
     );
   const rows = [];
   let rest = value;
-  while (rest.length > 12) {
-    const at = rest.lastIndexOf(" ", 12),
-      end = at > 3 ? at : 12;
+  columns = Math.max(4, Math.min(32, Math.round(columns)));
+  while (rest.length > columns) {
+    const at = rest.lastIndexOf(" ", columns),
+      end = at > 3 ? at : columns;
     rows.push(rest.slice(0, end));
     rest = rest.slice(end).trimStart();
   }
@@ -492,12 +493,51 @@ function lettering(text) {
   );
   return { width, height: rows.length * 165, strokes };
 }
+// Prefer a readable single line when the real caption area has room; do not
+// force a 15-character greeting into two rows just because it exceeds 12.
+function letteringForRegion(text, region) {
+  const columns = [...new Set([32, 20, 16, 12, 8, 6, 4])];
+  let best;
+  for (const count of columns) {
+    const drawing = lettering(text, count);
+    const scale = Math.min(
+      region.width / drawing.width,
+      region.height / drawing.height,
+    );
+    if (!best || scale > best.scale) best = { ...drawing, scale };
+    if (scale * 100 >= 28) return { ...drawing, scale };
+  }
+  return best;
+}
+function animateAtPace(strokes, kind) {
+  if (!["tree", "letters"].includes(kind)) return strokes;
+  const budget = kind === "tree" ? 4200 : 2600;
+  const pauses = Math.max(0, strokes.length - 1) * 18;
+  const minimum = strokes.length * 80;
+  const excess = strokes.reduce((sum, s) => sum + s.durationMs - 80, 0);
+  const ratio = excess
+    ? Math.min(1, Math.max(0, budget - pauses - minimum) / excess)
+    : 1;
+  return strokes.map((s) => ({
+    ...s,
+    durationMs: 80 + Math.floor((s.durationMs - 80) * ratio),
+  }));
+}
 function artwork(request, bounds) {
+  const region = request.region || {
+    x: bounds.width * 0.14,
+    y: bounds.height * 0.12,
+    width: bounds.width * 0.72,
+    height: bounds.height * 0.76,
+  };
   const drawing =
     request.kind === "tree"
       ? tree()
       : request.kind === "letters"
-        ? lettering(request.text)
+        ? letteringForRegion(request.text, {
+            ...region,
+            height: Math.min(region.height, bounds.height * 0.48),
+          })
         : request.kind === "heart"
           ? {
               width: 1000,
@@ -518,12 +558,6 @@ function artwork(request, bounds) {
             }
           : template(request.kind);
   if (!drawing) throw Error("Unsupported screen annotation.");
-  const region = request.region || {
-    x: bounds.width * 0.14,
-    y: bounds.height * 0.12,
-    width: bounds.width * 0.72,
-    height: bounds.height * 0.76,
-  };
   const scale = Math.min(
     region.width / drawing.width,
     Math.min(
@@ -533,7 +567,7 @@ function artwork(request, bounds) {
   );
   const left = region.x + (region.width - drawing.width * scale) / 2,
     top = region.y + (region.height - drawing.height * scale) / 2;
-  return drawing.strokes.map((s) => {
+  const strokes = drawing.strokes.map((s) => {
     let length = 0,
       last;
     for (const c of s.path)
@@ -564,9 +598,11 @@ function artwork(request, bounds) {
       ]),
     };
   });
+  return animateAtPace(strokes, request.kind);
 }
 module.exports = {
   artwork,
+  letteringForRegion,
   lettering,
   alphabet,
   normalizeLetteringText,

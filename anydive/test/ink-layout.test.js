@@ -88,3 +88,19 @@ test("a crowded screen fails atomically instead of shrinking text to illegibilit
     /Not enough clear space/,
   );
 });
+
+test("Merry Christmas uses a single readable line instead of a forced two-line caption", () => {
+  const { letteringForRegion } = require("../app/ink-art");
+  const wide = letteringForRegion("Merry Christmas", {
+    width: 1152,
+    height: 150,
+  });
+  assert.equal(wide.height, 165);
+  assert(wide.scale * 100 >= 60);
+  const narrow = letteringForRegion("Merry Christmas", {
+    width: 230,
+    height: 350,
+  });
+  assert(narrow.height > 165);
+  assert(narrow.scale * 100 >= 22);
+});

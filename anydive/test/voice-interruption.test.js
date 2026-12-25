@@ -22,6 +22,7 @@ function desktop(
   } = {},
 ) {
   let quitCount = 0;
+  let inkPreparations = 0;
   const handlers = new Map();
   const ipcMain = new EventEmitter();
   ipcMain.handle = (name, handler) => handlers.set(name, handler);
@@ -140,6 +141,19 @@ function desktop(
     "./screen-ink-window": {
       ScreenInkWindow: class {
         strokes = [];
+        prepare() {
+          inkPreparations++;
+        }
+        snapshot() {
+          return {
+            revision: 0,
+            drawing: false,
+            pieces: this.strokes.map((s) => ({
+              kind: s.artKind,
+              complete: true,
+            })),
+          };
+        }
         apply(request) {
           calls.push(["ink", request]);
           if (request.action === "clear")
@@ -150,6 +164,7 @@ function desktop(
             this.strokes.push({ artKind: request.kind });
         }
         cancelPending() {
+          if (!this.strokes.length) return false;
           calls.push(["ink-cancel"]);
         }
         clear() {
@@ -433,6 +448,7 @@ function desktop(
   );
   return {
     quitCount: () => quitCount,
+    inkPreparations: () => inkPreparations,
     handlers,
     ipcMain,
     calls,
@@ -451,6 +467,20 @@ function desktop(
     },
   };
 }
+
+test("starting voice prewarms ink without drawing or submitting a command", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  assert.equal(f.inkPreparations(), 1);
+  assert.equal(f.harness.inkState().length, 0);
+  assert(
+    !f.calls.some((c) => Array.isArray(c) && ["ink", "ask"].includes(c[0])),
+  );
+  assert.equal(f.harness.state().voice, true);
+  await f.voice();
+  assert.equal(f.inkPreparations(), 1);
+  assert.equal(f.harness.state().voice, true);
+});
 
 test("voice onset keeps a running task alive; only a finalized transcript interrupts and submits", async (t) => {
   const f = desktop(t);

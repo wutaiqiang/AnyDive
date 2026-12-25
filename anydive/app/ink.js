@@ -116,12 +116,19 @@ function play(value) {
     for (const row of prepared) {
       const done = elapsed >= row.end;
       const active = elapsed >= row.start;
-      row.node.style.visibility = active ? "visible" : "hidden";
-      row.node.dataset.complete = String(done);
-      if (!active) continue;
+      if (!active) continue; // Future strokes were hidden by render().
       if (done) {
-        row.node.style.strokeDasharray = "none";
+        if (!row.done) {
+          row.node.style.visibility = "visible";
+          row.node.dataset.complete = "true";
+          row.node.style.strokeDasharray = "none";
+          row.done = true;
+        }
         continue;
+      }
+      if (!row.active) {
+        row.node.style.visibility = "visible";
+        row.active = true;
       }
       const progress = Math.max(
         0,

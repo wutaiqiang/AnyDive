@@ -488,13 +488,16 @@
     );
   }
   function timeline(strokes, ids = strokes.map((s) => s.id)) {
-    let start = 0;
+    let start = 0,
+      previousKind;
     return strokes
       .filter((s) => ids.includes(s.id))
       .map((s) => {
+        if (previousKind === "tree" && s.artKind === "letters") start += 120;
         const duration = s.durationMs ?? 300;
         const row = { id: s.id, start, duration, end: start + duration };
-        start = row.end + 45;
+        start = row.end + (s.artKind ? 18 : 45);
+        previousKind = s.artKind;
         return row;
       });
   }

@@ -31,6 +31,52 @@ class ScreenInkWindow {
     if (this.window && !this.window.isDestroyed())
       this.window.setContentProtection(!this.captureVisible());
   }
+  snapshot() {
+    const display = this.display();
+    const key = JSON.stringify([
+      display.id,
+      display.bounds,
+      display.scaleFactor,
+    ]);
+    const pieces = new Map();
+    for (const s of this.displayKey === key ? this.strokes : []) {
+      if (this.expiries.get(s.group)?.fading) continue;
+      const id = `${s.group}:${s.artKind || s.shape}`;
+      if (!pieces.has(id))
+        pieces.set(id, {
+          kind: s.artKind || s.shape,
+          complete: s.group !== this.pendingGroup,
+        });
+    }
+    return {
+      revision: this.revision,
+      drawing: !!this.pendingGroup,
+      pieces: [...pieces.values()],
+    };
+  }
+  ensureWindow(bounds) {
+    if (this.window && !this.window.isDestroyed()) return;
+    const window = this.createWindow(bounds);
+    this.window = window;
+    this.ready = false;
+    window.setIgnoreMouseEvents(true);
+    window.setContentProtection(!this.captureVisible());
+    window.webContents.once("did-finish-load", () => {
+      if (window !== this.window || window.isDestroyed()) return;
+      this.ready = true;
+      if (this.strokes.length) this.publish();
+    });
+    window.webContents.once("render-process-gone", () => this.fail(window));
+    window.webContents.once("did-fail-load", () => this.fail(window));
+  }
+  prepare() {
+    // No capture, model call, visible window or revision/goal change.
+    try {
+      this.ensureWindow(this.display().bounds);
+    } catch {
+      /* Cold fallback on demand. */
+    }
+  }
   apply(request, token) {
     if (
       !["draw", "art", "batch", "paths", "clear", "undo", "stop"].includes(
@@ -149,7 +195,26 @@ class ScreenInkWindow {
       ...(s.points && { points: [...s.points] }),
     }));
     this.pendingGroup = additions.length ? group : null;
+    const requests = request.action === "batch" ? request.requests : [request];
+    this.relatedGroups = requests.some(
+      (r) =>
+        r.kind === "letters" &&
+        (!r.position ||
+          ["auto-tree", "above-tree", "below-tree"].includes(r.position)),
+    )
+      ? [
+          ...new Set(
+            base
+              .filter(
+                (s) =>
+                  s.artKind === "tree" && !this.expiries.get(s.group)?.fading,
+              )
+              .map((s) => s.group),
+          ),
+        ]
+      : [];
     this.play = play;
+    this.startedAt = performance.now();
     this.pendingLifetime = Math.max(0, Math.min(30000, this.lifetime() || 0));
     this.syncExpiries();
     this.revision++;
@@ -166,20 +231,7 @@ class ScreenInkWindow {
     }
     this.deadline(3000);
     try {
-      if (!this.window || this.window.isDestroyed()) {
-        const window = this.createWindow(bounds);
-        this.window = window;
-        this.ready = false;
-        window.setIgnoreMouseEvents(true);
-        window.setContentProtection(!this.captureVisible());
-        window.webContents.once("did-finish-load", () => {
-          if (window !== this.window || window.isDestroyed()) return;
-          this.ready = true;
-          this.publish();
-        });
-        window.webContents.once("render-process-gone", () => this.fail(window));
-        window.webContents.once("did-fail-load", () => this.fail(window));
-      }
+      this.ensureWindow(bounds);
       this.window.setBounds(bounds);
       this.publish();
     } catch (error) {
@@ -207,9 +259,17 @@ class ScreenInkWindow {
         x: area.x + area.width * 0.1,
         y: area.y,
         width: area.width * 0.8,
-        height: area.height * 0.68,
+        // Preserve the original tree scale. A short caption fits on one
+        // line below it; it must not dictate a miniature tree.
+        height: Math.min(
+          bounds.height * 0.76,
+          area.height - Math.max(80, area.height * 0.14),
+        ),
       };
-    } else if (request.position) {
+    } else if (
+      request.position &&
+      !(request.kind === "tree" && request.position === "center")
+    ) {
       const { positions } = require("./screen-ink");
       const point = positions[request.position];
       if (!point) throw Error("Unsupported screen annotation.");
@@ -312,16 +372,24 @@ class ScreenInkWindow {
     this.play = [];
     this.report("drawn", this.token);
     this.event("completed");
-    if (group && this.pendingLifetime) {
+    for (const anchor of [group, ...(this.relatedGroups || [])].filter(
+      Boolean,
+    )) {
+      const previous = this.expiries.get(anchor);
+      clearTimeout(previous?.timer);
+      clearTimeout(previous?.fadeTimer);
+      this.expiries.delete(anchor);
+      if (!this.pendingLifetime) continue;
       const entry = {};
-      this.expiries.set(group, entry);
+      this.expiries.set(anchor, entry);
       entry.timer = setTimeout(() => {
-        if (this.expiries.get(group) !== entry) return;
+        if (this.expiries.get(anchor) !== entry) return;
         entry.due = true;
         this.flushExpiries();
       }, this.pendingLifetime);
       entry.timer.unref?.();
     }
+    this.relatedGroups = [];
     this.flushExpiries();
     return true;
   }
@@ -333,6 +401,10 @@ class ScreenInkWindow {
       inkRevision: this.revision,
       stage: "renderer",
       surface: "screen",
+      ...(["ready", "completed"].includes(state) &&
+        this.startedAt !== undefined && {
+          durationMs: Math.round(performance.now() - this.startedAt),
+        }),
     });
   }
   syncExpiries() {

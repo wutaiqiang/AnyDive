@@ -390,11 +390,11 @@ test("completed tree can be cleared by name without erasing supplemental letters
 test("expiry begins only at completion, fades one group and cannot clear a later drawing", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const f = fixture({ lifetime: () => 10000 });
-  f.ink.apply(command("画圣诞树"), 1);
+  f.ink.apply(command("画爱心"), 1);
   const w = f.created[0];
   w.webContents.emit("did-finish-load");
   f.ack(w);
-  t.mock.timers.tick(5000);
+  t.mock.timers.tick(2000);
   assert(f.ink.strokes.length);
   f.finish(w);
   t.mock.timers.tick(6000);
@@ -895,5 +895,100 @@ test("compound layout reserves space below the tree, including portrait and nega
     assert(letters.x >= 0 && letters.x + letters.width <= b.width);
     assert(letters.y + letters.height <= b.height);
     f.ink.close();
+  }
+});
+
+test("a warm ink window stays invisible and does not advance a goal or replay empty ink", () => {
+  const f = fixture();
+  f.ink.prepare();
+  f.ink.prepare();
+  assert.equal(f.created.length, 1);
+  const w = f.created[0];
+  w.webContents.emit("did-finish-load");
+  assert.equal(w.visible, false);
+  assert.equal(f.ink.revision, 0);
+  assert.equal(w.sent.length, 0);
+  assert.equal(f.reports.length, 0);
+  assert.deepEqual(f.ink.snapshot(), {
+    revision: 0,
+    drawing: false,
+    pieces: [],
+  });
+  f.ink.apply(command("画圣诞树"), 1);
+  assert.equal(f.created.length, 1);
+  assert.equal(f.ink.ready, true);
+  assert.equal(w.sent.at(-1)[0], "ink");
+  assert.equal(f.ack(w), true);
+  assert(w.visible);
+  assert.deepEqual(f.ink.snapshot().pieces, [
+    { kind: "tree", complete: false },
+  ]);
+  f.finish(w);
+  assert.equal(f.ink.snapshot().pieces[0].complete, true);
+  f.ink.close();
+});
+test("adding a caption preserves tree size/strokes and keeps the tree until after lettering completes", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture({ lifetime: () => 10000 });
+  f.ink.apply(command("画圣诞树"), 1);
+  const w = f.created[0];
+  w.webContents.emit("did-finish-load");
+  f.ack(w);
+  f.finish(w);
+  const tree = structuredClone(f.ink.strokes);
+  t.mock.timers.tick(8000);
+  f.ink.apply(command("写 Merry Christmas"), 2);
+  f.ack(w);
+  assert.deepEqual(
+    f.ink.strokes.filter((s) => s.artKind === "tree"),
+    tree,
+  );
+  assert(
+    f.ink.play.every(
+      (id) => f.ink.strokes.find((s) => s.id === id).artKind === "letters",
+    ),
+  );
+  t.mock.timers.tick(2300);
+  f.finish(w);
+  assert.equal(
+    w.sent.some((r) => r[0] === "inkFade"),
+    false,
+  );
+  t.mock.timers.tick(9999);
+  assert(f.ink.strokes.some((s) => s.artKind === "tree"));
+  t.mock.timers.tick(1);
+  t.mock.timers.tick(450);
+  assert.equal(f.ink.strokes.length, 0);
+  f.ink.close();
+});
+test("tree+greeting keeps a large tree, one-line caption, and a bounded lively animation", () => {
+  const { inkBox } = require("../app/ink-layout");
+  const { timeline } = require("../app/screen-ink");
+  for (const b of [
+    bounds,
+    { x: 0, y: 0, width: 1920, height: 1080 },
+    { x: -900, y: 0, width: 900, height: 1440 },
+  ]) {
+    const single = fixture();
+    single.display({ id: 1, bounds: b, scaleFactor: 2 });
+    single.ink.apply({ action: "art", kind: "tree", position: "center" }, 1);
+    const before = inkBox(single.ink.strokes, b);
+    const f = fixture();
+    f.display({ id: 1, bounds: b, scaleFactor: 2 });
+    f.ink.apply(command("画圣诞树然后写 Merry Christmas"), 1);
+    const tree = inkBox(
+      f.ink.strokes.filter((s) => s.artKind === "tree"),
+      b,
+    );
+    assert(
+      tree.height >= before.height * 0.98,
+      JSON.stringify({ tree, before }),
+    );
+    const rows = timeline(f.ink.strokes, f.ink.play);
+    const letter = f.ink.strokes.find((s) => s.artKind === "letters");
+    assert(rows.find((r) => r.id === letter.id).start < 4500);
+    assert(rows.at(-1).end < 7000, rows.at(-1).end);
+    f.ink.close();
+    single.ink.close();
   }
 });
