@@ -2053,8 +2053,8 @@ Object.assign(simplifiedChinese, {
     "可继续用文字或主人语音说：暂停、按空格、向右移动100、向左划一下。新指令暂停手势；说继续只回预览，不自动接管。通话模式仍需单独切换。",
   "You can select an area and use text without turning on the camera. VLM gestures share frames during preview and control, may incur API fees, and stop requesting frames while paused.":
     "选好区域后，无需开启相机也能用文字操作。VLM 手势在预览和控制时发送相机帧，可能产生 API 费用；暂停后停止请求。",
-  "Game commands: pause, preview, enable control, click, press space, move right 100, swipe left. Mapping: OK映射为点击. Unrecognized commands do not operate the desktop.":
-    "支持：暂停、预览、启用控制、点击、按空格、向右移动100、向左划一下、OK映射为点击。未识别的指令不会转成桌面操作。",
+  "Game commands: start playing, pause, preview, enable control, click, press space, move right 100, swipe left. Set mappings before play; use pause and edit controls to change them. Unknown commands never operate the desktop or start questions during play.":
+    "支持：开始游戏、暂停、预览、启用控制、点击、按空格、向右移动100、向左划一下。开局前设置映射；游玩中需说“暂停并调整规则”才可修改。未知指令不操作、不触发追问。",
   "Mapping updated · Preview and explicitly enable again.":
     "映射已更新；请重新预览，并明确启用控制。",
   "Switch from Preview to Control before enabling game input.":
@@ -2090,6 +2090,31 @@ Object.assign(simplifiedChinese, {
     "建议已过期，请重新描述操作。",
   "At most 12 named game bindings per session.":
     "本次会话最多保存 12 个命名绑定。",
+});
+
+Object.assign(simplifiedChinese, {
+  "Start playing · Lock rules": "开始游戏 · 锁定规则",
+  "Pause and edit rules": "暂停并调整规则",
+  "Playing · Rules locked. Unknown commands do not start a conversation.":
+    "游玩中 · 规则已锁定，未配置的指令不会触发追问。",
+  "Before play · Confirm rules together, preview, then start.":
+    "开局前 · 集中确认规则，预览试映射，再开始游戏。",
+  "Rules locked · No automatic questions during play.":
+    "规则已锁定，游玩中不主动追问。",
+  "Input paused · Edit rules before resuming play.":
+    "控制已暂停；调整并确认规则后再开始游戏。",
+  "Camera-frame consent withdrawn · Input paused.":
+    "已撤回相机帧共享同意，控制已暂停。",
+  'Rules are locked · Say "pause and edit controls" to change them.':
+    "规则已锁定；请说“暂停并调整规则”后再修改。",
+  'Unconfigured command · Say "pause and edit controls" after playing.':
+    "尚未配置该操作；需要时请说“暂停并调整规则”。",
+  "Finish or cancel setup before starting play.":
+    "请先完成或取消待确认的规则与校准，再开始游戏。",
+  "Rules saved together · No input executed. Preview before enabling gestures.":
+    "整组规则已保存，未执行输入；启用手势前请先预览。",
+  "Before playing, describe the game, actual keys and desired controls together. Confirm the proposed rules once, then preview and start. Playing locks rules and disables automatic questions. Use Pause and edit rules to make changes. This discussion sends text, not screenshots, and may incur API fees.":
+    "开局前请集中说明游戏、实际键位和想要的操作，一次确认整组规则，再预览并开始。游玩中锁定规则，不主动追问；需要修改时点“暂停并调整规则”。协商只发送文字，不发送截图，可能产生 API 费用。",
 });
 
 const translations = {

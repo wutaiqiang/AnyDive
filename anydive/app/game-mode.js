@@ -9,7 +9,7 @@ const {
 } = require("./game-motion");
 const { setTimeout: delay } = require("node:timers/promises");
 const { GestureLane } = require("./gesture-vlm");
-const { GameDialogue, signature } = require("./game-dialogue");
+const { GameDialogue, signature, profile } = require("./game-dialogue");
 let sessionSequence = 0;
 
 // The UI owns camera permissions; this controller owns the exclusive input
@@ -50,6 +50,7 @@ class GameMode {
     this.serial = 0;
     this.dialogue = new GameDialogue({ route });
     this.phase = "loading";
+    this.playing = false;
     this.session = new MotionSession({
       now,
       emit: (effect) => this.effect(effect),
@@ -77,6 +78,7 @@ class GameMode {
       clock: now,
       isCurrent: (context) =>
         !this.closed &&
+        this.consent === true &&
         context?.epoch === this.epoch &&
         context?.route === this.routeKey() &&
         this.session.rule?.trigger !== "continuous",
@@ -111,6 +113,7 @@ class GameMode {
     return {
       sessionId: this.sessionId,
       epoch: this.epoch,
+      playing: this.playing,
       phase:
         this.phase === "ready"
           ? this.commandToken
@@ -194,6 +197,7 @@ class GameMode {
   close(reason = "closed") {
     if (this.closed) return;
     this.closed = true;
+    this.playing = false;
     this.invalidate();
     this.dialogue.reset();
     clearTimeout(this.bootTimer);
@@ -211,9 +215,15 @@ class GameMode {
     this.publish();
   }
   async chooseTarget() {
+    this.requireEditing();
     await this.ready;
+    this.requireEditing();
     this.pause("select-target");
     this.dialogue.reset();
+    this.session.rule = null;
+    this.session.phase = "off";
+    this.session.revision++;
+    this.consent = false;
     this.phase = "selecting";
     this.region = null;
     this.overlay(null);
@@ -257,7 +267,7 @@ class GameMode {
     this.publish();
     return true;
   }
-  configure(value) {
+  prepareMapping(value) {
     if (this.closed || !this.region)
       throw Error("Select the target area first.");
     const rule = mapping(value);
@@ -265,6 +275,11 @@ class GameMode {
       throw Error("Confirm camera-frame sharing for VLM gestures.");
     if (rule.trigger !== "continuous" && !this.route())
       throw Error("Configure a vision model before using VLM gestures.");
+    return rule;
+  }
+  configure(value) {
+    this.requireEditing();
+    const rule = this.prepareMapping(value);
     this.invalidate();
     this.session.configure(rule, this.region);
     this.consent = value.consent === true;
@@ -272,12 +287,14 @@ class GameMode {
     this.publish();
   }
   preview() {
+    this.requireConsent();
     this.invalidate();
     this.session.preview();
     this.reason = "";
     this.publish();
   }
   async consult(text) {
+    this.requireEditing();
     if (this.closed || this.phase !== "ready" || !this.region)
       throw Error("Select the target area first.");
     this.pause("new-command");
@@ -311,6 +328,7 @@ class GameMode {
     }
   }
   takeProposal(id) {
+    this.requireEditing();
     const p = this.proposal;
     if (
       this.closed ||
@@ -325,6 +343,82 @@ class GameMode {
       );
     this.pause("confirmed");
     return p.value;
+  }
+  requireEditing() {
+    if (this.closed) throw Error("Air control closed.");
+    if (this.playing)
+      throw Error(
+        'Rules are locked · Say "pause and edit controls" to change them.',
+      );
+  }
+  requireConsent() {
+    if (this.session.rule && this.session.rule.trigger !== "continuous") {
+      if (!this.consent)
+        throw Error("Confirm camera-frame sharing for VLM gestures.");
+      if (!this.route())
+        throw Error("Configure a vision model before using VLM gestures.");
+    }
+  }
+  revokeConsent() {
+    // Consent withdrawal is always available, even with a locked profile.
+    this.consent = false;
+    this.pause("consent-revoked");
+  }
+  allowConsent() {
+    this.requireEditing();
+    // Only the local checkbox can grant consent, not a model/voice proposal.
+    // Granting it does not enable input or discard a pending rule checklist.
+    this.consent = true;
+    this.publish();
+  }
+  requireStart() {
+    if (this.closed || this.phase !== "ready" || !this.region || !this.target)
+      throw Error("Select the target area first.");
+    if (
+      this.planning ||
+      this.proposal ||
+      this.conversation ||
+      this.session.phase === "calibrating"
+    )
+      throw Error("Finish or cancel setup before starting play.");
+  }
+  startPlaying() {
+    this.requireStart();
+    if (this.playing) return;
+    this.pause("rules-locked");
+    this.playing = true;
+    this.publish();
+  }
+  editRules() {
+    if (this.closed) throw Error("Air control closed.");
+    this.pause("edit-rules");
+    this.playing = false;
+    this.publish();
+  }
+  applyProfile(value) {
+    this.requireEditing();
+    if (!this.region) throw Error("Select the target area first.");
+    const checked = profile(value);
+    const bindings = this.dialogue.prepareBindings(checked.bindings);
+    // Validate every item and mapping permission before changing ANY rules.
+    // Motion configure may throw on release; save bindings last and publish
+    // only one complete snapshot, never half of the new profile.
+    if (checked.mapping) {
+      const rule = this.prepareMapping({
+        ...checked.mapping,
+        mirror: this.session.rule?.mirror ?? true,
+        consent: this.consent === true,
+      });
+      this.invalidate();
+      this.session.configure(rule, this.region);
+      this.reason = "";
+    } else {
+      this.invalidate();
+      this.session.pause("rules-saved");
+      this.reason = "rules-saved";
+    }
+    this.dialogue.bindings = bindings;
+    this.publish();
   }
   // Text and admitted owner finals use the same exclusive lease as motion.
   // They revoke camera/VLM epochs first and never resume gestures implicitly.
@@ -442,12 +536,15 @@ class GameMode {
     }
   }
   calibrate() {
+    this.requireEditing();
     this.invalidate();
     this.session.calibrate();
     this.reason = "";
     this.publish();
   }
   activate() {
+    this.requireStart();
+    this.requireConsent();
     if (!this.trusted()) throw Error("Accessibility permission is required.");
     const s = this.session;
     if (
@@ -461,6 +558,13 @@ class GameMode {
       throw Error("Preview one open hand before enabling input.");
     if (s.rule.trigger !== "continuous" && !this.freshGesture())
       throw Error("Wait for a fresh VLM gesture result.");
+    // Explicit enabling also locks the reviewed rules. Keep current preview
+    // evidence, but revoke old ASR/frame tickets before acquiring input.
+    if (!this.playing) {
+      this.playing = true;
+      this.epoch++;
+      this.lane.reset();
+    }
     this.arming = {
       epoch: this.epoch,
       since: this.now(),
@@ -645,6 +749,7 @@ class GameMode {
         this.lane.reset();
       } else if (
         this.session.phase !== "calibrating" &&
+        this.consent === true &&
         this.session.rule.trigger !== "continuous"
       ) {
         const route = this.route();

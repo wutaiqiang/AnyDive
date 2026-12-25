@@ -65,6 +65,13 @@ function selectEntries(text, value) {
       (entry) =>
         entry.kind === "workflow" &&
         entry.match.test(request) &&
+        (!entry.requiresApp ||
+          apps.some(
+            (app) =>
+              app.id === entry.requiresApp &&
+              (app.match.test(request) ||
+                !apps.some((candidate) => candidate.match.test(request))),
+          )) &&
         apps.length >= (entry.minApps || 0),
     )
     .sort((a, b) => b.priority - a.priority);

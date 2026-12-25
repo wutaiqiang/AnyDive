@@ -134,3 +134,78 @@ test("handbook prompt is compact and omitted when nothing matches", () => {
   assert.match(text, /Xiaohongshu/);
   assert(text.length < 600);
 });
+
+test("WeChat workflows select contacts, groups, stickers and voice limits by task", () => {
+  for (const [request, label] of [
+    ["微信搜索联系人李佳怡", "WeChat contact search:"],
+    ["微信找项目群", "WeChat group search:"],
+    ["微信给张三发一个笑脸表情", "WeChat emoji/sticker:"],
+    ["微信给张三发语音", "WeChat voice:"],
+    ["WeChat send a sticker to the project group", "WeChat emoji/sticker:"],
+  ]) {
+    const tips = tipsFor(request);
+    assert(
+      tips.some((t) => t.startsWith(label)),
+      request,
+    );
+    assert(
+      tips.some((t) => t.startsWith("WeChat:")),
+      request,
+    );
+    assert(tips.length <= 4);
+    assert(tips.join("").length <= 1400);
+  }
+});
+test("WeChat task rules use trusted foreground context but never leak to unrelated apps or page prose", () => {
+  assert(
+    tipsFor("发语音", { app: "微信" }).some((t) =>
+      t.startsWith("WeChat voice:"),
+    ),
+  );
+  for (const [text, opts] of [
+    ["发语音", { app: "Mail" }],
+    ["用邮件发语音", { app: "微信" }],
+    ["发语音", { app: "微信假的" }],
+    [
+      "发语音",
+      { webPage: { url: "https://weixin.qq.com.evil.invalid", title: "微信" } },
+    ],
+    [
+      "讲个笑话",
+      { webPage: { url: "https://example.invalid", title: "微信发语音" } },
+    ],
+  ])
+    assert(
+      !tipsFor(text, opts).some((t) => t.startsWith("WeChat voice:")),
+      text,
+    );
+});
+test("WeChat safety tips precede generic app extras without crowding out cross-app endpoints", () => {
+  assert.match(tipsFor("微信给项目群发表情", 1)[0], /possible immediate send/);
+  const tips = tipsFor("把小红书链接发到微信项目群");
+  assert(tips.some((t) => /Cross-app handoff/.test(t)));
+  assert(tips.some((t) => /^Xiaohongshu:/.test(t)));
+  assert(tips.some((t) => /^WeChat:/.test(t)));
+  assert(tips.some((t) => /^WeChat group search:/.test(t)));
+  assert.match(
+    tipsFor("微信给项目群转账发表情", 1)[0],
+    /Payment\/order barrier/,
+  );
+  assert.match(tipsFor("微信表情发错了撤回", 1)[0], /Recovery first/);
+});
+test("WeChat rules guard identity, immediate-send stickers, existing drafts and unsupported recording", () => {
+  const contact = tipsFor("微信搜索联系人").join("\n");
+  assert.match(contact, /at most two spellings/);
+  assert.match(contact, /homonyms ask_user/);
+  const group = tipsFor("微信找群聊").join("\n");
+  assert.match(group, /not a similarly named person/);
+  assert.match(group, /absence is not proof/);
+  const sticker = tipsFor("微信发一个表情").join("\n");
+  assert.match(sticker, /BEFORE clicking/);
+  assert.match(sticker, /never press Enter\/send again/);
+  assert.match(sticker, /Preserve existing drafts/);
+  const voice = tipsFor("微信发语音消息").join("\n");
+  assert.match(voice, /NO verified WeChat voice-record\/send channel/);
+  assert.match(voice, /TTS playback is not a sent voice message/);
+  assert.match(voice, /silently send text instead/);
+});

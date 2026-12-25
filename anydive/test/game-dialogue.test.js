@@ -94,3 +94,84 @@ test("cancelled language requests cannot append late proposals or bindings", asy
   assert.deepEqual(d.history, []);
   assert.equal(d.bindings.size, 0);
 });
+
+test("pre-game batch proposals expose every actual binding and reject duplicates or invalid members", () => {
+  const bindings = [
+    { name: "跳跃", command: { type: "key", key: "space" } },
+    { name: "攻击", command: { type: "key", key: "q" } },
+  ];
+  const proposal = {
+    kind: "profile",
+    summary: "一起确认",
+    bindings,
+    mapping: { action: "drag", trigger: "continuous" },
+  };
+  assert.equal(
+    signature(parse(message(proposal))),
+    "跳跃 → key space; 攻击 → key q; continuous → drag",
+  );
+  for (const invalid of [
+    { bindings: [bindings[0], bindings[0]] },
+    {
+      bindings: [
+        ...bindings,
+        { name: "攻击", command: { type: "key", key: "cmd+w" } },
+      ],
+    },
+    { bindings: [{ name: "暂停", command: { type: "key", key: "q" } }] },
+    {
+      bindings: Array.from({ length: 13 }, (_, i) => ({
+        name: `技能${i}`,
+        command: { type: "click" },
+      })),
+    },
+    { bindings: [], mapping: null },
+    { mapping: { action: "click", trigger: "continuous" } },
+  ])
+    assert.throws(
+      () => parse(message({ ...proposal, ...invalid })),
+      /Invalid|supported/,
+    );
+});
+test("binding preparation validates the whole batch before storing anything", () => {
+  const d = new GameDialogue();
+  d.bind("跳跃", { type: "key", key: "space" });
+  assert.throws(
+    () =>
+      d.prepareBindings([
+        { name: "攻击", command: { type: "key", key: "q" } },
+        { name: "坏键", command: { type: "key", key: "cmd+w" } },
+      ]),
+    /Invalid/,
+  );
+  assert.equal(d.bindings.size, 1);
+  assert.equal(d.lookup("攻击"), undefined);
+});
+
+test("pre-game batching has room for 12 bindings without raising other fast-lane budgets", async () => {
+  const bindings = Array.from({ length: 12 }, (_, i) => ({
+    name: `技能${i}`,
+    command: { type: "key", key: "q" },
+  }));
+  for (const model of ["fixture", "gpt-5-fixture"]) {
+    let body;
+    const d = new GameDialogue({
+      route: () => ({ ...route(), model }),
+      request: async (_, options) => {
+        body = JSON.parse(options.body);
+        return output({ kind: "profile", summary: "确认整组", bindings });
+      },
+    });
+    const value = await d.propose("一次约定所有技能");
+    assert.equal(value.bindings.length, 12);
+    assert.equal(d.bindings.size, 0, "a proposal is not confirmation");
+    const modern = model.startsWith("gpt-");
+    assert.equal(body[modern ? "max_completion_tokens" : "max_tokens"], 2048);
+    assert.equal(
+      body[modern ? "max_tokens" : "max_completion_tokens"],
+      undefined,
+    );
+    assert.equal(body.temperature, 0);
+    assert.match(body.messages[0].content, /ONE concise pre-game checklist/);
+  }
+});

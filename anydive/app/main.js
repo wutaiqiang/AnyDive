@@ -326,6 +326,21 @@ ipcMain.handle("gameMode", async (event, value = {}) => {
     case "configure":
       mode.configure(value.mapping);
       break;
+    case "preview":
+      mode.preview();
+      break;
+    case "start":
+      mode.startPlaying();
+      break;
+    case "edit":
+      mode.editRules();
+      break;
+    case "revokeConsent":
+      mode.revokeConsent();
+      break;
+    case "allowConsent":
+      mode.allowConsent();
+      break;
     case "calibrate":
       mode.calibrate();
       break;
@@ -363,7 +378,15 @@ ipcMain.on("gameFrame", (event, value) => {
 ipcMain.on("gameRegion", (event, value) => gameOverlay?.accept(event, value));
 async function confirmGameProposal(mode, id) {
   const proposal = mode.takeProposal(id);
-  if (proposal.kind === "binding") {
+  if (proposal.kind === "profile") {
+    mode.applyProfile(proposal);
+    ui("game", { ...mode.snapshot(), mappingChanged: !!proposal.mapping });
+    status(
+      tr(
+        "Rules saved together · No input executed. Preview before enabling gestures.",
+      ),
+    );
+  } else if (proposal.kind === "binding") {
     mode.dialogue.bind(proposal.name, proposal.command);
     mode.publish();
     status(tr("Binding saved for this selected window · No input executed."));
@@ -409,6 +432,14 @@ async function gameInput(input, voiceMetrics, speaker) {
   live?.pilot?.abortPreview();
   try {
     if (!value) {
+      if (mode.playing) {
+        status(
+          tr(
+            'Unconfigured command · Say "pause and edit controls" after playing.',
+          ),
+        );
+        return;
+      }
       const result = await mode.consult(input);
       if (result && mode === gameMode) {
         presentation?.setImmersive(false);
@@ -419,11 +450,21 @@ async function gameInput(input, voiceMetrics, speaker) {
       return;
     }
     if (value.type === "help") {
-      mode.pause("new-command");
+      if (!mode.playing) mode.pause("new-command");
       status(tr(help));
       return;
     }
     switch (value.type) {
+      case "start":
+        mode.startPlaying();
+        status(tr("Rules locked · No automatic questions during play."));
+        return;
+      case "edit":
+        mode.editRules();
+        presentation?.setImmersive(false);
+        bar?.showInactive();
+        status(tr("Input paused · Edit rules before resuming play."));
+        return;
       case "confirm":
         await confirmGameProposal(mode, mode.proposal?.id);
         return;
@@ -447,7 +488,6 @@ async function gameInput(input, voiceMetrics, speaker) {
         mode.activate();
         break;
       case "mapping":
-        mode.pause("new-command");
         mode.configure({
           ...mode.session.rule,
           ...value.patch,

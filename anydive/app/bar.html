@@ -174,6 +174,7 @@
       <div id="traceLive" hidden></div>
       <section id="gamePanel" hidden>
         <h3>Air control · Agree on a mapping first</h3>
+        <p id="gameStage"></p>
         <p>
           Open the game or app yourself. Select its content area, preview the
           pointer, then explicitly enable input. Esc pauses. One visible hand
@@ -183,10 +184,11 @@
           Select window in 3 seconds
         </button>
         <p>
-          Describe what you want in your own words. The configured model can ask
-          about game controls and propose an operation or named binding. Confirm
-          the exact operation below before it can take effect. This discussion
-          sends text, not screenshots, and may incur API fees.
+          Before playing, describe the game, actual keys and desired controls
+          together. Confirm the proposed rules once, then preview and start.
+          Playing locks rules and disables automatic questions. Use Pause and
+          edit rules to make changes. This discussion sends text, not
+          screenshots, and may incur API fees.
         </p>
         <div id="gameDiscussion" hidden>
           <p id="gameDiscussionText"></p>
@@ -260,6 +262,12 @@
         <video id="gameVideo" muted playsinline></video>
         <p id="gameStatus" role="status"></p>
         <div class="gameActions">
+          <button type="button" id="gameStart">
+            Start playing · Lock rules
+          </button>
+          <button type="button" id="gameEdit" hidden>
+            Pause and edit rules
+          </button>
           <button type="button" id="gamePreview">Preview mapping</button
           ><button type="button" id="gameCalibrate">
             Calibrate movement range</button

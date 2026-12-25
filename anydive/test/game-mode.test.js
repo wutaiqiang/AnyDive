@@ -398,9 +398,10 @@ test("a hung command target probe expires held input independently of worker com
   assert.equal(await pending, false);
 });
 
-test("natural-language proposals pause input and require a fresh explicit confirmation", async (t) => {
+test("natural-language proposals require editing before play and a fresh explicit confirmation", async (t) => {
   const f = fixture(t, true);
   f.active();
+  f.mode.editRules();
   f.mode.dialogue.propose = async () => ({
     kind: "command",
     summary: "向右移动一点",
@@ -410,7 +411,7 @@ test("natural-language proposals pause input and require a fresh explicit confir
   await f.mode.consult("帮我稍微往右挪一点");
   assert.deepEqual(
     f.effects.slice(count).map((e) => e[0]),
-    ["up"],
+    [],
   );
   const proposed = f.mode.snapshot().proposal;
   assert.equal(proposed.operation, "move (80, 0) px");
@@ -420,8 +421,149 @@ test("natural-language proposals pause input and require a fresh explicit confir
   assert.throws(() => f.mode.takeProposal(proposed.id), /expired/);
   assert.deepEqual(
     f.effects.slice(count).map((e) => e[0]),
-    ["up"],
+    [],
   );
+});
+
+test("playing locks negotiation and configuration without interrupting active hand input", async (t) => {
+  const f = fixture(t);
+  f.active();
+  const count = f.effects.length,
+    epoch = f.mode.epoch;
+  assert.equal(f.mode.snapshot().playing, true);
+  f.mode.dialogue.propose = () => {
+    throw Error("must not call a model");
+  };
+  await assert.rejects(f.mode.consult("帮我跳跃"), /Rules are locked/);
+  assert.throws(
+    () =>
+      f.mode.configure({ action: "move", trigger: "continuous", mirror: true }),
+    /Rules are locked/,
+  );
+  assert.throws(() => f.mode.calibrate(), /Rules are locked/);
+  assert.throws(() => f.mode.takeProposal(1), /Rules are locked/);
+  await assert.rejects(f.mode.chooseTarget(), /Rules are locked/);
+  assert.equal(f.mode.epoch, epoch);
+  assert.equal(f.effects.length, count);
+  assert.equal(f.mode.session.phase, "active");
+  f.mode.pause("escape");
+  assert.equal(f.mode.playing, true);
+  f.mode.preview();
+  assert.equal(f.mode.playing, true);
+  assert.throws(() => f.mode.calibrate(), /Rules are locked/);
+  f.mode.editRules();
+  assert.equal(f.mode.playing, false);
+  f.mode.configure({ action: "move", trigger: "continuous", mirror: true });
+});
+test("text-only play needs a target, not a camera; start never injects input", (t) => {
+  const f = fixture(t);
+  f.mode.session.rule = null;
+  f.mode.startPlaying();
+  assert.equal(f.mode.playing, true);
+  assert.deepEqual(f.effects, []);
+  f.mode.editRules();
+  f.mode.region = null;
+  assert.throws(() => f.mode.startPlaying(), /Select/);
+});
+test("pending pre-game proposals and calibration cannot be silently accepted by start", async (t) => {
+  const f = fixture(t);
+  let finish;
+  f.mode.dialogue.propose = () =>
+    new Promise((resolve) => {
+      finish = resolve;
+    });
+  const pending = f.mode.consult("用空格跳跃");
+  assert.throws(() => f.mode.startPlaying(), /Finish or cancel/);
+  finish({
+    kind: "binding",
+    summary: "proposal",
+    name: "跳跃",
+    command: { type: "key", key: "space" },
+  });
+  await pending;
+  assert.throws(() => f.mode.startPlaying(), /Finish or cancel/);
+  assert.throws(() => f.mode.activate(), /Finish or cancel/);
+  f.mode.pause();
+  f.mode.preview();
+  f.mode.calibrate();
+  assert.throws(() => f.mode.startPlaying(), /Finish or cancel/);
+  assert.equal(f.mode.playing, false);
+});
+test("consent may be withdrawn while locked and cannot be resurrected by preview or late VLM", async (t) => {
+  const f = fixture(t, true);
+  let finish;
+  f.mode.lane.detect = () =>
+    new Promise((resolve) => {
+      finish = resolve;
+    });
+  f.mode.configure({
+    action: "click",
+    trigger: "ok",
+    mirror: true,
+    consent: true,
+  });
+  f.frame();
+  await new Promise((r) => setImmediate(r));
+  f.mode.startPlaying();
+  f.mode.revokeConsent();
+  finish({ hands: [{ gesture: "ok", confidence: 1 }] });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(f.mode.consent, false);
+  assert.equal(f.mode.playing, true);
+  assert.equal(f.mode.gesture, null);
+  assert.throws(() => f.mode.preview(), /Confirm camera/);
+  assert.throws(() => f.mode.activate(), /Confirm camera/);
+  assert.deepEqual(f.effects, []);
+  f.mode.editRules();
+  f.mode.configure({
+    action: "click",
+    trigger: "ok",
+    mirror: true,
+    consent: true,
+  });
+  assert.equal(f.mode.consent, true);
+});
+test("a batch saves all validated rules without input, or none if mapping consent is missing", (t) => {
+  const f = fixture(t, true);
+  const value = {
+    bindings: [
+      { name: "攻击", command: { type: "key", key: "q" } },
+      { name: "跳跃", command: { type: "key", key: "space" } },
+    ],
+    mapping: { action: "click", trigger: "ok" },
+  };
+  const old = f.mode.session.rule;
+  assert.throws(() => f.mode.applyProfile(value), /Confirm camera/);
+  assert.equal(f.mode.dialogue.bindings.size, 0);
+  assert.deepEqual(f.mode.session.rule, old);
+  f.mode.configure({
+    action: "click",
+    trigger: "ok",
+    mirror: true,
+    consent: true,
+  });
+  f.mode.applyProfile(value);
+  assert.equal(f.mode.dialogue.bindings.size, 2);
+  assert.deepEqual(f.effects, []);
+  f.mode.startPlaying();
+  assert.throws(() => f.mode.applyProfile(value), /Rules are locked/);
+});
+test("a full binding table rejects an entire new batch before changing the hand mapping", (t) => {
+  const f = fixture(t);
+  for (let i = 0; i < 12; i++)
+    f.mode.dialogue.bind(`技能${i}`, { type: "key", key: "q" });
+  const old = f.mode.session.rule;
+  assert.throws(
+    () =>
+      f.mode.applyProfile({
+        bindings: [{ name: "跳跃", command: { type: "key", key: "space" } }],
+        mapping: { action: "move", trigger: "continuous" },
+      }),
+    /At most 12/,
+  );
+  assert.equal(f.mode.session.rule, old);
+  assert.equal(f.mode.dialogue.bindings.size, 12);
+  assert.equal(f.mode.dialogue.lookup("跳跃"), undefined);
 });
 test("new input or a changed route cannot resurrect an old language proposal", async (t) => {
   const f = fixture(t, true);
@@ -449,4 +591,31 @@ test("new input or a changed route cannot resurrect an old language proposal", a
   const id = f.mode.proposal.id;
   f.mode.route = () => ({ host: "compatible", model: "changed" });
   assert.throws(() => f.mode.takeProposal(id), /expired/);
+});
+
+test("explicit checkbox consent preserves a pre-game profile for one confirmation, but cannot unlock play", async (t) => {
+  const f = fixture(t, true);
+  const profile = {
+    kind: "profile",
+    summary: "confirm together",
+    bindings: [{ name: "攻击", command: { type: "key", key: "q" } }],
+    mapping: { action: "click", trigger: "ok" },
+  };
+  f.mode.dialogue.propose = async () => profile;
+  await f.mode.consult("攻击用 Q，OK 点击");
+  const proposal = f.mode.proposal;
+  f.mode.allowConsent();
+  assert.equal(f.mode.proposal, proposal);
+  const before = f.states.length;
+  f.mode.applyProfile(f.mode.takeProposal(proposal.id));
+  const snapshots = f.states
+    .slice(before)
+    .filter((s) => s.rule?.trigger === "ok");
+  assert.equal(snapshots.length, 1);
+  assert.equal(snapshots[0].bindings[0], "攻击 → key q");
+  assert.deepEqual(f.effects, []);
+  f.mode.startPlaying();
+  assert.throws(() => f.mode.allowConsent(), /Rules are locked/);
+  f.mode.revokeConsent();
+  assert.throws(() => f.mode.allowConsent(), /Rules are locked/);
 });

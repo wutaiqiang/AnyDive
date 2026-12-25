@@ -303,12 +303,17 @@ async function verify() {
     anydive.invoke = async (name, value) => {
       if (name !== 'gameMode') return invokeBeforeAir(name, value);
       requests.push(['invoke', name, value]);
-      if (value.action === 'configure') airState = {...airState, epoch: airState.epoch + 1, phase: 'preview', rule: value.mapping, canActivate: true};
-      if (value.action === 'activate') airState = {...airState, phase: 'active'};
+      if (value.action === 'configure') airState = {...airState, epoch: airState.epoch + 1, phase: 'preview', rule: value.mapping, consent: value.mapping.consent, canActivate: true};
+      if (value.action === 'preview') airState = {...airState, epoch: airState.epoch + 1, phase: 'preview', canActivate: true};
+      if (value.action === 'activate') airState = {...airState, phase: 'active', playing: true};
+      if (value.action === 'start') airState = {...airState, epoch: airState.epoch + 1, phase: 'paused', playing: true};
+      if (value.action === 'edit') airState = {...airState, epoch: airState.epoch + 1, phase: 'paused', playing: false};
+      if (value.action === 'revokeConsent') airState = {...airState, epoch: airState.epoch + 1, phase: 'paused', consent: false};
+      if (value.action === 'allowConsent') airState = {...airState, consent: true};
       if (value.action === 'pause') airState = {...airState, epoch: airState.epoch + 1, phase: 'paused'};
       if (value.action === 'confirm') airState = {...airState, epoch: airState.epoch + 1, phase: 'paused', proposal: null, conversation: ''};
       if (value.action === 'close') airState = {...airState, phase: 'off'};
-      if (value.action === 'open') airState = {...airState, sessionId: airState.sessionId + 1, phase: 'setup'};
+      if (value.action === 'open') airState = {...airState, sessionId: airState.sessionId + 1, phase: 'setup', playing: false};
       return airState;
     };
     const airCanvas = document.createElement('canvas'); airCanvas.width = 320; airCanvas.height = 240;
@@ -347,6 +352,25 @@ async function verify() {
     false,
     "expanding an active session must not immediately collapse again",
   );
+  assert.equal(
+    await run(
+      "$('gameAction').disabled && $('gameSelect').disabled && $('gameCalibrate').disabled",
+    ),
+    true,
+  );
+  await run(
+    `await $('gamePause').onclick(); await $('gamePreview').onclick(); void 0;`,
+  );
+  assert.equal(await run("airState.playing"), true);
+  assert.equal(
+    await run(
+      "requests.filter(r => r[0] === 'invoke' && r[1] === 'gameMode').at(-1)[2].action",
+    ),
+    "preview",
+    "locked preview must not reconfigure rules",
+  );
+  await run(`await $('gameEdit').onclick(); void 0;`);
+  assert.equal(await run("$('gameAction').disabled"), false);
   await run(
     `$('gameAction').value = 'click'; $('gameAction').onchange(); await frame(); void 0;`,
   );
@@ -356,6 +380,7 @@ async function verify() {
   await run(`
     $('gameConsent').checked = true; $('gameConsent').onchange();
     await $('gamePreview').onclick(); await frame();
+    await $('gameStart').onclick(); await frame();
     const staleAir = {...airState};
     $('gameConsent').checked = false; $('gameConsent').onchange(); await frame();
     void 0;
@@ -365,12 +390,20 @@ async function verify() {
     "paused",
     "revoking consent in preview stops the old mapping",
   );
+  assert.equal(await run("airState.playing"), true);
+  assert.equal(await run("airState.consent"), false);
+  assert.equal(
+    await run("$('gamePreview').disabled && $('gameConsent').disabled"),
+    true,
+  );
+  assert.equal(await run("$('gameEdit').hidden"), false);
   assert.equal(
     await run("GameUI.apply(staleAir)"),
     false,
     "old snapshots cannot restore preview after pause",
   );
   await run(`
+    await $('gameEdit').onclick();
     airState = {...airState, conversation: '攻击用空格 <img src=x>', proposal: {id: 771, operation: '攻击 → key space'}};
     await handlers.ui('game', airState); await frame(); void 0;
   `);

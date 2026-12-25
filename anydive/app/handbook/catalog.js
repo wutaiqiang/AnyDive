@@ -9,9 +9,56 @@ const entries = [
     domains: ["weixin.qq.com"],
     sources: ["wechat", "policy"],
     tips: [
-      "WeChat: switch 微信, inspect the foreground and visible 搜索 field, then search once. Verify the chat title and recipient before composing; never reuse coordinates from the previous app.",
+      "WeChat: switch 微信 and inspect the visible 搜索 field. Search once; distinguish 联系人/群聊/聊天记录 results. Verify chat title and person/group identity before composing or sending. A search hit is not recipient proof; never reuse old coordinates.",
       "Contact homophones: use speechPhonetics compact/spaced pinyin or a short prefix. After at most two spellings, ask_user with exact visible candidate labels; never click through several people.",
-      "Paste a verified link into the intended chat, inspect the draft, then send only under explicit user authorization for that recipient/content. If a draft landed in the wrong chat, remove only the agent's own draft text; never send it as a test.",
+      "Compose/send are separate: verify recipient, exact content and visible send control. Preserve existing drafts; remove only agent-created draft text after a mistake. Send once under explicit authorization; inspect the outgoing bubble/error indicator before any retry. Never report delivery from a click receipt alone.",
+    ],
+  },
+  {
+    id: "wechat-contacts",
+    kind: "workflow",
+    requiresApp: "wechat",
+    priority: 810,
+    match:
+      /联系人|好友|通讯录|找人|搜索|搜一下|查找|\bcontacts?\b|\bsearch\b|\bfind\b/iu,
+    sources: ["policy"],
+    tips: [
+      "WeChat contact search: use the visible global search, not chat-history search. Prefer the owner's exact remark/name/WeChat ID; speechPhonetics or a short prefix is a fallback, at most two spellings. For homonyms ask_user with visible labels, not the first row. Open and verify the person before typing; searching is not permission to add friends or send.",
+    ],
+  },
+  {
+    id: "wechat-groups",
+    kind: "workflow",
+    requiresApp: "wechat",
+    priority: 820,
+    match:
+      /群聊|群组|群組|群里|群裏|群内|群裡|找群|搜群|群发|(?:项目|工作|家庭|家人)群|\bgroups?\b/iu,
+    sources: ["policy"],
+    tips: [
+      "WeChat group search: use visible 群聊 results, not a similarly named person or message snippet. Verify full title and visible member/context evidence; ambiguous groups need ask_user. If absent, try visible saved groups/recent chats once; absence is not proof of leaving a group. Do not create/join/invite, change settings, mass-send or @所有人 to find a group.",
+    ],
+  },
+  {
+    id: "wechat-stickers",
+    kind: "workflow",
+    requiresApp: "wechat",
+    priority: 840,
+    match: /表情|贴纸|貼圖|斗图|鬥圖|\bemoji\b|\bstickers?\b/iu,
+    sources: ["policy"],
+    tips: [
+      "WeChat emoji/sticker: verify chat and requested meaning, then inspect the visible 表情 panel. Do not guess a grid index or substitute a paid/downloaded pack. Treat sticker selection as a possible immediate send: check authorization BEFORE clicking. Inspect the draft or outgoing bubble afterward; never press Enter/send again if already sent. If unclear, ask_user.",
+    ],
+  },
+  {
+    id: "wechat-voice",
+    kind: "workflow",
+    requiresApp: "wechat",
+    priority: 850,
+    match:
+      /语音|語音|录音|錄音|说给|唸给|\bvoice\b|\baudio\b|\brecord(?:ing)?\b/iu,
+    sources: ["policy"],
+    tips: [
+      "WeChat voice: distinguish a recorded message, voice call and text dictated by ASR. AnyDive has NO verified WeChat voice-record/send channel: TTS playback is not a sent voice message. Prepare the correct chat and hand recording to the owner; do not hold a guessed mic button, route system audio, start a call, or silently send text instead. Report this limit, not success.",
     ],
   },
   {
@@ -303,7 +350,8 @@ const entries = [
     kind: "workflow",
     priority: 900,
     minApps: 2,
-    match: /分享|转发|发给|发送给|发送.*链接|\bshare\b|\bforward\b|\bsend\b/iu,
+    match:
+      /分享|转发|发给|发到|发送给|发送到|发送.*链接|\bshare\b|\bforward\b|\bsend\b/iu,
     sources: ["policy"],
     tips: [
       "Cross-app handoff: verify source item → copy its link/content → switch destination → inspect recipient/title → prepare draft → verify → authorized send → verify receipt. After each app switch discard old coordinates. A copy, paste or model 'done' is not delivery evidence.",

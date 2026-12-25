@@ -29,8 +29,20 @@ function command(text) {
     .replace(/[。.!！?？]$/u, "")
     .trim()
     .toLowerCase();
-  if (/^(?:确认这次操作|确认这个映射|确认这个绑定|confirm proposal)$/u.test(s))
+  if (
+    /^(?:确认这次操作|确认这个映射|确认这个绑定|确认这组规则|确认规则|confirm proposal)$/u.test(
+      s,
+    )
+  )
     return { type: "confirm" };
+  if (/^(?:开始游戏|开始游玩|start playing)$/u.test(s))
+    return { type: "start" };
+  if (
+    /^(?:暂停并调整规则|暂停并修改规则|调整规则|修改规则|pause and edit controls|edit controls)$/u.test(
+      s,
+    )
+  )
+    return { type: "edit" };
   if (/^(?:取消建议|取消这次操作|cancel proposal)$/u.test(s))
     return { type: "pause" };
   if (/^(?:暂停|停|停止|停下|暂停游戏|暂停控制|pause|stop)$/u.test(s))
@@ -101,5 +113,5 @@ function command(text) {
   return null;
 }
 const help =
-  "Game commands: pause, preview, enable control, click, press space, move right 100, swipe left. Mapping: OK映射为点击. Unrecognized commands do not operate the desktop.";
+  "Game commands: start playing, pause, preview, enable control, click, press space, move right 100, swipe left. Set mappings before play; use pause and edit controls to change them. Unknown commands never operate the desktop or start questions during play.";
 module.exports = { command, help };

@@ -45,3 +45,12 @@ test("mapping proposals contain neither consent nor activation", () => {
   });
   assert.equal(command("握拳映射为按ctrl+w"), null);
 });
+
+test("pre-game start, explicit editing and batch confirmation are anchored commands", () => {
+  for (const text of ["开始游戏", "开始游玩", "start playing"])
+    assert.equal(command(text).type, "start");
+  for (const text of ["暂停并调整规则", "调整规则", "pause and edit controls"])
+    assert.equal(command(text).type, "edit");
+  assert.equal(command("确认这组规则").type, "confirm");
+  assert.equal(command("如果开始游戏就算了"), null);
+});

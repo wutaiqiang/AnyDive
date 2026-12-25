@@ -1042,6 +1042,17 @@ function gameStub() {
   const events = [];
   const mode = {
     epoch: 1,
+    playing: false,
+    startPlaying() {
+      this.playing = true;
+      this.epoch++;
+      events.push(["start"]);
+    },
+    editRules() {
+      this.pause("edit-rules");
+      this.playing = false;
+      events.push(["edit"]);
+    },
     session: { rule: { action: "drag", trigger: "continuous", mirror: true } },
     pause(reason) {
       this.epoch++;
@@ -1162,4 +1173,65 @@ test("owner confirmation saves a semantic binding without input; the confirmed n
   assert.equal(bindings.get("攻击").key, "space");
   await f.harness.submit("攻击");
   assert.equal(g.events.at(-1)[1].key, "space");
+});
+
+test("playing rejects unknown text and voice without consultation, pausing or follow-up speech", async (t) => {
+  const f = desktop(t),
+    g = gameStub();
+  f.harness.setGame(g.mode);
+  await f.voice();
+  await f.harness.submit("开始游戏");
+  assert.equal(g.mode.playing, true);
+  g.mode.consult = () => {
+    throw Error("model must not be called during play");
+  };
+  const count = g.events.length,
+    epoch = g.mode.epoch;
+  await f.harness.submit("帮我释放未配置技能");
+  const cb = f.harness.callbacks();
+  cb.begin({ first: true, preRollMs: 0 });
+  await cb.final("这个游戏攻击是啥键", {});
+  await tick();
+  assert.equal(g.events.length, count);
+  assert.equal(g.mode.epoch, epoch);
+  assert(
+    !f.calls.some((e) => Array.isArray(e) && ["ask", "speak"].includes(e[0])),
+  );
+  await f.harness.submit("暂停");
+  assert.equal(g.mode.playing, true);
+  await f.harness.submit("按空格");
+  assert.equal(g.events.at(-1)[1].key, "space");
+  await f.harness.submit("暂停并调整规则");
+  assert.equal(g.mode.playing, false);
+  assert.equal(g.events.at(-1)[0], "edit");
+});
+
+test("owner can confirm all pre-game bindings together without dispatching inputs", async (t) => {
+  const f = desktop(t),
+    g = gameStub();
+  const proposal = {
+    kind: "profile",
+    summary: "confirm together",
+    bindings: [
+      { name: "攻击", command: { type: "key", key: "q" } },
+      { name: "跳跃", command: { type: "key", key: "space" } },
+    ],
+  };
+  g.mode.proposal = { id: 17 };
+  g.mode.takeProposal = (id) => {
+    assert.equal(id, 17);
+    return proposal;
+  };
+  let applied = 0;
+  g.mode.applyProfile = (value) => {
+    assert.equal(value, proposal);
+    applied++;
+  };
+  g.mode.snapshot = () => ({ phase: "paused", playing: false });
+  f.harness.setGame(g.mode);
+  await f.harness.submit("确认这组规则", {}, { role: "guest", id: "guest" });
+  assert.equal(applied, 0);
+  await f.harness.submit("确认这组规则");
+  assert.equal(applied, 1);
+  assert.deepEqual(g.events, []);
 });

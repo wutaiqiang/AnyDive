@@ -7,6 +7,11 @@
   const video = $("gameVideo"),
     canvas = document.createElement("canvas");
   const reasons = {
+    "rules-locked": "Rules locked · No automatic questions during play.",
+    "edit-rules": "Input paused · Edit rules before resuming play.",
+    "consent-revoked": "Camera-frame consent withdrawn · Input paused.",
+    "rules-saved":
+      "Rules saved together · No input executed. Preview before enabling gestures.",
     "command-complete":
       "Game command completed · Preview again to resume gestures.",
     "new-command": "Input paused · Preview again before resuming.",
@@ -50,14 +55,12 @@
     $("gameButton").hidden = !enabled;
     $("gameButton").setAttribute("aria-pressed", String(state.phase !== "off"));
   }
-  function formChanged() {
-    dirty = true;
+  function renderForm() {
     const key = $("gameAction").value === "key";
     const edge = key || $("gameAction").value === "click";
     $("gameTrigger").options[0].disabled = edge;
     if (edge && $("gameTrigger").value === "continuous")
       $("gameTrigger").value = "ok";
-    $("gameKey").disabled = !key;
     video.style.transform = $("gameMirror").checked ? "scaleX(-1)" : "none";
     $("gameConsentRow").hidden = $("gameTrigger").value === "continuous";
     $("gameHint").textContent = tr(
@@ -65,6 +68,11 @@
         ? "Local position tracking; no camera frames sent to a model. In drag mode, enabling holds the left button while your hand moves."
         : "Position follows locally. Discrete gestures use your configured VLM and may respond more slowly. No continuous key holding in this version.",
     );
+  }
+  function formChanged() {
+    if (state.playing) return;
+    dirty = true;
+    renderForm();
     if (
       [
         "preview",
@@ -79,11 +87,37 @@
     controls();
   }
   function controls() {
+    const locked = state.playing === true;
+    for (const id of ["gameSelect", "gameAction", "gameTrigger", "gameMirror"])
+      $(id).disabled = locked;
+    $("gameKey").disabled = locked || $("gameAction").value !== "key";
+    // Locking rules must never lock the owner into sharing camera frames.
+    $("gameConsent").disabled = locked && !$("gameConsent").checked;
+    $("gameStart").hidden = locked;
+    $("gameStart").disabled =
+      !state.selected ||
+      !!state.proposal ||
+      !!state.conversation ||
+      ["loading", "selecting", "planning", "calibrating"].includes(
+        state.phase,
+      ) ||
+      (dirty && !!state.rule);
+    $("gameEdit").hidden = !locked;
+    $("gameStage").textContent = tr(
+      locked
+        ? "Playing · Rules locked. Unknown commands do not start a conversation."
+        : "Before play · Confirm rules together, preview, then start.",
+    );
     $("gameBegin").disabled =
       dirty || state.phase !== "preview" || state.canActivate !== true;
     $("gameCalibrate").disabled =
-      dirty || !["preview", "paused"].includes(state.phase);
-    $("gamePreview").disabled = !state.selected || state.phase === "loading";
+      locked || dirty || !["preview", "paused"].includes(state.phase);
+    $("gamePreview").disabled =
+      !state.selected ||
+      state.phase === "loading" ||
+      (locked &&
+        (!state.rule ||
+          (state.rule.trigger !== "continuous" && !state.consent)));
     $("gamePause").disabled = ![
       "active",
       "arming",
@@ -149,7 +183,14 @@
     )
       return false;
     const wasActive = state.phase === "active";
+    const resetTarget =
+      value?.sessionId !== state.sessionId ||
+      (state.selected && !value?.selected);
     state = value || { phase: "off" };
+    if (resetTarget) {
+      dirty = true;
+      $("gameConsent").checked = false;
+    }
     $("gameDiscussion").hidden =
       !state.conversation && !state.proposal && state.phase !== "planning";
     $("gameDiscussionText").textContent =
@@ -163,7 +204,8 @@
       if (value.rule.key) $("gameKey").value = value.rule.key;
       $("gameMirror").checked = value.rule.mirror;
       $("gameConsent").checked = value.consent === true;
-      formChanged();
+      renderForm();
+      dirty = false;
     }
     $("gamePanel").hidden = state.phase === "off";
     document.documentElement.classList.toggle("inGame", state.phase !== "off");
@@ -218,15 +260,17 @@
     try {
       await camera();
       if (!stream || state.phase === "off") return;
-      const value = await invoke("configure", {
-        mapping: {
-          action: $("gameAction").value,
-          trigger: $("gameTrigger").value,
-          key: $("gameKey").value,
-          mirror: $("gameMirror").checked,
-          consent: $("gameConsent").checked,
-        },
-      });
+      const value = state.playing
+        ? await invoke("preview")
+        : await invoke("configure", {
+            mapping: {
+              action: $("gameAction").value,
+              trigger: $("gameTrigger").value,
+              key: $("gameKey").value,
+              mirror: $("gameMirror").checked,
+              consent: $("gameConsent").checked,
+            },
+          });
       if (value) {
         dirty = false;
         controls();
@@ -236,20 +280,26 @@
     }
   };
   $("gameCalibrate").onclick = () => invoke("calibrate");
+  $("gameStart").onclick = () => invoke("start");
+  $("gameEdit").onclick = () => invoke("edit");
   $("gameBegin").onclick = () => invoke("activate");
   $("gamePause").onclick = () => invoke("pause");
   $("gameClose").onclick = () => invoke("close");
   $("gameConfirm").onclick = () =>
     invoke("confirm", { id: state.proposal?.id });
   $("gameReject").onclick = () => invoke("pause");
-  for (const id of [
-    "gameAction",
-    "gameTrigger",
-    "gameKey",
-    "gameMirror",
-    "gameConsent",
-  ])
+  for (const id of ["gameAction", "gameTrigger", "gameKey", "gameMirror"])
     $(id).onchange = formChanged;
+  $("gameConsent").onchange = () => {
+    if (!$("gameConsent").checked) {
+      if (!state.playing) dirty = true;
+      void invoke("revokeConsent");
+      controls();
+    } else {
+      void invoke("allowConsent");
+      controls();
+    }
+  };
   window.addEventListener("beforeunload", stopCamera);
   globalThis.GameUI = { apply, sample, refresh };
   formChanged();
