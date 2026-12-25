@@ -2,7 +2,7 @@
 
 > 状态：更新于 2026-12-25（Asia/Shanghai）
 > 分支：`feat/macos-apple-online-fallback`（remote：`fork`，即 `wutaiqiang/AnyDive`）
-> 代码基线：`5cc5025 fix(aua): enforce goal lifetimes and final-only voice commits`
+> 代码基线：`c3db7f5 fix(aua): share idle observations and fence call visual lifetimes`
 > 关联总纲：[AUA 架构与交互总纲](aua-architecture-principles_zh.md)
 
 本文档逐项记录用户此前提出的需求，以及每项需求是怎么完成的：改了什么机制、落在哪些文件和提交、用什么验证、还差什么。
@@ -14,7 +14,7 @@
 - 🟠 工作区进行中，尚未提交或尚未通过全部测试。
 - ❌ 尚未实现。
 
-> 本文从 `95c1df3` 原交付清单逐项复盘，更新至 `5cc5025`（2026-12-25）。`9f70d59` 是 Harness 增量，`f2d9d2a` 是语音边界/现有引擎优化，`5cc5025` 是对顶层契约及私有真机 case 的进一步修正，不是仅补文档。产品定位是 **Harness 近似全双工**，不是原生音频全双工；流式输入输出不意味着可以向已经发出的普通模型请求追加输入。具体机制与限制见 [本轮增量说明](aua-handbook-harness_zh.md)。
+> 本文从 `95c1df3` 原交付清单逐项复盘，更新至 `c3db7f5`（2026-12-25）。`9f70d59` 是 Harness 增量，`f2d9d2a` 是语音边界/现有引擎优化，`5cc5025` 是对顶层契约及私有真机 case 的进一步修正，不是仅补文档；`c3db7f5` 继续统一空闲观测复用与通话视觉生命周期。产品定位是 **Harness 近似全双工**，不是原生音频全双工；流式输入输出不意味着可以向已经发出的普通模型请求追加输入。具体机制与限制见 [本轮增量说明](aua-handbook-harness_zh.md)。
 
 ## 1. 总体交付概述
 
@@ -70,6 +70,23 @@
 | 画画、PiP 与 UI | `festive-art`、`name-art`、绘画路由回归 | 默认整屏路由已修；逐笔引擎、PiP、自定义 tooltip 未完成 |
 | Key、本地诊断与构建辅助 | `mac-vault`、`diagnostics`、`diagnostics-upload`、构建相关测试 | Linux 自动回归通过；Mac 签名/权限/安装覆盖未在本环境验收 |
 | 全局性能/费用与优先级 | `harness-budget`、`harness-quorum`、离线 evaluator | 局部预算与取消通过；统一真实回放 ground truth、p50/p95 和 CI 闸门未完成 |
+
+### 1.3 预热、通话与通话＋屏幕：底层复盘增量
+
+`c3db7f5` 保留“多路感知、单路合法输出”的方向，没有另外开启一个常驻 VLM 请求循环。本轮再次核对私有诊断仓库，未发现比 1.1 节统计更新的诊断包；仍不能把旧构建的 case 当作新构建真机通过。
+
+| 复盘发现 | 公共机制修正 | 自动验收 / 边界 |
+| --- | --- | --- |
+| 屏幕语义读取与 idle prefill 各自抓屏 | macOS idle prefill 复用 `ScreenSemantic` 最近一帧；最多保留 2.5 s 可复用观测，绑定前台 App / display revision；两次不同采样序号的相同画面才预热，重复读缓存不算第二次观察 | 复用测试确认零额外截图；正式点击仍重新取帧并走 grounding/commit，不把预热当点击授权 |
+| 预热只认 image hash，取消后仍可能标记 warm | 单飞覆盖抓屏与网络；默认 5 s 截止，失败 5–60 s 退避；就绪 key 包含模型路由、prompt、显示器及通话/协助/相机模式，30 s 后不再沿用本地 warm 标记 | 不配合 AbortSignal 的迟到结果也不能写回；warm 是本地就绪提示，实际 provider cache hit 仍看 usage，不能保证命中 |
+| 后台分析取消不彻底 | 用户输入/预规划/暂停撤销预热；语义读取暂停时 abort 在途捕获/分析，同 hash 的新分析不被旧 pending 占住 | 旧分析迟到不能覆盖新摘要；缺失/过期样本只跳过，不另开截图补偿循环 |
+| 通话/协助/相机切换的取消边界分散 | 集中推进视觉 epoch/display revision，撤销旧预热、onset、preview、模型请求、挂起问题与旧 TTS；切换前话语的迟到 partial/final 丢弃，新话语照常接收 | 同时覆盖“请求结束但音频还没播完”、权限结果迟到、旧 call finally 覆盖新 call 状态；保留 scope 内 Goal/记忆，不自动重跑任务 |
+| 纯通话截图 finally 可能关闭新协助模式的共享采集 | 只读参考使用独立 snapshot（不启用原生全局连续流），仅释放自己的资源；仍遵守屏幕权限、附图预算和无桌面工具约束 | 无权限/超时不伪造图；退出纯通话后不会被旧参考请求 stop 掉共享屏幕流 |
+| 相机 fence 未生效；overview/crop 可能跨帧 | fence 以 renderer 到达序号判断新帧；overview/detail 由一次 observation 编码；关相机/清理推进 generation | 保留真实 frameTime；取消/关闭后未交付的图像拒绝返回；双路已有 skew 核验继续保留 |
+
+纯通话开始监听时仅复用现有 transport 的连接预热，**不后台上传相机或桌面**；只有明确屏幕问题才取只读屏幕参考。桌面与显式协助模式才允许空闲屏幕语义/prompt 预热。现有 ASR/TTS 引擎、音色设置与供应商不变。
+
+本轮增加 20 个回归用例。全量结果见 2.10；**截图次数减少与取消机制已由逻辑测试验证，真实端到端提速、功耗、缓存命中率和 Mac 通话稳定性仍待真机验收**。
 
 ## 2. 需求与实现对照
 
@@ -134,7 +151,7 @@
 | 桌面任务与通话/多说话人上下文隔离 | ✅ | `bus.js` 支持多 scope；`session.js` 定义 `goalScope()`、`callScope()`、`beginConversationScope()`/`endConversationScope()`；`main.js` 提交 intent 时传入当前 scope；挂断 `endCall()` 递增 `callEpoch` | `harness-bus.test.js`、`camera-call.test.js`、`pilot.test.js` 有 scope 用例；需真实挂断/重拨/协助切换验收 |
 | 多路流水线不互相抢执行，旧结果丢弃 | ✅ | 每个 intent 带单调 revision；异步结果校验 `harness.isCurrent()` 或 goalToken；父请求取消时 `runQuorum` 不等待慢路；打断通过直接取消独立处理，不等待主规划；尚非全局抢占调度器 | 单元测试覆盖；仍需日志观察复杂并发交错 |
 | 单一事实来源 | 🟡 | 目标状态向 `HarnessBus` 收敛；`GoalState` 是兼容投影；相同目标的已有 ledger 不再被旧投影状态覆盖；生命周期统一失效 token | `session`/`main` 里仍有少量旧 goal 字段写入，完全消除双写还需要下一轮清理 |
-| 常驻屏幕语义 + 空闲预热 + prompt 缓存 | 🟡 | `ScreenSemantic` 在空闲监听时采样；`ScreenDigest` 缓存 hash/OCR/控件；idle prefill 使用稳定前缀；`WebDigest` 可预热网页源码；视频/播放中不无限触发 | 需要真机验证预热命中率、功耗和“语音关闭时不抓屏”的边界 |
+| 常驻屏幕语义 + 空闲预热 + prompt 缓存 | 🟡 | `ScreenSemantic` 作为 macOS 空闲截图来源，prefill 复用近期观测；稳定双采样、上下文 key、单飞、截止、退避、取消后拒绝写回；`WebDigest` 预热沿用 | 新增零重复截图/过期/取消/模式/失败预算回归；命中率、功耗和实际响应延迟待真机 |
 | 监控/诊断上传与回放 | 🟡 | 本地 `diagnostics.jsonl` + 截图缩略图（脱敏）+ 内测构建自动上传 GitHub；`eval-replay.js` 可回放 | 还缺覆盖九条需求的完整回放评测集和 CI 延迟/准确率闸门 |
 
 ### 2.6 实时翻译与语音播放
@@ -211,11 +228,11 @@
 | 验证项 | 状态 | 当前情况 |
 | --- | --- | --- |
 | 首轮历史基线 | ✅ | `3db1c9e` 提交说明记录 Linux/Node 22.13：981 项、979 通过、2 跳过；仅为历史记录，最新结果见下一行 |
-| 当前代码全量测试 | ✅ | `5cc5025`，Linux / Node 22.13.0：**1046 项、1044 通过、0 失败、2 跳过**；原 `voice-interruption.test.js` 的 `beginUtterance()` mock 失败已修复 |
+| 当前代码全量测试 | ✅ | `c3db7f5`，Linux / Node 22.13.0：**1066 项、1064 通过、0 失败、2 跳过**；新增 20 项预热、视觉生命周期、相机一致性与取消回归。上轮 `5cc5025` 为 1046 项、1044 通过 |
 | macOS 真机验收 | 🟡 | 已有真实日志和诊断，但 150–250 ms 打断、0.5–1 s 响应、外放/耳机/多人声纹、翻译延迟/自然度、PiP/手势、画画笔画都还没有完整的一轮验收报告 |
 | 回放评测集与自动闸门 | 🟡 | 有 `app/eval-replay.js` 和大量单元测试；还没有覆盖九条硬需求的标准化“截图 + 指令 + 正确目标 + 延迟/准确率”评测集 |
 
-相对 `95c1df3` 修改的 44 个 JavaScript 文件全部通过 `node --check` 与 touched-files Prettier；`git diff --check` 通过。全仓 Prettier 仍有 5 个接手前告警（`controls/mac.js`、`speaker-directory.js`、`voiceprint.js`、`goal-state.test.js`、`shortcuts.test.js`），未顺手格式化无关文件。
+本轮修改的 13 个 JavaScript 文件，以及相对 `95c1df3` 修改的 48 个 JavaScript 文件全部通过 `node --check` 与 touched-files Prettier；`git diff --check` 通过。全仓 Prettier 仍有 5 个接手前告警（`controls/mac.js`、`speaker-directory.js`、`voiceprint.js`、`goal-state.test.js`、`shortcuts.test.js`），未顺手格式化无关文件。
 
 ## 3. 关键机制是怎么工作的
 
