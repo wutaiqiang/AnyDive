@@ -20,3 +20,7 @@ AnyDive 独立改编自两个采用 MIT 许可的项目。完整版权声明和�
 AnyDive 使用自己的应用标识、设置目录和图标，未沿用上游发布源和签名身份。本地服务协议字段与 Opensky 兼容。未设置相应的 `ANYDIVE_*` 变量时，桌面客户端接受旧版环境设置。
 
 macOS 打包步骤在签名前会清理暂存副本中 Tesseract WebAssembly 模块和 Koffi 原生模块的用户构建路径，已安装的依赖保持原样。
+
+## Offline Chinese stroke data
+
+`app/ink-data/hanzi-medians.json.gz` is derived from Hanzi Writer Data 2.0.1 / Make Me a Hanzi / Arphic fonts and licensed under the **Arphic Public License**, independently of the application code. See `app/ink-data/ARPHICPL.TXT` for the complete license and `app/ink-data/README.md` for source and modification notices.

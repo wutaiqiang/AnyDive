@@ -29,7 +29,7 @@ test("screen tool renders all English letters, not just the Christmas greeting",
     ],
   });
   assert.equal(request.action, "batch");
-  assert.equal(request.requests[1].position, "above-tree");
+  assert.equal(request.requests[1].position, "auto-tree");
 });
 test("screen tool rejects a whole malformed transaction without interpreting scripts or app input", () => {
   for (const requests of [
@@ -38,7 +38,7 @@ test("screen tool rejects a whole malformed transaction without interpreting scr
     [{ action: "click", kind: "tree" }],
     [{ action: "art", kind: "letters", text: "A".repeat(33) }],
     [{ action: "art", kind: "letters", text: "<script>" }],
-    [{ action: "art", kind: "letters", text: "你好" }],
+    [{ action: "art", kind: "letters", text: "😅" }],
     [{ action: "art", kind: "tree", commands: "click 100,100" }],
     [{ action: "art", kind: "tree" }, { action: "clear" }],
     [{ action: "clear", text: "delete" }],

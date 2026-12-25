@@ -20,3 +20,7 @@ AnyDive is an independent derivative of two MIT-licensed projects. The combined 
 AnyDive uses its own application identifier, settings directory and icon. There is no upstream release feed or signing identity. Local service protocol fields remain compatible with Opensky. The desktop app accepts legacy environment settings when the corresponding ANYDIVE_* settings are absent.
 
 The macOS packaging step removes user-specific build paths from the staged Tesseract WebAssembly modules and Koffi native module before signing. Installed dependencies remain unchanged.
+
+## Offline Chinese stroke data
+
+`app/ink-data/hanzi-medians.json.gz` is derived from Hanzi Writer Data 2.0.1 / Make Me a Hanzi / Arphic fonts and licensed under the **Arphic Public License**, independently of the application code. See `app/ink-data/ARPHICPL.TXT` for the complete license and `app/ink-data/README.md` for source and modification notices.

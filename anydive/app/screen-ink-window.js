@@ -1,5 +1,6 @@
 const { stroke, validScene, timeline } = require("./screen-ink");
 const { artwork } = require("./ink-art");
+const { safeArea, letteringRegion } = require("./ink-layout");
 
 // Display-only transactions, not desktop input. A renderer-ready ACK reveals
 // the window; a separate completion ACK proves the stroke sequence finished.
@@ -72,7 +73,7 @@ class ScreenInkWindow {
     } else if (request.action === "draw") {
       additions = [stroke(request, this.sequence + 1, bounds)];
     } else if (request.action === "art") {
-      additions = this.artStrokes(request, bounds, base);
+      additions = this.artStrokes(request, bounds, base, safeArea(display));
     } else if (request.action === "batch") {
       if (
         !Array.isArray(request.requests) ||
@@ -81,10 +82,26 @@ class ScreenInkWindow {
         request.requests.some((r) => !r || !["art", "draw"].includes(r.action))
       )
         throw Error("Unsupported screen annotation.");
-      for (const item of request.requests) {
+      for (const [index, item] of request.requests.entries()) {
+        const reserveCaption =
+          item.kind === "tree" &&
+          !item.position &&
+          request.requests
+            .slice(index + 1)
+            .some(
+              (r) =>
+                r.kind === "letters" &&
+                (!r.position || r.position === "auto-tree"),
+            );
         const strokes =
           item.action === "art"
-            ? this.artStrokes(item, bounds, [...base, ...additions])
+            ? this.artStrokes(
+                item,
+                bounds,
+                [...base, ...additions],
+                safeArea(display),
+                reserveCaption,
+              )
             : [stroke(item, this.sequence + additions.length + 1, bounds)];
         additions.push(...strokes);
       }
@@ -170,30 +187,27 @@ class ScreenInkWindow {
       throw error;
     }
   }
-  artStrokes(request, bounds, base) {
+  artStrokes(
+    request,
+    bounds,
+    base,
+    area = safeArea({ bounds }),
+    reserveCaption = false,
+  ) {
     let region;
-    if (request.position === "above-tree") {
-      const tree = base.filter(
-        (s) => s.artKind === "tree" && !this.expiries.get(s.group)?.fading,
-      );
-      if (!tree.length)
-        throw Error(
-          "Draw a Christmas tree first, then add lettering above it.",
-        );
-      const top =
-        (Math.min(
-          ...tree.flatMap((s) =>
-            s.path.flatMap((c) => c.slice(2).filter((_, i) => i % 2 === 0)),
-          ),
-        ) /
-          1000) *
-        bounds.height;
-      if (top < 40) throw Error("Not enough space above the drawing.");
+    const visible = base.filter((s) => !this.expiries.get(s.group)?.fading);
+    if (
+      request.kind === "letters" &&
+      (!request.position ||
+        ["auto-tree", "above-tree", "below-tree"].includes(request.position))
+    ) {
+      region = letteringRegion(request, bounds, visible, area);
+    } else if (reserveCaption) {
       region = {
-        x: bounds.width * 0.1,
-        y: 4,
-        width: bounds.width * 0.8,
-        height: top - 12,
+        x: area.x + area.width * 0.1,
+        y: area.y,
+        width: area.width * 0.8,
+        height: area.height * 0.68,
       };
     } else if (request.position) {
       const { positions } = require("./screen-ink");

@@ -741,7 +741,7 @@ async function promptLetters(request) {
     tr(
       request.pinyin
         ? "Which pinyin should I write? Type up to 32 letters, or say a Chinese name."
-        : "Which English letters should I draw? Type up to 32 characters, keeping the desired case.",
+        : "What should I write? Chinese and English are supported, up to 32 characters. Please confirm the exact spelling.",
     ),
   );
   if (reply === null || !harness.isCurrent(token)) return;
@@ -751,7 +751,10 @@ async function promptLetters(request) {
   if (!letters) {
     const raw = typeof reply === "string" ? reply.trim() : "";
     const normalized = normalizeLetteringText(raw);
-    if (isLetteringText(normalized))
+    if (
+      isLetteringText(normalized) &&
+      (!request.pinyin || !/\p{Script=Han}/u.test(normalized))
+    )
       letters = {
         action: "art",
         kind: "letters",
@@ -774,7 +777,9 @@ async function promptLetters(request) {
   }
   if (!letters) {
     status(
-      tr("Stroke lettering supports A–Z, a–z and digits, up to 32 characters."),
+      tr(
+        "Stroke lettering supports the bundled Chinese characters, A–Z, a–z and digits, up to 32 characters.",
+      ),
     );
     return;
   }

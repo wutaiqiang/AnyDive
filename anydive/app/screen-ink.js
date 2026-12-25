@@ -190,7 +190,7 @@
         !requests[i].position &&
         requests.slice(0, i).some((r) => r.kind === "tree")
       )
-        requests[i] = { ...requests[i], position: "above-tree" };
+        requests[i] = { ...requests[i], position: "auto-tree" };
     return { action: "batch", requests };
   }
   function singleCommand(input) {
@@ -287,6 +287,14 @@
       position = "above-tree";
       body = body.replace(aboveTree, "").trim();
     }
+    const belowTree =
+      /(?:在圣诞树(?:的)?(?:下面|下方)|below (?:the )?(?:christmas |xmas )?tree)$/iu;
+    const belowTreePrefix =
+      /^(?:在圣诞树(?:的)?(?:下面|下方)|below (?:the )?(?:christmas |xmas )?tree)\s*/iu;
+    if (belowTreePrefix.test(body) || belowTree.test(body)) {
+      position = "below-tree";
+      body = body.replace(belowTreePrefix, "").replace(belowTree, "").trim();
+    }
     const top = /^(?:在(?:(?:当前)?(?:屏幕|桌面)(?:的)?)?(?:上方|顶部)\s*)/u;
     if (top.test(body)) {
       position = "top";
@@ -345,6 +353,22 @@
           ...(position && { position }),
         };
     }
+    // Only quoted Chinese is a local shortcut. Free-form instructions go to
+    // the model tool, so trailing actions/negations cannot become literal ink.
+    const quoted =
+      /^(?:写|画|书写|绘制)(?:一笔一笔地?|逐笔)?\s*(?:中文|汉字|文字)?\s*[“"「]([^“”"「」]{1,32})[”"」]$/u.exec(
+        body,
+      );
+    if (
+      quoted &&
+      /^[A-Za-z0-9 .,!?+'\-，。！？：；（）\p{Script=Han}]+$/u.test(quoted[1])
+    )
+      return {
+        action: "art",
+        kind: "letters",
+        text: quoted[1],
+        ...(position && { position }),
+      };
     const letters =
       /^(?:画|画出|写|书写|绘制)(?:一笔一笔地?|逐笔)?(?:出)?(?:几个|一些|一个)?\s*(?:英文字母|字母|英文|单词|文字|数字)?\s*[:：]?\s*[“"']?([A-Za-z0-9 .,!?+\-]{1,32})[”"']?$/u.exec(
         body,

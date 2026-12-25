@@ -1,5 +1,6 @@
 // Original center-line lettering, not text outlines or a downloaded font.
 // Each array is one pen-down stroke. Only numeric M/L/Q/C paths leave here.
+const hanzi = require("./hanzi-ink");
 const { template } = require("./ink-templates");
 const L = (...points) =>
   points.reduce(
@@ -289,7 +290,25 @@ alphabet.Ü = [
   L(22, 1, 22, 3),
   L(58, 1, 58, 3),
 ];
-const letteringPattern = /^[A-Za-zÜü0-9 .,!?+\-']+$/u;
+const letteringPattern =
+  /^[A-Za-zÜü0-9 .,!?+\-':;()，。！？：；（）\p{Script=Han}]+$/u;
+const punctuation = {
+  "，": ",",
+  "。": ".",
+  "！": "!",
+  "？": "?",
+  "：": ":",
+  "；": ";",
+  "（": "(",
+  "）": ")",
+};
+alphabet[":"] = [L(41, 30, 41, 32), L(41, 80, 41, 82)];
+alphabet[";"] = [L(41, 30, 41, 32), L(41, 80, 30, 100)];
+alphabet["("] = [P(["M", 55, 0], ["Q", 5, 50, 55, 100])];
+alphabet[")"] = [P(["M", 25, 0], ["Q", 75, 50, 25, 100])];
+function glyph(char) {
+  return alphabet[punctuation[char] || char] || hanzi.paths(char);
+}
 function normalizeLetteringText(value) {
   if (typeof value !== "string") return "";
   return value
@@ -303,7 +322,12 @@ function normalizeLetteringText(value) {
 }
 function isLetteringText(value) {
   const text = normalizeLetteringText(value);
-  return !!text && Array.from(text).length <= 32 && letteringPattern.test(text);
+  return (
+    !!text &&
+    Array.from(text).length <= 32 &&
+    letteringPattern.test(text) &&
+    [...text].every((char) => char === " " || !!glyph(char))
+  );
 }
 function ring(x, y, r) {
   return P(
@@ -437,7 +461,7 @@ function lettering(text) {
   const value = normalizeLetteringText(text);
   if (typeof text !== "string" || !isLetteringText(value))
     throw Error(
-      "Stroke lettering supports A–Z, a–z and digits, up to 32 characters.",
+      "Stroke lettering supports the bundled Chinese characters, A–Z, a–z and digits (up to 32 characters); unavailable characters cannot be drawn.",
     );
   const rows = [];
   let rest = value;
@@ -452,7 +476,7 @@ function lettering(text) {
   const strokes = [];
   rows.forEach((row, line) =>
     [...row].forEach((char, col) => {
-      for (const path of alphabet[char] || []) {
+      for (const path of glyph(char) || []) {
         const x = (width - row.length * 100) / 2 + col * 100 + 9,
           y = line * 165 + 10;
         strokes.push({

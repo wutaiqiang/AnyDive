@@ -2218,6 +2218,19 @@ Object.assign(simplifiedChinese, {
     "逐笔字母支持 A–Z、a–z、数字及简单标点，最多 32 个字符。",
 });
 
+Object.assign(simplifiedChinese, {
+  "What should I write? Chinese and English are supported, up to 32 characters. Please confirm the exact spelling.":
+    "要写什么内容？支持中文与英文，最多 32 个字符；姓名同音字请确认具体写法。",
+  "Stroke lettering supports the bundled Chinese characters, A–Z, a–z and digits, up to 32 characters.":
+    "逐笔书写支持内置汉字、英文字母、数字及简单标点，最多 32 个字符。",
+  "Stroke lettering supports the bundled Chinese characters, A–Z, a–z and digits (up to 32 characters); unavailable characters cannot be drawn.":
+    "支持内置汉字、英文与数字，最多 32 个字符；当前字库缺少的字无法绘制，请换字或分批书写。",
+  "Not enough clear space for readable lettering. Clear some drawings or choose another position.":
+    "没有足够空位把字写清楚，请清除部分笔迹或指定其他位置。",
+  "Draw a Christmas tree first, then add lettering beside it.":
+    "请先画一棵圣诞树，再在旁边补字。",
+});
+
 const translations = {
   __proto__: null,
   ko: korean,

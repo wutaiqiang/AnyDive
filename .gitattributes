@@ -1,1 +1,4 @@
 benchmarks/deploy/libero/robosuite_file_log.patch -text whitespace=cr-at-eol
+
+# Keep the third-party license verbatim, including its original trailing spaces.
+anydive/app/ink-data/ARPHICPL.TXT whitespace=-blank-at-eol

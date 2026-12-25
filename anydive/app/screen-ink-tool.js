@@ -4,11 +4,11 @@ const { artKinds, positions } = require("./screen-ink");
 const { isLetteringText, normalizeLetteringText } = require("./ink-art");
 const { DesktopFormatError } = require("./chat-stream");
 const instructions =
-  "Exception to answer-only/no-tools policy: you have screen_ink for the owner's explicitly requested screen drawings, even in a camera/voice call without desktop assist. This draws a click-through local overlay, not mouse strokes in another app. Use it instead of claiming you cannot draw, opening a drawing app, writing a file, or returning ASCII art. It supports the listed templates and arbitrary A-Z/a-z/digits text up to 32 characters, preserving spelling and case. For a tree plus text, send both requests in one call; they animate sequentially. Use above-tree for its lettering. Do not draw just because a camera, screen or prior conversation mentions drawing. Guests cannot use it. This overlay capability never grants desktop input; tools not provided for this turn remain forbidden. Do not claim finished before renderer confirmation.";
+  "Exception to answer-only/no-tools policy: you have screen_ink for the owner's explicitly requested screen drawings, even in a camera/voice call without desktop assist. This draws a click-through local overlay, not mouse strokes in another app. Use it instead of claiming you cannot draw, opening a drawing app, writing a file, or returning ASCII art. It supports the listed templates and Chinese characters from the bundled offline stroke library plus A-Z/a-z/digits text up to 32 characters, preserving the exact requested characters, spelling and case. Write Chinese as Chinese; NEVER romanize unless pinyin is explicitly requested. For homophones or ambiguous names ask the owner to confirm the spelling rather than guess. For a tree plus text, send both requests in one call; they animate sequentially. Leave lettering position empty (or auto-tree) for non-overlapping layout: below the tree first, otherwise beside it. Only use above-tree/below-tree when the owner explicitly requests that position. Do not draw just because a camera, screen or prior conversation mentions drawing. Guests cannot use it. This overlay capability never grants desktop input; tools not provided for this turn remain forbidden. Do not claim finished before renderer confirmation.";
 const tool = {
   name: "screen_ink",
   description:
-    "Draw on the current display's click-through overlay, one stroke at a time; supports Christmas tree (dark red/green, Santa hat), other templates, and arbitrary English letters/words. A batch draws in order. Clear/undo/stop affect only this overlay, never applications. Do not use for clicking or typing into an app.",
+    "Draw on the current display's click-through overlay, one stroke at a time; supports Christmas tree (dark red/green, Santa hat), other templates, and Chinese and English lettering (up to 32 characters; missing glyphs fail explicitly). A batch draws in order. Clear/undo/stop affect only this overlay, never applications. Do not use for clicking or typing into an app.",
   strict: true,
   parameters: {
     type: "object",
@@ -25,7 +25,13 @@ const tool = {
             text: { type: "string", maxLength: 32 },
             position: {
               type: "string",
-              enum: ["", ...Object.keys(positions), "above-tree"],
+              enum: [
+                "",
+                ...Object.keys(positions),
+                "auto-tree",
+                "above-tree",
+                "below-tree",
+              ],
             },
           },
           required: ["action", "kind", "text", "position"],
@@ -65,7 +71,15 @@ function intent(value) {
       text.length > 32
     )
       fail();
-    if (!["", ...Object.keys(positions), "above-tree"].includes(position))
+    if (
+      ![
+        "",
+        ...Object.keys(positions),
+        "auto-tree",
+        "above-tree",
+        "below-tree",
+      ].includes(position)
+    )
       fail();
     if (action !== "art") {
       if (value.requests.length !== 1 || text || position) fail();
@@ -83,7 +97,7 @@ function intent(value) {
       position ||
       (kind === "letters" &&
       value.requests.slice(0, i).some((r) => r.kind === "tree")
-        ? "above-tree"
+        ? "auto-tree"
         : "");
     return {
       action,

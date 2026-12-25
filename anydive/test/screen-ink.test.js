@@ -518,7 +518,7 @@ test("tree and all Latin letter cases generate valid paths at different aspect r
     artwork({ kind: "letters", text: "a" }, bounds),
   );
   assert.throws(
-    () => artwork({ kind: "letters", text: "你好" }, bounds),
+    () => artwork({ kind: "letters", text: "😅" }, bounds),
     /supports/,
   );
   assert.throws(
@@ -814,7 +814,7 @@ test("spoken compound drawings are fully parsed, not silently reduced to the fir
     assert.equal(r.action, "batch", text);
     assert.equal(r.requests.length, 2);
     assert.equal(r.requests[0].kind, "tree");
-    assert.equal(r.requests[1].position, "above-tree");
+    assert.equal(r.requests[1].position, "auto-tree");
   }
   for (const text of [
     "不要画圣诞树然后写上Hello",
@@ -874,5 +874,26 @@ test("tree and arbitrary lettering use darker colors and visibly thicker strokes
   for (const text of ["Merry Christmas", "AnyDive", "ABC xyz 2026"]) {
     const letters = artwork({ kind: "letters", text }, bounds);
     assert(letters.every((s) => s.width === 6 && s.color === "red"));
+  }
+});
+
+test("compound layout reserves space below the tree, including portrait and negative-origin displays", () => {
+  const { inkBox } = require("../app/ink-layout");
+  for (const b of [{ x: -800, y: 30, width: 800, height: 1200 }, bounds]) {
+    const f = fixture();
+    f.display({ id: 2, bounds: b, scaleFactor: 2 });
+    f.ink.apply(command("画圣诞树然后写 Merry Christmas"), 1);
+    const tree = inkBox(
+      f.ink.strokes.filter((s) => s.artKind === "tree"),
+      b,
+    );
+    const letters = inkBox(
+      f.ink.strokes.filter((s) => s.artKind === "letters"),
+      b,
+    );
+    assert(letters.y >= tree.y + tree.height - 12);
+    assert(letters.x >= 0 && letters.x + letters.width <= b.width);
+    assert(letters.y + letters.height <= b.height);
+    f.ink.close();
   }
 });
