@@ -225,7 +225,8 @@ test("provider summaries are isolated, text-only, tool-free and keep the online 
   }
 });
 test("display and target scope hints; saved text never contains raw click coordinates", () => {
-  const c = new Conversation();
+  // Keep timestamps from accidentally matching the forbidden coordinates.
+  const c = new Conversation({ now: () => now });
   add(c, "Chrome");
   c.rememberApp("Chrome", [685, 965], "display-A");
   assert.equal(c.context("Safari", "display-A").visualHints, undefined);

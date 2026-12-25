@@ -5834,6 +5834,20 @@ function pilotEnvironment(prepare) {
       !reviewing() &&
       !previewing() &&
       (!mac || permissionState().screen === "ready"),
+    screenInk(request, signal) {
+      signal?.throwIfAborted();
+      if (!ownerControls())
+        throw Error("Guests can chat but cannot change screen drawings.");
+      if (!applyScreenInk(request))
+        throw Error("Screen annotation could not be displayed.");
+      return tr(
+        request.action === "clear"
+          ? "Screen annotations cleared"
+          : request.action === "stop"
+            ? "Drawing stopped · Earlier finished drawings are kept."
+            : "Drawing on screen, one stroke at a time…",
+      );
+    },
     async assistantControl(control) {
       if (!ownerControls())
         throw Error("Guests can chat but cannot change assistant settings.");

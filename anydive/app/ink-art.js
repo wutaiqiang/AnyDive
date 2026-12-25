@@ -315,7 +315,13 @@ function ring(x, y, r) {
 function tree() {
   const strokes = [];
   const add = (path, color = "green", width = 4, effect) =>
-    strokes.push({ path, color, width, ...(effect && { effect }) });
+    strokes.push({
+      path,
+      color,
+      // Bold screen-sized pen strokes; still bounded by validStroke's 10 px cap.
+      width: Math.min(10, width * 1.5),
+      ...(effect && { effect }),
+    });
   add(
     P(
       ["M", 458, 790],
@@ -450,8 +456,8 @@ function lettering(text) {
         const x = (width - row.length * 100) / 2 + col * 100 + 9,
           y = line * 165 + 10;
         strokes.push({
-          color: "yellow",
-          width: 4,
+          color: "red",
+          width: 6,
           path: path.map((c) => [
             c[0],
             ...c.slice(1).map((n, i) => n + (i % 2 ? y : x)),

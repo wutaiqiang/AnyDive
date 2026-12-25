@@ -4684,3 +4684,79 @@ test("Pilot requests reuse the explicitly labelled startup timezone snapshot", a
     initial,
   );
 });
+
+test("camera-only owner can call the overlay tool without gaining desktop controls", async (t) => {
+  const output = assistantCall({
+    requests: [
+      { action: "art", kind: "tree" },
+      { action: "art", kind: "letters", text: "AnyDive" },
+    ],
+  });
+  output.output[0].name = "screen_ink";
+  const f = setup([output]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.call = () => true;
+  f.pilot.env.callAssist = () => false;
+  f.pilot.env.camera = () => false;
+  f.pilot.env.speaker = { id: "owner", role: "owner" };
+  const drawn = [];
+  f.pilot.env.screenInk = (value) => {
+    drawn.push(value);
+    return "Drawing on screen, one stroke at a time…";
+  };
+  await f.pilot.ask("做一棵圣诞树装饰，并在上面手写 AnyDive");
+  assert.deepEqual(f.errors, []);
+  assert.equal(drawn.length, 1);
+  assert.equal(drawn[0].action, "batch");
+  assert.equal(f.bases[0].inkOnly, true);
+  assert.equal(f.bases[0].allowInk, true);
+  assert.match(f.bases[0].instructions, /screen_ink/);
+  assert.deepEqual(f.ctx.events, []);
+  assert.equal(f.messages[0], "Drawing on screen, one stroke at a time…");
+});
+test("guest, stale turn and malformed drawing calls cannot commit an overlay", async (t) => {
+  for (const scenario of [
+    "guest",
+    "stale",
+    "superseded",
+    "invalid",
+    "desktop-in-call",
+  ]) {
+    const output = assistantCall({
+      requests: [
+        { action: "art", kind: scenario === "invalid" ? "unknown" : "tree" },
+      ],
+    });
+    output.output[0].name = "screen_ink";
+    const f = setup([
+      scenario === "desktop-in-call" ? batch(1, "click 100,100") : output,
+    ]);
+    t.after(() => f.pilot.close());
+    f.pilot.env.call = () => true;
+    f.pilot.env.callAssist = () => false;
+    f.pilot.env.camera = () => false;
+    f.pilot.env.speaker = {
+      id: scenario === "guest" ? "visitor" : "owner",
+      role: scenario === "guest" ? "guest" : "owner",
+    };
+    let drawings = 0;
+    f.pilot.env.screenInk = () => {
+      drawings++;
+      return "drawing";
+    };
+    if (scenario === "stale" || scenario === "superseded") {
+      f.pilot.harness.intent("draw a tree");
+      const send = f.pilot.wire.send;
+      f.pilot.wire.send = async (...args) => {
+        const result = await send(...args);
+        if (scenario === "stale") f.pilot.pause();
+        else f.pilot.harness.intent("clear drawings");
+        return result;
+      };
+    }
+    await f.pilot.ask("请在屏幕上添加一棵圣诞树");
+    assert.equal(drawings, 0, scenario);
+    assert.deepEqual(f.ctx.events, [], scenario);
+    if (scenario === "guest") assert.equal(f.bases[0].allowInk, undefined);
+  }
+});

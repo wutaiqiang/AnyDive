@@ -1526,6 +1526,23 @@ test("owner tree and vector letters go to the display-only stroke player, never 
   await f.harness.submit("停止画画");
   assert.equal(f.calls.at(-1)[1].action, "stop");
 });
+test("compound tree and lettering stay on the local owner route in a camera call", async (t) => {
+  const f = desktop(t);
+  f.harness.callDrawingState(true, false);
+  const input = "嗨and在屏幕上画一个圣诞树然后写上Merry Christmas";
+  await f.harness.submit(input, {}, { id: "owner", role: "owner" });
+  const drawings = f.calls.filter((c) => Array.isArray(c) && c[0] === "ink");
+  assert.equal(drawings.length, 1);
+  assert.equal(drawings[0][1].action, "batch");
+  assert.equal(drawings[0][1].requests[1].text, "Merry Christmas");
+  assert(!f.calls.some((c) => Array.isArray(c) && c[0] === "ask"));
+  await f.harness.submit(input, {}, { id: "guest", role: "guest" });
+  assert.equal(
+    f.calls.filter((c) => Array.isArray(c) && c[0] === "ink").length,
+    1,
+  );
+});
+
 test("only the bar's main frame can request the normal application quit lifecycle", (t) => {
   const f = desktop(t);
   const before = f.quitCount();

@@ -803,3 +803,76 @@ test("ink is capture-protected except during explicit internal recording, and re
   assert.equal(window.protected, true);
   f.ink.clear();
 });
+
+test("spoken compound drawings are fully parsed, not silently reduced to the first action", () => {
+  for (const text of [
+    "在屏幕上画一个圣诞树 然后写上Merry Christmas",
+    "嗨and在屏幕上画一个圣诞树然后写上Merry Christmas",
+    "画个圣诞树+写上merry Christmas",
+  ]) {
+    const r = command(text);
+    assert.equal(r.action, "batch", text);
+    assert.equal(r.requests.length, 2);
+    assert.equal(r.requests[0].kind, "tree");
+    assert.equal(r.requests[1].position, "above-tree");
+  }
+  for (const text of [
+    "不要画圣诞树然后写上Hello",
+    "画圣诞树然后点击付款",
+    "能画圣诞树然后写上Hello吗",
+    "画圣诞树然后写中文字你好",
+  ])
+    assert.equal(command(text), null, text);
+  assert.equal(command('写字母 "A+draw"').action, "art");
+});
+test("tree and lettering share one animation transaction and a targeted clear keeps the other", (t) => {
+  const f = fixture();
+  t.after(() => f.ink.close());
+  const r = resolveLetteringRequest(command("画圣诞树然后写上Merry Christmas"));
+  f.ink.apply(r, 17);
+  assert(f.ink.strokes.some((s) => s.artKind === "tree"));
+  assert(f.ink.strokes.some((s) => s.artKind === "letters"));
+  assert.equal(new Set(f.ink.strokes.map((s) => s.group)).size, 1);
+  assert(
+    validScene({
+      ...bounds,
+      revision: f.ink.revision,
+      strokes: f.ink.strokes,
+      play: f.ink.play,
+    }),
+  );
+  const win = f.created[0];
+  win.webContents.emit("did-finish-load");
+  assert.equal(f.ack(win), true);
+  assert.equal(f.finish(win), true);
+  f.ink.apply({ action: "clear", kind: "tree" }, 18);
+  assert(f.ink.strokes.length > 0);
+  assert(f.ink.strokes.every((s) => s.artKind === "letters"));
+  f.ink.apply({ action: "clear" }, 19);
+  assert.equal(f.ink.strokes.length, 0);
+});
+test("cancelling a compound drawing fences its entire pending scene", (t) => {
+  const f = fixture();
+  t.after(() => f.ink.close());
+  f.ink.apply(command("画圣诞树然后写上Hello"), 18);
+  const revision = f.ink.revision;
+  assert.equal(f.ink.cancelPending(), true);
+  assert.equal(f.ink.strokes.length, 0);
+  const win = f.created[0];
+  win.webContents.emit("did-finish-load");
+  assert.equal(f.ack(win, revision), false);
+});
+
+test("tree and arbitrary lettering use darker colors and visibly thicker strokes", () => {
+  const { artwork } = require("../app/ink-art");
+  const { colors } = require("../app/screen-ink");
+  assert.equal(colors.red, "#a81232");
+  assert.equal(colors.green, "#0a5639");
+  const tree = artwork({ kind: "tree" }, bounds);
+  assert(tree.every((s) => s.width >= 4.5 && s.width <= 10));
+  assert(tree.filter((s) => s.color === "red").every((s) => s.width >= 7.5));
+  for (const text of ["Merry Christmas", "AnyDive", "ABC xyz 2026"]) {
+    const letters = artwork({ kind: "letters", text }, bounds);
+    assert(letters.every((s) => s.width === 6 && s.color === "red"));
+  }
+});

@@ -397,6 +397,7 @@ const enums = {
     "ask",
     "art",
     "paths",
+    "batch",
     "undo",
     "stop",
   ],

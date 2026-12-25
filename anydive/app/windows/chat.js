@@ -60,6 +60,7 @@ function output(
   allowAssistant = false,
   allowCommandArray = false,
   canObserve = false,
+  allowInk = false,
 ) {
   const invalid = () => {
     throw Error("Invalid response from custom gateway.");
@@ -78,7 +79,8 @@ function output(
       !call.id.trim() ||
       (call.function?.name !== "desktop" &&
         !(allowQuestions && !streamed && call.function?.name === "ask_user") &&
-        !(allowAssistant && call.function?.name === "assistant")) ||
+        !(allowAssistant && call.function?.name === "assistant") &&
+        !(allowInk && call.function?.name === "screen_ink")) ||
       typeof call.function.arguments !== "string"
     )
       invalid();
@@ -86,6 +88,13 @@ function output(
       return {
         type: "function_call",
         name: "ask_user",
+        call_id: call.id,
+        arguments: call.function.arguments,
+      };
+    if (call.function.name === "screen_ink")
+      return {
+        type: "function_call",
+        name: "screen_ink",
         call_id: call.id,
         arguments: call.function.arguments,
       };
@@ -163,6 +172,13 @@ function output(
         return {
           type: "function_call",
           name: "ask_user",
+          call_id: randomUUID(),
+          arguments: JSON.stringify(embedded.args),
+        };
+      if (embedded.name === "screen_ink" && allowInk)
+        return {
+          type: "function_call",
+          name: "screen_ink",
           call_id: randomUUID(),
           arguments: JSON.stringify(embedded.args),
         };
@@ -269,20 +285,25 @@ function chatHistory(checkpoint) {
 
 function toolList(base, desktop = desktopFunction) {
   return [
-    { type: "function", function: desktop },
-    ...(base.allowQuestions
+    ...(!base.inkOnly ? [{ type: "function", function: desktop }] : []),
+    ...(base.allowInk
+      ? [{ type: "function", function: require("../screen-ink-tool").tool }]
+      : []),
+    ...(base.allowQuestions && !base.inkOnly
       ? [{ type: "function", function: require("../questions").tool }]
       : []),
-    ...(base.allowAssistant
+    ...(base.allowAssistant && !base.inkOnly
       ? [{ type: "function", function: assistantFunction }]
       : []),
   ];
 }
 
-function formatPrompt(question, tools) {
+function formatPrompt(question, tools, allowInk = false) {
   if (question) return "";
   if (tools)
-    return "\nOutput only one desktop tool call for the next batch. No prose, plan, reasoning, or Markdown.";
+    return allowInk
+      ? "\nFor actions, output one appropriate tool call: screen_ink for overlay drawing, desktop for app input. No prose, plan, reasoning, or Markdown with tool calls."
+      : "\nOutput only one desktop tool call for the next batch. No prose, plan, reasoning, or Markdown.";
   return (
     "\n" +
     tool.description +
@@ -405,7 +426,8 @@ class ChatTransport {
   }
   async send(base, _input, checkpoint, signal, times, status, stream, hooks) {
     const question = base.tool_choice === "none";
-    const observe = !!times.taskId && this.requireTools && !question;
+    const observe =
+      !!times.taskId && this.requireTools && !question && !base.inkOnly;
     const desktop = observe
       ? {
           ...desktopFunction,
@@ -440,7 +462,10 @@ class ChatTransport {
         messages: [
           {
             role: "system",
-            content: base.instructions + formatPrompt(question, tools) + rules,
+            content:
+              base.instructions +
+              formatPrompt(question || base.inkOnly, tools, base.allowInk) +
+              rules,
           },
           ...history,
         ],
@@ -606,6 +631,7 @@ class ChatTransport {
           base.allowAssistant,
           this.allowCommandArray,
           observe,
+          base.allowInk,
         ),
       ],
       usage: counts,

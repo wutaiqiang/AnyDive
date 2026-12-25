@@ -32,7 +32,7 @@ class ScreenInkWindow {
   }
   apply(request, token) {
     if (
-      !["draw", "art", "paths", "clear", "undo", "stop"].includes(
+      !["draw", "art", "batch", "paths", "clear", "undo", "stop"].includes(
         request?.action,
       )
     )
@@ -40,13 +40,7 @@ class ScreenInkWindow {
     if (request.action === "clear") {
       if (request.kind) {
         this.cancelPending();
-        this.removeGroups(
-          new Set(
-            this.strokes
-              .filter((s) => s.artKind === request.kind)
-              .map((s) => s.group),
-          ),
-        );
+        this.removeStrokes((s) => s.artKind === request.kind);
       } else this.clear();
       this.report("cleared", token);
       this.event("completed", "clear");
@@ -78,44 +72,22 @@ class ScreenInkWindow {
     } else if (request.action === "draw") {
       additions = [stroke(request, this.sequence + 1, bounds)];
     } else if (request.action === "art") {
-      let region;
-      if (request.position === "above-tree") {
-        const tree = base.filter(
-          (s) => s.artKind === "tree" && !this.expiries.get(s.group)?.fading,
-        );
-        if (!tree.length)
-          throw Error(
-            "Draw a Christmas tree first, then add lettering above it.",
-          );
-        const top =
-          (Math.min(
-            ...tree.flatMap((s) =>
-              s.path.flatMap((c) => c.slice(2).filter((_, i) => i % 2 === 0)),
-            ),
-          ) /
-            1000) *
-          bounds.height;
-        if (top < 40) throw Error("Not enough space above the drawing.");
-        region = {
-          x: bounds.width * 0.1,
-          y: 4,
-          width: bounds.width * 0.8,
-          height: top - 12,
-        };
-      } else if (request.position) {
-        const { positions } = require("./screen-ink");
-        const point = positions[request.position];
-        if (!point) throw Error("Unsupported screen annotation.");
-        const width = bounds.width * 0.44,
-          height = bounds.height * 0.32;
-        region = {
-          x: (bounds.width * point[0]) / 1000 - width / 2,
-          y: (bounds.height * point[1]) / 1000 - height / 2,
-          width,
-          height,
-        };
+      additions = this.artStrokes(request, bounds, base);
+    } else if (request.action === "batch") {
+      if (
+        !Array.isArray(request.requests) ||
+        request.requests.length < 2 ||
+        request.requests.length > 4 ||
+        request.requests.some((r) => !r || !["art", "draw"].includes(r.action))
+      )
+        throw Error("Unsupported screen annotation.");
+      for (const item of request.requests) {
+        const strokes =
+          item.action === "art"
+            ? this.artStrokes(item, bounds, [...base, ...additions])
+            : [stroke(item, this.sequence + additions.length + 1, bounds)];
+        additions.push(...strokes);
       }
-      additions = artwork({ ...request, region }, bounds);
     } else {
       if (
         !Array.isArray(request.strokes) ||
@@ -197,6 +169,46 @@ class ScreenInkWindow {
       this.fail();
       throw error;
     }
+  }
+  artStrokes(request, bounds, base) {
+    let region;
+    if (request.position === "above-tree") {
+      const tree = base.filter(
+        (s) => s.artKind === "tree" && !this.expiries.get(s.group)?.fading,
+      );
+      if (!tree.length)
+        throw Error(
+          "Draw a Christmas tree first, then add lettering above it.",
+        );
+      const top =
+        (Math.min(
+          ...tree.flatMap((s) =>
+            s.path.flatMap((c) => c.slice(2).filter((_, i) => i % 2 === 0)),
+          ),
+        ) /
+          1000) *
+        bounds.height;
+      if (top < 40) throw Error("Not enough space above the drawing.");
+      region = {
+        x: bounds.width * 0.1,
+        y: 4,
+        width: bounds.width * 0.8,
+        height: top - 12,
+      };
+    } else if (request.position) {
+      const { positions } = require("./screen-ink");
+      const point = positions[request.position];
+      if (!point) throw Error("Unsupported screen annotation.");
+      const width = bounds.width * 0.44,
+        height = bounds.height * 0.32;
+      region = {
+        x: (bounds.width * point[0]) / 1000 - width / 2,
+        y: (bounds.height * point[1]) / 1000 - height / 2,
+        width,
+        height,
+      };
+    }
+    return artwork({ ...request, region }, bounds);
   }
   fail(window = this.window) {
     if (window !== this.window) return;
@@ -320,7 +332,12 @@ class ScreenInkWindow {
   }
   removeGroups(groups) {
     if (!groups.size) return;
-    this.strokes = this.strokes.filter((s) => !groups.has(s.group));
+    this.removeStrokes((s) => groups.has(s.group));
+  }
+  removeStrokes(matches) {
+    const next = this.strokes.filter((s) => !matches(s));
+    if (next.length === this.strokes.length) return;
+    this.strokes = next;
     this.syncExpiries();
     this.play = [];
     this.revision++;

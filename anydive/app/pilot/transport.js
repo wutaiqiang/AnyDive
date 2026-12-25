@@ -242,21 +242,30 @@ class Transport {
         prompt_cache_key: this.cacheKey,
       }),
       tools: [
-        this.wrapped
-          ? { type: "function", ...desktopFunction }
-          : this.grammar
-            ? tool
-            : { ...tool, format: { type: "text" } },
-        ...(base.allowQuestions
+        ...(!base.inkOnly
+          ? [
+              this.wrapped
+                ? { type: "function", ...desktopFunction }
+                : this.grammar
+                  ? tool
+                  : { ...tool, format: { type: "text" } },
+            ]
+          : []),
+        ...(base.allowInk
+          ? [{ type: "function", ...require("../screen-ink-tool").tool }]
+          : []),
+        ...(base.allowQuestions && !base.inkOnly
           ? [{ type: "function", ...questions.tool, strict: true }]
           : []),
-        ...(base.allowAssistant
+        ...(base.allowAssistant && !base.inkOnly
           ? [{ type: "function", ...assistantFunction }]
           : []),
       ],
     };
     delete options.allowQuestions;
     delete options.allowAssistant;
+    delete options.allowInk;
+    delete options.inkOnly;
     if (base.tool_choice === "none") {
       delete options.tools;
       delete options.parallel_tool_calls;

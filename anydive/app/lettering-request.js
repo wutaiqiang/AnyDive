@@ -8,6 +8,21 @@ const pinyinFailed =
 // Screen lettering is a bounded local stroke scene. Pinyin is the portable
 // fallback for Chinese names until a Chinese stroke library is available.
 function resolveLetteringRequest(request, romanize) {
+  if (request?.action === "batch") {
+    if (
+      !Array.isArray(request.requests) ||
+      request.requests.length < 2 ||
+      request.requests.length > 4 ||
+      request.requests.some((r) => !r || !["art", "draw"].includes(r.action))
+    )
+      throw Error("Unsupported screen annotation.");
+    return {
+      ...request,
+      requests: request.requests.map((r) =>
+        resolveLetteringRequest(r, romanize),
+      ),
+    };
+  }
   if (!request || request.action !== "art" || request.kind !== "letters")
     return request;
   const raw = typeof request.text === "string" ? request.text.trim() : "";

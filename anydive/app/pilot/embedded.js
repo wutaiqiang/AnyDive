@@ -7,7 +7,7 @@
 // aloud or shown as an answer.
 const block =
   /<\s*(?:tool_result|tool_call|function_call|invoke)\b[^>]*>([\s\S]*?)<\s*\/\s*(?:tool_result|tool_call|function_call|invoke)\s*>/i;
-const names = new Set(["desktop", "ask_user", "assistant"]);
+const names = new Set(["desktop", "ask_user", "assistant", "screen_ink"]);
 const dsml = /｜｜\s*DSML\s*｜｜/;
 const dsmlTag = /<[^<>]*DSML[^<>]*>/g;
 const wrapperTag =
@@ -104,7 +104,12 @@ function embeddedCall(text) {
     const name = value.name ?? value.function?.name;
     if (name && !names.has(name)) continue;
     const args = argsOf(value);
-    if (!args || typeof args.commands !== "string" || !args.commands.trim())
+    if (
+      !args ||
+      (name === "screen_ink"
+        ? !Array.isArray(args.requests)
+        : typeof args.commands !== "string" || !args.commands.trim())
+    )
       continue;
     return {
       name: name ?? "desktop",

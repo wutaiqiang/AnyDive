@@ -4,10 +4,10 @@
   else root.AnyDiveScreenInk = api;
 })(globalThis, function () {
   const colors = Object.freeze({
-    yellow: "#ffd43b",
-    red: "#ff5c70",
+    yellow: "#b77b05",
+    red: "#a81232",
     blue: "#4da3ff",
-    green: "#45dc97",
+    green: "#0a5639",
     white: "#ffffff",
   });
   const positions = Object.freeze({
@@ -144,7 +144,56 @@
 
   // Strict local commands only. Unknown targets, negations, questions and
   // mixed requests must not be silently turned into a center-screen circle.
+  // Compose only fully understood local drawing clauses. Never execute just
+  // the first half of a mixed drawing + desktop action, negation or question.
   function command(input) {
+    if (typeof input !== "string" || input.length > 360) return null;
+    const text = input
+      .trim()
+      .replace(
+        /^(?:嗨|嘿|你好|hi|hey)[\s，,]*(?:Andy|安迪|and)\s*[,，:：]?\s*/iu,
+        "",
+      );
+    const direct = singleCommand(text);
+    if (direct) return direct;
+    const parts = [];
+    let start = 0,
+      quote = "";
+    const quotes = { '"': '"', "'": "'", "“": "”", "「": "」" };
+    for (let i = 0; i < text.length; i++) {
+      if (quote) {
+        if (text[i] === quote) quote = "";
+        continue;
+      }
+      if (quotes[text[i]]) {
+        quote = quotes[text[i]];
+        continue;
+      }
+      const join =
+        /^(?:[,，;；]\s*)?(?:然后|接着|并且|同时|并|再|\+|and then)\s*(?=(?:在|画|写|书写|绘制|draw\b|write\b))/iu.exec(
+          text.slice(i),
+        );
+      if (!join) continue;
+      parts.push(text.slice(start, i).trim());
+      start = i + join[0].length;
+      i = start - 1;
+    }
+    if (!parts.length || quote) return null;
+    parts.push(text.slice(start).trim());
+    if (parts.length > 4) return null;
+    const requests = parts.map(singleCommand);
+    if (requests.some((r) => !r || !["art", "draw"].includes(r.action)))
+      return null;
+    for (let i = 1; i < requests.length; i++)
+      if (
+        requests[i].kind === "letters" &&
+        !requests[i].position &&
+        requests.slice(0, i).some((r) => r.kind === "tree")
+      )
+        requests[i] = { ...requests[i], position: "above-tree" };
+    return { action: "batch", requests };
+  }
+  function singleCommand(input) {
     if (typeof input !== "string" || input.length > 120) return null;
     const text = input
       .trim()
@@ -260,7 +309,10 @@
         pinyin: true,
         ...(position && { position }),
       };
-    body = body.replace(/(?:一下|吧)$/u, "").trim();
+    body = body
+      .replace(/(?:一下|吧)$/u, "")
+      .trim()
+      .replace(/^(?:写上|写下|写出)/u, "写");
     const pinyinRaw =
       /^(?:写|画|书写|绘制)\s*(?:一下|一个|一些|几个|个)?\s*(.+?)\s*的\s*(?:拼音字母|拼音)$/u.exec(
         body,
