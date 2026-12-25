@@ -1108,10 +1108,10 @@ function cancelReplyStream(token) {
 // VAD/identity alone cannot distinguish "keep going" from "stop". Recheck
 // the newest partial after identity warms; never stop on an empty onset.
 let bargeTimer = 0;
-function cancelBargeIn() {
+function cancelBargeIn({ restore = true } = {}) {
   clearTimeout(bargeTimer);
   bargeTimer = 0;
-  playback.duck(false);
+  if (restore) playback.duck(false);
 }
 function armBargeIn() {
   clearTimeout(bargeTimer);
@@ -6102,6 +6102,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       },
       status(message) {
         if (client === live && speechTurn.candidate && !dictation?.group) {
+          cancelBargeIn();
           duck.restore();
           speechTurn.candidate = null;
           ui("caption", { text: "", final: false });
@@ -6110,6 +6111,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         if (client === live && !busy && !speechTurn.candidate) {
           client.pilot?.abortPreview();
           if (!dictation?.group) {
+            cancelBargeIn();
             duck.restore();
             client.pilot?.clearSpeechFrame();
             ui("caption", { text: "", final: false });
@@ -6155,7 +6157,8 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         client.pilot.speculate(text, metrics);
       },
       level(p) {
-        if (bargeTimer && p < 0.5) cancelBargeIn();
+        if (bargeTimer && p < 0.5)
+          cancelBargeIn({ restore: !speechTurn.candidate?.text });
         if (client === live && p >= callbacks.speechThreshold()) {
           noteMedia();
           ownerGate().start();
@@ -6220,8 +6223,9 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         const session = dictation;
         const generation = session?.generation;
         const token = epoch;
-        duck.restore();
-        cancelBargeIn();
+        // Keep the old reply quiet until identity and semantics settle. A
+        // pending final must not briefly restore full volume before stopping.
+        cancelBargeIn({ restore: false });
         noteMedia();
         const owner = await ownerVerdict();
         if (
@@ -6234,12 +6238,17 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           epoch !== token
         )
           return;
+        const restoreVolume = () => {
+          duck.restore();
+          playback.duck(false);
+        };
         if (
           questions.pending &&
           utteranceQuestion !== undefined &&
           questions.pending !== utteranceQuestion
         ) {
           speechTurn.candidate = null;
+          restoreVolume();
           return ui("caption", { text: "", final: false });
         }
         // Even when other voices are admitted, keep identifying who is
@@ -6266,6 +6275,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           )
           ?.catch?.(() => {});
         if (!gate.accept) {
+          restoreVolume();
           client.pilot?.abortPreview();
           client.pilot?.clearSpeechFrame();
           speechTurn.candidate = null;
@@ -6306,6 +6316,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
             ((speechTurn.speaking || speechTurn.candidate) &&
               require("./speech-turn").speechFeedback(text)))
         ) {
+          restoreVolume();
           client.pilot?.abortPreview();
           client.pilot?.clearSpeechFrame();
           speechTurn.candidate = null;
@@ -6327,19 +6338,17 @@ ipcMain.handle("voice", async (_, automatic = false) => {
             score: owner.score,
             reason: owner.reason,
           });
-        const wasSpeaking = speechTurn.speaking;
-        if (!speechTurn.final(text, { question: questions.pending })) {
+        if (!speechTurn.accepts(text, { question: questions.pending })) {
+          speechTurn.candidate = null;
+          restoreVolume();
           client.pilot?.abortPreview();
           client.pilot?.clearSpeechFrame();
           return ui("caption", { text: "", final: false });
         }
-        if (wasSpeaking && !speechTurn.speaking) {
-          resetGesture();
-          cancelReplyStream();
-        }
         if (!questions.pending) {
           const voiceTurn = voiceTurnGate.accept(text);
           if (voiceTurn.buffered || voiceTurn.duplicate || voiceTurn.empty) {
+            restoreVolume();
             client.pilot?.abortPreview();
             client.pilot?.clearSpeechFrame();
             speechTurn.candidate = null;
@@ -6363,6 +6372,20 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           }
           text = voiceTurn.text;
         }
+        // Only a complete, admitted replacement stops audio. Cancellation
+        // is synchronous; submitting the next model turn does not await TTS.
+        const wasSpeaking = speechTurn.speaking;
+        if (!speechTurn.final(text, { question: questions.pending })) {
+          restoreVolume();
+          client.pilot?.abortPreview();
+          client.pilot?.clearSpeechFrame();
+          return ui("caption", { text: "", final: false });
+        }
+        if (wasSpeaking && !speechTurn.speaking) {
+          resetGesture();
+          cancelReplyStream();
+        }
+        duck.restore();
         diagnose("voice-final", {
           stage: "voice",
           source: voiceSource,
@@ -6399,6 +6422,8 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         if (!currentVisualUtterance()) return;
         if (client !== live || !voice) return;
         if (speechTurn.candidate || questions.pending) {
+          duck.restore();
+          cancelBargeIn();
           speechTurn.candidate = null;
           ui("caption", { text: "", final: false });
           return;

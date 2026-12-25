@@ -156,12 +156,14 @@ function desktop(t, { probability = 0.9 } = {}) {
         speechTurn.current = value ? {} : null;
         speechTurn.reply = value ? "好的，这是测试回答。" : "";
       },
-      setOwner(value) {
+      play(audio) { return playback.play(audio, new AbortController().signal); },
+      playbackState: () => ({ ducked: playback.ducked, id: playback.pending?.id }),
+      setOwner(value, final = value) {
         ownerGateInstance = {
           threshold: 0.34,
           clear() {}, beginUtterance() {}, start() {}, setSampleRate() {}, push() {},
           sync: () => value,
-          verdict: async () => value,
+          verdict: async () => final,
         };
       },
       async screenReference({ active = true, assist = false, camera = false, allowed = true, lane = "screen" } = {}) {
@@ -230,6 +232,7 @@ function desktop(t, { probability = 0.9 } = {}) {
       dictation: () => dictation,
       state: () => ({ busy, voice, epoch, live: !!live, speakReplies: config.speakReplies }),
       submit,
+      seedTranscript(text) { voiceTurnGate.accept(text); },
       setOthers(value) { allowOthers = value; },
       close() { dictation?.close(); },
     };
@@ -864,4 +867,132 @@ test("a model-stream failure ends only its turn, leaving listening and later nar
   assert.equal(f.harness.state().speakReplies, true);
   assert.equal(f.harness.dictation(), session);
   assert.equal(f.harness.state().busy, false);
+});
+
+test("owner final keeps the reply ducked while identity settles, then stops old audio before asynchronous submit", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const cb = f.harness.callbacks();
+  const owner = { known: true, owner: true, score: 0.9 };
+  const identity = Promise.withResolvers();
+  f.harness.setOwner(owner, identity.promise);
+  f.harness.setSpeaking(true);
+  const audio = f.harness.play({
+    samples: new Float32Array(2400),
+    sampleRate: 24000,
+  });
+  const ended = assert.rejects(audio, { name: "AbortError" });
+  const output = () =>
+    f.ui
+      .filter((row) => row[0] === "ui" && row[1] === "playback")
+      .map((row) => row[2]);
+  cb.begin({ first: true });
+  cb.caption("选第二个");
+  cb.level(0.1);
+  assert.equal(
+    f.harness.playbackState().ducked,
+    true,
+    "a short pause after words must not unduck",
+  );
+  const baseline = output().length;
+  const final = cb.final("选第二个", {});
+  await tick();
+  assert.equal(f.harness.speaking(), true);
+  assert.equal(f.harness.playbackState().ducked, true);
+  assert(
+    !output()
+      .slice(baseline)
+      .some((value) => value.volume === 1 || value.stop),
+  );
+  assert(!f.calls.some((call) => Array.isArray(call) && call[0] === "ask"));
+  let submitted = false;
+  f.fake.ask = (text) => {
+    assert.equal(text, "选第二个");
+    assert(
+      output()
+        .slice(baseline)
+        .some((value) => value.stop),
+      "audio stopped before model starts",
+    );
+    assert(
+      !output()
+        .slice(baseline)
+        .some((value) => value.volume === 1),
+      "no full-volume old packet",
+    );
+    submitted = true;
+    // The next request may stay in flight; final() does not wait for it.
+    return new Promise(() => {});
+  };
+  identity.resolve(owner);
+  await final;
+  await tick();
+  await ended;
+  assert.equal(submitted, true);
+  assert.equal(f.harness.state().voice, true);
+});
+
+test("fragment and duplicate finals do not cancel a reply; a complete correction does", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const cb = f.harness.callbacks();
+  f.harness.setOwner({ known: true, owner: true, score: 0.9 });
+  f.harness.setSpeaking(true);
+  cb.begin({ first: true });
+  cb.caption("把");
+  await cb.final("把", {});
+  assert.equal(f.harness.speaking(), true);
+  assert(!f.calls.some((call) => call === "interrupt"));
+  cb.begin({ first: true });
+  cb.caption("第二个选上");
+  await cb.final("第二个选上", {});
+  assert.equal(f.harness.speaking(), false);
+  await tick();
+  f.harness.setBusy(false);
+  f.harness.setSpeaking(true);
+  f.harness.seedTranscript("介绍一下这张图片");
+  cb.begin({ first: true });
+  cb.caption("介绍一下这张图片");
+  const before = f.calls.length;
+  await cb.final("介绍一下这张图片", {});
+  assert.equal(f.harness.speaking(), true);
+  assert.equal(f.calls.length, before);
+});
+
+test("abandoned or unclear owner input restores duck without cancelling the old reply", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const cb = f.harness.callbacks();
+  f.harness.setOwner({ known: true, owner: true, score: 0.9 });
+  f.harness.setSpeaking(true);
+  cb.begin({ first: true });
+  cb.caption("打开");
+  assert.equal(f.harness.playbackState().ducked, true);
+  await cb.issue("打开", {}, { reason: "unclear" });
+  assert.equal(f.harness.playbackState().ducked, false);
+  assert.equal(f.harness.speaking(), true);
+  cb.begin({ first: true });
+  cb.caption("再说");
+  cb.status("Listening…");
+  assert.equal(f.harness.playbackState().ducked, false);
+  assert.equal(f.harness.speaking(), true);
+});
+
+test("rejected echo never poisons deduplication for a later genuine owner instruction", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const cb = f.harness.callbacks();
+  f.harness.setOwner({ known: true, owner: true, score: 0.9 });
+  f.harness.setSpeaking(true);
+  cb.begin({ first: true });
+  await cb.final("这是测试回答", {});
+  assert.equal(f.harness.speaking(), true);
+  assert(!f.calls.some((call) => Array.isArray(call)));
+  f.harness.setSpeaking(false);
+  cb.begin({ first: true });
+  await cb.final("这是测试回答", {});
+  await tick();
+  assert(
+    f.calls.some((call) => Array.isArray(call) && call[1] === "这是测试回答"),
+  );
 });

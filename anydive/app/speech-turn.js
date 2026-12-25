@@ -114,10 +114,12 @@ class SpeechTurn {
     this.changed(false);
   }
   stop() {
-    this.playback.duck?.(false);
+    // Stop the old playback before restoring the volume for the next turn.
+    // Reversing these calls sends a full-volume packet to the old generation.
     this.narrator.stop();
     this.playback.stop();
     if (this.current) this.end();
+    else this.playback.duck?.(false);
   }
   clear() {
     this.stop();
@@ -129,15 +131,21 @@ class SpeechTurn {
     this.candidate = this.protected ? { reply: this.reply } : null;
     return !!this.candidate;
   }
+  accepts(text, { question } = {}) {
+    const candidate = this.candidate;
+    return (
+      !candidate ||
+      ((question || !speechFeedback(text)) &&
+        (questionAnswer(text, question) || !echo(text, candidate.reply)))
+    );
+  }
   caption(text, { question } = {}) {
     const candidate = this.candidate;
     if (!candidate) return true;
-    if (!question && speechFeedback(text)) {
+    if (!this.accepts(text, { question })) {
       this.playback.duck?.(false);
       return false;
     }
-    if (!questionAnswer(text, question) && echo(text, candidate.reply))
-      return false;
     // Meaningful owner speech dims the reply while recognition continues.
     // Only an explicit stop cancels on a partial; other requests cancel on final.
     if (turnStopCommand(text)) this.stop();
@@ -145,16 +153,14 @@ class SpeechTurn {
     return true;
   }
   final(text, { question } = {}) {
+    const accepted = this.accepts(text, { question });
     const candidate = this.candidate;
     this.candidate = null;
-    if (!candidate) return true;
-    if (!question && speechFeedback(text)) {
+    if (!accepted) {
       this.playback.duck?.(false);
       return false;
     }
-    if (!questionAnswer(text, question) && echo(text, candidate.reply))
-      return false;
-    this.stop();
+    if (candidate || this.speaking) this.stop();
     return true;
   }
 }
