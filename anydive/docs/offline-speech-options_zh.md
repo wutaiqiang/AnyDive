@@ -26,7 +26,7 @@
 
 - [sherpa-onnx 中英流式 Paraformer](https://k2-fsa.github.io/sherpa/onnx/pretrained_models/online-paraformer/index.html)
 - [sherpa-onnx SenseVoice 非流式模型及 int8 文件](https://k2-fsa.github.io/sherpa/onnx/sense-voice/pretrained.html)
-- [sherpa-onnx Kokoro v1.1 多语/混读模型](https://k2-fsa.github.io/sherpa/onnx/pretrained_models/offline-tts/kokoro.html)
+- [sherpa-onnx Kokoro v1.1 多语/混读模型](https://k2-fsa.github.io/sherpa/onnx/tts/pretrained_models/kokoro.html)
 - [whisper.cpp 官方仓库](https://github.com/ggml-org/whisper.cpp)
 
 ## 3. 与当前代码的距离
