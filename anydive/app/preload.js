@@ -93,6 +93,7 @@ contextBridge.exposeInMainWorld("anydive", {
               "systemVoices",
               "localSpeechVoices",
               "localSpeechInstall",
+              "localSpeechStatus",
               "previewVoice",
             ]
           : []),

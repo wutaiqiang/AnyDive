@@ -232,3 +232,114 @@ test("local voice has no cloud credential account even when an old gateway route
     null,
   );
 });
+
+test("spawn failures preserve safe OS codes without leaking executable paths", async (t) => {
+  for (const [code, expected] of [
+    ["ENOENT", "LOCAL_SPEECH_PYTHON_MISSING"],
+    ["EACCES", "LOCAL_SPEECH_PYTHON_PERMISSION"],
+    ["ENOEXEC", "LOCAL_SPEECH_PYTHON_FORMAT"],
+    ["PRIVATE_PATH", "LOCAL_SPEECH_START"],
+  ]) {
+    const f = fixture({ ready: false });
+    const events = [];
+    const worker = new SpeechWorker("asr", localSpeechPreferences(), {
+      ...f,
+      report: (v, e) =>
+        events.push({ v, code: e?.code, spawnCode: e?.spawnCode }),
+    });
+    t.after(() => worker.close());
+    f.children[0].emit(
+      "error",
+      Object.assign(Error("PRIVATE_PATH PRIVATE_KEY"), { code }),
+    );
+    await assert.rejects(
+      worker.ready,
+      (e) => e.code === expected && !JSON.stringify(e).includes("PRIVATE"),
+    );
+    assert.equal(events.at(-1).code, expected);
+    assert.equal(
+      events.at(-1).spawnCode,
+      code === "PRIVATE_PATH" ? undefined : code,
+    );
+  }
+});
+test("synchronous spawn errors clean up without leaving a timer or child", async () => {
+  const worker = new SpeechWorker("tts", localSpeechPreferences(), {
+    spawn() {
+      throw Object.assign(Error("PRIVATE"), { code: "EACCES" });
+    },
+  });
+  await assert.rejects(worker.ready, {
+    code: "LOCAL_SPEECH_PYTHON_PERMISSION",
+  });
+  assert.equal(worker.closed, true);
+});
+test("real missing Python executable reports installation, not a generic inference failure", async () => {
+  const worker = new SpeechWorker(
+    "asr",
+    localSpeechPreferences({
+      python: "/nonexistent-anydive-test-environment/python3",
+    }),
+  );
+  await assert.rejects(
+    worker.ready,
+    (e) => e.code === "LOCAL_SPEECH_PYTHON_MISSING" && e.spawnCode === "ENOENT",
+  );
+  assert.equal(worker.closed, true);
+});
+test("read-only installation checks distinguish Python permissions and missing model assets", () => {
+  const { localSpeechInstallation } = require("../app/local-speech");
+  const absent = localSpeechInstallation({
+    asr: "sherpa",
+    tts: "kokoro",
+    python: "/missing/Python",
+    asrModel: "/missing/asr",
+    ttsModel: "/missing/tts",
+  });
+  assert.equal(absent.python, "missing");
+  assert.equal(absent.asr.present, false);
+  assert.equal(absent.tts.present, false);
+  assert.doesNotMatch(JSON.stringify(absent), /\/missing/);
+  const denied = localSpeechInstallation(
+    {},
+    {
+      constants: { X_OK: 1 },
+      statSync: () => ({ isFile: () => true }),
+      accessSync() {
+        throw Object.assign(Error("PRIVATE"), { code: "EACCES" });
+      },
+    },
+  );
+  assert.equal(denied.python, "permission");
+  assert.equal(denied.asr, null);
+});
+
+test("runtime exit reports the mode and safe exit cause exactly once; deliberate stop is not a failure", async (t) => {
+  const f = fixture();
+  const reports = [];
+  const service = new LocalSpeech(() => ({}), {
+    ...f,
+    report: (value, error) => reports.push({ ...value, error }),
+  });
+  t.after(() => service.close());
+  await service.voices();
+  const pending = service.synthesize(
+    "测试",
+    1,
+    new AbortController().signal,
+    "zf_001",
+  );
+  await tick();
+  f.children[0].emit("exit", 2, "SIGABRT");
+  await assert.rejects(pending, {
+    code: "LOCAL_SPEECH_EXIT",
+    localSpeechMode: "tts",
+    exitCode: 2,
+    processSignal: "SIGABRT",
+  });
+  await service.voices();
+  service.close();
+  await tick();
+  assert.equal(reports.filter((value) => value.state === "failed").length, 1);
+  assert.equal(reports.filter((value) => value.state === "ready").length, 2);
+});

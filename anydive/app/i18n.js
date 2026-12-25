@@ -832,6 +832,29 @@ const simplifiedChinese = {
     "目标未能通过定位校验，操作已暂停，未执行点击。请重试或指明屏幕上的目标。",
   "Drag to resize · Arrow keys adjust width": "拖动调整宽度 · 方向键微调",
   "Resize AnyDive": "调整 AnyDive 大小",
+  "Could not start local speech. Check the Python executable and installation guide.":
+    "本地语音进程未能启动。请先检查本地安装状态和 Python 路径；也可改用 Apple 语音及 macOS 系统朗读。",
+  "Local speech Python was not found. Run Installation once, or select Apple Speech and macOS system voices.":
+    "未找到本地语音的 Python 环境。请按「安装方法」完成一次安装，或改用 Apple 语音及 macOS 系统朗读。",
+  "The selected Python is not executable. Check its permissions or choose another Python executable.":
+    "所选 Python 无法执行。请检查文件权限，或选择有效的 Python 可执行文件。",
+  "The selected Python executable is incompatible. Choose a Python build for this computer.":
+    "所选 Python 不兼容。请选择适合这台电脑架构的 Python。",
+  "Local speech runtime is missing. Install sherpa-onnx 2.0.4 in the selected Python environment.":
+    "本地语音依赖缺失或版本不符。请在所选 Python 环境按安装方法安装 sherpa-onnx 2.0.4。",
+  "Local speech model files are missing or incompatible. Check the selected model folder.":
+    "本地语音模型文件缺失或不兼容，请检查所选模型文件夹。",
+  "This voice is not present in the selected Kokoro model. Refresh the voice list.":
+    "所选 Kokoro 模型中没有此音色，请重新加载音色列表。",
+  "Local speech timed out. Retry voice input/output or select the existing engine in Settings.":
+    "本地语音超时。请重试，或在设置中改用系统语音。",
+  "Local speech returned an invalid or oversized result.":
+    "本地语音返回了无效或过大的结果。",
+  "Local speech worker exited. The next attempt will start a new worker.":
+    "本地语音进程已退出，下次尝试会重新启动。",
+  "Local speech inference failed. Check the runtime and model installation.":
+    "本地语音推理失败，请检查运行环境及模型安装。",
+
   "Drag to resize · Double-click to reset": "拖动调整宽高 · 双击恢复自动大小",
   "Drag to adjust width": "左右拖动调整宽度",
   "Drag to adjust height": "上下拖动调整高度",

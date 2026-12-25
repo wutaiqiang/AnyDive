@@ -584,7 +584,7 @@ $("checkPilotVoice").onclick = async () => {
   } catch (e) {
     if (version === voiceVersion) {
       el.dataset.error = "true";
-      el.textContent = message(e);
+      el.textContent = tr(message(e));
     }
   } finally {
     if (version === voiceVersion) $("checkPilotVoice").disabled = false;
@@ -795,9 +795,70 @@ function renderLocalSpeech() {
     ["previewLocalVoice", "试听", "Preview"],
     ["stopLocalVoice", "停止试听", "Stop preview"],
     ["localSpeechInstall", "安装方法", "Installation"],
+    ["localSpeechRefresh", "重新检查安装", "Check installation"],
+    ["localSpeechFallback", "改用系统语音", "Use system speech"],
   ])
     $(id).textContent = zh ? cn : en;
+  if (!$("localSpeechFields").hidden) void refreshLocalSpeechStatus();
 }
+let localSpeechStatusVersion = 0;
+async function refreshLocalSpeechStatus() {
+  const version = ++localSpeechStatusVersion;
+  const selection = localSpeechSelection();
+  const key = JSON.stringify(selection);
+  const label = $("localSpeechStatus");
+  const zh = pilotZh();
+  const current = () =>
+    version === localSpeechStatusVersion &&
+    key === JSON.stringify(localSpeechSelection()) &&
+    !$("localSpeechFields").hidden;
+  label.dataset.error = "";
+  label.textContent = zh
+    ? "正在检查本机安装文件…"
+    : "Checking local installation files…";
+  try {
+    const status = await anydive.invoke("localSpeechStatus", selection);
+    if (!current()) return;
+    label.dataset.error = "true";
+    if (status.python === "missing")
+      label.textContent = zh
+        ? "未找到 Python 环境。本地语音不是内置即用：请先按「安装方法」安装，或点「改用系统语音」并保存。"
+        : "Python environment not found. Local speech needs a separate installation. Choose Installation, or Use system speech and save.";
+    else if (status.python === "permission")
+      label.textContent = zh
+        ? "Python 没有执行权限，请检查所选路径和文件权限。"
+        : "Python is not executable. Check the selected path and file permissions.";
+    else if (status.asr?.present === false || status.tts?.present === false)
+      label.textContent =
+        (zh ? "模型文件不完整：" : "Model files missing: ") +
+        [...(status.asr?.missing || []), ...(status.tts?.missing || [])].join(
+          ", ",
+        );
+    else {
+      label.dataset.error = "";
+      label.textContent = zh
+        ? "已找到 Python 和所选模型文件；仍需点「检查可用性」验证识别，或「加载音色」验证朗读。文件存在不代表运行时可用。"
+        : "Python and selected model files found. Check availability for recognition or Load voices for synthesis to verify the runtime.";
+    }
+  } catch (error) {
+    if (current()) {
+      label.dataset.error = "true";
+      label.textContent = tr(message(error));
+    }
+  }
+}
+$("localSpeechRefresh").onclick = () => void refreshLocalSpeechStatus();
+for (const id of ["localSpeechPython", "localAsrModel", "localTtsModel"])
+  $(id).addEventListener("change", () => void refreshLocalSpeechStatus());
+$("localSpeechFallback").onclick = () => {
+  $("voiceHost").value = "apple";
+  $("ttsEngine").value = "system";
+  $("voiceHost").onchange();
+  $("voiceResult").dataset.error = "";
+  $("voiceResult").textContent = pilotZh()
+    ? "已选择 Apple 语音和 macOS 系统朗读，请保存后重新开启语音输入。"
+    : "Apple Speech and macOS system voices selected. Save, then restart voice input.";
+};
 $("ttsEngine").onchange = renderLocalSpeech;
 $("localSpeechInstall").onclick = async () => {
   try {
@@ -807,7 +868,7 @@ $("localSpeechInstall").onclick = async () => {
       ? "在终端执行上面命令（需 Python 3.10–3.13），显式下载运行时和模型。离线安装见文档；完成后检查可用性。"
       : "Run this command in Terminal with Python 3.10–3.13. It explicitly downloads runtime/models. See docs for offline installation.";
   } catch (error) {
-    $("localSpeechResult").textContent = message(error);
+    $("localSpeechResult").textContent = tr(message(error));
   }
 };
 $("loadLocalVoices").onclick = async () => {
@@ -828,7 +889,7 @@ $("loadLocalVoices").onclick = async () => {
       ? "本地 Kokoro 已就绪；可以试听。"
       : "Local Kokoro ready for preview.";
   } catch (error) {
-    $("localSpeechResult").textContent = message(error);
+    $("localSpeechResult").textContent = tr(message(error));
   } finally {
     button.disabled = false;
   }
@@ -843,7 +904,7 @@ $("previewLocalVoice").onclick = async () => {
       rate: Number($("speechRate").value),
     });
   } catch (error) {
-    $("localSpeechResult").textContent = message(error);
+    $("localSpeechResult").textContent = tr(message(error));
   } finally {
     button.disabled = false;
   }

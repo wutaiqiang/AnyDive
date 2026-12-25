@@ -4,6 +4,30 @@ const path = require("node:path");
 const os = require("node:os");
 const { EventEmitter } = require("node:events");
 const ROOT = path.join(os.homedir(), ".anydive", "speech");
+const speechErrorCodes = [
+  "LOCAL_SPEECH_DEPENDENCY",
+  "LOCAL_SPEECH_MODEL",
+  "LOCAL_SPEECH_VOICE",
+  "LOCAL_SPEECH_START",
+  "LOCAL_SPEECH_PYTHON_MISSING",
+  "LOCAL_SPEECH_PYTHON_PERMISSION",
+  "LOCAL_SPEECH_PYTHON_FORMAT",
+  "LOCAL_SPEECH_TIMEOUT",
+  "LOCAL_SPEECH_PROTOCOL",
+  "LOCAL_SPEECH_EXIT",
+  "LOCAL_SPEECH_FAILED",
+];
+const spawnCodes = [
+  "ENOENT",
+  "ENOTDIR",
+  "EACCES",
+  "EPERM",
+  "ENOEXEC",
+  "EMFILE",
+  "ENFILE",
+  "ENOMEM",
+  "EAGAIN",
+];
 function localSpeechPreferences(value = {}) {
   const location = (input, fallback) => {
     if (input === undefined || input === "") return fallback;
@@ -53,6 +77,12 @@ function failure(code) {
       "This voice is not present in the selected Kokoro model. Refresh the voice list.",
     LOCAL_SPEECH_START:
       "Could not start local speech. Check the Python executable and installation guide.",
+    LOCAL_SPEECH_PYTHON_MISSING:
+      "Local speech Python was not found. Run Installation once, or select Apple Speech and macOS system voices.",
+    LOCAL_SPEECH_PYTHON_PERMISSION:
+      "The selected Python is not executable. Check its permissions or choose another Python executable.",
+    LOCAL_SPEECH_PYTHON_FORMAT:
+      "The selected Python executable is incompatible. Choose a Python build for this computer.",
     LOCAL_SPEECH_TIMEOUT:
       "Local speech timed out. Retry voice input/output or select the existing engine in Settings.",
     LOCAL_SPEECH_PROTOCOL:
@@ -66,13 +96,88 @@ function failure(code) {
   error.code = Object.hasOwn(messages, code) ? code : "LOCAL_SPEECH_FAILED";
   return error;
 }
+function startFailure(error) {
+  const code = error?.code;
+  const result = failure(
+    ["ENOENT", "ENOTDIR"].includes(code)
+      ? "LOCAL_SPEECH_PYTHON_MISSING"
+      : ["EACCES", "EPERM"].includes(code)
+        ? "LOCAL_SPEECH_PYTHON_PERMISSION"
+        : code === "ENOEXEC"
+          ? "LOCAL_SPEECH_PYTHON_FORMAT"
+          : "LOCAL_SPEECH_START",
+  );
+  if (spawnCodes.includes(code)) result.spawnCode = code;
+  return result;
+}
+// Read-only installation check. Never execute Python, download, record audio
+// or claim dependencies are ready just because their files exist.
+function localSpeechInstallation(value, fs = require("node:fs")) {
+  const prefs = localSpeechPreferences(value);
+  let python = "ready";
+  try {
+    if (!fs.statSync(prefs.python).isFile()) python = "missing";
+    else fs.accessSync(prefs.python, fs.constants.X_OK);
+  } catch (error) {
+    python = ["EACCES", "EPERM"].includes(error.code)
+      ? "permission"
+      : "missing";
+  }
+  const check = (root, files, directories = []) => {
+    const missing = [];
+    for (const name of [...files, ...directories]) {
+      try {
+        const stat = fs.statSync(path.join(root, name));
+        if (!(directories.includes(name) ? stat.isDirectory() : stat.isFile()))
+          missing.push(name);
+      } catch {
+        missing.push(name);
+      }
+    }
+    return { present: missing.length === 0, missing };
+  };
+  return {
+    python,
+    asr:
+      prefs.asr === "sherpa"
+        ? check(prefs.asrModel, [
+            "encoder.int8.onnx",
+            "decoder.int8.onnx",
+            "tokens.txt",
+          ])
+        : null,
+    tts:
+      prefs.tts === "kokoro"
+        ? check(
+            prefs.ttsModel,
+            [
+              "model.int8.onnx",
+              "voices.bin",
+              "tokens.txt",
+              "lexicon-us-en.txt",
+              "lexicon-zh.txt",
+              "phone-zh.fst",
+              "date-zh.fst",
+              "number-zh.fst",
+            ],
+            ["dict", "espeak-ng-data"],
+          )
+        : null,
+  };
+}
 class SpeechWorker extends EventEmitter {
   constructor(
     mode,
     prefs,
-    { spawn = require("node:child_process").spawn, timeout = 60000 } = {},
+    {
+      spawn = require("node:child_process").spawn,
+      timeout = 60000,
+      report = () => {},
+    } = {},
   ) {
     super();
+    this.mode = mode;
+    this.report = report;
     this.ready = new Promise((resolve, reject) => {
       this.resolve = resolve;
       this.reject = reject;
@@ -82,34 +187,63 @@ class SpeechWorker extends EventEmitter {
       () => this.fail(failure("LOCAL_SPEECH_TIMEOUT")),
       timeout,
     );
-    this.child = spawn(
-      prefs.python,
-      [
-        "-I",
-        "-u",
-        __dirname.includes("app.asar")
-          ? path.join(process.resourcesPath, "local-speech", "worker.py")
-          : path.join(__dirname, "local-speech-worker.py"),
-        mode,
-      ],
-      {
-        shell: false,
-        windowsHide: true,
-        stdio: ["pipe", "pipe", "pipe"],
-        env: {
-          ...Object.fromEntries(
-            ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "SYSTEMROOT", "WINDIR"]
-              .filter((key) => typeof process.env[key] === "string")
-              .map((key) => [key, process.env[key]]),
-          ),
-          PYTHONNOUSERSITE: "1",
-          PYTHONUTF8: "1",
-          OMP_NUM_THREADS: "2",
+    this.report({ state: "started", localSpeechMode: mode });
+    try {
+      this.child = spawn(
+        prefs.python,
+        [
+          "-I",
+          "-u",
+          __dirname.includes("app.asar")
+            ? path.join(process.resourcesPath, "local-speech", "worker.py")
+            : path.join(__dirname, "local-speech-worker.py"),
+          mode,
+        ],
+        {
+          shell: false,
+          windowsHide: true,
+          stdio: ["pipe", "pipe", "pipe"],
+          env: {
+            ...Object.fromEntries(
+              [
+                "PATH",
+                "HOME",
+                "TMPDIR",
+                "LANG",
+                "LC_ALL",
+                "SYSTEMROOT",
+                "WINDIR",
+              ]
+                .filter((key) => typeof process.env[key] === "string")
+                .map((key) => [key, process.env[key]]),
+            ),
+            PYTHONNOUSERSITE: "1",
+            PYTHONUTF8: "1",
+            OMP_NUM_THREADS: "2",
+          },
         },
-      },
-    );
-    this.child.once("error", () => this.fail(failure("LOCAL_SPEECH_START")));
-    this.child.once("exit", () => this.fail(failure("LOCAL_SPEECH_EXIT")));
+      );
+    } catch (error) {
+      queueMicrotask(() => this.fail(startFailure(error)));
+      return;
+    }
+    this.child.once("error", (error) => this.fail(startFailure(error)));
+    this.child.once("exit", (code, signal) => {
+      const error = failure("LOCAL_SPEECH_EXIT");
+      if (Number.isInteger(code)) error.exitCode = code;
+      if (
+        [
+          "SIGTERM",
+          "SIGKILL",
+          "SIGABRT",
+          "SIGSEGV",
+          "SIGILL",
+          "SIGBUS",
+        ].includes(signal)
+      )
+        error.processSignal = signal;
+      this.fail(error);
+    });
     this.child.stdin.on("error", () => this.fail(failure("LOCAL_SPEECH_EXIT")));
     this.child.stdin.on("drain", () => {
       this.blocked = false;
@@ -146,6 +280,7 @@ class SpeechWorker extends EventEmitter {
         if (this.info) return this.fail(failure("LOCAL_SPEECH_PROTOCOL"));
         clearTimeout(this.timer);
         this.info = event;
+        this.report({ state: "ready", localSpeechMode: this.mode });
         this.resolve(event);
       } else if (this.info) this.emit("message", event);
       else return this.fail(failure("LOCAL_SPEECH_PROTOCOL"));
@@ -160,6 +295,8 @@ class SpeechWorker extends EventEmitter {
   }
   fail(error) {
     if (this.closed) return;
+    error.localSpeechMode = this.mode;
+    this.report({ state: "failed", localSpeechMode: this.mode }, error);
     this.reject(error);
     this.emit("failure", error);
     this.close();
@@ -169,7 +306,7 @@ class SpeechWorker extends EventEmitter {
     this.closed = true;
     clearTimeout(this.timer);
     this.reject(failure("LOCAL_SPEECH_EXIT"));
-    this.child.kill("SIGKILL");
+    this.child?.kill("SIGKILL");
     this.emit("closed");
   }
 }
@@ -359,6 +496,9 @@ class LocalSpeech {
 }
 module.exports = {
   localSpeechPreferences,
+  localSpeechInstallation,
+  speechErrorCodes,
+  spawnCodes,
   SpeechWorker,
   LocalRecognizer,
   LocalSpeech,

@@ -790,6 +790,7 @@
               </div>
               <div id="localSpeechFields" hidden>
                 <p id="localSpeechHint"></p>
+                <p role="status" id="localSpeechStatus"></p>
                 <label class="pilotKey"
                   ><span>Python · sherpa-onnx 2.0.4</span
                   ><input
@@ -813,6 +814,12 @@
                     autocomplete="off"
                 /></label>
                 <button type="button" id="localSpeechInstall">安装方法</button>
+                <button type="button" id="localSpeechRefresh">
+                  重新检查安装
+                </button>
+                <button type="button" id="localSpeechFallback">
+                  改用系统语音
+                </button>
                 <input
                   id="localSpeechCommand"
                   aria-label="Local speech installation command"

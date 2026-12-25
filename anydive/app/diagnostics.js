@@ -4,6 +4,7 @@ const { randomUUID } = require("node:crypto");
 const { gzipSync, gunzipSync } = require("node:zlib");
 const { normalizeBuild } = require("./build-info");
 const { safeCode, safeRequestId } = require("./model-error");
+const { speechErrorCodes, spawnCodes } = require("./local-speech");
 
 const enums = {
   quitSource: ["toolbar", "tray", "system", "window-closed"],
@@ -15,6 +16,17 @@ const enums = {
     "failed",
     "limit",
     "timeout",
+  ],
+  localSpeechCode: speechErrorCodes,
+  localSpeechMode: ["asr", "tts"],
+  spawnCode: spawnCodes,
+  processSignal: [
+    "SIGTERM",
+    "SIGKILL",
+    "SIGABRT",
+    "SIGSEGV",
+    "SIGILL",
+    "SIGBUS",
   ],
   replyKind: ["answer", "result"],
   mode: ["action", "answer"],
@@ -59,6 +71,7 @@ const enums = {
     "setup.js",
     "providers.js",
     "mac-speech.js",
+    "local-speech.js",
     "native-dictation.js",
     "voice-playback.js",
     "narration-playback.js",
@@ -479,6 +492,7 @@ const events = new Set([
   "voice-start",
   "voice-check",
   "voice-ready",
+  "local-speech",
   "voice-audio",
   "voice-activity",
   "voice-stop",
@@ -967,6 +981,11 @@ function errorFields(error) {
                           ? "invalid-plan"
                           : undefined;
   return fields({
+    localSpeechCode: error?.code,
+    localSpeechMode: error?.localSpeechMode,
+    spawnCode: error?.spawnCode,
+    exitCode: error?.exitCode,
+    processSignal: error?.processSignal,
     ...(httpStatus ? { httpStatus } : {}),
     networkCode,
     providerCode,

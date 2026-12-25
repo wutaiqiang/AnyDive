@@ -46,8 +46,18 @@ const narrator = new (require("./narrator").Narrator)(
     : undefined,
 );
 narrator.voicePreference = () => config.speechVoice || "";
-const { LocalSpeech, localSpeechPreferences } = require("./local-speech");
-const localSpeech = new LocalSpeech(() => config.localSpeech);
+const {
+  LocalSpeech,
+  localSpeechPreferences,
+  localSpeechInstallation,
+} = require("./local-speech");
+const localSpeech = new LocalSpeech(() => config.localSpeech, {
+  report: (value, error) =>
+    diagnose("local-speech", {
+      ...value,
+      ...(error ? require("./diagnostics").errorFields(error) : {}),
+    }),
+});
 function localNarration(preferences) {
   const prefs = localSpeechPreferences(preferences);
   return {
@@ -4258,6 +4268,11 @@ ipcMain.handle("localSpeechVoices", async (event, prefs) => {
   if (busy || speechTurn.speaking)
     throw Error("Finish current speech before checking local voices.");
   return localSpeech.voices(prefs);
+});
+ipcMain.handle("localSpeechStatus", (event, prefs) => {
+  checkBarSender(event);
+  if (!mac) throw Error("Unavailable");
+  return localSpeechInstallation(prefs);
 });
 ipcMain.handle("localSpeechInstall", (event) => {
   checkBarSender(event);
