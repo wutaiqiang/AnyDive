@@ -124,7 +124,6 @@ let voice = false,
   cameraOpening = null,
   cameraTimer = 0,
   cameraVersion = 0,
-  cameraStartedVoice = false,
   callWidth = 478,
   immersive = false,
   panelPinned = false,
@@ -753,7 +752,6 @@ async function startCameraStream() {
 async function applyCall(state) {
   const active = state?.active === true;
   const camera = active && state?.camera === true;
-  const wasActive = callOn;
   callOn = active;
   callOthers = active && state?.others === true;
   callAssist = active && state?.assist === true;
@@ -763,7 +761,6 @@ async function applyCall(state) {
   setCallGestureState(active ? state?.gestureState || null : null);
   if (!active) {
     setCallArt(null, { immediate: true });
-    cameraStartedVoice = false;
     callPeople = [];
     callActiveSpeaker = "";
     callRenameId = "";
@@ -785,14 +782,6 @@ async function applyCall(state) {
   refresh();
   if (camera && !cameraStream && !cameraOpening) await startCameraStream();
   else if (!camera && (cameraStream || cameraOpening)) stopCameraStream();
-  if (!wasActive && !voice && !state?.voice) {
-    try {
-      await startVoice();
-      cameraStartedVoice = true;
-    } catch {
-      status(tr("Camera ready · Type a question or check voice settings."));
-    }
-  }
   showCall();
   refresh();
   resizeBar();
@@ -874,12 +863,11 @@ $("callVoice").onclick = async () => {
   button.disabled = true;
   try {
     if (voice) {
-      cameraStartedVoice = false;
-      anydive.send("stop");
+      stopVoiceCapture();
+      await anydive.invoke("voiceStop");
     } else {
       try {
         await startVoice();
-        cameraStartedVoice = true;
       } catch (error) {
         fail(error);
       }
@@ -1221,36 +1209,55 @@ function reset() {
   voice = busy = false;
   refresh();
 }
+let voiceCaptureGeneration = 0;
+function stopVoiceCapture() {
+  voiceCaptureGeneration++;
+  const microphone = stream;
+  stream = null;
+  voice = false;
+  const audio = context;
+  context = null;
+  void audio?.close().catch(() => {});
+  microphone?.getTracks().forEach((track) => track.stop());
+  caption(null);
+  showCall();
+  refresh();
+}
 async function startVoice(automatic) {
   const v = version;
+  const generation = ++voiceCaptureGeneration;
+  const current = () => v === version && generation === voiceCaptureGeneration;
   const session = await anydive.invoke("voice", automatic);
-  if (v !== version || !session) return;
+  if (!current() || !session) return;
   voice = true;
   refresh();
   const mic = await navigator.mediaDevices.getUserMedia({
     audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
   });
-  if (v !== version) {
+  if (!current()) {
     mic.getTracks().forEach((t) => t.stop());
     return;
   }
   stream = mic;
   stream.getAudioTracks()[0].onended = () => {
-    if (stream === mic) anydive.send("stop");
+    if (stream === mic) {
+      stopVoiceCapture();
+      void anydive.invoke("voiceStop").catch(fail);
+    }
   };
   context = new AudioContext({ sampleRate: session.rate || 24000 });
   await context.audioWorklet.addModule("audio.js");
-  if (v !== version) return;
+  if (!current()) return;
   const processor = new AudioWorkletNode(context, "pcm");
   processor.port.onmessage = (e) => {
-    if (voice && v === version) anydive.send("audio", e.data);
+    if (voice && current()) anydive.send("audio", e.data);
   };
   context
     .createMediaStreamSource(stream)
     .connect(processor)
     .connect(context.destination);
   await context.resume();
-  if (v === version && session.capture) await capture();
+  if (current() && session.capture) await capture();
 }
 $("command").onsubmit = async (e) => {
   e.preventDefault();
@@ -1260,8 +1267,10 @@ $("command").onsubmit = async (e) => {
     input.value = "";
     refresh();
   } else if (callOn) return;
-  else if (voice) anydive.send("stop");
-  else if (!$("go").disabled) await beginVoice();
+  else if (voice) {
+    stopVoiceCapture();
+    await anydive.invoke("voiceStop");
+  } else if (!$("go").disabled) await beginVoice();
 };
 async function beginVoice(automatic = false) {
   const requested = version;
@@ -1273,7 +1282,8 @@ async function beginVoice(automatic = false) {
     await startVoice(automatic);
   } catch (e) {
     if (requested !== version) return;
-    anydive.send("stop");
+    stopVoiceCapture();
+    await anydive.invoke("voiceStop");
     setTimeout(() => fail(e), 60);
   }
 }
@@ -1392,7 +1402,6 @@ anydive.on("ui", async (name, data) => {
       if (data && !voice) {
         try {
           await startVoice();
-          cameraStartedVoice = true;
         } catch (error) {
           fail(error);
         }
@@ -1454,6 +1463,9 @@ anydive.on("ui", async (name, data) => {
       narrating = data;
       if (data) $("speechError").hidden = true;
       refresh();
+      break;
+    case "voiceInput":
+      if (data === false) stopVoiceCapture();
       break;
     case "speakReplies":
       if (prefs) {

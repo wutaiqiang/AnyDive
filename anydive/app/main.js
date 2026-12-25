@@ -1322,8 +1322,6 @@ let captions = null,
   gestureDemo = null,
   namePromptActive = 0,
   nameRun = null,
-  callForcedSpeak = false,
-  speakBeforeCall = false,
   lastMediaAt = 0,
   lastBleedAt = 0,
   systemAudioProbe = { frames: 0, peak: 0, logged: false };
@@ -1951,20 +1949,12 @@ function recordSpeechOmission(reason) {
   });
 }
 function pushReplyStream(partial, token) {
-  if (!mac || !voice || !dictation || !config.speakReplies) {
+  if (!mac || !config.speakReplies) {
     // Once per producer, not once per token. Keep the reason a reply never
     // reached synthesis without logging the reply itself.
     if (token && typeof token === "object" && !omittedReplyTokens.has(token)) {
       omittedReplyTokens.add(token);
-      recordSpeechOmission(
-        !voice
-          ? "voice-off"
-          : !dictation
-            ? "no-dictation"
-            : !config.speakReplies
-              ? "muted"
-              : "unsupported",
-      );
+      recordSpeechOmission(!mac ? "unsupported" : "muted");
     }
     return false;
   }
@@ -1999,11 +1989,7 @@ function finishReplyStream(text, token) {
   void current.turn
     .end(text)
     .catch((error) => {
-      if (
-        error?.name !== "AbortError" &&
-        voice &&
-        generation === replyGeneration
-      ) {
+      if (error?.name !== "AbortError" && generation === replyGeneration) {
         diagnosticError("narration", error, { stage: "voice" });
         ui("speechError", tr("Speech playback failed."));
       }
@@ -2049,16 +2035,8 @@ function armBargeIn() {
   }, BUDGETS.bargeInMs);
 }
 function readReply(text) {
-  if (!supportsPilot || !voice || !dictation || !config.speakReplies) {
-    recordSpeechOmission(
-      !voice
-        ? "voice-off"
-        : !dictation
-          ? "no-dictation"
-          : !config.speakReplies
-            ? "muted"
-            : "unsupported",
-    );
+  if (!supportsPilot || !config.speakReplies) {
+    recordSpeechOmission(!supportsPilot ? "unsupported" : "muted");
     return;
   }
   cancelReplyStream();
@@ -2072,11 +2050,7 @@ function readReply(text) {
       config.appleSpeech ? config.appleLocale : config.language,
     )
     .catch((error) => {
-      if (
-        error?.name !== "AbortError" &&
-        voice &&
-        generation === replyGeneration
-      ) {
+      if (error?.name !== "AbortError" && generation === replyGeneration) {
         diagnosticError("narration", error);
         ui("speechError", tr("Speech playback failed."));
       }
@@ -2604,7 +2578,7 @@ function screenSemanticReader() {
     active: () =>
       mac &&
       !activeGame() &&
-      !!voice &&
+      (callMode ? callAssist : visionEnabled()) &&
       !scoped() &&
       !busy &&
       !captions &&
@@ -2638,6 +2612,17 @@ function screenSemanticReader() {
     },
     analyze: analyzeScreen,
   }));
+}
+function syncScreenObservation() {
+  if (
+    mac &&
+    !activeGame() &&
+    !scoped() &&
+    (callMode ? callAssist : visionEnabled())
+  ) {
+    screenSemanticReader().start();
+    screenSemantic?.resume();
+  } else screenSemantic?.stop();
 }
 // The subtitle band of a video. ScreenCaptureKit crops it before encoding, so
 // no full screenshot is decoded for every sample.
@@ -3752,12 +3737,8 @@ if (!windows)
     fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
     config = next;
   });
-const replyControl = () =>
-  Boolean(
-    supportsPilot &&
-    speechSource(config) &&
-    configuredSpeech(config).realtimeSpeech,
-  );
+// System/local speech output does not require an ASR engine or microphone.
+const replyControl = () => supportsPilot;
 function setTaskStatus(enabled) {
   if (!supportsPilot || typeof enabled !== "boolean")
     throw Error("Unavailable");
@@ -3800,7 +3781,6 @@ ipcMain.handle("replyAudio", (event, enabled) => {
   checkBarSender(event);
   if (!replyControl() || typeof enabled !== "boolean")
     throw Error("Unavailable");
-  if (callMode) callForcedSpeak = false;
   return setSpeakReplies(enabled, "reply-button");
 });
 let startupAccess = mac && process.argv.includes("--request-desktop-access");
@@ -4097,10 +4077,7 @@ async function setCall(next = {}) {
       speakerDirectory.reset();
       if (festive?.surface === "screen") clearFestive({ immediate: true });
       cameraCapture().setEnabled(false);
-      // A call is meant to be heard. Restore the previous choice on hang-up.
-      speakBeforeCall = config.speakReplies === true;
-      callForcedSpeak = !speakBeforeCall;
-      if (callForcedSpeak) setSpeakReplies(true, "call-mode");
+      // Opening a visual call does not opt into microphone capture or TTS.
       live?.pilot?.abortPreview?.();
       if (live?.pilot && !live.pilot.listening) {
         try {
@@ -4122,10 +4099,6 @@ async function setCall(next = {}) {
       cameraCapture().setEnabled(false);
       live?.pilot?.abortPreview?.();
       live?.pilot?.endCall?.();
-      if (callForcedSpeak) {
-        callForcedSpeak = false;
-        setSpeakReplies(speakBeforeCall === true, "call-mode");
-      }
       if (voice || dictation) stop();
       diagnose("call", { state: "ended", stage: "call" });
     }
@@ -4203,7 +4176,7 @@ async function setCall(next = {}) {
       // Pure calls never keep an idle desktop sampler/stream resident. An
       // explicitly enabled caption session owns its separate screen usage.
       if (!captions) visualLanes.stop("screen");
-    } else if (voice && live?.pilot?.listening) screenSemanticReader().start();
+    } else syncScreenObservation();
   }
   ui("call", callState());
   if (callMode) ui("gesture", gestureView());
@@ -4704,6 +4677,7 @@ function clearIdleTaskTimer() {
   idleTimer = null;
 }
 function stop(message = "", settings = false) {
+  voiceInputGeneration++;
   closeGame("stop-button");
   driver.endKeyboardWatch?.();
   duck.restore();
@@ -4755,6 +4729,37 @@ function stop(message = "", settings = false) {
   }
   status(message);
 }
+let voiceInputGeneration = 0;
+function stopVoiceInput() {
+  // Detach only this input subscription. Do not cancel the goal, renderer
+  // camera, typed request, speech output, system captions, game or recording.
+  voiceInputGeneration++;
+  const old = dictation;
+  dictation = null;
+  voice = false;
+  void Promise.resolve(old?.close()).catch(() => {});
+  cancelBargeIn();
+  duck.restore();
+  speechTurn.candidate = null;
+  voiceTurnGate.reset();
+  live?.pilot?.abortPreview?.();
+  live?.pilot?.clearSpeechFrame?.();
+  diagnose("voice-stop", {
+    stage: "voice",
+    state: "cancelled",
+    speakReplies: config.speakReplies === true,
+    voiceEnabled: false,
+    dictationActive: false,
+  });
+  ui("voiceInput", false);
+  syncScreenObservation();
+  if (callMode) ui("call", callState());
+  return false;
+}
+ipcMain.handle("voiceStop", (event) => {
+  checkBarSender(event);
+  return stopVoiceInput();
+});
 function interruptCurrentTurn(message) {
   // Abort the current work and queued output, but retain the ASR session,
   // microphone and the user's spoken-reply preference for the next turn.
@@ -5971,7 +5976,7 @@ function pilotEnvironment(prepare) {
       start: () => {
         if (desktopContext()) screenSemanticReader().start();
       },
-      stop: () => screenSemantic?.stop(),
+      stop: () => syncScreenObservation(),
       pause: () => screenSemantic?.pause(),
       resume: () => screenSemantic?.resume(),
     },
@@ -6588,6 +6593,7 @@ function connect(preparedKey) {
   if (suspended && client.pilot) client.pilot.restoreTask(suspended);
   suspended = null;
   live = client;
+  if (mac) syncScreenObservation();
   return client;
 }
 ipcMain.handle("settings", () => {
@@ -7338,6 +7344,9 @@ ipcMain.handle("voice", async (_, automatic = false) => {
   // An explicit voice start is a barge-in request. Allow it while the model
   // is thinking so the first spoken turn can interrupt the active task.
   if (cloud && (automatic || voice)) return;
+  const inputGeneration = ++voiceInputGeneration;
+  const currentRequest = () =>
+    requested === epoch && inputGeneration === voiceInputGeneration;
   if (
     !cloud &&
     (["studio", "ollama", "vercel", "custom"].includes(provider()) ||
@@ -7354,7 +7363,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       systemPreferences,
       automatic ? null : openMicrophone,
     );
-  if (requested !== epoch) return;
+  if (!currentRequest()) return;
   let client;
   try {
     client = await acquire(requested);
@@ -7363,7 +7372,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     if (provider() === "chatgpt") ui("reconnect");
     throw e;
   }
-  if (requested !== epoch || !client) return;
+  if (!currentRequest() || !client) return;
   if (cloud) {
     // Bind both route and credential to the exact model. Never fall back across hosts.
     const custom =
@@ -7437,12 +7446,12 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       reset: () => rawVad.reset?.(),
       close: () => rawVad.close(),
     };
-    if (requested !== epoch || client !== live || voice) {
+    if (!currentRequest() || client !== live || voice) {
       await vad.close();
       return;
     }
     if (!scoped()) await release();
-    if (requested !== epoch || client !== live || voice) {
+    if (!currentRequest() || client !== live || voice) {
       await vad.close();
       return;
     }
@@ -7451,6 +7460,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     let utteranceVisualEpoch;
     let utteranceGame;
     const currentVisualUtterance = () =>
+      inputGeneration === voiceInputGeneration &&
       (utteranceVisualEpoch === undefined ||
         utteranceVisualEpoch === callVisualEpoch) &&
       (utteranceGame === undefined ||
@@ -7917,16 +7927,38 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           state: "failed",
         });
         if (client === live) {
-          if (!journal?.current) newVoiceRow("");
-          stop(message);
+          stopVoiceInput();
+          ui("speechError", message);
         }
       },
     };
+    // Closing/reopening ASR invalidates its callbacks without revoking the
+    // model/output session or an already accepted goal.
+    for (const name of [
+      "begin",
+      "clear",
+      "status",
+      "abortSpeculate",
+      "speculate",
+      "level",
+      "caption",
+      "final",
+      "invalid",
+      "error",
+    ]) {
+      const callback = callbacks[name];
+      if (typeof callback === "function")
+        callbacks[name] = (...args) => {
+          if (inputGeneration !== voiceInputGeneration || client !== live)
+            return;
+          return callback(...args);
+        };
+    }
     if (local) {
       const recognizer = localSpeech.recognizer();
       try {
         await recognizer.ready;
-        if (requested !== epoch || client !== live || voice) {
+        if (!currentRequest() || client !== live || voice) {
           recognizer.close();
           await vad.close();
           return;
@@ -7943,7 +7975,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           stage: "recognizer",
           source: "sherpa",
         });
-        if (requested === epoch) throw error;
+        if (currentRequest()) throw error;
         return;
       }
     } else if (apple) {
@@ -7957,7 +7989,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         );
         recognizer = handle;
         const ready = await handle.speech.ready;
-        if (requested !== epoch || client !== live || voice) {
+        if (!currentRequest() || client !== live || voice) {
           handle.recycle();
           await vad.close();
           return;
@@ -7978,7 +8010,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         });
         recognizer?.close();
         await vad.close();
-        if (requested === epoch) throw error;
+        if (currentRequest()) throw error;
         return;
       }
     } else dictation = new Dictation(speechKey, vad, callbacks);
@@ -7998,7 +8030,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     );
     await client.voiceReady();
   }
-  if (requested !== epoch) return;
+  if (!currentRequest()) return;
   if (scoped()) {
     try {
       await activateScope(requested);
@@ -8007,7 +8039,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       throw error;
     }
   } else if (!cloud) await release();
-  if (requested !== epoch) return;
+  if (!currentRequest()) return;
   if (
     cloud &&
     client.pilot &&

@@ -63,6 +63,7 @@ contextBridge.exposeInMainWorld("anydive", {
         "windows:list",
         "windows:select",
         "voice",
+        "voiceStop",
         "save",
         "settings",
         "history",

@@ -350,7 +350,7 @@ function desktop(
         callMode = true; callAssist = assist; cameraOn = camera;
         voice = true;
         live.pilot.listening = true;
-        screenSemantic = { stop: () => onSemantic("stop"), start: () => onSemantic("start") };
+        screenSemantic = { stop: () => onSemantic("stop"), start: () => onSemantic("start"), resume() {} };
         visualLanes.stop = (lane) => onSemantic("stop:" + lane);
       },
       cameraPermission(promise) {
@@ -399,7 +399,9 @@ function desktop(
       recordDiagnostics(rows) { diagnostics = { enabled: true, record: (event, values) => rows.push({event, ...values}) }; },
       setReplies(enabled) { setSpeakReplies(enabled, "stop-button"); },
       setOthers(value) { allowOthers = value; },
-      close() { dictation?.close(); sceneWatch.stop(); clearIdleTaskTimer(); },
+      semanticActive: () => screenSemanticReader().active(),
+      setRealtime(value) { config.deepseekRealtime = value; },
+      close() { dictation?.close(); sceneWatch.stop(); screenSemantic?.stop(); clearIdleTaskTimer(); },
     };
   `,
     context,
@@ -456,6 +458,7 @@ function desktop(
       speakReplies: false,
     },
   );
+  t.after(() => harness.close());
   return {
     quitCount: () => quitCount,
     inkPreparations: () => inkPreparations,
@@ -477,6 +480,113 @@ function desktop(
     },
   };
 }
+
+test("closing ASR preserves a live goal, queued question, TTS and camera observation", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const callbacks = f.harness.callbacks();
+  f.harness.configureCallContext({ assist: false, camera: true });
+  const controller = new AbortController();
+  f.fake.pilot.run = controller;
+  f.harness.setBusy(true);
+  f.harness.setReplies(true);
+  f.harness.setSpeaking(true);
+  const question = f.harness
+    .question({ question: "选哪一个？", options: ["A", "B"] })
+    .catch(() => {});
+  t.after(() => f.harness.cancelQuestion());
+  const before = f.harness.state();
+  const call = f.harness.callSnapshot();
+  const old = f.harness.dictation();
+  await f.handlers.get("voiceStop")(f.harness.sender());
+  assert.equal(old.closed, true);
+  assert.equal(f.harness.state().voice, false);
+  assert.equal(f.harness.state().epoch, before.epoch);
+  assert.equal(f.harness.state().busy, true);
+  assert.equal(f.harness.state().live, true);
+  assert.equal(f.harness.speaking(), true);
+  assert.equal(controller.signal.aborted, false);
+  assert(f.harness.pendingQuestion());
+  assert.equal(
+    JSON.stringify(f.harness.callSnapshot()),
+    JSON.stringify({ ...call, voice: false }),
+  );
+  await callbacks.final("迟到的旧指令", {});
+  assert(
+    !f.calls.some(
+      (value) => Array.isArray(value) && value[1] === "迟到的旧指令",
+    ),
+  );
+  f.harness.cancelQuestion();
+  await question;
+});
+
+test("text input and TTS work without ASR configuration, and muted output stays text-only", async (t) => {
+  const f = desktop(t);
+  t.after(() => f.harness.close());
+  f.harness.setRealtime(false);
+  const heard = [];
+  f.harness.replySpeech(
+    (text) => heard.push(text),
+    (text) => heard.push(text),
+  );
+  assert.equal(
+    await f.handlers.get("replyAudio")(f.harness.sender(), false),
+    false,
+  );
+  f.harness.pushReply("不应该念出。");
+  f.harness.readReply("仍然是文字。");
+  assert.deepEqual(heard, []);
+  assert.equal(f.harness.state().voice, false);
+  assert.equal(f.harness.dictation(), undefined);
+  assert.equal(
+    await f.handlers.get("replyAudio")(f.harness.sender(), true),
+    true,
+  );
+  f.harness.newReply();
+  assert.equal(f.harness.pushReply("纯文字输入得到的语音回复。"), true);
+  f.harness.finishReply("纯文字输入得到的语音回复。");
+  await tick();
+  assert(heard.includes("纯文字输入得到的语音回复。"));
+  assert.equal(f.harness.state().voice, false);
+});
+
+test("opening a video call leaves TTS preference off and preserves text-only interaction", async (t) => {
+  const f = desktop(t);
+  t.after(() => f.harness.close());
+  await f.harness.changeCall({ active: true, camera: true });
+  assert.equal(f.harness.callSnapshot().active, true);
+  assert.equal(f.harness.callSnapshot().camera, true);
+  assert.equal(f.harness.state().voice, false);
+  assert.equal(f.harness.state().speakReplies, false);
+  assert(!f.ui.some((value) => value[1] === "speakReplies" && value[2]));
+});
+
+test("late microphone permission cannot reopen ASR after its input port is disabled", async (t) => {
+  const f = desktop(t);
+  const permission = Promise.withResolvers();
+  f.harness.cameraPermission(permission.promise);
+  const pending = f.voice();
+  await tick();
+  await f.handlers.get("voiceStop")(f.harness.sender());
+  permission.resolve(true);
+  assert.equal(await pending, undefined);
+  assert.equal(f.harness.state().voice, false);
+  assert.equal(f.harness.dictation(), null);
+});
+
+test("desktop perception admission depends on its own opt-in, not microphone or TTS state", async (t) => {
+  const f = desktop(t);
+  t.after(() => f.harness.close());
+  assert.equal(f.harness.state().voice, false);
+  f.harness.setReplies(false);
+  assert.equal(f.harness.semanticActive(), true);
+  await f.harness.changeCall({ active: true, camera: true, assist: false });
+  assert.equal(f.harness.semanticActive(), false);
+  await f.harness.changeCall({ assist: true });
+  assert.equal(f.harness.semanticActive(), true);
+  assert.equal(f.harness.state().voice, false);
+});
 
 test("starting voice prewarms ink without drawing or submitting a command", async (t) => {
   const f = desktop(t);
