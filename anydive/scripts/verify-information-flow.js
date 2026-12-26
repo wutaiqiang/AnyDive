@@ -136,6 +136,9 @@ async function verify() {
   await cdp("Page.navigate", { url });
   await waitForReady();
   await pause();
+  await run(
+    "document.getElementById('loop').checked=false; document.getElementById('topology-details').open=true;",
+  );
   assert.equal(
     await run("document.querySelectorAll('#scenario option').length"),
     8,
@@ -164,7 +167,183 @@ async function verify() {
       );
     }
     assert.equal(await run("document.getElementById('step').disabled"), true);
+    assert.equal(
+      await run("document.getElementById('case-scene').dataset.scenario"),
+      scene,
+    );
+    assert.ok(
+      await run("document.getElementById('case-art').children.length > 0"),
+      `${scene} has an actual scene, not just labels`,
+    );
   }
+  const choose = async (scene) => {
+    await run(
+      `document.getElementById('scenario').value=${JSON.stringify(scene)}; document.getElementById('scenario').dispatchEvent(new Event('change'));`,
+    );
+    await pause();
+  };
+  // Assert visible effects and deterministic scrubbing, not only stage labels.
+  await choose("click");
+  await seek(310);
+  const startCursor = await run(
+    "Number(document.getElementById('case-cursor').dataset.x)",
+  );
+  await seek(550);
+  assert.ok(
+    await run(
+      `Number(document.getElementById('case-cursor').dataset.x) < ${startCursor}-100`,
+    ),
+    "Cursor actually moves toward target",
+  );
+  await seek(710);
+  assert.equal(
+    await run("document.getElementById('case-scene').dataset.page"),
+    "target-article",
+  );
+  await click("case-miss");
+  await pause();
+  await seek(720);
+  assert.equal(
+    await run("document.getElementById('case-scene').dataset.page"),
+    "wrong-article",
+  );
+  await seek(880);
+  assert.equal(
+    await run("document.getElementById('case-scene').dataset.page"),
+    "target-article",
+  );
+  await click("case-interrupt");
+  await pause();
+  assert.equal(
+    await run("document.getElementById('scenario').value"),
+    "interrupt",
+  );
+  await seek(312);
+  assert.equal(
+    await run("document.getElementById('case-volume').dataset.volume"),
+    "0.22",
+  );
+  await seek(562);
+  assert.equal(
+    await run("document.getElementById('case-volume').dataset.volume"),
+    "0",
+  );
+  assert.match(
+    await run("document.getElementById('case-revision').textContent"),
+    /13/,
+  );
+  await choose("watch");
+  await seek(810);
+  const firstPose = await run(
+    "document.getElementById('case-scene').dataset.pose",
+  );
+  assert.equal(
+    await run("document.getElementById('case-scene').dataset.verdictCount"),
+    "1",
+  );
+  await click("case-round");
+  await pause();
+  await seek(810);
+  assert.notEqual(
+    await run("document.getElementById('case-scene').dataset.pose"),
+    firstPose,
+  );
+  assert.match(
+    await run("document.getElementById('case-input').textContent"),
+    /没有新的文字/,
+  );
+  assert.equal(
+    JSON.parse(await run("document.getElementById('case-packet').textContent"))
+      .input.newUserCommand,
+    false,
+  );
+  await choose("mark");
+  await seek(620);
+  const frozen = await run(
+    "document.getElementById('case-owner-avatar').getAttribute('transform')",
+  );
+  await seek(900);
+  assert.equal(
+    await run(
+      "document.getElementById('case-owner-avatar').getAttribute('transform')",
+    ),
+    frozen,
+  );
+  assert.equal(
+    await run("document.getElementById('case-scene').dataset.mark"),
+    "visible",
+  );
+  await seek(1000);
+  assert.equal(
+    await run("document.getElementById('case-scene').dataset.mark"),
+    "absent",
+  );
+  await choose("draw");
+  await seek(700);
+  const halfway = await run(
+    "Number(document.getElementById('case-scene').dataset.drawnStrokes)",
+  );
+  assert.ok(halfway > 0);
+  await seek(1000);
+  assert.ok(
+    await run(
+      `Number(document.getElementById('case-scene').dataset.drawnStrokes) > ${halfway}`,
+    ),
+  );
+  await run(
+    "window.scrollTo(0,document.querySelector('.case-player').offsetTop-90)",
+  );
+  const drawingShot = await cdp("Page.captureScreenshot", {
+    format: "png",
+    captureBeyondViewport: false,
+  });
+  fs.writeFileSync(
+    "/tmp/anydive-information-flow-drawing.png",
+    Buffer.from(drawingShot.data, "base64"),
+  );
+  await seek(700);
+  assert.equal(
+    await run(
+      "Number(document.getElementById('case-scene').dataset.drawnStrokes)",
+    ),
+    halfway,
+  );
+  await click("case-clear");
+  assert.equal(
+    await run("document.getElementById('case-scene').dataset.drawnStrokes"),
+    "0",
+  );
+  await choose("text");
+  await seek(1000);
+  assert.equal(
+    await run("document.getElementById('case-volume').dataset.volume"),
+    "0",
+  );
+  assert.match(
+    await run("document.getElementById('case-output').textContent"),
+    /示例新闻/,
+  );
+  await choose("translation");
+  await seek(400);
+  assert.equal(
+    await run(
+      "document.querySelectorAll('.case-request[data-state=独立运行]').length",
+    ),
+    2,
+  );
+  await seek(650);
+  assert.match(
+    await run("document.getElementById('case-translated-caption').textContent"),
+    /欢迎收看/,
+  );
+  await run(
+    "document.getElementById('case-seek').value=300; document.getElementById('case-seek').dispatchEvent(new Event('input'));",
+  );
+  assert.equal(
+    await run("document.getElementById('seek').value"),
+    "300",
+    "Both seek controls share one clock",
+  );
   await run(
     "document.getElementById('scenario').value='parallel'; document.getElementById('scenario').dispatchEvent(new Event('change'));",
   );
@@ -216,10 +395,16 @@ async function verify() {
   assert.ok(await run("Number(document.getElementById('seek').value)>0"));
   await pause();
   const pausedPosition = await run("document.getElementById('seek').value");
+  const pausedArt = await run("document.getElementById('case-art').innerHTML");
   await run("new Promise(resolve=>setTimeout(resolve,140))");
   assert.equal(
     await run("document.getElementById('seek').value"),
     pausedPosition,
+  );
+  assert.equal(
+    await run("document.getElementById('case-art').innerHTML"),
+    pausedArt,
+    "Pause also freezes the scene, not only the timeline",
   );
   await seek(997);
   await click("play");
@@ -229,6 +414,20 @@ async function verify() {
     await run("document.getElementById('play').textContent"),
     "重播",
   );
+  await run("document.getElementById('loop').checked=true");
+  await seek(998);
+  await click("play");
+  await run("new Promise(resolve=>setTimeout(resolve,200))");
+  assert.ok(
+    await run("Number(document.getElementById('seek').value)<100"),
+    "Loop restarts the shared case clock",
+  );
+  assert.equal(
+    await run("document.getElementById('play').textContent"),
+    "暂停",
+  );
+  await pause();
+  await run("document.getElementById('loop').checked=false");
   await run(
     "document.getElementById('speed').value='1.6'; document.getElementById('speed').dispatchEvent(new Event('change'));",
   );
@@ -264,6 +463,9 @@ async function verify() {
   );
   await pause();
   await seek(460);
+  await run(
+    "window.scrollTo(0,document.querySelector('.case-player').offsetTop-90)",
+  );
   const desktop = await cdp("Page.captureScreenshot", {
     format: "png",
     captureBeyondViewport: false,
@@ -322,14 +524,14 @@ async function verify() {
     const actual = new URL(request);
     assert.equal(actual.origin, permitted.origin, "No external requests");
     assert.ok(
-      ["index.html", "style.css", "flow.js", ""].includes(
+      ["index.html", "style.css", "flow.js", "case-player.js", ""].includes(
         actual.pathname.split("/").pop(),
       ),
       request,
     );
   }
   console.log(
-    `PASS: 8 scenarios, concurrency, playback, seek, node sources, tabs, desktop/mobile, reduced motion, network isolation (${new Set(requests).size} resources).`,
+    `PASS: 8 visual cases, cursor/click/recovery, duck/cancel, pose-driven rounds, frozen marker/TTL, stroke animation/clear, text-only/translation, shared clock, architecture, responsive layout, reduced motion, network isolation (${new Set(requests).size} resources).`,
   );
 }
 

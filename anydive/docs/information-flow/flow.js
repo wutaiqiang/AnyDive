@@ -1188,8 +1188,11 @@
   let selectedNode = null;
   let pinned = false;
   let activeEdges = [];
+  const casePlayer = window.AnyDiveCasePlayer.create();
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-  const duration = () => scenarios[activeScenario].steps.length * 1450;
+  const duration = () =>
+    scenarios[activeScenario].steps.length *
+    (activeScenario === "draw" ? 2400 : 1450);
   const stepIndex = () =>
     Math.min(
       scenarios[activeScenario].steps.length - 1,
@@ -1312,6 +1315,7 @@
       if (!pinned || !selectedNode) selectNode(current.focus);
     }
     renderTimeline();
+    casePlayer.render({ id: activeScenario, position, scenario, index });
     movePackets(position * duration());
     $("step").disabled = index === scenario.steps.length - 1;
   }
@@ -1349,7 +1353,13 @@
       );
     previousTime = time;
     renderStep();
-    if (position >= 1) setPlaying(false);
+    if (position >= 1 && $("loop").checked) {
+      position = 0;
+      lastStep = -1;
+      previousTime = time;
+      renderStep(true);
+      frameId = requestAnimationFrame(tick);
+    } else if (position >= 1) setPlaying(false);
     else frameId = requestAnimationFrame(tick);
   }
 
@@ -1361,6 +1371,7 @@
     selectedNode = null;
     pinned = false;
     const scenario = scenarios[id];
+    casePlayer.reset(id, scenario.tracks);
     $("scenario").value = id;
     $("scenario-title").textContent = scenario.title;
     $("scenario-note").textContent = scenario.note;
@@ -1396,6 +1407,35 @@
     setPlaying(false);
     position = Number($("seek").value) / 1000;
     renderStep();
+  });
+  $("case-seek").addEventListener("input", () => {
+    setPlaying(false);
+    position = Number($("case-seek").value) / 1000;
+    renderStep();
+  });
+  $("case-miss").addEventListener("click", () => {
+    casePlayer.toggleMiss();
+    position = 0;
+    lastStep = -1;
+    renderStep(true);
+    setPlaying(!reducedMotion.matches);
+  });
+  $("case-interrupt").addEventListener("click", () => {
+    resetScenario("interrupt", false);
+    position = 1 / scenarios.interrupt.steps.length;
+    renderStep(true);
+    setPlaying(!reducedMotion.matches);
+  });
+  $("case-round").addEventListener("click", () => {
+    casePlayer.nextRound();
+    position = 3 / scenarios.watch.steps.length;
+    renderStep(true);
+    setPlaying(!reducedMotion.matches);
+  });
+  $("case-clear").addEventListener("click", () => {
+    setPlaying(false);
+    casePlayer.clear();
+    renderStep(true);
   });
   $("speed").addEventListener("change", () => {
     speed = Number($("speed").value);

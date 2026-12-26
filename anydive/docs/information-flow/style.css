@@ -692,6 +692,359 @@ footer {
 [hidden] {
   display: none !important;
 }
+.toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: #0a1322f2;
+  padding: 12px 0;
+  border-bottom: 1px solid #243249;
+}
+.loop-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.loop-label input {
+  accent-color: var(--voice);
+}
+.case-player {
+  margin-bottom: 22px;
+  background: linear-gradient(135deg, #132032, #0f1928);
+}
+.case-header {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 17px;
+}
+.case-header h2 {
+  font-size: 21px;
+  scroll-margin-top: 140px;
+}
+.case-header .pill {
+  color: #d2bf9e;
+  background: #4d382122;
+  border-color: #6b543a;
+}
+.case-clock {
+  margin-left: auto;
+  font:
+    12px ui-monospace,
+    monospace;
+  color: #9cc4c6;
+}
+.case-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.9fr) minmax(280px, 1fr);
+  gap: 22px;
+  align-items: start;
+}
+.case-stage-column {
+  min-width: 0;
+}
+.case-stage {
+  position: relative;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid #3c5066;
+  background: #0c1727;
+}
+#case-scene {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.case-watermark {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  font:
+    9px ui-monospace,
+    monospace;
+  padding: 4px 7px;
+  border-radius: 4px;
+  background: #0b1e30c9;
+  color: #bdd0df;
+  pointer-events: none;
+}
+.case-dialogue {
+  margin-top: 13px;
+  background: #0b1422;
+  border: 1px solid #29394d;
+  border-radius: 10px;
+  padding: 12px 15px;
+}
+.case-chat-row {
+  display: grid;
+  grid-template-columns: 66px 1fr;
+  gap: 10px;
+  align-items: baseline;
+  min-height: 32px;
+}
+.case-chat-row + .case-chat-row {
+  margin-top: 7px;
+}
+.case-person {
+  font-size: 11px;
+  color: #acd0ec;
+  white-space: nowrap;
+}
+.case-person.assistant {
+  color: #9ae2c3;
+}
+.case-chat-row p {
+  font-size: 14px;
+  color: #dce8f3;
+  min-height: 24px;
+}
+.case-audio {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+  font-size: 11px;
+  color: #acc1d2;
+  flex-wrap: wrap;
+}
+.case-volume-track {
+  background: #23344a;
+  border-radius: 9px;
+  height: 7px;
+  width: 100px;
+  overflow: hidden;
+}
+#case-volume {
+  background: #64d7b4;
+  height: 100%;
+}
+#case-volume-number {
+  min-width: 30px;
+  font:
+    11px ui-monospace,
+    monospace;
+  color: #8de7c5;
+}
+.case-no-sound {
+  color: #849bb1;
+}
+.case-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 15px;
+  flex-wrap: wrap;
+}
+.case-actions button {
+  font-size: 12px;
+  padding: 6px 11px;
+}
+.case-actions button[aria-pressed="true"] {
+  color: #ffd6aa;
+  border-color: #ab723b;
+  background: #4b3325;
+}
+#case-outcome {
+  flex-basis: 100%;
+  color: #b4cdcf;
+  font-size: 12px;
+  min-height: 22px;
+  margin-top: 4px;
+}
+.case-runtime {
+  min-width: 0;
+}
+.case-state-heading {
+  display: flex;
+  gap: 10px;
+  align-items: start;
+  justify-content: space-between;
+}
+.case-state-heading h3 {
+  font-size: 17px;
+  color: #bce8db;
+}
+.case-state-heading .pill {
+  font:
+    10px ui-monospace,
+    monospace;
+}
+#case-state-note {
+  font-size: 12px;
+  color: #abbdd0;
+  margin: 9px 0 14px;
+  min-height: 60px;
+}
+.case-runtime h4 {
+  margin-top: 16px;
+}
+.case-request {
+  background: #0b1728;
+  border: 1px solid #27374d;
+  border-radius: 7px;
+  padding: 8px 10px;
+  margin-top: 7px;
+}
+.case-request-heading {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  gap: 8px;
+}
+.case-request-heading > span:last-child {
+  color: #8ea4bc;
+}
+.case-request-track {
+  margin-top: 6px;
+  background: #213149;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 3px;
+}
+.case-request-track > div {
+  height: 100%;
+  background: currentColor;
+}
+.case-request[data-state="独立运行"] {
+  border-color: #468a80;
+  box-shadow: 0 0 0 1px #30615822 inset;
+}
+.case-request[data-state="已取消"] {
+  border-color: #754653;
+  opacity: 0.8;
+}
+.case-request[data-state="已取消"] .case-request-track > div {
+  background: #d4788c;
+}
+.case-payload {
+  margin-top: 16px;
+  font-size: 11px;
+  color: #adc0d7;
+}
+.case-payload summary {
+  cursor: pointer;
+}
+.case-payload pre {
+  max-height: 235px;
+  overflow: auto;
+  font-size: 10px;
+  margin-bottom: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#case-events {
+  padding: 0;
+  list-style: none;
+  margin: 0;
+}
+#case-events li {
+  border-left: 2px solid #35465d;
+  padding: 5px 9px;
+  color: #899fb7;
+  font-size: 11px;
+}
+#case-events li.current {
+  color: #bbefda;
+  border-left-color: #63cfa9;
+  background: #31534822;
+}
+.case-progress-row {
+  display: flex;
+  gap: 18px;
+  align-items: center;
+  padding-top: 18px;
+  margin-top: 14px;
+  border-top: 1px solid #27394e;
+}
+.case-progress-row span {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: #9eb5c8;
+}
+#case-seek {
+  width: 100%;
+  accent-color: #5ce4c1;
+  cursor: pointer;
+}
+.case-disclaimer {
+  font-size: 11px;
+  color: #b9a181;
+  margin-top: 13px;
+}
+.topology-details {
+  border: 1px solid #283b51;
+  border-radius: 12px;
+  padding: 16px;
+}
+.topology-details > summary {
+  color: #9dbad4;
+  cursor: pointer;
+  font-size: 14px;
+}
+.topology-details[open] > summary {
+  margin-bottom: 20px;
+}
+@media (max-width: 1050px) {
+  .case-layout {
+    grid-template-columns: minmax(0, 1.7fr) minmax(240px, 1fr);
+    gap: 15px;
+  }
+}
+@media (max-width: 800px) {
+  .case-layout {
+    grid-template-columns: 1fr;
+  }
+  .case-runtime {
+    border-top: 1px solid #2e3c51;
+    padding-top: 17px;
+  }
+  #case-state-note {
+    min-height: 0;
+  }
+  #case-requests {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+  .case-request {
+    margin: 0;
+  }
+}
+@media (max-width: 700px) {
+  .case-header {
+    gap: 9px;
+  }
+  .case-clock {
+    margin-left: 0;
+  }
+  .case-chat-row {
+    grid-template-columns: 56px 1fr;
+  }
+  .case-chat-row p {
+    font-size: 12px;
+  }
+  .case-progress-row {
+    flex-wrap: wrap;
+    gap: 7px;
+  }
+  .case-watermark {
+    font-size: 7px;
+    right: 5px;
+    bottom: 5px;
+  }
+  .case-player {
+    padding: 13px;
+  }
+  .case-audio {
+    gap: 8px;
+  }
+  .topology-details {
+    padding: 10px;
+  }
+}
 @media (max-width: 1050px) {
   main {
     padding: 26px 20px;

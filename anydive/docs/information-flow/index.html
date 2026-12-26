@@ -7,6 +7,7 @@
     <title>AnyDive · 多路信息流</title>
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="./style.css" />
+    <script src="./case-player.js" defer></script>
     <script src="./flow.js" defer></script>
   </head>
   <body>
@@ -44,7 +45,7 @@
           aria-selected="true"
           aria-controls="current-view"
         >
-          当前实现 · 动态信息流
+          动态 Case · 看画面与结果
         </button>
         <button
           id="future-tab"
@@ -77,137 +78,232 @@
                 <option value="1.6">1.6×</option>
               </select></label
             >
+            <label class="loop-label"
+              ><input id="loop" type="checkbox" checked /> 循环演示</label
+            >
           </div>
         </div>
         <div class="scenario-summary">
           <strong id="scenario-title"></strong><span id="scenario-note"></span>
         </div>
-        <div class="diagram-card">
-          <div class="diagram-top">
-            <span><i class="live-dot"></i> 架构动画 · 非实时日志</span
-            ><span>点节点看输入 / 输出 / 约束 / 代码</span>
+        <section class="case-player panel" aria-labelledby="case-heading">
+          <div class="case-header">
+            <h2 id="case-heading">动态 Case</h2>
+            <span class="pill">合成画面 / 输入 · 非真机录像</span>
+            <span class="case-clock" id="case-clock">演示进度 0%</span>
           </div>
-          <div class="now-strip" aria-label="当前演示事件">
-            <span id="now-phase" class="pill"></span>
-            <div>
-              <strong id="now-title"></strong>
-              <p id="now-description"></p>
-            </div>
-          </div>
-          <div
-            class="diagram-scroll"
-            tabindex="0"
-            aria-label="多路信息流示意图，小屏可横向滚动"
-          >
-            <svg
-              id="flow"
-              viewBox="0 0 1440 850"
-              role="img"
-              aria-labelledby="flow-title flow-desc"
-            >
-              <title id="flow-title">AnyDive 当前实现的多路信息流</title>
-              <desc id="flow-desc">
-                五条独立的数据路径：主决策、显式观察、定位执行、系统音翻译、后台记忆。共享
-                HTTP 调度器只分配名额，不合并请求。Harness
-                状态同时约束所有路径。
-              </desc>
-              <defs>
-                <marker
-                  id="arrow"
-                  viewBox="0 0 10 10"
-                  refX="9"
-                  refY="5"
-                  markerWidth="5"
-                  markerHeight="5"
-                  orient="auto-start-reverse"
+          <div class="case-layout">
+            <div class="case-stage-column">
+              <div class="case-stage">
+                <svg
+                  id="case-scene"
+                  viewBox="0 0 960 560"
+                  role="img"
+                  aria-labelledby="case-scene-title case-scene-desc"
                 >
-                  <path d="M 0 0 L 10 5 L 0 10 z" fill="#526781" />
-                </marker>
-                <filter id="packet-glow">
-                  <feGaussianBlur stdDeviation="3" />
-                </filter>
-              </defs>
-              <g id="structure"></g>
-              <g id="edges"></g>
-              <g id="nodes"></g>
-              <g id="particles" aria-hidden="true"></g>
-            </svg>
+                  <title id="case-scene-title">模拟电脑操作 Case</title>
+                  <desc id="case-scene-desc">
+                    随统一播放进度变化的合成桌面或相机画面，不读取真实设备。
+                  </desc>
+                  <g id="case-art"></g>
+                </svg>
+                <span class="case-watermark">SYNTHETIC CASE · 无设备接入</span>
+              </div>
+              <div class="case-dialogue">
+                <div class="case-chat-row">
+                  <span class="case-person">用户输入</span>
+                  <p id="case-input"></p>
+                </div>
+                <div class="case-chat-row">
+                  <span class="case-person assistant">助手输出</span>
+                  <p id="case-output"></p>
+                </div>
+              </div>
+              <div class="case-audio">
+                <span id="case-audio-label">TTS 音量（模拟）</span>
+                <div class="case-volume-track">
+                  <div id="case-volume"></div>
+                </div>
+                <strong id="case-volume-number">0%</strong>
+                <span class="case-no-sound">仅可视化，不播放声音</span>
+              </div>
+              <div class="case-actions">
+                <button id="case-miss" type="button" aria-pressed="false">
+                  注入一次偏点（模拟）
+                </button>
+                <button id="case-interrupt" type="button">试试主人插话</button>
+                <button id="case-round" type="button" hidden>
+                  下一局：只改变画面
+                </button>
+                <button id="case-clear" type="button" hidden>
+                  清除画面（模拟）
+                </button>
+                <span id="case-outcome"></span>
+              </div>
+            </div>
+            <aside class="case-runtime" aria-label="案例的独立请求和事件">
+              <div class="case-state-heading">
+                <h3 id="case-state-title">等待输入</h3>
+                <span id="case-revision" class="pill">revision 12</span>
+              </div>
+              <p id="case-state-note"></p>
+              <h4>
+                各路任务 / 请求 <small>独立生命周期；TTS 不一定是 HTTP</small>
+              </h4>
+              <div id="case-requests"></div>
+              <details class="case-payload">
+                <summary>查看这一刻的消息（合成）</summary>
+                <pre id="case-packet"></pre>
+              </details>
+              <h4>事件顺序 <small>不是实测时间</small></h4>
+              <ol id="case-events"></ol>
+            </aside>
           </div>
-          <div class="legend">
-            <span class="voice">● 指令 / 回复</span
-            ><span class="vision">● 画面观察</span
-            ><span class="action">● 动作 / 校验</span
-            ><span class="translate">● 翻译</span
-            ><span class="memory">● 记忆</span
-            ><span class="interrupt">● 取消 / 修订</span
-            ><span>虚线＝上下文 / 条件路径</span>
-          </div>
-          <div class="transport">
-            <span id="step-count">步骤 1</span
+          <div class="case-progress-row">
+            <span id="case-progress-caption"
+              >可拖动进度，看同一时刻各路状态</span
             ><input
-              id="seek"
+              id="case-seek"
               type="range"
               min="0"
               max="1000"
               value="0"
-              aria-label="调度演示进度"
-            /><span class="time-note">动画时间 ≠ 实测耗时</span>
+              aria-label="动态案例进度"
+            />
           </div>
-        </div>
-
-        <div class="below-grid">
-          <section class="panel event-panel" aria-labelledby="event-heading">
-            <div class="section-heading">
-              <h2 id="event-heading">此刻发生什么</h2>
-              <span id="event-phase" class="pill"></span>
+          <p class="case-disclaimer">
+            画面、输入、回复、坐标和请求均为预设合成示例；不调用后端、不操作电脑，不代表真实准确率或延迟。上方可切换
+            8 个 Case。
+          </p>
+        </section>
+        <details id="topology-details" class="topology-details">
+          <summary>展开架构连线、节点代码与实现边界</summary>
+          <div class="diagram-card">
+            <div class="diagram-top">
+              <span><i class="live-dot"></i> 架构动画 · 非实时日志</span
+              ><span>点节点看输入 / 输出 / 约束 / 代码</span>
             </div>
-            <h3 id="event-title"></h3>
-            <p id="event-detail"></p>
-            <div id="channel-state" class="channel-state"></div>
-            <h4>请求泳道 <small>独立生命周期 · 合成示例</small></h4>
-            <div id="timeline" aria-label="独立请求时间线"></div>
-            <div id="scenario-boundary" class="boundary"></div>
-          </section>
-          <section class="panel detail-panel" aria-labelledby="detail-title">
-            <div class="section-heading">
-              <h2>节点透视</h2>
-              <span id="detail-badge" class="pill"></span>
+            <div class="now-strip" aria-label="当前演示事件">
+              <span id="now-phase" class="pill"></span>
+              <div>
+                <strong id="now-title"></strong>
+                <p id="now-description"></p>
+              </div>
             </div>
-            <h3 id="detail-title"></h3>
-            <p id="detail-description"></p>
-            <dl id="detail-fields"></dl>
-            <h4>代码依据 <small>此快照中的实际文件</small></h4>
-            <div id="detail-sources" class="source-list"></div>
-          </section>
-        </div>
-
-        <section
-          class="panel requests-panel"
-          aria-labelledby="requests-heading"
-        >
-          <div class="section-heading">
-            <h2 id="requests-heading">发给模型的是什么？</h2>
-            <span>以下为简化结构，不含真实请求、Key 或图片</span>
+            <div
+              class="diagram-scroll"
+              tabindex="0"
+              aria-label="多路信息流示意图，小屏可横向滚动"
+            >
+              <svg
+                id="flow"
+                viewBox="0 0 1440 850"
+                role="img"
+                aria-labelledby="flow-title flow-desc"
+              >
+                <title id="flow-title">AnyDive 当前实现的多路信息流</title>
+                <desc id="flow-desc">
+                  五条独立的数据路径：主决策、显式观察、定位执行、系统音翻译、后台记忆。共享
+                  HTTP 调度器只分配名额，不合并请求。Harness
+                  状态同时约束所有路径。
+                </desc>
+                <defs>
+                  <marker
+                    id="arrow"
+                    viewBox="0 0 10 10"
+                    refX="9"
+                    refY="5"
+                    markerWidth="5"
+                    markerHeight="5"
+                    orient="auto-start-reverse"
+                  >
+                    <path d="M 0 0 L 10 5 L 0 10 z" fill="#526781" />
+                  </marker>
+                  <filter id="packet-glow">
+                    <feGaussianBlur stdDeviation="3" />
+                  </filter>
+                </defs>
+                <g id="structure"></g>
+                <g id="edges"></g>
+                <g id="nodes"></g>
+                <g id="particles" aria-hidden="true"></g>
+              </svg>
+            </div>
+            <div class="legend">
+              <span class="voice">● 指令 / 回复</span
+              ><span class="vision">● 画面观察</span
+              ><span class="action">● 动作 / 校验</span
+              ><span class="translate">● 翻译</span
+              ><span class="memory">● 记忆</span
+              ><span class="interrupt">● 取消 / 修订</span
+              ><span>虚线＝上下文 / 条件路径</span>
+            </div>
+            <div class="transport">
+              <span id="step-count">步骤 1</span
+              ><input
+                id="seek"
+                type="range"
+                min="0"
+                max="1000"
+                value="0"
+                aria-label="调度演示进度"
+              /><span class="time-note">动画时间 ≠ 实测耗时</span>
+            </div>
           </div>
-          <div class="request-grid">
-            <article>
-              <span class="pill voice">P1 · 主决策</span>
-              <h3>一次 Pilot 请求</h3>
-              <pre><code>{
+
+          <div class="below-grid">
+            <section class="panel event-panel" aria-labelledby="event-heading">
+              <div class="section-heading">
+                <h2 id="event-heading">此刻发生什么</h2>
+                <span id="event-phase" class="pill"></span>
+              </div>
+              <h3 id="event-title"></h3>
+              <p id="event-detail"></p>
+              <div id="channel-state" class="channel-state"></div>
+              <h4>请求泳道 <small>独立生命周期 · 合成示例</small></h4>
+              <div id="timeline" aria-label="独立请求时间线"></div>
+              <div id="scenario-boundary" class="boundary"></div>
+            </section>
+            <section class="panel detail-panel" aria-labelledby="detail-title">
+              <div class="section-heading">
+                <h2>节点透视</h2>
+                <span id="detail-badge" class="pill"></span>
+              </div>
+              <h3 id="detail-title"></h3>
+              <p id="detail-description"></p>
+              <dl id="detail-fields"></dl>
+              <h4>代码依据 <small>此快照中的实际文件</small></h4>
+              <div id="detail-sources" class="source-list"></div>
+            </section>
+          </div>
+
+          <section
+            class="panel requests-panel"
+            aria-labelledby="requests-heading"
+          >
+            <div class="section-heading">
+              <h2 id="requests-heading">发给模型的是什么？</h2>
+              <span>以下为简化结构，不含真实请求、Key 或图片</span>
+            </div>
+            <div class="request-grid">
+              <article>
+                <span class="pill voice">P1 · 主决策</span>
+                <h3>一次 Pilot 请求</h3>
+                <pre><code>{
   instruction: "打开这条新闻",
   goal: { scope: "desktop", revision: 12 },
   context: ["相关对话", "操作回执"],
   images: ["当前相关屏幕帧"],
   tools: ["允许的动作", "visual_hint", "ask_user"]
 }</code></pre>
-              <p>
-                只组装本轮需要的信息；不是强制等麦克风、系统音、相机、桌面都就绪。
-              </p>
-            </article>
-            <article>
-              <span class="pill vision">P2 · 显式观察</span>
-              <h3>另一条独立请求</h3>
-              <pre><code>{
+                <p>
+                  只组装本轮需要的信息；不是强制等麦克风、系统音、相机、桌面都就绪。
+                </p>
+              </article>
+              <article>
+                <span class="pill vision">P2 · 显式观察</span>
+                <h3>另一条独立请求</h3>
+                <pre><code>{
   objective: "担任石头剪刀布裁判",
   frame: "新鲜相机采样帧",
   output: {
@@ -216,59 +312,60 @@
     message: "一句短结论"
   }
 }</code></pre>
-              <p>
-                没有桌面工具权限。旧帧被替换；不因每一帧到达就重启正在运行的请求。
-              </p>
-            </article>
-            <article>
-              <span class="pill memory">P3 · 后台</span>
-              <h3>记忆不挡前台</h3>
-              <pre><code>{
+                <p>
+                  没有桌面工具权限。旧帧被替换；不因每一帧到达就重启正在运行的请求。
+                </p>
+              </article>
+              <article>
+                <span class="pill memory">P3 · 后台</span>
+                <h3>记忆不挡前台</h3>
+                <pre><code>{
   input: "有界对话与引用",
   job: "summary / reference maintenance",
   when: "空闲且允许",
   onForeground: "取消后台工作",
   result: "合并前检查 Goal / 版本"
 }</code></pre>
-              <p>没有强制的「压缩 LLM → 决策 LLM → 定位 LLM」串行前置链。</p>
-            </article>
-          </div>
-          <p class="scheduler-note">
-            上述 P1 / P2 / P3 指 HTTP 请求调度优先级，不等同于事件总线的 lane
-            标签。HTTP 调度默认容量 12、前台预留 2、等待上限 32，按 URL origin
-            管理资源；它分配名额，不拼接请求内容。
-          </p>
-        </section>
+                <p>没有强制的「压缩 LLM → 决策 LLM → 定位 LLM」串行前置链。</p>
+              </article>
+            </div>
+            <p class="scheduler-note">
+              上述 P1 / P2 / P3 指 HTTP 请求调度优先级，不等同于事件总线的 lane
+              标签。HTTP 调度默认容量 12、前台预留 2、等待上限 32，按 URL origin
+              管理资源；它分配名额，不拼接请求内容。
+            </p>
+          </section>
 
-        <section class="facts-grid" aria-label="重要实现边界">
-          <article>
-            <h3>采集持续，理解并非持续</h3>
-            <p>
-              相机采样与预览独立；普通后端看到的是选中的图片请求，不是视频会话。
-            </p>
-          </article>
-          <article>
-            <h3>多路定位是可配置的</h3>
-            <p>
-              默认 refine
-              是单个局部细化请求。多裁剪并发需要开启对应配置，并非每次点击都有九路。
-            </p>
-          </article>
-          <article>
-            <h3>“眼”还不是完整纠错器</h3>
-            <p>
-              ScreenSemantic 在前台语音 /
-              任务阶段会暂停；只有特定导航路径能并行复核，不覆盖所有动作。
-            </p>
-          </article>
-          <article>
-            <h3>Harness 不是一个 LLM</h3>
-            <p>
-              它维护
-              Goal、scope、revision、权限、取消和副作用。代码仍有直接回调路径，不是所有组件都已完全总线化。
-            </p>
-          </article>
-        </section>
+          <section class="facts-grid" aria-label="重要实现边界">
+            <article>
+              <h3>采集持续，理解并非持续</h3>
+              <p>
+                相机采样与预览独立；普通后端看到的是选中的图片请求，不是视频会话。
+              </p>
+            </article>
+            <article>
+              <h3>多路定位是可配置的</h3>
+              <p>
+                默认 refine
+                是单个局部细化请求。多裁剪并发需要开启对应配置，并非每次点击都有九路。
+              </p>
+            </article>
+            <article>
+              <h3>“眼”还不是完整纠错器</h3>
+              <p>
+                ScreenSemantic 在前台语音 /
+                任务阶段会暂停；只有特定导航路径能并行复核，不覆盖所有动作。
+              </p>
+            </article>
+            <article>
+              <h3>Harness 不是一个 LLM</h3>
+              <p>
+                它维护
+                Goal、scope、revision、权限、取消和副作用。代码仍有直接回调路径，不是所有组件都已完全总线化。
+              </p>
+            </article>
+          </section>
+        </details>
       </section>
 
       <section

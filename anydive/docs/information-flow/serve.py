@@ -16,6 +16,7 @@ FILES = {
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/flow.js": ("flow.js", "text/javascript; charset=utf-8"),
+    "/case-player.js": ("case-player.js", "text/javascript; charset=utf-8"),
 }
 
 
