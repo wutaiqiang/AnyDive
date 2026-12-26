@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>AnyDive · 真实日志复盘</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./review.css" />
+    <script defer src="./review.js"></script>
+  </head>
+  <body>
+    <header>
+      <p class="eyebrow">ANYDIVE / PRIVATE EVIDENCE</p>
+      <h1>看当时的请求，不看理想化演示</h1>
+      <p id="status" role="status">正在读取本机私有日志副本…</p>
+      <p class="notice">
+        这是历史构建的脱敏、截断诊断，不是完整 HTTP
+        报文。媒体正文已省略；取消不等于故障；工具返回不等于动作成功。持有本页链接即可查看，请勿转发。
+      </p>
+      <details>
+        <summary>来源、版本与证据边界</summary>
+        <div id="sources"></div>
+      </details>
+    </header>
+    <main>
+      <nav id="cases" aria-label="真实案例"></nav>
+      <section id="case" aria-labelledby="case-title">
+        <h2 id="case-title"></h2>
+        <p id="case-summary"></p>
+        <div id="findings"></div>
+        <h3>模型请求轨道 <small>每条均独立 POST，可点开原文</small></h3>
+        <div id="tracks"></div>
+        <div class="toolbar">
+          <button id="prev" type="button">上一请求</button>
+          <button id="next" type="button">下一请求</button>
+          <label
+            >直接选择
+            <select id="requests"></select
+          ></label>
+        </div>
+        <h3 id="request-title"></h3>
+        <p id="request-meta"></p>
+        <p id="warnings" class="notice"></p>
+        <div class="columns">
+          <article>
+            <h3>输入 · 留存的请求</h3>
+            <div id="input"></div>
+          </article>
+          <article>
+            <h3>输出 · 模型返回</h3>
+            <div id="output"></div>
+          </article>
+        </div>
+        <details>
+          <summary>该请求与响应的原始诊断 JSON（包含截断 / 省略标记）</summary>
+          <pre id="raw"></pre>
+        </details>
+        <h3>
+          Harness 记录
+          <small>按 session + interactionId 关联；不把时间接近当因果</small>
+        </h3>
+        <div class="toolbar">
+          <label
+            >筛选事件
+            <input
+              id="event-filter"
+              type="search"
+              placeholder="例如 planner / effect / voice-final"
+          /></label>
+        </div>
+        <div id="events"></div>
+        <details>
+          <summary>独立截图缩略图（旁证，不是模型请求原图）</summary>
+          <p>
+            按本案例明确列出的 frame
+            编号展示。编号可能复用；不凭编号或时间邻近断言属于某次 POST。
+          </p>
+          <div id="frames"></div>
+        </details>
+      </section>
+    </main>
+  </body>
+</html>

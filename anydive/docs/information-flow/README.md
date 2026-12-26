@@ -28,7 +28,7 @@
 python3 docs/information-flow/serve.py --port 8951
 ```
 
-服务只监听 loopback，且只允许读取四个网页文件；不会公开仓库、日志或目录列表。
+默认服务只监听 loopback，且只允许读取解释页的五个网页文件；不会公开仓库、日志或目录列表。
 现有 8921 看板的 subapp proxy 可挂载该服务。挂载时合并本机
 `~/.mopd_dashboard/subapps.json` 的 `apps`，不得覆盖其他子应用；
 入口使用带尾斜杠的 `/anydive-flow/`，以支持相对资源与端口转发前缀。
@@ -49,3 +49,79 @@ node scripts/verify-information-flow.js
 同时验证鼠标位移与点击结果、模拟偏点修正、duck / cancel、纯画面换局、
 圈注快照固定与消退、逐笔绘图 / 清除、纯文字与翻译、双进度条一致和循环播放。
 该测试**不证明 Mac 真机动作、语音准确率或延迟**。
+
+## 私有真实日志复盘（与合成 Case 分开）
+
+`review.html / review.js / review.css` 是通用只读查看器，**不含真实测试数据**。
+默认不启用，公共解释页没有私有数据入口。可选挂载须同时提供仓库外、权限
+`0600` 的 JSON 数据和高熵访问密钥文件：
+
+```sh
+python3 docs/information-flow/build-review.py \
+  --manifest /private/review-manifest.json --output /private/review.json
+python3 docs/information-flow/serve.py --port 8951 \
+  --review-data /private/review.json --review-key-file /private/review.key
+```
+
+密钥文件需包含 `secrets.token_hex(32)` 生成的 64 位十六进制随机串。
+查看路径为 `/review/<密钥>/`，数据与资源同样受该路径保护。8921 子应用代理挂载后
+路径是 `/anydive-flow/review/<密钥>/`。**持有链接即可读取，不是用户账号认证**；
+只在 loopback / 受控端口转发使用，不公开转发 8921。不要把密钥、链接、私有正文、
+manifest、数据或截图提交到 Git，也不要写进公共解释页。子服务不记录请求 URL，
+响应使用 `no-store / no-referrer / noindex`；上游代理和浏览器历史仍可能留下访问链接，
+应按敏感信息处理。删除密钥或停止该子服务即可撤销；换密钥需重启子服务加载。
+
+manifest 结构（下列仅为字段示意，不是历史日志）：
+
+```json
+{
+  "description": "历史构建及复盘范围",
+  "boundary": "证据缺口与关联规则",
+  "reports": [
+    {
+      "id": "report-a",
+      "path": "/private/report.json",
+      "provenance": {
+        "repository": "private repo",
+        "commit": "commit",
+        "blob": "blob",
+        "path": "report path"
+      }
+    }
+  ],
+  "cases": [
+    {
+      "id": "case-a",
+      "title": "案例标题",
+      "summary": "摘要",
+      "session": "exact-session",
+      "traceIds": [1],
+      "focusTrace": 1,
+      "interactionIds": [2],
+      "frameIds": [],
+      "facts": [],
+      "hypotheses": [],
+      "gaps": []
+    }
+  ]
+}
+```
+
+- 精确按 `session + traceId` 配对 POST 与结束记录；不补写缺失响应，取消单独展示。
+- Harness 记录按 `session + interactionId` 归组，可用 `recordSequences` 显式补充
+  不带 interaction 的 renderer 回执；不凭时间邻近伪造请求级因果。
+- 重复快照按完整记录去重，保留每条记录的来源报告；冲突请求拒绝自动选一个。
+- 展示 system / user / 工具定义、模型参数、原始响应、工具参数、时间轨道与执行事件；
+  分开“已证实 / 待验证 / 缺口”。分析不是日志原文。
+- 截断只说明诊断副本不完整，不能据此断言实际 POST 丢了上下文；媒体省略不可还原。
+  独立截图缩略图仅作旁证，frame 编号可复用，不冒充模型实际收到的图片。
+- 所有日志与分析用 `textContent`，不执行 HTML / Markdown / 日志内指令。
+
+验证（只用合成单测；浏览器查看自己的授权数据）：
+
+```sh
+python3 scripts/test-information-flow-review.py
+ANYDIVE_LAYOUT_BROWSER=/path/to/chromium \
+ANYDIVE_REVIEW_URL='http://127.0.0.1:8951/review/<密钥>/' \
+node scripts/verify-information-flow-review.js
+```

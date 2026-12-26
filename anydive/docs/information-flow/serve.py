@@ -6,6 +6,8 @@ restart. This is not the 8921 dashboard backend and cannot access its APIs.
 """
 
 import argparse
+import hmac
+import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -18,9 +20,30 @@ FILES = {
     "/flow.js": ("flow.js", "text/javascript; charset=utf-8"),
     "/case-player.js": ("case-player.js", "text/javascript; charset=utf-8"),
 }
+REVIEW_FILES = {
+    "": ("review.html", "text/html; charset=utf-8"),
+    "review.css": ("review.css", "text/css; charset=utf-8"),
+    "review.js": ("review.js", "text/javascript; charset=utf-8"),
+}
+
+
+def private_file(value):
+    path = Path(value).resolve(strict=True)
+    if path.is_relative_to(ROOT.parents[2]):
+        raise ValueError("Private review data/keys must be outside the repository")
+    if not path.is_file() or path.stat().st_mode & 0o077:
+        raise ValueError("Private review files must have mode 0600 or stricter")
+    return path
 
 
 class Handler(BaseHTTPRequestHandler):
+    # A capability grants access to private conversations. Never log its URL.
+    def log_request(self, code="-", size="-"):
+        self.log_message("%s %s %s", self.command, code, size)
+
+    def log_error(self, format, *args):
+        self.log_message("request failed")
+
     def do_GET(self):
         self.serve()
 
@@ -29,22 +52,42 @@ class Handler(BaseHTTPRequestHandler):
 
     def serve(self, head=False):
         path = urlsplit(self.path).path
-        if path not in FILES:
+        private = path.startswith("/review/")
+        if private:
+            parts = path.split("/")
+            token = getattr(self.server, "review_token", "")
+            if (len(parts) != 4 or not token or
+                    not hmac.compare_digest(parts[2].encode(), token.encode())):
+                self.send_error(404)
+                return
+            if parts[3] == "data.json":
+                content_type = "application/json; charset=utf-8"
+                body = self.server.review_data
+            elif parts[3] in REVIEW_FILES:
+                filename, content_type = REVIEW_FILES[parts[3]]
+                body = (ROOT / filename).read_bytes()
+            else:
+                self.send_error(404)
+                return
+        elif path in FILES:
+            filename, content_type = FILES[path]
+            body = (ROOT / filename).read_bytes()
+        else:
             self.send_error(404)
             return
-        filename, content_type = FILES[path]
-        body = (ROOT / filename).read_bytes()
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Robots-Tag", "noindex, nofollow, noarchive")
         self.send_header(
             "Content-Security-Policy",
             "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-            "img-src data:; connect-src 'none'; media-src 'none'; object-src 'none'; "
-            "base-uri 'none'; form-action 'none'",
+            "img-src data:; media-src 'none'; object-src 'none'; "
+            "base-uri 'none'; form-action 'none'; "
+            + ("connect-src 'self'" if private else "connect-src 'none'"),
         )
         self.end_headers()
         if not head:
@@ -54,7 +97,18 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8951)
+    parser.add_argument("--review-data", help="Optional private bundle, outside Git, mode 0600")
+    parser.add_argument("--review-key-file", help="Optional file containing a 64-hex capability")
     args = parser.parse_args()
+    if bool(args.review_data) != bool(args.review_key_file):
+        parser.error("--review-data and --review-key-file must be provided together")
+    data, token = None, ""
+    if args.review_data:
+        data = private_file(args.review_data).read_bytes()
+        token = private_file(args.review_key_file).read_text().strip()
+        if not re.fullmatch(r"[a-f0-9]{64}", token):
+            parser.error("Review capability must be 32 random bytes encoded as lowercase hex")
     with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
+        server.review_data, server.review_token = data, token
         print(f"AnyDive information flow: http://127.0.0.1:{args.port}/", flush=True)
         server.serve_forever()

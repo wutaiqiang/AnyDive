@@ -1,0 +1,222 @@
+// Browser checks for the private evidence viewer, not Mac/client acceptance.
+// No media devices, model calls, credentials or Electron runtime are used.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+const { spawn } = require("node:child_process");
+
+const executable = process.env.ANYDIVE_LAYOUT_BROWSER;
+if (!executable) throw Error("Set ANYDIVE_LAYOUT_BROWSER to a local Chromium.");
+const url = process.env.ANYDIVE_REVIEW_URL;
+if (!url)
+  throw Error("Set ANYDIVE_REVIEW_URL to an authorized local review URL.");
+const directory = fs.mkdtempSync(
+  path.join(os.tmpdir(), "anydive-review-browser-"),
+);
+const child = spawn(
+  executable,
+  [
+    "--headless",
+    "--no-sandbox",
+    "--disable-gpu",
+    "--disable-background-networking",
+    "--no-first-run",
+    "--remote-debugging-pipe",
+    `--user-data-dir=${directory}`,
+  ],
+  { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] },
+);
+let sequence = 0;
+let buffer = "";
+const pending = new Map();
+const errors = [];
+const requests = [];
+const send = (method, params = {}, sessionId) =>
+  new Promise((resolve, reject) => {
+    const id = ++sequence;
+    pending.set(id, { resolve, reject });
+    child.stdio[3].write(
+      JSON.stringify({ id, method, params, sessionId }) + "\0",
+    );
+  });
+child.stdio[4].setEncoding("utf8");
+child.stdio[4].on("data", (chunk) => {
+  buffer += chunk;
+  let end;
+  while ((end = buffer.indexOf("\0")) !== -1) {
+    const message = JSON.parse(buffer.slice(0, end));
+    buffer = buffer.slice(end + 1);
+    if (message.method === "Runtime.exceptionThrown")
+      errors.push(message.params.exceptionDetails);
+    if (message.method === "Network.requestWillBeSent")
+      requests.push(message.params.request.url);
+    if (message.method === "Network.loadingFailed") errors.push(message.params);
+    if (
+      message.method === "Network.responseReceived" &&
+      message.params.response.status >= 400
+    )
+      errors.push(message.params.response);
+    const request = pending.get(message.id);
+    if (!request) continue;
+    pending.delete(message.id);
+    if (message.error) request.reject(Error(message.error.message));
+    else request.resolve(message.result);
+  }
+});
+const fail = (error) => {
+  for (const request of pending.values()) request.reject(error);
+  pending.clear();
+};
+child.stderr.on("data", () => {});
+child.once("error", fail);
+child.once("exit", (code) => fail(Error(`Chromium exited: ${code}`)));
+const deadline = setTimeout(() => {
+  fail(Error("Private review verification timed out"));
+  child.kill("SIGKILL");
+}, 65000);
+
+async function verify() {
+  const { targetId } = await send("Target.createTarget", {
+    url: "about:blank",
+  });
+  const { sessionId } = await send("Target.attachToTarget", {
+    targetId,
+    flatten: true,
+  });
+  const cdp = (method, params) => send(method, params, sessionId);
+  const run = async (expression) => {
+    const result = await cdp("Runtime.evaluate", {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    if (result.exceptionDetails) throw Error(result.exceptionDetails.text);
+    return result.result.value;
+  };
+  await cdp("Page.enable");
+  await cdp("Runtime.enable");
+  await cdp("Network.enable");
+  await cdp("Page.navigate", { url });
+  let ready = false;
+  for (let i = 0; i < 100; i++) {
+    try {
+      ready = await run(
+        "document.documentElement.dataset.reviewReady === 'true'",
+      );
+    } catch {}
+    if (ready) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.ok(ready, "private page ready");
+  const expected = await run("fetch('./data.json').then(r => r.json())");
+  assert.equal(
+    await run("document.querySelectorAll('#cases button').length"),
+    expected.cases.length,
+  );
+  for (let i = 0; i < expected.cases.length; i++) {
+    await run(`document.querySelectorAll('#cases button')[${i}].click()`);
+    const item = expected.cases[i];
+    assert.equal(
+      await run("document.getElementById('case-title').textContent"),
+      item.title,
+    );
+    assert.equal(
+      await run("document.querySelectorAll('.bar').length"),
+      item.requests.length,
+    );
+    for (let j = 0; j < item.requests.length; j++) {
+      await run(`document.querySelectorAll('.bar')[${j}].click()`);
+      const actual = await run(
+        "JSON.parse(document.getElementById('raw').textContent)",
+      );
+      assert.deepEqual(
+        actual,
+        item.requests[j],
+        "raw request/response must match stored evidence exactly",
+      );
+      assert.equal(
+        await run(
+          "document.querySelectorAll('.bar[aria-pressed=true]').length",
+        ),
+        1,
+      );
+    }
+    await run(
+      "document.getElementById('event-filter').value='THIS_EVENT_DOES_NOT_EXIST'; document.getElementById('event-filter').dispatchEvent(new Event('input'))",
+    );
+    assert.equal(
+      await run("document.querySelectorAll('#events details').length"),
+      0,
+    );
+    await run(
+      "document.getElementById('event-filter').value=''; document.getElementById('event-filter').dispatchEvent(new Event('input'))",
+    );
+    assert.equal(
+      await run("document.querySelectorAll('#events details').length"),
+      item.events.length,
+    );
+  }
+  for (const width of [375, 768, 1440]) {
+    await cdp("Emulation.setDeviceMetricsOverride", {
+      width,
+      height: 1000,
+      deviceScaleFactor: 1,
+      mobile: width < 500,
+    });
+    assert.ok(
+      await run("document.documentElement.scrollWidth <= innerWidth + 1"),
+      `responsive ${width}`,
+    );
+  }
+  assert.equal(
+    await run("window.reviewInjected === true"),
+    false,
+    "untrusted log text must not execute",
+  );
+  assert.equal(
+    await run(
+      "document.querySelectorAll('#input script,#output script,#sources script,#findings script').length",
+    ),
+    0,
+  );
+  assert.equal(errors.length, 0, "no browser/network errors");
+  for (const request of requests) {
+    if (request.startsWith("data:")) continue;
+    const actual = new URL(request),
+      allowed = new URL(url);
+    assert.equal(actual.origin, allowed.origin, "no external network");
+    assert.ok(
+      actual.pathname.startsWith(allowed.pathname),
+      "only private allowlisted resources",
+    );
+    assert.ok(
+      ["", "review.js", "review.css", "data.json"].includes(
+        actual.pathname.split("/").pop(),
+      ),
+    );
+  }
+  console.log(
+    `PASS: ${expected.cases.length} evidence cases, exact raw snapshots, timeline selection, event filters, responsive layout, inert text, same-origin isolation.`,
+  );
+}
+
+verify()
+  .then(
+    () => {
+      clearTimeout(deadline);
+      child.kill("SIGTERM");
+    },
+    (error) => {
+      console.error(error.message);
+      process.exitCode = 1;
+      clearTimeout(deadline);
+      child.kill("SIGTERM");
+    },
+  )
+  .finally(() => {
+    child.once("exit", () =>
+      fs.rmSync(directory, { recursive: true, force: true }),
+    );
+  });
