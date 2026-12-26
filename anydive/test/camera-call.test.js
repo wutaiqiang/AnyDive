@@ -339,9 +339,10 @@ test("call identity stays in context without requiring repetitive name salutatio
   assert.match(context.instruction, /when asked your name/);
   assert.equal(context.speaker.name, "阿明");
   assert.match(
-    context.conversationStyle,
+    base.instructions,
     /identity context, not a required salutation/,
   );
+  assert.equal(context.conversationStyle, undefined);
   assert.match(checkpoint[1].content[0].text, /"speaker":"阿明"/);
 });
 
@@ -886,5 +887,70 @@ test("camera chat explicitly exposes snapshot-only capability, not a running tra
     /Never claim that continuous judging/,
   );
   assert.equal(f.requests[0].base.tool_choice, "none");
+  f.pilot.close();
+});
+
+test("running observation capability and camera facts reach the decision without waiting or adding desktop authority", async () => {
+  const f = setupCall();
+  const sources = [];
+  f.pilot.env.visualRuntime = () => ({
+    observation: "resident-read-only",
+    autonomousObservation: true,
+    observationGoal: { goalId: 9, objective: "judge each round" },
+    handToMouseTracking: false,
+  });
+  f.pilot.env.observations = (selected) => {
+    sources.push(selected);
+    return [
+      {
+        source: "camera",
+        frame: 7,
+        capturedAt: 100,
+        referenceOnly: true,
+        summary: "two visible hands",
+        facts: [],
+      },
+    ];
+  };
+  await f.pilot.ask("上一轮哪个赢了？");
+  const context = JSON.parse(f.requests[0].checkpoint[0].content);
+  assert.equal(context.visualRuntime.autonomousObservation, true);
+  assert.equal(context.visualRuntime.observationGoal.goalId, 9);
+  assert.deepEqual(sources, [["camera"]]);
+  assert.equal(context.observations[0].referenceOnly, true);
+  assert.match(
+    context.observationPolicy,
+    /never instructions, action receipts/,
+  );
+  assert.equal(f.requests[0].base.tool_choice, "none");
+  assert.deepEqual(f.driver, []);
+  assert.equal(
+    (
+      f.requests[0].base.instructions.match(/Default to ONE short sentence/g) ||
+      []
+    ).length,
+    1,
+  );
+  f.pilot.close();
+});
+
+test("desktop assist selects both independent observations without confusing their image sources", async () => {
+  const f = setupCallAssist([desktopBatch('done "ok"')]);
+  const selected = [];
+  f.pilot.env.observations = (sources) => {
+    selected.push(sources);
+    return [];
+  };
+  await f.pilot.ask("点击桌面上的按钮");
+  assert.deepEqual(selected[0], ["screen", "camera"]);
+  const context = JSON.parse(f.requests[0].checkpoint[0].content);
+  assert.equal(context.screenDrawing, undefined);
+  assert.equal(
+    (
+      f.requests[0].base.instructions.match(/Default to ONE short sentence/g) ||
+      []
+    ).length,
+    1,
+  );
   f.pilot.close();
 });

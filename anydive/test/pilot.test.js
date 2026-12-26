@@ -1183,6 +1183,7 @@ test("Pilot chat sends the upstream gateway instructions and scroll tool across 
       instructions +
         "\n\n" +
         require("../app/asr-phonetics").phoneticInstructions +
+        require("../app/interaction").conciseReplies +
         "\nOutput only one desktop tool call for the next batch. No prose, plan, reasoning, or Markdown.",
     );
     assert.equal(chatScreen(request), "frame-" + (i + 1));
@@ -4871,7 +4872,10 @@ test("owner gets current overlay state for follow-up lettering, while guests do 
     )();
   const owner = JSON.stringify(read({ id: "owner", role: "owner" }));
   assert.match(owner, /screenDrawingState/);
-  assert.match(owner, /ONLY letters/);
+  // Tool policy lives once in the role's system prompt, not in every frame's
+  // changing user context. Dynamic overlay state still accompanies the turn.
+  assert.doesNotMatch(owner, /ONLY letters/);
+  assert.match(f.pilot.baseFor(true).instructions, /ONLY letters/);
   assert.match(owner, /complete/);
   const guest = JSON.stringify(read({ id: "guest", role: "guest" }));
   assert.doesNotMatch(guest, /screenDrawingState/);

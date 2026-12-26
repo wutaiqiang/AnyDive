@@ -2345,7 +2345,26 @@ function prewarmRecognizer(locale, allowOnline, translate) {
       speech.close();
     });
 }
+let outputWarmAt = -Infinity;
+function prewarmOutput() {
+  if (!mac || !config.onboarded || !config.speakReplies || voiceDisposed)
+    return;
+  const now = performance.now();
+  if (now - outputWarmAt < 10000) return;
+  outputWarmAt = now;
+  // Output readiness must not depend on microphone/ASR being enabled.
+  const warm =
+    config.localSpeech?.tts === "kokoro"
+      ? localSpeech.tts(config.localSpeech)
+      : narrator.prewarm(
+          config.appleLocale ||
+            (config.interfaceLanguage === "zh-Hans" ? "zh-CN" : "en-US"),
+          config.speechRate ?? 1,
+        );
+  void warm.catch(() => {});
+}
 function prewarmVoice() {
+  prewarmOutput();
   if (!mac || !config.onboarded || voice || busy) return;
   inkController().prepare();
   const speech = configuredSpeech(config);
@@ -2354,16 +2373,6 @@ function prewarmVoice() {
   if (now - voiceWarmAt < 5000) return;
   voiceWarmAt = now;
   void warmVad();
-  if (mac) {
-    void narrator.availableVoices().catch(() => {});
-    void narrator
-      .prewarm(
-        config.appleLocale ||
-          (config.interfaceLanguage === "zh-Hans" ? "zh-CN" : "en-US"),
-        config.speechRate ?? 1,
-      )
-      .catch(() => {});
-  }
   if (!config.appleSpeech) return;
   try {
     const locale = config.appleLocale || "auto";
@@ -2599,6 +2608,135 @@ const visualLanes = new VisualLanes({
   },
   harness,
 });
+const perceptionInputs =
+  new (require("./harness/perception-context").PerceptionContext)({ harness });
+harness.on("perception.input", ({ payload }) =>
+  diagnose("sensor-input", {
+    ...payload.origin,
+    inputId: payload.id,
+    channel: payload.channel,
+    phase: payload.phase,
+    text: redact(payload.text),
+    role: payload.speaker.role,
+    monotonicMs: Math.round(payload.at),
+    wallTime: Math.round(payload.wallTime),
+  }),
+);
+let perceptionScreenSequence = 0;
+const perception =
+  new (require("./harness/visual-perception").VisualPerception)({
+    harness,
+    route: () => captionRoute(),
+    enabled: (source) =>
+      mac &&
+      !activeGame() &&
+      !showingSettings &&
+      (source === "camera"
+        ? callMode && cameraOn
+        : !scoped() &&
+          (callMode ? callAssist : visionEnabled()) &&
+          permissionState().screen === "ready"),
+    sourceKey: (source) =>
+      JSON.stringify([
+        harness.work.sources[source],
+        visualRoute(),
+        source === "screen" ? desktopCaptureKey() : harness.work.sources.call,
+      ]),
+    context: (source) => {
+      const pilot = live?.pilot;
+      const scopes =
+        source === "screen"
+          ? ["desktop"]
+          : [
+              ...(callAssist ? ["desktop"] : []),
+              ...speakerDirectory
+                .list()
+                .map((speaker) => `call:${callVisualEpoch}:${speaker.id}`),
+            ];
+      const goals =
+        source === "screen"
+          ? [harness.goalCurrent("desktop")]
+          : [
+              harness.goalCurrent("call:observation:owner"),
+              ...[...(pilot?.callSpeakers?.keys() || [])].map((id) =>
+                harness.goalCurrent(pilot.callScope(id)),
+              ),
+            ];
+      const historyScopes =
+        source === "screen"
+          ? ["desktop", "text:owner"]
+          : [
+              ...(callAssist ? ["desktop"] : []),
+              ...[...(pilot?.callSpeakers?.keys() || [])].map((id) =>
+                pilot.callScope(id),
+              ),
+            ];
+      const history =
+        require("./harness/perception-context").observationHistory(
+          pilot?.dialogue?.turns || pilot?.memory?.turns,
+          { source, scopes: historyScopes },
+        );
+      return perceptionInputs.snapshot(source, { scopes, goals, history });
+    },
+    report: (row) =>
+      diagnose("perception", {
+        ...row,
+        laneSource: row.source,
+        // The existing internal diagnostic consent/redaction path owns disk I/O.
+        summary: redact(row.summary || ""),
+        facts: row.facts?.map((value) => redact(value)),
+        uncertainty: redact(row.uncertainty || ""),
+      }),
+  });
+harness.on("work.source-changed", ({ payload }) => {
+  if (["screen", "camera"].includes(payload.laneSource))
+    perception.reset(payload.laneSource);
+  else if (payload.laneSource === "call") perception.reset("camera");
+});
+function recordPerceptionInput(
+  value,
+  {
+    channel = "text",
+    phase = "final",
+    speaker = speakerDirectory.owner(),
+    utterance,
+  } = {},
+) {
+  const owner = speaker.role === "owner";
+  const scope =
+    callMode && (!callAssist || !owner)
+      ? `call:${callVisualEpoch}:${speaker.id}`
+      : "desktop";
+  const row = perceptionInputs.record({
+    admitted: true,
+    channel,
+    phase,
+    value,
+    speaker,
+    scope,
+    utterance,
+    sources: [
+      ...(owner && (callMode ? callAssist : visionEnabled()) ? ["screen"] : []),
+      ...(callMode && cameraOn ? ["camera"] : []),
+    ],
+  });
+  if (row) perception.refresh();
+  return row;
+}
+function offerScreenPerception(image, description = {}) {
+  if (!image) return;
+  perception.offer("screen", {
+    url: image,
+    sequence: ++perceptionScreenSequence,
+    at: description.frameTime ?? performance.now(),
+    meta: {
+      app: description.app || activeAppName(),
+      displayId: description.displayId,
+      displayBounds: description.displayBounds,
+      scaleFactor: description.scaleFactor,
+    },
+  });
+}
 const captureBroker = new (require("./harness/capture-broker").CaptureBroker)({
   harness,
 });
@@ -2644,7 +2782,8 @@ const sceneWatch = new (require("./scene-watch").SceneWatch)({
   current: (context) =>
     callMode &&
     cameraOn &&
-    context.callEpoch === callVisualEpoch &&
+    context.callRevision === harness.work.sources.call &&
+    context.cameraRevision === harness.work.sources.camera &&
     context.route === visualRoute() &&
     harness.goalCurrent(context.goalToken.scope)?.id ===
       context.goalToken.goalId &&
@@ -2659,6 +2798,8 @@ const sceneWatch = new (require("./scene-watch").SceneWatch)({
     !questions.pending &&
     !showingSettings &&
     !dictation?.pending &&
+    !dictation?.group &&
+    !speechTurn.candidate &&
     !replySpeaking &&
     !speechTurn.speaking,
   result: (text) => {
@@ -3163,8 +3304,6 @@ function screenSemanticReader() {
       !activeGame() &&
       (callMode ? callAssist : visionEnabled()) &&
       !scoped() &&
-      !captions &&
-      !audioCaptions?.flowing &&
       !showingSettings &&
       !(callMode && !callAssist) &&
       permissionState().screen === "ready",
@@ -3191,6 +3330,8 @@ function screenSemanticReader() {
       };
     },
     analyze: analyzeScreen,
+    onSample: ({ image, description }) =>
+      offerScreenPerception(image, description),
   }));
 }
 function syncScreenObservation() {
@@ -3203,6 +3344,8 @@ function syncScreenObservation() {
     screenSemanticReader().start();
     screenSemantic?.resume();
   } else screenSemantic?.stop();
+  if (!(callMode ? callAssist : visionEnabled()) || scoped() || activeGame())
+    perception.reset("screen");
 }
 // The subtitle band of a video. ScreenCaptureKit crops it before encoding, so
 // no full screenshot is decoded for every sample.
@@ -4445,7 +4588,7 @@ function setSpeakReplies(enabled, reason = "settings") {
   if (!enabled) {
     cancelReplyStream();
     speechTurn.stop();
-  }
+  } else prewarmOutput();
   clearCaptionSpeech();
   ui("speakReplies", enabled);
   return enabled;
@@ -4948,6 +5091,7 @@ ipcMain.handle("cameraFrame", (event, value) => {
     cameraIngressStats = { count: 0, gatedSkips: 0, lag: 0 };
   }
   if (!accepted) return false;
+  perception.offer("camera", cameraCaptureInstance.latest);
   maybeDetectGesture(value.image);
   offerSceneFrame();
   return true;
@@ -5398,7 +5542,8 @@ function cancel() {
   replyCaption?.clear();
   cancelInkPlanning();
   voicePreviewController?.abort();
-  sceneWatch.stop("cancelled");
+  // Foreground turn cancellation is not a sensor/observation-goal teardown.
+  // The explicit stop button, observation stop command or source close owns it.
   clearLocationHint();
   questions.cancel();
   cancelBargeIn();
@@ -5421,6 +5566,9 @@ function clearIdleTaskTimer() {
 }
 function stop(message = "", settings = false) {
   voiceInputGeneration++;
+  sceneWatch.stop("cancelled");
+  perception.reset();
+  perceptionInputs.clear();
   closeGame("stop-button");
   driver.endKeyboardWatch?.();
   duck.restore();
@@ -5477,6 +5625,7 @@ function stopVoiceInput() {
   // Detach only this input subscription. Do not cancel the goal, renderer
   // camera, typed request, speech output, system captions, game or recording.
   voiceInputGeneration++;
+  perceptionInputs.clear("microphone");
   const old = dictation;
   dictation = null;
   voice = false;
@@ -5519,7 +5668,9 @@ function interruptCurrentTurn(message) {
   clearCaptionSpeech();
   voiceTurnGate.reset();
   live?.interrupt();
-  harness.cancel("turn-interrupt");
+  harness.cancel("turn-interrupt", {
+    scope: live?.pilot?.activeScope || "desktop",
+  });
   cancel();
   finish(
     message ||
@@ -6853,9 +7004,32 @@ function pilotEnvironment(prepare) {
       }
     },
     visualLanes: () => visualLanes.snapshotState(),
+    visualRuntime: () => ({
+      observation: "resident-read-only",
+      perception: perception.snapshot(),
+      autonomousObservation:
+        !!sceneWatch.goal && sceneWatch.current(sceneWatch.goal.context),
+      ...(sceneWatch.goal && {
+        observationGoal: {
+          objective: sceneWatch.goal.objective,
+          expiresAt: sceneWatch.goal.expires,
+          goalId: sceneWatch.goal.context.goalToken.goalId,
+        },
+      }),
+      handToMouseTracking: false,
+    }),
+    observations: (sources, actor) =>
+      perception.read(
+        sources.filter((source) =>
+          source === "screen"
+            ? actor?.role === "owner" && (!callMode || callAssist)
+            : callMode && cameraOn,
+        ),
+      ),
     screen(frame, image, description = {}) {
       if (image) recordScreen(frame, image, description);
       if (!desktopContext() || !image) return;
+      offerScreenPerception(image, description);
       const app = description.app || activeAppName();
       screenDigest.update(image, app ? { ...description, app } : description, {
         visualCenters: description.visualCenters,
@@ -8407,6 +8581,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
             utteranceGame.mode === gameMode &&
             utteranceGame.epoch === gameMode.epoch));
     let captionRecorded = false;
+    let partialLog = { text: "", at: -Infinity };
     const model = custom?.model || speech.speechModel;
     const newVoiceRow = (text) =>
       pilotProfile()
@@ -8444,6 +8619,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       begin({ first, preRollMs }) {
         client.pilot?.abortPreview();
         if (first) {
+          perceptionInputs.clearPartial();
           turn++;
           utteranceVisualEpoch = callVisualEpoch;
           utteranceGame = activeGame()
@@ -8459,7 +8635,6 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           // Lower speaker playback while the owner talks over it so the
           // microphone hears the command; restored when the utterance ends.
           if (micDecision("", ownerGate().sync(), "interrupt").accept) {
-            sceneWatch.pause();
             void duck.maybeDuck();
             if (speechTurn.speaking) playback.duck(true);
           }
@@ -8479,6 +8654,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         if (!busy) status(tr("Listening to you…"));
       },
       clear() {
+        perceptionInputs.clearPartial();
         duck.restore();
         cancelBargeIn();
         client.pilot?.abortPreview();
@@ -8566,6 +8742,16 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       caption(text) {
         if (!currentVisualUtterance()) return;
         if (client !== live || !voice) return;
+        const partialAt = performance.now();
+        if (text !== partialLog.text && partialAt - partialLog.at >= 300) {
+          partialLog = { text, at: partialAt };
+          diagnose("voice-partial", {
+            stage: "voice",
+            source: voiceSource,
+            text: redact(text, speechKey),
+            monotonicMs: Math.round(partialAt),
+          });
+        }
         if (
           questions.pending &&
           utteranceQuestion !== undefined &&
@@ -8582,6 +8768,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         ownerGate().start();
         const owner = ownerGate().sync();
         if (!micDecision(text, owner).accept) {
+          perceptionInputs.clearPartial();
           if (
             callMode &&
             micDecision(text, owner, "duck").accept &&
@@ -8609,6 +8796,12 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           cancelReplyStream();
         }
         if (accepted) {
+          recordPerceptionInput(text, {
+            channel: "microphone",
+            phase: "partial",
+            speaker: speakerDirectory.peek(owner),
+            utterance: `${inputGeneration}:${turn}`,
+          });
           if (!captionRecorded) {
             captionRecorded = true;
             diagnose("voice-caption", {
@@ -8623,6 +8816,8 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       async final(text, metrics) {
         if (!currentVisualUtterance()) return;
         if (client !== live || !voice) return;
+        // No provisional text survives a rejected or replaced final.
+        perceptionInputs.clearPartial();
         // Keep the transcript even when identity/echo admission rejects it.
         // Otherwise diagnostics make "heard but gated" look like dead ASR.
         diagnose("voice-transcript", {
@@ -8841,7 +9036,10 @@ ipcMain.handle("voice", async (_, automatic = false) => {
               role: speaker.role,
             },
           });
-        if (questions.pending) return answerQuestion(text);
+        if (questions.pending) {
+          recordPerceptionInput(text, { channel: "microphone", speaker });
+          return answerQuestion(text);
+        }
         void submit(text, metrics, speaker);
       },
       async issue(text, metrics, problem) {
@@ -9127,6 +9325,7 @@ async function submit(input, voiceMetrics, speaker) {
 }
 async function submitTurn(input, voiceMetrics, speaker) {
   if (!input.trim()) return;
+  prewarmOutput();
   diagnose("interaction", {
     stage: "main",
     state: "started",
@@ -9146,6 +9345,10 @@ async function submitTurn(input, voiceMetrics, speaker) {
       speechTurn.speaking)
   )
     return;
+  recordPerceptionInput(input, {
+    channel: voiceMetrics ? "microphone" : "text",
+    speaker: who,
+  });
   if (!guest) {
     effectRecovery?.cancel();
     // ASR has already filtered feedback; typed local commands need the same
@@ -9183,19 +9386,18 @@ async function submitTurn(input, voiceMetrics, speaker) {
     });
     diagnose("scene-watch", { stage: "model", state: "started" });
     sceneWatch.start(observation.objective, {
-      callEpoch: callVisualEpoch,
+      callRevision: harness.work.sources.call,
+      cameraRevision: harness.work.sources.camera,
       route: visualRoute(),
       intentRevision: intent.revision,
       goalToken: harness.goalToken(scope),
     });
     status(
-      "持续观察已开启 · 仅看相机，不控制电脑；最多 3 分钟 / 90 次判断。新指令会替换；说‘停止持续观察’可结束。",
+      "持续观察已开启 · 仅看相机，不控制电脑；最多 3 分钟 / 90 次判断。聊天不会结束观察；说‘停止持续观察’可结束。",
     );
     offerSceneFrame();
     return;
   }
-  if (!guest && sceneWatch.goal && !filler(input))
-    sceneWatch.stop("superseded");
   if (turnStopCommand(input)) {
     if (!guest) interruptCurrentTurn();
     return;
@@ -9657,6 +9859,8 @@ function cleanup() {
   live?.close();
   live = null;
   screenSemantic?.stop();
+  perception.reset();
+  perceptionInputs.clear();
   callMode = false;
   cameraOn = false;
   callAssist = false;

@@ -125,3 +125,48 @@ test("stopping a semantic capture ignores a noncooperative late frame", async ()
   assert.equal(semantic.current, null);
   assert.equal(semantic.latestFrame(), null);
 });
+
+test("frame fans out to semantic VLM before slow OCR finishes", async () => {
+  const blocked = Promise.withResolvers();
+  const samples = [];
+  const semantic = new ScreenSemantic({
+    grab: async () => ({
+      image: "frame",
+      frame: { images: ["frame"], meta: { frameTime: 123 } },
+    }),
+    analyze: () => blocked.promise,
+    onSample: (sample) => samples.push(sample),
+  });
+  const refreshed = semantic.refresh();
+  await new Promise(setImmediate);
+  assert.equal(samples.length, 1);
+  assert.equal(samples[0].sample.at, 123);
+  assert.equal(semantic.busy, true);
+  blocked.resolve({ summary: "OCR finished" });
+  await refreshed;
+  semantic.stop();
+});
+
+test("resident sampling continues while local OCR is blocked; stop prevents late cache writes", async () => {
+  const blocked = Promise.withResolvers();
+  let captures = 0;
+  const frames = [];
+  const signals = [];
+  const semantic = new ScreenSemantic({
+    grab: async () => ({ image: "screen-" + ++captures }),
+    analyze: (_, __, { signal }) => {
+      signals.push(signal);
+      return blocked.promise;
+    },
+    onSample: ({ image }) => frames.push(image),
+  });
+  await semantic.refresh(undefined, { waitAnalysis: false });
+  await semantic.refresh(undefined, { waitAnalysis: false });
+  assert.deepEqual(frames, ["screen-1", "screen-2"]);
+  assert.equal(signals[0].aborted, true);
+  semantic.stop();
+  assert.equal(signals[1].aborted, true);
+  blocked.resolve({ summary: "too late" });
+  await new Promise(setImmediate);
+  assert.equal(semantic.current.analyzed, false);
+});

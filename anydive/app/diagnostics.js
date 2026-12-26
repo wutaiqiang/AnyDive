@@ -531,6 +531,9 @@ const enums = {
   ],
 };
 const events = new Set([
+  "perception",
+  "sensor-input",
+  "voice-partial",
   "app-presence",
   "local-storage",
   "interaction",
@@ -674,6 +677,32 @@ const viewKeys = [
 // internal builds can replay a bad turn; both are redacted before they get here.
 function fields(value = {}, event = "") {
   const out = {};
+  if (event === "sensor-input" || event === "perception") {
+    for (const key of ["wallTime", "capturedAt", "analyzedAt"])
+      if (Number.isFinite(value[key]) && value[key] >= 0 && value[key] <= 1e14)
+        out[key] = Math.round(value[key]);
+    for (const key of ["contextKey", "frameHash"])
+      if (/^[a-f0-9]{24}$/.test(value[key])) out[key] = value[key];
+    if (Number.isSafeInteger(value.inputId) && value.inputId > 0)
+      out.inputId = value.inputId;
+    if (["microphone", "text", "system"].includes(value.channel))
+      out.channel = value.channel;
+    if (["partial", "final"].includes(value.phase)) out.phase = value.phase;
+    if (Array.isArray(value.inputIds))
+      out.inputIds = value.inputIds
+        .filter((id) => Number.isSafeInteger(id) && id > 0)
+        .slice(0, 4);
+    if (event === "perception") {
+      for (const key of ["summary", "uncertainty"])
+        if (typeof value[key] === "string")
+          out[key] = boundedText(value[key], key === "summary" ? 500 : 300);
+      if (Array.isArray(value.facts))
+        out.facts = value.facts
+          .slice(0, 4)
+          .map((v) => boundedText(v, 200))
+          .filter(Boolean);
+    }
+  }
   if (
     Number.isSafeInteger(value.monotonicMs) &&
     value.monotonicMs >= 0 &&
@@ -980,7 +1009,14 @@ function fields(value = {}, event = "") {
       if (text) out[key] = text;
     }
   }
-  if (event === "voice-final" || event === "voice-transcript") {
+  if (
+    [
+      "voice-final",
+      "voice-transcript",
+      "voice-partial",
+      "sensor-input",
+    ].includes(event)
+  ) {
     const text = boundedText(value.text, 400);
     if (text) out.text = text;
   }

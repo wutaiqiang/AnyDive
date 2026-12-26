@@ -17,9 +17,9 @@ function sleep(ms, signal) {
 }
 
 // Keeps one low-frequency screen semantic reader alive for the lifetime of an
-// active voice session. It serializes captures and analysis, skips unchanged
-// frames, and leaves a hash-keyed snapshot in ScreenDigest for task planning,
-// idle prefill and fast local note selection.
+// enabled screen subscription (not tied to the microphone). Capture and VLM
+// fan-out do not wait for AX/OCR. The local reader skips unchanged frames and
+// leaves a hash-keyed ScreenDigest for task planning and fast note selection.
 class ScreenSemantic {
   constructor({
     grab,
@@ -31,6 +31,7 @@ class ScreenSemantic {
     onset = 120,
     clock = () => performance.now(),
     onUpdate = null,
+    onSample = null,
     onError = null,
   } = {}) {
     this.grab = grab;
@@ -42,12 +43,14 @@ class ScreenSemantic {
     this.onset = onset;
     this.clock = clock;
     this.onUpdate = onUpdate;
+    this.onSample = onSample;
     this.onError = onError;
     this.running = false;
     this.paused = false;
     this.controller = null;
     this.inflight = null;
     this.refreshController = null;
+    this.analysisPending = null;
     this.sample = null;
     this.sampleSequence = 0;
     this.stats = {
@@ -92,6 +95,8 @@ class ScreenSemantic {
     this.refreshController = null;
     this.inflight = null;
     this.sample = null;
+    this.digest.cancelAnalysis();
+    this.analysisPending = null;
   }
   // Bounded in-memory reuse only. Reading this does not take another picture
   // or rejuvenate its age; two stability samples must have distinct sequence.
@@ -99,10 +104,12 @@ class ScreenSemantic {
     const sample = this.sample;
     return sample && this.clock() - sample.at <= maxAge ? sample : null;
   }
-  refresh(signal) {
-    return trace.run(trace.create("screen"), () => this.refreshSample(signal));
+  refresh(signal, options) {
+    return trace.run(trace.create("screen"), () =>
+      this.refreshSample(signal, options),
+    );
   }
-  async refreshSample(signal) {
+  async refreshSample(signal, { waitAnalysis = true } = {}) {
     if (this.inflight) return this.inflight;
     if (this.paused || signal?.aborted) return null;
     const controller = new AbortController();
@@ -138,6 +145,9 @@ class ScreenSemantic {
             grabbed.frame.meta?.captureSequence ?? ++this.sampleSequence,
         };
       }
+      // Fan out the captured frame BEFORE AX/OCR. A slow local reader must
+      // not serialize the independent VLM observer behind its own analysis.
+      this.onSample?.({ image, description, sample: this.sample });
       const started = this.clock();
       this.digest.update(image, description, {
         signal,
@@ -146,7 +156,6 @@ class ScreenSemantic {
           return (
             (await this.analyze(frame, notes, {
               ...options,
-              signal,
               hash,
             })) || {}
           );
@@ -156,17 +165,39 @@ class ScreenSemantic {
         this.stats.unchanged++;
         return this.digest.get();
       }
+      const entry = this.digest.current;
+      const pending = entry.pending;
+      if (this.analysisPending === pending)
+        return waitAnalysis ? abortable(pending, signal) : this.digest.get();
+      this.analysisPending = pending;
       this.stats.scans++;
-      const result = await abortable(
-        this.digest.wait({ maxAge: Infinity }),
-        signal,
-      );
-      if (signal?.aborted) return null;
-      this.stats.analyzed++;
-      this.stats.latencyMs = Math.round(this.clock() - started);
-      this.stats.lastAt = this.clock();
-      this.onUpdate?.(result);
-      return result;
+      const analysis = abortable(pending, signal)
+        .then((result) => {
+          if (
+            signal.aborted ||
+            this.digest.current !== entry ||
+            !result?.analyzed
+          )
+            return null;
+          this.stats.analyzed++;
+          this.stats.latencyMs = Math.round(this.clock() - started);
+          this.stats.lastAt = this.clock();
+          this.onUpdate?.(result);
+          return result;
+        })
+        .finally(() => {
+          if (this.analysisPending === pending) this.analysisPending = null;
+        });
+      // Sensor sampling and VLM fan-out cannot queue behind AX/OCR. Explicit
+      // refresh callers may still await their local digest; the resident loop
+      // always releases its capture lease and schedules the next sample now.
+      if (!waitAnalysis) {
+        void analysis.catch((error) => {
+          if (!signal.aborted) this.onError?.(error);
+        });
+        return this.digest.get();
+      }
+      return analysis;
     })();
     const pending = task
       .catch((error) => {
@@ -191,7 +222,7 @@ class ScreenSemantic {
         continue;
       }
       try {
-        await this.refresh(signal);
+        await this.refresh(signal, { waitAnalysis: false });
         waitMs = this.interval;
       } catch (error) {
         if (signal.aborted || !this.running) break;

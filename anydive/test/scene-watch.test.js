@@ -7,6 +7,57 @@ const deferred = () => {
   const promise = new Promise((r) => (resolve = r));
   return { promise, resolve };
 };
+test("a resident camera goal survives foreground chat and screen opt-out, but camera closure retires it", async (t) => {
+  const { HarnessBus } = require("../app/harness/bus");
+  const harness = new HarnessBus();
+  const scope = "call:observation:owner";
+  harness.beginGoal("judge visible rounds", { scope });
+  const token = harness.goalToken(scope);
+  const outputs = [];
+  let now = 100,
+    speaking = true;
+  const watch = new SceneWatch({
+    harness,
+    clock: () => now,
+    intervalMs: 0,
+    current: () =>
+      harness.goalCurrent(scope)?.id === token.goalId &&
+      harness.goalCurrent(scope)?.status === "active",
+    canPublish: () => !speaking,
+    detect: async () => ({
+      phase: "event",
+      key: "settled-round",
+      message: "right hand wins",
+    }),
+    result: (text) => outputs.push(text),
+  });
+  t.after(() => watch.stop());
+  watch.start("judge visible rounds", { goalToken: token });
+  await watch.offer({ url: "one", sequence: 1, at: now }, {});
+  const chat = harness.intent("short unrelated conversation", {
+    scope: "call:1:owner",
+  });
+  harness.beginGoal(chat.text, { scope: chat.scope, intent: chat });
+  harness.cancel("new-turn", { scope: chat.scope });
+  harness.invalidateSource("screen");
+  now += 200;
+  await watch.offer({ url: "two", sequence: 2, at: now }, {});
+  assert.ok(watch.goal);
+  assert.deepEqual(outputs, []);
+  speaking = false;
+  assert.equal(watch.flush(), true);
+  assert.deepEqual(outputs, ["right hand wins"]);
+  const blocked = deferred();
+  watch.detect = () => blocked.promise;
+  now += 200;
+  const request = watch.offer({ url: "three", sequence: 3, at: now }, {});
+  await tick();
+  harness.invalidateSource("camera");
+  assert.equal(await request, false);
+  blocked.resolve({ phase: "event", key: "obsolete", message: "late" });
+  await tick();
+  assert.deepEqual(outputs, ["right hand wins"]);
+});
 function fixture(t, options = {}) {
   let now = 0,
     sequence = 0;

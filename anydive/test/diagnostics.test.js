@@ -25,6 +25,42 @@ function fixture(t, options = {}) {
   });
 }
 const unpack = (d) => JSON.parse(gunzipSync(d.bundle()).toString());
+test("perception lineage and bounded notes survive export without route secrets or image bytes", (t) => {
+  const d = fixture(t);
+  d.record("sensor-input", {
+    inputId: 7,
+    channel: "microphone",
+    phase: "partial",
+    text: "select the second card",
+    wallTime: 1700000000000,
+    rawAudio: "SECRET",
+  });
+  d.record("perception", {
+    laneSource: "screen",
+    state: "completed",
+    frame: 3,
+    contextKey: "a".repeat(24),
+    frameHash: "b".repeat(24),
+    inputIds: [7],
+    capturedAt: 123,
+    analyzedAt: 600,
+    wallTime: 1700000000000,
+    summary: "a page of cards",
+    facts: ["second card"],
+    uncertainty: "",
+    route: { key: "SECRET" },
+    image: "SECRET",
+    sourceKey: "SECRET",
+  });
+  const report = JSON.parse(gunzipSync(sanitizeBundle(d.bundle())));
+  assert.equal(report.records[0].inputId, 7);
+  assert.equal(report.records[0].phase, "partial");
+  assert.ok(report.records[0].time);
+  assert.deepEqual(report.records[1].inputIds, [7]);
+  assert.equal(report.records[1].capturedAt, 123);
+  assert.equal(report.records[1].summary, "a page of cards");
+  assert.doesNotMatch(JSON.stringify(report), /SECRET/);
+});
 test("storage and app presence survive export without raw signing output or credentials", (t) => {
   const d = fixture(t);
   d.record("local-storage", {

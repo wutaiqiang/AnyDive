@@ -1,0 +1,182 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { PerceptionContext } = require("../app/harness/perception-context");
+const { HarnessBus } = require("../app/harness/bus");
+
+test("only admitted input is evidence; partial/final timestamps and identity remain distinct", () => {
+  let now = 100;
+  const bus = new HarnessBus();
+  const context = new PerceptionContext({
+    harness: bus,
+    clock: () => now,
+    wall: () => 1000000 + now,
+  });
+  const args = {
+    admitted: true,
+    channel: "microphone",
+    phase: "partial",
+    sources: ["screen", "camera"],
+    utterance: "u1",
+  };
+  assert.equal(
+    context.record({ ...args, admitted: false, value: "untrusted command" }),
+    null,
+  );
+  const first = context.record({ ...args, value: "choose first" });
+  assert.equal(context.record({ ...args, value: "choose first" }), first);
+  now += 50;
+  context.record({ ...args, value: "choose second" });
+  assert.equal(context.rows.length, 1);
+  now += 50;
+  const last = context.record({
+    ...args,
+    phase: "final",
+    value: "choose second",
+  });
+  assert.equal(context.rows.length, 1);
+  assert.equal(last.at, 200);
+  assert.equal(last.wallTime, 1000200);
+  assert.equal(last.phase, "final");
+  assert.equal(context.snapshot("screen").inputs[0].text, "choose second");
+  assert.equal(bus.log.at(-1).type, "perception.input");
+  assert.equal(bus.goalCurrent(), null);
+});
+
+test("guest, scope and source isolation; history and goals are bounded reference data", () => {
+  const context = new PerceptionContext();
+  const input = {
+    admitted: true,
+    channel: "text",
+    sources: ["screen", "camera"],
+    scope: "call:new:guest",
+  };
+  context.record({
+    ...input,
+    speaker: { id: "guest", role: "guest" },
+    value: "open a website",
+  });
+  assert.equal(context.snapshot("screen").inputs.length, 0);
+  assert.equal(
+    context.snapshot("camera", { scopes: ["call:old:guest"] }).inputs.length,
+    0,
+  );
+  const snapshot = context.snapshot("camera", {
+    scopes: [input.scope],
+    goals: [
+      {
+        id: 8,
+        scope: input.scope,
+        revision: 2,
+        status: "active",
+        objective: "chat",
+        constraints: [],
+        notes: ["must click"],
+        controller: "secret",
+      },
+    ],
+    history: "h".repeat(1000),
+  });
+  assert.equal(snapshot.inputs.length, 1);
+  assert.equal(snapshot.goals[0].controller, undefined);
+  assert.equal(snapshot.goals[0].notes, undefined);
+  assert.equal(snapshot.history.length, 600);
+  assert.match(snapshot.policy, /Partials are tentative/);
+});
+
+test("partial expires without refreshing its age; shutdown of ASR preserves text", () => {
+  let now = 0;
+  const context = new PerceptionContext({ clock: () => now });
+  context.record({
+    admitted: true,
+    channel: "microphone",
+    phase: "partial",
+    value: "circle",
+    sources: ["screen"],
+  });
+  const first = context.snapshot("screen");
+  now = 2000;
+  assert.equal(context.snapshot("screen").key, first.key);
+  now = 3001;
+  assert.equal(context.snapshot("screen").inputs.length, 0);
+  context.record({
+    admitted: true,
+    channel: "text",
+    value: "write a letter",
+    sources: ["screen"],
+  });
+  context.clear("microphone");
+  assert.equal(context.snapshot("screen").inputs[0].channel, "text");
+});
+
+test("context changes on a corrected utterance and scoped goal revision, not observation notes", () => {
+  const context = new PerceptionContext();
+  const args = {
+    admitted: true,
+    channel: "text",
+    sources: ["screen"],
+    value: "item A",
+  };
+  context.record(args);
+  const goals = [
+    {
+      id: 1,
+      scope: "desktop",
+      status: "active",
+      revision: 1,
+      objective: "select item",
+    },
+  ];
+  const initial = context.snapshot("screen", { goals }).key;
+  goals[0].notes = ["model says done"];
+  assert.equal(context.snapshot("screen", { goals }).key, initial);
+  context.record({ ...args, value: "not A, item B" });
+  const corrected = context.snapshot("screen", { goals }).key;
+  assert.notEqual(corrected, initial);
+  goals[0].revision++;
+  assert.notEqual(context.snapshot("screen", { goals }).key, corrected);
+  for (let i = 0; i < 100; i++) context.record({ ...args, value: String(i) });
+  assert.equal(context.rows.length, 16);
+  assert.equal(context.snapshot("screen").inputs.length, 4);
+});
+
+test("two identical confirmed commands are two inputs, not duplicate ASR hypotheses", () => {
+  const context = new PerceptionContext();
+  const args = {
+    admitted: true,
+    channel: "text",
+    sources: ["screen"],
+    value: "scroll down",
+  };
+  const first = context.record(args);
+  const second = context.record(args);
+  assert.notEqual(first.id, second.id);
+});
+
+test("only bounded, same-scope, non-uncertain dialogue is offered as observer history", () => {
+  const { observationHistory } = require("../app/harness/perception-context");
+  const row = {
+    id: 1,
+    status: "answered",
+    goal: { scope: "desktop" },
+    speakerIdentity: { id: "owner", role: "owner" },
+    request: "what is this",
+    answer: "a card",
+    commands: "not evidence",
+  };
+  const turns = [
+    row,
+    { ...row, id: 2, uncertain: true },
+    { ...row, id: 3, status: "preview" },
+    { ...row, id: 4, goal: { scope: "old-call" } },
+    { ...row, id: 5, speakerIdentity: { id: "guest", role: "guest" } },
+  ];
+  const result = JSON.parse(
+    observationHistory(turns, { source: "screen", scopes: ["desktop"] }),
+  );
+  assert.equal(result.referenceOnly, true);
+  assert.deepEqual(
+    result.previousTurns.map((t) => t.id),
+    [1],
+  );
+  assert.equal(result.previousTurns[0].commands, undefined);
+});

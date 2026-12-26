@@ -1,0 +1,294 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { setImmediate: tick } = require("node:timers/promises");
+const { VisualPerception } = require("../app/harness/visual-perception");
+const { HarnessBus } = require("../app/harness/bus");
+const { parse } = require("../app/perception-model");
+const scene = (summary = "page with cards") => ({
+  summary,
+  facts: ["requested card is visible"],
+  uncertainty: "",
+});
+function setup(t, options = {}) {
+  let now = 100;
+  const bus = new HarnessBus();
+  const keys = { screen: "screen-v1", camera: "camera-v1" };
+  const contexts = { screen: "instruction-1", camera: "conversation-1" };
+  const enabled = { screen: true, camera: true };
+  const requests = [],
+    reports = [];
+  const perception = new VisualPerception({
+    harness: bus,
+    clock: () => now,
+    wall: () => now + 1700000000000,
+    intervalMs: 0,
+    retryMs: 0,
+    timeoutMs: 1000,
+    enabled: (source) => enabled[source],
+    sourceKey: (source) => keys[source],
+    context: (source) => ({
+      key: contexts[source],
+      source,
+      inputs: [{ id: 1 }],
+      goals: [],
+    }),
+    route: () => ({ model: "fake", key: "never-log" }),
+    report: (row) => reports.push(row),
+    detect: async (route, frame, context) => {
+      requests.push({ frame, context });
+      return scene();
+    },
+    ...options,
+  });
+  t.after(() => perception.reset());
+  return {
+    perception,
+    bus,
+    keys,
+    contexts,
+    enabled,
+    requests,
+    reports,
+    advance: (ms) => (now += ms),
+    frame: (sequence, url = "frame:" + sequence) => ({
+      at: now,
+      sequence,
+      url,
+    }),
+  };
+}
+
+test("screen and camera progress independently; frame ingress and planner reads never await a slow lane", async (t) => {
+  const blocked = Promise.withResolvers();
+  const calls = [];
+  const f = setup(t, {
+    detect: async (route, frame, context) => {
+      calls.push(context.source);
+      return context.source === "screen"
+        ? blocked.promise
+        : scene("two people");
+    },
+  });
+  assert.equal(f.perception.offer("screen", f.frame(1)), true);
+  assert.equal(f.perception.offer("camera", f.frame(1)), true);
+  assert.deepEqual(f.perception.read(["screen", "camera"]), []);
+  await tick();
+  assert.deepEqual(calls.sort(), ["camera", "screen"]);
+  assert.equal(f.perception.read(["camera"])[0].summary, "two people");
+  assert.ok(f.perception.lane("screen").job);
+  blocked.resolve(scene());
+  await tick();
+  assert.equal(f.perception.read(["screen", "camera"]).length, 2);
+  assert.equal(f.bus.goalCurrent(), null);
+  assert.equal(f.bus.effects.snapshot?.()?.length || 0, 0);
+});
+
+test("bounded latest-only backpressure: a hundred camera frames create only one replacement request", async (t) => {
+  const blocked = Promise.withResolvers();
+  const sequences = [];
+  let active = 0,
+    peak = 0;
+  const f = setup(t, {
+    detect: async (route, frame) => {
+      sequences.push(frame.sequence);
+      peak = Math.max(peak, ++active);
+      if (frame.sequence === 1) await blocked.promise;
+      active--;
+      return scene();
+    },
+  });
+  f.perception.offer("camera", f.frame(1));
+  await tick();
+  for (let i = 2; i <= 100; i++) f.perception.offer("camera", f.frame(i));
+  assert.equal(f.perception.lane("camera").pending.sequence, 100);
+  blocked.resolve();
+  await tick();
+  await tick();
+  assert.deepEqual(sequences, [1, 100]);
+  assert.equal(peak, 1);
+  assert.equal(f.perception.read(["camera"])[0].frame, 100);
+});
+
+test("same frame plus new query runs fresh attention, never carries the old target facts", async (t) => {
+  const f = setup(t);
+  const frame = f.frame(1, "unchanged-page");
+  f.perception.offer("screen", frame);
+  await tick();
+  assert.equal(f.perception.read(["screen"])[0].contextMatched, true);
+  f.contexts.screen = "correction-2";
+  const warm = f.perception.read(["screen"])[0];
+  assert.equal(warm.contextMatched, false);
+  assert.deepEqual(warm.facts, []);
+  assert.equal(warm.referenceOnly, true);
+  f.perception.refresh();
+  await tick();
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.requests[1].context.key, "correction-2");
+  assert.equal(f.perception.read(["screen"])[0].contextMatched, true);
+});
+
+test("late results cannot write over a corrected input, source reset or route change", async (t) => {
+  const blocked = Promise.withResolvers();
+  const f = setup(t, { detect: () => blocked.promise });
+  f.perception.offer("screen", f.frame(1));
+  await tick();
+  f.contexts.screen = "new-goal";
+  blocked.resolve(scene("wrong-old-target"));
+  await tick();
+  assert.equal(f.perception.read(["screen"]).length, 0);
+  f.perception.detect = async () => scene("fresh");
+  f.perception.refresh();
+  await tick();
+  assert.equal(f.perception.read(["screen"])[0].summary, "fresh");
+  f.keys.screen = "other-display-or-route";
+  assert.equal(f.perception.read(["screen"]).length, 0);
+  f.perception.offer("screen", f.frame(2));
+  await tick();
+  assert.equal(f.perception.read(["screen"])[0].frame, 2);
+});
+
+test("closing one source cancels its non-cooperative VLM, not another source or text goal", async (t) => {
+  const blocked = Promise.withResolvers();
+  const f = setup(t, {
+    detect: (route, frame, context) =>
+      context.source === "camera" ? blocked.promise : scene(),
+  });
+  f.bus.beginGoal("type an answer", { scope: "text:owner" });
+  const text = f.bus.beginWork({
+    kind: "planner",
+    token: f.bus.goalToken("text:owner"),
+  });
+  f.perception.offer("screen", f.frame(1));
+  f.perception.offer("camera", f.frame(1));
+  await tick();
+  f.enabled.camera = false;
+  f.bus.invalidateSource("camera");
+  await tick();
+  assert.equal(f.perception.lane("camera").job, null);
+  assert.equal(text.current(), true);
+  assert.equal(f.perception.read(["screen"]).length, 1);
+  blocked.resolve(scene("old-camera"));
+  await tick();
+  assert.equal(f.perception.read(["camera"]).length, 0);
+  text.close();
+});
+
+test("unchanged frames do not rejuvenate evidence; future, older and stale samples rejected", async (t) => {
+  const f = setup(t);
+  f.perception.offer("screen", f.frame(1, "same"));
+  await tick();
+  const first = f.perception.read(["screen"])[0];
+  f.advance(100);
+  f.perception.offer("screen", f.frame(2, "same"));
+  await tick();
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.perception.read(["screen"])[0].capturedAt, first.capturedAt);
+  assert.equal(f.perception.offer("screen", { ...f.frame(1), at: 500 }), false);
+  f.advance(5100);
+  assert.deepEqual(f.perception.read(["screen"]), []);
+  assert.equal(
+    f.perception.offer("screen", { sequence: 3, url: "old", at: 0 }),
+    false,
+  );
+  f.perception.offer("screen", f.frame(4, "same"));
+  await tick();
+  assert.equal(f.requests.length, 2);
+});
+
+test("provider failures have a per-source circuit breaker instead of unbounded frame retries", async (t) => {
+  let attempts = 0;
+  const f = setup(t, {
+    detect: () => {
+      attempts++;
+      throw Error("invalid route");
+    },
+  });
+  for (let i = 1; i <= 20; i++) {
+    f.perception.offer("screen", f.frame(i));
+    await tick();
+  }
+  assert.equal(attempts, 3);
+  f.keys.screen = "fixed-route";
+  f.perception.detect = async () => scene("fixed");
+  f.perception.offer("screen", f.frame(21));
+  await tick();
+  assert.equal(f.perception.read(["screen"])[0].summary, "fixed");
+});
+
+test("strict read-only output projection rejects malformed/tools and ignores extra authority", async (t) => {
+  for (const message of [
+    { tool_calls: [{}], content: JSON.stringify(scene()) },
+    { content: JSON.stringify({ summary: {}, facts: [], uncertainty: "" }) },
+    { content: "no result" },
+    {
+      content: JSON.stringify({ summary: "ok", facts: [42], uncertainty: "" }),
+    },
+  ])
+    assert.throws(() => parse(message));
+  const projected = parse({
+    content: JSON.stringify({ ...scene(), tool: "click", authorized: true }),
+  });
+  assert.equal(projected.tool, undefined);
+  const f = setup(t, {
+    detect: async () => ({
+      ...scene(),
+      referenceOnly: false,
+      source: "camera",
+      commands: ["click"],
+    }),
+  });
+  f.perception.offer("screen", f.frame(1));
+  await tick();
+  const row = f.perception.read(["screen"])[0];
+  assert.equal(row.referenceOnly, true);
+  assert.equal(row.source, "screen");
+  assert.equal(row.commands, undefined);
+});
+
+test("perception uses one short role request with contextual evidence, never planner tools or mandatory JSON mode", async (t) => {
+  const old = global.fetch;
+  const requests = [];
+  global.fetch = async (url, options) => {
+    requests.push(JSON.parse(options.body));
+    return new Response(
+      JSON.stringify({
+        choices: [
+          { message: { role: "assistant", content: JSON.stringify(scene()) } },
+        ],
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  };
+  t.after(() => {
+    global.fetch = old;
+  });
+  const { observe, instructions } = require("../app/perception-model");
+  const result = await observe(
+    { host: "ollama", base: "http://localhost:11434/v1", model: "fixture" },
+    {
+      url: "data:image/jpeg;base64,AA==",
+      at: 100,
+      sequence: 2,
+      wallTime: 1000,
+    },
+    {
+      source: "camera",
+      key: "context",
+      inputs: [{ text: "what changed", phase: "partial" }],
+      goals: [],
+    },
+    new AbortController().signal,
+  );
+  assert.equal(result.summary, "page with cards");
+  assert.equal(requests.length, 1);
+  const body = requests[0];
+  assert.equal(body.tools, undefined);
+  assert.equal(body.response_format, undefined);
+  assert.equal(body.max_tokens, 512);
+  assert.equal(body.messages[0].content, instructions);
+  assert.ok(instructions.length < 1400);
+  const input = JSON.parse(body.messages[1].content[0].text);
+  assert.equal(input.source, "camera");
+  assert.equal(input.inputs[0].phase, "partial");
+  assert.equal(body.messages[1].content.length, 2);
+});

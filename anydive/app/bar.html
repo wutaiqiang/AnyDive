@@ -471,9 +471,11 @@
           </div>
         </div>
         <p id="callGesturePrivacy">
-          Gesture detection sends camera frames to your configured vision model,
-          which may be remote. This also applies to gesture choices during
-          calls. Turn off the camera to stop sending.
+          While the camera is on, background perception and gesture detection
+          periodically send frames and brief conversation context to your
+          configured vision model, even without speech. This may use a remote
+          service and incur API costs. This includes gesture choices during
+          calls. Turn off the camera to stop future sends.
         </p>
         <div id="callParticipants" hidden></div>
         <form id="callRename" hidden>

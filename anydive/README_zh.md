@@ -160,6 +160,8 @@ npm run demo -- "scroll up by 4 notches"
 
 产品原则、Harness 总线、九条硬需求和待评审问题见 [AnyDive AUA 架构与交互总纲](docs/aua-architecture-principles_zh.md)；逐项需求的实现方式、验证和遗留项见 [需求与实现历史记录](docs/requirements-implementation-status_zh.md)。当前逐条核对入口为 [原子需求台账](docs/requirements-ledger_zh.md)：代码路径、部分实现、明确缺口与真机待验分开，不以测试数代替验收。
 
+常驻桌面/相机语义观察、输入上下文、独立决策/执行/TTS 的实际接线及取消边界见 [常驻感知与独立输出契约](docs/resident-perception-harness_zh.md)。这仍是 Harness 近似全双工，不是模型原生音视频全双工。
+
 当前多路调度可查看 [可交互信息流页面](docs/information-flow/index.html)（浏览器打开；源码与运行方法见 [说明](docs/information-flow/README.md)）。它按代码快照演示独立请求、打断、定位、观察、绘制与记忆，明确区分已实现边界和未接通的远程媒体会话；动画不是实时日志或延迟验收。
 
 多路常驻管线、dpsk 分工和 12 组需求的实现机制见 [多流实施设计](docs/aua-multistream-implementation-plan_zh.md)；早期增量另存于 [历史实现边界](docs/multistream-phase1_zh.md)，不是当前整体交付状态。

@@ -368,6 +368,14 @@ function desktop(
         sceneWatch.detect = detect; sceneWatch.intervalMs = 0;
       },
       observationState() { return { active: !!sceneWatch.goal, goal: harness.goalCurrent("call:observation:owner") }; },
+      perceptionSetup(detect) {
+        captionRoute = () => ({host:"direct", base:"https://example.test/v1", model:"fixture", key:"fixture"});
+        perception.detect = detect; perception.intervalMs = 0;
+      },
+      perceptionFrame(source, sequence) {
+        return perception.offer(source, {sequence, at:performance.now(), url:"fixture-" + source + sequence});
+      },
+      perceptionRecords(sources) { return perception.read(sources); },
       observationFlush() { return sceneWatch.flush(); },
       async observationFrame(sequence) {
         const frame = { sequence, at: performance.now(), url:"data:image/jpeg;base64,AA==" };
@@ -500,7 +508,7 @@ function desktop(
       setOthers(value) { allowOthers = value; },
       semanticActive: () => screenSemanticReader().active(),
       setRealtime(value) { config.deepseekRealtime = value; },
-      close() { cameraPip.close(); effectRecovery?.cancel(); pageTranslation.cancel(); webWarmWork?.cancel(); clearTimeout(webWarmTimer); dictation?.close(); sceneWatch.stop(); screenSemantic?.stop(); clearIdleTaskTimer(); },
+      close() { cameraPip.close(); perception.reset(); perceptionInputs.clear(); effectRecovery?.cancel(); pageTranslation.cancel(); webWarmWork?.cancel(); clearTimeout(webWarmTimer); dictation?.close(); sceneWatch.stop(); screenSemantic?.stop(); clearIdleTaskTimer(); },
     };
   `,
     context,
@@ -2295,6 +2303,60 @@ test("guest cannot enable continuous observation or grant desktop control", asyn
     { id: "guest", role: "guest", name: "" },
   );
   assert.equal(f.harness.observationState().active, false);
+});
+
+test("actual main wiring keeps a camera observation Goal across ordinary chat and desktop assist changes", async (t) => {
+  const f = desktop(t);
+  let observed = 0;
+  f.harness.observationSetup(async () => {
+    observed++;
+    return { phase: "waiting", key: "", message: "" };
+  });
+  await f.harness.submit("持续观察：等待两只手摆好姿势。");
+  const before = f.harness.observationState().goal.id;
+  await f.harness.submit("说一句简短的问候");
+  assert.equal(f.harness.observationState().active, true);
+  assert.equal(f.harness.observationState().goal.id, before);
+  await f.harness.changeCall({ assist: true });
+  await f.harness.observationFrame(1);
+  assert.equal(observed, 1);
+  assert.equal(f.harness.observationState().active, true);
+  await f.harness.changeCall({ assist: false });
+  await f.harness.observationFrame(2);
+  assert.equal(observed, 2);
+  await f.harness.changeCall({ camera: false });
+  assert.equal(f.harness.observationState().active, false);
+});
+
+test("actual main dual perception uses admitted text without ASR and survives microphone opt-out", async (t) => {
+  const f = desktop(t);
+  f.harness.configureCallContext({ assist: true, camera: true });
+  const seen = [];
+  f.harness.perceptionSetup(async (route, frame, context) => {
+    seen.push(context);
+    return {
+      summary: "visible scene",
+      facts: ["visible object"],
+      uncertainty: "",
+    };
+  });
+  assert.equal(f.harness.perceptionFrame("screen", 1), true);
+  assert.equal(f.harness.perceptionFrame("camera", 1), true);
+  await tick();
+  assert.equal(f.harness.perceptionRecords(["screen", "camera"]).length, 2);
+  await f.harness.submit("看看这个物体");
+  await tick();
+  assert(
+    seen.some((row) =>
+      row.inputs.some((input) => input.text === "看看这个物体"),
+    ),
+  );
+  await f.handlers.get("voiceStop")(f.harness.sender());
+  assert.equal(f.harness.state().voice, false);
+  assert.equal(f.harness.perceptionRecords(["screen", "camera"]).length, 2);
+  await f.harness.changeCall({ assist: false });
+  assert.equal(f.harness.perceptionRecords(["screen"]).length, 0);
+  assert.equal(f.harness.perceptionRecords(["camera"]).length, 1);
 });
 
 test("camera perception continues during TTS without interrupting it to announce a result", async (t) => {

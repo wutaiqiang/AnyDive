@@ -36,7 +36,7 @@ DeepSeek 流式回答 → 当前回复 token → 分句 TTS / 播放
 
 `gesture-vlm.js` 使用已配置的视觉 route 发一张 camera 图，要求严格 JSON `{gesture, confidence, ambiguous}`，**不提供 tools**。不强制调用 Apple Vision，不把识别结果当成动作命令。
 
-- 只在通话+相机打开，且手势模式或当前有效选项问题需要时识别；普通对话不开额外逐帧 VLM 请求。
+- 手势专用识别只在通话+相机打开，且手势模式或当前有效选项问题需要时运行。2026-12-26 新增的独立后台语义观察不受这个手势开关控制：相机开启时可周期性发送帧及简短上下文，详见[常驻感知与独立输出契约](resident-perception-harness_zh.md)。
 - 每次最多一个请求，至少间隔 500 ms，没有旧帧队列；1800 ms 帧预算内未返回就取消/丢弃。关闭相机、问题切换、模式切换、主人停播都会 reset。
 - 返回必须匹配捕获时的 question 对象/id、scope、goal/revision、intent revision、display revision 和视觉路由；两帧稳定才映射选项。无效 JSON、工具输出、多手歧义不作答。
 - confidence 的 0.8 门槛只是启发式，不是校准概率，更不是主人身份。当前仅对纯通话的明确选项自动作答；桌面协助可以显示手势，但动作相关问题仍需正常准入的语音/文字回答，不用手势推断发送/付款授权。

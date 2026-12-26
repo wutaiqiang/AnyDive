@@ -148,8 +148,11 @@ class ScreenDigest {
     if (entry.pending) await entry.pending.catch(() => null);
     return this.get(options);
   }
-  reset() {
+  cancelAnalysis() {
     this.current?.controller?.abort();
+  }
+  reset() {
+    this.cancelAnalysis();
     this.current = null;
   }
 }

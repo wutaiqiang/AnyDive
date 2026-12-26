@@ -1554,8 +1554,8 @@ const simplifiedChinese = {
   "Show 1, 2 or 3 fingers to choose.": "请比出 1、2 或 3 根手指进行选择。",
   "Gesture answer: {answer}": "手势选择：{answer}",
   "Use camera gestures": "使用摄像头手势",
-  "Gesture detection sends camera frames to your configured vision model, which may be remote. This also applies to gesture choices during calls. Turn off the camera to stop sending.":
-    "手势检测会将相机画面发送给当前配置的视觉模型（可能是远程服务）；通话中的手势选项答题也会发送。关闭摄像头可停止发送。",
+  "While the camera is on, background perception and gesture detection periodically send frames and brief conversation context to your configured vision model, even without speech. This may use a remote service and incur API costs. This includes gesture choices during calls. Turn off the camera to stop future sends.":
+    "摄像头开启时，后台理解和手势检测会定期将画面与简短对话上下文发送给已配置的视觉模型，即使无人说话也会发送，可能使用远程服务并产生 API 费用；也包括通话中的手势选项答题。关闭摄像头可停止后续发送。",
   "Turn gestures off": "关闭手势",
   First: "第一个",
   Second: "第二个",
@@ -2084,8 +2084,8 @@ const traditionalChinese = {
   "Show 1, 2 or 3 fingers to choose.": "請比出 1、2 或 3 根手指進行選擇。",
   "Gesture answer: {answer}": "手勢選擇：{answer}",
   "Use camera gestures": "使用攝影機手勢",
-  "Gesture detection sends camera frames to your configured vision model, which may be remote. This also applies to gesture choices during calls. Turn off the camera to stop sending.":
-    "手勢偵測會將相機畫面傳送給目前設定的視覺模型（可能是遠端服務）；通話中的手勢選項答題也會傳送。關閉攝影機可停止傳送。",
+  "While the camera is on, background perception and gesture detection periodically send frames and brief conversation context to your configured vision model, even without speech. This may use a remote service and incur API costs. This includes gesture choices during calls. Turn off the camera to stop future sends.":
+    "攝影機開啟時，背景理解和手勢偵測會定期將畫面與簡短對話脈絡傳送給已設定的視覺模型，即使無人說話也會傳送，可能使用遠端服務並產生 API 費用；也包括通話中的手勢選項答題。關閉攝影機可停止後續傳送。",
   "Turn gestures off": "關閉手勢",
   First: "第一個",
   Second: "第二個",
