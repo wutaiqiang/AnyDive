@@ -19,6 +19,7 @@ const child = spawn(
     "--disable-gpu",
     "--disable-background-networking",
     "--no-first-run",
+    "--window-size=2000,1300",
     "--remote-debugging-pipe",
     "--user-data-dir=" + directory,
   ],
@@ -135,7 +136,7 @@ async function verify() {
   async function settle() {
     for (let i = 0; i < 12; i++) {
       const requested = await run(`frame().then(() => {
-        resizeBar(); return requests.at(-1);
+        resizeBar(); return requests.findLast(r => r[0] === "resize");
       })`);
       const next = layout.place(
         area,
@@ -143,6 +144,8 @@ async function verify() {
         requested[1],
         requested[2],
         "mac",
+        requested[4],
+        requested[5],
       );
       const unchanged =
         bounds && next.width === bounds.width && next.height === bounds.height;
@@ -266,6 +269,163 @@ async function verify() {
     live: "live",
   });
   console.log("close settings restores call layout: passed");
+
+  // Drive the production pointer handlers and feed their resize requests
+  // through the same BarBounds calculation as the native window. Checking
+  // CSS or a requested number alone cannot catch the old 670 px native cap.
+  const resizeStart = source.indexOf("function resizeCall(width) {");
+  const resizeEnd = source.indexOf("function setImmersive(", resizeStart);
+  assert(resizeStart >= 0 && resizeEnd > resizeStart);
+  await run(fs.readFileSync(path.join(root, "window-resize.js"), "utf8"));
+  await run(`
+    let callOn = true, callWidth = 478;
+    ${source.slice(resizeStart, resizeEnd)}
+    document.documentElement.classList.add('inCall');
+    panel.dataset.callWidth = String(callWidth);
+    setPanelSize({ mode: 'call', width: 700, height: 500 });
+    void 0;
+  `);
+  area = { x: 0, y: 0, width: 1920, height: 1080 };
+  await settle();
+  async function drag(id, dx, dy) {
+    const point = await run(`(() => {
+      const r = $('${id}').getBoundingClientRect();
+      return {x:r.x+r.width/2,y:r.y+r.height/2};
+    })()`);
+    assert(
+      await run(
+        `document.elementFromPoint(${point.x}, ${point.y})?.id === '${id}'`,
+      ),
+      id + " must be hit-testable",
+    );
+    await cdp("Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      ...point,
+      buttons: 0,
+    });
+    await cdp("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      ...point,
+      button: "left",
+      buttons: 1,
+      clickCount: 1,
+    });
+    await cdp("Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      x: point.x + dx,
+      y: point.y + dy,
+      button: "left",
+      buttons: 1,
+    });
+    await cdp("Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      x: point.x + dx,
+      y: point.y + dy,
+      button: "left",
+      buttons: 0,
+      clickCount: 1,
+    });
+    await settle();
+  }
+  // A default call keeps its own footprint while live captions/replies and
+  // participant rows change. Real camera DOMRects, not just IPC values.
+  await run(`callHeight = 0; resizeBar(); void 0;`);
+  await settle();
+  assert.equal(bounds.height, 560);
+  const stable = await run(`(() => {
+    const r = $('callStage').getBoundingClientRect();
+    return {x:r.x,y:r.y,width:r.width,height:r.height};
+  })()`);
+  const requestCount = await run("requests.length");
+  for (let i = 0; i < 8; i++) {
+    await run(`
+      $('captions').hidden = ${i % 3 === 0};
+      $('draft').textContent = 'Caption '.repeat(${i * 30});
+      $('response').hidden = ${i % 2 === 0};
+      $('answer').textContent = 'Reply '.repeat(${i * 40});
+      $('translation').hidden = false;
+      $('translationText').textContent = 'Translation '.repeat(${i * 10});
+      $('callParticipants').hidden = ${i % 2 === 0};
+      $('callParticipants').textContent = 'Owner / Guest '.repeat(${i});
+      resizeBar(); void 0;
+    `);
+    await settle();
+    assert.equal(bounds.height, 560);
+    assert.deepEqual(
+      await run(`(() => {
+      const r = $('callStage').getBoundingClientRect();
+      return {x:r.x,y:r.y,width:r.width,height:r.height};
+    })()`),
+      stable,
+      "streaming text must not zoom/move the preview",
+    );
+  }
+  assert.equal(
+    await run("requests.length"),
+    requestCount,
+    "unchanged geometry must not flood native resize IPC",
+  );
+  await run(`
+    for (const id of ['captions','response','translation','callParticipants']) $(id).hidden = true;
+    setPanelSize({mode:'call',width:700,height:500}); void 0;
+  `);
+  await settle();
+  console.log(
+    "streaming call text: stable preview and deduplicated native sizing: passed",
+  );
+  await drag("barResizeHeight", 0, 360);
+  assert.equal(bounds.height, 860);
+  assert.equal(bounds.width, 700);
+  const tallStage = await run(`$('callStage').getBoundingClientRect().height`);
+  await drag("barResizeHeight", 0, -460);
+  assert.equal(bounds.height, 400);
+  const shortStage = await run(`$('callStage').getBoundingClientRect().height`);
+  assert(
+    tallStage - shortStage > 400,
+    "camera stage must follow the independent height",
+  );
+  await drag("barResizeWidth", 200, 0);
+  assert.equal(bounds.width, 1100);
+  assert.equal(bounds.height, 400);
+  await drag("barResizeWidth", -320, 0);
+  assert.equal(bounds.width, 460);
+  assert.equal(bounds.height, 400);
+  // The call's own corner supports vertical-only movement too.
+  await drag("callResize", 0, 20);
+  assert.equal(bounds.width, 460);
+  assert.equal(bounds.height, 420);
+  assert(
+    await run(
+      `camera.getVideoTracks()[0].readyState === 'live' && $('cameraVideo').srcObject === camera`,
+    ),
+  );
+  console.log(
+    "real pointer resize: call width/height grow and shrink independently: passed",
+  );
+
+  await run(`
+    callOn = false;
+    $('callPanel').hidden = true;
+    document.documentElement.classList.remove('inCall');
+    panel.dataset.callWidth = '';
+    setPanelSize({ mode: 'bar', width: 650, height: 300 });
+    void 0;
+  `);
+  await settle();
+  await drag("barResizeWidth", 125, 0);
+  assert.equal(bounds.width, 900);
+  assert.equal(bounds.height, 300);
+  await drag("barResizeHeight", 0, 500);
+  assert.equal(bounds.height, 800);
+  assert.equal(bounds.width, 900);
+  await drag("barResizeHeight", 0, -580);
+  assert.equal(bounds.height, 220);
+  await drag("barResizeWidth", -250, 0);
+  assert.equal(bounds.width, Math.max(400, await run("minimumWidth()")));
+  assert.equal(bounds.height, 220);
+  console.log(
+    "real pointer resize: text panel width/height grow and shrink independently: passed",
+  );
 }
 verify()
   .catch((error) => {

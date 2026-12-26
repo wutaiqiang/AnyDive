@@ -369,7 +369,7 @@
 | 监听/回复完成后悬浮 UI 自动隐藏或让位 | ✅ | `visibility.park()` 在听写空闲/指针动作时收纳悬浮条；回复结束 1.2 秒后 `voiceHideTimer` 自动 park；通话模式按条件保持可见 | 已有窗口/可见性测试；不同多屏和全屏应用下需真机确认 |
 | 切应用后先确认前台，不能继续向旧窗口发键 | ✅ | `TaskState.verifyOpen()`/foreground 检查；`session` 在切换后 inspect；`9faf5b0`、`ae16c4d` 记录 switch 诊断与未落地重规划；失败最多重试一次 | foreground recovery 回归用例已通过；Spotlight/Mission Control 的真实切换时序仍需真机验收 |
 | 常见键盘操作：音量、亮度、媒体键、播放暂停、窗口/标签 | ✅ | `shortcuts.js` 实现 volumeup/volumedown/mute、brightnessup/brightnessdown、媒体键；DSL prompt 指导用 space/方向键/PageUp/PageDown/primary+=/- 等；`main.js` 接入 systemMedia | `shortcuts.test.js`、`mac-keyboard.test.js` 等覆盖；亮度/音量真机行为需确认 |
-| 滚动按人的阅读顺序，不要直接滑到底；上移/下移 | 🟡 | `handbook` 规定 300–600 小步滚动、确认再继续；`task-state.js` 有 `scrollIntent()`/`scrollViolation()`；`74e080b` 修复 `native.js` 的 `CGEventCreateScrollWheelEvent` 固定 `wheel1` 参数错位 | 垂直滚动错传水平已修；`scroll half / page / percent` 等语义动作尚未全部进 DSL |
+| 滚动按人的阅读顺序，不要直接滑到底；上移/下移 | 🟡 | `handbook` 规定 300–600 小步滚动、确认再继续；`task-state.js` 有 `scrollIntent()`/`scrollViolation()`；`74e080b` 曾修正 variadic 参数；本轮改为固定签名的 `CGEventCreateScrollWheelEvent2`，发送前读取事件类型、像素轴及位置 | 最新真机仍复现“不移动”；原生 ABI 是否根因尚未证明，不能标作修好；`scroll half / page / percent` 等语义动作尚未全部进 DSL |
 | 地图缩放、页面缩放 | 🟡 | handbook 指导地图用 `primary+= / primary+-` 或可见 +/-，页面缩放使用浏览器快捷键；`zoomRegion` 用于视觉定位局部放大，不是页面操作 | 需要补明确 DSL 语义动作并在高德/百度地图真机验证 |
 | 亮度调节失败 / 不随便点屏幕聚焦 | 🟡 | `shortcuts.js` 已有 brightnessup/down；focus 规则和 prompt 已改；handbook 明确优先系统亮度键 | 真机未验收；如果视频画面亮度是 App 内调节，需要额外区分 |
 | 网页版/本地 App 区分（如小红书） | 🟡 | `handbook/catalog.js` 定义小红书“网页版”走 `open_url https://www.xiaohongshu.com`，普通“打开小红书”优先本地 App；`open_url` 与 `switch` 分开 | catalog 已提交并有本地检索测试；需真机确认本机未安装时的行为 |
@@ -378,7 +378,7 @@
 | 小红书复制链接 → 切微信 → 找人 → 发送 | 🟡 | handbook 给出工作流：复制已验证链接，`switch 微信`，搜联系人并核对聊天标题，粘贴，再按明确授权发送；应用切换与焦点校验已有基础 | 多步骤本地 checkpoint 还没有完整实现，仍依赖模型规划；必须真机跑通并加回放样本 |
 | 转账/收款/下单等高风险动作 | 🟡 | handbook 与 DSL prompt 要求核对收款人、金额、商品、地址，发送/支付前确认；输入风险检查保留；搜索/准备草稿不是授权发送 | 当前提示词/检查不等于完整交易授权 UI 或通用补偿系统；不能声称已覆盖所有资金操作或任意回滚 |
 | 剪贴板、wait_for、undo 等动作空间扩充 | 🟡 | 已有 `open/open_url/switch/focus/move/click/double/right/down/up/drag/scroll/press/hotkey/keydown/keyup/release/type/paste/sleep/wait/inspect/observe/display/label/box/circle/highlight/line/arrow/clear/delete/done`；`paste` 用 Unicode 注入；`task-state` 有恢复提示 | `scroll half/percent`、`wait_for`、`clipboard read/write`、`undo`、`media`、`brightness/volume` 专用语义动作尚未全部成为一等 DSL 动词 |
-| 核心逻辑修复：滚动参数错位导致不执行 | ✅ | `native.js` 按 Apple 官方签名声明 `CGEventCreateScrollWheelEvent(void *, int, uint32_t, int32_t, ...)`，补上固定 `wheel1`；`74e080b` | 代码注释和 `mac-scroll.test.js` 覆盖；需真机复测向上/向下/水平 |
+| 核心逻辑修复：滚动已规划但页面不移动 | 🟡 | 采用固定签名、发送前 native event 回读；补齐 trace / planner / diagnostics 丢失的 scroll 回执，区分 native packet 与屏幕 moved/unchanged/unknown | 日志证明两次滚动后截图未动；本轮是原生调用加固与可观测性修复，非 Mac 已修复证明，不用补点/键盘回退掩盖 |
 | 游戏：英雄联盟、王者荣耀优先 | 🟡 | 新增 `league`、`honor-of-kings`、启动器与 game-session 条目；区分客户端/对局、投屏/云游戏/模拟器、当前键位、训练/观战/设置；充值/退赛/锁定单独考虑授权 | 仅手册与工作流支持，不是实测过的对战控制；官方站点受限已标记，不硬编码当前英雄出装或 Mac 原生王者客户端 |
 
 ### 2.8 电话模式、摄像头、手势、画画与协助 UI
@@ -620,3 +620,17 @@ Qwen 接入轮修改的 9 个 JavaScript 文件通过 `node --check`，10 个代
 - 网页打开增加可信原生前台地址回执；模型 `done`/驱动返回不再自动证明 URL 打开成功，取消或慢激活不重复打开。未增加固定结句等待。
 - `scripts/diagnostics-latency.js` 使用主进程单调时间分组输出程序阶段统计，缺数据/失败/取消均保留；实际听感、手势跟手、点击命中和 demo 录制仍须真机测量。
 - 补偿确认/准备可取消；来源切换撤销资格，不合作的在途输入不能把锁直接交给下一路。
+
+
+### 2026-12-26 相机降频、通话尺寸与多流边界复盘
+
+- **“眼”的运输层**：模型用相机采样由约 300 ms 改为默认 600 ms；1280 长边与 JPEG 质量不变。`camera-sampler.js` 异步编码，encode→IPC 确认共用一个在途槽，无旧帧 FIFO，无计时器补帧风暴。普通本地预览仍使用原 video stream，PiP 独立节拍，游戏本地手部追踪不走此节拍。
+- **总线代际/新鲜度**：`camera-frame-admission.js` 校验 call visual epoch、递增帧序号、真实采样时间；超过 1500 ms、乱序、上一通话的帧在 decode 前拒绝。`CameraCapture` 保留传输年龄，不再用收到帧的时刻伪装新鲜。IPC 确认只等待本机准入，不等 VLM；持续观察仍使用独立 Goal、单请求＋最新等待帧、事件去重和发布门控，摄像头不获得桌面控制权。
+- **语音互不拖累**：开启/关闭相机、PiP、协助时不跟随重启 ASR/TTS，也不自动打开用户关闭的语音。新增渲染器生命周期测试；最新私有日志并未证明“进入通话导致关闭麦克风”，混音声纹拒绝仍是另一条待验问题，未降低身份阈值。
+- **尺寸抖动**：通话默认固定 560 高（PiP 默认紧凑 320，用户拖动优先，最终受显示器工作区裁剪）；摄像头区域只随用户尺寸/工作区改变，不随 partial、回复、参与人文本重分配高度。文本在下方滚动；ResizeObserver 合帧，重复尺寸不发 native resize。设置仍保持独立尺寸和单一滚动容器。
+- **收起与原生滚动**：收起只 blur 自己，不调用任务的 stale previous-app 恢复路径；原生滚动事件回执贯穿 Harness/effect/诊断。两项均需 Mac 新构建复测，尤其网页焦点、系统滚动是否生效。
+- **诊断**：`camera-ingress` 每约 10 秒汇总接收/丢弃数和最大入站年龄，不附原始图片；下一轮据它及 model timing 判断积压，不能直接归因为“视频压力大”。
+- **未解决**：头发框随头部移动仍未实现（当前是明确标注的单帧定位图）；通话模型尚缺统一语义标记工具；屏幕写字的澄清上下文/过期作品记忆、网页封面圈选复用更强定位证据、重叠人声身份分离仍需继续补齐。本轮降帧不等于解决这些缺口，也不等于原生音频全双工。
+- **验收口径**：Node 使用合成数据；Chromium 实际驱动四边尺寸、长短字幕/回复/名单更新、设置滚动和存活 camera stream。它们不能替代 macOS 功耗、延迟 p50/p95、真实摄像头/声纹/焦点验收；同事负责 Mac 构建。
+
+本轮最终验证：Node 全量 1904 项，1902 通过、2 跳过、0 失败；`verify-bar-layout.js` 与 `verify-bar-interaction.js` 的 Chromium 实际布局/交互验证通过；`git diff --check` 通过。未编译 Mac 包，未新增 Mac 真机 p50/p95 数据。

@@ -67,7 +67,7 @@ test("settings request intrinsic content height, not the clipped viewport", () =
   ]);
   f.panel.offsetHeight = 638;
   f.resize();
-  assert.deepEqual(f.requests[1], f.requests[0]);
+  assert.equal(f.requests.length, 1, "unchanged sizing is deduplicated");
 });
 
 test("compact bar sizing still follows the rendered height", () => {
@@ -149,6 +149,7 @@ test("manual heights override content measurement and are isolated per mode", ()
   f.run("barHeight = 310; callHeight = 450; settingsHeight = 600");
   f.resize();
   assert.equal(f.requests.at(-1)[1], 310);
+  assert.equal(f.requests.at(-1)[5].manualHeight, true);
   assert.equal(f.panel.dataset.userHeight, "true");
   f.panel.dataset.callWidth = "478";
   f.resize();
@@ -156,5 +157,6 @@ test("manual heights override content measurement and are isolated per mode", ()
   f.run("immersive = true");
   f.resize();
   assert.equal(f.requests.at(-1)[1], 64);
+  assert.equal(f.requests.at(-1)[5].manualHeight, undefined);
   assert.equal(f.panel.dataset.userHeight, "");
 });

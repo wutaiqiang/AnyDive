@@ -1934,6 +1934,9 @@ html.inCall #callStage {
   cursor: nwse-resize;
   touch-action: none;
   color: white;
+  min-width: 24px;
+  min-height: 24px;
+  -webkit-app-region: no-drag;
 }
 
 /* Resize grips belong to the native footprint, not the scrolling content.
@@ -1950,26 +1953,47 @@ html.inCall #callStage {
 #barResize {
   right: 1px;
   bottom: 1px;
-  width: 16px;
-  height: 16px;
-  font-size: 14px;
-  line-height: 16px;
+  width: 20px;
+  height: 20px;
+  font-size: 16px;
+  line-height: 20px;
   opacity: 0.7;
   cursor: nwse-resize;
 }
 #barResizeWidth {
-  right: 1px;
+  right: 0;
   top: 24px;
-  bottom: 18px;
-  width: 6px;
+  bottom: 22px;
+  width: 12px;
   cursor: ew-resize;
 }
 #barResizeHeight {
   left: 24px;
-  right: 18px;
-  bottom: 1px;
-  height: 7px;
+  right: 22px;
+  bottom: 0;
+  height: 10px;
   cursor: ns-resize;
+}
+#barResizeWidth::after,
+#barResizeHeight::after {
+  content: "";
+  position: absolute;
+  background: currentColor;
+  border-radius: 2px;
+  opacity: 0.5;
+  pointer-events: none;
+}
+#barResizeWidth::after {
+  width: 3px;
+  height: 28px;
+  top: calc(50% - 14px);
+  left: 5px;
+}
+#barResizeHeight::after {
+  width: 28px;
+  height: 3px;
+  left: calc(50% - 14px);
+  top: 4px;
 }
 .windowResize:hover,
 .windowResize:focus-visible {
@@ -1986,8 +2010,8 @@ main[data-user-height="true"] {
   scrollbar-gutter: stable;
   overscroll-behavior-y: contain;
 }
-/* A manually sized call owns TWO independent dimensions. Only the camera
-   image keeps its aspect ratio; the surrounding stage fills the chosen space.
+/* A call owns a stable viewport (default or manually sized). Caption/reply
+   changes scroll below it; they never resize the native window or camera.
    Settings retain their ordinary scroll layout, even during a call. */
 html.inCall main[data-user-height="true"]:has(#settings[hidden]) {
   display: flex;
@@ -1997,10 +2021,11 @@ html.inCall main[data-user-height="true"]:has(#settings[hidden]) > * {
   flex-shrink: 0;
 }
 html.inCall main[data-user-height="true"]:has(#settings[hidden]) #callPanel {
-  flex: 1 0 auto;
+  flex: 0 0 auto;
 }
 html.inCall main[data-user-height="true"]:has(#settings[hidden]) #callStage {
-  flex: 1 0 120px;
+  flex: 0 0 auto;
+  height: max(120px, calc(100vh - 280px));
   min-height: 120px;
   aspect-ratio: auto;
 }
@@ -2255,4 +2280,11 @@ html.gamePlaying
     .gameActions
   ):not(#gameConsentRow):not(#gameEndConsentRow):not(#gameEndStatus) {
   display: none;
+}
+
+/* Transcript sections must not push the preview down as partial text grows. */
+html.inCall
+  main[data-user-height="true"]:has(#settings[hidden])
+  > :is(#captions, #translation, #response, #clarify, #speechError, #trace) {
+  order: 1;
 }

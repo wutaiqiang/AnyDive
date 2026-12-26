@@ -49,4 +49,55 @@ function pointerReceipt(value) {
       value.foregroundPid > 0 && { foregroundPid: value.foregroundPid }),
   };
 }
-module.exports = { pointerReceipt };
+function scrollNative(value) {
+  if (!value || value.builder !== "quartz-fixed" || value.units !== "pixel")
+    return;
+  const pair = (v, limit) =>
+    Array.isArray(v) &&
+    v.length === 2 &&
+    v.every((n) => Number.isFinite(n) && Math.abs(n) <= limit)
+      ? v.map(Math.round)
+      : undefined;
+  const pointDelta = pair(value.pointDelta, 10000),
+    location = pair(value.location, 1000000);
+  if (
+    !pointDelta ||
+    !location ||
+    ![1, 2].includes(value.wheelCount) ||
+    !Number.isSafeInteger(value.eventType) ||
+    value.eventType < 0 ||
+    value.eventType > 255 ||
+    !Number.isSafeInteger(value.flags) ||
+    value.flags < 0 ||
+    value.flags > 0xffffffff ||
+    value.tap !== 1
+  )
+    return;
+  return {
+    builder: "quartz-fixed",
+    units: "pixel",
+    wheelCount: value.wheelCount,
+    eventType: value.eventType,
+    pointDelta,
+    location,
+    flags: value.flags,
+    tap: 1,
+  };
+}
+function scrollReceipt(value) {
+  const pointer = pointerReceipt(value);
+  if (
+    !pointer ||
+    !Array.isArray(value.delta) ||
+    value.delta.length !== 2 ||
+    !value.delta.every((n) => Number.isFinite(n) && Math.abs(n) <= 10000)
+  )
+    return;
+  const native = scrollNative(value.native);
+  return {
+    ...pointer,
+    delta: value.delta.map(Math.round),
+    ...(native && { native }),
+  };
+}
+module.exports = { pointerReceipt, scrollReceipt, scrollNative };

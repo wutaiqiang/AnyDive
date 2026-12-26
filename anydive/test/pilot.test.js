@@ -4930,6 +4930,32 @@ test("planned wheel awaits native dispatch and retains uncertain receipt without
   assert.equal(receipt.completed, 0);
 });
 
+test("native pre-post wheel rejection is a failed effect, not an unknown or completed page movement", async () => {
+  const { HarnessBus } = require("../app/harness/bus");
+  const bus = new HarnessBus();
+  bus.beginGoal("scroll down");
+  const ctx = env(),
+    receipt = { completed: 0 };
+  ctx.effects = { ledger: bus.effects, context: { token: bus.goalToken() } };
+  let calls = 0;
+  ctx.driver.scroll = () => {
+    calls++;
+    throw Object.assign(Error("Native wheel invalid"), {
+      code: "scroll-native-invalid",
+    });
+  };
+  ctx.scrollSent = () =>
+    assert.fail("Rejected native input is not a sent scroll");
+  await assert.rejects(
+    run("scroll 300", ctx, new AbortController(), receipt),
+    /Native wheel invalid/,
+  );
+  assert.equal(calls, 1);
+  assert.equal(receipt.completed, 0);
+  assert.equal(receipt.scroll.state, "rejected");
+  assert.equal(bus.effects.get(receipt.effectIds[0]).state, "failed");
+});
+
 test("text-only resident Pilot sends no screenshot, keeps memory and streams TTS without ASR", async () => {
   const f = setup([
     {

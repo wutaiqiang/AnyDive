@@ -48,8 +48,15 @@ class CameraCapture {
     for (const waiter of waiters)
       waiter.reject(Error("Camera frame unavailable."));
   }
-  push(dataUrl) {
-    if (!this.enabled) return false;
+  push(dataUrl, { ageMs = 0 } = {}) {
+    if (
+      !this.enabled ||
+      !Number.isFinite(ageMs) ||
+      ageMs < 0 ||
+      ageMs > FRESH_MS
+    )
+      return false;
+    const capturedAt = this.now() - ageMs;
     if (typeof dataUrl !== "string" || dataUrl.length > MAX_DATA_URL)
       return false;
     if (
@@ -69,7 +76,7 @@ class CameraCapture {
     if (!width || !height) return false;
     this.latest = {
       url: dataUrl,
-      at: this.now(),
+      at: capturedAt,
       sequence: ++this.sequence,
       width,
       height,

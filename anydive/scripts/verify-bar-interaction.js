@@ -139,6 +139,7 @@ async function verify() {
         if (name === 'systemVoices') return [];
         if (name === 'diagnostics') return {};
         if (name === 'cameraPip') return value;
+        if (name === 'cameraFrame') return true;
         if (name === 'effectRecovery') return [];
         throw Error('Unexpected IPC: ' + name);
       }
@@ -214,7 +215,11 @@ async function verify() {
   assert(
     (await run(`requests.filter(v=>v[0]==='cameraPipFrame').length`)) >= 2,
   );
-  assert((await run(`requests.filter(v=>v[0]==='cameraFrame').length`)) <= 2);
+  assert(
+    (await run(
+      `requests.filter(v=>v[0]==='invoke' && v[1]==='cameraFrame').length`,
+    )) <= 2,
+  );
   await run(
     `$('callPipThrough').click(); $('callPip').click(); await frame(); void 0;`,
   );

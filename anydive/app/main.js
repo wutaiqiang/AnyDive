@@ -2113,6 +2113,7 @@ function recordPlanner(entry, key) {
       grounding: t.grounding,
       clickPoint: t.clickPoint,
       pointer: t.pointer,
+      scroll: t.scroll,
       view:
         plannerView && plannerView.frame === t.frame ? plannerView : undefined,
     });
@@ -3037,6 +3038,7 @@ async function promptNameArt(
 }
 const callState = () => ({
   active: callMode,
+  visualEpoch: callVisualEpoch,
   camera: cameraOn,
   voice: !!voice,
   others: allowOthers,
@@ -4852,20 +4854,38 @@ ipcMain.handle("art", (event, next = {}) => {
   });
   return callState();
 });
-ipcMain.on("cameraFrame", (event, dataUrl) => {
-  if (
-    !bar ||
-    bar.isDestroyed() ||
-    event.sender !== bar.webContents ||
-    event.senderFrame !== bar.webContents.mainFrame ||
-    !callMode ||
-    !cameraOn
-  )
-    return;
-  if (cameraCapture().push(dataUrl)) {
-    maybeDetectGesture(dataUrl);
-    offerSceneFrame();
+const cameraFrameAdmission =
+  new (require("./camera-frame-admission").CameraFrameAdmission)();
+let cameraIngressAt = -Infinity;
+let cameraIngressStats = { count: 0, gatedSkips: 0, lag: 0 };
+ipcMain.handle("cameraFrame", (event, value) => {
+  checkBarSender(event);
+  if (!callMode || !cameraOn) return false;
+  const accepted = cameraFrameAdmission.accept(
+    value,
+    callVisualEpoch,
+    cameraCapture(),
+  );
+  cameraIngressStats[accepted ? "count" : "gatedSkips"]++;
+  const age = cameraFrameAdmission.clock() - value?.capturedAt;
+  if (Number.isFinite(age) && age >= 0 && age <= 60000)
+    cameraIngressStats.lag = Math.max(cameraIngressStats.lag, Math.round(age));
+  if (performance.now() - cameraIngressAt >= 10000) {
+    diagnose("camera-ingress", {
+      stage: "call",
+      state: "running",
+      laneSource: "camera",
+      count: cameraIngressStats.count,
+      gatedSkips: cameraIngressStats.gatedSkips,
+      timing: { lag: cameraIngressStats.lag },
+    });
+    cameraIngressAt = performance.now();
+    cameraIngressStats = { count: 0, gatedSkips: 0, lag: 0 };
   }
+  if (!accepted) return false;
+  maybeDetectGesture(value.image);
+  offerSceneFrame();
+  return true;
 });
 ipcMain.handle("openDictationSettings", async (event) => {
   // Opening system preferences does not change the active speech session.
@@ -5219,6 +5239,12 @@ async function release() {
   if (mac && !scoped() && (!active || active === process.pid))
     await focusPrevious();
   if (windows) clearStaleBarFocus();
+}
+function releasePresentationFocus() {
+  // Collapsing is presentation, not desktop execution. In particular, the
+  // remembered external PID may belong to an older task/app. Never activate
+  // it (or launch its bundle) just because the user folded the panel.
+  if (bar && !bar.isDestroyed() && bar.isFocused()) bar.blur();
 }
 function clearStaleBarFocus() {
   // On Windows Chromium can retain local focus after the foreground HWND
@@ -8021,6 +8047,7 @@ ipcMain.on("resize", (event, height, settings, mode, callWidth, width) => {
       ? {
           min: Number.isFinite(width.min) ? width.min : 0,
           preferred: Number.isFinite(width.preferred) ? width.preferred : 0,
+          manualHeight: width.manualHeight === true,
         }
       : undefined;
   if (presentation) {
@@ -9975,9 +10002,7 @@ else
             recording: !!caseRecording?.active,
           });
         },
-        release: () => {
-          void release();
-        },
+        release: releasePresentationFocus,
       });
     const park = visibility.park.bind(visibility);
     visibility.park = (point, options) => {

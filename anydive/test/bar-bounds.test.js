@@ -113,3 +113,27 @@ test("settings can resize independently and video heights can grow and shrink", 
   assert.equal(b.width, 700);
   assert.equal(b.height, 600);
 });
+
+test("manual height exceeds the automatic 670 cap, clamps to work area and can shrink again", () => {
+  const bar = new BarBounds();
+  const screen = { x: -1920, y: 30, width: 1920, height: 1050 };
+  for (const settings of [false, true]) {
+    let b;
+    for (const height of [800, 1000, 2000, 300]) {
+      b = bar.place(screen, b, height, settings, "mac", undefined, {
+        preferred: 700,
+        manualHeight: true,
+      });
+      assert.equal(b.height, Math.min(height, screen.height));
+      assert.equal(b.width, 700);
+      assert(b.y >= screen.y && b.y + b.height <= screen.y + screen.height);
+    }
+    assert.equal(bar.place(screen, b, 1400, settings).height, 670);
+  }
+  assert.equal(
+    bar.place(screen, null, 1400, false, "orb", undefined, {
+      manualHeight: true,
+    }).height,
+    64,
+  );
+});

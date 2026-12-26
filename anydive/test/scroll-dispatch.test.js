@@ -39,3 +39,41 @@ test("invalid geometry never posts and native failure remains uncertain without 
   assert.equal(calls, 1);
   assert.equal(receipt.scroll.state, "uncertain");
 });
+
+test("native packet validation is rejected before posting, not dispatched or automatically retried", async () => {
+  let calls = 0;
+  const native = {
+    builder: "quartz-fixed",
+    units: "pixel",
+    wheelCount: 1,
+    eventType: 22,
+    pointDelta: [0, 0],
+    location: [20, 30],
+    flags: 0,
+    tap: 1,
+    secret: "PRIVATE",
+  };
+  const receipt = {};
+  await assert.rejects(
+    dispatchScroll(
+      {
+        scroll() {
+          calls++;
+          throw Object.assign(Error("Bad packet"), {
+            code: "scroll-native-invalid",
+            scrollNative: native,
+          });
+        },
+      },
+      { dy: 300 },
+      { x: 20, y: 30 },
+      { x: 0, y: 0, width: 1000, height: 1000 },
+      receipt,
+    ),
+    /Bad packet/,
+  );
+  assert.equal(calls, 1);
+  assert.equal(receipt.scroll.state, "rejected");
+  assert.deepEqual(receipt.scroll.native.pointDelta, [0, 0]);
+  assert(!JSON.stringify(receipt).includes("PRIVATE"));
+});

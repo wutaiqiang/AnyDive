@@ -206,6 +206,7 @@ function traceEntry(row, key) {
       : undefined,
     grounding: grounding(row.grounding),
     pointer: require("../pilot/pointer-receipt").pointerReceipt(row.pointer),
+    scroll: require("../pilot/pointer-receipt").scrollReceipt(row.scroll),
     clickPoint:
       Array.isArray(row.clickPoint) &&
       row.clickPoint.length === 2 &&

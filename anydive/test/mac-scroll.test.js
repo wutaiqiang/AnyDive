@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const fs = require("node:fs");
 
-function load() {
+function load(options = {}) {
   const decls = [];
   const calls = [];
   const posts = [],
@@ -14,15 +14,33 @@ function load() {
       const spec = args[0];
       const name = args.length === 1 ? spec.match(/(\w+)\s*\(/)?.[1] : spec;
       decls.push(spec);
-      if (name === "CGEventCreateScrollWheelEvent")
+      if (name === "CGEventCreateScrollWheelEvent2")
         return (...values) => {
           calls.push(values);
-          return {};
+          return options.missing
+            ? null
+            : { pixels: [values[3], values[4]], point: { x: 0, y: 0 } };
+        };
+      if (name === "CGEventGetType") return () => options.type ?? 22;
+      if (name === "CGEventGetIntegerValueField")
+        return (e, field) => (options.pixels || e.pixels)[field === 96 ? 0 : 1];
+      if (name === "CGEventGetLocation") return (e) => options.point || e.point;
+      if (name === "CGEventGetFlags") return (e) => e.flags;
+      if (name === "CGEventSetFlags")
+        return (e, mask) => {
+          e.flags = mask;
         };
       if (name === "CGEventCreateMouseEvent") return () => ({});
-      if (name === "CGEventPost") return (tap, e) => posts.push([tap, e]);
+      if (name === "CGEventPost")
+        return (tap, e) => {
+          posts.push([tap, e]);
+          if (options.postError) throw Error("Native post failed");
+        };
       if (name === "CGEventSetLocation")
-        return (e, p) => locations.push([e, p]);
+        return (e, p) => {
+          locations.push([e, p]);
+          e.point = p;
+        };
       if (name === "CFRelease") return (e) => released.push(e);
       if (name === "CGEventSourceCounterForEventType") return () => 0;
       if (name === "CGEventSourceSecondsSinceLastEventType") return () => 10;
@@ -46,31 +64,68 @@ function load() {
   return { driver: module.exports, decls, calls, posts, locations, released };
 }
 
-test("the macOS scroll prototype declares the fixed vertical wheel1 argument", () => {
+test("macOS scroll uses the nonvariadic three-axis constructor", () => {
   const { decls } = load();
-  const decl = decls.find((d) => d.includes("CGEventCreateScrollWheelEvent"));
+  const decl = decls.find((d) => d.includes("CGEventCreateScrollWheelEvent2"));
   assert.equal(
     decl,
-    "void *CGEventCreateScrollWheelEvent(void *, int, uint32_t, int32_t, ...)",
+    "void *CGEventCreateScrollWheelEvent2(void *, int, uint32_t, int32_t, int32_t, int32_t)",
   );
+  assert(!decl.includes("..."));
 });
 
 test("macOS scroll passes the vertical delta as the fixed wheel1 argument", () => {
   const { driver, calls } = load();
-  // Negative dy scrolls up: wheel1 must carry the sign-flipped value in the
-  // fixed argument slot, with wheelCount 1 when there is no horizontal delta.
+  // All three wheels have fixed slots, including a zero unused third wheel.
   driver.scroll(-200, 0);
-  assert.deepEqual(calls[0], [null, 0, 1, 200]);
-  // Both axes: wheel1 is fixed, wheel2 is the only variadic argument.
+  assert.deepEqual(calls[0], [null, 0, 1, 200, -0, 0]);
   driver.scroll(300, 40);
-  assert.deepEqual(calls[1], [null, 0, 2, -300, "int", -40]);
+  assert.deepEqual(calls[1], [null, 0, 2, -300, -40, 0]);
 });
 
 test("mac scroll posts at the same session tap and global DIP position as its pointer move", () => {
   const { driver, posts, locations, released } = load();
-  driver.scroll(380, 0, { x: -530, y: 822 });
+  const packet = driver.scroll(380, 0, { x: -530, y: 822 });
+  assert.deepEqual(Array.from(packet.pointDelta), [-380, -0]);
+  assert.deepEqual(Array.from(packet.location), [-530, 822]);
+  assert.equal(packet.builder, "quartz-fixed");
   assert.deepEqual(locations[0][1], { x: -530, y: 822 });
   assert.equal(posts[0][0], 1);
   assert.equal(posts[0][1], locations[0][0]);
   assert.equal(released[0], locations[0][0]);
+});
+
+test("bad native wheel type, zero/swapped deltas or wrong location never post or leak an event", () => {
+  for (const options of [
+    { type: 5 },
+    { pixels: [0, 0] },
+    { pixels: [0, -300] },
+    { point: { x: 99, y: 99 } },
+  ]) {
+    const { driver, posts, released } = load(options);
+    assert.throws(
+      () => driver.scroll(300, 0, { x: 40, y: 70 }),
+      (error) => error.code === "scroll-native-invalid" && !!error.scrollNative,
+    );
+    assert.equal(posts.length, 0);
+    assert.equal(released.length, 1);
+  }
+  const f = load({ missing: true });
+  assert.throws(() => f.driver.scroll(300, 0), /Could not create/);
+  assert.equal(f.posts.length, 0);
+  assert.equal(f.released.length, 0);
+});
+
+test("post failure retains the inspected packet, releases it and never reposts", () => {
+  const { driver, posts, released } = load({ postError: true });
+  assert.throws(
+    () => driver.scroll(300, 0, { x: 40, y: 70 }),
+    (error) => {
+      assert.equal(error.code, undefined);
+      assert.deepEqual(Array.from(error.scrollNative.pointDelta), [-300, -0]);
+      return /Native post failed/.test(error.message);
+    },
+  );
+  assert.equal(posts.length, 1);
+  assert.equal(released.length, 1);
 });

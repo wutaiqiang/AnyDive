@@ -51,7 +51,6 @@ contextBridge.exposeInMainWorld("anydive", {
         "audio",
         "command",
         "warm",
-        "cameraFrame",
         "cameraPipFrame",
         "cameraPipAck",
         "inkRendered",
@@ -65,6 +64,7 @@ contextBridge.exposeInMainWorld("anydive", {
   invoke: (name, ...args) => {
     if (
       [
+        "cameraFrame",
         "windows:list",
         "windows:select",
         "voice",

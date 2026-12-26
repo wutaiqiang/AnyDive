@@ -225,13 +225,18 @@ function quartz() {
     point,
     "int",
   ]);
-  // Apple's signature is (source, units, wheelCount, wheel1, ...wheel2):
-  // wheel1 is a fixed int32_t parameter, not a variadic one. Leaving it out
-  // shifts the arguments on arm64, so a vertical scroll arrives as wheel2
-  // (horizontal). Declare the fixed wheel1 and pass wheel2 as the vararg.
+  // Use the explicit three-axis API, not an ABI-sensitive variadic call.
+  // Read the constructed pixel deltas back before posting: a successful FFI
+  // return alone is not evidence that the OS received the intended wheel.
   const wheel = lib.func(
-    "void *CGEventCreateScrollWheelEvent(void *, int, uint32_t, int32_t, ...)",
+    "void *CGEventCreateScrollWheelEvent2(void *, int, uint32_t, int32_t, int32_t, int32_t)",
   );
+  const eventType = lib.func("int CGEventGetType(void *)");
+  const integerField = lib.func(
+    "int64_t CGEventGetIntegerValueField(void *, int)",
+  );
+  const eventFlags = lib.func("uint64_t CGEventGetFlags(void *)");
+  const eventLocation = lib.func("CGEventGetLocation", point, ["void *"]);
   const keyboard = lib.func(
     "void *CGEventCreateKeyboardEvent(void *, uint16_t, bool)",
   );
@@ -292,16 +297,51 @@ function quartz() {
         }
     },
     scroll(dy, dx = 0, target) {
-      const e = dx
-        ? wheel(null, 0, 2, -dy, "int", -dx)
-        : wheel(null, 0, 1, -dy);
+      const wheelCount = dx ? 2 : 1;
+      const e = wheel(null, 0, wheelCount, -dy, -dx, 0);
       if (!e) throw Error("Could not create scroll event.");
+      let native;
       try {
         if (target && Number.isFinite(target.x) && Number.isFinite(target.y))
           setLocation(e, target);
         flags(e, heldMask());
+        const position = eventLocation(e);
+        native = {
+          builder: "quartz-fixed",
+          units: "pixel",
+          wheelCount,
+          eventType: Number(eventType(e)),
+          // kCGScrollWheelEventPointDeltaAxis1 / Axis2 (CGEventTypes.h).
+          pointDelta: [
+            Number(integerField(e, 96)),
+            Number(integerField(e, 97)),
+          ],
+          location: [position.x, position.y],
+          flags: Number(eventFlags(e)),
+          tap: sessionTap,
+        };
+        if (
+          native.eventType !== 22 ||
+          native.pointDelta[0] !== -dy ||
+          native.pointDelta[1] !== -dx ||
+          !native.location.every(Number.isFinite) ||
+          (target &&
+            (Math.abs(position.x - target.x) > 0.01 ||
+              Math.abs(position.y - target.y) > 0.01))
+        )
+          throw Object.assign(
+            Error("Invalid native scroll event. No scroll was sent."),
+            {
+              code: "scroll-native-invalid",
+              scrollNative: native,
+            },
+          );
         // Same global DIP target and event tap as the preceding pointer move.
         post(sessionTap, e);
+        return native;
+      } catch (error) {
+        error.scrollNative = native;
+        throw error;
       } finally {
         release(e);
       }

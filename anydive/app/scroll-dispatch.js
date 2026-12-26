@@ -34,11 +34,23 @@ async function dispatchScroll(driver, step, target, bounds, receipt) {
     delta: [dy, dx],
   });
   try {
-    await driver.scroll(dy, dx, point);
+    const pid = driver.active?.();
+    if (Number.isSafeInteger(pid) && pid > 0) {
+      scroll.foregroundPid = pid;
+      scroll.externalForeground = pid !== process.pid;
+    }
+  } catch {} // Optional observation must never authorize or block input.
+  try {
+    const native = await driver.scroll(dy, dx, point);
+    scroll.native = require("./pilot/pointer-receipt").scrollNative(native);
     scroll.state = "dispatched";
   } catch (error) {
     // A native API may throw after posting input. Never automatically replay.
-    scroll.state = "uncertain";
+    scroll.state =
+      error.code === "scroll-native-invalid" ? "rejected" : "uncertain";
+    scroll.native = require("./pilot/pointer-receipt").scrollNative(
+      error.scrollNative,
+    );
     throw error;
   }
   return scroll;

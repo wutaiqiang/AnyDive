@@ -7,6 +7,7 @@ const { safeCode, safeRequestId } = require("./model-error");
 const { speechErrorCodes, spawnCodes } = require("./local-speech");
 
 const enums = {
+  scrollResult: ["moved", "unchanged", "unknown"],
   storageBackend: ["local-vault", "legacy-electron"],
   signatureKind: ["development", "signed", "adhoc", "unsigned", "unknown"],
   presenceComponent: ["tray-image", "dock-image", "tray", "dock"],
@@ -813,16 +814,8 @@ function fields(value = {}, event = "") {
     value.pointer,
   );
   if (pointer) out.pointer = pointer;
-  const scroll = require("./pilot/pointer-receipt").pointerReceipt(
-    value.scroll,
-  );
-  if (
-    scroll &&
-    Array.isArray(value.scroll.delta) &&
-    value.scroll.delta.length === 2 &&
-    value.scroll.delta.every((n) => Number.isFinite(n) && Math.abs(n) <= 10000)
-  )
-    out.scroll = { ...scroll, delta: value.scroll.delta.map(Math.round) };
+  const scroll = require("./pilot/pointer-receipt").scrollReceipt(value.scroll);
+  if (scroll) out.scroll = scroll;
   if (
     Array.isArray(value.clickPoint) &&
     value.clickPoint.length === 2 &&

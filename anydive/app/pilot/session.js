@@ -3248,6 +3248,8 @@ class Pilot {
             scrollSample = view || env.sample(frame.images[0]);
           } catch {}
         }
+        const pendingScroll =
+          !conversationOnly && !!taskState.scrollFeedback.pending;
         const observed = conversationOnly
           ? null
           : taskState.observe({
@@ -3260,6 +3262,17 @@ class Pilot {
               screenChanged: feedback?.screenChanged ?? undefined,
               sample: scrollSample,
             });
+        if (pendingScroll)
+          env.diagnose?.("action", {
+            action: "scroll",
+            stage: "action",
+            state:
+              taskState.scrollFeedback.result === "moved"
+                ? "completed"
+                : "unverified",
+            scrollResult: taskState.scrollFeedback.result,
+            count: taskState.scrollFeedback.misses,
+          });
         if (taskState.needsScrollVerification()) {
           this.log.push({
             error:

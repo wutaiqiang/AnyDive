@@ -438,13 +438,30 @@ async function executeOwned(steps, ctx, signal, receipt) {
               );
             await check(true);
             dispatch(s);
-            await require("../scroll-dispatch").dispatchScroll(
-              driver,
-              s,
-              last,
-              bounds,
-              receipt,
-            );
+            try {
+              await require("../scroll-dispatch").dispatchScroll(
+                driver,
+                s,
+                last,
+                bounds,
+                receipt,
+              );
+            } catch (error) {
+              // Only the native pre-post packet check proves no input was
+              // sent. Other failures stay uncertain and must not be replayed.
+              if (effectId != null && receipt.scroll?.state === "rejected")
+                effects.ledger.reconcile(effectId, {
+                  state: "failed",
+                  evidence: {
+                    type: "receipt",
+                    effectId,
+                    at: effects.ledger.clock(),
+                    detail:
+                      "Native wheel validation rejected input before posting.",
+                  },
+                });
+              throw error;
+            }
             ctx.scrollSent?.(s, normalizedLocation(last, bounds));
             dispatched();
             break;

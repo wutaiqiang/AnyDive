@@ -184,7 +184,7 @@ const cameraCanvas = document.createElement("canvas");
 const pipCanvas = document.createElement("canvas");
 let cameraPip = { open: false, epoch: 0 },
   pipSequence = 0,
-  cameraSentAt = -Infinity;
+  cameraEpoch = 0;
 const panel = document.querySelector("main");
 const MIN_INPUT_WIDTH = 120;
 let barWidth = 0,
@@ -239,13 +239,14 @@ function minimumWidth() {
   );
   return Math.ceil(row + box + gutter);
 }
+let lastResizeRequest = "";
 function resizeBar() {
   const style = getComputedStyle(panel);
   const settings = !$("settings").hidden;
   const preferredHeight = settings
     ? settingsHeight
     : panel.dataset.callWidth
-      ? callHeight
+      ? callHeight || ($("callStage").hidden ? 320 : 560)
       : barHeight;
   panel.dataset.userHeight = !immersive && preferredHeight ? "true" : "";
   // Measure the wanted content height, not the viewport-clamped scrollport.
@@ -261,8 +262,7 @@ function resizeBar() {
     contentHeight +
       parseFloat(style.marginTop) +
       parseFloat(style.marginBottom);
-  anydive.send(
-    "resize",
+  const request = [
     immersive ? 64 : height,
     settings,
     immersive ? "orb" : panel.dataset.mode,
@@ -270,10 +270,25 @@ function resizeBar() {
     {
       min: settings ? 420 : minimumWidth(),
       preferred: settings ? settingsWidth : barWidth,
+      ...(!immersive && preferredHeight > 0 && { manualHeight: true }),
     },
-  );
+  ];
+  const key = JSON.stringify(request);
+  if (key === lastResizeRequest) return;
+  lastResizeRequest = key;
+  anydive.send("resize", ...request);
 }
-const barResizeObserver = new ResizeObserver(resizeBar);
+let barResizeFrame = 0;
+const barResizeObserver = new ResizeObserver(() => {
+  // Changing the sizing dataset inside ResizeObserver can itself resize the
+  // children being observed. Coalesce into the next render frame instead of
+  // producing an observer loop for every partial transcript.
+  if (barResizeFrame) return;
+  barResizeFrame = requestAnimationFrame(() => {
+    barResizeFrame = 0;
+    resizeBar();
+  });
+});
 barResizeObserver.observe(panel);
 // Content can change while the outer scrollport stays at its maximum size.
 for (const child of panel.children) barResizeObserver.observe(child);
@@ -739,8 +754,33 @@ $("callRenameCancel").onclick = () => {
   callRenameId = "";
   $("callRename").hidden = true;
 };
+const cameraSampler = new CameraSampler.Sampler({
+  encode: () => {
+    const video = $("cameraVideo");
+    if (!cameraOn || !video || video.readyState < 2) return null;
+    const w = video.videoWidth,
+      h = video.videoHeight;
+    if (!w || !h) return null;
+    const scale = Math.min(1, 1280 / Math.max(w, h));
+    const width = Math.max(1, Math.round(w * scale));
+    const height = Math.max(1, Math.round(h * scale));
+    if (cameraCanvas.width !== width) cameraCanvas.width = width;
+    if (cameraCanvas.height !== height) cameraCanvas.height = height;
+    const context = cameraCanvas.getContext("2d");
+    if (!context) return null;
+    context.drawImage(video, 0, 0, width, height);
+    return CameraSampler.jpeg(cameraCanvas);
+  },
+  // Acknowledged by capture admission, NOT by a model reply. ASR, TTS and the
+  // desktop lane never wait for this transport slot or own its cancellation.
+  send: (frame) => anydive.invoke("cameraFrame", frame),
+});
 function startCameraFrames() {
+  cameraSampler.start(cameraEpoch);
   clearInterval(cameraTimer);
+  cameraTimer = 0;
+  if (!cameraPip.open) return;
+  // PiP presentation stays independently paced; it never drives VLM sampling.
   const send = () => {
     const video = $("cameraVideo");
     if (!cameraOn || !video || video.readyState < 2) return;
@@ -748,38 +788,24 @@ function startCameraFrames() {
       h = video.videoHeight;
     if (!w || !h) return;
     try {
-      if (cameraPip.open) {
-        const ratio = Math.min(1, 640 / Math.max(w, h));
-        pipCanvas.width = Math.max(1, Math.round(w * ratio));
-        pipCanvas.height = Math.max(1, Math.round(h * ratio));
-        const context = pipCanvas.getContext("2d");
-        if (context) {
-          context.drawImage(video, 0, 0, pipCanvas.width, pipCanvas.height);
-          anydive.send("cameraPipFrame", {
-            epoch: cameraPip.epoch,
-            sequence: ++pipSequence,
-            image: pipCanvas.toDataURL("image/jpeg", 0.72),
-          });
-        }
+      const ratio = Math.min(1, 640 / Math.max(w, h));
+      const width = Math.max(1, Math.round(w * ratio));
+      const height = Math.max(1, Math.round(h * ratio));
+      if (pipCanvas.width !== width) pipCanvas.width = width;
+      if (pipCanvas.height !== height) pipCanvas.height = height;
+      const context = pipCanvas.getContext("2d");
+      if (context) {
+        context.drawImage(video, 0, 0, width, height);
+        anydive.send("cameraPipFrame", {
+          epoch: cameraPip.epoch,
+          sequence: ++pipSequence,
+          image: pipCanvas.toDataURL("image/jpeg", 0.72),
+        });
       }
-    } catch {}
-    // Floating preview does not increase VLM upload/capture frequency.
-    if (performance.now() - cameraSentAt < 300) return;
-    cameraSentAt = performance.now();
-    const scale = Math.min(1, 1280 / Math.max(w, h));
-    const width = Math.max(1, Math.round(w * scale));
-    const height = Math.max(1, Math.round(h * scale));
-    if (cameraCanvas.width !== width) cameraCanvas.width = width;
-    if (cameraCanvas.height !== height) cameraCanvas.height = height;
-    const context = cameraCanvas.getContext("2d");
-    if (!context) return;
-    context.drawImage(video, 0, 0, width, height);
-    try {
-      anydive.send("cameraFrame", cameraCanvas.toDataURL("image/jpeg", 0.8));
     } catch {}
   };
   send();
-  cameraTimer = setInterval(send, cameraPip.open ? 80 : 300);
+  cameraTimer = setInterval(send, 80);
 }
 $("callPip").onclick = async () => {
   try {
@@ -802,6 +828,7 @@ $("callPipThrough").onclick = async () => {
 };
 function stopCameraStream() {
   cameraVersion++;
+  cameraSampler.stop();
   clearInterval(cameraTimer);
   cameraTimer = 0;
   if (cameraStream) {
@@ -871,6 +898,9 @@ async function applyCall(state) {
   const active = state?.active === true;
   const camera = active && state?.camera === true;
   callOn = active;
+  cameraEpoch = Number.isSafeInteger(state?.visualEpoch)
+    ? state.visualEpoch
+    : 0;
   callOthers = active && state?.others === true;
   callAssist = active && state?.assist === true;
   callGesture = active && state?.gesture === true;
@@ -900,6 +930,7 @@ async function applyCall(state) {
   refresh();
   if (camera && !cameraStream && !cameraOpening) await startCameraStream();
   else if (!camera && (cameraStream || cameraOpening)) stopCameraStream();
+  if (cameraStream) cameraSampler.start(cameraEpoch);
   showCall();
   refresh();
   resizeBar();
@@ -1024,7 +1055,7 @@ function setPanelSize({ mode, width, height }) {
   if (Number.isFinite(height)) {
     const value = Math.max(
       mode === "settings" ? 240 : mode === "call" ? 220 : 62,
-      Math.min(670, Math.round(height)),
+      Math.min(32768, Math.round(height)),
     );
     if (mode === "settings") settingsHeight = value;
     else if (mode === "call") callHeight = value;

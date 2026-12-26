@@ -51,7 +51,9 @@ class BarBounds {
     if (mode === "orb" && !settings) height = 64;
     height = Math.min(
       area.height,
-      670,
+      // Keep automatic content growth bounded, but an explicit resize may
+      // use the display work area just as an explicit width already can.
+      width?.manualHeight === true ? area.height : 670,
       Math.max(compact.height, Math.ceil(height)),
     );
     if (!current) {
