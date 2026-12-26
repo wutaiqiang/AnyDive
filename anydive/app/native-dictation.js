@@ -362,14 +362,27 @@ class NativeDictation {
       return;
     const part = this.parts.find((p) => p.id === event.id);
     if (!part || part.done || !part.started) return;
+    const previousChars = part.text.length;
     part.text = event.text.slice(0, 8000).trim();
-    this.group.firstCaption ??= performance.now();
+    if (part.text) this.group.firstCaption ??= performance.now();
     const text = this.parts
       .map((p) => p.text)
       .filter(Boolean)
       .join(" ");
     this.cb.caption(text);
     if (event.type === "final") {
+      // An empty final retracts its partial; it must never become a command.
+      // Preserve a text-free receipt even if continuous playback starts the
+      // next segment before the whole utterance can settle.
+      this.cb.segment?.({
+        state: part.text ? "completed" : "skipped",
+        ...(part.text ? {} : { reason: "no-transcript" }),
+        hasCaption: !!part.text,
+        captionChars: part.text.length,
+        previousChars,
+        count: this.parts.length,
+        details: event.details,
+      });
       clearTimeout(this.specTimer);
       this.specTimer = null;
       if (
@@ -416,28 +429,37 @@ class NativeDictation {
     )
       return;
     clearTimeout(this.mergeTimer);
-    const remaining = Math.max(
-      (this.cb.mergeMs ?? 230) - (performance.now() - this.group.end),
-      require("./turn-endpoint").remainingMs(
-        () => this.group.settleMs,
-        this.transcript(),
-        this.group,
-        this.quiet,
-        performance.now(),
-      ),
-      require("./turn-endpoint").remainingMs(
-        this.cb.turnSettleMs,
-        this.transcript(),
-        this.group,
-        this.quiet,
-        performance.now(),
-      ),
-    );
+    const transcript = this.transcript();
+    // There is no sentence to merge when every final is empty. Waiting for
+    // silence here lets media repeatedly reopen the same group, swallowing
+    // its completion indefinitely and leaving duck/identity state attached
+    // to old noise. Retire it now; continue listening on the next PCM chunk.
+    const remaining = !transcript
+      ? 0
+      : Math.max(
+          (this.cb.mergeMs ?? 230) - (performance.now() - this.group.end),
+          require("./turn-endpoint").remainingMs(
+            () => this.group.settleMs,
+            transcript,
+            this.group,
+            this.quiet,
+            performance.now(),
+          ),
+          require("./turn-endpoint").remainingMs(
+            this.cb.turnSettleMs,
+            transcript,
+            this.group,
+            this.quiet,
+            performance.now(),
+          ),
+        );
     // A one-frame speech tail may be followed by more words after a short
     // pause. Bound that wait: if the source stops entirely, this timer must
     // not keep rescheduling forever.
     const awaitingTail =
-      this.on === 1 && performance.now() - (this.group.final ?? 0) < 2000;
+      !!transcript &&
+      this.on === 1 &&
+      performance.now() - (this.group.final ?? 0) < 2000;
     if (remaining > 0 || awaitingTail) {
       // The transcript is already final, only the pause window is still open.
       // Start the model request now so a short pause overlaps the round trip.

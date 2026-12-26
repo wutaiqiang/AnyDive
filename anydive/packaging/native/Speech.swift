@@ -120,7 +120,8 @@ public func speechBegin(_ session: UInt32, _ id: UInt32) -> Bool {
                     // Apple documents 1110 as no speech, not a broken session.
                     if failure.domain == "kAFAssistantErrorDomain" && failure.code == 1110 {
                         c.part = 0; c.request = nil; c.task = nil
-                        c.emit(["type": "final", "id": id, "text": ""])
+                        c.emit(["type": "final", "id": id, "text": "",
+                                "details": [["domain": failure.domain, "code": failure.code]]])
                         return
                     }
                     var details: [[String: Any]] = []

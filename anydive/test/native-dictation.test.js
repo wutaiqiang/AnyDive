@@ -177,6 +177,66 @@ test("empty finalized segments have a separate receipt and never submit micropho
   assert.equal(f.finals.length, 1);
 });
 
+test("continuous playback cannot keep seven retracted Apple segments stuck in one utterance", async (t) => {
+  const f = fixture(t, 230);
+  const empty = [],
+    receipts = [];
+  f.adapter.cb.settleMs = () => 420;
+  f.adapter.cb.turnSettleMs = () => 850;
+  f.adapter.cb.mediaPlaying = () => true;
+  f.adapter.cb.empty = (metrics) => empty.push(metrics);
+  f.adapter.cb.segment = (receipt) => receipts.push(receipt);
+  for (let i = 0; i < 7; i++) {
+    await f.feed(8, 0.9); // media never supplies a quiet endpoint
+    const id = f.adapter.parts[0].id;
+    f.emit("partial", "暂停这个视频", id);
+    f.speech.onEvent({
+      type: "final",
+      id,
+      text: "",
+      details: [
+        {
+          domain: "kAFAssistantErrorDomain",
+          code: 1110,
+          message: "private audio",
+        },
+      ],
+    });
+    assert.equal(f.adapter.pending, false);
+    assert.equal(empty.length, i + 1);
+    assert.equal(empty.at(-1).segments, 1);
+  }
+  assert.equal(f.begins.filter((b) => b.first).length, 7);
+  assert.equal(f.finals.length, 0, "never execute retracted partials");
+  const { fields } = require("../app/diagnostics");
+  const safe = fields(fields(receipts[0], "voice-segment"), "voice-segment");
+  assert.equal(safe.reason, "no-transcript");
+  assert.equal(safe.previousChars, 6);
+  assert.equal(safe.hasCaption, false);
+  assert.deepEqual(safe.details, [
+    { domain: "kAFAssistantErrorDomain", code: 1110 },
+  ]);
+  assert.doesNotMatch(JSON.stringify(safe), /private audio|暂停/);
+  await f.feed(4, 0.9);
+  await f.feed(30, 0);
+  f.emit("final", "暂停这个视频");
+  await new Promise((resolve) => setTimeout(resolve, 260));
+  assert.equal(f.finals.length, 1, "next real utterance remains live");
+});
+
+test("an empty trailing segment does not erase prior final words or bypass their pause window", async (t) => {
+  const f = fixture(t, 500);
+  await f.feed(4, 0.9);
+  const first = f.adapter.parts[0].id;
+  await f.feed(18, 0);
+  f.emit("final", "打开", first);
+  await f.feed(4, 0.9);
+  f.emit("final", "");
+  assert.equal(f.adapter.transcript(), "打开");
+  assert.equal(f.adapter.pending, true);
+  assert.equal(f.finals.length, 0);
+});
+
 test("snapshot phases distinguish continued speech, final wait and answer settling without transcript", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const f = fixture(t);

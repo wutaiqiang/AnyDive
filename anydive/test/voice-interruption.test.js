@@ -275,6 +275,7 @@ function desktop(
         tray = { setToolTip() {}, setContextMenu() {} };
       },
       setBusy(value) { busy = value; },
+      setScreenEnabled(value) { config.autoVisionProvider = value ? visionProvider() : ""; },
       localScrollSetup({ visual = false, focus = true, cancelOnFocus = false } = {}, record = () => {}) {
         config.autoVisionProvider = visual ? visionProvider() : "";
         previous = 0;
@@ -680,6 +681,102 @@ test("opening a video call leaves TTS preference off and preserves text-only int
   assert.equal(f.harness.state().voice, false);
   assert.equal(f.harness.state().speakReplies, false);
   assert(!f.ui.some((value) => value[1] === "speakReplies" && value[2]));
+});
+
+test("a busy screen task can add a call without revoking its input source or restarting ASR/TTS", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  f.harness.setScreenEnabled(true);
+  f.harness.setReplies(true);
+  f.harness.setSpeaking(true);
+  const session = f.harness.dictation();
+  const run = f.harness.beginWork(["screen", "control"]);
+  f.harness.setBusy(true);
+  const before = f.harness.state();
+  const revision = f.harness.callSnapshot().revision;
+  const goalId = f.harness.goalState().id;
+  await f.handlers.get("call")(f.harness.sender(), {
+    active: true,
+    camera: true,
+  });
+  const call = f.harness.callSnapshot();
+  assert.equal(call.active, true);
+  assert.equal(call.camera, true);
+  assert.equal(call.assist, true);
+  assert.equal(call.revision, revision, "desktop coordinates/source unchanged");
+  assert.equal(run.signal.aborted, false);
+  assert.equal(f.harness.goalState().id, goalId);
+  assert.equal(f.harness.dictation(), session);
+  assert.equal(f.harness.state().epoch, before.epoch);
+  assert.equal(f.harness.state().busy, true);
+  assert.equal(f.harness.state().voice, true);
+  assert.equal(f.harness.state().speakReplies, true);
+  assert.equal(f.harness.speaking(), true);
+  assert(!f.calls.includes("interrupt"));
+  run.work.close();
+});
+
+test("call entry inherits screen opt-out and explicit assist override still fences the old worker", async (t) => {
+  const f = desktop(t);
+  f.harness.setScreenEnabled(false);
+  await f.harness.changeCall({ active: true, camera: true });
+  assert.equal(f.harness.callSnapshot().assist, false);
+  assert.equal(f.harness.state().voice, false);
+  await f.harness.changeCall({ active: false });
+  f.harness.setScreenEnabled(true);
+  const run = f.harness.beginWork(["screen", "control"]);
+  f.harness.setBusy(true);
+  await f.harness.changeCall({ active: true, camera: true, assist: false });
+  assert.equal(f.harness.callSnapshot().assist, false);
+  assert.equal(run.signal.aborted, true);
+  run.work.close();
+});
+
+test("call entry resolves inherited screen preference after camera permission, not before", async (t) => {
+  const f = desktop(t),
+    permission = Promise.withResolvers();
+  f.harness.setScreenEnabled(true);
+  f.harness.cameraPermission(permission.promise);
+  const entering = f.harness.changeCall({ active: true, camera: true });
+  await tick();
+  f.harness.setScreenEnabled(false);
+  permission.resolve(true);
+  await entering;
+  assert.equal(f.harness.callSnapshot().active, true);
+  assert.equal(f.harness.callSnapshot().assist, false);
+});
+
+test("empty ASR receipts restore temporary duck state without cancelling a task or muting future replies", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  f.harness.setReplies(true);
+  f.harness.setSpeaking(true);
+  f.harness.setBusy(true);
+  const cb = f.harness.callbacks(),
+    session = f.harness.dictation();
+  const records = [];
+  f.harness.recordDiagnostics(records);
+  cb.begin({ first: true });
+  cb.segment({
+    state: "skipped",
+    reason: "no-transcript",
+    hasCaption: false,
+    previousChars: 6,
+    captionChars: 0,
+    details: [{ domain: "kAFAssistantErrorDomain", code: 1110 }],
+  });
+  cb.empty({ segments: 1, totalMs: 530 });
+  assert.equal(f.harness.state().voice, true);
+  assert.equal(f.harness.state().busy, true);
+  assert.equal(f.harness.speaking(), true);
+  assert.equal(f.harness.state().speakReplies, true);
+  assert.equal(f.harness.dictation(), session);
+  assert(
+    records.some(
+      (r) => r.event === "voice-segment" && r.reason === "no-transcript",
+    ),
+  );
+  assert(!f.calls.includes("interrupt"));
 });
 
 test("late microphone permission cannot reopen ASR after its input port is disabled", async (t) => {

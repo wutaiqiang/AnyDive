@@ -4940,8 +4940,6 @@ async function setCall(next = {}) {
     throw Error("Invalid call request.");
   const change = ++callChangeSequence;
   const wantsActive = typeof next.active === "boolean" ? next.active : callMode;
-  if (wantsActive && !callMode && (busy || reviewing()))
-    throw Error("Finish the current task before starting a call.");
   const wantsCamera =
     wantsActive &&
     (typeof next.camera === "boolean"
@@ -4949,6 +4947,17 @@ async function setCall(next = {}) {
       : callMode
         ? cameraOn
         : false);
+  diagnose("call", {
+    stage: "call",
+    state: "request",
+    call: wantsActive,
+    camera: wantsCamera,
+    busy,
+    voiceEnabled: !!voice,
+    speakReplies: config.speakReplies === true,
+    visual: visionEnabled(),
+    ...(typeof next.assist === "boolean" && { assist: next.assist }),
+  });
   if (wantsCamera && !cameraOn && mac) {
     try {
       await requestCamera(systemPreferences, (url) => shell.openExternal(url));
@@ -4961,16 +4970,23 @@ async function setCall(next = {}) {
   // Camera permission is asynchronous. A later hang-up or camera-off wins;
   // granting an old permission request must not reopen a superseded call.
   if (change !== callChangeSequence) return callState();
-  if (wantsActive && !callMode && (busy || reviewing()))
-    throw Error("Finish the current task before starting a call.");
+  // A call adds camera/conversation subscriptions, not a second set of
+  // microphone, speech or desktop preferences. Inherit the desktop opt-in
+  // unless this request explicitly overrides it. Resolve after permission:
+  // a screen-toggle made while the OS prompt was open must not be undone.
+  const wantsAssist =
+    wantsActive &&
+    (typeof next.assist === "boolean"
+      ? next.assist
+      : callMode
+        ? callAssist
+        : visionEnabled());
   const activeChanged = wantsActive !== callMode;
   const cameraChanged = wantsCamera !== cameraOn;
-  const assistChanged =
-    wantsActive &&
-    typeof next.assist === "boolean" &&
-    next.assist !== callAssist;
-  const desktopChanged = activeChanged || assistChanged;
-  const visualChanged = desktopChanged || cameraChanged;
+  const desktopChanged =
+    (callMode ? callAssist : visionEnabled()) !==
+    (wantsActive ? wantsAssist : visionEnabled());
+  const visualChanged = activeChanged || desktopChanged || cameraChanged;
   if (visualChanged) {
     clearLocationHint();
     callVisualEpoch++;
@@ -4992,7 +5008,12 @@ async function setCall(next = {}) {
     }
     // Registered workers cancel through their own dependencies. Legacy
     // clients keep a conservative run fence, not a global ASR/TTS stop.
-    const legacyRun = live?.pilot?.run && !live.pilot.run.work;
+    const legacyRun =
+      live?.pilot?.run &&
+      !live.pilot.run.work &&
+      (desktopChanged || (!activeChanged && cameraChanged));
+    // Adding a camera must not pause/revoke an independent screen worker.
+    // Changed sources fence registered work through the bus above.
     live?.pilot?.invalidateVisualContext?.({ cancelRun: !!legacyRun });
     if (legacyRun) live.interrupt();
     if (activeChanged || (cameraChanged && !wantsCamera)) {
@@ -5016,7 +5037,7 @@ async function setCall(next = {}) {
       callMode = true;
       cameraOn = false;
       allowOthers = config.callGuests === true;
-      callAssist = false;
+      callAssist = wantsAssist;
       gestureMode = false;
       resetGesture();
       speakerDirectory.reset();
@@ -5029,9 +5050,18 @@ async function setCall(next = {}) {
           live.pilot.listen();
         } catch {}
       }
-      visibility?.restore();
-      if (bar && !bar.isDestroyed() && !bar.isVisible()) show();
-      diagnose("call", { state: "started", stage: "call" });
+      if (!busy) {
+        visibility?.restore();
+        if (bar && !bar.isDestroyed() && !bar.isVisible()) show();
+      }
+      diagnose("call", {
+        state: "started",
+        stage: "call",
+        assist: callAssist,
+        voiceEnabled: !!voice,
+        speakReplies: config.speakReplies === true,
+        busy,
+      });
     } else {
       callMode = false;
       cameraOn = false;
@@ -5072,12 +5102,8 @@ async function setCall(next = {}) {
       stage: "call",
     });
   }
-  if (
-    callMode &&
-    typeof next.assist === "boolean" &&
-    next.assist !== callAssist
-  ) {
-    callAssist = next.assist;
+  if (callMode && wantsAssist !== callAssist) {
+    callAssist = wantsAssist;
     resetGesture();
     live?.pilot?.abortPreview?.();
     diagnose("call", {
@@ -8964,6 +8990,37 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           ui("caption", { text, final: false });
         }
       },
+      segment(receipt) {
+        diagnose("voice-segment", {
+          stage: "voice",
+          source: voiceSource,
+          ...receipt,
+          media: mediaSnapshot(),
+        });
+      },
+      empty(metrics) {
+        if (!currentVisualUtterance()) return;
+        diagnose("voice-segment", {
+          stage: "voice",
+          source: voiceSource,
+          state: "skipped",
+          reason: "no-transcript",
+          hasCaption: false,
+          count: metrics.segments,
+          durationMs: Math.round(metrics.totalMs),
+          media: mediaSnapshot(),
+        });
+        // A completed empty group owns no instruction. Release only its
+        // temporary listening/duck state, never stop the accepted task/TTS.
+        perceptionInputs.clearPartial();
+        cancelBargeIn();
+        duck.restore();
+        playback.duck(false);
+        speechTurn.candidate = null;
+        client.pilot?.abortPreview();
+        client.pilot?.clearSpeechFrame();
+        ui("caption", { text: "", final: false });
+      },
       async final(text, metrics) {
         if (!currentVisualUtterance()) return;
         if (client !== live || !voice) return;
@@ -8994,8 +9051,15 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           turn !== id ||
           !currentVisualUtterance() ||
           epoch !== token
-        )
+        ) {
+          diagnose("voice-admission", {
+            stage: "voice",
+            source: voiceSource,
+            state: "skipped",
+            reason: "stale-turn",
+          });
           return;
+        }
         const restoreVolume = () => {
           duck.restore();
           playback.duck(false);
@@ -9005,6 +9069,12 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           utteranceQuestion !== undefined &&
           questions.pending !== utteranceQuestion
         ) {
+          diagnose("voice-admission", {
+            stage: "voice",
+            source: voiceSource,
+            state: "skipped",
+            reason: "question-changed",
+          });
           speechTurn.candidate = null;
           restoreVolume();
           return ui("caption", { text: "", final: false });
@@ -9253,6 +9323,8 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       "speculate",
       "level",
       "caption",
+      "segment",
+      "empty",
       "final",
       "invalid",
       "error",
