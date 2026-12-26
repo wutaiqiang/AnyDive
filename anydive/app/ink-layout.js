@@ -1,6 +1,12 @@
 // Layout in display-local logical pixels, never global desktop coordinates.
 // Occupancy describes our existing ink, not a claim of semantic screen vision.
 const { letteringForRegion } = require("./ink-art");
+const relativePositions = [
+  "below-object",
+  "above-object",
+  "left-of-object",
+  "right-of-object",
+];
 function inkBox(strokes, bounds) {
   const xs = [],
     ys = [];
@@ -75,7 +81,7 @@ function letteringRegion(request, bounds, strokes, area) {
   );
   const grouped = new Map();
   for (const s of strokes) {
-    const key = `${s.group || 0}:${s.artKind || "mark"}`;
+    const key = s.pieceId || `${s.group || 0}:${s.artKind || "mark"}`;
     if (!grouped.has(key)) grouped.set(key, []);
     grouped.get(key).push(s);
   }
@@ -84,7 +90,51 @@ function letteringRegion(request, bounds, strokes, area) {
     .filter(Boolean);
 
   let regions = [area];
-  if (tree) {
+  if (relativePositions.includes(request.position)) {
+    const id = request.anchor;
+    const anchor = inkBox(
+      strokes.filter((s) => s.pieceId === id),
+      bounds,
+    );
+    if (!id || !anchor)
+      throw Error(
+        "The referenced drawing is no longer visible. Choose a current drawing before placing lettering.",
+      );
+    const right = anchor.x + anchor.width,
+      bottom = anchor.y + anchor.height;
+    regions = [
+      {
+        "below-object": {
+          ...area,
+          y: bottom,
+          height: area.y + area.height - bottom,
+        },
+        "above-object": { ...area, height: anchor.y - area.y },
+        "left-of-object": { ...area, width: anchor.x - area.x },
+        "right-of-object": {
+          ...area,
+          x: right,
+          width: area.x + area.width - right,
+        },
+      }[request.position],
+    ];
+  } else if (
+    request.position &&
+    !["auto-tree", "above-tree", "below-tree"].includes(request.position)
+  ) {
+    const point = require("./screen-ink").positions[request.position];
+    if (!point) throw Error("Unsupported lettering position.");
+    const width = bounds.width * 0.44,
+      height = bounds.height * 0.32;
+    regions = [
+      {
+        x: (bounds.width * point[0]) / 1000 - width / 2,
+        y: (bounds.height * point[1]) / 1000 - height / 2,
+        width,
+        height,
+      },
+    ];
+  } else if (tree) {
     const bottom = tree.y + tree.height,
       right = tree.x + tree.width;
     regions = [
@@ -117,4 +167,10 @@ function letteringRegion(request, bounds, strokes, area) {
     "Not enough clear space for readable lettering. Clear some drawings or choose another position.",
   );
 }
-module.exports = { inkBox, safeArea, letteringRegion, freeAreas };
+module.exports = {
+  inkBox,
+  safeArea,
+  letteringRegion,
+  freeAreas,
+  relativePositions,
+};

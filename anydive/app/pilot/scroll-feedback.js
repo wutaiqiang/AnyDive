@@ -41,25 +41,57 @@ function evidence(before, after, { x = 500, y = 500, dy = 1 } = {}) {
   }
   return "unknown";
 }
+function surface({ page, app } = {}) {
+  const url = require("../browser-tabs").normalizeUrl(page?.url, {
+    preserveFragment: true,
+  });
+  return { app, ...(url && { url, pid: page.pid }) };
+}
+function differentSurface(a, b) {
+  return !!(
+    a &&
+    b &&
+    ((a.app && b.app && a.app !== b.app) ||
+      (a.url && (a.url !== b.url || a.pid !== b.pid)))
+  );
+}
 class ScrollFeedback {
   constructor() {
     this.misses = 0;
   }
-  observe(sample) {
+  observe(sample, context) {
+    const current = surface(context);
+    if (
+      (this.pending || this.result) &&
+      differentSurface(this.surface, current)
+    ) {
+      // A navigation is not evidence that the earlier page scrolled. Do not
+      // carry its failure budget or successful displacement onto a new page.
+      this.result = "context-changed";
+      this.misses = 0;
+      this.pending = null;
+    }
     if (this.pending) {
       const pending = this.pending;
+      this.lastInput = pending.input;
       this.result = evidence(pending.sample, sample, pending);
       this.misses = this.result === "moved" ? 0 : this.misses + 1;
       this.pending = null;
     }
     this.sample = sample?.length === 5760 ? Uint8Array.from(sample) : null;
+    this.surface = current;
     return this.result;
   }
   sent(step, point) {
-    this.pending = { ...point, dy: step.dy, sample: this.sample };
+    this.pending = {
+      ...point,
+      dy: step.dy,
+      sample: this.sample,
+      input: step.keyboard ? "keyboard" : "wheel",
+    };
     this.result = "pending";
   }
-  violation() {
+  violation(next) {
     if (this.pending)
       return {
         code: "scroll-unobserved",
@@ -71,6 +103,12 @@ class ScrollFeedback {
         code: "scroll-no-progress",
         reason:
           "Two scroll attempts have no verified page movement. Do not vary the delta or move the pointer and retry again. Ask which scrollable pane the user means; do not claim success.",
+      };
+    if (next && this.misses && this.lastInput === "wheel" && !next.keyboard)
+      return {
+        code: "scroll-change-method",
+        reason:
+          "The wheel produced no verified movement. Do not retry another wheel coordinate/delta. Inspect the intended scrollable pane and focus, then use ONE appropriate keyboard scroll (up/down for a small move, PageUp/PageDown for a page), or ask if focus/boundary is unclear. Never send keys into an editor/player or count key dispatch as success.",
       };
     return null;
   }

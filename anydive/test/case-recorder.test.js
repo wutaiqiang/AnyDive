@@ -144,6 +144,66 @@ test("a disk failure preserves an incomplete recording and never shows saved", a
 test("unsupported encoders fail before media permission requests or file creation", async () => {
   assert.throws(() => mimeType({ isTypeSupported: () => false }), /encoder/);
 });
+test("silent mux clock is released and never counted as mic or system capture", async () => {
+  const f = fixture({ systemEnded: true });
+  const Original = f.recorder.AudioContext;
+  const calls = [];
+  f.recorder.AudioContext = class extends Original {
+    createConstantSource() {
+      return {
+        offset: { value: 1 },
+        connect() {
+          calls.push("connect");
+        },
+        start() {
+          assert.equal(this.offset.value, 0);
+          calls.push("start");
+        },
+        stop() {
+          calls.push("stop");
+        },
+        disconnect() {
+          calls.push("disconnect");
+        },
+      };
+    }
+  };
+  f.recorder.mediaDevices.getUserMedia = async () => {
+    throw Error("no mic");
+  };
+  await f.recorder.start();
+  assert.equal(f.recorder.run.audio.systemAudio, false);
+  assert.equal(f.recorder.run.audio.microphone, false);
+  await f.recorder.stop();
+  assert.deepEqual(calls, ["connect", "start", "stop", "disconnect"]);
+});
+test("failure starting the silent clock still releases capture and aborts the partial recording", async () => {
+  const f = fixture();
+  const Original = f.recorder.AudioContext;
+  let disconnected = false;
+  f.recorder.AudioContext = class extends Original {
+    createConstantSource() {
+      return {
+        offset: { value: 0 },
+        connect() {},
+        start() {
+          throw Error("audio context failed");
+        },
+        stop() {
+          throw Error("never started");
+        },
+        disconnect() {
+          disconnected = true;
+        },
+      };
+    }
+  };
+  await f.recorder.start();
+  assert.equal(f.recorder.phase, "failed");
+  assert.equal(f.calls.at(-1)[1].action, "abort");
+  assert(f.recorder.run.tracks.every((track) => track.stopped));
+  assert(disconnected);
+});
 test("an ended screen finalizes recording, while missing microphone is reported explicitly", async () => {
   const f = fixture();
   f.recorder.mediaDevices.getUserMedia = async () => {
@@ -252,11 +312,154 @@ test("native system audio failure does not discard Andy or microphone and polls 
     constraints = value;
     return display();
   };
-  await f.recorder.start();
+  await f.recorder.start({ profile: "detail" });
   assert.equal(constraints.audio, false);
   assert.equal(constraints.video.width.max, 3024);
   assert.equal(f.recorder.run.audio.systemAudio, false);
   assert.equal(f.recorder.run.audio.assistantAudio, true);
   await f.recorder.stop();
   assert.equal(f.calls.at(-1)[1].systemAudioState, "missing");
+});
+
+test("recording prefers H264 then VP8 before VP9 and balanced capture is separate from model sampling", async () => {
+  assert.equal(
+    mimeType({ isTypeSupported: () => true }),
+    "video/mp4;codecs=avc1.420033,mp4a.40.2",
+  );
+  assert.equal(
+    mimeType({ isTypeSupported: (t) => t.includes("webm") }),
+    "video/webm;codecs=vp8,opus",
+  );
+  const { captureSize } = require("../app/case-recorder");
+  assert.deepEqual(captureSize(5120, 2880, "balanced"), {
+    width: 2560,
+    height: 1440,
+  });
+  assert.deepEqual(captureSize(2880, 5120, "balanced"), {
+    width: 1440,
+    height: 2560,
+  });
+  const f = fixture();
+  let constraints;
+  const capture = f.recorder.mediaDevices.getDisplayMedia;
+  f.recorder.mediaDevices.getDisplayMedia = async (value) => {
+    constraints = value;
+    return capture();
+  };
+  await f.recorder.start();
+  assert.equal(constraints.video.width.max, 2560);
+  assert.equal(constraints.video.frameRate.max, 30);
+  assert.equal(f.recorder.run.quality.profile, "balanced");
+  await f.recorder.stop();
+});
+
+test("health distinguishes source cadence, renderer delay and disk backlog without calling it encoded FPS", () => {
+  const { RecordingHealth } = require("../app/case-recorder");
+  let now = 0;
+  const h = new RecordingHealth(() => now);
+  h.begin();
+  h.observed = true;
+  for (let n = 0; n <= 30; n++) h.frame((n * 1e6) / 30);
+  now = 1000;
+  h.chunk(2000);
+  h.write(12);
+  now = 5000;
+  h.tick();
+  now = 11500;
+  h.tick();
+  h.chunk(7000);
+  h.write(800);
+  const result = h.snapshot();
+  assert.equal(result.captureFps, 30);
+  assert.equal(result.rendererLagMs, 1500);
+  assert.equal(result.chunkGapMs, 10500);
+  assert.equal(result.pendingBytes, 7000);
+  assert.equal(result.writeMs, 800);
+  assert(!("encodedFps" in result));
+});
+
+test("health probe is optional and closes only its clone, never the recording video", async () => {
+  let closed = 0,
+    cancelled = 0,
+    released = 0,
+    resolver;
+  const f = fixture();
+  const video = f.track("video"),
+    clone = f.track("video");
+  video.clone = () => clone;
+  f.recorder.mediaDevices.getDisplayMedia = async () => new f.Stream([video]);
+  f.recorder.MediaStreamTrackProcessor = class {
+    constructor({ track, maxBufferSize }) {
+      assert.equal(track, clone);
+      assert.equal(maxBufferSize, 1);
+      let first = true;
+      this.readable = {
+        getReader: () => ({
+          read: () =>
+            first
+              ? ((first = false),
+                Promise.resolve({
+                  done: false,
+                  value: {
+                    timestamp: 1000,
+                    close() {
+                      closed++;
+                    },
+                  },
+                }))
+              : new Promise((r) => (resolver = r)),
+          cancel: async () => {
+            cancelled++;
+            resolver?.({ done: true });
+          },
+          releaseLock() {
+            released++;
+          },
+        }),
+      };
+    }
+  };
+  await f.recorder.start();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(video.readyState, "live");
+  assert.equal(closed, 1);
+  await f.recorder.stop();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(cancelled, 1);
+  assert.equal(released, 1);
+  assert.equal(clone.readyState, "ended");
+  const finish = f.calls.find(([, d]) => d.action === "finish")[1];
+  assert.equal(finish.captureObserved, true);
+  assert.equal(finish.captureFrames, 1);
+});
+
+test("recording metrics survive both diagnostic sanitizers without media, paths or arbitrary strings", () => {
+  const { recordingHealth } = require("../app/case-recording");
+  const { fields } = require("../app/diagnostics");
+  const raw = {
+    profile: "balanced",
+    codec: "vp8",
+    width: 2560,
+    height: 1440,
+    frameRate: 30,
+    captureFps: 17,
+    captureFrames: 300,
+    captureObserved: true,
+    rendererLagMs: 900,
+    chunkGapMs: 4000,
+    pendingBytes: 12000,
+    writeMs: 1500,
+    path: "/private/video",
+    pcm: "private",
+    captureGapMs: Infinity,
+  };
+  const safe = fields(
+    fields(recordingHealth(raw), "case-recording"),
+    "case-recording",
+  );
+  assert.equal(safe.captureFps, 17);
+  assert.equal(safe.captureObserved, true);
+  assert.equal(safe.recordingCodec, "vp8");
+  assert.equal(safe.captureGapMs, 0);
+  assert.doesNotMatch(JSON.stringify(safe), /private|pcm|path/);
 });

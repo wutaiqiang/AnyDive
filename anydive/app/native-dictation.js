@@ -114,7 +114,7 @@ class NativeDictation {
     this.close();
     this.cb.error(this.tr(message), { ...cause, ...snapshot });
   }
-  audio(data) {
+  audio(data, { voiceprint = true } = {}) {
     if (this.closed) return;
     if (data?.byteLength !== 960 || this.depth >= 25)
       return this.fail("Audio processing fell behind. Microphone stopped.", {
@@ -129,7 +129,7 @@ class NativeDictation {
         if (this.closed || generation !== this.generation) return;
         const probability = await this.vad.score(chunk);
         if (!this.closed && generation === this.generation) {
-          this.process(chunk, probability);
+          this.process(chunk, probability, voiceprint);
           if (this.group)
             this.group.audioQueueMs = Math.max(
               this.group.audioQueueMs || 0,
@@ -144,7 +144,9 @@ class NativeDictation {
         this.depth--;
       });
   }
-  process(chunk, probability) {
+  process(chunk, probability, voiceprint = true) {
+    if (this.closed) return;
+    this.cb.pcm?.(chunk, voiceprint);
     this.audioFrames++;
     if (probability !== undefined) {
       this.vadFrames++;
@@ -225,6 +227,7 @@ class NativeDictation {
       this.active = false;
       this.group.end = performance.now();
       this.group.endpointMs = this.quiet * 32;
+      this.cb.endpoint?.();
       if (byLength) this.hold = true;
     }
     this.pump();
@@ -246,6 +249,7 @@ class NativeDictation {
           this.fail(
             this.speech.timeoutMessage ||
               "Apple speech recognition timed out. Please restart voice input.",
+            { reason: "recognition-timeout" },
           ),
         55000,
       );
@@ -265,6 +269,7 @@ class NativeDictation {
           this.fail(
             this.speech.timeoutMessage ||
               "Apple speech recognition timed out. Please restart voice input.",
+            { reason: "recognition-timeout" },
           ),
         this.speech.finalTimeout || 8000,
       );
@@ -403,6 +408,7 @@ class NativeDictation {
         this.active = false;
         this.group.end = performance.now();
         this.group.endpointMs = this.quiet * 32;
+        this.cb.endpoint?.();
       }
       this.group.final = performance.now();
       try {

@@ -962,6 +962,8 @@ test("a warm ink window stays invisible and does not advance a goal or replay em
   assert.deepEqual(f.ink.snapshot(), {
     revision: 0,
     drawing: false,
+    coordinateSpace: "display-local-logical",
+    display: { width: 1200, height: 800 },
     pieces: [],
   });
   f.ink.apply(command("画圣诞树"), 1);
@@ -970,9 +972,11 @@ test("a warm ink window stays invisible and does not advance a goal or replay em
   assert.equal(w.sent.at(-1)[0], "ink");
   assert.equal(f.ack(w), true);
   assert(w.visible);
-  assert.deepEqual(f.ink.snapshot().pieces, [
-    { id: "1:0", kind: "tree", complete: false },
-  ]);
+  const piece = f.ink.snapshot().pieces[0];
+  assert.equal(piece.id, "1:0");
+  assert.equal(piece.kind, "tree");
+  assert.equal(piece.complete, false);
+  assert(piece.bounds.width > 0 && piece.bounds.height > 0);
   f.finish(w);
   assert.equal(f.ink.snapshot().pieces[0].complete, true);
   f.ink.close();
@@ -1137,4 +1141,71 @@ test("semantic lettering correction atomically replaces only its piece, keeps th
   );
   f.ink.close();
   assert.equal(f.ink.pieceMetadata.size, 0);
+});
+
+test("shared ink occupancy positions lettering below a completed arbitrary path and fences expired anchors", () => {
+  const f = fixture();
+  const { intent } = require("../app/screen-ink-tool");
+  const { inkBox } = require("../app/ink-layout");
+  f.ink.apply(
+    intent({
+      requests: [
+        {
+          action: "paths",
+          strokes: [
+            {
+              color: "red",
+              width: 6,
+              durationMs: 240,
+              path: [
+                { op: "M", points: [300, 200] },
+                { op: "L", points: [700, 550] },
+              ],
+            },
+          ],
+        },
+      ],
+    }),
+    1,
+  );
+  const w = f.created[0];
+  w.webContents.emit("did-finish-load");
+  f.ack(w);
+  f.finish(w);
+  const before = structuredClone(f.ink.strokes),
+    state = f.ink.snapshot();
+  const anchor = state.pieces[0];
+  assert(anchor.bounds);
+  assert(anchor.complete);
+  const letters = intent({
+    requests: [
+      {
+        action: "art",
+        kind: "letters",
+        text: "LION",
+        position: "below-object",
+        anchor: anchor.id,
+        strokes: [],
+      },
+    ],
+  });
+  f.ink.apply(letters, 2);
+  const placed = inkBox(
+    f.ink.strokes.filter((s) => s.artKind === "letters"),
+    bounds,
+  );
+  assert(placed.y >= anchor.bounds.y + anchor.bounds.height - 12);
+  assert.deepEqual(
+    f.ink.strokes.filter((s) => s.pieceId === anchor.id),
+    before,
+  );
+  assert(f.ink.relatedGroups.includes(before[0].group));
+  f.ack(w);
+  f.finish(w);
+  f.ink.clear();
+  const revision = f.ink.revision;
+  assert.throws(() => f.ink.apply(letters, 3), /no longer visible/);
+  assert.equal(f.ink.revision, revision);
+  assert.equal(f.ink.strokes.length, 0);
+  f.ink.close();
 });

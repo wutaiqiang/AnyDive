@@ -563,7 +563,7 @@ class Dictation {
         );
     } else this.cb.final(text, metrics, g.early);
   }
-  audio(data) {
+  audio(data, { voiceprint = true } = {}) {
     if (this.closed) return;
     if (data?.byteLength !== 960 || this.depth >= 150)
       return this.fail(
@@ -577,15 +577,16 @@ class Dictation {
         if (this.closed || generation !== this.generation) return;
         const p = await this.vad.score(chunk);
         if (this.closed || generation !== this.generation) return;
-        this.process(chunk, p);
+        this.process(chunk, p, voiceprint);
       })
       .catch(() => this.fail(this.tr("Local speech detection failed.")))
       .finally(() => {
         this.depth--;
       });
   }
-  process(chunk, p) {
+  process(chunk, p, voiceprint = true) {
     if (this.closed) return;
+    this.cb.pcm?.(chunk, voiceprint);
     const previousQuiet = this.quiet;
     if (p !== undefined) {
       this.on = p >= speechThreshold(this.cb) ? this.on + 1 : 0;
@@ -655,6 +656,7 @@ class Dictation {
       this.active = false;
       this.group.end = performance.now();
       this.group.endpointMs = this.quiet * 32;
+      this.cb.endpoint?.();
     } else if (
       !this.quiet &&
       (this.session.conversation

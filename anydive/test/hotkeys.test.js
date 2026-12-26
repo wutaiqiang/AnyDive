@@ -97,6 +97,26 @@ test("browser wheel fallback keeps small navigation and verification in the boun
     ),
   );
 });
+test("explicit Command+W and close requests select a bounded tab-close recipe, not a generic click", () => {
+  for (const text of [
+    "关闭当前标签页",
+    "close this page",
+    "command+w",
+    "cmd+w",
+  ]) {
+    const tips = tipsFor(text, { app: "Safari", platform: "darwin" });
+    const tip = tips.find((s) => s.startsWith("browser-tabs:"));
+    assert.match(tip, /primary\+w ONCE/);
+    assert.match(tip, /inspect the resulting page\/dialog/);
+    assert.match(tip, /plain Tab moves control focus/);
+    assert(tips.join("").length <= 1100);
+  }
+  assert(
+    !tipsFor("command+w", { app: "微信", platform: "darwin" }).some((s) =>
+      s.startsWith("browser-tabs:"),
+    ),
+  );
+});
 
 test("control navigation is available across apps without pretending every surface supports Tab", () => {
   for (const app of [

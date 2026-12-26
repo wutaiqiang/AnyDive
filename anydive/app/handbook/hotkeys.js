@@ -69,9 +69,10 @@ const entries = [
     id: "browser-tabs",
     scope: "browser",
     sources: ["chrome", "safari"],
-    match: /标签|新建|关闭|\btabs?\b/iu,
+    match:
+      /标签|新建|关闭|\b(?:tabs?|close)\b|\b(?:cmd|command|ctrl)\s*\+\s*[tw]\b/iu,
     keys: ["primary+t", "ctrl+tab", "ctrl+shift+tab", "primary+w"],
-    tip: "New/next/previous/close tab respectively. Closing needs the requested tab verified; do not close a draft or another task's page. macOS tab cycling uses Control, not Command.",
+    tip: "New/next/previous/close tab respectively. For closing the requested current browser tab, prefer primary+w ONCE over hunting a tiny X; verify tab and unsaved-work state first, then inspect the resulting page/dialog before further input. Never repeat close blindly or close another task's page. macOS tab cycling uses Control, not Command; plain Tab moves control focus.",
   },
   {
     id: "browser-find",

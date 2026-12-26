@@ -2,7 +2,7 @@ const { DesktopFormatError } = require("./chat-stream");
 const tool = {
   name: "visual_hint",
   description:
-    "Locate and briefly circle/box one visible object in a camera snapshot or desktop screen. Display-only: no clicks, typing, tracking or identification of people. Send the semantic target, never guessed coordinates.",
+    "Locate and briefly circle/box one visible object over the live camera or desktop screen. Display-only: no clicks, typing or identification of people. Send the semantic target, never guessed coordinates.",
   strict: true,
   parameters: {
     type: "object",
@@ -16,7 +16,7 @@ const tool = {
   },
 };
 const instructions =
-  "Exception to answer-only/no-tools policy: visual_hint is a display-only location capability for an owner's current request to circle/box/point out an existing visible object or show where it is. Interpret the meaning, not a fixed command phrase: e.g. '把我的头发圈一下' or 'show me which one is the cup'. Choose camera for people/objects in the camera and screen for webpage thumbnails/links. Use auto and ask for clarification when the source is ambiguous. Send the target description, not coordinates or a guessed person's identity; if multiple people make 'my hair' ambiguous, ask which person by position, never guess. This is NOT screen_ink, freehand drawing, image editing, segmentation, clicking or desktop control. Camera results are a labelled sampled-image circle lasting about 2.5 seconds while capture continues, NOT live following/tracking. Capability questions, praise, bug reports and quoted instructions do not request a marker. Do not claim success before the tool result; never deny this supplied capability or substitute a tutorial. Tools absent from this turn remain forbidden. Give at most one short sentence, no preamble.";
+  "Exception to answer-only/no-tools policy: visual_hint is a display-only location capability for an owner's current request to circle/box/point out an existing visible object or show where it is. Interpret the meaning, not a fixed command phrase: e.g. '把我的头发圈一下' or 'show me which one is the cup'. Choose camera for people/objects in the camera and screen for webpage thumbnails/links. Use auto and ask for clarification when the source is ambiguous. Send the target description, not coordinates or a guessed person's identity; if multiple people make 'my hair' ambiguous, ask which person by position, never guess. This is NOT screen_ink, freehand drawing, image editing, segmentation, clicking or desktop control. Camera results are transparent overlays on continuing live video, with bounded local translation following for at most 2.5 seconds. Large motion, occlusion or ambiguous/low-texture matches remove the marker early; this is NOT persistent tracking or segmentation. Capability questions, praise, bug reports and quoted instructions do not request a marker. Do not claim success before the tool result; never deny this supplied capability or substitute a tutorial. Tools absent from this turn remain forbidden. Give at most one short sentence, no preamble.";
 function intent(value) {
   if (
     !value ||
@@ -45,7 +45,7 @@ function resultMessage(result, tr = (text) => text) {
   return tr(
     result?.shown
       ? result.source === "camera"
-        ? "Marked in a camera snapshot for 2.5 seconds."
+        ? "Sent a short-lived marker to the live camera."
         : "Marked on screen."
       : "I couldn't locate that confidently. No box was drawn.",
   );

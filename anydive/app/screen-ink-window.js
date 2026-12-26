@@ -1,6 +1,11 @@
 const { stroke, validScene, timeline } = require("./screen-ink");
 const { artwork } = require("./ink-art");
-const { safeArea, letteringRegion } = require("./ink-layout");
+const {
+  safeArea,
+  letteringRegion,
+  inkBox,
+  relativePositions,
+} = require("./ink-layout");
 
 // Display-only transactions, not desktop input. A renderer-ready ACK reveals
 // the window; a separate completion ACK proves the stroke sequence finished.
@@ -43,6 +48,7 @@ class ScreenInkWindow {
       display.scaleFactor,
     ]);
     const pieces = new Map();
+    const geometry = new Map();
     for (const s of this.displayKey === key ? this.strokes : []) {
       if (this.expiries.get(s.group)?.fading) continue;
       const id = s.pieceId || `${s.group}:${s.artKind || s.shape}`;
@@ -53,10 +59,21 @@ class ScreenInkWindow {
           kind: s.artKind || s.shape,
           complete: s.group !== this.pendingGroup,
         });
+      if (!geometry.has(id)) geometry.set(id, []);
+      geometry.get(id).push(s);
+    }
+    for (const [id, piece] of pieces) {
+      const box = inkBox(geometry.get(id), display.bounds);
+      if (box)
+        piece.bounds = Object.fromEntries(
+          Object.entries(box).map(([k, v]) => [k, Math.round(v)]),
+        );
     }
     return {
       revision: this.revision,
       drawing: !!this.pendingGroup,
+      coordinateSpace: "display-local-logical",
+      display: { width: display.bounds.width, height: display.bounds.height },
       pieces: [...pieces.values()],
       ...(history && {
         recent: [...this.recentPieces.values()]
@@ -166,7 +183,10 @@ class ScreenInkWindow {
       if (!interrupted)
         base = base.filter((s) => s.group !== base.at(-1)?.group);
     } else if (request.action === "draw") {
-      additions = [stroke(request, this.sequence + 1, bounds)];
+      additions = markPiece(
+        [stroke(request, this.sequence + 1, bounds)],
+        request,
+      );
     } else if (request.action === "art") {
       additions = markPiece(
         this.artStrokes(request, bounds, base, safeArea(display)),
@@ -214,7 +234,7 @@ class ScreenInkWindow {
         request.strokes.length > 256
       )
         throw Error("Unsupported screen annotation.");
-      additions = request.strokes;
+      additions = markPiece(request.strokes, request);
     }
     // Validate before copying nested arrays or changing the existing scene.
     additions = additions.map((s, i) => ({
@@ -278,6 +298,18 @@ class ScreenInkWindow {
           ),
         ]
       : [];
+    // Generic relative lettering shares the anchor's visibility lease too;
+    // not just Christmas trees. Never extend an already-fading anchor.
+    for (const item of requests)
+      if (item.anchor && relativePositions.includes(item.position)) {
+        for (const s of base)
+          if (
+            s.pieceId === item.anchor &&
+            !this.expiries.get(s.group)?.fading &&
+            !this.relatedGroups.includes(s.group)
+          )
+            this.relatedGroups.push(s.group);
+      }
     this.play = play;
     this.startedAt = performance.now();
     this.pendingLifetime = Math.max(0, Math.min(30000, this.lifetime() || 0));
@@ -313,11 +345,7 @@ class ScreenInkWindow {
   ) {
     let region;
     const visible = base.filter((s) => !this.expiries.get(s.group)?.fading);
-    if (
-      request.kind === "letters" &&
-      (!request.position ||
-        ["auto-tree", "above-tree", "below-tree"].includes(request.position))
-    ) {
+    if (request.kind === "letters") {
       region = letteringRegion(request, bounds, visible, area);
     } else if (reserveCaption) {
       region = {

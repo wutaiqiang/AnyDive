@@ -127,3 +127,92 @@ test("mixed Chinese/numerals share visible cap height without stretching sparse 
   assert.equal(drawing.height, 165);
   assert.equal(lettering("Merry Christmas", 32).width, 1500);
 });
+
+test("relative lettering below ANY live path drawing uses its occupied bounds, not a Christmas special case", () => {
+  const lion = [
+    {
+      pieceId: "4:0",
+      group: 4,
+      shape: "path",
+      path: [
+        ["M", 250, 150],
+        ["L", 650, 550],
+      ],
+    },
+  ];
+  const request = {
+    kind: "letters",
+    text: "LION",
+    position: "below-object",
+    anchor: "4:0",
+  };
+  const region = letteringRegion(request, bounds, lion, safeArea({ bounds }));
+  const occupied = inkBox(lion, bounds),
+    written = inkBox(artwork({ ...request, region }, bounds), bounds);
+  assert(region.y >= occupied.y + occupied.height);
+  assert(written.y >= occupied.y + occupied.height - 12);
+  assert.throws(
+    () =>
+      letteringRegion(
+        { ...request, anchor: "3:0" },
+        bounds,
+        lion,
+        safeArea({ bounds }),
+      ),
+    /no longer visible/,
+  );
+  const atBottom = [
+    {
+      ...lion[0],
+      path: [
+        ["M", 200, 100],
+        ["L", 750, 970],
+      ],
+    },
+  ];
+  assert.throws(
+    () => letteringRegion(request, bounds, atBottom, safeArea({ bounds })),
+    /Not enough clear space/,
+  );
+});
+
+test("absolute lettering also respects other objects; no overlap fallback when the requested corner is full", () => {
+  const lion = [
+    { pieceId: "4:0", group: 4, shape: "box", points: [0, 500, 600, 1000] },
+  ];
+  assert.throws(
+    () =>
+      letteringRegion(
+        { kind: "letters", text: "LION", position: "bottom-left" },
+        bounds,
+        lion,
+        safeArea({ bounds }),
+      ),
+    /Not enough clear space/,
+  );
+});
+
+test("model tool exposes generic relative anchor ids and rejects missing or invented id syntax", () => {
+  const request = {
+    action: "art",
+    kind: "letters",
+    text: "LION",
+    position: "below-object",
+    anchor: "4:0",
+    strokes: [],
+  };
+  assert.equal(intent({ requests: [request] }).anchor, "4:0");
+  assert.match(instructions, /below the lion/);
+  assert.throws(
+    () => intent({ requests: [{ ...request, anchor: "" }] }),
+    /Unsupported/,
+  );
+  assert.throws(
+    () => intent({ requests: [{ ...request, anchor: "狮子" }] }),
+    /Unsupported/,
+  );
+  assert.throws(
+    () => intent({ requests: [{ ...request, position: "bottom-left" }] }),
+    /Unsupported/,
+  );
+});

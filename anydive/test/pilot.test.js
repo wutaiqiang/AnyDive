@@ -1137,8 +1137,8 @@ test("working memory summarizes long runs and keeps milestones beyond history", 
     ...Array.from({ length: 30 }, (_, i) => batch(i + 2, "scroll -120")),
     batch(32, 'done "scrolled"'),
   ]);
-  let scrollFrame = 0;
-  f.pilot.env.sample = () => scrollSample(scrollFrame++ * -3);
+  f.pilot.env.sample = () =>
+    scrollSample(f.ctx.events.filter(([op]) => op === "scroll").length * -3);
   await f.pilot.ask("scroll to the bottom");
   const state = checkpointContext(f.requests.at(-1)[1]);
   assert.equal(state.history.length, 12);
@@ -1316,8 +1316,8 @@ test("Windows 80 navigation batches, two choices, connection loss and a settings
     recover: (m) => paused.push(m),
   });
   f.pilot.settings.tokens = 5000000;
-  let scrollFrame = 0;
-  f.pilot.env.sample = () => scrollSample(scrollFrame++ * -3);
+  f.pilot.env.sample = () =>
+    scrollSample(f.ctx.events.filter(([op]) => op === "scroll").length * -3);
   await f.pilot.ask("Prepare an export without sending it");
   assert.match(paused[0] ?? "", /401/);
   const task = f.pilot.suspendedTask();
@@ -7037,8 +7037,8 @@ test("HTTP failure followed by the exact owner scroll command reaches the execut
   await client.ask("查看新闻");
   assert.match(f.errors[0], /400/);
   assert.notEqual(client.closed, true);
-  let sample = 0;
-  f.pilot.env.sample = () => scrollSample(sample++ ? 5 : 0);
+  f.pilot.env.sample = () =>
+    scrollSample(f.ctx.events.some(([op]) => op === "scroll") ? 5 : 0);
   await client.ask("这条网页往下滑动一点");
   assert.deepEqual(
     f.ctx.events.filter((e) => e[0] === "scroll"),
@@ -7051,16 +7051,20 @@ test("HTTP failure followed by the exact owner scroll command reaches the execut
   assert.equal(f.ctx.events.filter((e) => e[0] === "scroll").length, 1);
 });
 
-test("two dispatched scrolls without content movement stop with pane feedback, not unstable-screen errors", async () => {
+test("a failed wheel followed by keyboard recovery shares the two-attempt pane-feedback fence", async () => {
   const f = setup([
     batch(1, "scroll 500,600,380"),
-    batch(2, "scroll 450,650,260"),
+    batch(2, "press down"),
     batch(3, "scroll 480,700,320"),
   ]);
   f.pilot.env.sample = () => scrollSample();
   await f.pilot.ask("这条网页往下滑动一点");
   assert.deepEqual(f.errors, []);
-  assert.equal(f.ctx.events.filter((e) => e[0] === "scroll").length, 2);
+  assert.equal(f.ctx.events.filter((e) => e[0] === "scroll").length, 1);
+  assert.equal(
+    f.ctx.events.filter((e) => e[0] === "key" && e[1] === "down").length,
+    1,
+  );
   assert.match(f.messages.at(-1), /scrollable area/);
   assert.equal(f.pilot.pending, true);
   assert.match(JSON.stringify(f.requests[1]), /No page movement verified/);
@@ -7227,7 +7231,8 @@ test("multi-step navigation gives each VERIFIED new destination its own bounded 
     batch(1, "click 500,500"),
     batch(2, "click 700,500"),
     batch(3, "click 700,500"),
-    batch(4, 'done "已打开指定邮件"'),
+    batch(4, "click 700,500"),
+    batch(5, 'done "已打开指定邮件"'),
   ]);
   let grounded = 0;
   f.pilot.env.ground = async () => {
@@ -7251,7 +7256,8 @@ test("multi-step navigation gives each VERIFIED new destination its own bounded 
   assert.equal(f.messages.at(-1), "已打开指定邮件");
   const feedback = f.requests
     .slice(1)
-    .map((request) => checkpointContext(request[1]).navigationFeedback);
+    .map((request) => checkpointContext(request[1]).navigationFeedback)
+    .filter(Boolean);
   assert.deepEqual(
     feedback.map((row) => row.attempts),
     [1, 1, 2],
@@ -7261,6 +7267,94 @@ test("multi-step navigation gives each VERIFIED new destination its own bounded 
     ["Inbox", "Requested message", "Requested message"],
   );
   f.pilot.close();
+});
+
+test("verified navigation discards a concurrently drafted scroll and exposes completed progress", async (t) => {
+  const f = setup([
+    batch(1, "click 500,500"),
+    batch(2, "scroll 600"),
+    batch(3, 'done "已切到新加坡栏目"'),
+  ]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.ground = async () => ({ ...navProof, label: "新加坡" });
+  f.pilot.env.verifyNavigation = async () => "opened";
+  await f.pilot.ask("切到新加坡新闻栏目");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.ctx.events.filter((e) => e[0] === "scroll").length, 0);
+  assert.equal(f.ctx.events.filter((e) => e[0] === "click").length, 1);
+  const context = checkpointContext(f.requests[2][1]);
+  assert.equal(context.verifiedNavigation.outcome, "opened");
+  assert.equal(context.verifiedNavigation.label, "新加坡");
+  assert.match(context.verifiedNavigation.instruction, /finish now/);
+});
+test("same-browser page replacement after planning prevents wheel and keyboard commits", async (t) => {
+  for (const command of ["scroll 380", "press pagedown"]) {
+    const f = setup([batch(1, command), batch(2, 'done "页面已切换，未滚动"')]);
+    t.after(() => f.pilot.close());
+    const identity = {
+      pid: 1,
+      bundle: "/Applications/Safari.app",
+      name: "Safari",
+    };
+    let page = { ...identity, url: "https://example.test/list" };
+    f.pilot.env.foregroundIdentity = () => identity;
+    f.pilot.env.foregroundPage = async () => page;
+    const send = f.pilot.wire.send;
+    f.pilot.wire.send = (...args) => {
+      page = { ...identity, url: "https://example.test/detail" };
+      return send(...args);
+    };
+    await f.pilot.ask("网页往下滑一点");
+    assert.deepEqual(f.errors, []);
+    assert.equal(
+      f.ctx.events.some(([kind]) => ["scroll", "key"].includes(kind)),
+      false,
+    );
+    assert.match(JSON.stringify(f.requests[1]), /page or foreground changed/);
+  }
+});
+
+test("ink admission can redirect a news marker through the original display-only location token", async (t) => {
+  const output = assistantCall({
+    requests: [
+      {
+        action: "paths",
+        kind: "",
+        text: "",
+        position: "",
+        strokes: [
+          {
+            color: "red",
+            width: 5,
+            durationMs: 500,
+            path: [
+              { op: "M", points: [711, 538] },
+              { op: "L", points: [756, 537] },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  output.output[0].name = "screen_ink";
+  const f = setup([output]);
+  t.after(() => f.pilot.close());
+  const token = Object.freeze({ revision: 5 });
+  const location = { target: "巴西新闻", source: "screen", shape: "circle" };
+  f.pilot.env.locationHintToken = () => token;
+  f.pilot.env.screenInk = async () => ({ applied: false, location });
+  const markers = [];
+  f.pilot.env.locateHint = async (request, signal, received, text) => {
+    assert.equal(received, token);
+    assert.equal(text, "圈出巴西新闻");
+    markers.push(request);
+    return { shown: true, source: "screen" };
+  };
+  await f.pilot.ask("圈出巴西新闻");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(markers, [location]);
+  assert.deepEqual(f.ctx.events, []);
+  assert.equal(f.messages.at(-1), "Marked on screen.");
 });
 test("a cancelled eye cannot certify an older goal or issue its corrective click", async () => {
   const f = setup([batch(1, "click 500,500"), batch(2, "click 500,500")]);
@@ -7422,7 +7516,9 @@ for (const [target, source, text] of [
     assert.deepEqual(f.ctx.events, []);
     assert.match(
       f.messages[0],
-      source === "camera" ? /snapshot.*2.5 seconds/ : /Marked on screen/,
+      source === "camera"
+        ? /short-lived marker.*live camera/
+        : /Marked on screen/,
     );
   });
 

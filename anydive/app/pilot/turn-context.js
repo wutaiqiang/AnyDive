@@ -112,9 +112,23 @@ function turnContext({
           pieces: list(screenDrawingState.pieces)
             .slice(-4)
             .map((p) => ({
+              ...(/^\d+:\d+$/.test(p.id || "") && { id: p.id }),
               kind: text(p.kind, 32),
               text: text(p.text, 32),
               complete: p.complete === true,
+              ...(p.bounds &&
+                ["x", "y", "width", "height"].every(
+                  (k) =>
+                    Number.isFinite(p.bounds[k]) &&
+                    Math.abs(p.bounds[k]) <= 32768,
+                ) && {
+                  bounds: Object.fromEntries(
+                    ["x", "y", "width", "height"].map((k) => [
+                      k,
+                      Math.round(p.bounds[k]),
+                    ]),
+                  ),
+                }),
             })),
           recent: list(screenDrawingState.recent)
             .filter((p) => p.referenceOnly === true && p.kind === "letters")

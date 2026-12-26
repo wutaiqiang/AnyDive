@@ -89,6 +89,9 @@ $("caseRecoveryReveal").onclick = () =>
     .invoke("caseRecording", { action: "revealRecovered" })
     .catch(fail);
 function caseRecordingState(value) {
+  $("caseRecordProfile").disabled = !["idle", "saved", "failed"].includes(
+    value.phase,
+  );
   const active = ["preparing", "recording", "stopping", "saving"].includes(
     value.phase,
   );
@@ -146,7 +149,7 @@ $("caseRecord").onclick = () => {
   const recording = demoRecorder();
   if (["preparing", "recording"].includes(recording.phase))
     void recording.stop();
-  else void recording.start();
+  else void recording.start({ profile: $("caseRecordProfile").value });
 };
 $("caseRecordReveal").onclick = () =>
   void anydive.invoke("caseRecording", { action: "reveal" }).catch(fail);
@@ -828,6 +831,7 @@ $("callPipThrough").onclick = async () => {
   }
 };
 function stopCameraStream() {
+  liveLocationHint?.clear();
   cameraVersion++;
   cameraSampler.stop();
   clearInterval(cameraTimer);
@@ -1151,59 +1155,21 @@ $("pinPanel").onclick = async () => {
     button.disabled = false;
   }
 };
-let locationHintTimer = 0,
-  locationHintRevision = -1;
+let liveLocationHint;
 function showLocationHint(value) {
-  if (
-    value &&
-    (!callOn ||
-      !cameraOn ||
-      !Number.isSafeInteger(value.revision) ||
-      value.revision <= locationHintRevision ||
-      !Number.isInteger(value.width) ||
-      value.width <= 0 ||
-      value.width > 32768 ||
-      !Number.isInteger(value.height) ||
-      value.height <= 0 ||
-      value.height > 32768 ||
-      !window.AnyDiveVisualHint.validBox(value.box) ||
-      typeof value.image !== "string" ||
-      value.image.length > 8 * 1024 * 1024 ||
-      !/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(
-        value.image,
-      ) ||
-      (value.shape !== undefined && !["circle", "box"].includes(value.shape)))
-  )
-    return;
-  clearTimeout(locationHintTimer);
-  const container = $("callLocation"),
-    svg = $("callLocationImage");
-  container.hidden = true;
-  svg.replaceChildren();
-  if (!value) return;
-  locationHintRevision = value.revision;
-  svg.setAttribute("viewBox", `0 0 ${value.width} ${value.height}`);
-  const image = document.createElementNS("http://www.w3.org/2000/svg", "image");
-  image.setAttribute("href", value.image);
-  image.setAttribute("width", value.width);
-  image.setAttribute("height", value.height);
-  const outline = window.AnyDiveVisualHint.createMarker(
+  if (value && (!callOn || !cameraOn)) return;
+  liveLocationHint ??= new AnyDiveLiveCameraHint.Overlay({
     document,
-    value.box,
-    value.width,
-    value.height,
-    value.shape || "circle",
-  );
-  if (!outline) return;
-  svg.append(image, outline);
+    svg: $("callLocationImage"),
+    label: $("callLocationLabel"),
+    source: () => $("cameraVideo"),
+    marker: window.AnyDiveVisualHint,
+  });
+  $("callLocation").hidden = false;
   $("callLocationLabel").textContent = tr(
-    "Location snapshot · Not live tracking",
+    "Live marker · clears if tracking is lost",
   );
-  container.hidden = false;
-  locationHintTimer = setTimeout(
-    () => showLocationHint(null),
-    window.AnyDiveVisualHint.cameraTTL(value.ttl),
-  );
+  liveLocationHint.show(value);
 }
 WindowDrag.bind(
   $("immersiveOrb"),

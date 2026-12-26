@@ -11,6 +11,32 @@ function bounded(value, max) {
     ? Math.round(value)
     : 0;
 }
+// Shared validation for the private manifest and diagnostic metadata. Never
+// accept paths, media bytes or transcript-like strings in health events.
+function recordingHealth(details = {}) {
+  const out = {
+    recordingProfile: details.profile === "detail" ? "detail" : "balanced",
+    recordingCodec: ["h264", "vp8", "vp9"].includes(details.codec)
+      ? details.codec
+      : "unknown",
+    captureObserved: details.captureObserved === true,
+  };
+  for (const [key, max] of Object.entries({
+    width: 8192,
+    height: 8192,
+    frameRate: 120,
+    videoBitsPerSecond: 100_000_000,
+    captureFrames: 120_000,
+    captureFps: 240,
+    captureGapMs: MAX_DURATION_MS,
+    chunkGapMs: MAX_DURATION_MS,
+    writeMs: MAX_DURATION_MS,
+    pendingBytes: 100_000_000,
+    rendererLagMs: MAX_DURATION_MS,
+  }))
+    out[key] = bounded(details[key], max);
+  return out;
+}
 function extension(mime) {
   if (typeof mime !== "string" || mime.length > 150)
     throw Error("Invalid recording format.");
@@ -177,7 +203,7 @@ class CaseRecording {
     await fs.rename(s.partial, output);
     // The manifest is local, content-free, and never sent to diagnostic upload.
     const meta = {
-      schema: 2,
+      schema: 3,
       revision: this.revision,
       mime: s.mime,
       displayId: s.displayId,
@@ -201,6 +227,7 @@ class CaseRecording {
       frameRate: bounded(details.frameRate, 120),
       videoBitsPerSecond: bounded(details.videoBitsPerSecond, 100_000_000),
       audioDropped: bounded(details.audioDropped, 1_000_000),
+      ...recordingHealth(details),
     };
     await fs
       .writeFile(output + ".json", JSON.stringify(meta, null, 2), {
@@ -252,4 +279,5 @@ module.exports = {
   MAX_DURATION_MS,
   MAX_BYTES,
   MAX_CHUNK,
+  recordingHealth,
 };

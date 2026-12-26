@@ -8,6 +8,7 @@
 // is single-shot unless the intent explicitly asks for several).
 const {
   describe,
+  capabilities,
   precondition,
   signature,
   repeatKind,
@@ -370,7 +371,7 @@ class TaskState {
     sample,
     frame,
   } = {}) {
-    const scrollResult = this.scrollFeedback.observe(sample);
+    const scrollResult = this.scrollFeedback.observe(sample, { page, app });
     if (scrollResult === "moved")
       for (const expected of this.expectations)
         if (expected.kind === "scroll" && expected.amount === "one")
@@ -530,7 +531,12 @@ class TaskState {
     if (step?.action === "scroll") return step;
     if (
       !["press", "hotkey"].includes(step?.action) ||
-      (!this.scrollIntent() && !this.scrollFeedback.misses)
+      (!this.scrollIntent() &&
+        !this.scrollFeedback.misses &&
+        !(
+          ["pageup", "pagedown"].includes(step.text) &&
+          capabilities(this.app).browser === true
+        ))
     )
       return null;
     const dy = { up: -50, down: 50, pageup: -500, pagedown: 500 }[step.text];
@@ -539,8 +545,17 @@ class TaskState {
   scrollViolation(step, intent = this.scrollIntent()) {
     step = this.scrollProbe(step);
     if (!step) return null;
-    const stalled = this.scrollFeedback.violation();
+    const stalled = this.scrollFeedback.violation(step);
     if (stalled) return stalled;
+    if (
+      intent?.amount !== "all" &&
+      Math.max(Math.abs(step.dy || 0), Math.abs(step.dx || 0)) > 650
+    )
+      return {
+        code: "scroll-size",
+        reason:
+          "That scroll delta jumps almost a whole screen. Unless the user explicitly requests a page/edge, use one moderate reading-order step (about 300-500), inspect the visible result and stop when the target is visible. Never default to the bottom, even inside a multi-step search.",
+      };
     if (!intent) return null;
     const dy = Number(step.dy);
     if (
@@ -646,14 +661,14 @@ class TaskState {
         );
     }
     const scrollIntent = this.scrollIntent();
-    if (scrollIntent) {
+    {
       const scrolls = steps.filter((step) => this.scrollProbe(step));
       if (scrolls.length) {
         for (const step of scrolls) {
           const violation = this.scrollViolation(step, scrollIntent);
           if (violation) return this.blocked(violation.code, violation.reason);
         }
-        if (scrollIntent.amount === "one" && scrolls.length > 1)
+        if (scrollIntent?.amount !== "all" && scrolls.length > 1)
           return this.blocked(
             "scroll-amount",
             "The user asked for one small scroll. Send one scroll step and inspect the screen instead of repeating several scrolls.",
@@ -828,7 +843,10 @@ class TaskState {
     if (probe) this.scrollFeedback.sent(probe, point);
   }
   needsScrollVerification() {
-    return this.scrollFeedback.result && this.scrollFeedback.result !== "moved";
+    return (
+      this.scrollFeedback.result &&
+      !["moved", "context-changed"].includes(this.scrollFeedback.result)
+    );
   }
   completion() {
     // Verification can revoke a dispatch-based completion (e.g. wrong app).

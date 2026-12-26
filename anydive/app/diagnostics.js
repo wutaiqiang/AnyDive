@@ -7,7 +7,11 @@ const { safeCode, safeRequestId } = require("./model-error");
 const { speechErrorCodes, spawnCodes } = require("./local-speech");
 
 const enums = {
-  scrollResult: ["moved", "unchanged", "unknown"],
+  scrollInput: ["wheel", "keyboard"],
+  recordingProfile: ["balanced", "detail"],
+  recordingCodec: ["h264", "vp8", "vp9", "unknown"],
+  evidenceSource: ["endpoint"],
+  scrollResult: ["moved", "unchanged", "unknown", "context-changed"],
   storageBackend: ["local-vault", "legacy-electron"],
   signatureKind: ["development", "signed", "adhoc", "unsigned", "unknown"],
   presenceComponent: ["tray-image", "dock-image", "tray", "dock"],
@@ -338,6 +342,7 @@ const enums = {
     "speech-in-progress",
     "audio-backlog",
     "recognition-failed",
+    "recognition-timeout",
     "stale-turn",
     "question-changed",
     "task-error",
@@ -685,6 +690,28 @@ const viewKeys = [
 // internal builds can replay a bad turn; both are redacted before they get here.
 function fields(value = {}, event = "") {
   const out = {};
+  if (event === "case-recording") {
+    out.captureObserved = value.captureObserved === true;
+    for (const key of [
+      "width",
+      "height",
+      "frameRate",
+      "videoBitsPerSecond",
+      "captureFrames",
+      "captureFps",
+      "captureGapMs",
+      "chunkGapMs",
+      "writeMs",
+      "pendingBytes",
+      "rendererLagMs",
+    ])
+      if (
+        Number.isSafeInteger(value[key]) &&
+        value[key] >= 0 &&
+        value[key] <= 100_000_000
+      )
+        out[key] = value[key];
+  }
   if (event === "location-hint") {
     if (require("./visual-hint").validBox(value.markerBox))
       out.markerBox = [...value.markerBox];
@@ -861,6 +888,7 @@ function fields(value = {}, event = "") {
     "maxTokens",
     "sampleRate",
     "audioDurationMs",
+    "evidenceAgeMs",
     "nativeStage",
     "nativeCode",
     "nativeCalls",

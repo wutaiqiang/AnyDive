@@ -109,6 +109,7 @@ class SpeakerGate {
     this.write = 0;
     this.count = 0;
     this.samplesSeen = 0;
+    this.endpoint = null;
     this.setSampleRate(sampleRate);
     this.resize(windowSec);
   }
@@ -123,6 +124,7 @@ class SpeakerGate {
     this.samplesSeen = 0;
     this.last = UNKNOWN();
     this.lastCount = 0;
+    this.endpoint = null;
   }
   setSampleRate(rate) {
     if (!Number.isFinite(rate) || rate < 8000 || rate > 48000) return;
@@ -149,9 +151,16 @@ class SpeakerGate {
     this.last = UNKNOWN();
     this.lastCount = 0;
     this.lastStart = 0;
+    this.endpoint = null;
   }
   reset() {
     this.clear();
+  }
+  discardLiveAudio() {
+    if (!this.endpoint) return this.clear();
+    // Playback after the endpoint is not evidence for the completed words.
+    // Still drop the live ring so the next onset cannot borrow its pre-roll.
+    this.write = this.count = this.samplesSeen = 0;
   }
   setAdmission(value) {
     if (!["standard", "relaxed"].includes(value))
@@ -172,6 +181,28 @@ class SpeakerGate {
     const prefix = keep ? pcm.slice(-keep) : new Float32Array(0);
     this.clear();
     this.push(prefix);
+  }
+  // A natural pause can reopen the SAME ASR group. Invalidate its endpoint
+  // verdict, including an in-flight embedding, without discarding its audio.
+  resumeUtterance() {
+    this.generation++;
+    this.endpoint = null;
+    this.last = UNKNOWN();
+    this.lastCount = 0;
+    this.lastStart = 0;
+  }
+  endUtterance() {
+    this.endpoint = {
+      pcm: this.current(),
+      rate: this.sampleRate,
+      count: this.samplesSeen,
+      at: this.clock(),
+    };
+    this.last = UNKNOWN();
+    this.lastCount = 0;
+    // Overlap identity with the recognizer's final wait. The pending slot
+    // serializes embeddings; never let silence/new PCM replace this evidence.
+    void this.verdict().catch(() => {});
   }
   current() {
     if (!this.count) return new Float32Array(0);
@@ -284,18 +315,24 @@ class SpeakerGate {
   // Warm evaluation while the user is still speaking so final() does not pay
   // the embedding cost. Safe to call on every partial caption.
   start({ force = false } = {}) {
+    if (this.endpoint?.verdict) return;
     if (this.pending || (!force && this.count < this.minSamples)) return;
     const now = this.clock();
     if (!force && this.lastStart && now - this.lastStart < this.cooldownMs)
       return;
     this.lastStart = now;
     const generation = this.generation;
-    const count = this.samplesSeen;
-    const pending = this.evaluate(this.current(), this.sampleRate)
+    const endpoint = this.endpoint;
+    const count = endpoint?.count ?? this.samplesSeen;
+    const pending = this.evaluate(
+      endpoint?.pcm ?? this.current(),
+      endpoint?.rate ?? this.sampleRate,
+    )
       .then((verdict) => {
-        if (generation === this.generation) {
+        if (generation === this.generation && endpoint === this.endpoint) {
           this.last = verdict;
           this.lastCount = count;
+          if (endpoint) endpoint.verdict = verdict;
         }
         return verdict;
       })
@@ -309,13 +346,20 @@ class SpeakerGate {
   }
   async verdict() {
     const generation = this.generation;
+    const evidence = () => ({
+      ...this.endpoint.verdict,
+      evidenceSource: "endpoint",
+      evidenceAgeMs: Math.max(0, Math.round(this.clock() - this.endpoint.at)),
+    });
     if (this.pending) {
       try {
         await this.pending;
       } catch {}
     }
     if (generation !== this.generation) return UNKNOWN("stale");
+    if (this.endpoint?.verdict) return evidence();
     if (
+      !this.endpoint &&
       this.lastCount &&
       this.last.known &&
       this.samplesSeen - this.lastCount < this.sampleRate * 0.5
@@ -328,6 +372,7 @@ class SpeakerGate {
     this.start({ force: true });
     if (this.pending) await this.pending;
     if (generation !== this.generation) return UNKNOWN("stale");
+    if (this.endpoint?.verdict) return evidence();
     return this.last;
   }
 }

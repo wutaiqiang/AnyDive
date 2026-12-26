@@ -1,6 +1,49 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { requested } = require("../app/screen-ink-admission");
+test("existing news annotation redirects semantic intent, never freehand coordinates", async () => {
+  const { review } = require("../app/screen-ink-admission");
+  const location = {
+    target: "巴西养老院失火的新闻",
+    source: "screen",
+    shape: "box",
+  };
+  const result = await review(
+    route,
+    "有没有巴西的新闻？有的话圈出来",
+    { action: "paths" },
+    {},
+    {
+      request: async (_, options) => {
+        assert.match(
+          JSON.parse(options.body).messages[0].content,
+          /NOT free drawing/,
+        );
+        return response(JSON.stringify({ requested: false, location }));
+      },
+    },
+  );
+  assert.deepEqual(result, { requested: false, location });
+  for (const patch of [
+    { requested: true },
+    { question: "点击吗？" },
+    { location: { ...location, x: 40 } },
+    { location: { ...location, source: "anywhere" } },
+  ])
+    assert.deepEqual(
+      await review(
+        route,
+        "圈出新闻",
+        { action: "paths" },
+        {},
+        {
+          request: async () =>
+            response(JSON.stringify({ requested: false, location, ...patch })),
+        },
+      ),
+      { requested: false },
+    );
+});
 const route = {
   host: "qwen",
   base: "https://fixture.test/v1",

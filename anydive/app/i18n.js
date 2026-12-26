@@ -510,6 +510,9 @@ const simplifiedChinese = {
   "Marked on screen.": "已在屏幕上标出。",
   "Desktop screen": "桌面屏幕",
   "Camera image": "摄像头画面",
+  "Sent a short-lived marker to the live camera.":
+    "已发送短时视频标记，移动过大时会自动撤销。",
+  "Live marker · clears if tracking is lost": "短时实时标记 · 跟丢即撤销",
   "Location snapshot · Not live tracking": "定位采样画面 · 非实时跟踪",
   "I couldn't locate that confidently. No box was drawn.":
     "没有可靠定位到目标，未画框。请描述得更具体些。",

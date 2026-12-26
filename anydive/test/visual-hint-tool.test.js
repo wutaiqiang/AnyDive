@@ -30,7 +30,10 @@ test("marker tool accepts semantic targets, not desktop commands or guessed coor
     { ...args, target: "a\nb" },
   ])
     assert.throws(() => intent(bad), /Invalid visual marker/);
-  assert.match(resultMessage({ shown: true, source: "camera" }), /2.5 seconds/);
+  assert.match(
+    resultMessage({ shown: true, source: "camera" }),
+    /short-lived marker/,
+  );
   assert.match(resultMessage({ shown: false }), /No box/);
 });
 

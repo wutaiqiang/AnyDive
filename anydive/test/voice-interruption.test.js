@@ -435,7 +435,7 @@ function desktop(
       setOwner(value, final = value) {
         ownerGateInstance = {
           threshold: 0.34,
-          clear() {}, beginUtterance() {}, start() {}, setSampleRate() {}, push() {},
+          clear() {}, discardLiveAudio() {}, beginUtterance() {}, resumeUtterance() {}, endUtterance() {}, start() {}, setSampleRate() {}, push() {},
           sync: () => value,
           verdict: async () => final,
         };

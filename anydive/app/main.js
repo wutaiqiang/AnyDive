@@ -167,8 +167,31 @@ ipcMain.handle("caseRecording", async (event, request = {}) => {
       if (!caseRecordingAudio) throw Error("Recording audio is not started.");
       return caseRecordingAudio.read(request.id);
     }
-    if (request.action === "finish")
-      return await recorder.finish(request.id, request.sequence, request);
+    if (request.action === "health") {
+      const active = recorder.current(request.id);
+      const now = Date.now();
+      if (!active.healthAt || now - active.healthAt >= 4000) {
+        active.healthAt = now;
+        diagnose("case-recording", {
+          recordingState: active.state,
+          recording: true,
+          ...require("./case-recording").recordingHealth(request),
+        });
+      }
+      return true;
+    }
+    if (request.action === "finish") {
+      const result = await recorder.finish(
+        request.id,
+        request.sequence,
+        request,
+      );
+      diagnose("case-recording", {
+        recordingState: "saved",
+        ...require("./case-recording").recordingHealth(request),
+      });
+      return result;
+    }
     if (request.action === "abort") return await recorder.abort(request.id);
     if (request.action === "status") return recorder.snapshot();
     if (request.action === "reveal" && recorder.last) {
@@ -1015,6 +1038,10 @@ async function commitModelScreenInk(
   signal?.throwIfAborted();
   if (!currentInkToken(token))
     throw new DOMException("Drawing superseded", "AbortError");
+  // Keep the planner's original location token/authority; never transfer the
+  // freehand coordinates to a marker executor.
+  if (admission.location)
+    return { applied: false, location: admission.location };
   if (!admission.requested) {
     diagnose("ink", {
       state: "rejected",
@@ -1095,6 +1122,9 @@ async function runInkSkill(
   const job = {
     controller: new AbortController(),
     token,
+    locationToken: locationHintToken(harness.intentCurrent(token.scope), {
+      role: token.owner ? "owner" : "guest",
+    }),
     dispatched: false,
   };
   inkPlanning = job;
@@ -1143,6 +1173,27 @@ async function runInkSkill(
         { signal: job.controller.signal, clarifications: exchanges },
       );
       if (!current()) return;
+      if (admission.location) {
+        const located = await locateHint(admission.location, {
+          signal: job.controller.signal,
+          token: job.locationToken,
+          latestRequest: exchanges.length
+            ? JSON.stringify({ request: input, clarification: exchanges })
+            : input,
+          silent: true,
+        });
+        if (!current()) return;
+        status(require("./visual-hint-tool").resultMessage(located, tr));
+        // No ink ACK will arrive for a display-only location redirect.
+        if (located?.shown)
+          harness.completeGoal("Visual marker dispatched", {
+            ...job.token.localGoal,
+            source: "visual-hint",
+          });
+        else settleInkGoal("failed", job.token);
+        job.dispatched = true;
+        return;
+      }
       if (!admission.requested) {
         if (admission.question) {
           const answer = await askArtQuestion(
@@ -1483,8 +1534,8 @@ async function locateHint(
     const ttl =
       source === "camera" ? require("./visual-hint").CAMERA_TTL_MS : 3000;
     if (source === "camera") {
-      // A box belongs to the sampled image, not a later live video frame.
-      // The camera keeps capturing; this labelled snapshot expires in 2.5 s.
+      // The sampled image initializes a bounded local live-overlay tracker.
+      // It never replaces the video; loss/occlusion retires the hint early.
       const hint = {
         revision: job.revision,
         image,
@@ -1521,7 +1572,7 @@ async function locateHint(
       true,
       source,
       source === "camera"
-        ? "Marked in a camera snapshot for 2.5 seconds."
+        ? "Sent a short-lived marker to the live camera."
         : "Marked on screen.",
     );
   } catch (error) {
@@ -8578,7 +8629,16 @@ ipcMain.on("audio", (event, bytes) => {
     // owner's voice lowers speaker correlation, samples are recorded normally.
     const ownVoice =
       speechTurn.speaking || replySpeaking || playback.blocksMicrophone;
-    if (!voiceprintSample(bleedState(), ownVoice)) {
+    const eligible = voiceprintSample(bleedState(), ownVoice);
+    if (dictation) {
+      // Voice identity consumes the SAME ordered PCM as ASR, not microphone
+      // frames that can already be several hundred ms ahead of its VAD queue.
+      dictation.audio(playback.blocksMicrophone ? Buffer.alloc(960) : bytes, {
+        voiceprint: eligible && !playback.blocksMicrophone,
+      });
+      return;
+    }
+    if (!eligible) {
       if (!bleedGateActive) {
         bleedGateActive = true;
         ownerGate().clear();
@@ -8587,9 +8647,7 @@ ipcMain.on("audio", (event, bytes) => {
       bleedGateActive = false;
       ownerGate().push(pcm);
     }
-    (dictation || live)?.audio(
-      playback.blocksMicrophone && dictation ? Buffer.alloc(960) : bytes,
-    );
+    live?.audio(bytes);
   }
 });
 ipcMain.handle("voice", async (_, automatic = false) => {
@@ -8764,6 +8822,18 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     // Partial ASR can prepare candidates, never launch an app. Final input
     // goes through submit(), including its local shortcut/commit fast path.
     const callbacks = {
+      pcm(bytes, eligible) {
+        if (!eligible) {
+          if (!bleedGateActive) ownerGate().discardLiveAudio();
+          bleedGateActive = true;
+        } else {
+          bleedGateActive = false;
+          ownerGate().push(samples(bytes));
+        }
+      },
+      endpoint() {
+        if (currentVisualUtterance()) ownerGate().endUtterance();
+      },
       context: () =>
         require("./asr-context").asrContext({
           ownerName: config.ownerName,
@@ -8813,7 +8883,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
             if (speechTurn.speaking) playback.duck(true);
           }
           if (speechTurn.speaking && !playback.blocksMicrophone) armBargeIn();
-        }
+        } else ownerGate().resumeUtterance();
         if (speechTurn.candidate || questions.pending) return;
         if (first)
           diagnose("voice-activity", {
@@ -9099,6 +9169,8 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           owner: owner.known ? owner.owner : undefined,
           known: owner.known,
           identityReason: owner.reason,
+          evidenceSource: owner.evidenceSource,
+          evidenceAgeMs: owner.evidenceAgeMs,
           score: owner.score,
           seconds: owner.seconds,
           admissionMode: owner.admission,

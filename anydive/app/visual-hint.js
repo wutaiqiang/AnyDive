@@ -118,8 +118,8 @@
       return null;
     const [x, y, w, h] = box;
     const padding = Math.max(
-      8,
-      Math.min(18, Math.min(w * width, h * height) / 10000),
+      12,
+      Math.min(24, Math.min(w * width, h * height) / 10000),
     );
     const px = (padding * 1000) / width,
       py = (padding * 1000) / height;

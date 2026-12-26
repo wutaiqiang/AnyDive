@@ -807,6 +807,25 @@ class Pilot {
       ...(taskState && {
         checkStep: (step) => taskState.scrollViolation(step),
         scrollSent: (step, point) => taskState.scrollSent(step, point),
+        beforeScroll: async (step, signal) => {
+          if (!taskState.scrollProbe(step)) return;
+          await require("./scroll-context").checkScrollContext(
+            times?.scrollContext,
+            {
+              signal,
+              foreground: this.env.foregroundIdentity,
+              page: () => this.env.foregroundPage?.(signal),
+              sample:
+                this.env.sample && times?.scrollContext?.sample
+                  ? async () => {
+                      this.env.capture.fence();
+                      const fresh = await this.env.capture.frame(null, signal);
+                      return this.env.sample(fresh.images?.[0]);
+                    }
+                  : undefined,
+            },
+          );
+        },
       }),
       checkTarget: () => {
         checkWork();
@@ -1467,6 +1486,9 @@ class Pilot {
           }),
         ...(extra.navigationFeedback && {
           navigationFeedback: extra.navigationFeedback,
+        }),
+        ...(extra.verifiedNavigation && {
+          verifiedNavigation: extra.verifiedNavigation,
         }),
         ...(extra.repairHint && { repairHint: extra.repairHint }),
         ...(this.run?.work?.context() && {
@@ -2799,6 +2821,7 @@ class Pilot {
     let groundingMisses = 0;
     let unverifiedTarget = this.log.at(-1)?.blocked === "grounding";
     let focusPreparation = false;
+    let verifiedNavigation = null;
     let navigationEffect = null,
       navigationAttempts = 0,
       navigationReplans = 0;
@@ -3286,6 +3309,14 @@ class Pilot {
         const foreground = assisted ? env.foreground?.() : undefined;
         const windowState = foreground && env.windowState?.(foreground);
         let frame, view;
+        // Native URL evidence runs alongside capture, not after model latency.
+        // It is never inferred from untrusted screenshot text.
+        const pageRead =
+          !conversationOnly && !question && env.foregroundPage
+            ? Promise.resolve()
+                .then(() => env.foregroundPage(combined))
+                .catch(() => null)
+            : null;
         const extraLane = callAssist
           ? "camera"
           : conversationOnly && interaction.screenContext(text)
@@ -3390,13 +3421,11 @@ class Pilot {
             nativeIdentity,
           );
           if (
-            taskState.intent.url &&
             work.authority === "control" &&
-            (taskState.openAttempted ||
-              /^https?:\/\//i.test(taskState.intent.target))
+            (pageRead || taskState.intent.url)
           ) {
             currentPage = await abortable(
-              env.foregroundPage?.(combined),
+              pageRead || env.foregroundPage?.(combined),
               combined,
             );
             work.check();
@@ -3411,6 +3440,11 @@ class Pilot {
             scrollSample = view || env.sample(frame.images[0]);
           } catch {}
         }
+        times.scrollContext = {
+          foreground: nativeIdentity,
+          page: currentPage,
+          sample: scrollSample,
+        };
         const pendingScroll =
           !conversationOnly && !!taskState.scrollFeedback.pending;
         const observed = conversationOnly
@@ -3435,14 +3469,20 @@ class Pilot {
                 ? "completed"
                 : "unverified",
             scrollResult: taskState.scrollFeedback.result,
+            scrollInput: taskState.scrollFeedback.lastInput,
             count: taskState.scrollFeedback.misses,
           });
-        if (taskState.needsScrollVerification()) {
+        if (
+          taskState.needsScrollVerification() ||
+          taskState.scrollFeedback.result === "context-changed"
+        ) {
           this.log.push({
             error:
-              "Scroll feedback: " +
-              taskState.scrollFeedback.result +
-              ". No page movement verified. Inspect the actual scrollable pane/boundary. If the wheel failed in a browser, restore app focus once and use a verified blank-document focusclick plus ONE up/down key for a small scroll, or PageUp/PageDown for a page-sized request. Inspect the next frame; keyboard dispatch is not proof of movement either. Do not claim success or repeat blindly.",
+              taskState.scrollFeedback.result === "context-changed"
+                ? "The observed page/foreground changed. The earlier scroll is neither verified successful nor a failure on this new page. Discard old deltas and decide from the remaining current goal; do not repeat a scroll merely to test the new page."
+                : "Scroll feedback: " +
+                  taskState.scrollFeedback.result +
+                  ". No page movement verified. Inspect the actual scrollable pane/boundary. If the wheel failed in a browser, restore app focus once and use a verified blank-document focusclick plus ONE up/down key for a small scroll, or PageUp/PageDown for a page-sized request. Inspect the next frame; keyboard dispatch is not proof of movement either. Do not claim success or repeat blindly.",
           });
           this.log = this.log.slice(-12);
         }
@@ -3654,6 +3694,7 @@ class Pilot {
             focusHint: taskState.focusHintText?.() ?? undefined,
             keyboardHint: taskState.keyboardHintText() ?? undefined,
             keyboardNavigation: taskState.keyboardNavigation.context(),
+            ...(verifiedNavigation && { verifiedNavigation }),
             ...(navigationEffect && {
               navigationFeedback: {
                 ...navigationEffect,
@@ -3921,12 +3962,36 @@ class Pilot {
               attempt: navigationAttempts,
             });
             if (outcome === "opened") {
+              verifiedNavigation = {
+                label: navigationEffect.label,
+                frame: description.frame,
+                outcome: "opened",
+                instruction:
+                  "Independent eyes verified this destination. Do not reopen it or scroll merely to check it again. If the request was only to open/switch here, finish now; otherwise continue ONLY the remaining requested steps.",
+              };
               navigationEffect = null;
               // Retry budgets belong to THIS navigation effect, not every
               // page in a multi-step goal. Only verified arrival resets them;
               // a pending/still-list observation or target switch cannot.
               navigationAttempts = 0;
               navigationReplans = 0;
+              // The overlapping planner did not know this verification yet.
+              // Terminal replies send no input; action drafts must instead
+              // consume the now-known progress before they can be committed.
+              if (
+                (call && !/^done(?:\s|$)/u.test(call.input?.trim() || "")) ||
+                ink ||
+                location ||
+                control
+              ) {
+                cancelSpeech();
+                this.log.push({ observation: verifiedNavigation });
+                this.log = this.log.slice(-12);
+                this.wire.previous = null;
+                output = undefined;
+                cap.fence();
+                continue;
+              }
             } else {
               navigationEffect.outcome = outcome;
               navigationEffect.observedFrame = description.frame;
@@ -4018,6 +4083,29 @@ class Pilot {
               locationClarifications,
             );
             combined.throwIfAborted();
+            work.check();
+            if (result?.location) {
+              if (!base.allowLocate || typeof env.locateHint !== "function")
+                throw Error(tr("Unsupported visual marker."));
+              const located = await env.locateHint(
+                result.location,
+                combined,
+                locationToken,
+                locationClarifications.length
+                  ? JSON.stringify({
+                      request: text,
+                      clarification: locationClarifications,
+                    })
+                  : text,
+              );
+              combined.throwIfAborted();
+              work.check();
+              trace(located?.shown ? "executed" : "rejected");
+              this.wire.previous = null;
+              return await finish(
+                require("../visual-hint-tool").resultMessage(located, tr),
+              );
+            }
             trace(result?.applied === false ? "rejected" : "executed");
             this.wire.previous = null;
             return await finish(
@@ -4989,6 +5077,7 @@ class Pilot {
                 dispatchedFrame: description.frame,
                 outcome: "pending",
               };
+              verifiedNavigation = null;
               navigationAttempts++;
             }
             achieved = taskState.after(steps, receipt)?.achieved ?? null;

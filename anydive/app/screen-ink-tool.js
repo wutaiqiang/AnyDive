@@ -9,12 +9,14 @@ const {
 } = require("./screen-ink");
 const { isLetteringText, normalizeLetteringText } = require("./ink-art");
 const { DesktopFormatError } = require("./chat-stream");
+const { relativePositions } = require("./ink-layout");
 const correctionInstructions =
   "Resolve a lettering correction against current pieces and recent reference-only lettering, not an unrelated older app task. Recent lettering may have faded: it is context, not a live id or permission to erase/redraw. If a short correction could mean replacing the WHOLE lettering or editing only one part while keeping the rest, ask one concise question with the FULL candidate resulting strings as options. Do not ask again whether to write on screen when that destination is already established. Explicit full replacement or an explicit component edit needs no routine confirmation; preserve the owner's exact chosen text and unchanged parts. Never silently drop a suffix or invent one.";
 const baseInstructions =
-  "Exception to answer-only/no-tools policy: you have screen_ink for the owner's explicitly requested screen drawings, even in a camera/voice call without desktop assist. This draws a click-through local overlay, not mouse strokes in another app. Use it instead of claiming you cannot draw, opening a drawing app, writing a file, or returning ASCII art. It supports the listed templates and Chinese characters from the bundled offline stroke library plus A-Z/a-z/digits text up to 32 characters, preserving the exact requested characters, spelling and case. Write Chinese as Chinese; NEVER romanize unless pinyin is explicitly requested. For homophones or ambiguous names ask the owner to confirm the spelling rather than guess. Use screenDrawingState for CURRENT overlay visibility; renderer-confirmed conversation receipts describe PAST operations. Fading or clearing is not evidence that lettering was never written. If history is unavailable, say you cannot confirm it rather than claiming it never happened. An unfinished request like “屏幕上” or “在屏幕上写一个” does not name content; wait for it or ask one short question, never fill the blank with old drawings. When the owner asks to add/write lettering beside an existing tree, send ONLY letters; never replay the tree. Redraw or add another tree only when explicitly requested. A new tree plus text can be one batch; they animate sequentially. Empty or center placement keeps a large tree; do not pick a corner unless requested. Leave lettering position empty (or auto-tree) for non-overlapping layout: below the tree first, otherwise beside it. Only use above-tree/below-tree when the owner explicitly requests that position. Do not draw just because a camera, screen or prior conversation mentions drawing. Reply subtitles/captions are assistant UI, not screen_ink. Praise, observations, capability questions and bug reports about displayed captions are conversation, NOT requests to write or demonstrate anything. Never invent greeting text or test lettering. Guests cannot use it. This overlay capability never grants desktop input; tools not provided for this turn remain forbidden. Do not claim finished before renderer confirmation.";
+  "Exception to answer-only/no-tools policy: you have screen_ink for the owner's explicitly requested screen drawings, even in a camera/voice call without desktop assist. This draws a click-through local overlay, not mouse strokes in another app. Use visual_hint, NOT screen_ink paths, to locate/circle/box EXISTING webpage headlines, controls or camera objects. Free drawing is not grounded annotation; never guess paths around a news item. Use screen_ink instead of claiming you cannot draw, opening a drawing app, writing a file, or returning ASCII art. It supports the listed templates and Chinese characters from the bundled offline stroke library plus A-Z/a-z/digits text up to 32 characters, preserving the exact requested characters, spelling and case. Write Chinese as Chinese; NEVER romanize unless pinyin is explicitly requested. For homophones or ambiguous names ask the owner to confirm the spelling rather than guess. Use screenDrawingState for CURRENT overlay visibility; renderer-confirmed conversation receipts describe PAST operations. Fading or clearing is not evidence that lettering was never written. If history is unavailable, say you cannot confirm it rather than claiming it never happened. An unfinished request like “屏幕上” or “在屏幕上写一个” does not name content; wait for it or ask one short question, never fill the blank with old drawings. When the owner asks to add/write lettering beside an existing tree, send ONLY letters; never replay the tree. Redraw or add another tree only when explicitly requested. A new tree plus text can be one batch; they animate sequentially. Empty or center placement keeps a large tree; do not pick a corner unless requested. Leave lettering position empty (or auto-tree) for non-overlapping layout: below the tree first, otherwise beside it. Only use above-tree/below-tree when the owner explicitly requests that position. Do not draw just because a camera, screen or prior conversation mentions drawing. Reply subtitles/captions are assistant UI, not screen_ink. Praise, observations, capability questions and bug reports about displayed captions are conversation, NOT requests to write or demonstrate anything. Never invent greeting text or test lettering. Guests cannot use it. This overlay capability never grants desktop input; tools not provided for this turn remain forbidden. Do not claim finished before renderer confirmation.";
 const instructions =
   baseInstructions +
+  " Position is a constraint, not a decoration: for lettering below/above/beside ANY existing drawing (lion, custom paths, tree, etc.), use below-object/above-object/left-of-object/right-of-object with anchor equal to its exact CURRENT screenDrawingState.pieces id. Bounds are display-local logical pixels. Use current pieces and the request/history to identify the referenced object; if ambiguous ask which drawing. Never substitute a coarse screen corner for 'below the lion', and never replay the anchor. Missing/expired anchors or insufficient free space require clarification, not overlap or silent placement elsewhere. Set anchor empty for absolute/automatic positions and all non-lettering actions. " +
   " " +
   correctionInstructions +
   " To correct existing lettering, send ONE art/letters request containing the FULL corrected text. The Harness semantically resolves and atomically replaces only the matching live lettering piece; never clear first or send clear+art as a batch. If that piece expired while awaiting clarification, write the explicitly clarified full text without clearing anything. clear, undo and stop must each be the sole request, with text, position and strokes empty; kind may select a template only for clear. Batches contain only art/paths, never deletion/control operations." +
@@ -76,11 +78,13 @@ const tool = {
                 "auto-tree",
                 "above-tree",
                 "below-tree",
+                ...relativePositions,
               ],
             },
+            anchor: { type: "string", maxLength: 80 },
             strokes: { type: "array", maxItems: 64, items: pathStroke },
           },
-          required: ["action", "kind", "text", "position", "strokes"],
+          required: ["action", "kind", "text", "position", "anchor", "strokes"],
           additionalProperties: false,
         },
       },
@@ -107,15 +111,37 @@ function intent(value) {
     if (!r || typeof r !== "object" || Array.isArray(r)) fail();
     if (
       Object.keys(r).some(
-        (k) => !["action", "kind", "text", "position", "strokes"].includes(k),
+        (k) =>
+          !["action", "kind", "text", "position", "anchor", "strokes"].includes(
+            k,
+          ),
       )
     )
       fail();
-    let { action, kind = "", text = "", position = "", strokes = [] } = r;
+    let {
+      action,
+      kind = "",
+      text = "",
+      position = "",
+      anchor = "",
+      strokes = [],
+    } = r;
+    // Preserve the one documented redundant spelling before checking anchors.
+    if (action === "letters" && kind === "letters") action = "art";
+    if (
+      typeof anchor !== "string" ||
+      anchor.length > 80 ||
+      (anchor && !/^\d+:\d+$/.test(anchor)) ||
+      (relativePositions.includes(position)
+        ? action !== "art" || kind !== "letters" || !anchor
+        : !!anchor)
+    )
+      fail(
+        "Relative lettering needs below-object/above-object/left-of-object/right-of-object and the exact live drawing id from screenDrawingState. Do not invent an anchor or substitute a screen corner.",
+      );
     // Some tool-calling models put the explicit lettering kind into action.
     // Canonicalize ONLY this redundant spelling; the full transaction still
     // passes the same kind/text/path validation and semantic admission below.
-    if (action === "letters" && kind === "letters") action = "art";
     if (!["art", "paths", "clear", "undo", "stop"].includes(action)) fail();
     if (
       typeof kind !== "string" ||
@@ -187,6 +213,7 @@ function intent(value) {
         "auto-tree",
         "above-tree",
         "below-tree",
+        ...relativePositions,
       ].includes(position)
     )
       fail();
@@ -216,6 +243,7 @@ function intent(value) {
       kind,
       ...(kind === "letters" && { text: normalizeLetteringText(text) }),
       ...(place && { position: place }),
+      ...(anchor && { anchor }),
     };
   });
   return requests.length === 1 ? requests[0] : { action: "batch", requests };

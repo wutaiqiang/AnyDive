@@ -437,6 +437,10 @@ async function executeOwned(steps, ctx, signal, receipt) {
                 "Could not focus the target app. No scroll was sent.",
               );
             await check(true);
+            if (ctx.beforeScroll) {
+              await ctx.beforeScroll(s, signal);
+              await check(true);
+            }
             dispatch(s);
             try {
               await require("../scroll-dispatch").dispatchScroll(
@@ -473,6 +477,10 @@ async function executeOwned(steps, ctx, signal, receipt) {
                 throw Object.assign(new Reobserve(violation.reason), {
                   code: violation.code,
                 });
+            }
+            if (ctx.beforeScroll) {
+              await ctx.beforeScroll(s, signal);
+              await check();
             }
             try {
               dispatch(s);

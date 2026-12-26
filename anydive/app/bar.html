@@ -47,6 +47,14 @@
         />
       </form>
       <section id="caseRecordingPanel" hidden aria-label="内测录屏">
+        <select
+          id="caseRecordProfile"
+          aria-label="录屏画质"
+          title="流畅优先降低编码负载；高清保留最高 4K，可能增加机器负载"
+        >
+          <option value="balanced">流畅优先 · 最高 1440p / 30 fps</option>
+          <option value="detail">高清 · 最高 4K / 30 fps</option>
+        </select>
         <button
           type="button"
           id="caseRecord"
@@ -434,10 +442,10 @@
             <svg
               id="callLocationImage"
               preserveAspectRatio="xMidYMid meet"
-              aria-label="Located object in sampled camera frame"
+              aria-label="Short-lived marker over live camera"
             ></svg>
             <small id="callLocationLabel"
-              >Location snapshot · Not live tracking</small
+              >Live marker · clears if tracking is lost</small
             >
           </div>
           <div id="callStageTools">
@@ -1568,6 +1576,7 @@
     <script src="window-resize.js"></script>
     <script src="command-toolbar.js"></script>
     <script src="visual-hint.js"></script>
+    <script src="live-camera-hint.js"></script>
     <script src="case-recorder.js"></script>
     <script src="camera-sampler.js"></script>
     <script src="orb-composer.js"></script>
