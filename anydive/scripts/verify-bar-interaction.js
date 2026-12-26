@@ -561,7 +561,44 @@ async function verify() {
     "camera location is a labelled, mirrored, click-through snapshot; clearing keeps capture live: passed",
   );
   await run(
-    `await openSettings(prefs); tabs('Permissions'); await frame(); void 0;`,
+    `await openSettings(prefs); tabs('Connection'); $('keychainDetails').open=true; await frame(); void 0;`,
+  );
+  assert.equal(await run(`$('keychainIntro').hidden`), true);
+  assert.match(
+    await run(`$('keychainPurpose').textContent`),
+    /AnyDive Local Storage/,
+  );
+  await run(
+    `prefs.onboarded=false; pilotAccountsUI.localKeys(); panel.scrollTop=0; await frame(); void 0;`,
+  );
+  assert.equal(await run(`$('keychainIntro').hidden`), false);
+  assert.equal(
+    await run(
+      `$('keychainIntro').getBoundingClientRect().bottom < innerHeight`,
+    ),
+    true,
+  );
+  assert.equal(
+    await run(
+      `cameraStream===camera && camera.getVideoTracks()[0].readyState==='live'`,
+    ),
+    true,
+  );
+  await run(
+    `$('save').scrollIntoView({block:'center'}); await frame(); void 0;`,
+  );
+  assert.equal(
+    await run(
+      `(() => { const r=$('save').getBoundingClientRect(); return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('#save') !== null; })()`,
+    ),
+    true,
+  );
+  assert.equal(await run(`$('settings').scrollTop`), 0);
+  await run(
+    `prefs.onboarded=true; pilotAccountsUI.localKeys(); $('keychainDetails').open=false; tabs('Permissions'); await frame(); void 0;`,
+  );
+  console.log(
+    "Keychain explanation is visible during onboarding; expanded details keep the save button reachable during a call: passed",
   );
   const pinned =
     await run(`panel.scrollTop = panel.scrollHeight; await frame(); (() => {
@@ -751,27 +788,106 @@ async function verify() {
   );
   assert.equal(
     await run(`getComputedStyle($('immersiveOrb')).animationName`),
-    "orbGlow",
+    "none",
+  );
+  assert.equal(
+    await run(`getComputedStyle($('immersiveOrb'), '::after').content`),
+    "none",
+  );
+  // Real IPC lifecycle drives the rim, not microphone/camera sampling.
+  await run(`await handlers.ui('busy',true); await frame(); void 0;`);
+  assert.equal(
+    await run(`$('immersiveOrb').getAttribute('aria-busy')`),
+    "true",
+  );
+  assert.match(await run(`$('immersiveOrb').title`), /正在处理.*展开/);
+  assert.equal(
+    await run(`getComputedStyle($('immersiveOrb'), '::after').animationName`),
+    "orbWorking",
+  );
+  assert.equal(
+    await run(`getComputedStyle($('immersiveOrb'), '::after').pointerEvents`),
+    "none",
+  );
+  await run(
+    `await handlers.ui('question',{id:'fixture-question',question:'选择哪个？',options:[]}); void 0;`,
+  );
+  assert.equal(
+    await run(`getComputedStyle($('immersiveOrb'), '::after').animationName`),
+    "none",
+  );
+  assert.match(await run(`$('immersiveOrb').title`), /等待回答/);
+  await run(`await handlers.ui('question',null); await frame(); void 0;`);
+  assert.equal(
+    await run(`getComputedStyle($('immersiveOrb'), '::after').animationName`),
+    "orbWorking",
   );
   assert.equal(await run(`getComputedStyle(panel).overflow`), "visible");
-  if (process.env.ANYDIVE_INK_PREVIEW_DIR) {
-    fs.mkdirSync(process.env.ANYDIVE_INK_PREVIEW_DIR, { recursive: true });
-    const shot = await cdp("Page.captureScreenshot", { format: "png" });
-    fs.writeFileSync(
-      path.join(process.env.ANYDIVE_INK_PREVIEW_DIR, "orb.png"),
-      Buffer.from(shot.data, "base64"),
+  for (const scheme of ["light", "dark"]) {
+    await cdp("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-color-scheme", value: scheme }],
+    });
+    assert.equal(
+      await run(`getComputedStyle($('immersiveOrb'), '::after').animationName`),
+      "orbWorking",
     );
+    if (process.env.ANYDIVE_INK_PREVIEW_DIR) {
+      fs.mkdirSync(process.env.ANYDIVE_INK_PREVIEW_DIR, { recursive: true });
+      const shot = await cdp("Page.captureScreenshot", { format: "png" });
+      fs.writeFileSync(
+        path.join(
+          process.env.ANYDIVE_INK_PREVIEW_DIR,
+          `orb-working-${scheme}.png`,
+        ),
+        Buffer.from(shot.data, "base64"),
+      );
+    }
   }
   await cdp("Emulation.setEmulatedMedia", {
     features: [{ name: "prefers-reduced-motion", value: "reduce" }],
   });
   assert.equal(
-    await run(`getComputedStyle($('immersiveOrb')).animationName`),
+    await run(`getComputedStyle($('immersiveOrb'), '::after').animationName`),
     "none",
+  );
+  assert.equal(
+    await run(`getComputedStyle($('immersiveOrb'), '::after').content`),
+    '""',
   );
   await cdp("Emulation.setEmulatedMedia", {
     features: [{ name: "prefers-reduced-motion", value: "no-preference" }],
   });
+  await run(`setImmersive(false,false); void 0;`);
+  assert.equal(
+    await run(`getComputedStyle($('immersiveOrb'), '::after').animationName`),
+    "none",
+  );
+  await run(`setImmersive(true,false); void 0;`);
+  for (const state of [false, true, false]) {
+    await run(`await handlers.ui('busy',${state}); await frame(); void 0;`);
+    assert.equal(
+      await run(`getComputedStyle($('immersiveOrb'), '::after').animationName`),
+      state ? "orbWorking" : "none",
+    );
+  }
+  await run(`await handlers.ui('narrating',true); void 0;`);
+  assert.equal(await run(`$('immersiveOrb').dataset.working`), "false");
+  await run(`await handlers.ui('narrating',false); void 0;`);
+  await run(
+    `await handlers.ui('busy',true); await handlers.ui('reset'); void 0;`,
+  );
+  assert.equal(await run(`$('immersiveOrb').dataset.working`), "false");
+  assert.equal(await run(`voice || busy || waiting || narrating`), false);
+  assert.equal(
+    await run(
+      `cameraStream===camera && camera.getVideoTracks()[0].readyState==='live'`,
+    ),
+    true,
+  );
+  await run(`voice=true; refresh(); void 0;`);
+  console.log(
+    "orb rim follows task work, stops for questions/completion, supports reduced motion and never moves the logo: passed",
+  );
   await cdp("Input.dispatchMouseEvent", {
     type: "mousePressed",
     button: "left",

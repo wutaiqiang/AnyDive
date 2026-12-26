@@ -1073,6 +1073,25 @@ function setImmersive(value, notify = true) {
   $("immersiveOrb").hidden = !immersive;
   resizeBar();
 }
+function showOrbActivity() {
+  // Project the existing task lifecycle, never microphone activity, camera
+  // sampling or a timer. A question is waiting on the user, not model work.
+  const orb = $("immersiveOrb");
+  const working = busy === true && !waiting;
+  orb.dataset.working = String(working);
+  orb.setAttribute("aria-busy", String(working));
+  const state = waiting
+    ? tr("Waiting for reply")
+    : working
+      ? tr("Working")
+      : narrating
+        ? tr("Speaking")
+        : voice
+          ? tr("Listening")
+          : "";
+  orb.title = (state ? state + " · " : "") + tr("Expand AnyDive");
+  orb.setAttribute("aria-label", orb.title);
+}
 function showPanelPin() {
   const button = $("pinPanel");
   button.hidden = prefs?.platform !== "darwin";
@@ -1187,6 +1206,7 @@ $("callEnd").onclick = async () => {
   }
 };
 function refresh() {
+  showOrbActivity();
   globalThis.GameUI?.refresh();
   showCall();
   showTaskStatus();

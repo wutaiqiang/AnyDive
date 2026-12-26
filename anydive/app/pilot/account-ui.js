@@ -1,6 +1,11 @@
 // Renderer has public connection metadata only. Secrets stay in the main process.
 const pilotAccountsUI = (() => {
   const word = (cn, en) => (pilotZh() ? cn : en);
+  const storageNotice = () =>
+    word(
+      "macOS 可能请求访问「AnyDive Local Storage」，用于读取或保存本机加密数据。请确认请求程序是你安装的 AnyDive；取消后相关已存数据可能暂时无法读取，不会因此删除。",
+      "macOS may request access to “AnyDive Local Storage” to read or save encrypted local data. Verify that the requesting app is the AnyDive you installed. Denying access may make saved data temporarily unreadable; it does not delete it.",
+    );
   const saved = () => prefs.pilotAccounts || [];
   const host = (role) => $(role + "Host").value;
   const id = (role, h, root) => JSON.stringify([role, h, root]);
@@ -174,6 +179,9 @@ const pilotAccountsUI = (() => {
             "Saving removes this stored key and keeps it for this session only.",
           )
         : word("仅本次使用，退出后清除。", "For this session only.");
+    } else if (prefs.platform === "darwin") {
+      notice.hidden = false;
+      notice.textContent = storageNotice();
     }
   }
   function changed(role) {
@@ -213,6 +221,9 @@ const pilotAccountsUI = (() => {
   function localKeys() {
     const el = $("localKeys");
     el.hidden = prefs.platform !== "darwin";
+    const intro = $("keychainIntro");
+    intro.hidden = el.hidden || prefs.onboarded === true;
+    intro.textContent = el.hidden ? "" : storageNotice();
     if (el.hidden) return;
     const button = $("forgetAllKeys"),
       confirm = $("removeAllKeys"),
@@ -222,6 +233,23 @@ const pilotAccountsUI = (() => {
     button.textContent = word("清空所有密钥", "Clear all keys");
     confirm.textContent = word("确认清空", "Clear all keys");
     cancel.textContent = word("取消", "Cancel");
+    $("keychainWhy").textContent = word(
+      "为什么需要钥匙串权限？",
+      "Why is Keychain access needed?",
+    );
+    $("keychainPurpose").textContent = word(
+      "「AnyDive Local Storage」保存的是本机安装的加密密钥，不是直接存放在该条目里的 Qwen / DeepSeek API Key。它用于保护已保存的 API Key、控制记录、会话和声纹等本机加密数据。这项请求针对该钥匙串条目，不是授权读取所有文件或所有钥匙串项目。",
+      "“AnyDive Local Storage” holds this installation’s encryption key, not the Qwen / DeepSeek API keys themselves. It protects saved API keys, control history, conversations and voiceprints stored locally. This request is for that Keychain item, not access to all files or every Keychain item.",
+    );
+    $("keychainDenied").textContent = word(
+      "请核对弹窗中的程序和条目；不确定就取消。取消后相关已存数据可能暂时无法解密，原密文保留；解锁登录钥匙串后重新打开 AnyDive。取消「本机加密保存」可让新填写的 API Key 仅本次使用，但保存会移除此接口原来保存的密钥。不要删除钥匙串条目来消除提示。",
+      "Check the app and item named in the prompt; cancel if unsure. Denial may prevent decryption of saved data; the ciphertext is retained. Unlock your login keychain and reopen AnyDive. Uncheck “Save on this Mac” to use a newly entered API key for this session only; saving also removes that endpoint’s previously saved key. Do not delete the Keychain item to suppress prompts.",
+    );
+    $("keychainMigration").textContent = word(
+      "从旧版迁移时还可能访问「AnyDive Safe Storage」或旧应用名对应的 Safe Storage 项目。仅允许一次、钥匙串锁定、安装签名变化，都可能再次询问。仅确认来源后再选择系统的允许选项，不要允许所有应用访问。",
+      "Migration from an older build may also access “AnyDive Safe Storage” or the previous app name’s Safe Storage item. Allowing once, a locked keychain or a changed signing identity can cause another prompt. Choose a system allow option only after verifying the source; do not allow access for all applications.",
+    );
+    $("keychainDetails").ontoggle = () => resizeBar();
     function renderChoice(ask = false) {
       button.hidden = ask;
       $("confirmKeyRemoval").hidden = !ask;
@@ -236,8 +264,8 @@ const pilotAccountsUI = (() => {
               "Some keys are unavailable. Encrypted data has been retained. Reopen AnyDive after unlocking the login keychain.",
             )
           : word(
-              "默认在本机加密保存。首次读取可能请求钥匙串授权；确认是你安装的 AnyDive 后，可选择「始终允许」。只允许一次、锁定钥匙串或重新签名安装，都可能再次询问，不代表 Key 丢失。清空不影响环境变量和订阅登录。",
-              "Keys are encrypted on this Mac. The first read may request Keychain access; choose Always Allow only for the AnyDive you installed. Allowing once, locking Keychain or installing a newly signed build can prompt again; this does not mean the key was deleted. Clearing leaves environment variables and subscription sign-ins alone.",
+              "默认在本机加密保存，可能请求访问「AnyDive Local Storage」。请先核对请求程序。清空密钥不影响环境变量和订阅登录。",
+              "Local encrypted storage may request access to “AnyDive Local Storage”. Verify the requesting app first. Clearing keys leaves environment variables and subscription sign-ins alone.",
             );
     }
     button.onclick = () => {

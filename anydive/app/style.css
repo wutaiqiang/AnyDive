@@ -2093,6 +2093,7 @@ html.immersive main > :not(#immersiveOrb) {
   display: none !important;
 }
 #immersiveOrb {
+  position: relative;
   width: 40px;
   height: 40px;
   border-radius: 50%;
@@ -2115,19 +2116,32 @@ html.immersive main > :not(#immersiveOrb) {
   user-select: none;
   border-radius: 8px;
 }
-html.immersive #immersiveOrb {
-  animation: orbGlow 2.8s ease-in-out infinite alternate;
+/* Only the rim rotates; the logo remains readable and the hit target does
+   not grow. Hidden/idle orbs have no animation and no JS/frame timer. */
+html.immersive #immersiveOrb[data-working="true"]::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  padding: 2px;
+  background: conic-gradient(
+    from 0deg,
+    #558cff22 0deg,
+    #558cff55 170deg,
+    #5088ff 265deg,
+    #78e4ed 315deg,
+    #558cff22 360deg
+  );
+  mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+  animation: orbWorking 1.8s linear infinite;
 }
-@keyframes orbGlow {
-  from {
-    box-shadow:
-      0 0 4px #477aff66,
-      0 2px 4px #08163155;
-  }
+@keyframes orbWorking {
   to {
-    box-shadow:
-      0 0 10px #6a9bffbb,
-      0 2px 4px #08163155;
+    transform: rotate(360deg);
   }
 }
 #immersiveOrb:focus-visible {
@@ -2135,7 +2149,7 @@ html.immersive #immersiveOrb {
   outline-offset: 2px;
 }
 @media (prefers-reduced-motion: reduce) {
-  html.immersive #immersiveOrb {
+  html.immersive #immersiveOrb[data-working="true"]::after {
     animation: none;
   }
 }

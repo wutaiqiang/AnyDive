@@ -701,6 +701,7 @@
           </div>
         </section>
         <section id="connectionPage">
+          <p id="keychainIntro" class="keyNotice" hidden></p>
           <div class="row providerHeading">
             <label for="provider">Provider</label>
             <button type="button" id="chooseSetup">Help me choose</button>
@@ -1125,6 +1126,12 @@
               ></button>
             </div>
             <p id="localKeysNote" role="status"></p>
+            <details id="keychainDetails">
+              <summary id="keychainWhy"></summary>
+              <p id="keychainPurpose"></p>
+              <p id="keychainDenied"></p>
+              <p id="keychainMigration"></p>
+            </details>
             <div class="row" id="confirmKeyRemoval" hidden>
               <button type="button" id="keepKeys"></button>
               <button type="button" id="removeAllKeys"></button>

@@ -117,6 +117,10 @@ if (process.argv.includes("--dmg")) {
   try {
     execFileSync("ditto", [bundle, path.join(staging, "AnyDive.app")]);
     fs.symlinkSync("/Applications", path.join(staging, "Applications"));
+    fs.copyFileSync(
+      path.join(__dirname, "../docs/mac-installation.txt"),
+      path.join(staging, "安装与钥匙串说明 - Installation.txt"),
+    );
     execFileSync(
       "hdiutil",
       [

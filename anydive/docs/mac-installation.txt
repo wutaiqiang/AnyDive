@@ -1,0 +1,66 @@
+AnyDive · Mac 安装与钥匙串说明
+============================
+
+安装
+将 AnyDive.app 拖到 Applications，再从 Applications 打开。
+不要在磁盘映像内直接运行，也不要为跳过权限提示删除钥匙串条目。
+
+为什么会出现“机密信息 / confidential information”？
+macOS 可能请求 AnyDive 访问“AnyDive Local Storage”钥匙串项目。
+这个项目保存的是本次安装的本机加密密钥，用来保护已保存的 API Key、
+控制记录、会话和声纹等本机加密数据；不是直接存放在该项目里的
+Qwen / DeepSeek API Key，也不是请求读取所有文件或所有钥匙串项目。
+
+授权前
+请核对请求程序是自己安装的 AnyDive，并检查项目名称。不确定就取消。
+仅在确认来源后选择系统提供的允许选项；不要允许所有应用访问。
+从旧版迁移时还可能请求“AnyDive Safe Storage”或旧应用名对应的
+Safe Storage 项目。只允许一次、钥匙串锁定或安装签名变化，都可能再次询问。
+
+取消后
+相关已存数据可能暂时无法解密读取，原密文会保留，不会因此删除。
+解锁登录钥匙串后重新打开 AnyDive。需要临时使用新 API Key 时，
+可在设置里取消“本机加密保存”；注意保存会移除此接口原来保存的密钥。
+不要通过删除钥匙串项目来消除提示，否则原加密数据可能无法恢复。
+
+其他权限
+屏幕录制、麦克风、相机与辅助功能分别由对应功能请求；钥匙串授权
+不等于授予这些权限。开启云模型功能后，相应输入仍会发送给你配置的服务。
+更多说明：设置 → 连接 → 本机密钥 → 为什么需要钥匙串权限？
+已有配置可能在启动读取时就触发系统提示，早于设置页面显示。
+
+
+AnyDive · Mac installation and Keychain access
+=============================================
+
+Install
+Drag AnyDive.app to Applications, then open it from Applications.
+Do not run it directly from the disk image or delete Keychain items to skip prompts.
+
+Why does macOS mention “confidential information”?
+macOS may ask AnyDive to access the “AnyDive Local Storage” Keychain item.
+It holds this installation’s local encryption key, which protects saved API keys,
+control history, conversations and voiceprints. The item does not directly hold
+your Qwen / DeepSeek API keys. This request is not access to all files or all
+Keychain items.
+
+Before allowing access
+Verify that the requesting app is the AnyDive you installed and check the item
+name. Cancel if unsure. Choose an allow option only after verifying the source;
+do not allow access for all applications. Migration from an older build may also
+request “AnyDive Safe Storage” or the previous app name’s Safe Storage item.
+Allowing once, a locked keychain or a changed signing identity can prompt again.
+
+If you cancel
+Related saved data may be temporarily unreadable; its ciphertext is retained,
+not deleted. Unlock your login keychain and reopen AnyDive. For temporary use
+with a newly entered API key, uncheck “Save on this Mac”. Saving then removes
+that endpoint’s previously saved key. Do not delete the Keychain item to suppress
+prompts; doing so may make existing encrypted data unrecoverable.
+
+Other permissions
+Screen recording, microphone, camera and Accessibility permissions are separate.
+Keychain access does not grant them. Cloud features still send the relevant input
+to your configured service. See Settings → Connection → Keys on this Mac →
+Why is Keychain access needed? Existing settings may trigger a system prompt
+during startup, before the settings page is visible.
