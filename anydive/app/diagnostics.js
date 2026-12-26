@@ -591,6 +591,7 @@ const events = new Set([
   "speech-preference",
   "turn-interrupt",
   "action",
+  "navigation-feedback",
   "planner",
   "switch",
   "goal",

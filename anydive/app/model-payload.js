@@ -238,7 +238,24 @@ function sanitizePayload(value, kind, secrets = []) {
   const body = {};
   for (const key of new Set(order))
     if (Object.hasOwn(value, key)) body[key] = visit(value[key]);
-  const result = { body, ...(truncated && { truncated: true }) };
+  const contextSummary =
+    kind === "request"
+      ? require("./model-context-summary").requestSummaries(value)
+      : [];
+  const result = {
+    body,
+    ...(contextSummary.length && { contextSummary }),
+    ...(truncated && { truncated: true }),
+  };
+  // Optional metadata must never evict the request/response snapshot itself.
+  while (
+    contextSummary.length &&
+    Buffer.byteLength(JSON.stringify(result)) > MAX_BYTES
+  ) {
+    contextSummary.pop();
+    result.truncated = true;
+  }
+  if (!contextSummary.length) delete result.contextSummary;
   return Buffer.byteLength(JSON.stringify(result)) <= MAX_BYTES
     ? result
     : { omitted: "payload-limit", truncated: true };
@@ -250,6 +267,14 @@ function cleanPayload(value, kind) {
   if (!value || typeof value !== "object") return undefined;
   if (value.body && typeof value.body === "object") {
     const clean = sanitizePayload(value.body, kind);
+    if (clean && kind === "request") {
+      const contextSummary = require("./model-context-summary").cleanSummaries(
+        value.contextSummary,
+      );
+      if (contextSummary.length) clean.contextSummary = contextSummary;
+      if (Buffer.byteLength(JSON.stringify(clean)) > MAX_BYTES)
+        delete clean.contextSummary;
+    }
     if (value.truncated === true && clean) clean.truncated = true;
     return clean;
   }

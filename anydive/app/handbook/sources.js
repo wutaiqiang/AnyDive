@@ -43,6 +43,12 @@ const sources = {
     status: "reachable-index-only",
     checked,
   },
+  "mail-search": {
+    title: "Search for emails in Mail on Mac",
+    url: "https://support.apple.com/guide/mail/search-for-emails-mlhlp1003/mac",
+    status: "verified",
+    checked: "2026-12-26",
+  },
   gmail: {
     title: "Gmail keyboard shortcuts",
     url: "https://support.google.com/mail/answer/6594?hl=zh-Hans",

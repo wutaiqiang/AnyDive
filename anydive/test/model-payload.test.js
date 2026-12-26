@@ -173,6 +173,198 @@ test("payload budgets prefer the newest turn, mark truncation and remain uploada
   assert(sanitizePayload({ messages: [circular] }, "request").truncated);
 });
 
+test("actual long planner POST keeps consumed knowledge and observation lineage outside clipped text", async (t) => {
+  const f = fixture(t);
+  const knowledge = require("../app/handbook").tipsFor("微信搜索联系人", {
+    answeredChoice: true,
+  });
+  const context = {
+    instruction: "Act on the current request only.",
+    conversation: {
+      previousTurns: Array.from({ length: 12 }, (_, id) => ({
+        id,
+        answer: "旧对话".repeat(1200),
+      })),
+    },
+    request: "选择确认的联系人",
+    goal: { id: 17, revision: 4, scope: "desktop" },
+    handbook: knowledge,
+    hotkeys: require("../app/handbook/hotkeys").context("网页往下滑一点", {
+      app: "Safari",
+      platform: "darwin",
+    }),
+    observations: [
+      {
+        source: "screen",
+        frame: 321,
+        capturedAt: 100,
+        analyzedAt: 900,
+        contextMatched: false,
+        summary: "PRIVATE_SCREEN",
+        facts: [],
+      },
+      {
+        source: "camera",
+        frame: 15,
+        capturedAt: 200,
+        analyzedAt: 950,
+        contextMatched: true,
+        summary: "PRIVATE_CAMERA",
+      },
+    ],
+    history: [{ frame: 88, commands: "PRIVATE_ACTION" }],
+    navigationFeedback: {
+      outcome: "still-list",
+      label: "PRIVATE_LABEL",
+      dispatchedFrame: 88,
+      observedFrame: 89,
+      attempts: 1,
+    },
+  };
+  const messages = [
+    { role: "system", content: "Operate by sight." },
+    { role: "user", content: JSON.stringify(context) },
+    {
+      role: "user",
+      content: [
+        { type: "text", text: JSON.stringify({ frame: 90 }) },
+        {
+          type: "image_url",
+          image_url: { url: "data:image/jpeg;base64,PRIVATE_PIXELS" },
+        },
+      ],
+    },
+  ];
+  await chatCompletions(route, {
+    messages,
+    request: async (_, options) => {
+      assert.deepEqual(
+        JSON.parse(options.body).messages,
+        messages,
+        "diagnostics must not compact the actual model input",
+      );
+      return response();
+    },
+  });
+  const snapshot = f
+    .records()
+    .find(
+      (r) => r.event === "model-payload" && r.state === "request",
+    ).requestBody;
+  assert.equal(snapshot.truncated, true);
+  assert.throws(
+    () => JSON.parse(snapshot.body.messages[1].content),
+    "the text itself may still be clipped",
+  );
+  const summary = snapshot.contextSummary[0];
+  assert.equal(summary.messageIndex, 1);
+  assert.equal(summary.goalId, 17);
+  assert.equal(summary.goalRevision, 4);
+  assert.equal(summary.previousTurnCount, 12);
+  assert.equal(summary.historyCount, 1);
+  assert.equal(summary.handbook.count, knowledge.length);
+  assert(summary.handbook.entries.includes("wechat-contacts"));
+  assert(summary.handbook.entries.includes("wechat-answered-choice"));
+  assert(summary.hotkeys.entries.includes("browser-scroll"));
+  assert.deepEqual(
+    summary.observations.map((o) => [o.source, o.frame, o.contextMatched]),
+    [
+      ["screen", 321, false],
+      ["camera", 15, true],
+    ],
+  );
+  assert.deepEqual(summary.navigation, {
+    outcome: "still-list",
+    dispatchedFrame: 88,
+    observedFrame: 89,
+    attempts: 1,
+  });
+  assert.doesNotMatch(
+    JSON.stringify(summary),
+    /PRIVATE_|旧对话|选择|contacts.*联系人/,
+  );
+  assert(Buffer.byteLength(JSON.stringify(snapshot)) <= MAX_BYTES);
+  assert.deepEqual(
+    cleanPayload(snapshot, "request").contextSummary,
+    snapshot.contextSummary,
+  );
+});
+
+test("persisted context summaries cannot smuggle arbitrary text, images or synthetic handbook IDs", () => {
+  const snapshot = cleanPayload(
+    {
+      body: { model: "test", messages: [] },
+      contextSummary: [
+        {
+          messageIndex: 1,
+          goalId: "PRIVATE_GOAL",
+          historyCount: -1,
+          handbook: {
+            count: 50000,
+            entries: ["mail", "PRIVATE_RULE", "mail"],
+            raw: "PRIVATE_TIP",
+          },
+          hotkeys: { count: 1, entries: ["browser-scroll", "PRIVATE_KEY"] },
+          observations: [
+            {
+              source: "screen",
+              frame: 3,
+              contextMatched: true,
+              summary: "PRIVATE_IMAGE",
+              sourceKey: "PRIVATE_TOKEN",
+            },
+            { source: "PRIVATE_CAMERA", frame: 5 },
+          ],
+          navigation: {
+            outcome: "opened",
+            dispatchedFrame: 3,
+            label: "PRIVATE_TARGET",
+          },
+          raw: "PRIVATE_SECRET",
+        },
+      ],
+    },
+    "request",
+  );
+  assert.doesNotMatch(JSON.stringify(snapshot.contextSummary), /PRIVATE_/);
+  assert.equal(snapshot.contextSummary[0].handbook.count, 999);
+  assert.deepEqual(snapshot.contextSummary[0].handbook.entries, ["mail"]);
+  assert.equal(snapshot.contextSummary[0].observations.length, 1);
+  assert.equal(snapshot.contextSummary[0].historyCount, undefined);
+});
+
+test("Responses input parts expose the same bounded checkpoint metadata without parsing images", () => {
+  const snapshot = sanitizePayload(
+    {
+      input: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "input_text",
+              text: JSON.stringify({
+                instruction: "Read only",
+                request: "今天收到几封",
+                handbook: [],
+                observations: [],
+              }),
+            },
+            {
+              type: "input_image",
+              image_url: "data:image/png;base64,PRIVATE_IMAGE",
+            },
+          ],
+        },
+      ],
+    },
+    "request",
+  );
+  assert.equal(snapshot.contextSummary[0].partIndex, 0);
+  assert.equal(snapshot.contextSummary[0].handbook.count, 0);
+  assert.deepEqual(snapshot.contextSummary[0].observations, []);
+  assert.doesNotMatch(JSON.stringify(snapshot), /PRIVATE_IMAGE/);
+});
+
 test("metadata-only and production modes never persist request content", async (t) => {
   for (const options of [{ details: false }, { production: true }]) {
     const f = fixture(t, options);

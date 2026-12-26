@@ -89,6 +89,38 @@ test("domain and foreground context work without trusting page prose or lookalik
   );
 });
 
+test("mail reading knowledge uses account/scope evidence, not composing rules or badges as totals", () => {
+  for (const [text, context] of [
+    ["今天收到了几个邮件", { app: "Mail" }],
+    ["看看指定邮箱里我给谁发过邮件", { app: "邮件" }],
+    [
+      "来自这位发件人的邮件说了什么",
+      { webPage: { url: "https://mail.qq.com/" } },
+    ],
+    ["read today's received messages", { app: "Outlook" }],
+  ]) {
+    const tips = tipsFor(text, context).join("\n");
+    assert.match(tips, /Mail reading\/search:/);
+    assert.match(tips, /CURRENT account/);
+    assert.match(tips, /not absence/);
+    assert.match(tips, /not total message counts/);
+    assert.match(tips, /Reading\/search is not permission/);
+    assert(tips.replaceAll("\n", "").length <= 1400);
+  }
+  for (const context of [
+    { app: "微信" },
+    { webPage: { url: "https://mail.qq.com.evil.invalid", title: "邮件" } },
+  ])
+    assert(
+      !tipsFor("今天收到几条", context).some((tip) =>
+        tip.startsWith("Mail reading/search:"),
+      ),
+    );
+  assert.match(tipsFor("邮件发错了撤回今天的邮件", 1)[0], /Recovery first/);
+  assert.match(tipsFor("邮件给客户转账今天", 1)[0], /Payment\/order barrier/);
+  assert.equal(sources["mail-search"].checked, "2026-12-26");
+});
+
 test("payment and recovery barriers take priority under tight budgets", () => {
   assert.match(tipsFor("微信转账", 1)[0], /Payment\/order barrier/);
   assert.match(tipsFor("邮件发错了，撤回", 1)[0], /Recovery first/);

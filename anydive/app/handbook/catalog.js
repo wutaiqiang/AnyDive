@@ -94,6 +94,19 @@ const entries = [
     ],
   },
   {
+    id: "mail-reading",
+    kind: "workflow",
+    requiresApp: "mail",
+    priority: 800,
+    match:
+      /收到|收到了|收件|发件|发过|已发送|已寄出|来自|哪封|几封|几个邮件|多少|今天|昨天|搜索|查找|找一下|说了什么|内容|\b(?:inbox|sent|received|sender|search|find|today|yesterday|read|count)\b/iu,
+    sources: ["mail-search", "policy"],
+    tips: [
+      "Mail reading/search: inspect the CURRENT account, mailbox and search scope first. Keep a named account selected; distinguish Inbox, Sent and All Mailboxes. An answered account/sender choice should continue that selection, not restart search. Use the visible sender/date filters or search field once, then verify active filters and results; no result in a wrong scope is not absence. Prefer visible labels, never guessed shortcuts or row coordinates.",
+      "For today/count questions verify the displayed date and time zone; app startup time is not a live clock. Unread badges, grouped threads and the visible slice are not total message counts. Inspect bounded additional results if needed, otherwise say the count is partial. To answer what a message says, verify sender/subject/date and read its body; do not infer content from the preview. Reading/search is not permission to send, delete, archive or change accounts/settings.",
+    ],
+  },
+  {
     id: "xhs",
     kind: "app",
     match: /小红书|\bxiaohongshu\b|\brednote\b|\bxhs\b/iu,

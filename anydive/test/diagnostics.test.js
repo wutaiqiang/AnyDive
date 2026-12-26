@@ -25,6 +25,28 @@ function fixture(t, options = {}) {
   });
 }
 const unpack = (d) => JSON.parse(gunzipSync(d.bundle()).toString());
+test("independent navigation feedback survives the diagnostic event allowlist", (t) => {
+  const d = fixture(t);
+  d.record("navigation-feedback", {
+    interactionId: 7,
+    goalId: 3,
+    goalRevision: 2,
+    frame: 18,
+    attempt: 1,
+    stage: "action",
+    state: "unverified",
+    reason: "still-list",
+    label: "PRIVATE_TARGET",
+    image: "PRIVATE_PIXELS",
+  });
+  const rows = JSON.parse(gunzipSync(sanitizeBundle(d.bundle()))).records;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].event, "navigation-feedback");
+  assert.equal(rows[0].frame, 18);
+  assert.equal(rows[0].reason, "still-list");
+  assert.equal(rows[0].attempt, 1);
+  assert.doesNotMatch(JSON.stringify(rows), /PRIVATE_/);
+});
 test("perception lineage and bounded notes survive export without route secrets or image bytes", (t) => {
   const d = fixture(t);
   d.record("sensor-input", {

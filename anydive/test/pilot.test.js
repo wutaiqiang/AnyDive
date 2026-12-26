@@ -7030,6 +7030,127 @@ test("eye failure cannot certify completion, replay a third click or leak a stre
   assert.match(f.messages.at(-1), /not confirmed open/);
   assert.equal(f.pilot.pending, true);
 });
+
+test("pending navigation and frame-bound eye feedback reach the next planner without replaying a loading link", async () => {
+  const f = setup([
+    batch(1, "click 500,500"),
+    batch(2, "inspect"),
+    batch(3, 'done "PDF 已打开"'),
+  ]);
+  f.pilot.env.ground = async () => ({ ...navProof, label: "PDF link" });
+  // The resident lane may report a previous list while a new page is loading.
+  // It is context only, never permission to click again or certify success.
+  f.pilot.env.observations = () => [
+    {
+      source: "screen",
+      frame: 99,
+      contextMatched: false,
+      summary: "Old list with a PDF link",
+      facts: [],
+    },
+  ];
+  const seen = [];
+  const reports = [];
+  f.pilot.env.diagnose = (event, fields) => reports.push({ event, ...fields });
+  f.pilot.env.verifyNavigation = async () => {
+    seen.push(f.requests.length);
+    return seen.length === 1 ? "still-list" : "opened";
+  };
+  await f.pilot.ask("打开 PDF");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(
+    seen,
+    [2, 3],
+    "the independent eye still overlaps the planner",
+  );
+  assert.equal(f.ctx.events.filter((e) => e[0] === "click").length, 1);
+  assert.equal(f.messages.at(-1), "PDF 已打开");
+  const first = checkpointContext(f.requests[0][1]);
+  const pending = checkpointContext(f.requests[1][1]);
+  const inspected = checkpointContext(f.requests[2][1]);
+  assert.equal(first.navigationFeedback, undefined);
+  assert.equal(pending.navigationFeedback.outcome, "pending");
+  assert.equal(pending.navigationFeedback.observedFrame, undefined);
+  assert.equal(inspected.navigationFeedback.outcome, "still-list");
+  assert.equal(
+    inspected.navigationFeedback.dispatchedFrame,
+    checkpointView(f.requests[0][1]).frame,
+  );
+  assert.equal(
+    inspected.navigationFeedback.observedFrame,
+    checkpointView(f.requests[1][1]).frame,
+  );
+  assert.equal(
+    pending.navigationFeedback.outcome,
+    "pending",
+    "late reviews do not mutate earlier POST snapshots",
+  );
+  assert.deepEqual(
+    reports
+      .filter((r) => r.event === "navigation-feedback")
+      .map((r) => r.reason),
+    ["still-list", "opened"],
+  );
+  f.pilot.close();
+});
+
+test("mail account-reading handbook reaches the actual planner checkpoint on a follow-up", async () => {
+  const f = setup([
+    batch(1, "inspect"),
+    batch(2, 'done "当前可见两封，未确认全部。"'),
+  ]);
+  f.pilot.env.app = () => "Mail";
+  f.pilot.env.platform = "darwin";
+  await f.pilot.ask("看看这个邮箱今天收到了几个邮件");
+  assert.deepEqual(f.errors, []);
+  for (const request of f.requests) {
+    const context = checkpointContext(request[1]);
+    assert.match(context.handbook.join("\n"), /CURRENT account/);
+    assert.match(context.handbook.join("\n"), /not total message counts/);
+  }
+  f.pilot.close();
+});
+
+test("multi-step navigation gives each VERIFIED new destination its own bounded correction budget", async () => {
+  const f = setup([
+    batch(1, "click 500,500"),
+    batch(2, "click 700,500"),
+    batch(3, "click 700,500"),
+    batch(4, 'done "已打开指定邮件"'),
+  ]);
+  let grounded = 0;
+  f.pilot.env.ground = async () => {
+    const first = ++grounded === 1;
+    return {
+      ...navProof,
+      x: first ? 500 : 700,
+      box: first ? navProof.box : [680, 480, 720, 520],
+      label: first ? "Inbox" : "Requested message",
+    };
+  };
+  let reviewed = 0;
+  f.pilot.env.verifyNavigation = async ({ label }) => {
+    assert.equal(label, reviewed === 0 ? "Inbox" : "Requested message");
+    return ++reviewed === 2 ? "still-list" : "opened";
+  };
+  await f.pilot.ask("打开收件箱，然后点开指定邮件");
+  assert.deepEqual(f.errors, []);
+  assert.equal(reviewed, 3);
+  assert.equal(f.ctx.events.filter((e) => e[0] === "click").length, 3);
+  assert.equal(f.messages.at(-1), "已打开指定邮件");
+  const feedback = f.requests
+    .slice(1)
+    .map((request) => checkpointContext(request[1]).navigationFeedback);
+  assert.deepEqual(
+    feedback.map((row) => row.attempts),
+    [1, 1, 2],
+  );
+  assert.deepEqual(
+    feedback.map((row) => row.label),
+    ["Inbox", "Requested message", "Requested message"],
+  );
+  f.pilot.close();
+});
 test("a cancelled eye cannot certify an older goal or issue its corrective click", async () => {
   const f = setup([batch(1, "click 500,500"), batch(2, "click 500,500")]);
   f.pilot.env.ground = async () => navProof;

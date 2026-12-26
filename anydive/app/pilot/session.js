@@ -1461,6 +1461,9 @@ class Pilot {
         ...(extra.task && { task: extra.task.context() }),
         ...(extra.focusHint && { focusHint: extra.focusHint }),
         ...(extra.keyboardHint && { keyboardHint: extra.keyboardHint }),
+        ...(extra.navigationFeedback && {
+          navigationFeedback: extra.navigationFeedback,
+        }),
         ...(extra.repairHint && { repairHint: extra.repairHint }),
         ...(this.run?.work?.context() && {
           taskContext: this.run.work.context(),
@@ -3624,6 +3627,14 @@ class Pilot {
             task,
             focusHint: taskState.focusHintText?.() ?? undefined,
             keyboardHint: taskState.keyboardHintText() ?? undefined,
+            ...(navigationEffect && {
+              navigationFeedback: {
+                ...navigationEffect,
+                attempts: navigationAttempts,
+                policy:
+                  "A navigation click was dispatched, not proven successful. The outcome belongs to observedFrame, not the attached current frame. Inspect the current image for loading or the requested detail. Do not replay the click merely because an earlier frame still showed the link; allow loading to settle. Only a fresh independent check can certify completion; never continue unrelated input on an assumed destination.",
+              },
+            }),
             repairHint: taskState.repairHintText?.() ?? undefined,
             instruction: dialogue
               ? "Act only on request. Resolve omitted app, workspace and pronouns from workingContext and recent turns unless contradicted by the user. Distinguish the intended destination from the currently visible app. Verify focus, target and prior effects on the latest screen before input. Never replay prior submissions."
@@ -3879,10 +3890,19 @@ class Pilot {
               stage: "action",
               state: outcome === "opened" ? "completed" : "unverified",
               reason: outcome,
+              frame: description.frame,
+              attempt: navigationAttempts,
             });
-            if (outcome === "opened") navigationEffect = null;
-            else {
+            if (outcome === "opened") {
+              navigationEffect = null;
+              // Retry budgets belong to THIS navigation effect, not every
+              // page in a multi-step goal. Only verified arrival resets them;
+              // a pending/still-list observation or target switch cannot.
+              navigationAttempts = 0;
+              navigationReplans = 0;
+            } else {
               navigationEffect.outcome = outcome;
+              navigationEffect.observedFrame = description.frame;
               if (navigationAttempts >= 2) return pauseNavigation();
               if (
                 outcome !== "still-list" ||
@@ -4934,7 +4954,11 @@ class Pilot {
               grounding?.role === "navigation" &&
               grounding.label
             ) {
-              navigationEffect = { label: grounding.label, outcome: "pending" };
+              navigationEffect = {
+                label: grounding.label,
+                dispatchedFrame: description.frame,
+                outcome: "pending",
+              };
               navigationAttempts++;
             }
             achieved = taskState.after(steps, receipt)?.achieved ?? null;
