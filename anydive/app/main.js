@@ -1354,7 +1354,19 @@ async function locateHint(
       route,
       image,
       request.target,
-      { signal, latestRequest },
+      {
+        signal,
+        latestRequest,
+        ...(source === "screen" && { refine: true, nativeImage }),
+        // This fast marker path bypasses the planner checkpoint. Supply the
+        // same pronunciation aid here rather than doing literal-only lookup.
+        ...(intent?.source === "voice" && {
+          speechPhonetics: require("./asr-phonetics").asrPhonetics(
+            latestRequest,
+            (text) => require("./mac-speech").macSpeechRomanize(text),
+          ),
+        }),
+      },
     );
     if (!current() || signal.aborted) return;
     if (source === "screen" && !sameDisplay()) {
@@ -1362,6 +1374,11 @@ async function locateHint(
       return;
     }
     if (!located) {
+      diagnose("location-hint", {
+        state: "rejected",
+        reason: "target-not-found",
+        surface: source === "camera" ? "call" : "screen",
+      });
       clearLocationHint();
       return result(
         false,
@@ -1423,6 +1440,9 @@ async function locateHint(
       state: "shown",
       surface: source === "camera" ? "call" : "screen",
       durationMs: ttl,
+      markerBox: located.box,
+      displayBounds: bounds,
+      frameTime,
     });
     job.timer = setTimeout(() => {
       if (locationHint === job) clearLocationHint();
@@ -2485,7 +2505,17 @@ function pushReplyStream(partial, token) {
     }
     return false;
   }
-  if (!replyStreamGate.admit(token)) return false;
+  if (!replyStreamGate.admit(token)) {
+    if (token && typeof token === "object" && !omittedReplyTokens.has(token)) {
+      omittedReplyTokens.add(token);
+      recordSpeechOmission(
+        token.signal?.aborted || replyStreamGate.revoked.has(token)
+          ? "stale-reply"
+          : "reply-conflict",
+      );
+    }
+    return false;
+  }
   captionStream()?.expectSpeech(token);
   if (replyStream && replyStream.token !== token) {
     replyStream.turn.cancel();
@@ -7639,9 +7669,10 @@ function connect(preparedKey) {
         finishReplyStream(message, details.replyToken);
         return;
       }
-      // Desktop mode reads only answers aloud. Calls are voice-first, so the
-      // final completion summary is spoken there as well.
+      // Meaningful final replies can be spoken regardless of whether tools
+      // ran. The independent TTS toggle is enforced by readReply/pushReplyStream.
       if (callMode ? !message.trim() : !spokenReply(message, kind)) {
+        recordSpeechOmission("brief-result");
         cancelReplyStream();
         return;
       }

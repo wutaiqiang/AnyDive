@@ -118,6 +118,15 @@ function filler(text) {
     .replace(/[。.!！?？,，、~～…]+$/gu, "")
     .trim();
   if (!value || value.length > 80) return false;
+  // ASR may join several interjections with spaces, punctuation, or nothing.
+  // These carry no action/choice; do not replace a live Goal with a question
+  // about whether to continue it. Meaningful tails ("哎呀不对") still pass.
+  if (
+    /^(?:(?:嗯+|嗯哼|嗯呐|啊+|哦+|噢+|呃+|额+|唉+|哎+|哎呀|哎哟|唉呀|唉哟)[\s,，、。.!！…]*)+$/u.test(
+      value,
+    )
+  )
+    return true;
   // Acknowledgement followed by hesitation is still just filler. Only remove
   // a bounded trailing hesitation, never tokens from a meaningful instruction.
   return (
@@ -158,13 +167,17 @@ function replyKind(text, { readOnly = false, acted = false } = {}) {
     return "result";
   return "answer";
 }
-// Spoken replies are for answers. "Done", "已打开网页" or anything produced
-// after executing actions stays on screen instead of being read back.
+// Whether a final text is worth speaking is independent of whether this turn
+// used a tool. The user's TTS toggle gates delivery at the speech boundary.
+// Suppress empty acknowledgements, not useful post-action summaries.
 function spokenReply(text, kind) {
   if (typeof text !== "string" || !text.trim()) return false;
-  if (kind === "result") return false;
-  if (kind === "answer") return true;
-  return replyKind(text) === "answer";
+  if (
+    kind !== "answer" &&
+    /^(?:完成|结束|搞定|done|completed|ok)[。.!！]*$/iu.test(text.trim())
+  )
+    return false;
+  return true;
 }
 // Zero-latency shortcut for common short phrasings. Arbitrary paraphrases are
 // handled by the planner's assistant control tool, not by expanding this list.

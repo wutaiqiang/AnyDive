@@ -194,9 +194,10 @@ test("spoken result questions are read-only while explicit and polite action req
     assert.equal(readOnly(text), false, text);
 });
 
-test("only answers are read aloud; action results stay on screen", () => {
-  assert.equal(spokenReply("已点击暂停按钮。", "result"), false);
-  assert.equal(spokenReply("已打开网页。"), false);
+test("useful final results are read like answers; bare completion stays quiet", () => {
+  assert.equal(spokenReply("已点击暂停按钮。", "result"), true);
+  assert.equal(spokenReply("已打开网页。"), true);
+  assert.equal(spokenReply("已打开所选文章，正文显示在右侧。", "result"), true);
   assert.equal(spokenReply("Done"), false);
   assert.equal(spokenReply("这是根据当前页面的解释。", "answer"), true);
   assert.equal(spokenReply("邵文琪目前的任教城市是上海。"), true);
@@ -400,10 +401,26 @@ test("asking why an action failed or whether something is open remains read-only
 
 test("acknowledgement plus hesitation is not a new command, but instructions survive", () => {
   const { filler, taskIntent } = require("../app/interaction");
-  for (const text of ["好的呃", "嗯，呃", "好啦 嗯", "收到啊"]) {
+  for (const text of [
+    "好的呃",
+    "嗯，呃",
+    "好啦 嗯",
+    "收到啊",
+    "嗯 哎呀",
+    "哦，哎哟",
+    "嗯哎呀",
+    "唉呀，呃",
+  ]) {
     assert(filler(text), text);
     assert(!taskIntent(text), text);
   }
-  for (const text of ["好的，打开微信", "嗯，选第二个", "打开微信呃"])
+  for (const text of [
+    "好的，打开微信",
+    "嗯，选第二个",
+    "打开微信呃",
+    "哎呀不对",
+    "嗯，恢复那个标签",
+    "哎呀，怎么又关了",
+  ])
     assert(!filler(text), text);
 });

@@ -131,6 +131,12 @@ function describe(step) {
 // is returned to the model with the reason instead of being dispatched.
 function precondition(step, context = {}) {
   const sem = describe(step);
+  if (step.focusAnchor && capabilities(context.app).browser !== true)
+    return {
+      code: "browser-only",
+      reason: "focusclick requires a verified foreground browser.",
+      hint: "Use focus for window activation; never guess a blank anchor in another app.",
+    };
   if (sem.addressBar) {
     const cap = capabilities(context.app);
     if (cap.known && !cap.browser)

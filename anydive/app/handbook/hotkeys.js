@@ -4,6 +4,15 @@
 // WeChat global search) must be read from the app menu, not invented here.
 const entries = [
   {
+    id: "browser-focus-anchor",
+    scope: "browser",
+    sources: ["chrome", "safari", "policy"],
+    match:
+      /点击|点开|选中|点一下|点不准|按钮|链接|焦点|滑|滚|\bclick\b|\blink\b|\bfocus\b|\bscroll\b|\btab\b/iu,
+    keys: ["tab", "shift+tab"],
+    tip: "If precise clicking fails, focusclick X,Y on verified empty document background then press tab ONCE. Inspect the new focus ring and exact target before Enter; Tab follows DOM order, not distance. One observed overshoot may use shift+tab; otherwise replan. Never focus-click a card/player/field. No Enter, typing or second click in the preparation batch.",
+  },
+  {
     id: "system-volume",
     scope: "system",
     platforms: ["darwin", "win32"],
@@ -28,6 +37,14 @@ const entries = [
     match: /复制|粘贴|撤销|全选|\bcopy\b|\bpaste\b|\bundo\b|\bselect all\b/iu,
     keys: ["primary+c", "primary+v", "primary+a", "primary+z"],
     tip: "Copy/paste/select-all require the intended selection or editable field. Undo only the agent's immediately verified edit; never undo unrelated user work or replace an existing draft with select-all.",
+  },
+  {
+    id: "edit-delete",
+    scope: "focus",
+    sources: ["apple", "policy"],
+    match: /删除|删掉|去掉|汉字|退格|\bdelete\b|\berase\b|\bbackspace\b/iu,
+    keys: ["backspace", "delete", "shift+left", "shift+right"],
+    tip: "For editable text, verify the field/caret or select only the requested characters, then backspace removes the selection or character to its LEFT; delete is forward-delete. Mac's key labeled Delete usually means backspace in this DSL. Selection alone is not deletion: after verifying the selected range, send backspace ONCE and inspect the remaining text; never submit as part of this edit. Never select-all to remove just part of a draft; do not hit Delete on a page with unknown focus. Deleting an app/file/message is a different destructive action and keeps its approval marker. Screen overlay ink uses screen_ink, not keyboard deletion.",
   },
   {
     id: "browser-address",
@@ -60,7 +77,7 @@ const entries = [
     sources: ["chrome", "safari"],
     match: /滑|滚|翻页|\bscroll\b|\bpage (?:up|down)\b/iu,
     keys: ["pagedown", "pageup"],
-    tip: "For a page-sized scroll, use PageDown/PageUp only with document focus (not a field/player/list). Inspect movement; do not blindly replay. For a small/precise movement use bounded scroll at the target region, not a full-page shortcut.",
+    tip: "For a page-sized scroll, PageDown/PageUp require document focus, not a field/player/list. After a wheel has no observed effect, restore focus once; for a small movement use focusclick on verified blank document space then one down/up key, inspect movement. Use PageDown/PageUp only for page-sized requests. Do not repeat failed wheels or keys, and never claim a posted event proves movement.",
   },
   {
     id: "youtube-player",
@@ -108,7 +125,21 @@ function tipsFor(text, { app, webPage, platform = process.platform } = {}) {
         e.match.test(String(text || "").slice(0, 12000)),
     )
     .sort(
-      (a, b) => Number(b.scope === "youtube") - Number(a.scope === "youtube"),
+      (a, b) =>
+        (b.id === "edit-delete"
+          ? 3
+          : b.scope === "youtube"
+            ? 2
+            : b.id === "browser-scroll"
+              ? 1
+              : 0) -
+        (a.id === "edit-delete"
+          ? 3
+          : a.scope === "youtube"
+            ? 2
+            : a.id === "browser-scroll"
+              ? 1
+              : 0),
     )
     .map((e) => `${e.id}: ${e.keys.join(" / ")}. ${e.tip}`)
     .filter((tip) =>

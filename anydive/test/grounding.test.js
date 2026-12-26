@@ -276,6 +276,7 @@ test("grounding context hides typed values and the planner coordinate", () => {
   assert.deepEqual(context, {
     beforeClick: ['type "[text]"'],
     nextAction: "click",
+    clickPurpose: "edit-field",
   });
   const text = JSON.stringify(context);
   assert.doesNotMatch(text, /secret|420|510|more/);
@@ -1027,4 +1028,31 @@ test("two strong box votes finish before unrelated stalled crops; no winner reta
   });
   assert.equal(missing.budgetReason, "deadline");
   assert.equal(missing.rejection, "grounding-timeout");
+});
+
+test("safe focus fallback communicates its purpose without leaking proposed coordinates", () => {
+  const context = commandContext("focusclick 420,510\npress tab\ninspect");
+  assert.equal(context.nextAction, "focusclick");
+  assert.doesNotMatch(JSON.stringify(context), /420|510/);
+});
+
+test("selection/edit commands identify the editable field, not a send/delete button", () => {
+  for (const tail of [
+    'type "PRIVATE"',
+    'paste "PRIVATE"',
+    "hotkey cmd+a",
+    "press backspace",
+    "press shift+left",
+    "keydown shift",
+  ]) {
+    const context = commandContext("click 800,965\n" + tail);
+    assert.equal(context.clickPurpose, "edit-field");
+    assert.doesNotMatch(JSON.stringify(context), /PRIVATE|800|965/);
+  }
+  for (const tail of ["inspect", "press enter", "press tab"]) {
+    assert.equal(
+      commandContext("click 800,965\n" + tail).clickPurpose,
+      undefined,
+    );
+  }
 });

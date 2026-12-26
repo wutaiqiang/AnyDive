@@ -28,7 +28,12 @@ function describeStep(step) {
     case "move":
     case "drag":
       text =
-        action + " " + step.x + "," + step.y + (step.relative ? " rel" : "");
+        (step.focusAnchor ? "focusclick" : action) +
+        " " +
+        step.x +
+        "," +
+        step.y +
+        (step.relative ? " rel" : "");
       break;
     case "scroll":
       text = action + " " + step.dy + (step.dx ? "," + step.dx : "");

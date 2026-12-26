@@ -44,6 +44,73 @@ const call = (name, value) =>
     ],
   });
 
+test("close-path omission has a unique normalization; other missing coordinates remain invalid", () => {
+  const strokes = structuredClone(paths);
+  delete strokes[0].path.at(-1).points;
+  const drawing = intent({ requests: [{ action: "paths", strokes }] });
+  assert.deepEqual(drawing.strokes[0].path.at(-1), ["Z"]);
+  delete strokes[0].path[1].points;
+  assert.throws(() => intent({ requests: [{ action: "paths", strokes }] }));
+});
+
+test("arbitrary drawings repair a rejected contract once without changing the subject or running effects", async () => {
+  const posts = [];
+  const result = await plan(route, "在屏幕上画一只动物", state, {
+    request: async (_, options) => {
+      const body = JSON.parse(options.body);
+      posts.push(body);
+      return call("screen_ink", {
+        requests: [
+          {
+            action: "paths",
+            strokes: paths,
+            position: posts.length === 1 ? "center" : "",
+          },
+        ],
+      });
+    },
+  });
+  assert.equal(posts.length, 2);
+  assert.equal(result.drawing.action, "paths");
+  assert.match(posts[1].messages.at(-1).content, /No drawing was executed/);
+  assert.match(posts[1].messages.at(-1).content, /kind\/text\/position/);
+  assert.equal(
+    JSON.parse(posts[1].messages[1].content).request,
+    "在屏幕上画一只动物",
+  );
+});
+
+test("drawing repair has a hard two-call limit and respects cancellation", async () => {
+  let calls = 0;
+  await assert.rejects(
+    plan(route, "画一只动物", state, {
+      request: async () => {
+        calls++;
+        return call("screen_ink", {
+          requests: [{ action: "paths", position: "center", strokes: paths }],
+        });
+      },
+    }),
+  );
+  assert.equal(calls, 2);
+  const controller = new AbortController();
+  calls = 0;
+  await assert.rejects(
+    plan(route, "画一只动物", state, {
+      signal: controller.signal,
+      request: async () => {
+        calls++;
+        controller.abort();
+        return call("screen_ink", {
+          requests: [{ action: "paths", strokes: paths }],
+        });
+      },
+    }),
+    { name: "AbortError" },
+  );
+  assert.equal(calls, 1);
+});
+
 test("routing recognizes drawing requests without interpreting their text or limiting subjects to templates", () => {
   for (const text of [
     "在屏幕上画一匹马",

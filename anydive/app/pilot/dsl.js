@@ -3,6 +3,7 @@ const { inspect } = require("../freefall/safety");
 const { barrier } = require("./action-semantics");
 const description = [
   "Use desktop for one ordered batch of up to 16 commands. One per line. Coordinates are integers 0..1000 per axis on the FULL selected display, origin top left, not pixels or crop coordinates. Never use app APIs; open and switch are the supported app commands.",
+  "Browser fallback: focusclick X,Y single-clicks a visually verified empty noninteractive document patch, never a link/player/field. Use ONLY as focusclick X,Y then press tab (or shift+tab/up/down/pageup/pagedown), optionally inspect. It requires independent grounding. Inspect the fresh focus ring/result before activating anything; Tab follows focus order, not geometric proximity. Never blindly count Tabs or submit.",
   "move X,Y [fast|balanced|deliberate], move +DX,-DY (both signed), click [X,Y], double [X,Y], right [X,Y], down, up, drag X,Y [speed], scroll DY[,DX] (DY: - up, + down; DX horizontal), press KEY, hotkey MOD+KEY (cmd,ctrl,alt,shift), keydown MOD, keyup MOD, release. scroll X,Y,DY is also accepted and moves the pointer there first. Balance held inputs in this batch. drag alone presses, moves and releases. For a partial reading-order scroll use 300-600.",
   "open NAME launches an application; open_url URL opens an http(s) site for explicit 网页版/website requests; switch NAME brings an app forward instead of cmd+tab; focus [NAME] gives keyboard focus without clicking.",
   'type "text" or paste "text" (JSON quoted, escape newlines). sleep MS (0..5000), wait TIME (monotonic ms within 5 seconds), inspect [X,Y,W,H] for HD, observe [MS] for a fresh frame (short settle after input, full interval when watching without input), display INDEX to switch displays. End batch at inspect/observe/display. You receive a fresh image after each batch automatically.',
@@ -13,7 +14,7 @@ const description = [
     ' done "summary" only after verifying the result.',
 ].join("\n");
 const verbs =
-  "open open_url switch focus move click double right down up drag scroll press hotkey keydown keyup release type paste sleep wait inspect observe display label box circle highlight line arrow clear delete done".split(
+  "open open_url switch focus focusclick move click double right down up drag scroll press hotkey keydown keyup release type paste sleep wait inspect observe display label box circle highlight line arrow clear delete done".split(
     " ",
   );
 const tool = {
@@ -301,6 +302,12 @@ function parseAll(input, platform = process.platform) {
         if (down) fail();
         if (rest) position(rest);
         break;
+      case "focusclick":
+        if (down || held.size || !rest || deletion) fail();
+        position(rest);
+        s.action = "click";
+        s.focusAnchor = true;
+        break;
       case "down":
       case "up":
         if (rest || down === (action === "down"))
@@ -464,6 +471,22 @@ function parseAll(input, platform = process.platform) {
       "Release all held inputs and complete deletion markers in the batch",
     );
   if (platform === "win32") require("../windows/visual").validateWindows(steps);
+  if (steps.some((s) => s.focusAnchor)) {
+    // One grounded blank anchor + one navigation key, then a new frame.
+    // Never smuggle activation/submission behind a focus-preparation click.
+    const [anchor, key, ...tail] = steps;
+    if (
+      !anchor?.focusAnchor ||
+      !["press", "hotkey"].includes(key?.action) ||
+      !["tab", "shift+tab", "up", "down", "pageup", "pagedown"].includes(
+        key.text,
+      ) ||
+      tail.some((s) => s.action !== "inspect")
+    )
+      throw Error(
+        "focusclick requires one safe anchor then one Tab/Shift+Tab or vertical navigation key; inspect the new frame before activation. No Enter, typing or extra click in this batch.",
+      );
+  }
   if (
     inspect(
       steps.map((s) => (s.action === "paste" ? { ...s, action: "type" } : s)),
@@ -513,6 +536,7 @@ function planBatch(input, platform = process.platform, verifyClick = false) {
     );
     if (
       index >= 0 &&
+      !result.steps[index].focusAnchor &&
       (!result.startMenu || result.startMenu.count > index) &&
       result.steps
         .slice(index + 1)

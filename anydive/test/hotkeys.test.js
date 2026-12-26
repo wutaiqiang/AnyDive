@@ -70,3 +70,30 @@ test("player-only requests cannot fast-path to global output volume", () => {
     text: "volumedown",
   });
 });
+
+test("partial text deletion is a bounded edit recipe, not app deletion or screen ink", () => {
+  const tips = tipsFor("输入框里把汉字删掉，保留数字", {
+    app: "Safari",
+    platform: "darwin",
+  });
+  assert.match(tips[0], /^edit-delete:/);
+  assert.match(tips[0], /Selection alone is not deletion/);
+  assert.match(tips[0], /backspace ONCE/);
+  assert.match(tips[0], /never submit/);
+  assert.match(tips[0], /Never select-all/);
+  assert.match(tips[0], /approval marker/);
+  assert.match(tips[0], /screen_ink/);
+  assert(tips.join("").length <= 1100);
+});
+
+test("browser wheel fallback keeps small navigation and verification in the bounded context", () => {
+  const tips = tipsFor("网页往下滑一点", { app: "Safari", platform: "darwin" });
+  assert.match(tips[0], /^browser-scroll:/);
+  assert.match(tips[0], /one down\/up key/);
+  assert.match(tips[0], /never claim a posted event proves movement/);
+  assert(
+    !tipsFor("网页往下滑一点", { app: "微信" }).some((s) =>
+      /focusclick/.test(s),
+    ),
+  );
+});

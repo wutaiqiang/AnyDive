@@ -335,3 +335,35 @@ test("URL dispatch cannot complete or repeat until its foreground address is obs
   assert.equal(task.observe({ page: null }), null);
   assert.equal(task.needsForegroundVerification(), true);
 });
+
+test("selection progress remains visible across inspections, but never asserts an edit", () => {
+  const t = state("把汉字删掉", "Safari");
+  const selection = parse(
+    "hotkey cmd+a\npress left\nkeydown shift\npress right\npress right\npress right\nkeyup shift\ninspect",
+  );
+  t.after(selection, { completed: selection.length });
+  assert.match(t.keyboardHintText(), /Only selection keys/);
+  assert.match(t.keyboardHintText(), /Selection is NOT deletion/);
+  t.after(parse("inspect"), { completed: 1 });
+  t.observe({ screenChanged: true }); // selection highlight / unrelated animation
+  assert.match(t.keyboardHintText(), /verify the intended editable field/);
+  assert.equal(t.completion(), null);
+  t.after(parse("press backspace\ninspect"), { completed: 2 });
+  assert.equal(t.keyboardHintText(), null);
+  assert.equal(t.completion(), null, "a key receipt alone is not visual proof");
+});
+
+test("selection evidence uses only dispatched commands and resets on new focus or goal", () => {
+  for (const command of ["press shift+left", "hotkey cmd+a"]) {
+    const t = state("选中文字", "Safari");
+    t.after(parse(command), { completed: 0 });
+    assert.equal(t.keyboardHintText(), null);
+    t.after(parse(command), { completed: 1 });
+    assert.match(t.keyboardHintText(), /goal only asks to select/);
+    t.after(parse("click 500,500"), { completed: 1 });
+    assert.equal(t.keyboardHintText(), null);
+    t.after(parse(command), { completed: 1 });
+    t.setGoal("查看页面");
+    assert.equal(t.keyboardHintText(), null);
+  }
+});

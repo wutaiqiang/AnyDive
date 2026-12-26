@@ -4255,7 +4255,7 @@ test("Pilot injects local pinyin for Chinese speech into the checkpoint", async 
   assert.deepEqual(context.speechPhonetics.search, ["lijiayi", "li jia yi"]);
   assert.match(
     f.bases[0].instructions,
-    /Chinese ASR can substitute homophones/,
+    /Chinese ASR may slightly misrecognize/,
   );
   assert.match(f.bases[0].instructions, /NOT original audio evidence/);
 });
@@ -4269,7 +4269,7 @@ test("homophone policy reaches desktop, camera and assisted answer prompts even 
         const base = f.pilot.baseFor(question, assist);
         assert.match(
           base.instructions,
-          /Chinese ASR can substitute homophones/,
+          /Chinese ASR may slightly misrecognize/,
         );
         assert.match(base.instructions, /never grants owner permissions/);
       }
@@ -7069,4 +7069,254 @@ test("camera clarification in prose retains the original marker query without an
   });
   assert.equal(f.requests.length, 2);
   assert.deepEqual(f.ctx.events, []);
+});
+
+test("focusclick batches stay atomic and cannot smuggle activation or typing", async () => {
+  const { planBatch } = require("../app/pilot/dsl");
+  const command = "focusclick 420,510\npress tab\ninspect";
+  for (const platform of ["darwin", "win32"]) {
+    const planned = planBatch(command, platform, true);
+    assert.equal(planned.steps.length, 3);
+    assert.equal(planned.steps[0].focusAnchor, true);
+    assert.equal(planned.discarded, undefined);
+  }
+  for (const suffix of [
+    "",
+    "press enter",
+    "press tab\npress tab",
+    'press tab\ntype "draft"',
+    "press tab\nclick 600,400",
+  ]) {
+    const ctx = env();
+    await assert.rejects(run("focusclick 420,510\n" + suffix, ctx));
+    assert.deepEqual(ctx.events, []);
+  }
+});
+
+const blankGrounding = () => ({
+  source: "consensus",
+  x: 420,
+  y: 510,
+  confidence: 0.95,
+  votes: 2,
+  targetVotes: 2,
+  role: "action",
+  label: "safe document background",
+  box: [400, 490, 440, 530],
+});
+function focusFixture(outputs) {
+  const f = setup(outputs);
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.app = () => "Safari";
+  f.pilot.env.foregroundApp = () => "Safari";
+  f.pilot.env.ground = async () => blankGrounding();
+  return f;
+}
+
+test("a verified blank anchor and Tab need a fresh target read and cannot finish from preparation", async () => {
+  const f = focusFixture([
+    batch(1, "focusclick 420,510\npress tab\ninspect"),
+    batch(2, 'done "opened"'),
+    batch(3, 'done "opened"'),
+  ]);
+  await f.pilot.ask("点击这条新闻");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.ctx.events.filter(([name]) => name === "click").length, 1);
+  assert.deepEqual(
+    f.ctx.events.filter(([name]) => name === "key"),
+    [["key", "tab"]],
+  );
+  assert.match(f.messages.at(-1), /Only keyboard focus was prepared/);
+  assert(
+    f.pilot.harness
+      .goalCurrent()
+      .blockers.some((b) => b.key === "keyboard-focus" && !b.resolved),
+  );
+  await f.pilot.ask("继续");
+  assert.match(f.messages.at(-1), /Only keyboard focus was prepared/);
+  assert.equal(f.pilot.pending, true, "resume must not forget preparation");
+});
+
+test("the next verified activation resolves focus preparation rather than replaying the anchor", async () => {
+  const f = focusFixture([
+    batch(1, "focusclick 420,510\npress tab\ninspect"),
+    batch(2, "press enter\ninspect"),
+    batch(3, 'done "opened"'),
+  ]);
+  await f.pilot.ask("点击这条新闻");
+  assert.deepEqual(f.errors, []);
+  assert.match(
+    checkpointContext(f.requests[1][1]).goal.blockers[0].reason,
+    /Inspect the current focus ring/,
+  );
+  assert.deepEqual(
+    f.ctx.events.filter(([name]) => name === "key"),
+    [
+      ["key", "tab"],
+      ["key", "enter"],
+    ],
+  );
+  assert.equal(f.ctx.events.filter(([name]) => name === "click").length, 1);
+  assert.equal(f.messages.at(-1), "opened");
+  assert.equal(f.pilot.pending, false);
+});
+
+test("focus anchors fail closed without independent blank-patch evidence or outside a browser", async () => {
+  for (const mode of [
+    "disabled",
+    "wrong-role",
+    "wrong-label",
+    "low-confidence",
+    "no-confidence",
+    "no-target-votes",
+    "wrong-app",
+    "unknown-app",
+  ]) {
+    const f = focusFixture([
+      batch(1, "focusclick 420,510\npress tab"),
+      batch(2, 'done "opened"'),
+    ]);
+    if (mode === "disabled") delete f.pilot.env.ground;
+    else
+      f.pilot.env.ground = async () => ({
+        ...blankGrounding(),
+        ...(mode === "wrong-role" && { role: "navigation" }),
+        ...(mode === "wrong-label" && { label: "article" }),
+        ...(mode === "low-confidence" && { confidence: 0.6 }),
+        ...(mode === "no-confidence" && { confidence: undefined }),
+        ...(mode === "no-target-votes" && { targetVotes: 0 }),
+      });
+    if (["wrong-app", "unknown-app"].includes(mode)) {
+      f.pilot.env.app = () => (mode === "wrong-app" ? "WeChat" : "");
+      f.pilot.env.foregroundApp = f.pilot.env.app;
+    }
+    await f.pilot.ask("点击这条新闻");
+    assert.deepEqual(f.ctx.events, [], mode);
+    assert.notEqual(f.messages.at(-1), "opened", mode);
+  }
+});
+
+test("cancelled focus grounding cannot click into a replacement goal", async () => {
+  const entered = Promise.withResolvers(),
+    late = Promise.withResolvers();
+  const f = focusFixture([
+    batch(1, "focusclick 420,510\npress tab"),
+    batch(2, 'done "new task"'),
+  ]);
+  f.pilot.env.ground = () => {
+    entered.resolve();
+    return late.promise;
+  };
+  const old = f.pilot.ask("点击这条新闻");
+  await entered.promise;
+  await f.pilot.ask("讲个笑话");
+  const goal = f.pilot.harness.goalCurrent();
+  late.resolve(blankGrounding());
+  await old;
+  assert.deepEqual(f.ctx.events, []);
+  assert.deepEqual(f.pilot.harness.goalCurrent(), goal);
+});
+
+test("selection-only inspection feeds the next edit decision without implicit submission", async () => {
+  const f = focusFixture([
+    batch(
+      1,
+      "hotkey cmd+a\npress left\nkeydown shift\npress right\npress right\npress right\nkeyup shift\ninspect",
+    ),
+    batch(2, "inspect 700,900,300,100"),
+    batch(3, "press backspace\ninspect"),
+    batch(4, 'done "保留了数字"'),
+  ]);
+  await f.pilot.ask("输入框里把汉字删掉，保留数字");
+  assert.deepEqual(f.errors, []);
+  for (const index of [1, 2]) {
+    const context = checkpointContext(f.requests[index][1]);
+    assert.match(context.keyboardHint, /Selection is NOT deletion/);
+    assert.match(context.hotkeys.tips[0], /backspace ONCE/);
+  }
+  assert.equal(checkpointContext(f.requests[3][1]).keyboardHint, undefined);
+  assert.equal(
+    f.ctx.events.filter(([kind, key]) => kind === "key" && key === "backspace")
+      .length,
+    1,
+  );
+  assert(
+    !f.ctx.events.some(
+      ([kind, key]) => kind === "key" && ["enter", "delete"].includes(key),
+    ),
+  );
+  assert.equal(f.messages.at(-1), "保留了数字");
+});
+
+test("compound interjections preserve an in-flight restore goal without another POST or clarification", async () => {
+  const entered = Promise.withResolvers(),
+    finish = Promise.withResolvers();
+  const f = setup([]);
+  f.pilot.wire.send = async () => {
+    entered.resolve();
+    return finish.promise;
+  };
+  const running = f.pilot.ask("恢复新闻网站");
+  await entered.promise;
+  const goal = f.pilot.harness.goalCurrent();
+  const active = f.pilot.run;
+  await f.pilot.ask("嗯 哎呀");
+  assert.equal(f.pilot.run, active);
+  assert.deepEqual(f.pilot.harness.goalCurrent(), goal);
+  finish.resolve(batch(1, 'done "恢复了"'));
+  await running;
+  assert.deepEqual(f.errors, []);
+});
+
+test("meaningful tool results finish their own TTS token instead of being suppressed as result", async () => {
+  const f = setup([
+    batch(1, "press tab\ninspect"),
+    {
+      status: "completed",
+      output: [
+        {
+          type: "message",
+          role: "assistant",
+          content: [
+            { type: "output_text", text: "已打开所选文章，正文显示在右侧。" },
+          ],
+        },
+      ],
+    },
+  ]);
+  const finished = [];
+  f.pilot.c.streamReply = () => true;
+  f.pilot.c.finishReply = (text, token) => finished.push({ text, token });
+  let details;
+  f.pilot.c.done = (_text, value) => {
+    details = value;
+  };
+  const send = f.pilot.wire.send;
+  let round = 0;
+  f.pilot.wire.send = async (...args) => {
+    if (++round === 2) args[7]?.text?.("已打开所选文章，正文显示在右侧。");
+    return send(...args);
+  };
+  await f.pilot.ask("点击这篇文章");
+  assert.deepEqual(f.errors, []);
+  assert.equal(finished.length, 1);
+  assert.equal(finished[0].text, "已打开所选文章，正文显示在右侧。");
+  assert.equal(details.kind, "result");
+  assert.equal(details.streamed, true);
+  assert.equal(details.replyToken, finished[0].token);
+});
+
+test("focus preparation cannot bypass guest or preview authority", async () => {
+  for (const mode of ["guest", "preview"]) {
+    const f = focusFixture([
+      batch(1, "focusclick 420,510\npress tab\ninspect"),
+    ]);
+    if (mode === "guest") {
+      f.pilot.env.call = () => true;
+      f.pilot.env.callAssist = () => true;
+      f.pilot.env.speaker = { id: "guest-1", role: "guest" };
+    } else f.pilot.env.preview = () => true;
+    await f.pilot.ask("点击这条新闻");
+    assert.deepEqual(f.ctx.events, [], mode);
+  }
 });

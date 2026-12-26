@@ -70,3 +70,46 @@ test("grounding audit retains geometry, rejection and actual dispatch through sa
   assert.equal(invalid.grounding, undefined);
   assert.doesNotMatch(JSON.stringify(report), /PRIVATE/);
 });
+
+test("location audit exports bounded geometry but not arbitrary frame data or labels", (t) => {
+  const root = fs.mkdtempSync(
+    path.join(os.tmpdir(), "anydive-location-audit-"),
+  );
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const diagnostics = createDiagnostics({
+    directory: root,
+    build: normalizeBuild({ channel: "internal" }),
+    version: "0.1.0",
+  });
+  diagnostics.record("location-hint", {
+    state: "shown",
+    markerBox: [100, 200, 300, 80],
+    displayBounds: {
+      x: -1440,
+      y: 20,
+      width: 1400,
+      height: 900,
+      secret: "PRIVATE",
+    },
+    frameTime: 456,
+    image: "PRIVATE",
+    label: "PRIVATE",
+    path: "PRIVATE",
+  });
+  diagnostics.record("location-hint", {
+    state: "rejected",
+    reason: "target-not-found",
+    markerBox: [900, 0, 200, 40],
+    displayBounds: { x: 0, y: 0, width: -1, height: 900 },
+    frameTime: -3,
+  });
+  const report = JSON.parse(gunzipSync(sanitizeBundle(diagnostics.bundle())));
+  assert.deepEqual(report.records[0].markerBox, [100, 200, 300, 80]);
+  assert.equal(report.records[0].displayBounds.x, -1440);
+  assert.equal(report.records[0].frameTime, 456);
+  assert.equal(report.records[1].markerBox, undefined);
+  assert.equal(report.records[1].displayBounds, undefined);
+  assert.equal(report.records[1].frameTime, undefined);
+  assert.equal(report.records[1].reason, "target-not-found");
+  assert.doesNotMatch(JSON.stringify(report), /PRIVATE/);
+});

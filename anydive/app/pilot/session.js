@@ -1459,6 +1459,7 @@ class Pilot {
         ...(windows && this.progress > 0 && { completedSteps: this.progress }),
         ...(extra.task && { task: extra.task.context() }),
         ...(extra.focusHint && { focusHint: extra.focusHint }),
+        ...(extra.keyboardHint && { keyboardHint: extra.keyboardHint }),
         ...(extra.repairHint && { repairHint: extra.repairHint }),
         ...(this.run?.work?.context() && {
           taskContext: this.run.work.context(),
@@ -2761,6 +2762,7 @@ class Pilot {
     let staleClicks = 0;
     let groundingMisses = 0;
     let unverifiedTarget = this.log.at(-1)?.blocked === "grounding";
+    let focusPreparation = false;
     let navigationEffect = null,
       navigationAttempts = 0,
       navigationReplans = 0;
@@ -3012,6 +3014,21 @@ class Pilot {
         );
       }
       if (!question && navigationEffect) return pauseNavigation();
+      if (
+        !question &&
+        (focusPreparation ||
+          currentGoal?.blockers?.some(
+            (row) => row.key === "keyboard-focus" && !row.resolved,
+          ))
+      ) {
+        cancelSpeech();
+        this.pause();
+        return c.done(
+          tr(
+            "Paused · Only keyboard focus was prepared. The requested target has not been activated.",
+          ),
+        );
+      }
       // A model's "done" cannot turn a rejected click into success. Keep the
       // goal resumable until a verified/deterministic action actually runs.
       if (
@@ -3368,7 +3385,7 @@ class Pilot {
             error:
               "Scroll feedback: " +
               taskState.scrollFeedback.result +
-              ". No page movement verified. Inspect the actual scrollable pane/boundary; do not claim success or repeat blindly.",
+              ". No page movement verified. Inspect the actual scrollable pane/boundary. If the wheel failed in a browser, restore app focus once and use a verified blank-document focusclick plus ONE up/down key for a small scroll, or PageUp/PageDown for a page-sized request. Inspect the next frame; keyboard dispatch is not proof of movement either. Do not claim success or repeat blindly.",
           });
           this.log = this.log.slice(-12);
         }
@@ -3571,6 +3588,7 @@ class Pilot {
             screenProgress,
             task,
             focusHint: taskState.focusHintText?.() ?? undefined,
+            keyboardHint: taskState.keyboardHintText() ?? undefined,
             repairHint: taskState.repairHintText?.() ?? undefined,
             instruction: dialogue
               ? "Act only on request. Resolve omitted app, workspace and pronouns from workingContext and recent turns unless contradicted by the user. Distinguish the intended destination from the currently visible app. Verify focus, target and prior effects on the latest screen before input. Never replay prior submissions."
@@ -4523,7 +4541,17 @@ class Pilot {
             }
           }
         }
-        if (grounding && !verifiedPoint(grounding)) {
+        if (
+          (grounding && !verifiedPoint(grounding)) ||
+          (steps.some((s) => s.focusAnchor) &&
+            (require("./action-semantics").capabilities(currentApp).browser !==
+              true ||
+              !verifiedPoint(grounding) ||
+              grounding.role !== "action" ||
+              grounding.label !== "safe document background" ||
+              !(grounding.confidence >= 0.9) ||
+              !(grounding.targetVotes >= 1)))
+        ) {
           const reason =
             "The click target was not verified by grounding. No click was sent. " +
             "Observe the fresh screen and use a deterministic shortcut or a clearly verified target. " +
@@ -4796,6 +4824,45 @@ class Pilot {
           if (receipt.error) trace("replan", Error(receipt.error));
           else {
             trace("executed");
+            const sent = steps.slice(0, receipt.completed);
+            if (
+              sent.some((s) => s.focusAnchor) &&
+              sent.some((s) => ["tab", "shift+tab"].includes(s.text))
+            ) {
+              focusPreparation = true;
+              this.harness.blockGoal(
+                "keyboard-focus",
+                {
+                  kind: "keyboard-focus",
+                  reason:
+                    "Only a blank anchor and one Tab were dispatched. Inspect the current focus ring, then activate the verified requested target; preparation is not completion.",
+                  frame: description.frame,
+                },
+                goalToken || {},
+              );
+            } else if (
+              sent.some(
+                (s) =>
+                  (!s.focusAnchor &&
+                    ["click", "double", "right", "type", "paste"].includes(
+                      s.action,
+                    )) ||
+                  (["press", "hotkey"].includes(s.action) &&
+                    s.text === "enter"),
+              )
+            ) {
+              focusPreparation = false;
+              this.harness.resolveGoalBlock(
+                "keyboard-focus",
+                {
+                  type: "receipt",
+                  frame: description.frame,
+                  detail:
+                    "A subsequent activation/edit was dispatched after focus preparation; verify its result on the next frame.",
+                },
+                goalToken || {},
+              );
+            }
             if (
               steps
                 .slice(0, receipt.completed)

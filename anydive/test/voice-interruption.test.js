@@ -3079,3 +3079,75 @@ test("preview scroll never focuses or dispatches a native wheel", async (t) => {
     !f.ui.some((row) => /Scroll sent|已在鼠标处发送/.test(String(row[2]))),
   );
 });
+
+test("duck and interrupt affect only the old playback; the next meaningful action reply is spoken", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  f.harness.setReplies(true);
+  f.harness.setOwner({ known: true, owner: true, score: 0.9 });
+  f.harness.setSpeaking(true);
+  const audio = f.harness.play({
+    samples: new Float32Array(2400),
+    sampleRate: 24000,
+  });
+  const stopped = assert.rejects(audio, { name: "AbortError" });
+  const cb = f.harness.callbacks();
+  cb.begin({ first: true });
+  cb.caption("打开下一篇新闻");
+  assert.equal(f.harness.playbackState().ducked, true);
+  await cb.final("打开下一篇新闻", {});
+  await stopped;
+  assert.equal(f.harness.playbackState().ducked, false);
+  assert.equal(f.harness.state().speakReplies, true);
+  const client = f.harness.replyClient();
+  t.after(() => client.close());
+  const spoken = [];
+  f.harness.replySpeech(
+    () => {},
+    (text) => spoken.push(text),
+  );
+  client.done("已打开所选文章，正文显示在右侧。", { kind: "result" });
+  await tick();
+  assert.deepEqual(spoken, ["已打开所选文章，正文显示在右侧。"]);
+  assert.equal(f.harness.state().speakReplies, true);
+  // A deliberate UI mute still wins; no model/output category may undo it.
+  f.harness.setReplies(false);
+  client.done("又打开了下一篇。", { kind: "result" });
+  await tick();
+  assert.equal(spoken.length, 1);
+  assert.equal(f.harness.state().speakReplies, false);
+});
+
+test("late speech packets are diagnosed separately from user mute and brief acknowledgements", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const client = f.harness.replyClient();
+  t.after(() => client.close());
+  const rows = [],
+    chunks = [];
+  f.harness.recordDiagnostics(rows);
+  f.harness.replySpeech(
+    (text) => chunks.push(text),
+    () => {},
+  );
+  const old = {},
+    next = {};
+  assert.equal(client.streamReply("旧回答", old), true);
+  assert.equal(client.streamReply("并发回答", next), false);
+  client.cancelReply(old);
+  assert.equal(client.streamReply("迟到的数据", old), false);
+  assert.equal(client.streamReply("新回答", next), true);
+  client.finishReply("新的完整回答。", next);
+  client.done("Done", { kind: "result" });
+  assert.deepEqual(chunks, ["旧回答", "新回答", "新的完整回答。"]);
+  assert(
+    rows.some((r) => r.event === "narration" && r.reason === "reply-conflict"),
+  );
+  assert(
+    rows.some((r) => r.event === "narration" && r.reason === "stale-reply"),
+  );
+  assert(
+    rows.some((r) => r.event === "narration" && r.reason === "brief-result"),
+  );
+  assert.equal(f.harness.state().speakReplies, true);
+});

@@ -73,12 +73,35 @@ async function plan(
       const call = calls[0];
       if (!call.id || typeof call.function?.arguments !== "string")
         throw Error("Invalid drawing tool response.");
-      const value = JSON.parse(call.function.arguments);
-      if (call.function.name === ink.tool.name)
-        return { drawing: ink.intent(value) };
-      if (call.function.name === questions.tool.name)
+      if (![ink.tool.name, questions.tool.name].includes(call.function.name))
+        throw Error("Unsupported drawing tool response.");
+      try {
+        const value = JSON.parse(call.function.arguments);
+        if (call.function.name === ink.tool.name)
+          return { drawing: ink.intent(value) };
         return { question: questions.validate(value) };
-      throw Error("Unsupported drawing tool response.");
+      } catch (error) {
+        if (attempt) throw error;
+        // Planning only: a rejected batch has committed NO partial strokes.
+        // Feed the tool contract error back once, preserving the original
+        // request/clarification; don't replace arbitrary subjects with stock art.
+        messages.push(
+          {
+            role: "assistant",
+            content: message.content || null,
+            tool_calls: calls,
+          },
+          {
+            role: "tool",
+            tool_call_id: call.id,
+            content:
+              "No drawing was executed. Correct the tool arguments and return one complete tool call, no prose. " +
+              (error.recovery ||
+                "Follow the supplied schema exactly, including path point counts and empty kind/text/position for paths."),
+          },
+        );
+        continue;
+      }
     }
     if (calls?.length) throw Error("Expected one drawing tool call.");
     const question = questions.fromReply(message?.content);

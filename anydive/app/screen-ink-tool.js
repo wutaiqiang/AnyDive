@@ -121,7 +121,10 @@ function intent(value) {
       fail();
     if (!Array.isArray(strokes) || strokes.length > 64) fail();
     if (action === "paths") {
-      if (kind || text || position || !strokes.length) fail();
+      if (kind || text || position || !strokes.length)
+        fail(
+          "For paths, kind/text/position must be empty strings and strokes must be non-empty. Place the drawing using its display-local coordinates, not a position field. No strokes were drawn; return the full corrected request.",
+        );
       const converted = strokes.map((s, index) => {
         if (
           !s ||
@@ -135,10 +138,13 @@ function intent(value) {
           if (
             !p ||
             Object.keys(p).some((k) => !["op", "points"].includes(k)) ||
-            !Array.isArray(p.points)
+            (!Array.isArray(p.points) &&
+              !(p.op === "Z" && p.points === undefined))
           )
             fail();
-          return [p.op, ...p.points];
+          // Close-path takes no coordinates. Missing [] here has exactly one
+          // meaning; do not invent coordinates for any other path operation.
+          return [p.op, ...(p.points || [])];
         });
         const result = {
           id: index + 1,
@@ -153,7 +159,9 @@ function intent(value) {
           !Number.isInteger(s.durationMs) ||
           !validStroke(result)
         )
-          fail();
+          fail(
+            "Invalid stroke. Use integer coordinates 0..1000: M/L take 2, Q takes 4, C takes 6 and final Z takes 0 points. Each path starts with M. Keep supported color, width 2..10 and durationMs 80..900. No strokes were drawn; return a complete corrected request.",
+          );
         return result;
       });
       if (

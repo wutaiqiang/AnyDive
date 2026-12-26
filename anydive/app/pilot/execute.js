@@ -467,6 +467,13 @@ async function executeOwned(steps, ctx, signal, receipt) {
             break;
           case "press":
           case "hotkey":
+            {
+              const violation = ctx.checkStep?.(s);
+              if (violation)
+                throw Object.assign(new Reobserve(violation.reason), {
+                  code: violation.code,
+                });
+            }
             try {
               dispatch(s);
               driver.press(s.text);
@@ -475,6 +482,7 @@ async function executeOwned(steps, ctx, signal, receipt) {
               // no foreground app. Skip it instead of aborting the task.
               if (!/No foreground app/i.test(error?.message || "")) throw error;
             }
+            ctx.scrollSent?.(s, normalizedLocation(last, bounds));
             keySent();
             break;
           case "paste":

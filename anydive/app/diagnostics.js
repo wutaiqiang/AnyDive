@@ -281,6 +281,10 @@ const enums = {
     "OperationError",
   ],
   reason: [
+    "brief-result",
+    "stale-reply",
+    "reply-conflict",
+    "target-not-found",
     "opened",
     "still-list",
     "uncertain",
@@ -679,6 +683,28 @@ const viewKeys = [
 // internal builds can replay a bad turn; both are redacted before they get here.
 function fields(value = {}, event = "") {
   const out = {};
+  if (event === "location-hint") {
+    if (require("./visual-hint").validBox(value.markerBox))
+      out.markerBox = [...value.markerBox];
+    const b = value.displayBounds;
+    if (
+      b &&
+      ["x", "y", "width", "height"].every(
+        (k) => Number.isFinite(b[k]) && Math.abs(b[k]) <= 1000000,
+      ) &&
+      b.width > 0 &&
+      b.height > 0
+    )
+      out.displayBounds = Object.fromEntries(
+        ["x", "y", "width", "height"].map((k) => [k, Math.round(b[k])]),
+      );
+    if (
+      Number.isFinite(value.frameTime) &&
+      value.frameTime >= 0 &&
+      value.frameTime <= 1e14
+    )
+      out.frameTime = Math.round(value.frameTime);
+  }
   if (event === "sensor-input" || event === "perception") {
     for (const key of ["wallTime", "capturedAt", "analyzedAt"])
       if (Number.isFinite(value[key]) && value[key] >= 0 && value[key] <= 1e14)

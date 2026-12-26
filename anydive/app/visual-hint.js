@@ -90,17 +90,23 @@
       !v ||
       Array.isArray(v) ||
       Object.keys(v).some(
-        (k) => !["found", "ambiguous", "confidence", "box"].includes(k),
+        (k) =>
+          !["found", "ambiguous", "confidence", "box", "label"].includes(k),
       ) ||
       v.found !== true ||
       v.ambiguous !== false ||
       !Number.isFinite(v.confidence) ||
       v.confidence < 0.8 ||
       v.confidence > 1 ||
-      !validBox(v.box)
+      !validBox(v.box) ||
+      (v.label !== undefined &&
+        (typeof v.label !== "string" ||
+          !v.label.trim() ||
+          v.label.length > 160 ||
+          /[\u0000-\u001f]/u.test(v.label)))
     )
       return null;
-    return { box: [...v.box] };
+    return { box: [...v.box], ...(v.label && { label: v.label.trim() }) };
   }
   // Padding is display-only. Keep the unexpanded model box for fresh-frame
   // verification and never send this enclosure to an input executor.

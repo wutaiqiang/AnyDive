@@ -345,6 +345,7 @@ class TaskState {
     this.openDispatched = false;
     this.openAttempted = false;
     this.scrollFeedback = new ScrollFeedback();
+    this.selectionPrepared = false;
     this.repair = null;
   }
   blocked(key, reason, { pause = false } = {}) {
@@ -514,8 +515,19 @@ class TaskState {
     const intent = parseIntent(latest);
     return intent.kind === "scroll" ? intent : null;
   }
+  scrollProbe(step) {
+    if (step?.action === "scroll") return step;
+    if (
+      !["press", "hotkey"].includes(step?.action) ||
+      (!this.scrollIntent() && !this.scrollFeedback.misses)
+    )
+      return null;
+    const dy = { up: -50, down: 50, pageup: -500, pagedown: 500 }[step.text];
+    return dy ? { action: "scroll", dy, keyboard: true } : null;
+  }
   scrollViolation(step, intent = this.scrollIntent()) {
-    if (!step || step.action !== "scroll") return null;
+    step = this.scrollProbe(step);
+    if (!step) return null;
     const stalled = this.scrollFeedback.violation();
     if (stalled) return stalled;
     if (!intent) return null;
@@ -622,7 +634,7 @@ class TaskState {
     }
     const scrollIntent = this.scrollIntent();
     if (scrollIntent) {
-      const scrolls = steps.filter((step) => step.action === "scroll");
+      const scrolls = steps.filter((step) => this.scrollProbe(step));
       if (scrolls.length) {
         for (const step of scrolls) {
           const violation = this.scrollViolation(step, scrollIntent);
@@ -664,6 +676,38 @@ class TaskState {
       ? "Keyboard input had no visible effect. Keyboard focus was restored to the app window without clicking. Continue with a visible control; never click a video, link or the page center merely to focus — use focus (or switch NAME) instead."
       : "Keyboard input had no visible effect. Restore focus with focus (or switch NAME); never click a video, link or the page center merely to focus.";
   }
+  keyboardHintText() {
+    if (!this.selectionPrepared) return null;
+    return "Only selection keys have been dispatched; no edit has followed them. Selection is NOT deletion/replacement. If the goal asks to edit, verify the intended editable field and exact selected characters on this frame, then apply the requested edit (backspace for selected text) and inspect the result. Preserve unrequested text; do not send/submit. If focus/range is unclear, inspect or ask one short question, not done. If the goal only asks to select, selection itself may satisfy it after visual verification.";
+  }
+  recordSelection(steps) {
+    let shift = false;
+    for (const step of steps) {
+      const sem = describe(step);
+      if (step.action === "keydown" && step.text === "shift") shift = true;
+      if (step.action === "keyup" && step.text === "shift") shift = false;
+      if (
+        sem.chord === "meta+a" ||
+        sem.chord === "ctrl+a" ||
+        /^(?:(?:meta|ctrl|alt)\+)?shift\+(?:left|right|up|down|home|end)$/u.test(
+          sem.chord,
+        ) ||
+        (shift && /^(?:left|right|up|down|home|end)$/u.test(sem.chord))
+      )
+        this.selectionPrepared = true;
+      else if (
+        sem.pointer ||
+        sem.appSwitch ||
+        sem.focus ||
+        sem.text ||
+        sem.browserNavigation ||
+        /^(?:left|right|up|down|home|end|tab|enter|escape|backspace|delete)$/u.test(
+          sem.chord,
+        )
+      )
+        this.selectionPrepared = false;
+    }
+  }
   allowsRepeat(kind, prior) {
     if (this.intent.kind === "close" && kind === "close") {
       const quantity = this.intent.quantity;
@@ -680,6 +724,7 @@ class TaskState {
   after(steps, receipt) {
     if (!receipt || receipt.error || !(receipt.completed > 0)) return null;
     const sent = steps.slice(0, receipt.completed);
+    this.recordSelection(sent);
     const entry = {
       frame: receipt.frame,
       screenChanged: null,
@@ -747,7 +792,7 @@ class TaskState {
       if (
         expectation.kind === "scroll" &&
         expectation.amount === "one" &&
-        sent.some((step) => step.action === "scroll")
+        sent.some((step) => this.scrollProbe(step))
       )
         expectation.done = false; // Dispatch alone does not prove movement.
     }
@@ -765,7 +810,8 @@ class TaskState {
     return this.completion();
   }
   scrollSent(step, point) {
-    this.scrollFeedback.sent(step, point);
+    const probe = this.scrollProbe(step);
+    if (probe) this.scrollFeedback.sent(probe, point);
   }
   needsScrollVerification() {
     return this.scrollFeedback.result && this.scrollFeedback.result !== "moved";
