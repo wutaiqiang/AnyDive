@@ -5425,6 +5425,9 @@ function show() {
   bar.focus();
   diagnose("ui", { state: "shown", stage: "main" });
   prewarmVoice();
+  // Restore a previously enabled screen subscription before the first typed
+  // request, not only after acquire()/ASR happens to create a foreground client.
+  if (mac && config.onboarded) syncScreenObservation();
   ui("focus", opening);
 }
 async function release() {

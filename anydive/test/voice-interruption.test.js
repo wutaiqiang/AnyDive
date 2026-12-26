@@ -376,6 +376,12 @@ function desktop(
         return perception.offer(source, {sequence, at:performance.now(), url:"fixture-" + source + sequence});
       },
       perceptionRecords(sources) { return perception.read(sources); },
+      residentStartup() {
+        config.onboarded = true;
+        bar.show = () => {}; bar.focus = () => {};
+        show();
+        return { running: screenSemantic?.running, voice };
+      },
       observationFlush() { return sceneWatch.flush(); },
       async observationFrame(sequence) {
         const frame = { sequence, at: performance.now(), url:"data:image/jpeg;base64,AA==" };
@@ -2357,6 +2363,18 @@ test("actual main dual perception uses admitted text without ASR and survives mi
   await f.harness.changeCall({ assist: false });
   assert.equal(f.harness.perceptionRecords(["screen"]).length, 0);
   assert.equal(f.harness.perceptionRecords(["camera"]).length, 1);
+});
+
+test("startup restores an opted-in resident screen before the first text request without enabling ASR", (t) => {
+  const f = desktop(t);
+  f.harness.setRealtime(false);
+  const state = f.harness.residentStartup();
+  assert.equal(state.running, true);
+  assert.equal(state.voice, false);
+  assert.equal(
+    f.calls.some((c) => Array.isArray(c) && c[0] === "ask"),
+    false,
+  );
 });
 
 test("camera perception continues during TTS without interrupting it to announce a result", async (t) => {
