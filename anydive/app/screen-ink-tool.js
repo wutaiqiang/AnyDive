@@ -104,7 +104,11 @@ function intent(value) {
       )
     )
       fail();
-    const { action, kind = "", text = "", position = "", strokes = [] } = r;
+    let { action, kind = "", text = "", position = "", strokes = [] } = r;
+    // Some tool-calling models put the explicit lettering kind into action.
+    // Canonicalize ONLY this redundant spelling; the full transaction still
+    // passes the same kind/text/path validation and semantic admission below.
+    if (action === "letters" && kind === "letters") action = "art";
     if (!["art", "paths", "clear", "undo", "stop"].includes(action)) fail();
     if (
       typeof kind !== "string" ||
@@ -198,4 +202,16 @@ function intent(value) {
   });
   return requests.length === 1 ? requests[0] : { action: "batch", requests };
 }
-module.exports = { tool, instructions, intent };
+function resultMessage(result, tr = (text) => text) {
+  if (typeof result === "string" && result.trim()) return result;
+  if (result && typeof result === "object" && !Array.isArray(result)) {
+    if (typeof result.message === "string" && result.message.trim())
+      return result.message;
+    if (result.applied === false)
+      return tr("Understood · No screen drawing was changed.");
+    if (result.applied === true)
+      return tr("Drawing on screen, one stroke at a time…");
+  }
+  throw Error("Invalid screen drawing result.");
+}
+module.exports = { tool, instructions, intent, resultMessage };

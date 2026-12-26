@@ -850,9 +850,13 @@ function fields(value = {}, event = "") {
     if (typeof value.grounding.label === "string")
       g.label = boundedText(value.grounding.label, 80);
     if (
-      ["uncorroborated-shift", "ambiguous-votes", "conflicting-lanes"].includes(
-        value.grounding.rejection,
-      )
+      [
+        "uncorroborated-shift",
+        "ambiguous-votes",
+        "conflicting-lanes",
+        "grounding-timeout",
+        "uncorroborated-zoom-shift",
+      ].includes(value.grounding.rejection)
     )
       g.rejection = value.grounding.rejection;
     for (const [field, max] of [
@@ -867,6 +871,12 @@ function fields(value = {}, event = "") {
       )
         g[field] = pair;
     }
+    if (
+      ["deadline", "quorum", "settled", "no-winner", "cancelled"].includes(
+        value.grounding.budgetReason,
+      )
+    )
+      g.budgetReason = value.grounding.budgetReason;
     if (typeof value.grounding.recovery === "boolean")
       g.recovery = value.grounding.recovery;
     if (value.grounding.refine && typeof value.grounding.refine === "object") {

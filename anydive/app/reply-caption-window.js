@@ -1,15 +1,14 @@
 // Collapsed-panel text output. This is not a drawing, a click target, a sensor
 // or a speech engine. The full answer remains in the ordinary input panel.
-function shortReply(value, { tail = false } = {}) {
-  const text = String(value || "")
-    .replace(/[\u0000-\u001f\u007f]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  const chars = Array.from(text);
-  if (chars.length <= 120) return text;
-  return tail
-    ? "…" + chars.slice(-119).join("")
-    : chars.slice(0, 119).join("") + "…";
+function shortReply(value) {
+  // Preserve indices used by the speech lane (UTF-16), including newlines.
+  // This is a transport bound, not a 120-character truncating subtitle.
+  if (typeof value !== "string") return "";
+  let text = value
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, " ")
+    .slice(0, 12000);
+  if (/[\uD800-\uDBFF]$/.test(text)) text = text.slice(0, -1);
+  return text;
 }
 class ReplyCaptionWindow {
   constructor({
@@ -29,14 +28,24 @@ class ReplyCaptionWindow {
     this.text = "";
     this.version = 0;
   }
-  show(value, options) {
-    this.text = shortReply(value, options);
+  show(value, options = {}) {
+    this.text = shortReply(value);
+    this.options = options;
     this.version++;
     clearTimeout(this.timer);
     const version = this.version;
-    this.timer = setTimeout(() => {
-      if (this.version === version) this.clear();
-    }, this.lifetime);
+    this.timer = setTimeout(
+      () => {
+        if (this.version === version) this.clear();
+      },
+      options.mode === "speech"
+        ? 120000
+        : Math.max(
+            this.lifetime,
+            this.text.length * 110,
+            (this.text.match(/\n/g)?.length || 0) * 1200 + this.lifetime,
+          ),
+    );
     this.timer.unref?.();
     if (!this.text || !this.enabled()) return this.hide();
     const area = this.area();
@@ -70,7 +79,11 @@ class ReplyCaptionWindow {
       this.window.isDestroyed()
     )
       return;
-    this.window.webContents.send("replyCaption", { text: this.text });
+    this.window.webContents.send("replyCaption", {
+      ...this.options,
+      id: this.options?.id ?? `reply-${this.version}`,
+      text: this.text,
+    });
     this.window.showInactive();
   }
   refreshCaptureProtection() {
@@ -84,6 +97,11 @@ class ReplyCaptionWindow {
     this.version++;
     clearTimeout(this.timer);
     this.text = "";
+    if (this.ready && this.window && !this.window.isDestroyed())
+      this.window.webContents.send("replyCaption", {
+        text: "",
+        id: `clear-${this.version}`,
+      });
     this.hide();
   }
   close() {

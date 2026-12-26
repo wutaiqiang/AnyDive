@@ -36,6 +36,7 @@ async function runQuorum({
   let settled = 0;
   let closed = false;
   let abortAfter = false;
+  let reason = "settled";
   let resolveQuorum;
   const reached = new Promise((resolve) => (resolveQuorum = resolve));
   let graceTimer = null;
@@ -44,9 +45,10 @@ async function runQuorum({
   // deadline aborts before settling so cancelled routes are visible to the
   // caller; quorum/grace settles first and aborts survivors after the
   // caller snapshots their partial results.
-  const finish = (abort, immediate = false) => {
+  const finish = (abort, immediate = false, why = "quorum") => {
     if (closed) return;
     closed = true;
+    reason = why;
     if (graceTimer) clearTimeout(graceTimer);
     if (deadlineTimer) clearTimeout(deadlineTimer);
     if (lateTimer) clearTimeout(lateTimer);
@@ -57,7 +59,7 @@ async function runQuorum({
     resolveQuorum();
   };
   // The caller's cancellation ends the race even if a route ignores its signal.
-  const onAbort = () => finish(true);
+  const onAbort = () => finish(true, false, "cancelled");
   combined.addEventListener("abort", onAbort, { once: true });
   const meta = () => ({ settled, total, minimum });
   const onDeadline = () => {
@@ -68,10 +70,13 @@ async function runQuorum({
       settled < minimum &&
       !hasWinner(results, meta())
     ) {
-      lateTimer = setTimeout(() => finish(true, true), Number(emptyGraceMs));
+      lateTimer = setTimeout(
+        () => finish(true, true, "deadline"),
+        Number(emptyGraceMs),
+      );
       return;
     }
-    finish(true, true);
+    finish(true, true, "deadline");
   };
   if (Number(deadlineMs) > 0)
     deadlineTimer = setTimeout(onDeadline, Number(deadlineMs));
@@ -82,7 +87,10 @@ async function runQuorum({
     const winner = hasWinner ? hasWinner(results, meta()) : true;
     if (winner || !(Number(graceMs) > 0)) return finish(true);
     if (!graceTimer)
-      graceTimer = setTimeout(() => finish(true), Number(graceMs));
+      graceTimer = setTimeout(
+        () => finish(true, false, "no-winner"),
+        Number(graceMs),
+      );
   };
   const workers = list.map(async (task, index) => {
     try {
@@ -98,7 +106,7 @@ async function runQuorum({
     check();
   });
   await Promise.race([
-    Promise.allSettled(workers).then(() => finish(false)),
+    Promise.allSettled(workers).then(() => finish(false, false, "settled")),
     reached,
   ]);
   combined.removeEventListener("abort", onAbort);
@@ -110,6 +118,7 @@ async function runQuorum({
   if (abortAfter) local.abort();
   return {
     results: snapshot,
+    reason,
     settled: snapshot.filter(Boolean).length,
     aborted: abortAfter || local.signal.aborted,
     minimum,

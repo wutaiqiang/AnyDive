@@ -30,6 +30,7 @@ async function askText(pilot, text, decision) {
   const memory = pilot.dialogue;
   let turn,
     streamed = false,
+    textFinished = false,
     answer = "";
   const cancelSpeech = () => {
     c.cancelText?.(speechToken);
@@ -183,10 +184,20 @@ async function askText(pilot, text, decision) {
         harness.intentCurrent(scope) !== intent
       )
         throw Error("Screen annotation is unavailable for this turn.");
-      answer = await env.screenInk(result.ink, signal, inkToken);
+      const drawingResult = await env.screenInk(
+        result.ink,
+        signal,
+        inkToken,
+        text,
+      );
       signal.throwIfAborted();
+      answer = require("../screen-ink-tool").resultMessage(
+        drawingResult,
+        c.translate,
+      );
     } else answer = result.answer;
-    if (!String(answer || "").trim()) throw Error("No answer from this model.");
+    if (typeof answer !== "string" || !answer.trim())
+      throw Error("No answer from this model.");
     const question = questions.fromReply(answer);
     const status = result.call
       ? "paused"
@@ -234,6 +245,7 @@ async function askText(pilot, text, decision) {
     }
     signal.throwIfAborted();
     c.finishText?.(answer, speechToken);
+    textFinished = true;
     const finishedStream = streamed;
     if (streamed) {
       streamed = false;
@@ -253,7 +265,7 @@ async function askText(pilot, text, decision) {
     if (!signal.aborted) c.fail(error.message);
     if (token) harness.pauseGoal("text-interrupted", token);
   } finally {
-    cancelSpeech();
+    if (!textFinished) cancelSpeech();
     if (memory && turn && memory.active === turn)
       memory.finish(turn, text, "", "paused", {
         key: c.key,

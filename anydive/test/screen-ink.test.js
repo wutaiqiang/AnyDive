@@ -921,7 +921,7 @@ test("a warm ink window stays invisible and does not advance a goal or replay em
   assert.equal(f.ack(w), true);
   assert(w.visible);
   assert.deepEqual(f.ink.snapshot().pieces, [
-    { kind: "tree", complete: false },
+    { id: "1:0", kind: "tree", complete: false },
   ]);
   f.finish(w);
   assert.equal(f.ink.snapshot().pieces[0].complete, true);
@@ -1022,4 +1022,69 @@ test("original model paths and Chinese text commit as one validated overlay tran
   assert(f.ink.strokes.some((s) => !s.artKind && s.shape === "path"));
   assert(f.finish(w));
   f.ink.close();
+});
+
+test("semantic lettering correction atomically replaces only its piece, keeps the tree and revokes stale targets", () => {
+  const f = fixture();
+  f.ink.apply(
+    {
+      action: "batch",
+      requests: [
+        { action: "art", kind: "tree" },
+        { action: "art", kind: "letters", text: "ANY DAD" },
+      ],
+    },
+    1,
+  );
+  const w = f.created[0];
+  w.webContents.emit("did-finish-load");
+  f.ack(w);
+  f.finish(w);
+  const tree = structuredClone(
+    f.ink.strokes.filter((s) => s.artKind === "tree"),
+  );
+  const snapshot = f.ink.snapshot();
+  const letters = snapshot.pieces.find((p) => p.kind === "letters");
+  assert.equal(letters.text, "ANY DAD");
+  const replace = { id: letters.id, revision: snapshot.revision };
+  const correction = {
+    action: "art",
+    kind: "letters",
+    text: "ANYDIVE",
+    replace,
+  };
+  const before = structuredClone(f.ink.strokes);
+  assert.throws(() => f.ink.apply({ ...correction, text: "" }, 2));
+  assert.deepEqual(f.ink.strokes, before);
+  f.ink.apply(correction, 2);
+  assert.deepEqual(
+    f.ink.strokes.filter((s) => s.artKind === "tree"),
+    tree,
+  );
+  assert(!f.ink.strokes.some((s) => s.pieceId === letters.id));
+  assert.equal(
+    f.ink.snapshot().pieces.find((p) => p.kind === "letters").text,
+    "ANYDIVE",
+  );
+  assert.throws(() => f.ink.apply(correction, 3), /lettering changed/);
+  f.ack(w);
+  f.finish(w);
+  const next = f.ink.snapshot();
+  f.display({ id: 2, bounds, scaleFactor: 2 });
+  assert.throws(
+    () =>
+      f.ink.apply(
+        {
+          ...correction,
+          replace: {
+            revision: next.revision,
+            id: next.pieces.find((p) => p.kind === "letters").id,
+          },
+        },
+        3,
+      ),
+    /lettering changed/,
+  );
+  f.ink.close();
+  assert.equal(f.ink.pieceMetadata.size, 0);
 });

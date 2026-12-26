@@ -9,8 +9,9 @@ function applyLanguage(settings) {
   );
   if (settings.platform === "darwin") CommandToolbar.mount($("command"), tr);
   $("panelCollapse").title = tr(
-    "Collapse AnyDive to orb · Click to minimize, drag to move",
+    "Minimize to AnyDive orb · Click the orb to expand",
   );
+  $("panelCollapse").querySelector("span").textContent = tr("Collapse");
   $("panelCollapse").setAttribute("aria-label", $("panelCollapse").title);
   document.documentElement.classList.toggle(
     "internal",
@@ -1156,11 +1157,9 @@ WindowDrag.bind(
     input.focus();
   },
 );
-WindowDrag.bind(
-  $("panelCollapse"),
-  (phase) => anydive.send("barDrag", phase),
-  () => setImmersive(true),
-);
+// A visible action button, not a logo whose click also starts a window drag.
+// Keep it outside the scrolling toolbar so narrow/voice layouts cannot hide it.
+$("panelCollapse").onclick = () => setImmersive(true);
 WindowDrag.bind($("windowHandle"), (phase) => anydive.send("barDrag", phase));
 // Frameless macOS panels do not get reliable native drag regions, so the
 // command row and the video stage drive the native move themselves. Real

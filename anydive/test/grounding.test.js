@@ -922,3 +922,109 @@ test("padded canonical crop coordinates are unpadded once, then mapped to the fu
   });
   assert.deepEqual([result.x, result.y], [217, 782]);
 });
+
+test("independent points inside one large logo fuse at the shared interior, not the point-distance threshold", () => {
+  const a = {
+    state: "point",
+    crop: 1,
+    x: 305,
+    y: 270,
+    box: [300, 250, 650, 520],
+    label: "AnyDive",
+    role: "navigation",
+    confidence: 0.97,
+  };
+  const b = { ...a, crop: 2, x: 640, y: 495, box: [310, 245, 660, 515] };
+  const result = fuse([a, b], { x: 320, y: 280 });
+  assert(["refined", "consensus"].includes(result.source));
+  assert.deepEqual([result.x, result.y], [480, 383]);
+  assert.equal(result.targetVotes, 2);
+  for (const other of [
+    { ...b, box: [660, 250, 980, 520], x: 900 },
+    { ...b, role: "action" },
+    { ...b, label: "Other logo" },
+    { ...b, confidence: 0.7 },
+  ]) {
+    const rejected = fuse([a, other], { x: 100, y: 100 });
+    assert.notEqual(rejected.source, "consensus");
+  }
+  const container = { ...a, box: [0, 0, 1000, 1000] };
+  assert.notEqual(
+    fuse([container, { ...container, crop: 2, x: 900, y: 900 }], { x: 0, y: 0 })
+      .source,
+    "consensus",
+  );
+});
+
+test("cold no-answer lanes keep the same in-flight frame past the soft target instead of cancelling and reposting", async () => {
+  const {
+    groundWithRecovery,
+    verifiedPoint,
+  } = require("../app/pilot/grounding");
+  let requests = 0;
+  const result = await groundWithRecovery({
+    image: "same-frame",
+    fallback: { x: 500, y: 500 },
+    columns: 1,
+    rows: 1,
+    deadlineMs: 10,
+    emptyGraceMs: 160,
+    recoveryMs: 170,
+    crop: () => "crop",
+    ask: async ({ reference, signal }) => {
+      requests++;
+      assert.equal(reference, "same-frame");
+      await new Promise((resolve) => setTimeout(resolve, 45));
+      signal.throwIfAborted();
+      return '{"found":true,"x":500,"y":500,"confidence":0.96}';
+    },
+  });
+  assert(verifiedPoint(result));
+  assert.equal(requests, 2);
+  assert.notEqual(result.budgetReason, "deadline");
+});
+
+test("two strong box votes finish before unrelated stalled crops; no winner retains timeout diagnostics", async () => {
+  let dispatched = 0;
+  const result = await groundScreenshot({
+    image: "frame",
+    fallback: { x: 500, y: 300 },
+    columns: 2,
+    rows: 2,
+    crop: () => "crop",
+    deadlineMs: 200,
+    emptyGraceMs: 0,
+    ask: async ({ index, region }) => {
+      dispatched++;
+      if (index > 2) return new Promise(() => {});
+      const local = (n, start, size) => ((n - start) * 1000) / size;
+      return JSON.stringify({
+        found: true,
+        x: local(500, region.x, region.w),
+        y: local(300, region.y, region.h),
+        box: [
+          local(475, region.x, region.w),
+          local(285, region.y, region.h),
+          local(525, region.x, region.w),
+          local(315, region.y, region.h),
+        ],
+        confidence: 0.98,
+        label: "Profile",
+        role: "navigation",
+      });
+    },
+  });
+  assert.equal(dispatched, 4);
+  assert.equal(result.targetVotes, 2);
+  assert.equal(result.budgetReason, "quorum");
+  const missing = await groundScreenshot({
+    image: "frame",
+    fallback: { x: 500, y: 500 },
+    crop: () => "crop",
+    deadlineMs: 10,
+    emptyGraceMs: 5,
+    ask: () => new Promise(() => {}),
+  });
+  assert.equal(missing.budgetReason, "deadline");
+  assert.equal(missing.rejection, "grounding-timeout");
+});

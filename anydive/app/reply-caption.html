@@ -24,7 +24,7 @@
         padding: 8px 0;
         box-sizing: border-box;
       }
-      #reply {
+      #caption {
         max-width: 100%;
         box-sizing: border-box;
         padding: 12px 20px;
@@ -37,17 +37,25 @@
           BlinkMacSystemFont,
           "PingFang SC",
           sans-serif;
-        white-space: pre-wrap;
+      }
+      #viewport {
+        height: 66px;
         overflow: hidden;
+      }
+      #reply {
+        white-space: pre-wrap;
         overflow-wrap: anywhere;
-        display: -webkit-box;
-        -webkit-line-clamp: 2;
-        -webkit-box-orient: vertical;
+        transition: transform 180ms ease-out;
+        will-change: transform;
       }
     </style>
   </head>
   <body>
-    <div id="reply" role="status" aria-live="polite"></div>
+    <div id="caption">
+      <div id="viewport">
+        <div id="reply" role="status" aria-live="polite"></div>
+      </div>
+    </div>
     <script src="reply-caption.js"></script>
   </body>
 </html>

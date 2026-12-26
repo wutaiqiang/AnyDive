@@ -215,6 +215,10 @@ test("shared text chat exposes the drawing tool even with screen sharing off", a
         assert.equal(token, 11);
         assert.equal(signal.aborted, false);
         drawings.push(value);
+        return {
+          applied: true,
+          message: "Drawing on screen, one stroke at a time…",
+        };
       },
     },
     async (_, options) => {
@@ -384,3 +388,26 @@ for (const Client of [
     }
   });
 }
+
+test("drawing result boundaries unwrap truthful messages and never stringify arbitrary objects", () => {
+  const { resultMessage, intent } = require("../app/screen-ink-tool");
+  assert.equal(
+    resultMessage({ applied: false }),
+    "Understood · No screen drawing was changed.",
+  );
+  assert.equal(
+    resultMessage({ applied: true, message: "已绘制。" }),
+    "已绘制。",
+  );
+  for (const value of [null, {}, [], { message: { text: "bad" } }, 1])
+    assert.throws(() => resultMessage(value), /Invalid screen drawing result/);
+  assert.equal(
+    intent({
+      requests: [{ action: "letters", kind: "letters", text: "ANYDIVE" }],
+    }).action,
+    "art",
+  );
+  assert.throws(() =>
+    intent({ requests: [{ action: "letters", kind: "tree" }] }),
+  );
+});

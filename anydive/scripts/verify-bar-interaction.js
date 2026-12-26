@@ -253,26 +253,124 @@ async function verify() {
   await run(`callOn=false; showCall(); await frame(); void 0;`);
   assert.equal(
     await run(`getComputedStyle($('panelCollapse')).display`),
-    "grid",
+    "flex",
   );
-  assert.match(await run(`$('panelCollapse').title`), /收起为悬浮球/);
+  assert.match(await run(`$('panelCollapse').title`), /最小化.*悬浮球/);
+  assert.equal(
+    await run(`$('panelCollapse').querySelector('span').textContent`),
+    "收起",
+  );
   await run(
     `$('panelCollapse').focus(); await new Promise(r=>setTimeout(r,30)); void 0;`,
   );
   assert.equal(
     await run(
-      `!$('anydiveTooltip').hidden && $('anydiveTooltip').textContent.includes('收起')`,
+      `!$('anydiveTooltip').hidden && $('anydiveTooltip').textContent.includes('最小化')`,
     ),
     true,
   );
-  await run(`$('panelCollapse').click(); await frame(); void 0;`);
-  assert.equal(await run(`immersive && !$('immersiveOrb').hidden`), true);
-  assert.deepEqual(await run(`requests.filter(r=>r[0]==='immersive').at(-1)`), [
-    "immersive",
-    true,
-  ]);
-  await run(`$('immersiveOrb').click(); await frame(); void 0;`);
-  assert.equal(await run(`immersive`), false);
+  async function pointerClick(id) {
+    const point = await run(`(() => {
+      const r=$('${id}').getBoundingClientRect();
+      return {x:r.x+r.width/2, y:r.y+r.height/2,
+        hit:!!document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('#${id}')};
+    })()`);
+    assert.equal(point.hit, true, id + " must be visible and hit-testable");
+    const { x, y } = point;
+    await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    await cdp("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      x,
+      y,
+      button: "left",
+      clickCount: 1,
+    });
+    await cdp("Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      x,
+      y,
+      button: "left",
+      clickCount: 1,
+    });
+    await run("frame()");
+  }
+  for (const [width, listening, pinned] of [
+    [360, false, false],
+    [478, true, true],
+    [1100, true, false],
+  ]) {
+    await viewport(width, 180);
+    await run(
+      `voice=${listening}; panelPinned=${pinned}; refresh(); showPanelPin(); await frame(); void 0;`,
+    );
+    assert.equal(
+      await run(
+        `$('panelCollapse').parentElement === $('command') && $('panelCollapse').getBoundingClientRect().right <= innerWidth && $('panelCollapse').getBoundingClientRect().left > $('go').getBoundingClientRect().left`,
+      ),
+      true,
+    );
+    assert.equal(await run(`$('panelCollapse').onpointerdown`), null);
+    if (width === 360 && process.env.ANYDIVE_INK_PREVIEW_DIR) {
+      fs.mkdirSync(process.env.ANYDIVE_INK_PREVIEW_DIR, { recursive: true });
+      const shot = await cdp("Page.captureScreenshot", { format: "png" });
+      fs.writeFileSync(
+        path.join(process.env.ANYDIVE_INK_PREVIEW_DIR, "manual-collapse.png"),
+        Buffer.from(shot.data, "base64"),
+      );
+    }
+    await run(`globalThis.collapseRequestStart=requests.length; void 0;`);
+    await pointerClick("panelCollapse");
+    assert.equal(
+      await run(
+        `immersive && !$('immersiveOrb').hidden && voice===${listening} && cameraStream===camera`,
+      ),
+      true,
+    );
+    assert.deepEqual(
+      await run(
+        `requests.slice(collapseRequestStart).filter(r=>r[0]==='immersive')`,
+      ),
+      [["immersive", true]],
+    );
+    assert.equal(
+      await run(
+        `requests.slice(collapseRequestStart).some(r=>r[0]==='barDrag'||r[0]==='command'||r[0]==='invoke')`,
+      ),
+      false,
+    );
+    await pointerClick("immersiveOrb");
+    assert.equal(await run(`immersive`), false);
+  }
+  await viewport(478, 670);
+  await run(
+    `voice=true; panelPinned=false; showPanelPin(); await frame(); void 0;`,
+  );
+  for (const [key, code, windowsVirtualKeyCode] of [
+    ["Enter", "Enter", 13],
+    [" ", "Space", 32],
+  ]) {
+    await run(`$('panelCollapse').focus(); void 0;`);
+    await cdp("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key,
+      code,
+      text: key === "Enter" ? "\r" : " ",
+      windowsVirtualKeyCode,
+    });
+    await cdp("Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key,
+      code,
+      windowsVirtualKeyCode,
+    });
+    assert.equal(
+      await run(`immersive`),
+      true,
+      key + " activates the minimize button",
+    );
+    await pointerClick("immersiveOrb");
+    assert.equal(await run(`immersive`), false);
+  }
   await run(`callOn=true; showCall(); await frame(); void 0;`);
   assert.equal(
     await run(`getComputedStyle($('panelCollapse')).display`),
@@ -285,7 +383,7 @@ async function verify() {
     "true",
   );
   console.log(
-    "manual logo collapse, tooltip, orb expansion and call-only entry: passed",
+    "visible right-edge collapse, real pointer/keyboard clicks, pinned/voice/narrow layouts and orb expansion: passed",
   );
   const assistPoint = await run(
     `(() => { const r=$('callAssist').getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()`,
@@ -398,6 +496,7 @@ async function verify() {
   assert.equal(pinned.owner, "测试主人");
   assert.equal(await run(`$('inkDuration').value`), "30");
   assert.match(pinned.guest, /测试来宾/);
+  await run(`globalThis.settingsDragStart=requests.length; void 0;`);
   await cdp("Input.dispatchMouseEvent", {
     type: "mousePressed",
     button: "left",
@@ -420,7 +519,9 @@ async function verify() {
     y: pinned.top + 25,
   });
   assert.deepEqual(
-    await run(`requests.filter(r => r[0] === 'barDrag').map(r => r[1])`),
+    await run(
+      `requests.slice(settingsDragStart).filter(r => r[0] === 'barDrag').map(r => r[1])`,
+    ),
     ["start", "move", "end"],
   );
   console.log(

@@ -1,12 +1,14 @@
 // Latency budgets shared by the live paths. Target: answer within 1 s of the
-// user finishing, ideally under 0.5 s. Each budget is a hard ceiling that
-// degrades to the best available result instead of blocking the interaction.
+// user finishing, ideally under 0.5 s. Targets are not measured latencies.
+// Grounding has a soft target and a separate bounded cold/provider deadline.
 const BUDGETS = Object.freeze({
   // Extra wait allowed for the local voiceprint verdict at transcript end.
   // Warm evaluation starts during partial captions, so usually 0 ms is spent.
   voiceprintMs: 90,
-  // Total screenshot grounding window and the all-none grace window.
+  // Soft grounding target; no-answer requests may continue to the hard bound
+  // on the SAME frame. A timeout is not a negative vision vote.
   groundMs: 800,
+  groundHardMs: 4500,
   groundGraceMs: 200,
   // Candidate confirmation timer; actual barge-in also waits for identity/AEC.
   bargeInMs: 120,

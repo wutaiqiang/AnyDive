@@ -69,8 +69,19 @@ function traceEntry(row, key) {
         "uncorroborated-shift",
         "ambiguous-votes",
         "conflicting-lanes",
+        "grounding-timeout",
+        "uncorroborated-zoom-shift",
       ].includes(value.rejection)
         ? value.rejection
+        : undefined,
+      budgetReason: [
+        "deadline",
+        "quorum",
+        "settled",
+        "no-winner",
+        "cancelled",
+      ].includes(value.budgetReason)
+        ? value.budgetReason
         : undefined,
       recovery:
         typeof value.recovery === "boolean" ? value.recovery : undefined,

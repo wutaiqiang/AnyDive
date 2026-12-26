@@ -398,7 +398,7 @@ function captionStream() {
   return replyCaptionStream;
 }
 function collapsedReply(text, options) {
-  if (!mac) return;
+  if (!mac || (!options && replyCaptionStream?.ownsText(text))) return;
   replyCaption ??= new (require("./reply-caption-window").ReplyCaptionWindow)({
     createWindow: (bounds) =>
       windowFor("reply-caption", {
@@ -990,7 +990,12 @@ async function commitModelScreenInk(
       message: tr("Understood · No screen drawing was changed."),
     };
   }
-  if (!applyScreenInk(request, token))
+  if (
+    !applyScreenInk(
+      { ...request, ...(admission.replace && { replace: admission.replace }) },
+      token,
+    )
+  )
     throw Error("Screen annotation could not be displayed.");
   return {
     applied: true,
@@ -1079,7 +1084,15 @@ async function runInkSkill(
         status(tr("Understood · No screen drawing was changed."));
         return;
       }
-      if (!applyScreenInk(result.drawing, job.token))
+      if (
+        !applyScreenInk(
+          {
+            ...result.drawing,
+            ...(admission.replace && { replace: admission.replace }),
+          },
+          job.token,
+        )
+      )
         throw Error("Screen annotation could not be displayed.");
       diagnose("ink", {
         stage: "model",
@@ -1504,6 +1517,12 @@ const groundDeadline =
   Number(process.env.ANYDIVE_GROUND_DEADLINE_MS) > 0
     ? Number(process.env.ANYDIVE_GROUND_DEADLINE_MS)
     : BUDGETS.groundMs;
+const groundHardDeadline = Math.max(
+  groundDeadline,
+  Number(process.env.ANYDIVE_GROUND_HARD_MS) > 0
+    ? Math.min(15000, Number(process.env.ANYDIVE_GROUND_HARD_MS))
+    : BUDGETS.groundHardMs,
+);
 // A repeated click on an unchanged screen sends the exact same crop requests
 // again. Grounding is deterministic for the same image, goal, command context
 // and grid, so reuse the recent answer instead of paying for another fan-out.
@@ -2381,6 +2400,7 @@ function pushReplyStream(partial, token) {
     return false;
   }
   if (!replyStreamGate.admit(token)) return false;
+  captionStream()?.expectSpeech(token);
   if (replyStream && replyStream.token !== token) {
     replyStream.turn.cancel();
     replyStream = null;
@@ -2395,6 +2415,7 @@ function pushReplyStream(partial, token) {
       turn: speechTurn.sayStream(
         config.speechRate ?? 1,
         config.appleSpeech ? config.appleLocale : config.language,
+        (end) => replyCaptionStream?.progress(end, token),
       ),
     };
   }
@@ -2417,6 +2438,7 @@ function finishReplyStream(text, token) {
       }
     })
     .finally(() => {
+      replyCaptionStream?.speechEnded(token);
       if (generation === replyGeneration) replySpeaking = false;
     });
 }
@@ -2427,6 +2449,7 @@ function cancelReplyStream(token) {
   replyStream = null;
   if (!current) return;
   current.turn.cancel();
+  replyCaptionStream?.speechEnded(current.token);
   if (current.generation === replyGeneration) replySpeaking = false;
 }
 // VAD/identity alone cannot distinguish "keep going" from "stop". Recheck
@@ -2464,12 +2487,20 @@ function readReply(text) {
   cancelReplyStream();
   clearCaptionSpeech();
   const generation = ++replyGeneration;
+  const captionToken = {};
+  captionStream()?.cancel();
+  captionStream()?.push(text, captionToken);
+  captionStream()?.expectSpeech(captionToken);
+  captionStream()?.finish(text, captionToken);
   replySpeaking = true;
   void speechTurn
     .say(
       text,
       config.speechRate ?? 1,
       config.appleSpeech ? config.appleLocale : config.language,
+      undefined,
+      undefined,
+      (end) => replyCaptionStream?.progress(end, captionToken),
     )
     .catch((error) => {
       if (error?.name !== "AbortError" && generation === replyGeneration) {
@@ -2478,6 +2509,7 @@ function readReply(text) {
       }
     })
     .finally(() => {
+      replyCaptionStream?.speechEnded(captionToken);
       if (generation === replyGeneration) replySpeaking = false;
     });
 }
@@ -7167,7 +7199,13 @@ function connect(preparedKey) {
                     return cached.result;
                   }
                   const remember = (value) => {
-                    if (!value) return value;
+                    // A timeout/error is not cacheable negative evidence. A
+                    // new turn must be able to obtain fresh votes for this frame.
+                    if (
+                      !value ||
+                      !require("./pilot/grounding").verifiedPoint(value)
+                    )
+                      return value;
                     groundCache.set(cacheKey, {
                       at: performance.now(),
                       result: value,
@@ -7182,7 +7220,7 @@ function connect(preparedKey) {
                       image,
                       crop,
                       ask,
-                      timeoutMs: groundDeadline,
+                      timeoutMs: groundHardDeadline,
                     });
                     return remember(refined ? { ...refined, imageSize } : null);
                   }
@@ -7198,6 +7236,8 @@ function connect(preparedKey) {
                     quorum: groundQuorum,
                     graceMs: groundGrace,
                     deadlineMs: groundDeadline,
+                    emptyGraceMs: groundHardDeadline - groundDeadline,
+                    recoveryMs: groundHardDeadline,
                     crop,
                     ask,
                   });
@@ -8008,6 +8048,14 @@ ipcMain.on("resize", (event, height, settings, mode, callWidth, width) => {
 ipcMain.on("immersive", (event, value) => {
   checkBarSender(event);
   if (typeof value !== "boolean") return;
+  // Record the explicit renderer request even if a settings/race guard vetoes
+  // it, so diagnostics can distinguish a missing click from native rejection.
+  diagnose("ui", {
+    state: "request",
+    stage: "main",
+    immersive: value,
+    visible: bar.isVisible(),
+  });
   const changed = presentation?.setImmersive(value);
   if (changed && !value) {
     // Only an explicit expansion takes keyboard focus. Auto collapse and
@@ -9913,7 +9961,8 @@ else
         cursor: () => screen.getCursorScreenPoint(),
         notify: (value) => {
           ui("immersive", value);
-          if (value && replyCaption?.text) replyCaption.show(replyCaption.text);
+          if (value && replyCaption?.text)
+            replyCaption.show(replyCaption.text, replyCaption.options);
           else if (!value) replyCaption?.hide();
           diagnose("ui", {
             state: value ? "collapsed" : "expanded",

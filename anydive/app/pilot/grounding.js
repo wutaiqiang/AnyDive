@@ -20,31 +20,63 @@ const sameLabel = (a, b) =>
   !b.label ||
   a.label.trim().toLowerCase() === b.label.trim().toLowerCase();
 
-// Geometric quorum may include point-only providers. It is not enough to
-// authorize a corrective click: count only independently returned boxes that
-// identify the same control and contain the proposed interior point.
+// Box evidence is frame-local: callers only fuse lanes from this capture.
+// Two distant points may be inside ONE large logo. Never average across two
+// separate controls with the same label or across a page/container rectangle.
+function controlBox(p) {
+  const b = p?.box;
+  return (
+    !!p?.label &&
+    ["navigation", "action"].includes(p.role) &&
+    p.confidence >= 0.85 &&
+    Array.isArray(b) &&
+    b.length === 4 &&
+    b.every((n) => Number.isFinite(n) && n >= 0 && n <= 1000) &&
+    b[2] > b[0] &&
+    b[3] > b[1] &&
+    b[2] - b[0] <= 500 &&
+    b[3] - b[1] <= 450 &&
+    (b[2] - b[0]) * (b[3] - b[1]) <= 150000 &&
+    p.x >= b[0] &&
+    p.x <= b[2] &&
+    p.y >= b[1] &&
+    p.y <= b[3]
+  );
+}
+function sameControl(a, b) {
+  if (!controlBox(a) || !controlBox(b) || a.role !== b.role || !sameLabel(a, b))
+    return false;
+  const x = Math.max(
+    0,
+    Math.min(a.box[2], b.box[2]) - Math.max(a.box[0], b.box[0]),
+  );
+  const y = Math.max(
+    0,
+    Math.min(a.box[3], b.box[3]) - Math.max(a.box[1], b.box[1]),
+  );
+  const area = (p) => (p.box[2] - p.box[0]) * (p.box[3] - p.box[1]);
+  return x * y >= Math.max(area(a), area(b)) * 0.65;
+}
+function agrees(a, b) {
+  return sameLabel(a, b) && (distance(a, b) <= 40 || sameControl(a, b));
+}
+// Count independently returned boxes, not just nearby points.
 function supportsTarget(point, target) {
   const box = point.box;
   return (
-    !!point.label &&
+    controlBox(point) &&
     !!target.label &&
     sameLabel(point, target) &&
-    ["navigation", "action"].includes(target.role) &&
     point.role === target.role &&
-    point.confidence >= 0.85 &&
-    Array.isArray(box) &&
-    box.length === 4 &&
-    box.every((n) => Number.isFinite(n) && n >= 0 && n <= 1000) &&
-    box[2] > box[0] &&
-    box[3] > box[1] &&
-    box[2] - box[0] <= 300 &&
-    box[3] - box[1] <= 160 &&
     target.x > box[0] &&
     target.x < box[2] &&
     target.y > box[1] &&
     target.y < box[3] &&
-    Math.abs(target.x - (box[0] + box[2]) / 2) <= 12 &&
-    Math.abs(target.y - (box[1] + box[3]) / 2) <= 10
+    (sameControl(point, target) ||
+      (box[2] - box[0] <= 300 &&
+        box[3] - box[1] <= 160 &&
+        Math.abs(target.x - (box[0] + box[2]) / 2) <= 12 &&
+        Math.abs(target.y - (box[1] + box[3]) / 2) <= 10))
   );
 }
 
@@ -309,7 +341,11 @@ function fuse(
     for (const cluster of clusters) {
       if (!cluster.items.every((other) => sameLabel(item, other))) continue;
       const d = distance(cluster, item);
-      if (d <= tolerance && d < bestDistance) {
+      if (
+        (d <= tolerance ||
+          cluster.items.every((other) => sameControl(item, other))) &&
+        d < bestDistance
+      ) {
         best = cluster;
         bestDistance = d;
       }
@@ -349,6 +385,32 @@ function fuse(
     source,
     votes: cluster.votes || 0,
     ...(() => {
+      const evidence = cluster.items.filter(controlBox);
+      if (
+        new Set(evidence.map((p) => p.crop)).size >= 2 &&
+        evidence.every((p) => evidence.every((q) => sameControl(p, q)))
+      ) {
+        const box = [
+          Math.max(...evidence.map((p) => p.box[0])),
+          Math.max(...evidence.map((p) => p.box[1])),
+          Math.min(...evidence.map((p) => p.box[2])),
+          Math.min(...evidence.map((p) => p.box[3])),
+        ];
+        const interior = {
+          ...evidence[0],
+          box,
+          x: Math.round((box[0] + box[2]) / 2),
+          y: Math.round((box[1] + box[3]) / 2),
+        };
+        return {
+          box,
+          x: interior.x,
+          y: interior.y,
+          label: interior.label,
+          role: interior.role,
+          targetVotes: targetVotes(cluster.items, interior),
+        };
+      }
       const target = cluster.items.find(
         (p) =>
           p.box &&
@@ -367,6 +429,7 @@ function fuse(
         box: target.box,
         label: target.label,
         role: target.role,
+        confidence: target.confidence,
         x: Math.round((target.box[0] + target.box[2]) / 2),
         y: Math.round((target.box[1] + target.box[3]) / 2),
       };
@@ -468,7 +531,7 @@ async function groundScreenshot({
   const answered = (list) =>
     list.filter((item) => item && ["point", "none"].includes(item.state))
       .length;
-  const { results } = await runQuorum({
+  const { results, reason } = await runQuorum({
     tasks: regions.map((region, index) => async (combined) => {
       let result;
       try {
@@ -523,7 +586,15 @@ async function groundScreenshot({
     emptyGraceMs,
     // Answer quorum counts only point/none crops; a positive answer lets the
     // remaining slow crops be cancelled at once, while all-none waits graceMs.
-    isQuorum: (list, { minimum }) => answered(list) >= minimum,
+    isQuorum: (list, { minimum }) => {
+      const result = fuse(list.filter(Boolean), fallback, {
+        total: regions.length,
+      });
+      return (
+        answered(list) >= minimum ||
+        (verifiedPoint(result) && result.targetVotes >= 2)
+      );
+    },
     hasWinner: (list) =>
       verifiedPoint(
         fuse(list.filter(Boolean), fallback, { total: regions.length }),
@@ -535,6 +606,9 @@ async function groundScreenshot({
   if (!fused) return null;
   return {
     ...fused,
+    budgetReason: reason,
+    ...(reason === "deadline" &&
+      !verifiedPoint(fused) && { rejection: "grounding-timeout" }),
     crops: crops
       .slice()
       .sort((a, b) => a.crop - b.crop)
@@ -635,17 +709,20 @@ async function groundRefine({
     : limit.signal;
   let raw;
   try {
-    raw = await ask({
-      crop: url.image || url,
-      viewport: url.viewport,
-      reference: image,
-      region,
-      index: 1,
-      total: 1,
-      goal,
-      commands,
-      signal: combined,
-    });
+    raw = await abortable(
+      ask({
+        crop: url.image || url,
+        viewport: url.viewport,
+        reference: image,
+        region,
+        index: 1,
+        total: 1,
+        goal,
+        commands,
+        signal: combined,
+      }),
+      combined,
+    );
   } catch (error) {
     if (signal?.aborted) throw error;
     return {
@@ -671,11 +748,7 @@ async function groundRefine({
     output,
     ...globalTarget(region, point),
   };
-  if (
-    result.box &&
-    result.box[2] - result.box[0] <= 300 &&
-    result.box[3] - result.box[1] <= 160
-  ) {
+  if (controlBox(result)) {
     result.x = Math.round((result.box[0] + result.box[2]) / 2);
     result.y = Math.round((result.box[1] + result.box[3]) / 2);
   }
@@ -719,15 +792,13 @@ async function groundRefine({
     x: result.x,
     y: result.y,
     confidence: result.confidence,
-    ...(result.box &&
-      result.box[2] - result.box[0] <= 300 &&
-      result.box[3] - result.box[1] <= 160 && {
-        box: result.box,
-        label: result.label,
-        role: result.role,
-        x: Math.round((result.box[0] + result.box[2]) / 2),
-        y: Math.round((result.box[1] + result.box[3]) / 2),
-      }),
+    ...(controlBox(result) && {
+      box: result.box,
+      label: result.label,
+      role: result.role,
+      x: Math.round((result.box[0] + result.box[2]) / 2),
+      y: Math.round((result.box[1] + result.box[3]) / 2),
+    }),
     source: "zoom",
     votes: 1,
     targetVotes: supportsTarget(result, result) ? 1 : 0,
@@ -746,8 +817,12 @@ async function groundWithRecovery(options) {
     ? AbortSignal.any([options.signal, recovery.signal])
     : recovery.signal;
   const timeout = Math.min(
-    2500,
-    Math.max(1, Number(options.recoveryMs) || 1400),
+    15000,
+    Math.max(
+      1,
+      Number(options.recoveryMs) ||
+        Number(options.deadlineMs || 800) + Number(options.emptyGraceMs || 250),
+    ),
   );
   const timer = setTimeout(() => recovery.abort(), timeout);
   const zoom = abortable(
@@ -769,11 +844,7 @@ async function groundWithRecovery(options) {
     const refined = await zoom;
     options.signal?.throwIfAborted();
     if (displaced) {
-      if (
-        verifiedPoint(refined) &&
-        distance(grid, refined) <= 40 &&
-        sameLabel(grid, refined)
-      )
+      if (verifiedPoint(refined) && agrees(grid, refined))
         return {
           ...grid,
           votes: grid.votes + 1,
@@ -784,10 +855,7 @@ async function groundWithRecovery(options) {
       // that same location. Never blindly fall back to the planner coordinate.
       const corroborating = verifiedPoint(refined)
         ? grid.crops?.filter(
-            (c) =>
-              c.state === "point" &&
-              distance(c, refined) <= 40 &&
-              sameLabel(c, refined),
+            (c) => c.state === "point" && agrees(c, refined),
           ) || []
         : [];
       if (corroborating.length)
@@ -808,12 +876,8 @@ async function groundWithRecovery(options) {
     }
     if (verifiedPoint(refined)) {
       const corroborating =
-        grid.crops?.filter(
-          (c) =>
-            c.state === "point" &&
-            distance(c, refined) <= 40 &&
-            sameLabel(c, refined),
-        ) || [];
+        grid.crops?.filter((c) => c.state === "point" && agrees(c, refined)) ||
+        [];
       // A lone zoom must not drag the click to another part of the page when
       // the grid had no agreement. High self-reported confidence is not quorum.
       if (distance(refined, options.fallback) > 45 && !corroborating.length)

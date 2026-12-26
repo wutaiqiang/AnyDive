@@ -2716,7 +2716,8 @@ class Pilot {
     // Streamed answers can begin speaking before the reply finishes.
     let speechToken = Object.freeze({ signal: combined });
     let speechStarted = false,
-      speechTried = false;
+      speechTried = false,
+      textFinished = false;
     const speakPartial = (partial) => {
       if (combined.aborted || this.run !== run || navigationEffect) return;
       // Do not announce a result while finish() would require foreground
@@ -2754,6 +2755,7 @@ class Pilot {
     };
     const finishSpeech = (answer) => {
       c.finishText?.(answer, speechToken);
+      textFinished = true;
       if (!speechStarted) return false;
       speechStarted = false;
       c.finishReply?.(answer, speechToken);
@@ -3651,6 +3653,7 @@ class Pilot {
           // but the post-tool answer gets a fresh stream token.
           cancelSpeech();
           speechToken = Object.freeze({ signal: combined });
+          textFinished = false;
           speechTried = speechStarted = false;
           if (preview) {
             r = await preview.response;
@@ -3771,9 +3774,7 @@ class Pilot {
             trace(result?.applied === false ? "rejected" : "executed");
             this.wire.previous = null;
             return await finish(
-              result?.message ||
-                result ||
-                tr("Drawing on screen, one stroke at a time…"),
+              require("../screen-ink-tool").resultMessage(result, tr),
             );
           }
           if (control) {
@@ -4885,7 +4886,7 @@ class Pilot {
         } else c.fail(message, deadline.aborted ? undefined : e);
       }
     } finally {
-      cancelSpeech();
+      if (!textFinished) cancelSpeech();
       signal.removeEventListener("abort", onAbort);
       work.signal.removeEventListener("abort", invalidateWork);
       work.close();

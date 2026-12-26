@@ -210,9 +210,13 @@ class Narrator {
     const engine =
       options.engine !== undefined ? options.engine : this.enginePreference?.();
     const parts = chunks(text.slice(0, 3000));
-    let voice;
-    const prepare = (part) =>
-      prepareSpeech(
+    let voice,
+      captionCursor = 0;
+    const prepare = (part) => {
+      const at = text.indexOf(part, captionCursor);
+      captionCursor = (at < 0 ? captionCursor : at) + part.length;
+      const captionEnd = captionCursor;
+      const pending = prepareSpeech(
         part,
         rate,
         signal,
@@ -221,7 +225,14 @@ class Narrator {
         trace,
         engine,
         !!this.playback.stream,
-      );
+      ).then((audio) => ({
+        ...audio,
+        captionEnd,
+        onProgress: options.onProgress,
+      }));
+      pending.catch(() => {});
+      return pending;
+    };
     try {
       const language = narrationLanguage(text, options.language);
       trace.report("voice-selection", "started", { locale: language });
@@ -239,6 +250,7 @@ class Narrator {
           prepare,
           signal,
           trace,
+          options.onProgress,
         );
         trace.report("narration", "completed");
         return;
@@ -263,7 +275,7 @@ class Narrator {
       if (this.synthesis === controller) this.synthesis = null;
     }
   }
-  playContinuous(first, nextPart, prepare, signal, trace) {
+  playContinuous(first, nextPart, prepare, signal, trace, onProgress) {
     // Open the renderer/AEC connection while the first PCM block is synthesized.
     const initial = first === null ? null : prepare(first);
     const chunks = (async function* () {
@@ -283,7 +295,7 @@ class Narrator {
         } else {
           for await (const chunk of audio.chunks) {
             signal.throwIfAborted();
-            yield chunk;
+            yield { ...chunk, captionEnd: audio.captionEnd };
           }
           following = nextPart().then((part) =>
             part === null ? null : prepare(part),
@@ -292,7 +304,10 @@ class Narrator {
         pending = await following;
       }
     })();
-    return this.playback.stream({ chunks, speechId: trace.id }, signal);
+    return this.playback.stream(
+      { chunks, speechId: trace.id, onProgress },
+      signal,
+    );
   }
   async availableVoices(signal = new AbortController().signal) {
     signal.throwIfAborted();
@@ -456,8 +471,9 @@ class Narrator {
         await waitForText();
       }
     };
-    const prepare = (part, voice) =>
-      prepareSpeech(
+    const prepare = (part, voice) => {
+      const captionEnd = cursor;
+      const pending = prepareSpeech(
         part,
         rate,
         signal,
@@ -466,7 +482,14 @@ class Narrator {
         trace,
         engine,
         !!narrator.playback.stream,
-      );
+      ).then((audio) => ({
+        ...audio,
+        captionEnd,
+        onProgress: options.onProgress,
+      }));
+      pending.catch(() => {});
+      return pending;
+    };
     const loop = (async () => {
       try {
         // Choose the voice from real reply text, once the first chunk exists.
@@ -495,6 +518,7 @@ class Narrator {
             (part) => prepare(part, voice),
             signal,
             trace,
+            options.onProgress,
           );
           trace.report("narration", "completed");
           return;

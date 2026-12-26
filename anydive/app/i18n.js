@@ -464,8 +464,8 @@ const simplifiedChinese = {
     "未能聚焦目标应用，没有发送滚动。",
   "Scroll sent at the pointer · Turn on Live screen to verify the page.":
     "已在鼠标处发送滚动；开启实时看屏可定位并核实。",
-  "Collapse AnyDive to orb · Click to minimize, drag to move":
-    "收起为悬浮球 · 点击收起，拖动移动",
+  "Minimize to AnyDive orb · Click the orb to expand":
+    "最小化为 AnyDive 悬浮球 · 点击悬浮球展开",
   "Paused · Scroll was sent, but page movement is not verified.":
     "尚未确认页面滑动，已暂停。",
   "Paused · No action was executed. Please clarify the target or retry.":

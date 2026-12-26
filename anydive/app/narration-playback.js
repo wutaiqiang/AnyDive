@@ -14,7 +14,7 @@ class NarrationPlayback {
       performance.now() < this.quietUntil
     );
   }
-  play({ samples, sampleRate, speechId }, signal) {
+  play({ samples, sampleRate, speechId, captionEnd, onProgress }, signal) {
     signal.throwIfAborted();
     if (
       !(samples instanceof Float32Array) ||
@@ -85,6 +85,7 @@ class NarrationPlayback {
         report,
         started: false,
         echoControlled: false,
+        onPlaying: () => onProgress?.(captionEnd),
       };
       signal.addEventListener("abort", abort, { once: true });
       try {
@@ -96,7 +97,7 @@ class NarrationPlayback {
   }
   // A whole reply owns one playback generation. Four 100 ms blocks may be
   // outstanding; renderer consumption grants credits, never arbitrary ACKs.
-  playStream({ chunks, speechId }, signal) {
+  playStream({ chunks, speechId, onProgress }, signal) {
     signal.throwIfAborted();
     if (!chunks?.[Symbol.asyncIterator])
       return Promise.reject(Error("Invalid speech stream."));
@@ -125,6 +126,8 @@ class NarrationPlayback {
         sequence = 0,
         consumed = 0;
       let wake;
+      const captions = new Map();
+      let lastCaption = 0;
       const cancelled = Promise.withResolvers();
       cancelled.promise.catch(() => {});
       const touch = () => {
@@ -186,6 +189,12 @@ class NarrationPlayback {
           )
             return false;
           consumed = value.chunk;
+          const end = captions.get(consumed);
+          captions.delete(consumed);
+          if (Number.isSafeInteger(end) && end > lastCaption) {
+            lastCaption = end;
+            onProgress?.(end);
+          }
         } else if (value.state === "ended") {
           if (!ended || consumed !== sequence) return false;
           finish();
@@ -238,9 +247,12 @@ class NarrationPlayback {
               while (sequence - consumed >= 4) await wait();
               signal.throwIfAborted();
               if (this.pending?.id !== id) return;
+              const chunk = ++sequence;
+              if (Number.isSafeInteger(item.value.captionEnd))
+                captions.set(chunk, item.value.captionEnd);
               this.send({
                 id,
-                chunk: ++sequence,
+                chunk,
                 samples: samples.slice(offset, offset + size),
                 sampleRate,
               });
@@ -268,10 +280,12 @@ class NarrationPlayback {
     const accepted = this.pending.receive?.(value);
     if (accepted !== undefined && accepted !== null) return accepted;
     if (value.state === "playing") {
-      if (!this.pending.started)
+      if (!this.pending.started) {
+        this.pending.onPlaying?.();
         this.pending.report("playing", {
           echoControlled: value.echoControlled === true,
         });
+      }
       this.pending.started = true;
       this.pending.echoControlled = value.echoControlled === true;
       if (this.pending.echoControlled) this.quietUntil = 0;

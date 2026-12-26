@@ -26,6 +26,7 @@ class ScreenInkWindow {
     this.groupSequence = 0;
     this.strokes = [];
     this.expiries = new Map();
+    this.pieceMetadata = new Map();
   }
   refreshCaptureProtection() {
     if (this.window && !this.window.isDestroyed())
@@ -41,9 +42,11 @@ class ScreenInkWindow {
     const pieces = new Map();
     for (const s of this.displayKey === key ? this.strokes : []) {
       if (this.expiries.get(s.group)?.fading) continue;
-      const id = `${s.group}:${s.artKind || s.shape}`;
+      const id = s.pieceId || `${s.group}:${s.artKind || s.shape}`;
       if (!pieces.has(id))
         pieces.set(id, {
+          id,
+          ...(this.pieceMetadata.get(id) || {}),
           kind: s.artKind || s.shape,
           complete: s.group !== this.pendingGroup,
         });
@@ -105,21 +108,47 @@ class ScreenInkWindow {
       display.scaleFactor,
     ]);
     const bounds = { ...display.bounds };
+    const replacement = request.replace;
+    if (
+      replacement &&
+      (replacement.revision !== this.revision ||
+        this.displayKey !== key ||
+        request.action !== "art" ||
+        request.kind !== "letters" ||
+        !this.snapshot().pieces.some(
+          (p) => p.id === replacement.id && p.kind === "letters",
+        ))
+    )
+      throw Error(
+        "The lettering changed. Please request the correction again.",
+      );
     let base = this.displayKey === key ? this.strokes : [];
     const interrupted = !!this.pendingGroup;
     // A new request supersedes the unfinished drawing as ONE transaction.
     // Previously finished drawings remain. Never fast-forward old strokes.
     if (this.pendingGroup)
       base = base.filter((s) => s.group !== this.pendingGroup);
+    if (replacement) base = base.filter((s) => s.pieceId !== replacement.id);
     let additions = [],
       group = this.groupSequence + 1;
+    const metadata = new Map();
+    const markPiece = (strokes, item, index = 0) => {
+      const pieceId = `${group}:${index}`;
+      metadata.set(pieceId, {
+        ...(item.kind === "letters" && { text: item.text }),
+      });
+      return strokes.map((s) => ({ ...s, pieceId }));
+    };
     if (request.action === "undo") {
       if (!interrupted)
         base = base.filter((s) => s.group !== base.at(-1)?.group);
     } else if (request.action === "draw") {
       additions = [stroke(request, this.sequence + 1, bounds)];
     } else if (request.action === "art") {
-      additions = this.artStrokes(request, bounds, base, safeArea(display));
+      additions = markPiece(
+        this.artStrokes(request, bounds, base, safeArea(display)),
+        request,
+      );
     } else if (request.action === "batch") {
       if (
         !Array.isArray(request.requests) ||
@@ -153,7 +182,7 @@ class ScreenInkWindow {
                   reserveCaption,
                 )
               : [stroke(item, this.sequence + additions.length + 1, bounds)];
-        additions.push(...strokes);
+        additions.push(...markPiece(strokes, item, index));
       }
     } else {
       if (
@@ -171,6 +200,7 @@ class ScreenInkWindow {
       width: s?.width,
       durationMs: s?.durationMs,
       ...(s?.artKind && { artKind: s.artKind }),
+      ...(s?.pieceId && { pieceId: s.pieceId }),
       ...(s?.effect && { effect: s.effect }),
       ...(s?.shape === "path" ? { path: s.path } : { points: s?.points }),
       id: this.sequence + i + 1,
@@ -198,6 +228,7 @@ class ScreenInkWindow {
       ...(s.path && { path: s.path.map((c) => [...c]) }),
       ...(s.points && { points: [...s.points] }),
     }));
+    for (const [id, value] of metadata) this.pieceMetadata.set(id, value);
     this.pendingGroup = additions.length ? group : null;
     const requests = request.action === "batch" ? request.requests : [request];
     this.relatedGroups = requests.some(
@@ -412,6 +443,9 @@ class ScreenInkWindow {
     });
   }
   syncExpiries() {
+    const livePieces = new Set(this.strokes.map((s) => s.pieceId));
+    for (const id of this.pieceMetadata.keys())
+      if (!livePieces.has(id)) this.pieceMetadata.delete(id);
     const groups = new Set(this.strokes.map((s) => s.group));
     for (const [group, e] of this.expiries)
       if (!groups.has(group)) {

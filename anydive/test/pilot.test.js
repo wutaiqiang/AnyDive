@@ -6633,3 +6633,92 @@ test("semantic review cannot grant authority to guests, assist-off calls, or rev
     assert.deepEqual(f.errors, []);
   }
 });
+
+test("text-only ink passes latest intent to admission and unwraps structured results for memory/UI/TTS", async () => {
+  for (const applied of [true, false]) {
+    const text = "嗯在屏幕上写一个新年快乐";
+    const f = setup([
+      {
+        status: "completed",
+        output: [
+          {
+            type: "function_call",
+            name: "screen_ink",
+            call_id: "ink",
+            arguments: JSON.stringify({
+              requests: [
+                { action: "letters", kind: "letters", text: "新年快乐" },
+              ],
+            }),
+          },
+        ],
+      },
+    ]);
+    f.pilot.env.visualEnabled = () => false;
+    f.pilot.env.screenInkToken = () => ({ id: "fixture-owner-intent" });
+    f.pilot.env.screenInk = async (request, signal, token, latest) => {
+      assert.equal(latest, text);
+      assert.equal(request.action, "art");
+      assert.equal(request.text, "新年快乐");
+      assert(!signal.aborted);
+      assert(token);
+      return {
+        applied,
+        message: applied ? "正在逐笔书写。" : "没有修改屏幕。",
+      };
+    };
+    await f.pilot.ask(text);
+    assert.deepEqual(f.errors, []);
+    assert.deepEqual(f.messages, [
+      applied ? "正在逐笔书写。" : "没有修改屏幕。",
+    ]);
+    assert.doesNotMatch(
+      JSON.stringify(f.pilot.memory.turns),
+      /\[object Object\]/,
+    );
+    assert.equal(f.frames(), 0);
+    f.pilot.close();
+  }
+});
+
+test("resident text completion leaves the caption lease alive until cancellation, not producer finally cleanup", async () => {
+  const { ReplyCaptionStream } = require("../app/reply-caption-stream");
+  const f = setup([
+    {
+      status: "completed",
+      output: [{ type: "message", content: [{ text: "第一句。第二句。" }] }],
+    },
+  ]);
+  f.pilot.env.visualEnabled = () => false;
+  const output = [];
+  const captions = new ReplyCaptionStream({
+    show: (text, v) => output.push({ text, ...v }),
+    clear: () => output.push("clear"),
+  });
+  let replyToken;
+  f.pilot.c.streamText = (text, token) => {
+    replyToken = token;
+    captions.push(text, token);
+  };
+  f.pilot.c.finishText = (text, token) => captions.finish(text, token);
+  f.pilot.c.cancelText = (token) => captions.cancel(token);
+  f.pilot.c.streamReply = (_text, token) => {
+    captions.expectSpeech(token);
+    return true;
+  };
+  f.pilot.c.finishReply = () => {};
+  const send = f.pilot.wire.send;
+  f.pilot.wire.send = async (...args) => {
+    args[7].text("第一句。第二句。");
+    return send(...args);
+  };
+  await f.pilot.ask("你好");
+  assert.deepEqual(f.errors, []);
+  assert.equal(output.at(-1).mode, "speech");
+  assert.equal(output.at(-1).complete, true);
+  assert.equal(captions.progress(4, replyToken), true);
+  assert.equal(output.at(-1).progressEnd, 4);
+  captions.cancel();
+  assert.equal(output.at(-1), "clear");
+  f.pilot.close();
+});

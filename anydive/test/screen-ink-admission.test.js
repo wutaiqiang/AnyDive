@@ -126,3 +126,29 @@ test("unfinished writing cannot reuse a tree; semantic corrections can ask once 
   );
   assert.equal(correction.requested, true);
 });
+
+test("correction admission binds one live lettering piece and revision; unknown or ambiguous targets cannot erase", async () => {
+  const { review } = require("../app/screen-ink-admission");
+  const state = {
+    revision: 4,
+    pieces: [
+      { id: "1:0", kind: "tree" },
+      { id: "1:1", kind: "letters", text: "any dad" },
+    ],
+  };
+  for (const target of ["1:1", "1:0", "expired", 1]) {
+    const result = await review(
+      route,
+      "而是any die就是ANYDIVE对就是你现在识别的这个",
+      { action: "art", kind: "letters", text: "ANYDIVE" },
+      state,
+      {
+        request: async () =>
+          response(JSON.stringify({ requested: true, replaceTarget: target })),
+      },
+    );
+    assert.equal(result.requested, target === "1:1");
+    if (result.requested)
+      assert.deepEqual(result.replace, { id: "1:1", revision: 4 });
+  }
+});

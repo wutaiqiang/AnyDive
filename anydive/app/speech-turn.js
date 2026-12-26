@@ -59,26 +59,31 @@ class SpeechTurn {
   get protected() {
     return this.speaking || this.clock.now() < this.until;
   }
-  async say(text, rate, language, voice, engine) {
+  async say(text, rate, language, voice, engine, onProgress) {
     this.stop();
     if (!text?.trim()) return;
     const run = (this.current = {});
     this.reply = normalized(text);
     this.changed(true);
     try {
-      await this.narrator.say(text, rate, { language, voice, engine });
+      await this.narrator.say(text, rate, {
+        language,
+        voice,
+        engine,
+        onProgress,
+      });
     } finally {
       if (this.current === run) this.end();
     }
   }
   // Streamed replies update the echo reference as text arrives, so the user
   // can still interrupt verbally before the model has finished answering.
-  sayStream(rate, language) {
+  sayStream(rate, language, onProgress) {
     this.stop();
     const run = (this.current = {});
     this.reply = "";
     this.changed(true);
-    const stream = this.narrator.sayStream(rate, { language });
+    const stream = this.narrator.sayStream(rate, { language, onProgress });
     let finished = false;
     const finish = () => {
       if (finished) return;

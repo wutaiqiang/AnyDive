@@ -225,9 +225,10 @@ class ChatCompletions {
           );
           if (!turn.signal.aborted)
             this.done(
-              result?.message ||
-                result ||
-                "Drawing on screen, one stroke at a time…",
+              require("./screen-ink-tool").resultMessage(
+                result,
+                this.translate,
+              ),
             );
           return;
         }

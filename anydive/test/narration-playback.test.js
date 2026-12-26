@@ -87,3 +87,41 @@ test("duck survives chunk boundaries and is bound to the current playback ID", a
   p.receive({ id: 2, state: "ended" });
   await play;
 });
+
+test("caption progress follows authenticated PCM consumption, not synthesis or stale renderer ACKs", async () => {
+  const sent = [],
+    progress = [];
+  const playback = new NarrationPlayback((v) => sent.push(v));
+  const ctrl = new AbortController();
+  const task = playback.playStream(
+    {
+      chunks: (async function* () {
+        yield {
+          samples: new Float32Array(2400),
+          sampleRate: 24000,
+          captionEnd: 16,
+        };
+        yield {
+          samples: new Float32Array(2400),
+          sampleRate: 24000,
+          captionEnd: 32,
+        };
+      })(),
+      onProgress: (end) => progress.push(end),
+    },
+    ctrl.signal,
+  );
+  playback.receive({ id: 1, state: "ready" });
+  await new Promise(setImmediate);
+  assert.deepEqual(progress, []);
+  assert.equal(playback.receive({ id: 0, state: "consumed", chunk: 1 }), false);
+  assert.equal(playback.receive({ id: 1, state: "consumed", chunk: 2 }), false);
+  assert.equal(playback.receive({ id: 1, state: "consumed", chunk: 1 }), true);
+  assert.deepEqual(progress, [16]);
+  assert.equal(playback.receive({ id: 1, state: "consumed", chunk: 1 }), false);
+  playback.receive({ id: 1, state: "consumed", chunk: 2 });
+  assert.deepEqual(progress, [16, 32]);
+  playback.receive({ id: 1, state: "ended" });
+  await task;
+  assert.equal(playback.receive({ id: 1, state: "consumed", chunk: 3 }), false);
+});
