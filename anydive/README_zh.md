@@ -151,9 +151,9 @@ npm run demo -- "scroll up by 4 notches"
 
 桌面端入口为[主进程](app/main.js)。macOS 和 Windows 的 OpenAI 官方视觉连接以及 Windows 兼容网关使用 [Pilot 视觉执行器](app/pilot/execute.js)。Windows 兼容网关优先使用结构化工具调用，收到完整回复后校验指令，并在每次看屏后重新规划。其他模式使用[动作预检](app/freefall/plan.js)。预览只产生描述和标注。非纯视觉模式继续使用[目标核验](app/controls/guard.js)。后台画面筛选只用于 Gemini Live 及其 OpenRouter 通路，工具结果仍使用新画面。
 
-产品原则、Harness 总线、九条硬需求和待评审问题见 [AnyDive AUA 架构与交互总纲](docs/aua-architecture-principles_zh.md)；逐项需求的实现方式、验证和遗留项见 [需求与实现交付清单](docs/requirements-implementation-status_zh.md)。
+产品原则、Harness 总线、九条硬需求和待评审问题见 [AnyDive AUA 架构与交互总纲](docs/aua-architecture-principles_zh.md)；逐项需求的实现方式、验证和遗留项见 [需求与实现历史记录](docs/requirements-implementation-status_zh.md)。当前逐条核对入口为 [原子需求台账](docs/requirements-ledger_zh.md)：代码路径、部分实现、明确缺口与真机待验分开，不以测试数代替验收。
 
-多路常驻管线、dpsk 分工和 12 组需求的实现机制见 [多流实施设计](docs/aua-multistream-implementation-plan_zh.md)；当前已接入的请求调度、摄像头感知/发言分离和未完成项见 [第一阶段交付边界](docs/multistream-phase1_zh.md)。
+多路常驻管线、dpsk 分工和 12 组需求的实现机制见 [多流实施设计](docs/aua-multistream-implementation-plan_zh.md)；早期增量另存于 [历史实现边界](docs/multistream-phase1_zh.md)，不是当前整体交付状态。
 
 - [多流运行时持续执行记录](docs/multistream-runtime-progress_zh.md)：具体实现、测试结果和仍未完成项。
 

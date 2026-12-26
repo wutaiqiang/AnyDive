@@ -1,0 +1,1819 @@
+{
+  "schemaVersion": 1,
+  "reviewedAt": "2026-12-26",
+  "baseline": "ad9b7d8 + 本台账所在提交",
+  "scope": "按用户累计反馈和十二组设计拆出的去重检查项；数量取决于拆分粒度，不是完成率或全部自然语言意图覆盖证明。",
+  "groups": [
+    {
+      "id": "SRC",
+      "title": "多源输入、持续感知与总线"
+    },
+    {
+      "id": "GOAL",
+      "title": "Goal、记忆与恢复"
+    },
+    {
+      "id": "ASR",
+      "title": "ASR、停顿与本地引擎"
+    },
+    {
+      "id": "ID",
+      "title": "主人、来宾与授权"
+    },
+    {
+      "id": "TTS",
+      "title": "TTS、表达与打断"
+    },
+    {
+      "id": "ACT",
+      "title": "点击、焦点、多屏与提交"
+    },
+    {
+      "id": "CALL",
+      "title": "通话、翻译与视觉互动"
+    },
+    {
+      "id": "INK",
+      "title": "桌面画画、文字与定位"
+    },
+    {
+      "id": "GAME",
+      "title": "手势、游戏与动作映射"
+    },
+    {
+      "id": "APP",
+      "title": "常用软件、浏览器与 handoff"
+    },
+    {
+      "id": "UI",
+      "title": "界面、沉浸与可操作性"
+    },
+    {
+      "id": "OPS",
+      "title": "录制、诊断、凭证与验收"
+    }
+  ],
+  "requirements": [
+    {
+      "id": "SRC-01",
+      "group": "SRC",
+      "title": "麦克风与系统音分源处理",
+      "status": "path",
+      "code": ["app/audio-gate.js", "app/system-speech.js"],
+      "tests": ["test/audio-gate.test.js", "test/system-speech.test.js"],
+      "acceptance": "外放含控制词时只主人有效指令能提交",
+      "gap": "Mac 设备路由及真实回声误判待测",
+      "native": "pending"
+    },
+    {
+      "id": "SRC-02",
+      "group": "SRC",
+      "title": "摄像头预览与桌面输入并行",
+      "status": "path",
+      "code": ["app/visual-lanes.js", "app/pilot/camera-capture.js"],
+      "tests": ["test/visual-lanes.test.js", "test/camera-capture.test.js"],
+      "acceptance": "关相机后桌面及文字仍能工作",
+      "gap": "Mac 相机掉线与双画面压力待测",
+      "native": "pending"
+    },
+    {
+      "id": "SRC-03",
+      "group": "SRC",
+      "title": "关闭 ASR 不关闭文字、图像和 Goal",
+      "status": "path",
+      "code": ["app/main.js"],
+      "tests": [
+        "test/voice-interruption.test.js",
+        "test/typed-command.test.js"
+      ],
+      "acceptance": "ASR 关后文字仍能提问、绘画与操作",
+      "gap": "原生权限迟到与实际设备释放待测",
+      "native": "pending"
+    },
+    {
+      "id": "SRC-04",
+      "group": "SRC",
+      "title": "关闭 TTS 保留其他输入输出",
+      "status": "path",
+      "code": ["app/main.js", "app/reply-stream-gate.js"],
+      "tests": [
+        "test/voice-interruption.test.js",
+        "test/reply-stream-gate.test.js"
+      ],
+      "acceptance": "静音后文字回复和动作继续，下一轮可重新朗读",
+      "gap": "Mac 合成与播放清理待测",
+      "native": "pending"
+    },
+    {
+      "id": "SRC-05",
+      "group": "SRC",
+      "title": "持续画面触发，不要求每轮说话",
+      "status": "path",
+      "code": ["app/scene-watch.js", "app/rps-judge.js"],
+      "tests": ["test/scene-watch.test.js", "test/rps-judge.test.js"],
+      "acceptance": "授权裁判后无语音连续两轮均可识别",
+      "gap": "真实 VLM 延迟与识别质量待测",
+      "native": "pending"
+    },
+    {
+      "id": "SRC-06",
+      "group": "SRC",
+      "title": "观察只保留一个在途和一个最新待处理帧",
+      "status": "path",
+      "code": ["app/scene-watch.js"],
+      "tests": ["test/scene-watch.test.js"],
+      "acceptance": "慢请求期间百帧只留下最新帧；结束后自行接续",
+      "gap": "本提交补齐；不是逐帧上传或不间断 HTTP",
+      "native": "pending"
+    },
+    {
+      "id": "SRC-07",
+      "group": "SRC",
+      "title": "同一画面不重复发言，新回合相同拳型可再触发",
+      "status": "path",
+      "code": ["app/scene-watch.js", "app/rps-judge.js"],
+      "tests": ["test/scene-watch.test.js"],
+      "acceptance": "保持同一姿势不复读，中立重置后可再次裁判",
+      "gap": "真人中立阶段与快速回合待测",
+      "native": "pending"
+    },
+    {
+      "id": "SRC-08",
+      "group": "SRC",
+      "title": "同屏捕获复用且不把缓存当新证据",
+      "status": "path",
+      "code": ["app/harness/capture-broker.js", "app/harness/screen-digest.js"],
+      "tests": [
+        "test/harness-capture-broker.test.js",
+        "test/harness-screen-digest.test.js"
+      ],
+      "acceptance": "多消费者复用真实时间戳，前台取得新画面",
+      "gap": "legacy 专用捕获路径未全部迁入",
+      "native": "pending"
+    },
+    {
+      "id": "SRC-09",
+      "group": "SRC",
+      "title": "模型后台请求让路，前台保留容量",
+      "status": "path",
+      "code": ["app/harness/scheduler.js", "app/model-request.js"],
+      "tests": [
+        "test/harness-scheduler.test.js",
+        "test/model-scheduler.test.js"
+      ],
+      "acceptance": "前台到来时背景释放名额，迟到结果丢弃",
+      "gap": "不能保证服务端取消计算或计费",
+      "native": "pending"
+    },
+    {
+      "id": "SRC-10",
+      "group": "SRC",
+      "title": "P0 停止不等待模型",
+      "status": "path",
+      "code": ["app/harness/input-arbiter.js", "app/pilot/execute.js"],
+      "tests": ["test/input-arbiter.test.js", "test/pilot.test.js"],
+      "acceptance": "请求悬挂时仍同步撤权并释放已按键",
+      "gap": "原生释放失败需人工恢复，不是假装成功",
+      "native": "pending"
+    },
+    {
+      "id": "SRC-11",
+      "group": "SRC",
+      "title": "来源单独关闭只撤销依赖它的工作",
+      "status": "path",
+      "code": ["app/harness/work-context.js", "app/main.js"],
+      "tests": ["test/harness-work.test.js", "test/voice-interruption.test.js"],
+      "acceptance": "关闭 camera 不取消独立 screen planner",
+      "gap": "所有 legacy 路径仍需审计",
+      "native": "pending"
+    },
+    {
+      "id": "SRC-12",
+      "group": "SRC",
+      "title": "全局设备、CPU、系统输出资源统一调度",
+      "status": "partial",
+      "code": [
+        "app/harness/scheduler.js",
+        "app/harness/capture-broker.js",
+        "app/harness/input-arbiter.js"
+      ],
+      "tests": ["test/harness-scheduler.test.js", "test/input-arbiter.test.js"],
+      "acceptance": "混合录制、语音、跟踪无无限排队或饿死",
+      "gap": "目前 HTTP、截图、原生输入分资源管理，未统一覆盖全部设备",
+      "native": "pending"
+    },
+    {
+      "id": "SRC-13",
+      "group": "SRC",
+      "title": "用户下指令前理解屏幕并预热连接/前缀",
+      "status": "path",
+      "code": [
+        "app/harness/screen-semantic.js",
+        "app/harness/screen-digest.js",
+        "app/pilot/session.js"
+      ],
+      "tests": [
+        "test/harness-screen-semantic.test.js",
+        "test/harness-screen-digest.test.js",
+        "test/pilot.test.js"
+      ],
+      "acceptance": "看屏开启才观察；App/屏幕变化撤销旧 warm，正式动作仍取新帧",
+      "gap": "预热预算和取消有回归，真实缓存命中率/首响应提速待测",
+      "native": "pending"
+    },
+    {
+      "id": "GOAL-01",
+      "group": "GOAL",
+      "title": "新指令默认替换而非每句话建立任务",
+      "status": "path",
+      "code": ["app/pilot/turn-policy.js", "app/harness/bus.js"],
+      "tests": ["test/turn-policy.test.js", "test/harness-bus.test.js"],
+      "acceptance": "新任务替换，附和不生成电脑任务",
+      "gap": "复杂中文换题边界仍需场景验证",
+      "native": "pending"
+    },
+    {
+      "id": "GOAL-02",
+      "group": "GOAL",
+      "title": "修正、合并与显式继续",
+      "status": "path",
+      "code": ["app/pilot/session.js", "app/pilot/text-session.js"],
+      "tests": ["test/pilot.test.js", "test/turn-policy.test.js"],
+      "acceptance": "第二个覆盖第一个；继续不重放旧动作队列",
+      "gap": "语义歧义不能仅凭固定规则完全解决",
+      "native": "pending"
+    },
+    {
+      "id": "GOAL-03",
+      "group": "GOAL",
+      "title": "插问与任务入栈、出栈",
+      "status": "path",
+      "code": ["app/harness/bus.js", "app/pilot/session.js"],
+      "tests": ["test/harness-bus.test.js", "test/pilot.test.js"],
+      "acceptance": "子任务结束恢复父 Goal 为暂停而非自动执行",
+      "gap": "实际多次插问与嵌套使用待测",
+      "native": "pending"
+    },
+    {
+      "id": "GOAL-04",
+      "group": "GOAL",
+      "title": "问题绑定 ID，迟到答案不能回答新问题",
+      "status": "path",
+      "code": ["app/questions.js", "app/harness/bus.js"],
+      "tests": ["test/questions.test.js", "test/harness-bus.test.js"],
+      "acceptance": "旧问题关闭不误删新问题",
+      "gap": "真实语音短答案的语义关联待测",
+      "native": "pending"
+    },
+    {
+      "id": "GOAL-05",
+      "group": "GOAL",
+      "title": "文字与语音遵守相同 Goal 边界",
+      "status": "path",
+      "code": ["app/pilot/text-session.js", "app/pilot/turn-policy.js"],
+      "tests": ["test/typed-command.test.js", "test/pilot.test.js"],
+      "acceptance": "文字可暂停、继续、入栈和回答，不依赖 ASR",
+      "gap": "混合输入乱序的 Mac 端到端待测",
+      "native": "pending"
+    },
+    {
+      "id": "GOAL-06",
+      "group": "GOAL",
+      "title": "Harness 是 Goal 唯一权威读写来源",
+      "status": "path",
+      "code": ["app/harness/goal-view.js", "app/harness/bus.js"],
+      "tests": ["test/goal-view.test.js", "test/pilot.test.js"],
+      "acceptance": "UI/缓存只能投影，不能恢复旧控制权",
+      "gap": "TaskMemory/WorkingMemory 仍是分别存放的证据缓存",
+      "native": "pending"
+    },
+    {
+      "id": "GOAL-07",
+      "group": "GOAL",
+      "title": "桌面、通话与来宾 scope 隔离",
+      "status": "path",
+      "code": ["app/harness/work-context.js", "app/pilot/session.js"],
+      "tests": ["test/harness-work.test.js", "test/pilot.test.js"],
+      "acceptance": "一个 scope 改口不误杀无关 planner",
+      "gap": "更多来源组合仍须真机测",
+      "native": "pending"
+    },
+    {
+      "id": "GOAL-08",
+      "group": "GOAL",
+      "title": "摘要并行压缩而非阻塞前台",
+      "status": "path",
+      "code": ["app/pilot/conversation.js"],
+      "tests": ["test/conversation.test.js"],
+      "acceptance": "摘要悬挂时新请求继续，旧摘要迟到不回写",
+      "gap": "压缩质量和长会话 token 实测待补",
+      "native": "pending"
+    },
+    {
+      "id": "GOAL-09",
+      "group": "GOAL",
+      "title": "记忆保留真实说话人和 Goal 来源",
+      "status": "path",
+      "code": ["app/pilot/memory-source.js", "app/pilot/memory.js"],
+      "tests": ["test/memory-source.test.js", "test/voice-memory.test.js"],
+      "acceptance": "同名来宾不混淆，模型摘要不能提升权限",
+      "gap": "跨长期会话的检索质量未量化",
+      "native": "pending"
+    },
+    {
+      "id": "GOAL-10",
+      "group": "GOAL",
+      "title": "Goal 完成须检查问题、阻碍和未知副作用",
+      "status": "partial",
+      "code": ["app/harness/bus.js", "app/harness/effect-ledger.js"],
+      "tests": ["test/harness-bus.test.js", "test/task-state.test.js"],
+      "acceptance": "未知 effect 不可标完成，驱动返回非应用成功",
+      "gap": "普通 dispatched 的应用级成功未全部接入可信核验",
+      "native": "pending"
+    },
+    {
+      "id": "GOAL-11",
+      "group": "GOAL",
+      "title": "误操作记账，未知发送不自动重放",
+      "status": "path",
+      "code": ["app/harness/effect-ledger.js", "app/pilot/execute.js"],
+      "tests": ["test/pilot.test.js", "test/harness-work.test.js"],
+      "acceptance": "未知消息发送跨 Goal 替换仍禁止直接重试",
+      "gap": "fingerprint 尚不能识别所有语义等价副作用",
+      "native": "pending"
+    },
+    {
+      "id": "GOAL-12",
+      "group": "GOAL",
+      "title": "主人核对后重新观察与规划",
+      "status": "path",
+      "code": ["app/pilot/session.js", "app/harness/effect-ledger.js"],
+      "tests": ["test/pilot.test.js"],
+      "acceptance": "核对带具体回执 ID，不继续存下来的旧队列",
+      "gap": "真实 App 的核对 UI 与权限待测",
+      "native": "pending"
+    },
+    {
+      "id": "GOAL-13",
+      "group": "GOAL",
+      "title": "通用自动补偿、撤回与回滚",
+      "status": "missing",
+      "code": ["app/harness/effect-ledger.js", "app/pilot/recovery.js"],
+      "tests": [],
+      "acceptance": "误操作后按 App 能力核实并执行明确补偿",
+      "gap": "目前仅有账本、核对及重放屏障；不能盲目 Undo",
+      "native": "pending"
+    },
+    {
+      "id": "ASR-01",
+      "group": "ASR",
+      "title": "partial 持续输入与候选预选",
+      "status": "path",
+      "code": ["app/partial-speech.js", "app/main.js"],
+      "tests": [
+        "test/early-transcription.test.js",
+        "test/voice-interruption.test.js"
+      ],
+      "acceptance": "partial 可预热/预选但不提交不可逆动作",
+      "gap": "实际中文 partial 提前量未测",
+      "native": "pending"
+    },
+    {
+      "id": "ASR-02",
+      "group": "ASR",
+      "title": "句首短缓冲不漏第一个字",
+      "status": "path",
+      "code": ["app/audio.js", "app/native-dictation.js"],
+      "tests": ["test/native-dictation.test.js", "test/dictation.test.js"],
+      "acceptance": "轻声和短命令首音保留",
+      "gap": "不同麦克风与噪声的识别率待测",
+      "native": "pending"
+    },
+    {
+      "id": "ASR-03",
+      "group": "ASR",
+      "title": "自然停顿不抢话、等待有上限",
+      "status": "path",
+      "code": ["app/turn-endpoint.js", "app/speech-turn.js"],
+      "tests": ["test/turn-endpoint.test.js", "test/speech-turn.test.js"],
+      "acceptance": "然后我们停顿后续说不提前回复，短停令及时响应",
+      "gap": "真人间隙 p50/p95 未测",
+      "native": "pending"
+    },
+    {
+      "id": "ASR-04",
+      "group": "ASR",
+      "title": "中英混合识别与语言选择",
+      "status": "partial",
+      "code": [
+        "app/native-dictation.js",
+        "app/languages.js",
+        "app/local-speech.js"
+      ],
+      "tests": [
+        "test/native-dictation.test.js",
+        "test/languages.test.js",
+        "test/local-speech.test.js"
+      ],
+      "acceptance": "中英人名和命令不被强制转成中文近音",
+      "gap": "依赖引擎实际语言支持，识别质量未验收",
+      "native": "pending"
+    },
+    {
+      "id": "ASR-05",
+      "group": "ASR",
+      "title": "App、联系人及页面短词表",
+      "status": "path",
+      "code": ["app/asr-context.js"],
+      "tests": ["test/asr-context.test.js"],
+      "acceptance": "有界词表更新，不把全部页面塞给识别器",
+      "gap": "真实同名联系人识别待测",
+      "native": "pending"
+    },
+    {
+      "id": "ASR-06",
+      "group": "ASR",
+      "title": "同音字、拼音和姓名澄清",
+      "status": "path",
+      "code": ["app/asr-phonetics.js", "app/lettering-request.js"],
+      "tests": ["test/asr-phonetics.test.js", "test/name-art.test.js"],
+      "acceptance": "不确定人名询问，不静默改字发送",
+      "gap": "中文姓名覆盖与实际发音待测",
+      "native": "pending"
+    },
+    {
+      "id": "ASR-07",
+      "group": "ASR",
+      "title": "外放时继续听主人而非关闭 ASR",
+      "status": "partial",
+      "code": [
+        "app/audio-gate.js",
+        "app/speaker-gate.js",
+        "app/system-speech.js"
+      ],
+      "tests": [
+        "test/audio-gate.test.js",
+        "test/speaker-gate.test.js",
+        "test/voice-interruption.test.js"
+      ],
+      "acceptance": "视频外放仍可插入主人短命令，外放不能控制电脑",
+      "gap": "旧日志存在系统音读取失败；新版 Mac 检出率待测",
+      "native": "pending"
+    },
+    {
+      "id": "ASR-08",
+      "group": "ASR",
+      "title": "开源离线语音可由用户选择安装",
+      "status": "path",
+      "code": [
+        "app/local-speech.js",
+        "app/local-speech-worker.py",
+        "scripts/install-local-speech.py"
+      ],
+      "tests": [
+        "test/local-speech-install.test.js",
+        "test/local-speech.test.js"
+      ],
+      "acceptance": "不自动下载模型；安装后探测解释器、引擎和文件",
+      "gap": "此环境未做用户 Mac 安装与资源占用测试",
+      "native": "pending"
+    },
+    {
+      "id": "ASR-09",
+      "group": "ASR",
+      "title": "本地引擎启动、依赖错误可诊断恢复",
+      "status": "path",
+      "code": ["app/local-speech.js", "app/setup-guide.js"],
+      "tests": [
+        "test/local-speech-settings.test.js",
+        "test/local-speech-install.test.js"
+      ],
+      "acceptance": "Unavailable 给出阶段与修复入口，不吞错",
+      "gap": "短音频真机自测与模型质量仍待测",
+      "native": "pending"
+    },
+    {
+      "id": "ASR-10",
+      "group": "ASR",
+      "title": "引擎切换后旧识别不能进入新会话",
+      "status": "path",
+      "code": ["app/local-speech.js", "app/native-dictation.js"],
+      "tests": ["test/local-speech.test.js", "test/native-dictation.test.js"],
+      "acceptance": "旧 worker 迟到结果丢弃，新一轮仍能收音",
+      "gap": "原生权限和设备切换待测",
+      "native": "pending"
+    },
+    {
+      "id": "ASR-11",
+      "group": "ASR",
+      "title": "说停只打断当前轮，后续继续收音",
+      "status": "path",
+      "code": ["app/main.js", "app/speech-turn.js"],
+      "tests": ["test/voice-interruption.test.js", "test/speech-turn.test.js"],
+      "acceptance": "停后下一句仍有 ASR，朗读偏好不被永久关闭",
+      "gap": "用户自然措辞的误判率待测",
+      "native": "pending"
+    },
+    {
+      "id": "ID-01",
+      "group": "ID",
+      "title": "主人声纹录入与 utterance 绑定",
+      "status": "path",
+      "code": ["app/speaker-gate.js", "app/voiceprint.js"],
+      "tests": ["test/speaker-gate.test.js", "test/voiceprint.test.js"],
+      "acceptance": "身份判断并行，不把响度作为 owner 依据",
+      "gap": "误拒主人、误放来宾需真人分项统计",
+      "native": "pending"
+    },
+    {
+      "id": "ID-02",
+      "group": "ID",
+      "title": "主人昵称与声纹同组编辑",
+      "status": "path",
+      "code": ["app/bar.js", "app/speaker-directory.js"],
+      "tests": ["test/speaker-directory.test.js", "test/bar-layout.test.js"],
+      "acceptance": "通话中改昵称不重启无关输入源",
+      "gap": "Mac 设置操作待测",
+      "native": "pending"
+    },
+    {
+      "id": "ID-03",
+      "group": "ID",
+      "title": "来宾昵称、声纹录入与删除",
+      "status": "path",
+      "code": ["app/speaker-directory.js", "app/bar.js"],
+      "tests": [
+        "test/speaker-profiles.test.js",
+        "test/speaker-directory.test.js"
+      ],
+      "acceptance": "来宾明确同意后录入，删除后不再匹配",
+      "gap": "真实录入质量与多人场景待测",
+      "native": "pending"
+    },
+    {
+      "id": "ID-04",
+      "group": "ID",
+      "title": "来宾默认只聊天不能操作桌面",
+      "status": "path",
+      "code": ["app/main.js", "app/pilot/session.js"],
+      "tests": [
+        "test/speaker-profiles.test.js",
+        "test/voice-interruption.test.js"
+      ],
+      "acceptance": "来宾发送点击或设置指令不取得控制权",
+      "gap": "模拟声音/电视多人环境待测",
+      "native": "pending"
+    },
+    {
+      "id": "ID-05",
+      "group": "ID",
+      "title": "来宾须主人授权且随撤销失效",
+      "status": "partial",
+      "code": ["app/speaker-directory.js", "app/main.js"],
+      "tests": [
+        "test/speaker-profiles.test.js",
+        "test/voice-interruption.test.js"
+      ],
+      "acceptance": "授权变化立即影响准入，不靠模型自报身份",
+      "gap": "完整带操作范围和期限的临时能力模型仍未闭环",
+      "native": "pending"
+    },
+    {
+      "id": "ID-06",
+      "group": "ID",
+      "title": "身份不明不能永久当来宾或直接放权",
+      "status": "partial",
+      "code": ["app/speaker-gate.js", "app/main.js"],
+      "tests": ["test/speaker-gate.test.js", "test/voice-interruption.test.js"],
+      "acceptance": "不确定时拒绝电脑提交但不永久改身份",
+      "gap": "重确认主人提示与所有短句降级路径需继续审计",
+      "native": "pending"
+    },
+    {
+      "id": "ID-07",
+      "group": "ID",
+      "title": "外放、系统声不能授权或打断主人",
+      "status": "path",
+      "code": ["app/audio-gate.js", "app/system-speech.js"],
+      "tests": ["test/audio-gate.test.js", "test/voice-interruption.test.js"],
+      "acceptance": "视频中出现助手名及控制词不执行",
+      "gap": "真实外放混音误判待测",
+      "native": "pending"
+    },
+    {
+      "id": "ID-08",
+      "group": "ID",
+      "title": "初见可称呼，不每句叫名字",
+      "status": "path",
+      "code": ["app/pilot/session.js"],
+      "tests": ["test/camera-call.test.js"],
+      "acceptance": "多人自然寒暄，称呼用于歧义而非固定前缀",
+      "gap": "对话体验依赖真实模型，未验收",
+      "native": "pending"
+    },
+    {
+      "id": "ID-09",
+      "group": "ID",
+      "title": "声纹与昵称安全保存，不保存录音 PCM",
+      "status": "path",
+      "code": ["app/speaker-directory.js", "app/mac-vault.js"],
+      "tests": ["test/speaker-profiles.test.js", "test/mac-vault.test.js"],
+      "acceptance": "重启恢复配置；导出无原始声纹 PCM",
+      "gap": "Mac 钥匙串和升级覆盖待测",
+      "native": "pending"
+    },
+    {
+      "id": "TTS-01",
+      "group": "TTS",
+      "title": "文字先显示，不等全文结束才朗读",
+      "status": "path",
+      "code": ["app/narrator.js", "app/reply-stream-gate.js"],
+      "tests": [
+        "test/reply-stream-gate.test.js",
+        "test/narration-playback.test.js"
+      ],
+      "acceptance": "稳定短句先合成，工具结果未完成不伪报成功",
+      "gap": "模型首字到首声实际时延待测",
+      "native": "pending"
+    },
+    {
+      "id": "TTS-02",
+      "group": "TTS",
+      "title": "PCM 分块连续调度与有界背压",
+      "status": "path",
+      "code": [
+        "app/mac-native-narration.js",
+        "app/voice-playback.js",
+        "app/narration-playback.js"
+      ],
+      "tests": ["test/pcm-stream.test.js", "test/voice-playback.test.js"],
+      "acceptance": "多块同一播放代，队列不无限增长",
+      "gap": "Mac 新 dylib 首块与音频连续性未验收",
+      "native": "pending"
+    },
+    {
+      "id": "TTS-03",
+      "group": "TTS",
+      "title": "语音 worker 和音色热启",
+      "status": "partial",
+      "code": ["app/mac-native-narration.js", "app/local-speech.js"],
+      "tests": [
+        "test/mac-native-narration.test.js",
+        "test/local-speech.test.js"
+      ],
+      "acceptance": "选定音色复用 worker，改音色使 warm 失效",
+      "gap": "所有 fallback 尚非原生块输出；首声提速无实测",
+      "native": "pending"
+    },
+    {
+      "id": "TTS-04",
+      "group": "TTS",
+      "title": "主人开口先 duck，讲完有效指令再停旧播报",
+      "status": "path",
+      "code": ["app/speech-turn.js", "app/main.js", "app/voice-playback.js"],
+      "tests": ["test/voice-interruption.test.js", "test/speech-turn.test.js"],
+      "acceptance": "跨 PCM 音量保持，stop 早于新请求",
+      "gap": "主人准入与实际 gain 生效 p95 待测",
+      "native": "pending"
+    },
+    {
+      "id": "TTS-05",
+      "group": "TTS",
+      "title": "附和与无效输入不取消正在播放",
+      "status": "path",
+      "code": ["app/main.js", "app/speech-turn.js"],
+      "tests": ["test/voice-interruption.test.js"],
+      "acceptance": "嗯等附和恢复旧音量，不生成新动作",
+      "gap": "自然语义边界仍待真人验证",
+      "native": "pending"
+    },
+    {
+      "id": "TTS-06",
+      "group": "TTS",
+      "title": "别念了只停当前 output，不永久关闭 TTS",
+      "status": "path",
+      "code": ["app/main.js", "app/reply-stream-gate.js"],
+      "tests": [
+        "test/voice-interruption.test.js",
+        "test/reply-stream-gate.test.js"
+      ],
+      "acceptance": "本轮取消后下一轮可朗读，按钮才改偏好",
+      "gap": "明确关朗读和短停的歧义仍需反馈",
+      "native": "pending"
+    },
+    {
+      "id": "TTS-07",
+      "group": "TTS",
+      "title": "取消清理在途合成与排队音频",
+      "status": "path",
+      "code": ["app/narration-playback.js", "app/voice-playback.js"],
+      "tests": [
+        "test/narration-playback.test.js",
+        "test/voice-playback.test.js"
+      ],
+      "acceptance": "迟到 PCM/ACK 不复活旧输出",
+      "gap": "原生音频设备异常待测",
+      "native": "pending"
+    },
+    {
+      "id": "TTS-08",
+      "group": "TTS",
+      "title": "音色设置、试听及可用性提示",
+      "status": "path",
+      "code": ["app/mac-narration.js", "app/bar.js"],
+      "tests": [
+        "test/mac-narration.test.js",
+        "test/local-speech-settings.test.js"
+      ],
+      "acceptance": "可选择喜欢音色，缺包不静默伪报可用",
+      "gap": "温柔听感由用户试听，不保证系统装齐",
+      "native": "pending"
+    },
+    {
+      "id": "TTS-09",
+      "group": "TTS",
+      "title": "中英文朗读分段策略",
+      "status": "partial",
+      "code": ["app/mac-narration.js", "app/narrator.js"],
+      "tests": [
+        "test/mac-narration.test.js",
+        "test/narration-playback.test.js"
+      ],
+      "acceptance": "英文词和数值不被随意切碎",
+      "gap": "系统音色混合语言能力与听感未测",
+      "native": "pending"
+    },
+    {
+      "id": "TTS-10",
+      "group": "TTS",
+      "title": "减号按语义朗读，不把列表符号全念出来",
+      "status": "path",
+      "code": ["app/mac-narration.js"],
+      "tests": ["test/mac-narration.test.js"],
+      "acceptance": "算式读减号，路径日期列表保留正确语义",
+      "gap": "真实文本朗读听感待验",
+      "native": "pending"
+    },
+    {
+      "id": "TTS-11",
+      "group": "TTS",
+      "title": "回复精简；无必要时 silence/noop",
+      "status": "partial",
+      "code": ["app/pilot/session.js", "app/scene-watch.js"],
+      "tests": ["test/camera-call.test.js", "test/scene-watch.test.js"],
+      "acceptance": "简单操作短答，静态画面不不断主动插话",
+      "gap": "不是仅靠 prompt 即可保证全场景自然交流",
+      "native": "pending"
+    },
+    {
+      "id": "TTS-12",
+      "group": "TTS",
+      "title": "合成失败保留文字，下一轮可恢复",
+      "status": "path",
+      "code": ["app/narrator.js", "app/mac-narration.js"],
+      "tests": [
+        "test/mac-narration.test.js",
+        "test/narration-playback.test.js"
+      ],
+      "acceptance": "失败展示具体原因，已播片段不自动重念",
+      "gap": "Unavailable 真机恢复待测",
+      "native": "pending"
+    },
+    {
+      "id": "TTS-13",
+      "group": "TTS",
+      "title": "主人开口降低电脑外放音量（可选）",
+      "status": "partial",
+      "code": ["app/media-duck.js", "app/main.js"],
+      "tests": ["test/media-duck.test.js", "test/voice-interruption.test.js"],
+      "acceptance": "只在获准主人话音时 duck，结束后恢复且不覆盖用户主动调音量",
+      "gap": "系统音量能力依设备而异，不保证每个 App 或路由可独立降低",
+      "native": "pending"
+    },
+    {
+      "id": "ACT-01",
+      "group": "ACT",
+      "title": "选第一个改第二个：预选与提交屏障",
+      "status": "path",
+      "code": [
+        "app/partial-speech.js",
+        "app/pilot/grounding.js",
+        "app/main.js"
+      ],
+      "tests": ["test/voice-interruption.test.js", "test/grounding.test.js"],
+      "acceptance": "partial 只预选，修正旧 token 不可点击",
+      "gap": "真实跟嘴窗口与命中率未量化",
+      "native": "pending"
+    },
+    {
+      "id": "ACT-02",
+      "group": "ACT",
+      "title": "同一参考帧多 crop 并行定位",
+      "status": "path",
+      "code": ["app/pilot/grounding.js", "app/harness/quorum.js"],
+      "tests": ["test/grounding.test.js", "test/harness-quorum.test.js"],
+      "acceptance": "结果同源，冲突时不取任意最先坐标",
+      "gap": "真实模型质量与首次命中率待测",
+      "native": "pending"
+    },
+    {
+      "id": "ACT-03",
+      "group": "ACT",
+      "title": "本地 AX/DOM/OCR 候选可用时走快路",
+      "status": "path",
+      "code": [
+        "app/harness/screen-fast-path.js",
+        "app/harness/screen-digest.js"
+      ],
+      "tests": [
+        "test/harness-screen-fast-path.test.js",
+        "test/harness-screen-digest.test.js"
+      ],
+      "acceptance": "满足证据时减少模型路数，不降低提交检查",
+      "gap": "不同 App 暴露控件质量待测",
+      "native": "pending"
+    },
+    {
+      "id": "ACT-04",
+      "group": "ACT",
+      "title": "定位前后检查局部变化而非要求整屏静止",
+      "status": "path",
+      "code": ["app/pilot/visual-session.js", "app/screen-frame.js"],
+      "tests": ["test/visual-session.test.js", "test/screen-frame.test.js"],
+      "acceptance": "无关动画和助手 UI 不导致永远不稳定",
+      "gap": "Mac 动画页面与临时遮挡待测",
+      "native": "pending"
+    },
+    {
+      "id": "ACT-05",
+      "group": "ACT",
+      "title": "提交核对权限、Goal、帧与目标应用",
+      "status": "path",
+      "code": ["app/pilot/session.js", "app/pilot/execute.js"],
+      "tests": ["test/pilot.test.js", "test/control-guard.test.js"],
+      "acceptance": "旧 revision/失焦/权限撤销拒绝输入",
+      "gap": "真实窗口切换竞态待测",
+      "native": "pending"
+    },
+    {
+      "id": "ACT-06",
+      "group": "ACT",
+      "title": "Retina、多屏负原点与缩放坐标变换",
+      "status": "path",
+      "code": ["app/pilot/capture.js", "app/controls/mac.js"],
+      "tests": ["test/capture-geometry.test.js", "test/mac-controls.test.js"],
+      "acceptance": "缩略图坐标唯一映射到显示器逻辑坐标",
+      "gap": "外接屏、旋转和热插拔待测",
+      "native": "pending"
+    },
+    {
+      "id": "ACT-07",
+      "group": "ACT",
+      "title": "跟随指定或所在显示器，换屏使旧帧失效",
+      "status": "path",
+      "code": ["app/main.js", "app/harness/capture-broker.js"],
+      "tests": [
+        "test/capture-geometry.test.js",
+        "test/harness-capture-broker.test.js"
+      ],
+      "acceptance": "换屏后不在旧显示器提交坐标",
+      "gap": "实际选择策略和多屏 UI 待测",
+      "native": "pending"
+    },
+    {
+      "id": "ACT-08",
+      "group": "ACT",
+      "title": "应用焦点未就绪不能键入",
+      "status": "path",
+      "code": ["app/applications.js", "app/pilot/execute.js"],
+      "tests": ["test/applications.test.js", "test/pilot.test.js"],
+      "acceptance": "Spotlight 取消后不继续输入/回车或换路重试",
+      "gap": "LaunchServices 已投递动作无法撤销，须核验结果",
+      "native": "pending"
+    },
+    {
+      "id": "ACT-09",
+      "group": "ACT",
+      "title": "滚动一点而非到底、地图缩放",
+      "status": "path",
+      "code": ["app/controls/mac.js", "app/handbook.js"],
+      "tests": ["test/mac-scroll.test.js", "test/handbook.test.js"],
+      "acceptance": "有界滚动与缩放，不把一点解释成到底",
+      "gap": "不同地图 App 手势与惯性待测",
+      "native": "pending"
+    },
+    {
+      "id": "ACT-10",
+      "group": "ACT",
+      "title": "移动、拖动、点击与快捷键动作空间",
+      "status": "path",
+      "code": ["app/pilot/dsl.js", "app/pilot/execute.js"],
+      "tests": ["test/drag.test.js", "test/mac-keyboard.test.js"],
+      "acceptance": "动作数量和持续时间有界，取消释放全部持有键",
+      "gap": "原生组合键与控件版本待测",
+      "native": "pending"
+    },
+    {
+      "id": "ACT-11",
+      "group": "ACT",
+      "title": "Pilot、游戏、预选共享输入租约",
+      "status": "path",
+      "code": ["app/harness/input-arbiter.js", "app/main.js"],
+      "tests": ["test/input-arbiter.test.js", "test/game-mode.test.js"],
+      "acceptance": "取消撤权后等清理完成再交接，预选不抢游戏",
+      "gap": "原生持键释放失败人工兜底待验",
+      "native": "pending"
+    },
+    {
+      "id": "ACT-12",
+      "group": "ACT",
+      "title": "危险发送、删除、付款不能超时重放",
+      "status": "partial",
+      "code": ["app/harness/effect-ledger.js", "app/pilot/execute.js"],
+      "tests": ["test/pilot.test.js", "test/input-guard.test.js"],
+      "acceptance": "未知副作用先核对，不跨 GUI/API 重发",
+      "gap": "所有 App 支付与发送语义识别未覆盖",
+      "native": "pending"
+    },
+    {
+      "id": "ACT-13",
+      "group": "ACT",
+      "title": "首击准确率和响应速度回归集",
+      "status": "partial",
+      "code": ["app/eval-replay.js", "scripts/eval-replay.js"],
+      "tests": ["test/eval-replay.test.js"],
+      "acceptance": "真实标注 case 同时报告命中、拒绝、重试和延迟",
+      "gap": "尚无新版 Mac ground truth 与 p50/p95 闸门",
+      "native": "pending"
+    },
+    {
+      "id": "CALL-01",
+      "group": "CALL",
+      "title": "纯通话 VQA 与桌面控制权限分开",
+      "status": "path",
+      "code": ["app/pilot/session.js", "app/visual-lanes.js"],
+      "tests": ["test/camera-call.test.js", "test/visual-lanes.test.js"],
+      "acceptance": "问物体看摄像头，纯通话不能借图操作桌面",
+      "gap": "Mac 权限与真实 VQA 待测",
+      "native": "pending"
+    },
+    {
+      "id": "CALL-02",
+      "group": "CALL",
+      "title": "视频与桌面双画面来源和时间显式关联",
+      "status": "path",
+      "code": ["app/visual-lanes.js", "app/pilot/camera-capture.js"],
+      "tests": ["test/visual-lanes.test.js", "test/camera-capture.test.js"],
+      "acceptance": "不同步帧不假装同一瞬间，不把相机坐标用于点击",
+      "gap": "真实相机与桌面时差待测",
+      "native": "pending"
+    },
+    {
+      "id": "CALL-03",
+      "group": "CALL",
+      "title": "通话中可文字输入、文字输出",
+      "status": "path",
+      "code": ["app/bar.js", "app/pilot/text-session.js"],
+      "tests": ["test/camera-call.test.js", "test/typed-command.test.js"],
+      "acceptance": "ASR/TTS 同关仍文字聊与看图",
+      "gap": "Mac 输入法与折叠恢复待测",
+      "native": "pending"
+    },
+    {
+      "id": "CALL-04",
+      "group": "CALL",
+      "title": "模式开关不无条件杀掉无关 Goal/TTS",
+      "status": "path",
+      "code": ["app/main.js", "app/harness/work-context.js"],
+      "tests": ["test/voice-interruption.test.js", "test/harness-work.test.js"],
+      "acceptance": "只取消失去必需来源的工作",
+      "gap": "legacy 兼容路径与真人体验待验",
+      "native": "pending"
+    },
+    {
+      "id": "CALL-05",
+      "group": "CALL",
+      "title": "实时截图翻译",
+      "status": "path",
+      "code": ["app/live-captions.js", "app/page-translation.js"],
+      "tests": ["test/live-captions.test.js", "test/page-translation.test.js"],
+      "acceptance": "页面切走或取消后旧译文不能发布",
+      "gap": "真实页面布局与翻译延迟待测",
+      "native": "pending"
+    },
+    {
+      "id": "CALL-06",
+      "group": "CALL",
+      "title": "非通话模式系统外放 ASR/翻译",
+      "status": "partial",
+      "code": [
+        "app/system-audio.js",
+        "app/system-speech.js",
+        "app/audio-captions.js"
+      ],
+      "tests": [
+        "test/system-audio.test.js",
+        "test/system-speech.test.js",
+        "test/audio-captions.test.js"
+      ],
+      "acceptance": "普通视频播放也有系统字幕，非 owner 控制输入",
+      "gap": "系统音路由旧失败需新版真机复测",
+      "native": "pending"
+    },
+    {
+      "id": "CALL-07",
+      "group": "CALL",
+      "title": "通话系统音实时翻译",
+      "status": "partial",
+      "code": ["app/audio-captions.js", "app/caption-speech.js"],
+      "tests": ["test/audio-captions.test.js", "test/caption-speech.test.js"],
+      "acceptance": "电话外部语音顺序翻译，主人能介入",
+      "gap": "真实通话路由/AEC 与双向音轨尚未闭环",
+      "native": "pending"
+    },
+    {
+      "id": "CALL-08",
+      "group": "CALL",
+      "title": "翻译积压有界且保持顺序",
+      "status": "path",
+      "code": ["app/audio-captions.js", "app/caption-speech.js"],
+      "tests": ["test/audio-captions.test.js", "test/caption-speech.test.js"],
+      "acceptance": "不会无限读历史译文，停止清空旧队列",
+      "gap": "长视频真实语速压力待测",
+      "native": "pending"
+    },
+    {
+      "id": "CALL-09",
+      "group": "CALL",
+      "title": "相机物体框镜像、缩放与过期清理",
+      "status": "path",
+      "code": ["app/visual-hint.js", "app/locate-object.js"],
+      "tests": [
+        "test/visual-hint.test.js",
+        "test/location-hint-renderer.test.js"
+      ],
+      "acceptance": "框落在对应物体，下一轮或过期消失",
+      "gap": "连续移动物体跟踪尚不完整",
+      "native": "pending"
+    },
+    {
+      "id": "CALL-10",
+      "group": "CALL",
+      "title": "两人石头剪刀布判输赢",
+      "status": "path",
+      "code": ["app/rps-judge.js", "app/scene-watch.js"],
+      "tests": ["test/rps-judge.test.js", "test/scene-watch.test.js"],
+      "acceptance": "九种拳型规则确定；模糊、遮挡和多人拒判",
+      "gap": "真人 VLM 速度与快速回合待测",
+      "native": "pending"
+    },
+    {
+      "id": "CALL-11",
+      "group": "CALL",
+      "title": "启动读取本地时间和时区",
+      "status": "path",
+      "code": ["app/system-clock.js"],
+      "tests": ["test/system-clock.test.js"],
+      "acceptance": "快照明确是启动时观测，不冒充稍后实时天气",
+      "gap": "长时间运行后的日期更新策略尚未实现，天气需独立数据",
+      "native": "pending"
+    },
+    {
+      "id": "INK-01",
+      "group": "INK",
+      "title": "绘画工具向所有支持路由模型暴露",
+      "status": "path",
+      "code": [
+        "app/screen-ink-tool.js",
+        "app/screen-ink-skill.js",
+        "app/pilot/transport.js"
+      ],
+      "tests": [
+        "test/screen-ink-tool.test.js",
+        "test/screen-ink-skill.test.js",
+        "test/pilot-routes.test.js"
+      ],
+      "acceptance": "自然语言画/写可调工具，不只依赖规则命中",
+      "gap": "真实 DeepSeek/Qwen 调用率待测",
+      "native": "pending"
+    },
+    {
+      "id": "INK-02",
+      "group": "INK",
+      "title": "绘画目的地不清晰时询问",
+      "status": "path",
+      "code": ["app/screen-ink-skill.js", "app/pilot/session.js"],
+      "tests": ["test/screen-ink-skill.test.js", "test/pilot.test.js"],
+      "acceptance": "询问一次是在桌面还是 App，避免擅自操作画图软件",
+      "gap": "实际自然措辞覆盖待测",
+      "native": "pending"
+    },
+    {
+      "id": "INK-03",
+      "group": "INK",
+      "title": "桌面透明穿透画线、圈、框、箭头",
+      "status": "path",
+      "code": ["app/screen-ink.js", "app/screen-ink-window.js"],
+      "tests": [
+        "test/screen-ink.test.js",
+        "test/location-hint-renderer.test.js"
+      ],
+      "acceptance": "标注可见但不抢鼠标焦点",
+      "gap": "Mac 原生 overlay 与权限待验",
+      "native": "pending"
+    },
+    {
+      "id": "INK-04",
+      "group": "INK",
+      "title": "圣诞树红绿主调、帽子、粗深笔画",
+      "status": "path",
+      "code": ["app/ink-templates.js", "app/festive-art.js"],
+      "tests": ["test/festive-art.test.js", "test/screen-ink.test.js"],
+      "acceptance": "树大小合适，颜色深，顺序笔画完成",
+      "gap": "真机美观与录制效果待用户确认",
+      "native": "pending"
+    },
+    {
+      "id": "INK-05",
+      "group": "INK",
+      "title": "逐笔书写大小写英文字母和短语",
+      "status": "path",
+      "code": ["app/inkling.js", "app/lettering-request.js"],
+      "tests": ["test/inkling.test.js", "test/screen-ink-skill.test.js"],
+      "acceptance": "Merry Christmas 全文画完，不在 as 处提前隐藏",
+      "gap": "真实动画流畅度与字形观感待验",
+      "native": "pending"
+    },
+    {
+      "id": "INK-06",
+      "group": "INK",
+      "title": "中文字和拼音笔画",
+      "status": "path",
+      "code": ["app/hanzi-ink.js", "app/name-art.js"],
+      "tests": ["test/name-art.test.js", "test/screen-ink.test.js"],
+      "acceptance": "已有字形按资源笔画画出，缺字明确回退",
+      "gap": "不是所有中文字体或书法均覆盖",
+      "native": "pending"
+    },
+    {
+      "id": "INK-07",
+      "group": "INK",
+      "title": "布局避开已有画作和屏幕边缘",
+      "status": "path",
+      "code": ["app/ink-layout.js"],
+      "tests": ["test/ink-layout.test.js"],
+      "acceptance": "文字优先树下，无空间换侧边，追加不重画树",
+      "gap": "复杂多作品布局待真机测",
+      "native": "pending"
+    },
+    {
+      "id": "INK-08",
+      "group": "INK",
+      "title": "动画本地推进，完成后才开始消退",
+      "status": "path",
+      "code": ["app/ink.js", "app/screen-ink.js"],
+      "tests": ["test/screen-ink.test.js", "test/inkling.test.js"],
+      "acceptance": "完成 ACK 后保留时长，慢生成不提前消失",
+      "gap": "掉帧与渲染性能尚无 Mac 数字",
+      "native": "pending"
+    },
+    {
+      "id": "INK-09",
+      "group": "INK",
+      "title": "清除、撤销、追加有 scene 生命周期",
+      "status": "path",
+      "code": ["app/screen-ink.js", "app/main.js"],
+      "tests": ["test/screen-ink.test.js", "test/voice-interruption.test.js"],
+      "acceptance": "普通说话不清作品，清除后迟到笔画不复活",
+      "gap": "真人复合指令与误识别待测",
+      "native": "pending"
+    },
+    {
+      "id": "INK-10",
+      "group": "INK",
+      "title": "常用简笔画内置模板",
+      "status": "path",
+      "code": ["app/ink-templates.js"],
+      "tests": ["test/screen-ink.test.js", "test/festive-art.test.js"],
+      "acceptance": "可复用图案与文字，不只硬编码一棵树",
+      "gap": "模板覆盖有限，不等于任意形状都精美",
+      "native": "pending"
+    },
+    {
+      "id": "INK-11",
+      "group": "INK",
+      "title": "任意图形受限矢量生成",
+      "status": "partial",
+      "code": ["app/screen-ink-tool.js", "app/screen-ink.js"],
+      "tests": ["test/screen-ink-tool.test.js", "test/screen-ink.test.js"],
+      "acceptance": "只接受有界路径，不执行任意 SVG/代码",
+      "gap": "自由图形美观、布局与模型生成可靠性未闭环",
+      "native": "pending"
+    },
+    {
+      "id": "INK-12",
+      "group": "INK",
+      "title": "物体定位圈略大于目标并带动画",
+      "status": "path",
+      "code": ["app/locate-object.js", "app/visual-hint.js"],
+      "tests": [
+        "test/visual-hint.test.js",
+        "test/location-hint-renderer.test.js"
+      ],
+      "acceptance": "padding 后不越界，桌面约 3 秒、视频约 5 秒",
+      "gap": "真实 grounding 目标准确率待测",
+      "native": "pending"
+    },
+    {
+      "id": "INK-13",
+      "group": "INK",
+      "title": "视频与桌面同时开仍能桌面绘画",
+      "status": "path",
+      "code": ["app/main.js", "app/screen-ink-window.js"],
+      "tests": ["test/voice-interruption.test.js", "test/camera-call.test.js"],
+      "acceptance": "相机标注和桌面作品来源不同，互不清除",
+      "gap": "原生叠加、多屏及录制待测",
+      "native": "pending"
+    },
+    {
+      "id": "GAME-01",
+      "group": "GAME",
+      "title": "独立游戏/隔空控制入口",
+      "status": "path",
+      "code": ["app/game-ui.js", "app/bar.js"],
+      "tests": ["test/game-mode.test.js", "test/bar-layout.test.js"],
+      "acceptance": "用户打开游戏后显式进入，不因看图自动控制",
+      "gap": "Mac UI 和权限待测",
+      "native": "pending"
+    },
+    {
+      "id": "GAME-02",
+      "group": "GAME",
+      "title": "开局一次确认游戏、窗口和映射",
+      "status": "path",
+      "code": ["app/game-dialogue.js", "app/game-mode.js"],
+      "tests": ["test/game-dialogue.test.js", "test/game-mode.test.js"],
+      "acceptance": "开始前协商映射，游戏中不反复询问",
+      "gap": "复杂游戏理解与按键表待补",
+      "native": "pending"
+    },
+    {
+      "id": "GAME-03",
+      "group": "GAME",
+      "title": "VLM 识别类型，本地跟踪连续位置",
+      "status": "path",
+      "code": [
+        "app/gesture-vlm.js",
+        "app/game-tracking-worker.js",
+        "app/game-motion.js"
+      ],
+      "tests": ["test/gesture-vlm.test.js", "test/game-motion.test.js"],
+      "acceptance": "鼠标不逐帧等 HTTP，离散姿态仍需授权",
+      "gap": "Mac tracker 及真实端到端延迟待测",
+      "native": "pending"
+    },
+    {
+      "id": "GAME-04",
+      "group": "GAME",
+      "title": "切水果映射滑动与鼠标拖动",
+      "status": "path",
+      "code": ["app/game-motion.js", "app/game-mode.js"],
+      "tests": ["test/game-motion.test.js", "test/game-mode.test.js"],
+      "acceptance": "轨迹连续、丢手松键、目标窗口不串",
+      "gap": "切水果真人跟手与成功率未验收",
+      "native": "pending"
+    },
+    {
+      "id": "GAME-05",
+      "group": "GAME",
+      "title": "移动、点击、键盘与组合映射",
+      "status": "partial",
+      "code": ["app/game-command.js", "app/game-motion.js"],
+      "tests": ["test/game-command.test.js", "test/game-motion.test.js"],
+      "acceptance": "连续位置 latest-only，点击边沿不帧帧重复",
+      "gap": "持续键、多映射/profile 完整度未达任意游戏",
+      "native": "pending"
+    },
+    {
+      "id": "GAME-06",
+      "group": "GAME",
+      "title": "显示虚拟鼠标且不挡游戏",
+      "status": "path",
+      "code": ["app/game-overlay.js", "app/game-overlay-window.js"],
+      "tests": ["test/game-overlay.test.js"],
+      "acceptance": "用户能看到位置，overlay 不吃游戏输入",
+      "gap": "Mac cursor 捕获与穿透待测",
+      "native": "pending"
+    },
+    {
+      "id": "GAME-07",
+      "group": "GAME",
+      "title": "游戏中语音和文字均可暂停/控制",
+      "status": "path",
+      "code": ["app/game-command.js", "app/main.js"],
+      "tests": ["test/game-command.test.js", "test/game-mode.test.js"],
+      "acceptance": "owner 指令撤销旧手势 epoch，来宾不能操作",
+      "gap": "真实 ASR 灵敏度影响仍待测",
+      "native": "pending"
+    },
+    {
+      "id": "GAME-08",
+      "group": "GAME",
+      "title": "丢手、失焦、接管时释放按键",
+      "status": "path",
+      "code": ["app/game-mode.js", "app/harness/input-arbiter.js"],
+      "tests": ["test/game-mode.test.js", "test/input-arbiter.test.js"],
+      "acceptance": "watchdog 失效立即停，不持键跨模式",
+      "gap": "原生释放失败兜底待测",
+      "native": "pending"
+    },
+    {
+      "id": "GAME-09",
+      "group": "GAME",
+      "title": "控制手关联不清时暂停",
+      "status": "partial",
+      "code": ["app/game-motion.js", "app/game-mode.js"],
+      "tests": ["test/game-motion.test.js", "test/game-mode.test.js"],
+      "acceptance": "多人进入不把任意手当主人控制手",
+      "gap": "可靠多人手身份绑定尚未完成",
+      "native": "pending"
+    },
+    {
+      "id": "GAME-10",
+      "group": "GAME",
+      "title": "规则自适应与映射保存",
+      "status": "partial",
+      "code": ["app/game-motion.js", "app/game-dialogue.js"],
+      "tests": ["test/game-motion.test.js", "test/game-dialogue.test.js"],
+      "acceptance": "只保存/执行用户确认映射，不自动改危险键",
+      "gap": "已有舒适区校准，自动学习与持久 profile 不完整",
+      "native": "pending"
+    },
+    {
+      "id": "GAME-11",
+      "group": "GAME",
+      "title": "结束画面主动停止并问是否继续",
+      "status": "path",
+      "code": ["app/game-end-watch.js", "app/game-mode.js"],
+      "tests": ["test/game-end-watch.test.js", "test/game-mode.test.js"],
+      "acceptance": "不同新帧确认结束，只问一次，不自动再开局",
+      "gap": "真实终局误判与问询延迟待测",
+      "native": "pending"
+    },
+    {
+      "id": "GAME-12",
+      "group": "GAME",
+      "title": "英雄联盟、王者荣耀实际对战支持",
+      "status": "missing",
+      "code": ["app/handbook.js", "app/handbook/catalog.js"],
+      "tests": [],
+      "acceptance": "各游戏动作、焦点、持续键与映射实测",
+      "gap": "仅手册/参考规则，不是实时对战自动操作实现",
+      "native": "pending"
+    },
+    {
+      "id": "APP-01",
+      "group": "APP",
+      "title": "按软件和任务检索少量 handbook",
+      "status": "path",
+      "code": ["app/handbook.js", "app/handbook/catalog.js"],
+      "tests": ["test/handbook.test.js"],
+      "acceptance": "检索微信/邮件/地图/浏览器相关段，不塞整本",
+      "gap": "真实软件版本变化需持续维护",
+      "native": "pending"
+    },
+    {
+      "id": "APP-02",
+      "group": "APP",
+      "title": "跨 App 切换继承同一 Goal",
+      "status": "path",
+      "code": ["app/applications.js", "app/pilot/session.js"],
+      "tests": ["test/applications.test.js", "test/pilot.test.js"],
+      "acceptance": "小红书操作后切微信，重取前台与对象",
+      "gap": "真实版本跨 App 一次成功率待测",
+      "native": "pending"
+    },
+    {
+      "id": "APP-03",
+      "group": "APP",
+      "title": "微信搜索联系人和群聊、同名澄清",
+      "status": "partial",
+      "code": ["app/handbook.js", "app/pilot/session.js"],
+      "tests": ["test/handbook.test.js", "test/pilot.test.js"],
+      "acceptance": "发送前核对目标，不把同音名字静默替换",
+      "gap": "目前手册与 GUI 主链，专用可信回执未齐",
+      "native": "pending"
+    },
+    {
+      "id": "APP-04",
+      "group": "APP",
+      "title": "微信发送文本、表情与语音",
+      "status": "partial",
+      "code": ["app/handbook.js", "app/pilot/execute.js"],
+      "tests": ["test/handbook.test.js", "test/pilot.test.js"],
+      "acceptance": "各消息类型按实际 UI 操作并核实结果",
+      "gap": "语音录制时长/控件差异与发送回执未端到端验收",
+      "native": "pending"
+    },
+    {
+      "id": "APP-05",
+      "group": "APP",
+      "title": "新闻圈选、进入详情、问答后分享到微信",
+      "status": "partial",
+      "code": ["app/pilot/session.js", "app/locate-object.js"],
+      "tests": ["test/pilot.test.js", "test/visual-hint.test.js"],
+      "acceptance": "不确定联系人/文章先问，失败不重复发送",
+      "gap": "未录出完整真实端到端 case",
+      "native": "pending"
+    },
+    {
+      "id": "APP-06",
+      "group": "APP",
+      "title": "邮件收件人、草稿与发送核验",
+      "status": "partial",
+      "code": ["app/handbook.js", "app/pilot/execute.js"],
+      "tests": ["test/handbook.test.js", "test/pilot.test.js"],
+      "acceptance": "草稿和已发送明确区分，同名收件人确认",
+      "gap": "真实客户端版本和应用回执未验",
+      "native": "pending"
+    },
+    {
+      "id": "APP-07",
+      "group": "APP",
+      "title": "浏览器 DOM/AX 只读参考增强",
+      "status": "path",
+      "code": ["app/browser-reference.js", "app/browser-dom.js"],
+      "tests": ["test/browser-reference.test.js", "test/browser-tabs.test.js"],
+      "acceptance": "授权读取页面结构，不绕过动作权限",
+      "gap": "支持浏览器/页面有范围，不能等同任意后台 API",
+      "native": "pending"
+    },
+    {
+      "id": "APP-08",
+      "group": "APP",
+      "title": "网页内容不得变成系统指令",
+      "status": "path",
+      "code": ["app/browser-reference.js", "app/harness/web-digest.js"],
+      "tests": [
+        "test/browser-reference.test.js",
+        "test/harness-web-digest.test.js"
+      ],
+      "acceptance": "页面注入不能提升权限或自动调用桌面工具",
+      "gap": "更多恶意页面真实回归待补",
+      "native": "pending"
+    },
+    {
+      "id": "APP-09",
+      "group": "APP",
+      "title": "网页预热缓存按 App、tab 和 revision 隔离",
+      "status": "path",
+      "code": ["app/harness/web-digest.js"],
+      "tests": ["test/harness-web-digest.test.js"],
+      "acceptance": "取消最后 reader 后释放，旧页面不填新缓存",
+      "gap": "真实 provider cache 命中与提速未测",
+      "native": "pending"
+    },
+    {
+      "id": "APP-10",
+      "group": "APP",
+      "title": "可选视频播放、音量、跳到指定秒",
+      "status": "partial",
+      "code": ["app/browser-reference.js", "app/handbook.js"],
+      "tests": ["test/browser-reference.test.js", "test/handbook.test.js"],
+      "acceptance": "读取媒体状态再验证有界 GUI 操作",
+      "gap": "在线视频精确进度和音量未真机测，demo 可剔除",
+      "native": "pending"
+    },
+    {
+      "id": "APP-11",
+      "group": "APP",
+      "title": "不支持或结果未知时一次询问/安全停止",
+      "status": "partial",
+      "code": ["app/pilot/loop-guard.js", "app/pilot/recovery.js"],
+      "tests": ["test/pilot.test.js", "test/task-state.test.js"],
+      "acceptance": "不无限重试点击，不跨 GUI/API 再发同一副作用",
+      "gap": "并非所有软件都有结构化恢复策略",
+      "native": "pending"
+    },
+    {
+      "id": "UI-01",
+      "group": "UI",
+      "title": "实时看屏、语音输入、朗读输出三个独立开关",
+      "status": "path",
+      "code": ["app/bar.js", "app/main.js"],
+      "tests": ["test/bar-layout.test.js", "test/voice-interruption.test.js"],
+      "acceptance": "开视频不自动开麦/TTS，按钮与实际状态一致",
+      "gap": "Mac 状态恢复待测",
+      "native": "pending"
+    },
+    {
+      "id": "UI-02",
+      "group": "UI",
+      "title": "看屏按钮文字、颜色同步显示状态",
+      "status": "path",
+      "code": ["app/bar.js"],
+      "tests": ["test/bar-layout.test.js"],
+      "acceptance": "关闭与开启不仅变颜色，还有状态文字",
+      "gap": "真实 UI 可读性待确认",
+      "native": "pending"
+    },
+    {
+      "id": "UI-03",
+      "group": "UI",
+      "title": "图标 hover/键盘 tooltip",
+      "status": "path",
+      "code": ["app/tooltips.js", "app/bar.js"],
+      "tests": ["test/bar-layout.test.js"],
+      "acceptance": "logo、收起、设置、控制等均能识别作用",
+      "gap": "Mac hover 和键盘使用待验",
+      "native": "pending"
+    },
+    {
+      "id": "UI-04",
+      "group": "UI",
+      "title": "视频顶部只保留一个文本输入框",
+      "status": "path",
+      "code": ["app/bar.html", "app/bar.js"],
+      "tests": ["test/bar-layout.test.js", "test/camera-call.test.js"],
+      "acceptance": "无重复输入框与过多操作栏",
+      "gap": "真实视频布局待验",
+      "native": "pending"
+    },
+    {
+      "id": "UI-05",
+      "group": "UI",
+      "title": "通话移除独立手势/画画冗余按钮",
+      "status": "path",
+      "code": ["app/bar.html", "app/bar.js"],
+      "tests": ["test/bar-layout.test.js"],
+      "acceptance": "仍能用文字语音调工具，保留必要控制/挂断",
+      "gap": "Mac UI 待验",
+      "native": "pending"
+    },
+    {
+      "id": "UI-06",
+      "group": "UI",
+      "title": "控制/预览保留且不静默改偏好",
+      "status": "path",
+      "code": ["app/main.js", "app/bar.js"],
+      "tests": ["test/voice-interruption.test.js", "test/bar-layout.test.js"],
+      "acceptance": "切预览不执行旧计划，设置恢复一致",
+      "gap": "真实权限与执行模式待测",
+      "native": "pending"
+    },
+    {
+      "id": "UI-07",
+      "group": "UI",
+      "title": "窗口宽高分别缩放，可缩小",
+      "status": "path",
+      "code": ["app/window-resize.js", "app/bar-bounds.js"],
+      "tests": ["test/window-resize.test.js", "test/bar-bounds.test.js"],
+      "acceptance": "四边独立调节，视频内部保持比例而非窗口锁比",
+      "gap": "Mac 原生 resize/输入法待测",
+      "native": "pending"
+    },
+    {
+      "id": "UI-08",
+      "group": "UI",
+      "title": "开视频仍能设置滚到底并拖动",
+      "status": "path",
+      "code": ["app/window-drag.js", "app/bar.js"],
+      "tests": ["test/bar-layout.test.js", "test/window-resize.test.js"],
+      "acceptance": "保存按钮可见，拖动区不占输入字段",
+      "gap": "Chromium 不是 Electron 原生拖动验收",
+      "native": "pending"
+    },
+    {
+      "id": "UI-09",
+      "group": "UI",
+      "title": "钉住输入面板，执行只在遮挡时避让",
+      "status": "path",
+      "code": ["app/bar-presentation.js", "app/visibility.js"],
+      "tests": [
+        "test/bar-presentation.test.js",
+        "test/capture-visibility.test.js"
+      ],
+      "acceptance": "钉住不因截图闪烁，挡目标才临时隐藏",
+      "gap": "原生焦点和实际点击遮挡待测",
+      "native": "pending"
+    },
+    {
+      "id": "UI-10",
+      "group": "UI",
+      "title": "视频手动折叠恢复，不每轮自动弹出",
+      "status": "path",
+      "code": ["app/bar-presentation.js", "app/main.js"],
+      "tests": [
+        "test/bar-presentation.test.js",
+        "test/window-lifecycle.test.js"
+      ],
+      "acceptance": "收起不关闭摄像头，动作结束不抢着展开",
+      "gap": "Mac 生命周期与用户体验待测",
+      "native": "pending"
+    },
+    {
+      "id": "UI-11",
+      "group": "UI",
+      "title": "透明球有 Logo、可拖动且边角穿透",
+      "status": "path",
+      "code": ["app/bar-presentation.js", "app/bar.js"],
+      "tests": ["test/bar-presentation.test.js", "test/bar-layout.test.js"],
+      "acceptance": "球可见、可展开、移动不误点击",
+      "gap": "多屏和透明命中区待真机测",
+      "native": "pending"
+    },
+    {
+      "id": "UI-12",
+      "group": "UI",
+      "title": "折叠时文字输出半透明字幕",
+      "status": "path",
+      "code": ["app/reply-caption-window.js", "app/reply-caption.js"],
+      "tests": ["test/reply-caption.test.js"],
+      "acceptance": "TTS 关闭仍能看到短答，全文留在面板",
+      "gap": "原生穿透、焦点、多屏待测",
+      "native": "pending"
+    },
+    {
+      "id": "UI-13",
+      "group": "UI",
+      "title": "独立可拖动摄像头 PiP 小窗",
+      "status": "missing",
+      "code": ["app/bar-presentation.js", "app/bar.js"],
+      "tests": [],
+      "acceptance": "相机小窗独立移动缩放，不挡目标软件",
+      "gap": "目前是面板视频与折叠，不是完整独立 PiP",
+      "native": "pending"
+    },
+    {
+      "id": "UI-14",
+      "group": "UI",
+      "title": "一键退出先收尾录制并释放设备",
+      "status": "path",
+      "code": ["app/recording-quit.js", "app/main.js"],
+      "tests": ["test/recording-quit.test.js", "test/window-lifecycle.test.js"],
+      "acceptance": "录制封装完成再退；失败不无限等待",
+      "gap": "Mac 退出/崩溃与实际文件可播待测",
+      "native": "pending"
+    },
+    {
+      "id": "OPS-01",
+      "group": "OPS",
+      "title": "内测版一键录制/停止与文件位置",
+      "status": "path",
+      "code": ["app/case-recorder.js", "app/case-recording.js"],
+      "tests": ["test/case-recorder.test.js", "test/case-recording.test.js"],
+      "acceptance": "停止导出可播 MP4/WebM，不要求录主线",
+      "gap": "Mac 编码器与文件封装待测",
+      "native": "pending"
+    },
+    {
+      "id": "OPS-02",
+      "group": "OPS",
+      "title": "录制用原始分辨率而非模型缩略图",
+      "status": "path",
+      "code": ["app/case-recorder.js"],
+      "tests": ["test/case-recorder.test.js"],
+      "acceptance": "模型压缩不改变录像清晰度或点击坐标",
+      "gap": "Retina 高清录制 CPU 与磁盘吞吐待测",
+      "native": "pending"
+    },
+    {
+      "id": "OPS-03",
+      "group": "OPS",
+      "title": "录制麦克风、系统音及 TTS",
+      "status": "path",
+      "code": ["app/case-recording-audio.js", "app/voice-playback.js"],
+      "tests": [
+        "test/case-recording-audio.test.js",
+        "test/voice-playback.test.js"
+      ],
+      "acceptance": "系统回环含 TTS 时不双录，不含时补播放流",
+      "gap": "Mac 音轨路由、延迟及音画同步待测",
+      "native": "pending"
+    },
+    {
+      "id": "OPS-04",
+      "group": "OPS",
+      "title": "桌面画作、光标和视频能入录制",
+      "status": "partial",
+      "code": ["app/case-recorder.js", "app/screen-ink-window.js"],
+      "tests": ["test/case-recorder.test.js", "test/game-overlay.test.js"],
+      "acceptance": "画树、手势光标可见，私密设置不无意录入",
+      "gap": "Mac 原生排除/包含窗口组合待验",
+      "native": "pending"
+    },
+    {
+      "id": "OPS-05",
+      "group": "OPS",
+      "title": "录制异常或退出有恢复和收尾",
+      "status": "partial",
+      "code": ["app/case-recorder.js", "app/recording-quit.js"],
+      "tests": ["test/case-recorder.test.js", "test/recording-quit.test.js"],
+      "acceptance": "中间片段尽量恢复，不宣称所有崩溃可恢复",
+      "gap": "真实强退与损坏封装矩阵待补",
+      "native": "pending"
+    },
+    {
+      "id": "OPS-06",
+      "group": "OPS",
+      "title": "DeepSeek 与百炼北京官方路由",
+      "status": "path",
+      "code": ["app/pilot/routes.js", "app/providers.js"],
+      "tests": ["test/qwen-official.test.js", "test/pilot-routes.test.js"],
+      "acceptance": "endpoint 与模型用户配置，工具适配相同权限",
+      "gap": "真实当前 API 模型可用性未在本轮调用验证",
+      "native": "pending"
+    },
+    {
+      "id": "OPS-07",
+      "group": "OPS",
+      "title": "Key 按规范化 endpoint 隔离并安全保存",
+      "status": "path",
+      "code": ["app/mac-vault.js", "app/pilot/accounts.js"],
+      "tests": ["test/mac-vault.test.js", "test/pilot-accounts.test.js"],
+      "acceptance": "重启可读；切 endpoint 不误用旧 key",
+      "gap": "Mac 钥匙串、签名与旧版本迁移待测",
+      "native": "pending"
+    },
+    {
+      "id": "OPS-08",
+      "group": "OPS",
+      "title": "流错误保留 HTTP/SSE 阶段与 request ID",
+      "status": "path",
+      "code": ["app/model-request.js", "app/model-error.js"],
+      "tests": ["test/model-request.test.js", "test/chat-stream.test.js"],
+      "acceptance": "失败不执行半截工具，日志可区分取消与供应商错误",
+      "gap": "旧 Qwen 日志信息不足，确切根因仍未知",
+      "native": "pending"
+    },
+    {
+      "id": "OPS-09",
+      "group": "OPS",
+      "title": "内部 POST 请求/响应副本可关联",
+      "status": "path",
+      "code": ["app/model-payload.js", "app/diagnostics.js"],
+      "tests": ["test/model-payload.test.js", "test/diagnostics.test.js"],
+      "acceptance": "session/trace 对齐；无 Key、图片 base64、PCM",
+      "gap": "不覆盖所有 WS、第三方及 ASR/TTS vendor 请求",
+      "native": "pending"
+    },
+    {
+      "id": "OPS-10",
+      "group": "OPS",
+      "title": "详细日志限额轮转，不挤掉控制时间线",
+      "status": "path",
+      "code": ["app/diagnostics.js", "app/runtime-diagnostics.js"],
+      "tests": ["test/diagnostics.test.js", "test/runtime-diagnostics.test.js"],
+      "acceptance": "日志失败不改业务；有界独立 payload 文件",
+      "gap": "文本可能含私有对话，并非完全匿名化",
+      "native": "pending"
+    },
+    {
+      "id": "OPS-11",
+      "group": "OPS",
+      "title": "私有日志/录制不上公共主线",
+      "status": "path",
+      "code": ["app/diagnostics-upload.js", "scripts/build-info.js"],
+      "tests": ["test/diagnostics-upload.test.js", "test/stage-mac.test.js"],
+      "acceptance": "仅内部显式开启；原始媒体和凭证不入 Git",
+      "gap": "本轮只推 fork 功能分支，不推 origin",
+      "native": "pending"
+    },
+    {
+      "id": "OPS-12",
+      "group": "OPS",
+      "title": "贯穿输入到动作/首声的完整 trace",
+      "status": "partial",
+      "code": ["app/runtime-diagnostics.js", "app/model-request.js"],
+      "tests": [
+        "test/runtime-diagnostics.test.js",
+        "test/model-request.test.js"
+      ],
+      "acceptance": "同一次请求关联输入、Goal、模型、播放、driver",
+      "gap": "仍存在独立 speech/request trace，未完全全链路关联",
+      "native": "pending"
+    },
+    {
+      "id": "OPS-13",
+      "group": "OPS",
+      "title": "新版真机 p50/p95、点击与语音误差统计",
+      "status": "missing",
+      "code": ["docs/mac-acceptance_zh.md"],
+      "tests": [],
+      "acceptance": "同一 trace 端到端计时，不把各段 p95 相加",
+      "gap": "没有当前分支 Mac 样本，不能用逻辑测试代替",
+      "native": "pending"
+    },
+    {
+      "id": "OPS-14",
+      "group": "OPS",
+      "title": "三个主 Case 完整可展示录屏",
+      "status": "missing",
+      "code": ["docs/demo-cases-2026-12-25_zh.md"],
+      "tests": [],
+      "acceptance": "桌面树和新闻分享、多人物体/RPS、手势切水果各完整录出",
+      "gap": "尚未产生三条真实 demo 文件；可选网页视频单独验收",
+      "native": "pending"
+    }
+  ]
+}

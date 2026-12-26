@@ -113,6 +113,7 @@ class SceneWatch {
       requests: 0,
     };
     this.lastAt = -Infinity;
+    this.lastFrameAt = -Infinity;
     this.seen = 0;
     this.evidence = null;
     this.receipt = "";
@@ -125,6 +126,7 @@ class SceneWatch {
     const goal = this.goal;
     this.goal = null;
     clearTimeout(this.timer);
+    this.clearQueued();
     this.clearPending();
     this.job?.abort();
     if (goal) this.ended(reason, goal.context);
@@ -132,7 +134,56 @@ class SceneWatch {
   pause() {
     this.job?.abort();
     this.evidence = null;
+    this.neutral = 0;
+    this.clearQueued();
     this.clearPending();
+  }
+  clearQueued() {
+    clearTimeout(this.frameTimer);
+    this.frameTimer = null;
+    this.queued = null;
+  }
+  sourceRevision() {
+    return ["camera", "call"]
+      .map((source) => this.harness?.work.sources[source] ?? 0)
+      .join(":");
+  }
+  queue(frame, route, goal) {
+    if (this.queued && frame.sequence <= this.queued.frame.sequence) return;
+    // One waiting sample, not a FIFO and not another concurrent VLM call.
+    // Do not retain the native preview image or mutable caller-owned metadata.
+    this.queued = {
+      goal,
+      route,
+      sources: this.sourceRevision(),
+      frame: {
+        url: frame.url,
+        sequence: frame.sequence,
+        at: frame.at,
+        ...(frame.signature && {
+          signature: Uint8Array.from(frame.signature),
+        }),
+      },
+    };
+    this.drain();
+  }
+  drain() {
+    if (this.job || this.frameTimer || !this.queued) return;
+    const wait = Math.max(0, this.intervalMs - (this.clock() - this.lastAt));
+    this.frameTimer = setTimeout(() => {
+      this.frameTimer = null;
+      const next = this.queued;
+      this.queued = null;
+      if (!next || this.goal !== next.goal) return;
+      if (next.sources !== this.sourceRevision()) {
+        this.evidence = null;
+        this.neutral = 0;
+        this.clearPending();
+        return;
+      }
+      void this.offer(next.frame, next.route);
+    }, wait);
+    this.frameTimer.unref?.();
   }
   clearPending() {
     clearTimeout(this.publishTimer);
@@ -143,7 +194,12 @@ class SceneWatch {
     const pending = this.pending;
     if (!pending) return false;
     const { goal, value, expiresAt } = pending;
-    if (this.goal !== goal || !this.current(goal.context)) {
+    if (
+      this.goal !== goal ||
+      pending.sources !== this.sourceRevision() ||
+      !this.current(goal.context) ||
+      !this.ready()
+    ) {
       this.clearPending();
       return false;
     }
@@ -165,6 +221,7 @@ class SceneWatch {
     this.pending = {
       value,
       goal,
+      sources: this.sourceRevision(),
       expiresAt: Math.min(
         at + this.timeoutMs,
         this.clock() + this.pendingMaxAgeMs,
@@ -184,24 +241,50 @@ class SceneWatch {
     this.flush();
     const goal = this.goal,
       at = this.clock();
-    if (!goal || this.job) return false;
+    if (!goal) return false;
     if (!this.current(goal.context)) {
       this.stop("superseded");
       return false;
     }
-    if (at >= goal.expires || goal.requests >= this.requests) {
+    if (at >= goal.expires) {
       this.stop("budget");
       return false;
     }
     if (
-      this.job ||
-      !this.ready() ||
       !frame ||
+      typeof frame.url !== "string" ||
+      !frame.url ||
+      !Number.isSafeInteger(frame.sequence) ||
+      frame.sequence < 1 ||
+      !Number.isFinite(frame.at) ||
+      frame.at > at ||
+      frame.at < this.lastFrameAt ||
       frame.sequence <= this.seen ||
-      at - frame.at > 1500 ||
-      at - this.lastAt < this.intervalMs
+      at - frame.at > 1500
     )
       return false;
+    if (!this.ready()) {
+      this.evidence = null;
+      this.neutral = 0;
+      this.clearQueued();
+      this.clearPending();
+      return false;
+    }
+    if (this.job || at - this.lastAt < this.intervalMs) {
+      this.queue(frame, route, goal);
+      return false;
+    }
+    if (goal.requests >= this.requests) {
+      this.stop("budget");
+      return false;
+    }
+    // A newly offered frame may overtake the waiting slot before its timer
+    // runs. Never process an older sample after the newer one.
+    if (this.queued?.frame.sequence > frame.sequence) {
+      this.drain();
+      return false;
+    }
+    this.clearQueued();
     // Near-identical scenes need occasional confirmation, not frame-rate VLM.
     if (
       (!this.evidence || this.evidence.count >= 2) &&
@@ -217,6 +300,7 @@ class SceneWatch {
     }
     const job = (this.job = new AbortController());
     this.seen = frame.sequence;
+    this.lastFrameAt = frame.at;
     this.lastAt = at;
     this.signature = frame.signature;
     goal.requests++;
@@ -227,7 +311,15 @@ class SceneWatch {
       }),
     );
     let work;
-    const sourceChanged = () => job.abort(work.signal.reason);
+    const sourceChanged = () => {
+      if (this.goal === goal && this.job === job) {
+        this.clearQueued();
+        this.clearPending();
+        this.evidence = null;
+        this.neutral = 0;
+      }
+      job.abort(work.signal.reason);
+    };
     try {
       work = this.harness?.beginWork({
         kind: "observer",
@@ -250,8 +342,14 @@ class SceneWatch {
         !this.current(goal.context) ||
         !this.ready() ||
         this.clock() - frame.at > this.timeoutMs
-      )
+      ) {
+        if (this.goal === goal && this.job === job) {
+          this.evidence = null;
+          this.neutral = 0;
+          this.clearPending();
+        }
         return false;
+      }
       this.report("observed", goal.requests);
       if (value.phase === "waiting") {
         this.evidence = null;
@@ -274,6 +372,13 @@ class SceneWatch {
       this.publish(value, goal, frame.at);
       return true;
     } catch (error) {
+      if (this.goal === goal && this.job === job) {
+        // A yielded/timed-out observation leaves an unseen interval. Do not
+        // combine confirmations across it or narrate its held result later.
+        this.evidence = null;
+        this.neutral = 0;
+        this.clearPending();
+      }
       if (
         !job.signal.aborted &&
         this.goal === goal &&
@@ -290,7 +395,10 @@ class SceneWatch {
       work?.signal.removeEventListener("abort", sourceChanged);
       work?.close();
       job.abort();
-      if (this.job === job) this.job = null;
+      if (this.job === job) {
+        this.job = null;
+        this.drain();
+      }
     }
   }
 }

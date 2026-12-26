@@ -301,3 +301,223 @@ test("camera analysis is registered read-only work; source closure fences its la
   assert.deepEqual(f.outputs, []);
   desktop.close();
 });
+
+test("an active observation keeps only the newest waiting frame and drains without speech", async (t) => {
+  const active = deferred();
+  const seen = [];
+  const f = fixture(t, {
+    detect: async (_route, frame) => {
+      seen.push(frame.sequence);
+      if (seen.length === 1) return active.promise;
+      return { phase: "event", key: "rock-paper", message: "右手赢了。" };
+    },
+  });
+  const first = f.watch.offer(f.frame(), {});
+  await tick();
+  for (let i = 0; i < 100; i++) {
+    f.advance(1);
+    assert.equal(await f.watch.offer(f.frame(), {}), false);
+  }
+  assert.equal(f.watch.queued.frame.sequence, 101);
+  assert.deepEqual(seen, [1]);
+  active.resolve({ phase: "event", key: "rock-paper", message: "右手赢了。" });
+  await first;
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.deepEqual(seen, [1, 101]);
+  assert.deepEqual(f.outputs, ["右手赢了。"]);
+  assert.equal(f.watch.queued, null);
+});
+
+test("a rate-limited latest sample runs once after the interval, not on every camera frame", async (t) => {
+  const f = fixture(t, { intervalMs: 10 });
+  await f.watch.offer(f.frame(), {});
+  f.advance(1);
+  await f.watch.offer(f.frame(), {});
+  await f.watch.offer(f.frame(), {});
+  assert.equal(f.requests.length, 1);
+  f.advance(9);
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.deepEqual(
+    f.requests.map(({ frame }) => frame.sequence),
+    [1, 3],
+  );
+  assert.equal(f.outputs.length, 1);
+});
+
+test("paused or replaced observation never drains its old waiting sample", async (t) => {
+  const active = deferred();
+  const seen = [];
+  const f = fixture(t, {
+    detect: (_route, frame) => {
+      seen.push(frame.sequence);
+      return active.promise;
+    },
+  });
+  const first = f.watch.offer(f.frame(), {});
+  await tick();
+  await f.watch.offer(f.frame(), {});
+  f.watch.pause();
+  await first;
+  f.watch.start("new observation", {});
+  active.resolve({ phase: "event", key: "old", message: "旧结果" });
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.deepEqual(seen, [1]);
+  assert.equal(f.watch.queued, null);
+  assert.deepEqual(f.outputs, []);
+});
+
+test("expired waiting frames and malformed/future metadata never start model work", async (t) => {
+  const active = deferred();
+  const f = fixture(t, { detect: () => active.promise });
+  const valid = f.frame();
+  for (const frame of [
+    { ...valid, at: NaN },
+    { ...valid, at: 1 },
+    { ...valid, sequence: NaN },
+    { ...valid, sequence: 1.5 },
+    { ...valid, sequence: 0 },
+    { ...valid, url: "" },
+  ])
+    assert.equal(await f.watch.offer(frame, {}), false);
+  assert.equal(f.watch.goal.requests, 0);
+  const first = f.watch.offer(valid, {});
+  await tick();
+  await f.watch.offer(f.frame(), {});
+  f.advance(1501);
+  active.resolve({ phase: "waiting", key: "", message: "" });
+  await first;
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.equal(f.watch.goal.requests, 1);
+  assert.equal(f.watch.queued, null);
+});
+
+test("yielding cannot join confirmations across an unobserved interval", async (t) => {
+  const f = fixture(t);
+  const detect = f.watch.detect;
+  await f.watch.offer(f.frame(), {});
+  assert.equal(f.watch.evidence.count, 1);
+  f.watch.detect = async () => {
+    throw Object.assign(Error("Busy"), { code: "HARNESS_QUEUE_FULL" });
+  };
+  await f.watch.offer(f.frame(), {});
+  assert.equal(f.watch.evidence, null);
+  f.watch.detect = detect;
+  await f.watch.offer(f.frame(), {});
+  assert.deepEqual(f.outputs, []);
+  await f.watch.offer(f.frame(), {});
+  assert.deepEqual(f.outputs, ["右手赢了。"]);
+});
+
+test("closing a source discards queued observation without cancelling an unrelated planner", async (t) => {
+  const { HarnessBus } = require("../app/harness/bus");
+  const harness = new HarnessBus();
+  harness.beginGoal("desktop");
+  const desktop = harness.beginWork({ kind: "planner", sources: ["screen"] });
+  t.after(() => desktop.close());
+  harness.beginGoal("watch", { scope: "call:observation:owner" });
+  const active = deferred();
+  let calls = 0;
+  const f = fixture(t, {
+    harness,
+    detect: () => {
+      calls++;
+      return active.promise;
+    },
+  });
+  f.watch.start("watch", {
+    goalToken: harness.goalToken("call:observation:owner"),
+  });
+  const first = f.watch.offer(f.frame(), {});
+  await tick();
+  await f.watch.offer(f.frame(), {});
+  harness.invalidateSource("camera", "closed");
+  await first;
+  active.resolve({ phase: "event", key: "old", message: "旧画面" });
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.equal(calls, 1);
+  assert.equal(f.watch.queued, null);
+  assert.equal(desktop.current(), true);
+  assert.deepEqual(f.outputs, []);
+});
+
+test("an observation becoming unavailable drops held speech and partial confirmations", async (t) => {
+  let ready = true;
+  const f = fixture(t, { ready: () => ready, canPublish: () => false });
+  await f.watch.offer(f.frame(), {});
+  await f.watch.offer(f.frame(), {});
+  assert(f.watch.pending);
+  ready = false;
+  assert.equal(f.watch.flush(), false);
+  assert.equal(f.watch.pending, null);
+  await f.watch.offer(f.frame(), {});
+  assert.equal(f.watch.evidence, null);
+});
+
+test("source revisions fence waiting samples and held replies even with no active work", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { HarnessBus } = require("../app/harness/bus");
+  const harness = new HarnessBus();
+  const f = fixture(t, { harness, intervalMs: 10, canPublish: () => false });
+  await f.watch.offer(f.frame(), {});
+  f.advance(1);
+  await f.watch.offer(f.frame(), {});
+  assert(f.watch.queued);
+  assert.equal(harness.work.active.size, 0);
+  harness.invalidateSource("camera", "closed while waiting");
+  f.advance(10);
+  t.mock.timers.tick(10);
+  await tick();
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.watch.queued, null);
+  assert.equal(f.watch.evidence, null);
+  f.watch.intervalMs = 0;
+  await f.watch.offer(f.frame(), {});
+  await f.watch.offer(f.frame(), {});
+  assert(f.watch.pending);
+  harness.invalidateSource("call", "changed before narration");
+  f.watch.canPublish = () => true;
+  assert.equal(f.watch.flush(), false);
+  assert.deepEqual(f.outputs, []);
+});
+
+test("the waiting slot owns its metadata and not the native preview or caller buffer", async (t) => {
+  const active = deferred();
+  const f = fixture(t, { detect: () => active.promise });
+  const first = f.watch.offer(f.frame(), {});
+  await tick();
+  const frame = {
+    ...f.frame(),
+    image: { native: true },
+    signature: Buffer.from([1, 2]),
+  };
+  await f.watch.offer(frame, {});
+  frame.url = "changed";
+  frame.signature[0] = 200;
+  assert.equal(f.watch.queued.frame.image, undefined);
+  assert.equal(f.watch.queued.frame.signature[0], 1);
+  assert.notEqual(f.watch.queued.frame.url, "changed");
+  f.watch.stop();
+  active.resolve({ phase: "waiting", key: "", message: "" });
+  await first;
+});
+
+test("a result discarded while observation is unavailable cannot bridge two confirmations", async (t) => {
+  let ready = true;
+  const f = fixture(t, { ready: () => ready });
+  const detect = f.watch.detect;
+  await f.watch.offer(f.frame(), {});
+  const active = deferred();
+  f.watch.detect = () => active.promise;
+  const second = f.watch.offer(f.frame(), {});
+  await tick();
+  ready = false;
+  active.resolve({ phase: "event", key: "rock-paper", message: "右手赢了。" });
+  assert.equal(await second, false);
+  assert.equal(f.watch.evidence, null);
+  ready = true;
+  f.watch.detect = detect;
+  await f.watch.offer(f.frame(), {});
+  assert.deepEqual(f.outputs, []);
+  await f.watch.offer(f.frame(), {});
+  assert.deepEqual(f.outputs, ["右手赢了。"]);
+});
