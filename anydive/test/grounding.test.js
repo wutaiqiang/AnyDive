@@ -826,3 +826,60 @@ test("valid small target boxes use an interior centre; malformed boxes cannot mo
     undefined,
   );
 });
+
+test("corrective target votes require independent matching labels, roles and overlapping interiors", () => {
+  const point = {
+    state: "point",
+    crop: 1,
+    x: 500,
+    y: 500,
+    box: [500, 485, 540, 515],
+    label: "Profile",
+    role: "navigation",
+    confidence: 0.95,
+  };
+  const second = { ...point, crop: 2, label: "PROFILE" };
+  const agreed = fuse([point, second], { x: 500, y: 500 });
+  assert.equal(agreed.votes, 2);
+  assert.equal(agreed.targetVotes, 2);
+  assert.deepEqual([agreed.x, agreed.y], [520, 500]);
+  for (const unsupported of [
+    { ...second, label: undefined, role: undefined, box: undefined },
+    { ...second, role: "action" },
+    { ...second, confidence: 0.8 },
+    { ...second, box: [480, 485, 510, 515] },
+    { ...second, crop: 1 },
+  ]) {
+    const result = fuse([point, unsupported], { x: 500, y: 500 });
+    assert.equal(result.votes, 2);
+    assert.equal(result.targetVotes, 1);
+  }
+});
+
+test("parallel zoom counts as target evidence only when it confirms the same navigation control", async () => {
+  const { groundWithRecovery } = require("../app/pilot/grounding");
+  for (const role of ["navigation", "action"]) {
+    const result = await groundWithRecovery({
+      image: "frame",
+      fallback: { x: 500, y: 500 },
+      columns: 1,
+      rows: 1,
+      crop: () => "crop",
+      ask: async ({ region }) => {
+        const zoom = region.w === 400;
+        return JSON.stringify({
+          found: true,
+          x: zoom ? 575 : 530,
+          y: 500,
+          box: zoom ? [550, 463, 600, 537] : [520, 485, 540, 515],
+          confidence: 0.95,
+          label: "Profile",
+          role: zoom ? role : "navigation",
+        });
+      },
+    });
+    assert.deepEqual([result.x, result.y], [530, 500]);
+    assert.equal(result.votes, 2);
+    assert.equal(result.targetVotes, role === "navigation" ? 2 : 1);
+  }
+});

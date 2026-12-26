@@ -638,6 +638,7 @@ const groundingKeys = [
   "y",
   "confidence",
   "votes",
+  "targetVotes",
   "cropCount",
   "found",
   "none",

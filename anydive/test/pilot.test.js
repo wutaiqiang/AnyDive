@@ -6211,6 +6211,7 @@ test("one fresh corroborated navigation-center correction is allowed, never repe
     label: "Profile",
     role: "navigation",
     votes: 2,
+    targetVotes: 2,
     confidence: 0.95,
   };
   const g = batchGuard();
@@ -6222,6 +6223,8 @@ test("one fresh corroborated navigation-center correction is allowed, never repe
     { ...evidence, role: "action" },
     { ...evidence, label: "Send" },
     { ...evidence, votes: 1 },
+    { ...evidence, targetVotes: 1 },
+    { ...evidence, targetVotes: undefined },
     { ...evidence, confidence: 0.6 },
     { ...evidence, box: null },
   ]) {
@@ -6237,6 +6240,55 @@ test("one fresh corroborated navigation-center correction is allowed, never repe
       label: "Another link",
     }),
   );
+  for (const steps of [
+    [{ action: "click", x: 520, y: 500, deletion: true }],
+    [
+      { action: "observe" },
+      { action: "click", x: 520, y: 500, deletion: true },
+    ],
+    [
+      { action: "display", index: 2 },
+      { action: "click", x: 520, y: 500 },
+    ],
+  ]) {
+    const guard = batchGuard();
+    guard(parse("click 500,500"), "same", view, evidence);
+    assert(guard(steps, "same", view, evidence));
+  }
+  const mixedPrior = batchGuard();
+  mixedPrior(
+    [
+      { action: "display", index: 2 },
+      { action: "click", x: 500, y: 500 },
+    ],
+    "same",
+    view,
+    evidence,
+  );
+  assert(mixedPrior(parse("click 520,500"), "same", view, evidence));
+  const caseGuard = batchGuard();
+  caseGuard(parse("click 500,500"), "same", view, evidence);
+  assert.equal(
+    caseGuard(parse("click 520,500"), "same", view, {
+      ...evidence,
+      label: "PROFILE",
+    }),
+    null,
+  );
+  assert(caseGuard(parse("click 520,500"), "same", view, evidence));
+  for (const targetVotes of [1, 2]) {
+    const digestOnly = batchGuard();
+    const proof = { ...evidence, targetVotes };
+    digestOnly(parse("click 500,500"), "same", undefined, proof);
+    const correction = digestOnly(
+      parse("click 520,500"),
+      "same",
+      undefined,
+      proof,
+    );
+    assert.equal(correction === null, targetVotes === 2);
+    assert(digestOnly(parse("click 520,500"), "same", undefined, proof));
+  }
 });
 
 test("a greeting does not instruct the model to invent a paused task", async () => {
@@ -6252,4 +6304,42 @@ test("a greeting does not instruct the model to invent a paused task", async () 
   assert.doesNotMatch(context.instruction, /Keep the task paused/);
   assert.equal(context.pausedGoal, undefined);
   assert.match(context.instruction, /ONLY when the current goal state/);
+});
+
+test("Pilot dispatches one border correction through both loop guards, then blocks further clicks", async () => {
+  const { batchGuard } = require("../app/pilot/loop-guard");
+  const { clickLoop } = require("../app/windows/click-loop");
+  const f = setup([
+    batch(1, "click 500,500"),
+    batch(2, "click 520,500"),
+    batch(3, "click 520,500"),
+    batch(4, "click 519,500"),
+  ]);
+  const view = new Uint8Array(96 * 60);
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.sample = () => view;
+  f.pilot.env.batchGuard = batchGuard;
+  f.pilot.env.clickLoop = () => clickLoop(() => view);
+  let reads = 0;
+  f.pilot.env.ground = async () => ({
+    source: "consensus",
+    x: ++reads === 1 ? 500 : 520,
+    y: 500,
+    box: reads === 1 ? [480, 485, 520, 515] : [500, 485, 540, 515],
+    label: "Profile",
+    role: "navigation",
+    votes: 2,
+    targetVotes: 2,
+    confidence: 0.95,
+  });
+  await f.pilot.ask("点击个人主页");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(
+    f.ctx.events.filter(([name]) => name === "click"),
+    [
+      ["click", 500, 500, "left", 1],
+      ["click", 520, 500, "left", 1],
+    ],
+  );
+  assert.match(f.messages.at(-1), /Paused/);
 });

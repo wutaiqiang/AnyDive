@@ -81,6 +81,10 @@ function traceEntry(row, key) {
         Number.isInteger(value.votes) && value.votes >= 0
           ? value.votes
           : undefined,
+      targetVotes:
+        Number.isInteger(value.targetVotes) && value.targetVotes >= 0
+          ? value.targetVotes
+          : undefined,
       found:
         Number.isInteger(value.found) && value.found >= 0
           ? value.found

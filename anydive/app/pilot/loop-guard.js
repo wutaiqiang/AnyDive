@@ -76,7 +76,9 @@ function batchGuard() {
     // with a newly corroborated interior point. Submissions, toggles, unknown
     // targets and multi-action batches keep the original repeat guard.
     const label =
-      typeof grounding?.label === "string" ? grounding.label.trim() : "";
+      typeof grounding?.label === "string"
+        ? grounding.label.trim().toLowerCase()
+        : "";
     const box = grounding?.box;
     const validBox =
       Array.isArray(box) &&
@@ -88,6 +90,8 @@ function batchGuard() {
       box[3] - box[1] <= 80;
     if (
       sameScreen &&
+      (Boolean(digest) || Boolean(view?.length && last.view?.length)) &&
+      steps.length === 1 &&
       next.length === 1 &&
       next[0].action === "click" &&
       !steps[0].deletion &&
@@ -97,6 +101,7 @@ function batchGuard() {
       last.target.role === "navigation" &&
       grounding?.role === "navigation" &&
       grounding.votes >= 2 &&
+      grounding.targetVotes >= 2 &&
       grounding.confidence >= 0.85 &&
       validBox &&
       label &&
@@ -165,8 +170,14 @@ function batchGuard() {
     // changed in between (a search field opened, text was typed), so pixel
     // similarity is not enough. Count nearby clicks across the recent
     // batches and stop retrying one control, whatever else the batch says.
-    if (view && click) {
-      const near = history.filter((entry) => nearClick(entry.click, click));
+    if ((view || digest) && click) {
+      const near = history.filter(
+        (entry) =>
+          nearClick(entry.click, click) &&
+          // Without a sampled view, only an identical frame establishes no
+          // progress; a genuinely changed frame may require the same button.
+          (view || entry.digest === digest),
+      );
       if (near.length >= 2) return { pause: true, nearby: true };
       if (near.length === 1) {
         remember({ keys: next, digest, view, repeats: 0, click });
@@ -179,7 +190,10 @@ function batchGuard() {
       view,
       repeats: 0,
       click,
-      target: label ? { label, role: grounding?.role } : null,
+      target:
+        label && steps.length === 1 && !steps[0].deletion
+          ? { label, role: grounding?.role }
+          : null,
     });
     return null;
   };

@@ -36,6 +36,8 @@ test("grounding audit retains geometry, rejection and actual dispatch through sa
     timing: { grounding: 821 },
     grounding: {
       source: "zoom",
+      votes: 3,
+      targetVotes: 2,
       recovery: true,
       rejection: "uncorroborated-shift",
       original: { x: 69, y: 720 },
@@ -60,6 +62,8 @@ test("grounding audit retains geometry, rejection and actual dispatch through sa
   assert.equal(row.timing.grounding, 821);
   assert.equal(row.grounding.rejection, "uncorroborated-shift");
   assert.equal(row.grounding.recovery, true);
+  assert.equal(row.grounding.votes, 3);
+  assert.equal(row.grounding.targetVotes, 2);
   assert.deepEqual(row.grounding.grid, [2, 2]);
   assert.deepEqual(row.grounding.imageSize, [1440, 933]);
   assert.equal(invalid.clickPoint, undefined);

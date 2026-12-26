@@ -19,6 +19,47 @@ const sameLabel = (a, b) =>
   !b.label ||
   a.label.trim().toLowerCase() === b.label.trim().toLowerCase();
 
+// Geometric quorum may include point-only providers. It is not enough to
+// authorize a corrective click: count only independently returned boxes that
+// identify the same control and contain the proposed interior point.
+function supportsTarget(point, target) {
+  const box = point.box;
+  return (
+    !!point.label &&
+    !!target.label &&
+    sameLabel(point, target) &&
+    ["navigation", "action"].includes(target.role) &&
+    point.role === target.role &&
+    point.confidence >= 0.85 &&
+    Array.isArray(box) &&
+    box.length === 4 &&
+    box.every((n) => Number.isFinite(n) && n >= 0 && n <= 1000) &&
+    box[2] > box[0] &&
+    box[3] > box[1] &&
+    box[2] - box[0] <= 300 &&
+    box[3] - box[1] <= 160 &&
+    target.x > box[0] &&
+    target.x < box[2] &&
+    target.y > box[1] &&
+    target.y < box[3] &&
+    Math.abs(target.x - (box[0] + box[2]) / 2) <= 12 &&
+    Math.abs(target.y - (box[1] + box[3]) / 2) <= 10
+  );
+}
+
+function targetVotes(candidates, target) {
+  return new Set(
+    candidates
+      .filter(
+        (point) =>
+          Number.isInteger(point.crop) &&
+          point.crop > 0 &&
+          supportsTarget(point, target),
+      )
+      .map((point) => point.crop),
+  ).size;
+}
+
 function layout(columns = 2, rows = 2, overlap = 0.2) {
   const axis = (count) => {
     const n = clamp(Math.round(Number(count) || 2), 1, 4);
@@ -321,12 +362,16 @@ function fuse(
         target.box[3] - target.box[1] > 160
       )
         return {};
-      return {
+      const interior = {
         box: target.box,
         label: target.label,
         role: target.role,
         x: Math.round((target.box[0] + target.box[2]) / 2),
         y: Math.round((target.box[1] + target.box[3]) / 2),
+      };
+      return {
+        ...interior,
+        targetVotes: targetVotes(cluster.items, interior),
       };
     })(),
   });
@@ -497,6 +542,11 @@ async function groundScreenshot({
         x: item.x,
         y: item.y,
         confidence: item.confidence,
+        ...(item.box && {
+          box: item.box,
+          label: item.label,
+          role: item.role,
+        }),
         output:
           typeof item.output === "string"
             ? item.output.slice(0, 300)
@@ -677,6 +727,7 @@ async function groundRefine({
       }),
     source: "zoom",
     votes: 1,
+    targetVotes: supportsTarget(result, result) ? 1 : 0,
     found: 1,
     answered: 1,
     settled: 1,
@@ -720,16 +771,30 @@ async function groundWithRecovery(options) {
         distance(grid, refined) <= 40 &&
         sameLabel(grid, refined)
       )
-        return grid;
+        return {
+          ...grid,
+          votes: grid.votes + 1,
+          targetVotes:
+            (grid.targetVotes || 0) + (supportsTarget(refined, grid) ? 1 : 0),
+        };
       // Prefer a near-planner zoom ONLY if an independent grid crop confirms
       // that same location. Never blindly fall back to the planner coordinate.
-      if (
-        verifiedPoint(refined) &&
-        grid.crops?.some(
-          (c) => c.state === "point" && distance(c, refined) <= 40,
-        )
-      )
-        return { ...refined, recovery: true };
+      const corroborating = verifiedPoint(refined)
+        ? grid.crops?.filter(
+            (c) =>
+              c.state === "point" &&
+              distance(c, refined) <= 40 &&
+              sameLabel(c, refined),
+          ) || []
+        : [];
+      if (corroborating.length)
+        return {
+          ...refined,
+          recovery: true,
+          votes: 1 + corroborating.length,
+          targetVotes:
+            (refined.targetVotes || 0) + targetVotes(corroborating, refined),
+        };
       return {
         ...grid,
         source: "planner",
