@@ -1,6 +1,23 @@
 const { abortable } = require("../visual-lanes");
 const { hash } = require("./perception-context");
 const trace = require("../interaction-trace");
+const changedContext =
+  "Context changed: only the earlier frame-level summary is available. Re-evaluate the latest request against the current image.";
+function transient(error) {
+  // Bad credentials/model/schema need configuration changes, not blind
+  // probes. Recover only transport/deadline/temporary HTTP failures.
+  if (["Arrearage", "insufficient_quota"].includes(error?.code)) return false;
+  return (
+    error?.name === "TimeoutError" ||
+    [408, 429].includes(error?.status) ||
+    (error?.status >= 500 && error.status <= 599) ||
+    /^(?:ECONN|ENET|EHOST|EAI_|ETIMEDOUT|UND_ERR_)/u.test(
+      error?.code || error?.cause?.code || "",
+    ) ||
+    (error instanceof TypeError &&
+      /fetch failed|network error/iu.test(error.message))
+  );
+}
 
 // Two resident, independent consumers, each with ONE running request and ONE
 // latest frame. Capture/ASR never wait for VLM, and the planner never waits for
@@ -19,6 +36,8 @@ class VisualPerception {
     maxAgeMs = 5000,
     timeoutMs = 4800,
     retryMs = 10000,
+    circuitCooldownMs = 30000,
+    maxCircuitProbes = 3,
     report = () => {},
   } = {}) {
     Object.assign(this, {
@@ -34,6 +53,8 @@ class VisualPerception {
       maxAgeMs,
       timeoutMs,
       retryMs,
+      circuitCooldownMs,
+      maxCircuitProbes,
       report,
     });
     this.lanes = new Map(
@@ -49,6 +70,8 @@ class VisualPerception {
           nextAt: 0,
           failures: 0,
           circuit: null,
+          retryAt: Infinity,
+          probes: 0,
         },
       ]),
     );
@@ -122,8 +145,12 @@ class VisualPerception {
       lane.pending = null;
       return;
     }
-    if (lane.circuit === lane.pending.sourceKey) return;
-    const wait = Math.max(0, lane.nextAt - this.clock());
+    const circuitOpen = lane.circuit === lane.pending.sourceKey;
+    if (circuitOpen && !Number.isFinite(lane.retryAt)) return;
+    const wait = Math.max(
+      0,
+      (circuitOpen ? lane.retryAt : lane.nextAt) - this.clock(),
+    );
     if (wait) {
       lane.timer = setTimeout(() => {
         lane.timer = null;
@@ -132,16 +159,20 @@ class VisualPerception {
       lane.timer.unref?.();
       return;
     }
+    if (circuitOpen) {
+      // One half-open probe at a time, only with a CURRENT opted-in frame.
+      lane.circuit = null;
+      lane.probes++;
+    }
     const frame = lane.pending;
     lane.pending = null;
     let context, route;
     try {
       context = this.context(lane.source);
       route = this.route(lane.source);
-    } catch {
-      lane.nextAt = this.clock() + this.retryMs;
-      if (++lane.failures >= 3) lane.circuit = frame.sourceKey;
-      this.emit({ source: lane.source, state: "failed" });
+    } catch (error) {
+      this.failed(lane, frame, error);
+      this.emit({ source: lane.source, state: "failed", ...this.health(lane) });
       return;
     }
     // Do not rejuvenate analyzedAt/capturedAt for an unchanged image. It may
@@ -189,17 +220,17 @@ class VisualPerception {
         signal,
       );
       signal.throwIfAborted();
-      if (
-        lane.job !== controller ||
-        !this.valid(lane.source, frame) ||
-        context.key !== this.context(lane.source).key
-      ) {
+      if (lane.job !== controller || !this.valid(lane.source, frame)) {
         this.emit({
           ...origin,
           source: lane.source,
           state: "skipped",
-          reason: "stale-turn",
+          reason:
+            frame.sourceKey !== this.sourceKey(lane.source)
+              ? "target-changed"
+              : "stale-frame",
           frame: frame.sequence,
+          frameAgeMs: Math.max(0, Math.round(this.clock() - frame.at)),
           durationMs: Math.round(this.clock() - started),
         });
         return;
@@ -214,13 +245,22 @@ class VisualPerception {
         typeof value.uncertainty !== "string"
       )
         throw Error("Invalid perception result.");
+      // ASR partials, a new Goal and dialogue memory can all change while a
+      // VLM request is running. Discarding the ENTIRE response would starve
+      // the first useful scene under continuous speech. Keep only the
+      // context-independent scene, never the old query's facts/uncertainty.
+      const contextMatched = context.key === this.context(lane.source).key;
       lane.failures = 0;
+      lane.circuit = null;
+      lane.retryAt = Infinity;
+      lane.probes = 0;
       lane.result = Object.freeze({
         source: lane.source,
         sourceKey: frame.sourceKey,
         frame: frame.sequence,
         frameHash: frame.hash,
         contextKey: context.key,
+        contextMatched,
         capturedAt: frame.at,
         wallTime: frame.wallTime,
         analyzedAt: this.clock(),
@@ -231,8 +271,12 @@ class VisualPerception {
           revision,
         })),
         summary: value.summary.slice(0, 500),
-        facts: value.facts.slice(0, 4).map((v) => v.slice(0, 200)),
-        uncertainty: value.uncertainty.slice(0, 300),
+        facts: contextMatched
+          ? value.facts.slice(0, 4).map((v) => v.slice(0, 200))
+          : [],
+        uncertainty: contextMatched
+          ? value.uncertainty.slice(0, 300)
+          : changedContext,
         referenceOnly: true,
       });
       void this.harness
@@ -247,6 +291,7 @@ class VisualPerception {
         ...lane.result,
         state: "completed",
         durationMs: Math.round(this.clock() - started),
+        frameAgeMs: Math.round(this.clock() - frame.at),
       });
     } catch (error) {
       if (lane.job !== controller) return;
@@ -255,16 +300,14 @@ class VisualPerception {
         yielded ||
         error?.name === "AbortError" ||
         error?.code === "HARNESS_QUEUE_FULL";
-      if (!cancelled) {
-        lane.failures++;
-        lane.nextAt = this.clock() + this.retryMs;
-        if (lane.failures >= 3) lane.circuit = frame.sourceKey;
-      }
+      if (!cancelled) this.failed(lane, frame, error);
       this.emit({
         ...origin,
         source: lane.source,
         state: cancelled ? "cancelled" : "failed",
         durationMs: Math.round(this.clock() - started),
+        frameAgeMs: Math.max(0, Math.round(this.clock() - frame.at)),
+        ...this.health(lane),
       });
     } finally {
       clearTimeout(timer);
@@ -274,6 +317,28 @@ class VisualPerception {
         this.drain(lane);
       }
     }
+  }
+  failed(lane, frame, error) {
+    lane.failures++;
+    lane.nextAt = this.clock() + this.retryMs;
+    if (lane.failures < 3) return;
+    lane.circuit = frame.sourceKey;
+    lane.retryAt =
+      transient(error) && lane.probes < this.maxCircuitProbes
+        ? this.clock() +
+          Math.min(300000, this.circuitCooldownMs * 2 ** lane.probes)
+        : Infinity;
+  }
+  health(lane) {
+    const circuitOpen = lane.circuit === this.sourceKey(lane.source);
+    return {
+      failures: lane.failures,
+      circuitOpen,
+      retryAfterMs:
+        circuitOpen && Number.isFinite(lane.retryAt)
+          ? Math.max(0, Math.round(lane.retryAt - this.clock()))
+          : null,
+    };
   }
   read(sources) {
     return sources.flatMap((source) => {
@@ -287,7 +352,8 @@ class VisualPerception {
       )
         return [];
       const { sourceKey, ...row } = result;
-      const contextMatched = result.contextKey === this.context(source).key;
+      const contextMatched =
+        result.contextMatched && result.contextKey === this.context(source).key;
       // Scene description and query-focused facts have different lifetimes.
       // A new utterance can use the already-seen scene immediately, but never
       // inherits an old target interpretation. A contextual refresh is queued
@@ -298,8 +364,7 @@ class VisualPerception {
           contextMatched,
           ...(!contextMatched && {
             facts: [],
-            uncertainty:
-              "Context changed: only the earlier frame-level summary is available. Re-evaluate the latest request against the current image.",
+            uncertainty: changedContext,
           }),
         }),
       ];
@@ -314,8 +379,7 @@ class VisualPerception {
           busy: !!lane.job,
           queued: !!lane.pending,
           available: this.read([source]).length > 0,
-          failures: lane.failures,
-          circuitOpen: lane.circuit === this.sourceKey(source),
+          ...this.health(lane),
         },
       ]),
     );
@@ -335,6 +399,8 @@ class VisualPerception {
         nextAt: 0,
         failures: 0,
         circuit: null,
+        retryAt: Infinity,
+        probes: 0,
       });
     }
   }

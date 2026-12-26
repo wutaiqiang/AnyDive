@@ -693,6 +693,11 @@ function fields(value = {}, event = "") {
         .filter((id) => Number.isSafeInteger(id) && id > 0)
         .slice(0, 4);
     if (event === "perception") {
+      for (const key of ["contextMatched", "circuitOpen"])
+        if (typeof value[key] === "boolean") out[key] = value[key];
+      for (const key of ["frameAgeMs", "retryAfterMs", "failures"])
+        if (Number.isFinite(value[key]) && value[key] >= 0 && value[key] <= 1e9)
+          out[key] = Math.round(value[key]);
       for (const key of ["summary", "uncertainty"])
         if (typeof value[key] === "string")
           out[key] = boundedText(value[key], key === "summary" ? 500 : 300);

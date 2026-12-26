@@ -44,6 +44,11 @@ test("perception lineage and bounded notes survive export without route secrets 
     inputIds: [7],
     capturedAt: 123,
     analyzedAt: 600,
+    contextMatched: false,
+    frameAgeMs: 477,
+    circuitOpen: true,
+    retryAfterMs: 30000,
+    failures: 3,
     wallTime: 1700000000000,
     summary: "a page of cards",
     facts: ["second card"],
@@ -59,6 +64,11 @@ test("perception lineage and bounded notes survive export without route secrets 
   assert.deepEqual(report.records[1].inputIds, [7]);
   assert.equal(report.records[1].capturedAt, 123);
   assert.equal(report.records[1].summary, "a page of cards");
+  assert.equal(report.records[1].contextMatched, false);
+  assert.equal(report.records[1].frameAgeMs, 477);
+  assert.equal(report.records[1].circuitOpen, true);
+  assert.equal(report.records[1].retryAfterMs, 30000);
+  assert.equal(report.records[1].failures, 3);
   assert.doesNotMatch(JSON.stringify(report), /SECRET/);
 });
 test("storage and app presence survive export without raw signing output or credentials", (t) => {

@@ -127,15 +127,18 @@ test("same frame plus new query runs fresh attention, never carries the old targ
   assert.equal(f.perception.read(["screen"])[0].contextMatched, true);
 });
 
-test("late results cannot write over a corrected input, source reset or route change", async (t) => {
+test("context drift retains only the scene; source reset and route change discard it", async (t) => {
   const blocked = Promise.withResolvers();
   const f = setup(t, { detect: () => blocked.promise });
   f.perception.offer("screen", f.frame(1));
   await tick();
   f.contexts.screen = "new-goal";
-  blocked.resolve(scene("wrong-old-target"));
+  blocked.resolve(scene("frame scene"));
   await tick();
-  assert.equal(f.perception.read(["screen"]).length, 0);
+  const row = f.perception.read(["screen"])[0];
+  assert.equal(row.summary, "frame scene");
+  assert.equal(row.contextMatched, false);
+  assert.deepEqual(row.facts, []);
   f.perception.detect = async () => scene("fresh");
   f.perception.refresh();
   await tick();

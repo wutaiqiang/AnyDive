@@ -2365,6 +2365,46 @@ test("actual main dual perception uses admitted text without ASR and survives mi
   assert.equal(f.harness.perceptionRecords(["camera"]).length, 1);
 });
 
+test("actual main dispatches text before delayed eyes finish and never carries their superseded target facts", async (t) => {
+  const f = desktop(t);
+  f.harness.configureCallContext({ assist: true, camera: true });
+  const jobs = [];
+  f.harness.perceptionSetup((_route, _frame, context) => {
+    const pending = Promise.withResolvers();
+    jobs.push({ ...pending, context });
+    return pending.promise;
+  });
+  f.harness.perceptionFrame("screen", 1);
+  f.harness.perceptionFrame("camera", 1);
+  await tick();
+  assert.equal(jobs.length, 2);
+  await f.harness.submit("查看第二个物体");
+  assert(f.calls.some((c) => Array.isArray(c) && c[0] === "ask"));
+  for (const job of jobs.slice())
+    job.resolve({
+      summary: "two objects in view",
+      facts: ["old target"],
+      uncertainty: "",
+    });
+  await tick();
+  assert.equal(jobs.length, 4);
+  const first = f.harness.perceptionRecords(["screen", "camera"]);
+  assert.equal(first.length, 2);
+  assert(first.every((r) => !r.contextMatched && r.facts.length === 0));
+  for (const job of jobs.slice(2)) {
+    assert(job.context.inputs.some((r) => r.text === "查看第二个物体"));
+    job.resolve({
+      summary: "two objects in view",
+      facts: ["second object"],
+      uncertainty: "",
+    });
+  }
+  await tick();
+  const next = f.harness.perceptionRecords(["screen", "camera"]);
+  assert.equal(next.length, 2);
+  assert(next.every((r) => r.contextMatched && r.facts[0] === "second object"));
+});
+
 test("startup restores an opted-in resident screen before the first text request without enabling ASR", (t) => {
   const f = desktop(t);
   f.harness.setRealtime(false);
