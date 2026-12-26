@@ -17,7 +17,14 @@ const sources = {
     title: "Safari keyboard shortcuts",
     url: "https://support.apple.com/zh-cn/guide/safari/cpsh003/mac",
     status: "verified",
-    checked,
+    checked: "2026-12-26",
+  },
+  edge: {
+    title: "Microsoft Edge keyboard shortcuts (Mac)",
+    url: "https://support.microsoft.com/en-us/edge/keyboard-shortcuts-in-microsoft-edge#tabpanel_1_mac",
+    status: "verified",
+    checked: "2026-12-26",
+    note: "The Mac table also labels Command+Tab as tab cycling; do not import that conflicting row. macOS owns Command+Tab as app switching. PDF bracket shortcuts differ from webpage history.",
   },
   notes: {
     title: "Notes keyboard shortcuts",

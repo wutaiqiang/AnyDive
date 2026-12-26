@@ -44,13 +44,16 @@ test("content translation proves movement; cursor noise, static page and unrelat
   assert.equal(evidence(null, after), "unknown");
 });
 test("streaming, varying deltas and pointer moves cannot bypass the two-attempt no-progress fence", () => {
-  const guard = new ScrollFeedback();
+  let now = 0;
+  const guard = new ScrollFeedback({ clock: () => now });
   guard.observe(sample());
   guard.sent({ dy: 380 }, { x: 500, y: 800 });
   assert.equal(guard.violation().code, "scroll-unobserved");
+  now += 480;
   guard.observe(sample());
   assert.equal(guard.violation(), null);
   guard.sent({ dy: 260 }, { x: 475, y: 700 });
+  now += 480;
   guard.observe(sample());
   assert.equal(guard.violation().code, "scroll-no-progress");
   guard.observe(sample(5));
@@ -78,9 +81,14 @@ test("one observed move satisfies a one-scroll task; native dispatch alone does 
 test("wheel and keyboard fallback share movement evidence and the same two-attempt budget", () => {
   const { TaskState } = require("../app/pilot/task-state");
   const { parse } = require("../app/pilot/dsl");
-  const t = new TaskState("网页往下滑一点", { app: "Safari" });
+  let now = 0;
+  const t = new TaskState("网页往下滑一点", {
+    app: "Safari",
+    clock: () => now,
+  });
   t.observe({ sample: sample() });
   t.scrollSent({ action: "scroll", dy: 380 }, { x: 500, y: 800 });
+  now += 480;
   t.observe({ sample: sample() });
   assert.equal(t.scrollFeedback.misses, 1);
   const fallback = parse("focusclick 500,800\npress down\ninspect");
@@ -88,6 +96,7 @@ test("wheel and keyboard fallback share movement evidence and the same two-attem
   t.scrollSent(fallback[1], { x: 500, y: 800 });
   assert.equal(t.scrollViolation(fallback[1]).code, "scroll-unobserved");
   t.after(fallback, { completed: 3 });
+  now += 480;
   t.observe({ sample: sample() });
   assert.equal(t.scrollFeedback.misses, 2);
   assert.equal(t.before(parse("press down")).code, "scroll-no-progress");
@@ -115,9 +124,11 @@ test("keyboard scroll needs actual translation; unrelated arrow navigation does 
 
 test("a failed wheel cannot consume the remaining budget by changing pixels/delta instead of method", () => {
   const { TaskState } = require("../app/pilot/task-state");
-  const t = new TaskState("网页往下滑一点");
+  let now = 0;
+  const t = new TaskState("网页往下滑一点", { clock: () => now });
   t.observe({ sample: sample() });
   t.scrollSent({ action: "scroll", dy: 380 }, { x: 500, y: 800 });
+  now += 480;
   t.observe({ sample: sample() });
   assert.equal(t.scrollFeedback.lastInput, "wheel");
   assert.equal(
@@ -129,4 +140,102 @@ test("a failed wheel cannot consume the remaining budget by changing pixels/delt
   t.observe({ sample: sample(5) });
   assert.equal(t.scrollFeedback.lastInput, "keyboard");
   assert.equal(t.scrollFeedback.result, "moved");
+});
+
+test("an early unchanged frame is pending, delayed movement wins without an extra input", () => {
+  let now = 0;
+  const guard = new ScrollFeedback({ clock: () => now });
+  guard.observe(sample());
+  guard.sent({ dy: 300 }, { x: 500, y: 800 });
+  now = 132; // Brazil trace's first verdict was about 132 ms after dispatch.
+  assert.equal(guard.observe(sample(), { frameTime: now }), "pending");
+  assert.equal(guard.misses, 0);
+  assert.equal(guard.violation().code, "scroll-unobserved");
+  now = 285;
+  assert.equal(guard.observe(sample(5), { frameTime: now }), "moved");
+  assert.equal(guard.observations, 2);
+  assert.equal(guard.misses, 0);
+  assert.equal(guard.pending, null);
+  assert.equal(guard.nextObservationDelay(), 0);
+});
+
+test("one failed dispatch counts once after settlement, not once per capture; stale frames cannot prove movement", () => {
+  let now = 1000;
+  const guard = new ScrollFeedback({ clock: () => now });
+  guard.observe(sample());
+  guard.sent({ dy: 300 }, { x: 500, y: 800 });
+  for (now of [1040, 1132, 1270, 1400]) {
+    assert.equal(guard.observe(sample(), { frameTime: now }), "pending");
+    assert.equal(guard.misses, 0);
+  }
+  now = 1480;
+  assert.equal(guard.observe(sample(), { frameTime: now }), "unchanged");
+  assert.equal(guard.misses, 1);
+  guard.observe(sample(5), { frameTime: 1500 });
+  assert.equal(guard.misses, 1);
+  now = 2000;
+  guard.sent({ dy: 300 }, { x: 500, y: 800 });
+  now = 2020;
+  assert.equal(guard.observe(sample(10), { frameTime: 1999 }), "pending");
+  now = 2480;
+  assert.equal(guard.observe(sample(10), { frameTime: 1999 }), "unknown");
+  assert.equal(guard.misses, 2);
+  assert.equal(guard.observations, 0);
+});
+
+test("navigation, foreground and display changes during settlement retire old evidence and its budget", () => {
+  for (const changed of [
+    { page: { url: "https://example.test/detail", pid: 1 } },
+    { identity: { pid: 2 } },
+    { display: 2 },
+    { app: "Mail" },
+  ]) {
+    let now = 0;
+    const context = {
+      app: "Safari",
+      identity: { pid: 1 },
+      display: 1,
+      page: { url: "https://example.test/list", pid: 1 },
+    };
+    const guard = new ScrollFeedback({ clock: () => now });
+    guard.observe(sample(), context);
+    guard.sent({ dy: 300 }, { x: 500, y: 800 });
+    now = 132;
+    guard.observe(sample(), { ...context, frameTime: now });
+    now = 285;
+    assert.equal(
+      guard.observe(sample(5), { ...context, ...changed, frameTime: now }),
+      "context-changed",
+    );
+    assert.equal(guard.pending, null);
+    assert.equal(guard.misses, 0);
+  }
+});
+
+test("textured document can move beside fixed chrome; a localized video/hover patch cannot certify scrolling", () => {
+  let seed = 12345;
+  const before = Uint8Array.from({ length: 5760 }, () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed >>> 24;
+  });
+  const shift = (area, delta) => {
+    const after = before.slice();
+    for (let y = area[1]; y < area[3]; y++)
+      for (let x = area[0]; x < area[2]; x++)
+        after[y * 96 + x] = before[(y + delta) * 96 + x];
+    return after;
+  };
+  // Fixed 20%-height chrome + side panels stay unchanged; only article moves.
+  assert.equal(
+    evidence(before, shift([22, 12, 56, 52], 3), { dy: 300 }),
+    "moved",
+  );
+  assert.equal(
+    evidence(before, shift([22, 12, 56, 52], -3), { dy: 300 }),
+    "unknown",
+  );
+  assert.notEqual(
+    evidence(before, shift([40, 26, 53, 35], 3), { dy: 300 }),
+    "moved",
+  );
 });

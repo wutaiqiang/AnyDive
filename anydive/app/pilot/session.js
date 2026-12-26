@@ -29,6 +29,7 @@ const { UncertainEffect } = require("../harness/effect-ledger");
 const { TaskState } = require("./task-state");
 const { reconcileForeground, reconcilePage } = require("./effect-observation");
 const { verifiedPoint } = require("./grounding");
+const { navigationCorrection } = require("./navigation-correction");
 const { mergeFrames, captureTogether, abortable } = require("../visual-lanes");
 const { GoalView } = require("../harness/goal-view");
 const {
@@ -3459,6 +3460,9 @@ class Pilot {
               page: currentPage,
               screenChanged: feedback?.screenChanged ?? undefined,
               sample: scrollSample,
+              frameTime: frame.meta?.frameTime,
+              display: frame.meta?.displayId ?? frame.meta?.display,
+              identity: nativeIdentity,
             });
         if (pendingScroll)
           env.diagnose?.("action", {
@@ -3467,11 +3471,31 @@ class Pilot {
             state:
               taskState.scrollFeedback.result === "moved"
                 ? "completed"
-                : "unverified",
+                : taskState.scrollFeedback.pending
+                  ? "observing"
+                  : "unverified",
             scrollResult: taskState.scrollFeedback.result,
             scrollInput: taskState.scrollFeedback.lastInput,
             count: taskState.scrollFeedback.misses,
+            durationMs: Math.round(taskState.scrollFeedback.elapsedMs || 0),
+            observations: taskState.scrollFeedback.observations,
           });
+        if (taskState.scrollFeedback.pending) {
+          // Keep eye/hand feedback local while smooth scrolling settles. Do
+          // not send the brain a premature failure, replay input, or consume
+          // another model/action round. Cancellation stays immediate.
+          work.check();
+          await delay(
+            taskState.scrollFeedback.nextObservationDelay(),
+            undefined,
+            {
+              signal: combined,
+            },
+          );
+          work.check();
+          cap.fence();
+          continue;
+        }
         if (
           taskState.needsScrollVerification() ||
           taskState.scrollFeedback.result === "context-changed"
@@ -3491,7 +3515,7 @@ class Pilot {
           this.pause();
           return c.done(
             tr(
-              "Paused · The page did not visibly scroll. Check the scrollable area or whether it is already at the edge.",
+              "Paused · Could not verify page movement. Check the scrollable area or whether it is already at the edge.",
             ),
           );
         }
@@ -4782,14 +4806,14 @@ class Pilot {
           cap.fence();
           continue;
         }
-        if (
-          navigationEffect &&
-          (navigationEffect.outcome !== "still-list" ||
-            steps.length !== 1 ||
-            steps[0].action !== "click" ||
-            grounding?.role !== "navigation" ||
-            grounding?.label !== navigationEffect.label)
-        ) {
+        const correction = navigationCorrection(
+          navigationEffect,
+          navigationAttempts,
+          description.frame,
+          steps,
+          grounding,
+        );
+        if (navigationEffect && !correction) {
           cancelSpeech();
           if (++navigationReplans > 2) return pauseNavigation();
           this.log.push({
@@ -4819,7 +4843,8 @@ class Pilot {
           }
         }
         if (stream.started) checkClicks = env.clickLoop?.();
-        const loop = !stream.started && checkClicks?.(steps, frame.images[0]);
+        const loop =
+          !stream.started && checkClicks?.(steps, frame.images[0], correction);
         if (loop?.region || loop?.pause) {
           const reason =
             "Repeated clicks on the same control produced no visible progress. This batch was skipped. Do not guess again. Inspect the full screen and use a different visible target; if the target, contact name, or ASR spelling is ambiguous, call ask_user with the exact visible candidate labels instead of trying more candidates.";
@@ -4844,7 +4869,8 @@ class Pilot {
           continue;
         }
         const repeat =
-          !stream.started && guard?.(steps, digest, view, grounding);
+          !stream.started &&
+          guard?.(steps, digest, view || scrollSample, grounding, correction);
         if (repeat) {
           const reason = repeat.nearby
             ? "The same control was already clicked in a recent batch, so this batch was skipped. Do not click that control again. Check the intended app, window focus and target on the screen, choose a different visible route, or call ask_user with exact visible labels."
@@ -5079,6 +5105,14 @@ class Pilot {
               };
               verifiedNavigation = null;
               navigationAttempts++;
+              if (correction)
+                env.diagnose?.("navigation-feedback", {
+                  stage: "action",
+                  state: "retry",
+                  reason: "fresh-target-correction",
+                  frame: description.frame,
+                  attempt: navigationAttempts,
+                });
             }
             achieved = taskState.after(steps, receipt)?.achieved ?? null;
           }

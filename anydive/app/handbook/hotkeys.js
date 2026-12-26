@@ -6,11 +6,15 @@ const entries = [
   {
     id: "browser-focus-anchor",
     scope: "browser",
-    sources: ["chrome", "safari", "policy"],
+    sources: ["chrome", "safari", "edge", "policy"],
     match:
       /点击|点开|选中|点一下|点不准|按钮|链接|焦点|滑|滚|\bclick\b|\blink\b|\bfocus\b|\bscroll\b|\btab\b/iu,
     keys: ["tab", "shift+tab"],
-    tip: "If precise clicking fails, focusclick X,Y on verified empty document background then tab ONCE; inspect before activation. Tab follows focus order, not distance. Never anchor on a card/player/field or bundle Enter, typing or another click with preparation.",
+    tip: "If clicking fails, focusclick X,Y on verified empty document space then tab ONCE; inspect before activation. Tab follows focus order, not proximity. No card/player/field anchors or bundled Enter/typing.",
+    variants: {
+      safari:
+        "Safari Tab may skip links depending on settings. Verify actual focus; use a grounded click if skipped. Do not change preferences automatically.",
+    },
   },
   {
     id: "mac-app-switch",
@@ -59,7 +63,7 @@ const entries = [
   {
     id: "browser-address",
     scope: "browser",
-    sources: ["chrome", "safari"],
+    sources: ["chrome", "safari", "edge"],
     match:
       /网址|地址|链接|打开|浏览器|网页|\burl\b|\baddress\b|\bopen\b|\blink\b/iu,
     keys: ["primary+l"],
@@ -68,24 +72,34 @@ const entries = [
   {
     id: "browser-tabs",
     scope: "browser",
-    sources: ["chrome", "safari"],
+    sources: ["chrome", "safari", "edge"],
     match:
-      /标签|新建|关闭|\b(?:tabs?|close)\b|\b(?:cmd|command|ctrl)\s*\+\s*[tw]\b/iu,
+      /标签|新建|关闭|\b(?:tabs|close)\b|\b(?:new|next|previous|browser) tab\b|\b(?:ctrl|control)\s*\+\s*(?:shift\s*\+\s*)?tab\b|\b(?:cmd|command|ctrl)\s*\+\s*[tw]\b/iu,
     keys: ["primary+t", "ctrl+tab", "ctrl+shift+tab", "primary+w"],
     tip: "New/next/previous/close tab respectively. For closing the requested current browser tab, prefer primary+w ONCE over hunting a tiny X; verify tab and unsaved-work state first, then inspect the resulting page/dialog before further input. Never repeat close blindly or close another task's page. macOS tab cycling uses Control, not Command; plain Tab moves control focus.",
   },
   {
     id: "browser-find",
     scope: "browser",
-    sources: ["chrome", "safari"],
+    sources: ["chrome", "safari", "edge"],
     match: /查找|找|搜索|\bfind\b|\bsearch\b/iu,
     keys: ["primary+f"],
     tip: "Find ON the current page, not website/global/contact search. Inspect the match and close Find before further keys.",
   },
   {
+    id: "mac-browser-history",
+    scope: "browser",
+    platforms: ["darwin"],
+    sources: ["safari", "edge", "policy"],
+    match:
+      /返回上一页|网页后退|网页前进|上一(?:个)?网页|下一(?:个)?网页|\bgo back\b|\bgo forward\b|\bbrowser history\b/iu,
+    keys: ["cmd+[", "cmd+]"],
+    tip: "Back/forward in the current tab: verify browser/tab and do ONCE, then inspect the destination before any further action. Not app switching or moving an editing caret. In an Edge PDF these keys rotate the PDF, so use a verified visible browser control instead. Handle unsaved-form dialogs without dismissing them blindly.",
+  },
+  {
     id: "browser-scroll",
     scope: "browser",
-    sources: ["chrome", "safari"],
+    sources: ["chrome", "safari", "edge"],
     match: /滑|滚|翻页|\bscroll\b|\bpage (?:up|down)\b/iu,
     keys: ["pagedown", "pageup"],
     tip: "For a page-sized scroll, PageDown/PageUp require document focus, not a field/player/list. After a wheel has no observed effect, restore focus once; for a small movement use focusclick on verified blank document space then one down/up key, inspect movement. Use PageDown/PageUp only for page-sized requests. Do not repeat failed wheels or keys, and never claim a posted event proves movement.",
@@ -116,6 +130,7 @@ const priorities = {
   "youtube-player": 4,
   "browser-scroll": 3,
   "browser-tabs": 2,
+  "mac-browser-history": 2,
   "mac-app-switch": 1,
   "focus-navigation": 1,
 };
@@ -144,7 +159,10 @@ function tipsFor(text, { app, webPage, platform = process.platform } = {}) {
         e.match.test(String(text || "").slice(0, 12000)),
     )
     .sort((a, b) => (priorities[b.id] || 0) - (priorities[a.id] || 0))
-    .map((e) => `${e.id}: ${e.keys.join(" / ")}. ${e.tip}`)
+    .map(
+      (e) =>
+        `${e.id}: ${e.keys.join(" / ")}. ${e.tip}${e.variants?.[name.toLowerCase()] ? " " + e.variants[name.toLowerCase()] : ""}`,
+    )
     .filter((tip) =>
       chars + tip.length <= 1100 ? ((chars += tip.length), true) : false,
     )

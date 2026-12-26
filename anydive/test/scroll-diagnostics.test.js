@@ -66,10 +66,19 @@ test("scroll packet and foreground receipt survive the actual main trace mapper 
     scrollResult: "unchanged",
     count: 1,
   });
+  diagnostics.record("action", {
+    action: "scroll",
+    state: "observing",
+    scrollResult: "pending",
+    scrollInput: "wheel",
+    durationMs: 132,
+    observations: 1,
+    count: 0,
+  });
   const report = JSON.parse(
     gunzipSync(sanitizeBundle(sanitizeBundle(diagnostics.bundle()))),
   );
-  const [row, observation] = report.records;
+  const [row, observation, settling] = report.records;
   assert.equal(row.scroll.state, "dispatched");
   assert.equal(row.scroll.externalForeground, true);
   assert.deepEqual(row.scroll.normalized, [500, 600]);
@@ -81,6 +90,11 @@ test("scroll packet and foreground receipt survive the actual main trace mapper 
   assert.equal(row.scroll.native.tap, 0);
   assert.equal(observation.scrollResult, "unchanged");
   assert.equal(observation.state, "unverified");
+  assert.equal(settling.state, "observing");
+  assert.equal(settling.scrollResult, "pending");
+  assert.equal(settling.durationMs, 132);
+  assert.equal(settling.observations, 1);
+  assert.equal(settling.scrollInput, "wheel");
   assert.doesNotMatch(JSON.stringify(report), /PRIVATE/);
 });
 

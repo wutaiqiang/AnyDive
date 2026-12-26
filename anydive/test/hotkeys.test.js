@@ -162,3 +162,41 @@ test("Mac app switching and browser tabs are distinct, scoped knowledge", () => 
   });
   assert(browser.some((tip) => tip.startsWith("browser-tabs:")));
 });
+
+test("official Mac browser knowledge preserves app-specific caveats without flooding the prompt", () => {
+  assert.equal(sources.edge.checked, "2026-12-26");
+  for (const app of ["Safari", "Microsoft Edge"]) {
+    const options = { app, platform: "darwin" };
+    assert.match(
+      tipsFor("网页后退", options).join("\n"),
+      /mac-browser-history: cmd\+\[ \/ cmd\+\]/,
+    );
+    assert.match(tipsFor("网页后退", options).join("\n"), /Edge PDF/);
+    assert(tipsFor("网页后退", options).join("").length <= 1100);
+    const tip = tipsFor("按tab选中链接", options).find((s) =>
+      s.startsWith("browser-focus-anchor:"),
+    );
+    assert(tip);
+    assert(
+      !tipsFor("按tab选中链接", options).some((s) =>
+        s.startsWith("browser-tabs:"),
+      ),
+    );
+    assert.equal(/Safari Tab may skip links/.test(tip), app === "Safari");
+    assert.match(
+      tipsFor("command+tab 切换应用", options).join("\n"),
+      /NOT browser tabs/,
+    );
+  }
+  for (const app of ["微信", "Mail"])
+    assert(
+      !tipsFor("网页后退", { app, platform: "darwin" }).some((s) =>
+        s.startsWith("mac-browser-history:"),
+      ),
+    );
+  assert(
+    !tipsFor("网页后退", { app: "Microsoft Edge", platform: "win32" }).some(
+      (s) => s.startsWith("mac-browser-history:"),
+    ),
+  );
+});

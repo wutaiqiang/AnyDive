@@ -346,7 +346,7 @@ class TaskState {
     this.restoreFocus = false;
     this.openDispatched = false;
     this.openAttempted = false;
-    this.scrollFeedback = new ScrollFeedback();
+    this.scrollFeedback = new ScrollFeedback({ clock: this.clock });
     this.keyboardNavigation = new KeyboardNavigation();
     this.selectionPrepared = false;
     this.repair = null;
@@ -370,8 +370,17 @@ class TaskState {
     screenChanged,
     sample,
     frame,
+    frameTime,
+    display,
+    identity,
   } = {}) {
-    const scrollResult = this.scrollFeedback.observe(sample, { page, app });
+    const scrollResult = this.scrollFeedback.observe(sample, {
+      page,
+      app,
+      frameTime,
+      display,
+      identity,
+    });
     if (scrollResult === "moved")
       for (const expected of this.expectations)
         if (expected.kind === "scroll" && expected.amount === "one")

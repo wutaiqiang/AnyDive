@@ -472,6 +472,8 @@ const simplifiedChinese = {
     "尚未执行动作，请补充目标或重试。",
   "Paused · The page did not visibly scroll. Check the scrollable area or whether it is already at the edge.":
     "页面没有明显滑动，请确认滚动区域或是否已到边缘。",
+  "Paused · Could not verify page movement. Check the scrollable area or whether it is already at the edge.":
+    "尚未确认页面移动，已暂停。请检查滚动区域或是否已到边缘。",
   "Paused · The requested page is not confirmed open. No further clicks were sent.":
     "尚未确认打开目标页面，已停止重复点击。",
   "Turn on Live screen to operate the desktop. No actions were sent.":

@@ -6,14 +6,14 @@ function evidence(before, after, { x = 500, y = 500, dy = 1 } = {}) {
     cy = Math.round((y * 60) / 1000);
   const left = Math.max(2, cx - 25),
     right = Math.min(94, cx + 25);
-  const differences = (shift) => {
+  const differences = (shift, area = [left, 7, right, 55]) => {
     let sum = 0,
       count = 0,
       texture = 0;
-    for (let row = 7; row < 55; row++) {
+    for (let row = area[1]; row < area[3]; row++) {
       const next = row + shift;
       if (next < 7 || next >= 55) continue;
-      for (let col = left; col < right; col++) {
+      for (let col = area[0]; col < area[2]; col++) {
         if (
           Math.abs(col - cx) <= 5 &&
           (Math.abs(row - cy) <= 4 || Math.abs(next - cy) <= 4)
@@ -31,32 +31,72 @@ function evidence(before, after, { x = 500, y = 500, dy = 1 } = {}) {
     };
   };
   const base = differences(0);
-  if (base.delta < 1.5) return "unchanged";
-  if (base.texture < 2) return "unknown";
   // Positive wheel-down moves page content upward. Require broad translational
   // agreement, not any pixel difference (cursor, hover, clock, video).
   for (let n = 1; n <= 24; n++) {
     const match = differences(dy >= 0 ? -n : n);
-    if (match.delta < 8 && match.delta < base.delta * 0.48) return "moved";
+    if (
+      base.delta >= 1.5 &&
+      base.texture >= 2 &&
+      match.delta < 8 &&
+      match.delta < base.delta * 0.48
+    )
+      return "moved";
   }
-  return "unknown";
+  // Sticky headers and sidebars need not translate with the document. Require
+  // the SAME displacement in several textured tiles spanning rows AND columns;
+  // one moving cursor, ticker or hover patch is not enough.
+  const tiles = [];
+  for (let row = 0; row < 3; row++)
+    for (let col = 0; col < 3; col++) {
+      const area = [
+        Math.floor(left + ((right - left) * col) / 3),
+        12 + row * 13,
+        Math.floor(left + ((right - left) * (col + 1)) / 3),
+        25 + row * 13,
+      ];
+      tiles.push({ row, col, area, base: differences(0, area) });
+    }
+  for (let n = 1; n <= 24; n++) {
+    const matched = tiles.filter((tile) => {
+      if (tile.base.delta < 1.5 || tile.base.texture < 2) return false;
+      const match = differences(dy >= 0 ? -n : n, tile.area);
+      return match.delta < 8 && match.delta < tile.base.delta * 0.48;
+    });
+    if (
+      matched.length >= 3 &&
+      new Set(matched.map((tile) => tile.row)).size >= 2 &&
+      new Set(matched.map((tile) => tile.col)).size >= 2
+    )
+      return "moved";
+  }
+  return base.delta < 1.5 ? "unchanged" : "unknown";
 }
-function surface({ page, app } = {}) {
+function surface({ page, app, display, identity } = {}) {
   const url = require("../browser-tabs").normalizeUrl(page?.url, {
     preserveFragment: true,
   });
-  return { app, ...(url && { url, pid: page.pid }) };
+  return {
+    app,
+    display,
+    pid: identity?.pid,
+    ...(url && { url, pagePid: page.pid }),
+  };
 }
 function differentSurface(a, b) {
   return !!(
     a &&
     b &&
-    ((a.app && b.app && a.app !== b.app) ||
-      (a.url && (a.url !== b.url || a.pid !== b.pid)))
+    ((a.app && a.app !== b.app) ||
+      (a.display != null && a.display !== b.display) ||
+      (a.pid != null && a.pid !== b.pid) ||
+      (a.url && (a.url !== b.url || a.pagePid !== b.pagePid)))
   );
 }
 class ScrollFeedback {
-  constructor() {
+  constructor({ clock = () => performance.now(), settleMs = 480 } = {}) {
+    this.clock = clock;
+    this.settleMs = settleMs;
     this.misses = 0;
   }
   observe(sample, context) {
@@ -73,23 +113,54 @@ class ScrollFeedback {
     }
     if (this.pending) {
       const pending = this.pending;
-      this.lastInput = pending.input;
-      this.result = evidence(pending.sample, sample, pending);
-      this.misses = this.result === "moved" ? 0 : this.misses + 1;
-      this.pending = null;
+      const now = this.clock();
+      const frameTime = context?.frameTime ?? now;
+      const fresh =
+        Number.isFinite(frameTime) &&
+        frameTime >= pending.sentAt &&
+        (pending.frameTime == null || frameTime > pending.frameTime);
+      this.elapsedMs = Math.max(0, now - pending.sentAt);
+      const result = fresh
+        ? evidence(pending.sample, sample, pending)
+        : "unknown";
+      if (fresh) {
+        pending.frameTime = frameTime;
+        this.observations++;
+      }
+      // The first post-input frame may precede smooth-scroll/Mos animation.
+      // Finish immediately on proof; otherwise passively recapture within one
+      // bounded window. No new input or planner round consumes this budget.
+      if (result === "moved" || this.elapsedMs >= this.settleMs) {
+        this.result = result;
+        this.misses = result === "moved" ? 0 : this.misses + 1;
+        this.pending = null;
+      }
     }
     this.sample = sample?.length === 5760 ? Uint8Array.from(sample) : null;
     this.surface = current;
     return this.result;
   }
   sent(step, point) {
+    if (this.pending) return; // Never overwrite an unobserved dispatch.
     this.pending = {
       ...point,
       dy: step.dy,
       sample: this.sample,
       input: step.keyboard ? "keyboard" : "wheel",
+      sentAt: this.clock(),
     };
+    this.lastInput = this.pending.input;
+    this.elapsedMs = 0;
+    this.observations = 0;
     this.result = "pending";
+  }
+  nextObservationDelay() {
+    return this.pending
+      ? Math.min(
+          80,
+          Math.max(0, this.settleMs - (this.clock() - this.pending.sentAt)),
+        )
+      : 0;
   }
   violation(next) {
     if (this.pending)

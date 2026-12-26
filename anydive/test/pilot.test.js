@@ -7287,6 +7287,121 @@ test("verified navigation discards a concurrently drafted scroll and exposes com
   assert.equal(context.verifiedNavigation.label, "新加坡");
   assert.match(context.verifiedNavigation.instruction, /finish now/);
 });
+
+test("Brazil trace: fresh eyes authorize ONE interior retry despite wide target, centered first click and noisy chrome", async () => {
+  const { batchGuard } = require("../app/pilot/loop-guard");
+  const { clickLoop } = require("../app/windows/click-loop");
+  const f = setup([
+    batch(1, "click 784,550"),
+    batch(2, "click 831,549"),
+    batch(3, 'done "已打开"'),
+  ]);
+  let captures = 0,
+    grounds = 0;
+  f.pilot.env.capture.frame = async () => ({
+    meta: { frameTime: performance.now() },
+    images: [`frame-${++captures}`],
+  });
+  f.pilot.env.sample = () => {
+    const pixels = scrollSample();
+    pixels[48 * 96 + 48] = captures % 2 ? 255 : 0; // hover/cursor noise
+    return pixels;
+  };
+  f.pilot.env.batchGuard = batchGuard;
+  f.pilot.env.clickLoop = () => clickLoop(f.pilot.env.sample);
+  f.pilot.env.ground = async () => ({
+    ...navProof,
+    label: "巴西新闻",
+    x: ++grounds === 1 ? 811 : 806,
+    y: 576,
+    box: grounds === 1 ? [728, 550, 894, 602] : [728, 550, 883, 602],
+  });
+  f.pilot.env.verifyNavigation = async () =>
+    f.ctx.events.filter(([op]) => op === "click").length === 1
+      ? "still-list"
+      : "opened";
+  const feedback = [];
+  f.pilot.env.diagnose = (event, data) => feedback.push({ event, ...data });
+  await f.pilot.ask("点开这个巴西新闻");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(
+    f.ctx.events.filter(([op]) => op === "click").map((e) => e.slice(1, 3)),
+    [
+      [811, 576],
+      [806, 576],
+    ],
+  );
+  assert.equal(f.messages.at(-1), "已打开");
+  assert.equal(
+    feedback.filter((e) => e.reason === "fresh-target-correction").length,
+    1,
+  );
+});
+
+test("a navigation correction cannot become a third attempt or unsafe replay with both loop guards active", async () => {
+  const { batchGuard } = require("../app/pilot/loop-guard");
+  const { clickLoop } = require("../app/windows/click-loop");
+  for (const label of ["目标新闻", "确认支付"]) {
+    const f = setup([
+      batch(1, "click 500,500"),
+      batch(2, "click 500,500"),
+      batch(3, "click 500,500"),
+      batch(4, "click 500,500"),
+    ]);
+    f.pilot.env.sample = () => scrollSample();
+    f.pilot.env.batchGuard = batchGuard;
+    f.pilot.env.clickLoop = () => clickLoop(f.pilot.env.sample);
+    f.pilot.env.ground = async () => ({ ...navProof, label });
+    f.pilot.env.verifyNavigation = async () => "still-list";
+    await f.pilot.ask("打开指定目标");
+    assert.deepEqual(f.errors, []);
+    assert.equal(
+      f.ctx.events.filter(([op]) => op === "click").length,
+      label === "目标新闻" ? 2 : 1,
+    );
+    assert.match(f.messages.at(-1), /not confirmed open/);
+  }
+});
+
+test("slow scroll is passively observed before another planner call; cancellation cannot replay it", async () => {
+  for (const cancel of [false, true]) {
+    const f = setup([batch(1, "scroll 380"), batch(2, 'done "unexpected"')]);
+    let sentAt,
+      afterFrames = 0;
+    const scroll = f.ctx.driver.scroll;
+    f.ctx.driver.scroll = (...args) => {
+      sentAt = performance.now();
+      scroll(...args);
+    };
+    f.pilot.env.sample = () => {
+      if (sentAt != null) afterFrames++;
+      return scrollSample(
+        sentAt != null && performance.now() - sentAt >= 210 ? 5 : 0,
+      );
+    };
+    const feedback = [];
+    f.pilot.env.diagnose = (event, value) => {
+      if (event !== "action" || value.action !== "scroll") return;
+      feedback.push(value);
+      if (cancel && value.state === "observing") f.pilot.pause();
+    };
+    await f.pilot.ask("网页往下滑一点");
+    assert.deepEqual(f.errors, []);
+    assert.equal(
+      f.requests.length,
+      1,
+      "settling must not spend extra LLM requests",
+    );
+    assert.equal(f.ctx.events.filter(([op]) => op === "scroll").length, 1);
+    assert(feedback.some((e) => e.scrollResult === "pending"));
+    assert(feedback.every((e) => e.count === 0));
+    if (!cancel) {
+      assert(afterFrames >= 2);
+      assert.equal(feedback.at(-1).scrollResult, "moved");
+      assert.equal(f.pilot.pending, false);
+    } else assert.equal(feedback.at(-1).scrollResult, "pending");
+  }
+});
 test("same-browser page replacement after planning prevents wheel and keyboard commits", async (t) => {
   for (const command of ["scroll 380", "press pagedown"]) {
     const f = setup([batch(1, command), batch(2, 'done "页面已切换，未滚动"')]);

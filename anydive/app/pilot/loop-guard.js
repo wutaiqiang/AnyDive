@@ -53,7 +53,7 @@ function batchGuard() {
   let last = null;
   const history = [];
   const corrected = new Set();
-  return (steps, digest, view, grounding) => {
+  return (steps, digest, view, grounding, correction) => {
     const next = keys(steps);
     if (!next.length) return null;
     const click = pointer(next);
@@ -68,6 +68,22 @@ function batchGuard() {
       if (history.length > 8) history.shift();
       last = entry;
     };
+    // The independent navigation lane owns its bounded retry budget. Do not
+    // veto its fresh same-target correction merely because the first click
+    // was already centered or the headline box is wider than 160 units.
+    // Other actions and attempts still pass through the original loop guard.
+    if (correction && !corrected.has(`eye:${correction.effect}`)) {
+      corrected.add(`eye:${correction.effect}`);
+      remember({
+        keys: next,
+        digest,
+        view,
+        repeats: 0,
+        click,
+        target: { label: correction.label.toLowerCase(), role: "navigation" },
+      });
+      return null;
+    }
     // The exact screenshot hash changes on hover/cursor noise; a tiny sampled
     // difference is still the same screen for the purpose of detecting a loop.
     const sameScreen = last && screenMatches(last);

@@ -37,7 +37,7 @@ function clickLoop(sample) {
     a && b && Math.abs(a.x - b.x) <= 12 && Math.abs(a.y - b.y) <= 10;
   const same = (a, b) =>
     near(a, b) && diffScore(a.view, b.view) < 1.5 && !contentChanged(a, b);
-  return (steps, frame) => {
+  return (steps, frame, correction) => {
     const actions = steps.filter(
       (s) => !["observe", "inspect", "sleep", "wait"].includes(s.action),
     );
@@ -55,9 +55,12 @@ function clickLoop(sample) {
     }
     const { x, y } = step;
     const next = { x, y, view: sample(frame) };
-    if (same(next, checked)) return { pause: true };
+    if (!correction && same(next, checked)) return { pause: true };
     const [a, b, c] = recent;
-    if ((same(next, a) && near(next, b)) || (same(next, b) && same(a, c))) {
+    if (
+      !correction &&
+      ((same(next, a) && near(next, b)) || (same(next, b) && same(a, c)))
+    ) {
       checked = next;
       return {
         region: {
