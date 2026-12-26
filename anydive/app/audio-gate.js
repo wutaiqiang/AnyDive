@@ -28,6 +28,11 @@ function classifyMic({
     owner.owner &&
     clampScore(owner.score) >= threshold
   );
+  const verifiedOwner = !!(
+    owner?.known &&
+    owner.owner &&
+    clampScore(owner.score) >= (owner.threshold ?? threshold)
+  );
   const accept = (reason) => ({ accept: true, reason });
   const drop = (reason) => ({ accept: false, reason });
 
@@ -39,7 +44,7 @@ function classifyMic({
   if (
     purpose === "duck" &&
     !(
-      strongOwner ||
+      verifiedOwner ||
       (othersAllowed &&
         owner?.known &&
         owner.owner === false &&

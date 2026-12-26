@@ -2,12 +2,124 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { SpeakerGate } = require("../app/speaker-gate");
 const { withBudget } = require("../app/harness/budget");
+const { classifyMic } = require("../app/audio-gate");
 
 function loud(seconds, rate = 24000) {
   const samples = new Float32Array(Math.round(seconds * rate));
   for (let i = 0; i < samples.length; i++) samples[i] = 0.1 * Math.sin(i / 7);
   return samples;
 }
+
+test("opt-in tolerance is bounded and does not stack with short-clip matching", async () => {
+  const vector = new Float32Array([0.32, Math.sqrt(1 - 0.32 ** 2)]);
+  const gate = new SpeakerGate({
+    template: [1, 0],
+    model: { embedWindowed: async () => vector },
+  });
+  gate.push(loud(2));
+  assert.equal((await gate.verdict()).owner, false);
+  gate.setAdmission("relaxed");
+  assert.equal(gate.sync().known, false);
+  gate.push(loud(2));
+  const verdict = await gate.verdict();
+  assert.equal(verdict.owner, true);
+  assert.equal(verdict.threshold, 0.3);
+  assert.equal(verdict.admission, "relaxed");
+  assert.equal(classifyMic({ owner: verdict, purpose: "duck" }).accept, true);
+  assert.equal(
+    classifyMic({ owner: verdict, echo: true }).accept,
+    false,
+    "relaxation cannot bypass echo",
+  );
+  assert.equal(
+    classifyMic({
+      owner: verdict,
+      media: { playing: true, bleed: true, mic: 0.1, system: 0.2 },
+    }).reason,
+    "bleed",
+  );
+  gate.clear();
+  gate.push(loud(0.6));
+  assert.equal(
+    (await gate.verdict()).owner,
+    false,
+    "subsecond threshold is unchanged",
+  );
+  gate.clear();
+  gate.push(loud(1));
+  assert.equal(
+    (await gate.verdict()).threshold,
+    0.19,
+    "no additional short discount",
+  );
+  assert.throws(() => gate.setAdmission("off"));
+});
+test("relaxed matching cannot promote a stronger guest or failed/quiet evaluation", async () => {
+  const gate = new SpeakerGate({
+    admission: "relaxed",
+    template: [1, 0],
+    profiles: [{ id: "guest-a", embedding: [0, 1] }],
+    model: { embedWindowed: async () => [0.32, Math.sqrt(1 - 0.32 ** 2)] },
+  });
+  gate.push(loud(2));
+  const verdict = await gate.verdict();
+  assert.equal(verdict.owner, false);
+  assert.equal(verdict.speakerId, "guest-a");
+  assert.equal(
+    classifyMic({ owner: verdict, purpose: "interrupt", othersAllowed: true })
+      .accept,
+    false,
+  );
+  gate.clear();
+  gate.push(new Float32Array(48000));
+  assert.equal((await gate.verdict()).reason, "quiet");
+  gate.clear();
+  gate.push(loud(2));
+  gate.model.embedWindowed = async () => {
+    throw Error("unavailable");
+  };
+  const failed = await gate.verdict();
+  assert.equal(failed.known, false);
+  assert.equal(classifyMic({ owner: failed }).accept, false);
+});
+test("switching admission while an embedding is in flight invalidates that utterance", async () => {
+  const entered = Promise.withResolvers(),
+    finish = Promise.withResolvers();
+  const gate = new SpeakerGate({
+    template: [1, 0],
+    model: {
+      embedWindowed: async () => {
+        entered.resolve();
+        return finish.promise;
+      },
+    },
+  });
+  gate.push(loud(2));
+  const old = gate.verdict();
+  await entered.promise;
+  gate.setAdmission("relaxed");
+  finish.resolve(new Float32Array([1, 0]));
+  assert.equal((await old).reason, "stale");
+  assert.equal(gate.sync().known, false);
+});
+test("relaxed admission keeps competing noisy guest evidence below the standard threshold", async () => {
+  const gate = new SpeakerGate({
+    admission: "relaxed",
+    template: [0.32, Math.sqrt(1 - 0.32 ** 2)],
+    profiles: [
+      { id: "close-guest", embedding: [0.31, Math.sqrt(1 - 0.31 ** 2)] },
+    ],
+    model: { embedWindowed: async () => [1, 0] },
+  });
+  gate.push(loud(2));
+  const verdict = await gate.verdict();
+  assert.equal(
+    verdict.owner,
+    false,
+    "an owner match needs separation from an enrolled guest",
+  );
+  assert.equal(verdict.speakerId, "close-guest");
+});
 
 test("speaker gate is permissive before enrollment", async () => {
   const gate = new SpeakerGate({

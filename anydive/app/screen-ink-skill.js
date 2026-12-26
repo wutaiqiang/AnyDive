@@ -47,7 +47,7 @@ async function plan(
       content: JSON.stringify({
         request: input,
         screenDrawingState: context,
-        clarification: exchanges,
+        clarification: clarifications(exchanges),
       }),
     },
   ];
@@ -96,4 +96,27 @@ async function plan(
   }
 }
 
-module.exports = { candidate, plan };
+// Pass the SAME bounded exchange to planning and semantic admission. An answer
+// alone ("the former", "that one") has no meaning without its question/options.
+function clarifications(exchanges) {
+  if (!Array.isArray(exchanges)) return [];
+  return exchanges.slice(-4).flatMap((e) => {
+    const answer = e?.userAnswer ?? e?.answer;
+    if (typeof e?.question !== "string" || typeof answer !== "string")
+      return [];
+    return [
+      {
+        question: e.question.slice(0, 1200),
+        options: Array.isArray(e.options)
+          ? e.options
+              .filter((v) => typeof v === "string")
+              .slice(0, 4)
+              .map((v) => v.slice(0, 120))
+          : [],
+        answer: answer.slice(0, 1200),
+      },
+    ];
+  });
+}
+
+module.exports = { candidate, plan, clarifications };

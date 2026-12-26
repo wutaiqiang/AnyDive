@@ -56,7 +56,10 @@ function fixture() {
         );
       },
     }),
-    ownerGateInstance: { reset: () => resets.push("gate") },
+    ownerGateInstance: {
+      reset: () => resets.push("gate"),
+      setAdmission: (mode) => resets.push(mode),
+    },
     dictation: { invalidate: () => resets.push("asr-token") },
     interruptCurrentTurn: () => resets.push("turn"),
     setTimeout,
@@ -73,6 +76,41 @@ function fixture() {
     handlers,
   };
 }
+test("voice tolerance persists only through trusted settings, without granting guest control or restarting the call", () => {
+  const f = fixture();
+  assert.equal(f.invoke("speakerProfiles", {}).voiceAdmission, "standard");
+  const result = f.invoke("speakerProfiles", {
+    action: "admission",
+    mode: "relaxed",
+  });
+  assert.equal(result.voiceAdmission, "relaxed");
+  assert.equal(f.writes[0].voiceAdmission, "relaxed");
+  assert.equal(result.allowGuests, false);
+  assert.deepEqual(f.resets, ["relaxed"]);
+  assert(f.context.callMode);
+  assert.throws(
+    () => f.invoke("speakerProfiles", { action: "admission", mode: "off" }),
+    /Unsupported/,
+  );
+  f.context.accounts.write = () => {
+    throw Error("Disk failed");
+  };
+  assert.throws(
+    () =>
+      f.invoke("speakerProfiles", { action: "admission", mode: "standard" }),
+    /Disk failed/,
+  );
+  assert.equal(f.invoke("speakerProfiles", {}).voiceAdmission, "relaxed");
+  assert.equal(f.resets.length, 1);
+  assert.throws(
+    () =>
+      f.handlers.get("speakerProfiles")(
+        {},
+        { action: "admission", mode: "standard" },
+      ),
+    /Invalid sender/,
+  );
+});
 test("live nickname edits persist before publishing without restarting the call or listener", () => {
   const f = fixture();
   const state = f.invoke("speakerProfiles", {

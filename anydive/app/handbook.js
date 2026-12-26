@@ -98,6 +98,10 @@ function tipsFor(text, value) {
   // Mandatory workflow barriers first; one tip per app before any app's extras.
   for (const entry of workflows) add(entry.tips[0]);
   for (const entry of apps) add(entry.tips[0]);
+  if (config.answeredChoice && apps.some((entry) => entry.id === "wechat"))
+    add(
+      "WeChat answered choice: use current task question/options/answer to select the recipient, then verify chat title and continue the original task, not search again. Re-ask only for conflicting identity. Recipient confirmation is not send authorization; never resend an uncertain message.",
+    );
   for (const entry of topics) add(entry.tips[0]);
   for (let i = 1; i < 4; i++)
     for (const entry of [...workflows, ...apps, ...topics]) add(entry.tips[i]);

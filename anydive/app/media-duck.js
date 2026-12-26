@@ -48,10 +48,14 @@ class MediaDuck {
     try {
       for (let i = 0; i < this.steps; i++) {
         if (generation !== this.generation) break;
-        this.issued++;
         this.press("volumedown");
+        this.issued++;
         if (i + 1 < this.steps) await this.delay(this.gapMs);
       }
+    } catch {
+      this.onEvent?.({ state: "failed", count: this.issued });
+      this.restore();
+      return false;
     } finally {
       this.down = false;
       if (generation === this.generation && this.issued > 0) this.arm();
@@ -86,7 +90,12 @@ class MediaDuck {
     const count = this.issued;
     this.issued = 0;
     if (!count) return false;
-    for (let i = 0; i < count; i++) this.press("volumeup");
+    try {
+      for (let i = 0; i < count; i++) this.press("volumeup");
+    } catch {
+      this.onEvent?.({ state: "failed", count });
+      return false;
+    }
     this.onEvent?.({ state: "completed", count });
     return true;
   }

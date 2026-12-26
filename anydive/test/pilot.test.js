@@ -430,6 +430,152 @@ function setup(outputs) {
     frames: () => frames,
   };
 }
+test("Mac contact QA survives raw-log churn and reaches independent grounding without repeating search or send", async () => {
+  const ask = assistantCall(
+    { question: "哪个联系人？", options: ["联系人甲", "联系人乙"] },
+    "contact-choice",
+  );
+  ask.output[0].name = "ask_user";
+  const f = setup([
+    batch(1, 'type "联系人"'),
+    ask,
+    ...Array.from({ length: 15 }, (_, i) => batch(10 + i, "inspect")),
+    batch(30, "click 400,500"),
+    batch(31, 'done "已选择"'),
+    batch(32, "click 100,100"),
+    batch(33, 'done "新任务"'),
+  ]);
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.app = () => "微信";
+  f.pilot.c.askUser = async () => "联系人乙";
+  const grounds = [];
+  f.pilot.env.ground = async (request) => {
+    grounds.push(request);
+    return {
+      x: request.fallback.x,
+      y: request.fallback.y,
+      confidence: 0.9,
+      source: "consensus",
+      votes: 3,
+    };
+  };
+  await f.pilot.ask(
+    "在微信搜索联系人，准备发送 https://example.invalid/news，先不要发送",
+  );
+  assert.deepEqual(f.errors, []);
+  assert.equal(grounds.length, 1);
+  assert.deepEqual(grounds[0].taskContext.choices, [
+    {
+      question: "哪个联系人？",
+      options: ["联系人甲", "联系人乙"],
+      answer: "联系人乙",
+    },
+  ]);
+  assert(
+    grounds[0].taskContext.dispatched.some((r) => r.actions.includes("type")),
+  );
+  assert.match(grounds[0].goal, /example.invalid\/news/);
+  assert.equal(f.ctx.events.filter((e) => e[0] === "type").length, 1);
+  assert.equal(
+    f.ctx.events.filter((e) => e[0] === "key" && e[1] === "enter").length,
+    0,
+  );
+  const state = checkpointContext(f.requests[17][1]);
+  assert(
+    state.handbook.some((tip) => tip.startsWith("WeChat answered choice")),
+  );
+  assert.equal(state.clarification.userAnswer, "联系人乙");
+  await f.pilot.ask("点击另一个页面上的保存按钮");
+  assert.deepEqual(f.errors, []);
+  assert.equal(grounds.length, 2);
+  assert.deepEqual(
+    grounds[1].taskContext.choices,
+    [],
+    "old recipient does not leak into the next task",
+  );
+});
+test("Mac repeated answered question gets one contextual retry instead of asking the owner twice", async () => {
+  const q = (id) => {
+    const v = assistantCall(
+      { question: "选哪位？", options: ["甲", "乙"] },
+      id,
+    );
+    v.output[0].name = "ask_user";
+    return v;
+  };
+  const f = setup([q("one"), q("two"), batch(3, 'done "收到"')]);
+  f.pilot.env.platform = "darwin";
+  let asks = 0;
+  f.pilot.c.askUser = async () => {
+    asks++;
+    return "乙";
+  };
+  await f.pilot.ask("帮我在微信选择联系人");
+  assert.deepEqual(f.errors, []);
+  assert.equal(asks, 1);
+  assert.equal(f.requests.length, 3);
+});
+test("semantic modify retains a paused objective and task choices, while independent new work drops them", async () => {
+  for (const operation of ["modify", "new"]) {
+    const f = setup([batch(1, "click 300,400"), batch(2, 'done "已选择"')]);
+    f.pilot.env.platform = "darwin";
+    const bus = f.pilot.harness;
+    bus.beginGoal(
+      "把 https://example.invalid/news 准备给已确认联系人，不要发送",
+    );
+    bus.pauseGoal();
+    const original = bus.goalCurrent();
+    f.pilot.goal = original.objective;
+    f.pilot.pending = true;
+    f.pilot.taskMemory = require("../app/pilot/task-memory").newTaskMemory();
+    f.pilot.taskMemory.choices.push({
+      question: "哪位？",
+      options: ["甲", "乙"],
+      userAnswer: "乙",
+      frame: 1,
+    });
+    f.pilot.env.reviewTurn = async (_text, context) => {
+      assert.equal(context.choices[0].userAnswer, "乙");
+      return { mode: "action", operation };
+    };
+    let request;
+    f.pilot.env.ground = async (value) => {
+      request = value;
+      return {
+        ...value.fallback,
+        confidence: 0.9,
+        source: "consensus",
+        votes: 3,
+      };
+    };
+    await f.pilot.ask("在微信里搜索");
+    assert.deepEqual(f.errors, []);
+    if (operation === "modify") {
+      assert.match(request.goal, /example.invalid\/news/);
+      assert.equal(request.taskContext.choices[0].answer, "乙");
+      assert.equal(bus.goalCurrent().id, original.id);
+    } else {
+      assert.doesNotMatch(request.goal, /example.invalid/);
+      assert.deepEqual(request.taskContext.choices, []);
+      assert.notEqual(bus.goalCurrent().id, original.id);
+    }
+    assert(!f.ctx.events.some((e) => e[0] === "key" && e[1] === "enter"));
+  }
+});
+test("hotkeys are actually supplied to the planner and withheld in a chat-only call", async () => {
+  const f = setup([batch(1, 'done "检查完成"')]);
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.app = () => "Safari";
+  await f.pilot.ask("在浏览器网页查找这个标题");
+  const state = checkpointContext(f.requests[0][1]);
+  assert(state.hotkeys.tips.some((tip) => tip.startsWith("browser-find")));
+  const call = setup([batch(1, 'done "好的"')]);
+  call.pilot.env.call = () => true;
+  call.pilot.env.callAssist = () => false;
+  call.pilot.env.app = () => "Safari";
+  await call.pilot.ask("在浏览器网页查找这个标题");
+  assert.equal(checkpointContext(call.requests[0][1]).hotkeys, undefined);
+});
 test("listening owns the resident screen semantic reader", () => {
   const f = setup([]);
   let starts = 0,
@@ -6876,7 +7022,11 @@ for (const source of ["screen", "camera"])
     assert.deepEqual(context, {
       request: text,
       clarification: [
-        { question: "圈左边还是右边的杯子？", userAnswer: "左边" },
+        {
+          question: "圈左边还是右边的杯子？",
+          options: ["左边", "右边"],
+          userAnswer: "左边",
+        },
       ],
     });
     assert.deepEqual(f.ctx.events, []);
@@ -6913,7 +7063,9 @@ test("camera clarification in prose retains the original marker query without an
   assert.deepEqual(f.errors, []);
   assert.deepEqual(context, {
     request: "把笔圈一下",
-    clarification: [{ question: "左边还是右边？", userAnswer: "右边" }],
+    clarification: [
+      { question: "左边还是右边？", options: [], userAnswer: "右边" },
+    ],
   });
   assert.equal(f.requests.length, 2);
   assert.deepEqual(f.ctx.events, []);

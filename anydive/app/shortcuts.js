@@ -178,6 +178,17 @@ function systemMedia(text, platform = process.platform) {
   if (typeof text !== "string" || platform === "linux") return null;
   const value = text.trim().replace(/[。.!！?？]+$/u, "");
   if (!value || value.length > 40) return null;
+  // A player/app request needs scoped planning. Do not silently change all
+  // system audio just because a phrase contains "volume down".
+  if (
+    /(?:视频|播放器|网页|浏览器|音乐|歌曲|微信|通话|\bvideo\b|\bplayer\b|\byoutube\b|\bbilibili\b|\bspotify\b)/iu.test(
+      value,
+    ) &&
+    !/(?:系统|电脑|全局|外放|喇叭|扬声器|\bsystem\b|\bcomputer\b|\bspeakers?\b)/iu.test(
+      value,
+    )
+  )
+    return null;
   if (platform === "darwin" && brightnessWords.test(value)) {
     if (brighterWords.test(value)) return press("brightnessup");
     if (dimmerWords.test(value)) return press("brightnessdown");

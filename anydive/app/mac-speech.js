@@ -221,18 +221,23 @@ class MacSpeech {
           this.resolved = true;
           this.resolve(event);
         } else if (event.type === "error") {
-          this.fail(recognitionError(event, this.tr));
+          this.fail(recognitionError(event, this.tr), event);
         } else this.onEvent?.(event);
       }
     } catch {
       this.fail(errors.recognition);
     }
   }
-  fail(message) {
+  fail(message, cause) {
     if (this.closed) return;
     const error = new Error(this.tr(message));
     if (!this.resolved) this.reject(error);
-    else this.onEvent?.({ type: "error", message: error.message });
+    else
+      this.onEvent?.({
+        type: "error",
+        message: error.message,
+        details: cause?.details,
+      });
     this.close();
   }
   begin(id) {

@@ -1,6 +1,25 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { MediaDuck } = require("../app/media-duck");
+test("failed media dispatch does not count a phantom down step or escape as an unhandled rejection", async () => {
+  const events = [],
+    keys = [];
+  let calls = 0;
+  const duck = new MediaDuck({
+    audible: () => true,
+    press: (key) => {
+      if (key === "volumedown" && ++calls === 2)
+        throw Error("native unavailable");
+      keys.push(key);
+    },
+    delay: async () => {},
+    onEvent: (event) => events.push(event),
+  });
+  assert.equal(await duck.maybeDuck(), false);
+  assert.deepEqual(keys, ["volumedown", "volumeup"]);
+  assert.equal(duck.active, false);
+  assert(events.some((e) => e.state === "failed" && e.count === 1));
+});
 
 test("ducking lowers speaker volume only when playback is audible in the mic", async () => {
   const pressed = [];

@@ -57,6 +57,47 @@ function fixture(t, mergeMs = 0) {
     },
   };
 }
+test("native recognition failures retain structured cause through two diagnostic sanitizations", async (t) => {
+  const f = fixture(t);
+  let cause;
+  f.adapter.cb.error = (_message, details) => {
+    cause = details;
+  };
+  await f.feed(4, 0.9);
+  f.speech.onEvent({
+    type: "error",
+    message: "private sentence",
+    details: [
+      { domain: "kAFAssistantErrorDomain", code: 1101 },
+      { domain: "private transcript", code: 7 },
+    ],
+  });
+  const { fields } = require("../app/diagnostics");
+  const safe = fields(fields(cause, "voice-error"), "voice-error");
+  assert.equal(safe.reason, "recognition-failed");
+  assert.equal(safe.speechPhase, "recording");
+  assert.equal(safe.audioFrames, 4);
+  assert.deepEqual(safe.details, [
+    { domain: "kAFAssistantErrorDomain", code: 1101 },
+  ]);
+  assert.doesNotMatch(JSON.stringify(safe), /private/);
+});
+test("speech metrics expose PCM queue delay without changing endpoint policy", async (t) => {
+  const f = fixture(t),
+    release = Promise.withResolvers();
+  f.vad.score = async () => {
+    await release.promise;
+    return 0.9;
+  };
+  for (let i = 0; i < 4; i++) f.adapter.audio(Buffer.alloc(960));
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  release.resolve();
+  await f.adapter.serial;
+  f.vad.score = async () => 0;
+  await f.feed(18, 0);
+  f.emit("final", "降低系统音量");
+  assert(f.finals[0].metrics.audioQueueMs >= 15);
+});
 
 test("quiet speech starts at the shared threshold but protected playback keeps its higher gate", async (t) => {
   const f = fixture(t);

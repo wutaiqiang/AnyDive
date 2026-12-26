@@ -1,0 +1,72 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { entries, tipsFor, context } = require("../app/handbook/hotkeys");
+const { sources } = require("../app/handbook/sources");
+const { parse } = require("../app/pilot/dsl");
+const { systemMedia } = require("../app/shortcuts");
+
+test("hotkey knowledge has provenance, uses executable chords and stays bounded", () => {
+  assert.equal(new Set(entries.map((e) => e.id)).size, entries.length);
+  for (const e of entries) {
+    for (const source of e.sources) assert(sources[source], e.id);
+    for (const key of e.keys) assert.doesNotThrow(() => parse(`press ${key}`));
+  }
+  const value = context("复制 输入 搜索 链接 打开标签 滚动 音量", {
+    app: "Google Chrome",
+    platform: "darwin",
+  });
+  assert(value.tips.length <= 3);
+  assert(value.tips.join("").length <= 1100);
+  assert.match(value.policy, /Command on Mac/);
+  assert.match(value.policy, /goal\/scope\/commit/);
+  assert.equal(context("讲个笑话", { app: "微信" }), undefined);
+});
+test("hotkeys follow the actual app/domain, not the destination named in the goal", () => {
+  const wechat = tipsFor("在微信搜索联系人，然后去浏览器打开网页", {
+    app: "微信",
+    platform: "darwin",
+  });
+  assert(wechat.some((s) => s.startsWith("focus-navigation")));
+  assert(!wechat.some((s) => s.startsWith("browser")));
+  assert(!wechat.join("").includes("primary+f"));
+  const options = {
+    app: "Safari",
+    platform: "darwin",
+    webPage: { url: "https://www.youtube.com/watch?v=example" },
+  };
+  assert.match(
+    tipsFor("把这个视频的音量调低一点", options)[0],
+    /youtube-player/,
+  );
+  assert.match(tipsFor("把这个视频的音量调低一点", options)[0], /player focus/);
+  for (const app of ["微信", "YouTube fake", ""]) {
+    assert(
+      !tipsFor("音量", { ...options, app }).some((s) =>
+        /youtube-player/.test(s),
+      ),
+    );
+  }
+  for (const url of [
+    "https://youtube.com.evil.invalid",
+    "file:///youtube.com",
+  ]) {
+    assert(
+      !tipsFor("音量", { ...options, webPage: { url, title: "YouTube" } }).some(
+        (s) => /youtube-player/.test(s),
+      ),
+    );
+  }
+});
+test("player-only requests cannot fast-path to global output volume", () => {
+  for (const text of [
+    "把这个视频的音量调低一点",
+    "降低播放器的声音",
+    "turn down YouTube volume",
+  ]) {
+    assert.equal(systemMedia(text, "darwin"), null, text);
+  }
+  assert.deepEqual(systemMedia("把系统音量调低一点", "darwin"), {
+    action: "press",
+    text: "volumedown",
+  });
+});

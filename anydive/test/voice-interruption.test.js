@@ -418,6 +418,13 @@ function desktop(
         bleed.measure = () => ({ bleed: value, score: value ? 1 : 0, playing: value });
         systemAudio = value ? { running: true, now: () => 0 } : null;
       },
+      mediaDuckProbe(record) {
+        driver.press = record;
+        duck.audible = () => true;
+        duck.delay = async () => {};
+        duck.steps = 2;
+        return () => duck.restore();
+      },
       setSpeaking(value) {
         speechTurn.current = value ? {} : null;
         speechTurn.reply = value ? "好的，这是测试回答。" : "";
@@ -1529,6 +1536,43 @@ test("owner final keeps the reply ducked while identity settles, then stops old 
   await ended;
   assert.equal(submitted, true);
   assert.equal(f.harness.state().voice, true);
+});
+test("media duck resumes after owner identity warms on partials, not only at UNKNOWN onset", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const cb = f.harness.callbacks(),
+    keys = [];
+  const restore = f.harness.mediaDuckProbe((key) => keys.push(key));
+  f.harness.setOwner({ known: false, owner: true, reason: "short", score: 0 });
+  cb.begin({ first: true });
+  cb.caption("请帮我");
+  await tick();
+  assert.deepEqual(keys, []);
+  f.harness.setOwner({
+    known: true,
+    owner: false,
+    reason: "guest",
+    speakerId: "guest-a",
+    score: 0.2,
+  });
+  cb.caption("请帮我打开");
+  await tick();
+  assert.deepEqual(
+    keys,
+    [],
+    "guest cannot duck through the owner command lane",
+  );
+  f.harness.setOwner({
+    known: true,
+    owner: true,
+    reason: "matched",
+    score: 0.5,
+  });
+  cb.caption("请帮我打开新闻");
+  await tick();
+  assert.deepEqual(keys, ["volumedown", "volumedown"]);
+  restore();
+  assert.deepEqual(keys, ["volumedown", "volumedown", "volumeup", "volumeup"]);
 });
 
 test("fragment and duplicate finals do not cancel a reply; a complete correction does", async (t) => {

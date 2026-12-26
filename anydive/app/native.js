@@ -259,6 +259,7 @@ function quartz() {
   );
   const sessionTap = 1;
   const apps = macApps();
+  let mediaKeys;
   const emit = (e, pid, tap = 0) => {
     try {
       if (pid === undefined) post(tap, e);
@@ -355,6 +356,10 @@ function quartz() {
       const next = Math.min(1, Math.max(0, out[0] + direction / 16));
       if (api.set(id, next) !== 0) throw Error("Unsupported shortcut");
       return next;
+    },
+    media(name) {
+      mediaKeys ??= require("./mac-media-keys").createMacMediaKeys(ffi);
+      return mediaKeys(name);
     },
     active: () => apps.frontmostPid(),
     spotlightFocused: () => apps.spotlightFocused(),
@@ -599,6 +604,13 @@ driver.press = (value) => {
     .toLowerCase()
     .split("+")
     .map((s) => s.trim());
+  if (
+    mac &&
+    chord.some((key) => ["volumeup", "volumedown", "mute"].includes(key))
+  ) {
+    if (chord.length !== 1) throw Error("Unsupported media shortcut");
+    return driver.media(chord[0]);
+  }
   if (
     mac &&
     chord.length === 1 &&

@@ -1272,8 +1272,18 @@ class Pilot {
           app,
           webPage,
           platform: this.env.platform ?? process.platform,
+          answeredChoice: !!(
+            this.clarification?.answer || this.taskMemory?.choices?.length
+          ),
         });
     const callSpeaker = call ? actor : null;
+    const hotkeys = conversationOnly
+      ? undefined
+      : require("../handbook/hotkeys").context(`${goal || ""} ${text || ""}`, {
+          app,
+          webPage,
+          platform: this.env.platform ?? process.platform,
+        });
     const callEntry =
       call && callSpeaker
         ? this.callSpeaker(callSpeaker.id, callSpeaker)
@@ -1412,6 +1422,7 @@ class Pilot {
         ...(callOthers.length && { otherGoals: callOthers }),
         ...(callParticipants.length > 1 && { participants: callParticipants }),
         ...(handbook.length && { handbook }),
+        ...(hotkeys && { hotkeys }),
         ...(speechPhonetics && { speechPhonetics }),
         ...(!conversationOnly &&
           this.clarification?.answer && {
@@ -1729,12 +1740,21 @@ class Pilot {
               if (planned.commands) commands = planned.commands;
             } catch {}
             let groundError = null;
+            const taskContext = require("./grounding-context").groundingContext(
+              {
+                goal: this.harness.goalCurrent(this.activeScope),
+                memory: this.taskMemory,
+                log: this.log,
+                clarification: this.clarification,
+              },
+            );
             const response = Promise.resolve(
               this.env.ground({
                 image: frame.images[0],
                 capture: cap,
                 goal: record.goal || text,
                 commands,
+                taskContext,
                 fallback: { x: point.x, y: point.y },
                 signal,
               }),
@@ -1745,6 +1765,7 @@ class Pilot {
             record.ground = {
               input: call.input,
               goal: record.goal || text,
+              contextKey: JSON.stringify(taskContext),
               x: point.x,
               y: point.y,
               start: performance.now(),
@@ -2336,7 +2357,10 @@ class Pilot {
       env.controlAllowed?.() !== false &&
       !resume &&
       typeof env.reviewTurn === "function" &&
-      (question || planned.ignored || planned.operation === "conversation")
+      (question ||
+        planned.ignored ||
+        planned.operation === "conversation" ||
+        (wasPending && ["new", "modify"].includes(planned.operation)))
     ) {
       try {
         const reviewed = await env.reviewTurn(
@@ -2345,6 +2369,8 @@ class Pilot {
             goal: this.goal?.slice(0, 1200) || "",
             status: goalStatus,
             previousTurn: previous?.text?.slice(0, 1200) || "",
+            choices: this.taskMemory?.choices?.slice(-3) || [],
+            dispatched: this.taskMemory?.edits?.slice(-3) || [],
           },
           signal,
         );
@@ -2359,16 +2385,30 @@ class Pilot {
           question = false;
           prompt = text;
           this.abortPreview();
-          // The reviewer resolves action vs answer, not how to merge goals.
-          // A complete new request replaces old work; corrections are planned
-          // from the latest wording plus reference context, never auto-replay.
-          planned = {
-            operation: "new",
-            ignored: false,
-            merging: false,
-            redirected: wasPending,
-            goal: text,
-          };
+          // The semantic reviewer may resolve a follow-up against a live
+          // objective, but cannot revive old work or grant desktop authority.
+          const continuing =
+            !!this.goal &&
+            wasPending &&
+            ["modify", "continue"].includes(reviewed.operation);
+          planned = continuing
+            ? {
+                operation: reviewed.operation,
+                ignored: false,
+                merging: reviewed.operation === "modify",
+                redirected: false,
+                goal:
+                  reviewed.operation === "modify"
+                    ? mergeGoal(this.goal, text)
+                    : this.goal,
+              }
+            : {
+                operation: "new",
+                ignored: false,
+                merging: false,
+                redirected: wasPending,
+                goal: text,
+              };
         } else if (semanticMode === "answer") {
           question = true;
           planned = {
@@ -2522,19 +2562,24 @@ class Pilot {
       if (!this.pending) {
         this.clarification = null;
         this.progress = 0;
+        // Task QA must not leak into independent Mac grounding through the
+        // short raw log after its structured memory has been reset.
+        if (!question) this.log = [];
         if (windows) {
           this.log = [];
           // Compatible gateways may reuse call IDs across independent tasks.
           this.seen = new Set();
         }
-        this.taskMemory = windows ? newTaskMemory() : undefined;
+        // Choices and dispatched milestones are task state on every platform,
+        // not a Windows-only convenience. Keep them beyond the short raw log.
+        this.taskMemory = newTaskMemory();
       } else if (redirected && !question && !windows) {
         // A new instruction while the previous one is paused or running starts
         // a fresh goal with fresh progress.
         this.clarification = null;
         this.progress = 0;
         this.log = [];
-        this.taskMemory = undefined;
+        this.taskMemory = newTaskMemory();
         if (!merging) this.workingMemory.clear();
         if (!stacked) this.goalStack = [];
         if (env.visualSession) {
@@ -3058,7 +3103,7 @@ class Pilot {
         // A text-only acknowledgement must not undo instructions like
         // "don't send". Answered side questions stay in task context.
         else if (this.taskMemory && interaction.readOnly(text))
-          this.goal = answeredAside(this.taskMemory);
+          this.goal = answeredAside(this.taskMemory, this.goal);
         this.pending = wasPending;
         if (aside && !question && !windows) {
           this.workingMemory.restore(priorWorking);
@@ -3865,7 +3910,13 @@ class Pilot {
             cancelSpeech();
             if (speaker.role !== "owner" || typeof env.screenInk !== "function")
               throw Error(tr("Unsupported screen annotation."));
-            const result = await env.screenInk(ink, combined, inkToken, text);
+            const result = await env.screenInk(
+              ink,
+              combined,
+              inkToken,
+              text,
+              locationClarifications,
+            );
             combined.throwIfAborted();
             trace(result?.applied === false ? "rejected" : "executed");
             this.wire.previous = null;
@@ -4057,6 +4108,7 @@ class Pilot {
             corrections++;
             this.log.push({
               error:
+                error.recovery ||
                 "No effects executed in this batch. Invalid tool arguments. Reissue ONE available tool call matching its schema: visual_hint for locating existing objects, screen_ink for free drawings, desktop only for requested computer input (commands must be a non-empty string). Never replace display-only annotation with clicks or typing. No Markdown.",
             });
             this.log = this.log.slice(-12);
@@ -4134,7 +4186,6 @@ class Pilot {
           const previous = this.clarification;
           const prompt = JSON.stringify([value.question, value.options]);
           if (
-            windows &&
             !question &&
             previous?.prompt === prompt &&
             previous.goal === this.goal &&
@@ -4178,14 +4229,18 @@ class Pilot {
               });
             }
           }
-          const choice = { question: value.question, userAnswer: reply };
+          const choice = {
+            question: value.question,
+            options: value.options,
+            userAnswer: reply,
+          };
           locationClarifications.push(choice);
           if (locationClarifications.length > 4) locationClarifications.shift();
           const answer = this.taskMemory
             ? recordChoice(this.taskMemory, choice, description.frame)
             : choice;
           checkClicks = env.clickLoop?.();
-          if (windows && !question)
+          if (!question)
             this.clarification = {
               answer,
               prompt,
@@ -4402,10 +4457,19 @@ class Pilot {
               y: steps[targetIndex].y,
             };
             const groundGoal = this.goal || text;
+            const taskContext = require("./grounding-context").groundingContext(
+              {
+                goal: this.harness.goalCurrent(this.activeScope),
+                memory: this.taskMemory,
+                log: this.log,
+                clarification: this.clarification,
+              },
+            );
             const preground =
               preview?.ground &&
               preview.ground.input === rawInput &&
               preview.ground.goal === groundGoal &&
+              preview.ground.contextKey === JSON.stringify(taskContext) &&
               preview.ground.x === original.x &&
               preview.ground.y === original.y
                 ? preview.ground
@@ -4419,6 +4483,7 @@ class Pilot {
                     capture: cap,
                     goal: groundGoal,
                     commands: call.input,
+                    taskContext,
                     fallback: original,
                     signal: combined,
                   });

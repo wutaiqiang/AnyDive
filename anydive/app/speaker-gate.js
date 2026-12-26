@@ -85,6 +85,7 @@ class SpeakerGate {
       DEFAULT_THRESHOLD,
     shortThreshold = 0.15,
     minRms = MIN_RMS,
+    admission = "standard",
     clock = () => performance.now(),
     cooldownMs = 400,
   } = {}) {
@@ -92,6 +93,7 @@ class SpeakerGate {
     this.template = template;
     this.profiles = profiles;
     this.threshold = threshold;
+    this.admission = admission === "relaxed" ? "relaxed" : "standard";
     this.shortThreshold = shortThreshold;
     this.minRms = minRms;
     this.clock = clock;
@@ -151,6 +153,14 @@ class SpeakerGate {
   reset() {
     this.clear();
   }
+  setAdmission(value) {
+    if (!["standard", "relaxed"].includes(value))
+      throw Error("Unsupported voice admission mode.");
+    if (value === this.admission) return;
+    this.admission = value;
+    // Never reuse an in-flight/cached verdict under a different policy.
+    this.clear();
+  }
   // Invalidate old identity without throwing away the current utterance's
   // leading syllable. ASR already keeps up to 300 ms of PCM before onset.
   beginUtterance(preRollMs = 300) {
@@ -180,6 +190,7 @@ class SpeakerGate {
     return this.count / this.sampleRate;
   }
   async evaluate(pcm = this.current(), rate = this.sampleRate) {
+    const admission = this.admission;
     let template;
     try {
       template =
@@ -215,16 +226,28 @@ class SpeakerGate {
       // A one-second command gives a noisier embedding; require a clearly
       // different voice before rejecting the owner on short audio.
       const seconds = input.length / rate;
-      const threshold =
+      const ordinaryThreshold =
         seconds >= 0.9 && seconds < 1.5
           ? Math.max(this.shortThreshold, this.threshold - 0.15)
           : this.threshold;
+      // Opt-in tolerance, not noise-triggered authorization. Do not stack
+      // another discount on the existing short-utterance allowance, or relax
+      // subsecond clips. These bounds require real-room calibration.
+      const threshold =
+        admission === "relaxed" && seconds >= 1.5
+          ? Math.min(this.threshold, Math.max(0.3, this.threshold - 0.04))
+          : ordinaryThreshold;
       const ownerScore = template?.length ? cosine(embedding, template) : -1;
       let guest = null;
       if (profiles.length) {
         for (const profile of profiles) {
           const value = cosine(embedding, profile.embedding);
-          if (value >= threshold && (!guest || value > guest.score))
+          // The same noisy clip may weaken a known guest too. Lowering only
+          // the owner threshold would erase competing guest evidence.
+          if (
+            value >= Math.min(ordinaryThreshold, threshold) &&
+            (!guest || value > guest.score)
+          )
             guest = { profile, score: value };
         }
       }
@@ -233,7 +256,10 @@ class SpeakerGate {
       const owner =
         !!template?.length &&
         ownerScore >= threshold &&
-        (!guest || guest.score <= ownerScore + 0.05);
+        (!guest ||
+          (admission === "relaxed"
+            ? guest.score + 0.05 < ownerScore
+            : guest.score <= ownerScore + 0.05));
       if (owner) guest = null;
       const score = template?.length ? ownerScore : (guest?.score ?? -1);
       return {
@@ -242,6 +268,8 @@ class SpeakerGate {
         score: Math.round(score * 1000) / 1000,
         seconds: Math.round(seconds * 10) / 10,
         reason: owner ? "matched" : guest ? "guest" : "mismatch",
+        admission,
+        threshold: Math.round(threshold * 1000) / 1000,
         ...(guest && {
           speakerId: String(guest.profile.id || "guest"),
           speakerName: String(guest.profile.name || ""),

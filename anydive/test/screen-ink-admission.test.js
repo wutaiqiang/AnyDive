@@ -10,6 +10,37 @@ const route = {
 const drawing = { action: "art", kind: "letters", text: "字幕测试" };
 const response = (content) =>
   Response.json({ choices: [{ message: { role: "assistant", content } }] });
+test("a short correction answer keeps question/options after the old lettering has expired", async () => {
+  let user;
+  const yes = await requested(
+    route,
+    "哦不对是2027年",
+    { action: "art", kind: "letters", text: "2027年元旦快乐" },
+    { revision: 6, pieces: [] },
+    {
+      clarifications: [
+        {
+          question: "改写屏幕文字还是更正日期？",
+          options: ["改写屏幕文字", "更正日期"],
+          userAnswer: "前者",
+        },
+      ],
+      request: async (_, options) => {
+        user = JSON.parse(JSON.parse(options.body).messages[1].content);
+        return response('{"requested":true}');
+      },
+    },
+  );
+  assert.equal(yes, true);
+  assert.equal(user.latestRequest, "哦不对是2027年");
+  assert.deepEqual(user.clarifications, [
+    {
+      question: "改写屏幕文字还是更正日期？",
+      options: ["改写屏幕文字", "更正日期"],
+      answer: "前者",
+    },
+  ]);
+});
 test("model-proposed ink uses a text-only semantic admission, not caption keyword matching", async () => {
   let body;
   const allow = await requested(

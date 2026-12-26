@@ -564,6 +564,11 @@ const simplifiedChinese = {
   Guests: "来宾",
   "Add guest": "添加来宾",
   "Only the owner can control the computer.": "只有主人可以控制电脑。",
+  "Owner voice admission": "主人声纹准入",
+  "Standard (recommended)": "标准（推荐）",
+  "More tolerant (experimental)": "更宽容（实验性）",
+  "More tolerant slightly relaxes owner matching for longer speech. It may admit another voice by mistake; it does not improve ASR or disable echo checks. Use headphones or re-record your voiceprint if playback interferes. Guests still cannot control the computer.":
+    "宽容模式仅小幅放宽较长语句的主人匹配，可能误认他人；不会提升 ASR 转写能力，也不会关闭回声检查。外放干扰严重时建议戴耳机或重新录入声纹。来宾仍无电脑控制权。",
   "Guests can chat only, not control the computer or interrupt the owner.":
     "来宾只能聊天，不能控制电脑或打断主人。",
   "Voiceprints and guest names are encrypted on this Mac. Recordings are not saved.":

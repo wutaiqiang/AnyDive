@@ -1714,6 +1714,7 @@ function renderVoiceprint() {
       ? tr("Recording…")
       : tr(enrolled ? "Re-record voiceprint" : "Record voiceprint");
   $("voiceprintEnroll").disabled = busy;
+  $("voiceAdmission").disabled = busy;
   $("voiceprintReset").hidden = !enrolled || !!recording;
   $("voiceprintReset").disabled = busy;
   $("voiceprintStatus").textContent =
@@ -1726,6 +1727,8 @@ function renderVoiceprint() {
 function showSpeakerProfiles(state) {
   speakerProfilesState = state;
   $("allowGuestChat").checked = state.allowGuests === true;
+  $("voiceAdmission").value =
+    state.voiceAdmission === "relaxed" ? "relaxed" : "standard";
   if (document.activeElement !== $("ownerNickname"))
     $("ownerNickname").value = state.ownerName || "";
   const expanded = new Set(
@@ -1840,6 +1843,27 @@ $("allowGuestChat").onchange = async () => {
     );
   } catch (e) {
     input.checked = speakerProfilesState.allowGuests === true;
+    warning(message(e));
+  } finally {
+    input.disabled = false;
+  }
+};
+$("voiceAdmission").onchange = async () => {
+  const input = $("voiceAdmission");
+  input.disabled = true;
+  try {
+    showSpeakerProfiles(
+      await anydive.invoke("speakerProfiles", {
+        action: "admission",
+        mode: input.value,
+      }),
+    );
+    $("speakerProfileStatus").textContent = tr("Saved");
+  } catch (e) {
+    input.value =
+      speakerProfilesState.voiceAdmission === "relaxed"
+        ? "relaxed"
+        : "standard";
     warning(message(e));
   } finally {
     input.disabled = false;

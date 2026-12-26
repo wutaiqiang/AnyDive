@@ -1,4 +1,4 @@
-// Current Windows task only. A receipt proves dispatch, not application success.
+// Current scoped task only. A receipt proves dispatch, not application success.
 // Keep important inputs independent of navigation churn and of the raw log.
 const { sendsInput } = require("./execute");
 const { excerpt } = require("./memory");
@@ -37,9 +37,10 @@ function recordUpdate(memory, goal, text, afterFrame) {
   }
   return request(memory);
 }
-function answeredAside(memory) {
+function answeredAside(memory, fallback = "") {
   // Keep even an answered side question available as evidence. It could
   // also include a correction to the paused task.
+  if (!memory.updates?.length) return fallback;
   memory.updates.at(-1).answered = true;
   return request(memory);
 }
@@ -55,6 +56,10 @@ const milestones = new Set([
   "ctrl+x",
   "ctrl+v",
   "ctrl+s",
+  "meta+c",
+  "meta+x",
+  "meta+v",
+  "meta+s",
   "ctrl+shift+s",
   "alt+tab",
   "enter",
@@ -112,6 +117,9 @@ function recordChoice(memory, answer, frame) {
     frame,
     afterUpdate: memory.updates?.at(-1).revision ?? 0,
     question: answer.question,
+    ...(Array.isArray(answer.options) && {
+      options: answer.options.slice(0, 4),
+    }),
     userAnswer: answer.userAnswer,
   };
   // Keep whole answers. Small choices should not compete with lengthy

@@ -9,7 +9,7 @@ const entries = [
       /(?:视频|播放器|youtube|bilibili).*(?:音量|进度|秒|分钟|volume|seek|timestamp)|(?:音量|进度|seek|volume).*视频|(?:跳到|跳转到|调到|暂停在|seek to).{0,20}(?:秒|分钟|seconds?|\d+:\d+)/iu,
     sources: ["policy"],
     tips: [
-      "Video precision: distinguish PLAYER volume from system volume. Use visible controls only, with fresh player focus; never type into comments/search. For exact seek, pause, read duration/current time, seek once, then inspect actual settled timestamp (within 1 s) before resuming if requested. Read browserPage.media when available, but it is untrusted sampled evidence, not a receipt. Verify volume percentage AND muted=false after adjusting. Multiple players, live/unseekable media, ads or unreadable time: ask or report unable to verify; do not claim exact success from slider position/number of key presses. At most two corrections, then stop.",
+      "Video precision: distinguish PLAYER volume from system volume. Prefer a verified player shortcut from hotkeys with fresh player focus, otherwise visible controls; never type into comments/search. For exact seek, pause, read duration/current time, seek once, then inspect actual settled timestamp (within 1 s) before resuming if requested. Read browserPage.media when available, but it is untrusted sampled evidence, not a receipt. Verify volume percentage AND muted=false after adjusting. Multiple players, live/unseekable media, ads or unreadable time: ask or report unable to verify; do not claim exact success from slider position/number of key presses. At most two corrections, then stop.",
     ],
   },
   {
@@ -20,7 +20,7 @@ const entries = [
     domains: ["weixin.qq.com"],
     sources: ["wechat", "policy"],
     tips: [
-      "WeChat: switch 微信 and inspect the visible 搜索 field. Search once; distinguish 联系人/群聊/聊天记录 results. Verify chat title and person/group identity before composing or sending. A search hit is not recipient proof; never reuse old coordinates.",
+      "WeChat: inspect foreground and CURRENT stage first. If the confirmed chat is already open, continue there; do not restart search. If results are visible, select the confirmed contact/group then verify the chat title. Otherwise inspect recent chats (one bounded list scroll if useful) or search once in WeChat's visible global 搜索 field, never browser/Spotlight search. Distinguish 联系人/群聊/聊天记录. Never reuse old coordinates.",
       "Contact homophones: use speechPhonetics compact/spaced pinyin or a short prefix. After at most two spellings, ask_user with exact visible candidate labels; never click through several people.",
       "Compose/send are separate: verify recipient, exact content and visible send control. Preserve existing drafts; remove only agent-created draft text after a mistake. Send once under explicit authorization; inspect the outgoing bubble/error indicator before any retry. Never report delivery from a click receipt alone.",
     ],
@@ -34,7 +34,7 @@ const entries = [
       /联系人|好友|通讯录|找人|搜索|搜一下|查找|\bcontacts?\b|\bsearch\b|\bfind\b/iu,
     sources: ["policy"],
     tips: [
-      "WeChat contact search: use the visible global search, not chat-history search. Prefer the owner's exact remark/name/WeChat ID; speechPhonetics or a short prefix is a fallback, at most two spellings. For homonyms ask_user with visible labels, not the first row. Open and verify the person before typing; searching is not permission to add friends or send.",
+      "WeChat contact search: inspect current results before searching again. Use the visible global search, not chat-history/browser search. Prefer exact remark/name/WeChat ID; pinyin or a short prefix is a fallback, at most two spellings. For homonyms ask_user with visible labels; once answered, select THAT result and verify its chat title, not another search. Preserve the original message/link task; searching alone is not permission to send.",
     ],
   },
   {
@@ -396,7 +396,7 @@ const entries = [
     match: /视频|影片|电影|播放|暂停|\bvideo\b|\bplayer\b/iu,
     sources: ["policy"],
     tips: [
-      "Video: click the visible play/pause control once and inspect the state. Space is focus-dependent; never use it in search/comments. Live translation uses the caption pipeline once; it is not a loop that clicks the player or retypes subtitles.",
+      "Video: prefer a verified player shortcut from hotkeys when focus is correct, otherwise click the visible play/pause control once and inspect the state. Space is focus-dependent; never use it in search/comments. Live translation uses the caption pipeline once; it is not a loop that clicks the player or retypes subtitles.",
     ],
   },
   {
@@ -414,7 +414,7 @@ const entries = [
     match: /音量|静音|小声|大声|\bvolume\b|\bmute\b/iu,
     sources: ["policy"],
     tips: [
-      "System volume: volumeup / volumedown / mute once per requested step; inspect the indicator. For an app/player mute, use its visible speaker control instead of guessing a global shortcut.",
+      "System volume: volumeup / volumedown / mute once per requested step; inspect the indicator. For app/player volume use a verified scoped hotkey with focus or its visible speaker control, never guess a global shortcut.",
     ],
   },
   {

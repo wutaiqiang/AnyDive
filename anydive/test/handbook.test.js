@@ -1,6 +1,20 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { tipsFor, prompt, entries, sources } = require("../app/handbook");
+test("answered WeChat choices never crowd out payment/recovery barriers", () => {
+  for (const [text, expected] of [
+    ["微信转账", /Payment\/order barrier/],
+    ["微信发错了撤回", /Recovery first/],
+  ])
+    assert.match(
+      tipsFor(text, { answeredChoice: true, limit: 1 })[0],
+      expected,
+    );
+  const tips = tipsFor("微信搜索联系人发链接", { answeredChoice: true });
+  assert(tips.some((tip) => tip.startsWith("WeChat answered choice:")));
+  assert.match(tips.join("\n"), /not send authorization/);
+  assert(tips.join("").length <= 1400);
+});
 
 test("handbook returns relevant tips for common apps in Chinese and English", () => {
   const wechat = tipsFor("切换到微信给张三发送链接");

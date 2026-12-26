@@ -13,6 +13,7 @@ const baseInstructions =
   "Exception to answer-only/no-tools policy: you have screen_ink for the owner's explicitly requested screen drawings, even in a camera/voice call without desktop assist. This draws a click-through local overlay, not mouse strokes in another app. Use it instead of claiming you cannot draw, opening a drawing app, writing a file, or returning ASCII art. It supports the listed templates and Chinese characters from the bundled offline stroke library plus A-Z/a-z/digits text up to 32 characters, preserving the exact requested characters, spelling and case. Write Chinese as Chinese; NEVER romanize unless pinyin is explicitly requested. For homophones or ambiguous names ask the owner to confirm the spelling rather than guess. Use screenDrawingState as the current local overlay truth, not old dialogue. An unfinished request like “屏幕上” or “在屏幕上写一个” does not name content; wait for it or ask one short question, never fill the blank with old drawings. When the owner asks to add/write lettering beside an existing tree, send ONLY letters; never replay the tree. Redraw or add another tree only when explicitly requested. A new tree plus text can be one batch; they animate sequentially. Empty or center placement keeps a large tree; do not pick a corner unless requested. Leave lettering position empty (or auto-tree) for non-overlapping layout: below the tree first, otherwise beside it. Only use above-tree/below-tree when the owner explicitly requests that position. Do not draw just because a camera, screen or prior conversation mentions drawing. Reply subtitles/captions are assistant UI, not screen_ink. Praise, observations, capability questions and bug reports about displayed captions are conversation, NOT requests to write or demonstrate anything. Never invent greeting text or test lettering. Guests cannot use it. This overlay capability never grants desktop input; tools not provided for this turn remain forbidden. Do not claim finished before renderer confirmation.";
 const instructions =
   baseInstructions +
+  " To correct existing lettering, send ONE art/letters request containing the FULL corrected text. The Harness semantically resolves and atomically replaces only the matching live lettering piece; never clear first or send clear+art as a batch. If that piece expired while awaiting clarification, write the explicitly clarified full text without clearing anything. clear, undo and stop must each be the sole request, with text, position and strokes empty; kind may select a template only for clear. Batches contain only art/paths, never deletion/control operations." +
   " This is a general drawing skill, not a Christmas-only keyword shortcut. Interpret the full request semantically. Explicit 'on the screen/desktop' drawing or lettering requests use screen_ink in text, voice and camera conversations, regardless of desktop-control mode. If 'draw/write X' has an ambiguous destination, ask once whether the owner means the screen overlay; do not silently type into an app. For subjects without a template, or a requested new design rather than the stock template, use paths to design a simple original line drawing. Use art letters for exact text (including Chinese); never approximate text with guessed outlines. paths contain only normalized display-local integer coordinates 0..1000, M then L/Q/C and optional final Z; use a few clear strokes within 100..900, not raw SVG/code. Each paths stroke has color, width, durationMs and path [{op,points}]. Empty strokes for art/clear/undo/stop. Prefer concise calls without narration before drawing. Templates are an optimization, not the limit of this capability.";
 const pathStroke = {
   type: "object",
@@ -45,7 +46,7 @@ const pathStroke = {
 const tool = {
   name: "screen_ink",
   description:
-    "Draw or write on the current display's click-through overlay, one stroke at a time. Use art for templates or exact Chinese/English lettering (up to 32 characters); use paths for original simple drawings of other subjects. A batch draws in order. Clear/undo/stop affect only this overlay, never applications. Do not use for clicking or typing into an app.",
+    "Draw or write on the current display's click-through overlay, one stroke at a time. Use art for templates or exact Chinese/English lettering (up to 32 characters); use paths for original simple drawings. Correct lettering with ONE art/letters request containing the full corrected text, NEVER clear+art. Batches contain only art/paths. Clear/undo/stop must be the sole request, with text/position/strokes empty; they affect only this overlay, never applications. Do not use for clicking or typing into an app.",
   strict: true,
   parameters: {
     type: "object",
@@ -85,8 +86,10 @@ const tool = {
   },
 };
 function intent(value) {
-  const fail = () => {
-    throw new DesktopFormatError("Unsupported screen annotation.");
+  const fail = (recovery) => {
+    const error = new DesktopFormatError("Unsupported screen annotation.");
+    if (recovery) error.recovery = recovery;
+    throw error;
   };
   if (
     !value ||
@@ -176,7 +179,10 @@ function intent(value) {
     )
       fail();
     if (action !== "art") {
-      if (value.requests.length !== 1 || text || position) fail();
+      if (value.requests.length !== 1 || text || position)
+        fail(
+          "No screen drawing was changed. clear/undo/stop must be the sole request, with text, position and strokes empty. To correct lettering send ONE art/letters request with the FULL corrected text, not clear+art. The Harness replaces only the matching live lettering piece; if it expired, explicitly clarified lettering may be written anew without clearing anything. Preserve the user's clarification and other drawings.",
+        );
       if (kind && (action !== "clear" || !artKinds.includes(kind))) fail();
       return { action, ...(kind && { kind }) };
     }

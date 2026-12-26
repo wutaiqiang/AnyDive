@@ -5,6 +5,28 @@ const { alphabet, artwork } = require("../app/ink-art");
 const { Transport } = require("../app/pilot/transport");
 const { DeepSeekTransport } = require("../app/deepseek");
 const { embeddedCall } = require("../app/pilot/embedded");
+test("a clear+rewrite batch is rejected with actionable contract repair, never silently executed", () => {
+  let error;
+  try {
+    intent({
+      requests: [
+        { action: "clear" },
+        { action: "art", kind: "letters", text: "2027年元旦快乐" },
+      ],
+    });
+  } catch (e) {
+    error = e;
+  }
+  assert(error);
+  assert.match(error.recovery, /art/);
+  assert.match(error.recovery, /clear/);
+  assert.equal(
+    intent({
+      requests: [{ action: "art", kind: "letters", text: "2027年元旦快乐" }],
+    }).text,
+    "2027年元旦快乐",
+  );
+});
 
 test("screen tool renders all English letters, not just the Christmas greeting", () => {
   for (const text of [

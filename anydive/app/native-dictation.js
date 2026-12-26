@@ -108,24 +108,34 @@ class NativeDictation {
     this.reset();
     return this.serial.then(() => this.vad.close()).catch(() => {});
   }
-  fail(message) {
+  fail(message, cause = {}) {
     if (this.closed) return;
+    const snapshot = this.snapshot();
     this.close();
-    this.cb.error(this.tr(message));
+    this.cb.error(this.tr(message), { ...cause, ...snapshot });
   }
   audio(data) {
     if (this.closed) return;
     if (data?.byteLength !== 960 || this.depth >= 25)
-      return this.fail("Audio processing fell behind. Microphone stopped.");
+      return this.fail("Audio processing fell behind. Microphone stopped.", {
+        reason: "audio-backlog",
+      });
     const chunk = Buffer.from(data);
+    const queuedAt = performance.now();
     const generation = this.generation;
     this.depth++;
     this.serial = this.serial
       .then(async () => {
         if (this.closed || generation !== this.generation) return;
         const probability = await this.vad.score(chunk);
-        if (!this.closed && generation === this.generation)
+        if (!this.closed && generation === this.generation) {
           this.process(chunk, probability);
+          if (this.group)
+            this.group.audioQueueMs = Math.max(
+              this.group.audioQueueMs || 0,
+              performance.now() - queuedAt,
+            );
+        }
       })
       .catch((error) =>
         this.fail(error.message || "Local speech detection failed."),
@@ -289,6 +299,7 @@ class NativeDictation {
       mergeMs: group.final ? Math.max(0, now - group.final) : 0,
       totalMs: now - group.start,
       source: this.speech.source || "macos",
+      audioQueueMs: group.audioQueueMs || 0,
       ...extra,
     };
   }
@@ -339,7 +350,11 @@ class NativeDictation {
   }
   receive(event) {
     if (this.closed) return;
-    if (event.type === "error") return this.fail(event.message);
+    if (event.type === "error")
+      return this.fail(event.message, {
+        reason: "recognition-failed",
+        details: event.details,
+      });
     if (
       !["partial", "final"].includes(event.type) ||
       typeof event.text !== "string"

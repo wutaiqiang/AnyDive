@@ -1198,6 +1198,18 @@
                 </div>
               </div>
               <p class="hint">Only the owner can control the computer.</p>
+              <label for="voiceAdmission">Owner voice admission</label>
+              <select id="voiceAdmission" aria-describedby="voiceAdmissionHint">
+                <option value="standard">Standard (recommended)</option>
+                <option value="relaxed">More tolerant (experimental)</option>
+              </select>
+              <p id="voiceAdmissionHint" class="hint">
+                More tolerant slightly relaxes owner matching for longer speech.
+                It may admit another voice by mistake; it does not improve ASR
+                or disable echo checks. Use headphones or re-record your
+                voiceprint if playback interferes. Guests still cannot control
+                the computer.
+              </p>
             </fieldset>
             <fieldset id="guestProfileGroup" class="speakerGroup">
               <legend>Guests</legend>

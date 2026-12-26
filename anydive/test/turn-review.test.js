@@ -9,6 +9,37 @@ const route = {
 };
 const response = (content) =>
   Response.json({ choices: [{ message: { content } }] });
+test("review operation is scoped to action only and retains goal corrections", async () => {
+  for (const operation of ["new", "modify", "continue"]) {
+    assert.deepEqual(
+      await review(
+        route,
+        "在微信里搜",
+        { goal: "发送先前的链接", status: "paused" },
+        {
+          request: async () =>
+            response(
+              JSON.stringify({ mode: "action", operation, question: "" }),
+            ),
+        },
+      ),
+      { mode: "action", operation },
+    );
+  }
+  for (const result of [
+    { mode: "answer", operation: "modify", question: "" },
+    { mode: "action", operation: "cancel", question: "" },
+  ])
+    await assert.rejects(
+      review(
+        route,
+        "告诉我打开了几个网页",
+        {},
+        { request: async () => response(JSON.stringify(result)) },
+      ),
+      /Invalid turn review/,
+    );
+});
 test("semantic route is text-only, bounded, schema checked and cancellable", async () => {
   let body;
   const result = await review(

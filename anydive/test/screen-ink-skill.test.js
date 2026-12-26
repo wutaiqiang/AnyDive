@@ -103,7 +103,13 @@ test("ambiguity is returned as a pending question, with full clarification avail
     request: async () => call("ask_user", question),
   });
   assert.deepEqual(result, { question });
-  const exchanges = [{ question: question.question, answer: "在屏幕上写张三" }];
+  const exchanges = [
+    {
+      question: question.question,
+      options: question.options,
+      answer: "在屏幕上写张三",
+    },
+  ];
   const next = await plan(route, "写一个名字", state, {
     exchanges,
     request: async (_, options) => {

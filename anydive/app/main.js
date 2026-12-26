@@ -934,6 +934,7 @@ async function commitModelScreenInk(
   signal,
   token,
   latestRequest,
+  clarifications = [],
   mayAsk = true,
 ) {
   signal?.throwIfAborted();
@@ -944,7 +945,7 @@ async function commitModelScreenInk(
     latestRequest,
     request,
     screenInk?.snapshot() || { revision: 0, drawing: false, pieces: [] },
-    { signal },
+    { signal, clarifications },
   );
   signal?.throwIfAborted();
   if (!currentInkToken(token))
@@ -964,12 +965,15 @@ async function commitModelScreenInk(
       if (!currentInkToken(token))
         throw new DOMException("Drawing superseded", "AbortError");
       if (typeof answer === "string" && answer.trim()) {
-        const clarified = latestRequest + "\nUser clarification: " + answer;
+        const clarified = [
+          ...clarifications,
+          { question: admission.question, options: [], answer },
+        ];
         const result = await require("./screen-ink-skill").plan(
           captionRoute(),
-          clarified,
+          latestRequest,
           screenInk?.snapshot() || {},
-          { signal },
+          { signal, exchanges: clarified },
         );
         signal?.throwIfAborted();
         if (!currentInkToken(token))
@@ -980,6 +984,7 @@ async function commitModelScreenInk(
             result.drawing,
             signal,
             token,
+            latestRequest,
             clarified,
             false,
           );
@@ -1056,18 +1061,19 @@ async function runInkSkill(
           job.controller.signal,
         );
         if (answer === null || !current()) return;
-        exchanges.push({ question: result.question.question, answer });
+        exchanges.push({
+          question: result.question.question,
+          options: result.question.options,
+          answer,
+        });
         continue;
       }
-      const latest =
-        input +
-        exchanges.map((e) => "\nUser clarification: " + e.answer).join("");
       const admission = await require("./screen-ink-admission").review(
         route,
-        latest,
+        input,
         result.drawing,
         screenInk.snapshot(),
-        { signal: job.controller.signal },
+        { signal: job.controller.signal, clarifications: exchanges },
       );
       if (!current()) return;
       if (!admission.requested) {
@@ -1592,7 +1598,15 @@ const groundHardDeadline = Math.max(
 // again. Grounding is deterministic for the same image, goal, command context
 // and grid, so reuse the recent answer instead of paying for another fan-out.
 const groundCache = new Map();
-function groundingKey({ image, goal, commands, fallback, mode, size }) {
+function groundingKey({
+  image,
+  goal,
+  commands,
+  taskContext,
+  fallback,
+  mode,
+  size,
+}) {
   const hash = require("node:crypto").createHash("sha256");
   hash.update(
     JSON.stringify([
@@ -1602,6 +1616,7 @@ function groundingKey({ image, goal, commands, fallback, mode, size }) {
       fallback?.y,
       String(goal || ""),
       String(commands || ""),
+      taskContext,
     ]),
   );
   hash.update("\n");
@@ -1775,11 +1790,7 @@ ipcMain.handle("effectRecovery", async (event, value = {}) => {
 // through the speakers, then restore it when the utterance ends. Headphones
 // keep playback out of the microphone, so the bleed check stays false there.
 const duck = new MediaDuck({
-  press: (key) => {
-    try {
-      driver.press(key);
-    } catch {}
-  },
+  press: (key) => driver.press(key),
   audible: () => {
     if (speechTurn.speaking || replySpeaking) return false;
     const state = bleedState();
@@ -4167,6 +4178,7 @@ function ownerGate(rate) {
       model: voiceprints(),
       template: () => voiceprintStore().read()?.embedding || null,
       profiles: () => voiceprintStore().profiles(),
+      admission: config.voiceAdmission,
     });
   if (rate) ownerGateInstance.setSampleRate(rate);
   return ownerGateInstance;
@@ -5217,6 +5229,8 @@ function profileView() {
     ...voiceprintStatus(),
     guests: voiceprintStore().guests(),
     allowGuests: config.callGuests === true,
+    voiceAdmission:
+      config.voiceAdmission === "relaxed" ? "relaxed" : "standard",
   };
 }
 ipcMain.handle("speakerProfiles", (event, next = {}) => {
@@ -5224,7 +5238,14 @@ ipcMain.handle("speakerProfiles", (event, next = {}) => {
   if (!mac) throw Error("Unavailable");
   if (voiceprintBusy || voiceprintRecording)
     throw Error("Finish voiceprint recording first.");
-  if (next.action === "guests") {
+  if (next.action === "admission") {
+    if (!["standard", "relaxed"].includes(next.mode))
+      throw Error("Unsupported voice admission mode.");
+    const prefs = { ...config, voiceAdmission: next.mode };
+    accounts.write(configPath, prefs);
+    config = prefs;
+    ownerGateInstance?.setAdmission(next.mode);
+  } else if (next.action === "guests") {
     if (typeof next.enabled !== "boolean") throw Error("Unavailable");
     const prefs = { ...config, callGuests: next.enabled };
     accounts.write(configPath, prefs);
@@ -7460,6 +7481,7 @@ function connect(preparedKey) {
                     image,
                     goal: input.goal,
                     commands: input.commands,
+                    taskContext: input.taskContext,
                     fallback: input.fallback,
                     mode,
                     size: imageSize,
@@ -8790,6 +8812,9 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           ui("caption", { text: "", final: false });
           return;
         }
+        // Onset starts UNKNOWN. Retry ducking when the independent voiceprint
+        // lane has warmed; otherwise owner partials never lowered media at all.
+        if (micDecision(text, owner, "duck").accept) void duck.maybeDuck();
         const wasSpeaking = speechTurn.speaking;
         const accepted = speechTurn.caption(text, {
           question: questions.pending,
@@ -8883,6 +8908,8 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           identityReason: owner.reason,
           score: owner.score,
           seconds: owner.seconds,
+          admissionMode: owner.admission,
+          admissionThreshold: owner.threshold,
           media: mediaSnapshot(),
         });
         void harness
@@ -9025,6 +9052,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
                 firstCaption: Math.round(metrics.firstCaptionMs || 0),
                 speech: Math.round(metrics.speechMs || 0),
                 total: Math.round(metrics.totalMs || 0),
+                lag: Math.round(metrics.audioQueueMs || 0),
               }
             : undefined,
         });
@@ -9072,11 +9100,19 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         journal?.finish("failed", message, row);
         status(message);
       },
-      error(message) {
+      error(message, cause = {}) {
         diagnose("error", {
           stage: "recognizer",
           source: voiceSource,
           state: "failed",
+          ...require("./diagnostics").errorFields(new Error(message)),
+          reason: cause.reason,
+          details: cause.details,
+          speechPhase: cause.speechPhase,
+          audioFrames: cause.audioFrames,
+          vadFrames: cause.vadFrames,
+          quietMs: cause.quietMs,
+          count: cause.count,
         });
         if (client === live) {
           stopVoiceInput();

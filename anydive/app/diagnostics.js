@@ -332,6 +332,8 @@ const enums = {
     "playback-failed",
     "voice-discovery-failed",
     "speech-in-progress",
+    "audio-backlog",
+    "recognition-failed",
     "stale-turn",
     "task-error",
     "user-input",
@@ -1085,6 +1087,15 @@ function fields(value = {}, event = "") {
       out.actionEnabled = value.actionEnabled;
   }
   if (event === "voiceprint" || event === "voice-admission") {
+    if (["standard", "relaxed"].includes(value.admissionMode))
+      out.admissionMode = value.admissionMode;
+    if (
+      Number.isFinite(value.admissionThreshold) &&
+      value.admissionThreshold >= 0 &&
+      value.admissionThreshold <= 1
+    )
+      out.admissionThreshold =
+        Math.round(value.admissionThreshold * 1000) / 1000;
     if (value.known !== false && typeof value.owner === "boolean")
       out.owner = value.owner;
     if (typeof value.known === "boolean") out.known = value.known;
