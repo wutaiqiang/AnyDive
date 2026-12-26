@@ -241,7 +241,7 @@ function desktop(
   };
   const context = vm.createContext({
     require: (id) => (Object.hasOwn(stubs, id) ? stubs[id] : mainRequire(id)),
-    process: { platform: "darwin", argv: [], env: {}, on() {} },
+    process: { platform: "darwin", pid: 100, argv: [], env: {}, on() {} },
     __dirname: path.dirname(mainPath),
     Buffer,
     AbortController,
@@ -313,6 +313,13 @@ function desktop(
       pageWorkers() { return harness.work.active.size; },
       screenAnalysis(description, signal) { return analyzeScreen("fixture", description, {signal}); },
       analysisContext(app, display) { activeAppName = () => app; screenCaptureInstance = {display}; },
+      foregroundLabels(pid) {
+        previous = 200;
+        driver.active = () => pid;
+        driver.bundlePath = (value) => value === 200 ? "/Applications/Mail.app" : "/Applications/AnyDive.app";
+        const env = pilotEnvironment(() => {});
+        return { context: env.app(), evidence: env.foregroundApp() };
+      },
       browserContext(bundle) { targetBundlePath = () => bundle; },
       warmWeb() { webWarmAt = 0; scheduleWebPrewarm(); },
       cachedWeb() { return currentWebPage(); },
@@ -2587,4 +2594,16 @@ test("native preselection keeps its marker but never displaces an active input l
   cancelled.abort();
   f.harness.preselect({ x: 300, y: 300 }, cancelled.signal);
   assert.equal(moves.length, 1);
+});
+
+test("main-process foreground evidence never falls back to the app remembered behind our bar", (t) => {
+  const f = desktop(t);
+  for (const pid of [100, 0, undefined]) {
+    const labels = f.harness.foregroundLabels(pid);
+    assert.equal(labels.context, "Mail");
+    assert.equal(labels.evidence, null);
+  }
+  assert.equal(f.harness.foregroundLabels(200).evidence, "Mail");
+  f.harness.callDrawingState(true, false);
+  assert.equal(f.harness.foregroundLabels(200).evidence, null);
 });

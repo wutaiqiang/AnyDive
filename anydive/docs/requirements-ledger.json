@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "reviewedAt": "2026-12-26",
-  "baseline": "ad9b7d8 + 本台账所在提交",
+  "baseline": "ba4e6f4 + 本台账所在提交",
   "scope": "按用户累计反馈和十二组设计拆出的去重检查项；数量取决于拆分粒度，不是完成率或全部自然语言意图覆盖证明。",
   "groups": [
     {
@@ -325,10 +325,21 @@
       "group": "GOAL",
       "title": "Goal 完成须检查问题、阻碍和未知副作用",
       "status": "partial",
-      "code": ["app/harness/bus.js", "app/harness/effect-ledger.js"],
-      "tests": ["test/harness-bus.test.js", "test/task-state.test.js"],
-      "acceptance": "未知 effect 不可标完成，驱动返回非应用成功",
-      "gap": "普通 dispatched 的应用级成功未全部接入可信核验",
+      "code": [
+        "app/harness/bus.js",
+        "app/harness/effect-ledger.js",
+        "app/pilot/task-state.js",
+        "app/pilot/session.js",
+        "app/pilot/effect-observation.js"
+      ],
+      "tests": [
+        "test/harness-bus.test.js",
+        "test/task-state.test.js",
+        "test/effect-observation.test.js",
+        "test/pilot.test.js"
+      ],
+      "acceptance": "未知 effect 不可标完成；简单 App 打开须有当前原生前台证据，旧画面/模型 done 不算",
+      "gap": "本轮仅核验 App 打开/切换；关闭/刷新/网页/发送等应用级成功仍未全部接入可信核验",
       "native": "pending"
     },
     {
@@ -337,8 +348,12 @@
       "title": "误操作记账，未知发送不自动重放",
       "status": "path",
       "code": ["app/harness/effect-ledger.js", "app/pilot/execute.js"],
-      "tests": ["test/pilot.test.js", "test/harness-work.test.js"],
-      "acceptance": "未知消息发送跨 Goal 替换仍禁止直接重试",
+      "tests": [
+        "test/pilot.test.js",
+        "test/harness-work.test.js",
+        "test/effect-observation.test.js"
+      ],
+      "acceptance": "输入后等待期中断仍保留未知回执；跨 Goal/屏幕或改 open 为 switch 不可绕过",
       "gap": "fingerprint 尚不能识别所有语义等价副作用",
       "native": "pending"
     },
@@ -885,9 +900,19 @@
       "group": "ACT",
       "title": "应用焦点未就绪不能键入",
       "status": "path",
-      "code": ["app/applications.js", "app/pilot/execute.js"],
-      "tests": ["test/applications.test.js", "test/pilot.test.js"],
-      "acceptance": "Spotlight 取消后不继续输入/回车或换路重试",
+      "code": [
+        "app/applications.js",
+        "app/pilot/execute.js",
+        "app/main.js",
+        "app/pilot/effect-observation.js"
+      ],
+      "tests": [
+        "test/applications.test.js",
+        "test/pilot.test.js",
+        "test/effect-observation.test.js",
+        "test/voice-interruption.test.js"
+      ],
+      "acceptance": "Spotlight 取消不继续键入；AnyDive 获焦时 remembered app 不能伪造当前前台",
       "gap": "LaunchServices 已投递动作无法撤销，须核验结果",
       "native": "pending"
     },
@@ -1387,9 +1412,17 @@
       "group": "APP",
       "title": "跨 App 切换继承同一 Goal",
       "status": "path",
-      "code": ["app/applications.js", "app/pilot/session.js"],
-      "tests": ["test/applications.test.js", "test/pilot.test.js"],
-      "acceptance": "小红书操作后切微信，重取前台与对象",
+      "code": [
+        "app/applications.js",
+        "app/pilot/session.js",
+        "app/pilot/effect-observation.js"
+      ],
+      "tests": [
+        "test/applications.test.js",
+        "test/pilot.test.js",
+        "test/effect-observation.test.js"
+      ],
+      "acceptance": "切换后重取原生前台与对象；延迟激活可在下一帧核验原回执而非重复启动",
       "gap": "真实版本跨 App 一次成功率待测",
       "native": "pending"
     },

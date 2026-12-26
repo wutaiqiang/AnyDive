@@ -6332,6 +6332,15 @@ function pilotEnvironment(prepare) {
           ? "Camera"
           : "Call"
         : activeAppName(),
+    // Unlike app(), this is live foreground evidence, never the last app
+    // remembered while our input bar or settings owns focus.
+    foregroundApp: () =>
+      mac && (!callMode || callAssist)
+        ? require("./pilot/effect-observation").foregroundApplication(
+            driver,
+            process.pid,
+          )
+        : null,
     call: () => callMode,
     callAssist: () => callAssist,
     camera: () => cameraOn,

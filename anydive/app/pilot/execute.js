@@ -76,6 +76,8 @@ async function executeOwned(steps, ctx, signal, receipt) {
   const held = new Set();
   let effectId = null;
   const effects = ctx.effects;
+  const batchEffects = new Set();
+  let interrupted = false;
   // Record immediately before crossing the OS boundary. A thrown native
   // call may have posted input already; cancellation must retain that doubt.
   function dispatch(step) {
@@ -87,6 +89,7 @@ async function executeOwned(steps, ctx, signal, receipt) {
         frame: receipt.frame,
       });
       (receipt.effectIds ??= []).push(effectId);
+      batchEffects.add(effectId);
     }
     effects.ledger.transition(effectId, "dispatched");
   }
@@ -445,8 +448,18 @@ async function executeOwned(steps, ctx, signal, receipt) {
       delete receipt.partialCharacters;
       (receipt.durations ??= []).push(Math.round(performance.now() - started));
       receipt.completed++;
-      effectId = null;
       receipt.at = Math.round(performance.now());
+      // Verification belongs to a local adapter, never to model prose or a
+      // successful return from the native driver. It is optional: unsupported
+      // effects remain dispatched-unverified, not fabricated successes.
+      if (effectId != null) {
+        signal.throwIfAborted();
+        ctx.checkWork?.();
+        ctx.verifyEffect?.(s, effectId);
+        signal.throwIfAborted();
+        ctx.checkWork?.();
+      }
+      effectId = null;
       if (
         [
           "click",
@@ -461,13 +474,22 @@ async function executeOwned(steps, ctx, signal, receipt) {
       )
         await wait(s.action === "press" && s.text === "meta" ? 250 : 40);
     }
+  } catch (error) {
+    interrupted = true;
+    throw error;
   } finally {
     try {
       if (effectId != null) effects.ledger.transition(effectId, "unknown");
+      // Cancellation during the post-input settle happens AFTER effectId was
+      // cleared. Preserve uncertainty for this invocation's sent prefix too;
+      // do not accidentally downgrade already verified receipts or effects
+      // owned by a different streamed invocation sharing the receipt object.
+      if (signal.aborted || interrupted)
+        for (const id of batchEffects) effects.ledger.transition(id, "unknown");
       if (effects && receipt.effectIds?.length)
-        receipt.effects = effects.ledger
-          .context(effects.context.token.scope)
-          .filter((row) => receipt.effectIds.includes(row.id));
+        receipt.effects = receipt.effectIds
+          .map((id) => effects.ledger.get(id))
+          .filter(Boolean);
     } finally {
       // Receipt/diagnostic failures must never skip native cleanup.
       signal.removeEventListener("abort", release);

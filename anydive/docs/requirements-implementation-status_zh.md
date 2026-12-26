@@ -4,6 +4,8 @@
 
 > **12/26 续作：** 运行时 Goal 改为 Harness 只读投影；设置/通话的回执恢复增加来源 token 校验；内部版新增脱敏 POST 请求/响应快照。最新机制、验证与缺口见 [多流进展末节](multistream-runtime-progress_zh.md#1226-续作goal-实时投影与可复盘的模型请求) 与 [内部诊断说明](internal-test_zh.md)。下方历史状态不能直接相加为“已完成需求数”。
 
+> **12/26 后续：** App 打开/切换新增独立的原生前台核验；AnyDive 后面的 remembered app、旧截图和模型 `done` 不再当作成功证据；输入后等待期中断保留未知回执，避免重放。机制与剩余边界见 [原生前台证据与中断回执](multistream-runtime-progress_zh.md#1226-续作原生前台证据与中断回执)。这不是通用应用级完成判定，`GOAL-10` 仍为部分覆盖。
+
 
 > 状态：持续复盘，更新于 2026-12-26（Asia/Shanghai）
 > 分支：`feat/macos-apple-online-fallback`（remote：`fork`，即 `wutaiqiang/AnyDive`）

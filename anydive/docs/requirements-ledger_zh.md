@@ -1,6 +1,6 @@
 # AnyDive 原子需求台账（非完工声明）
 
-核对日期：2026-12-26。代码基线：`ad9b7d8 + 本台账所在提交`。
+核对日期：2026-12-26。代码基线：`ba4e6f4 + 本台账所在提交`。
 
 按用户累计反馈和十二组设计拆出的去重检查项；数量取决于拆分粒度，不是完成率或全部自然语言意图覆盖证明。
 
@@ -33,7 +33,7 @@
 ## 明确未闭环，不能当成只差真机
 
 - **SRC-12 全局设备、CPU、系统输出资源统一调度**（部分）：目前 HTTP、截图、原生输入分资源管理，未统一覆盖全部设备
-- **GOAL-10 Goal 完成须检查问题、阻碍和未知副作用**（部分）：普通 dispatched 的应用级成功未全部接入可信核验
+- **GOAL-10 Goal 完成须检查问题、阻碍和未知副作用**（部分）：本轮仅核验 App 打开/切换；关闭/刷新/网页/发送等应用级成功仍未全部接入可信核验
 - **GOAL-13 通用自动补偿、撤回与回滚**（缺实现/成果）：目前仅有账本、核对及重放屏障；不能盲目 Undo
 - **ASR-04 中英混合识别与语言选择**（部分）：依赖引擎实际语言支持，识别质量未验收
 - **ASR-07 外放时继续听主人而非关闭 ASR**（部分）：旧日志存在系统音读取失败；新版 Mac 检出率待测
@@ -96,8 +96,8 @@
 | **GOAL-07** 桌面、通话与来宾 scope 隔离 | 有路径 | [`app/harness/work-context.js`](../app/harness/work-context.js)<br>[`app/pilot/session.js`](../app/pilot/session.js) | [`test/harness-work.test.js`](../test/harness-work.test.js)<br>[`test/pilot.test.js`](../test/pilot.test.js) | 一个 scope 改口不误杀无关 planner | 更多来源组合仍须真机测；Mac 待验 |
 | **GOAL-08** 摘要并行压缩而非阻塞前台 | 有路径 | [`app/pilot/conversation.js`](../app/pilot/conversation.js) | [`test/conversation.test.js`](../test/conversation.test.js) | 摘要悬挂时新请求继续，旧摘要迟到不回写 | 压缩质量和长会话 token 实测待补；Mac 待验 |
 | **GOAL-09** 记忆保留真实说话人和 Goal 来源 | 有路径 | [`app/pilot/memory-source.js`](../app/pilot/memory-source.js)<br>[`app/pilot/memory.js`](../app/pilot/memory.js) | [`test/memory-source.test.js`](../test/memory-source.test.js)<br>[`test/voice-memory.test.js`](../test/voice-memory.test.js) | 同名来宾不混淆，模型摘要不能提升权限 | 跨长期会话的检索质量未量化；Mac 待验 |
-| **GOAL-10** Goal 完成须检查问题、阻碍和未知副作用 | 部分 | [`app/harness/bus.js`](../app/harness/bus.js)<br>[`app/harness/effect-ledger.js`](../app/harness/effect-ledger.js) | [`test/harness-bus.test.js`](../test/harness-bus.test.js)<br>[`test/task-state.test.js`](../test/task-state.test.js) | 未知 effect 不可标完成，驱动返回非应用成功 | 普通 dispatched 的应用级成功未全部接入可信核验；Mac 待验 |
-| **GOAL-11** 误操作记账，未知发送不自动重放 | 有路径 | [`app/harness/effect-ledger.js`](../app/harness/effect-ledger.js)<br>[`app/pilot/execute.js`](../app/pilot/execute.js) | [`test/pilot.test.js`](../test/pilot.test.js)<br>[`test/harness-work.test.js`](../test/harness-work.test.js) | 未知消息发送跨 Goal 替换仍禁止直接重试 | fingerprint 尚不能识别所有语义等价副作用；Mac 待验 |
+| **GOAL-10** Goal 完成须检查问题、阻碍和未知副作用 | 部分 | [`app/harness/bus.js`](../app/harness/bus.js)<br>[`app/harness/effect-ledger.js`](../app/harness/effect-ledger.js)<br>[`app/pilot/task-state.js`](../app/pilot/task-state.js)<br>[`app/pilot/session.js`](../app/pilot/session.js)<br>[`app/pilot/effect-observation.js`](../app/pilot/effect-observation.js) | [`test/harness-bus.test.js`](../test/harness-bus.test.js)<br>[`test/task-state.test.js`](../test/task-state.test.js)<br>[`test/effect-observation.test.js`](../test/effect-observation.test.js)<br>[`test/pilot.test.js`](../test/pilot.test.js) | 未知 effect 不可标完成；简单 App 打开须有当前原生前台证据，旧画面/模型 done 不算 | 本轮仅核验 App 打开/切换；关闭/刷新/网页/发送等应用级成功仍未全部接入可信核验；Mac 待验 |
+| **GOAL-11** 误操作记账，未知发送不自动重放 | 有路径 | [`app/harness/effect-ledger.js`](../app/harness/effect-ledger.js)<br>[`app/pilot/execute.js`](../app/pilot/execute.js) | [`test/pilot.test.js`](../test/pilot.test.js)<br>[`test/harness-work.test.js`](../test/harness-work.test.js)<br>[`test/effect-observation.test.js`](../test/effect-observation.test.js) | 输入后等待期中断仍保留未知回执；跨 Goal/屏幕或改 open 为 switch 不可绕过 | fingerprint 尚不能识别所有语义等价副作用；Mac 待验 |
 | **GOAL-12** 主人核对后重新观察与规划 | 有路径 | [`app/pilot/session.js`](../app/pilot/session.js)<br>[`app/harness/effect-ledger.js`](../app/harness/effect-ledger.js) | [`test/pilot.test.js`](../test/pilot.test.js) | 核对带具体回执 ID，不继续存下来的旧队列 | 真实 App 的核对 UI 与权限待测；Mac 待验 |
 | **GOAL-13** 通用自动补偿、撤回与回滚 | 缺实现/成果 | [`app/harness/effect-ledger.js`](../app/harness/effect-ledger.js)<br>[`app/pilot/recovery.js`](../app/pilot/recovery.js) | 尚无对应回归 | 误操作后按 App 能力核实并执行明确补偿 | 目前仅有账本、核对及重放屏障；不能盲目 Undo；Mac 待验 |
 
@@ -160,7 +160,7 @@
 | **ACT-05** 提交核对权限、Goal、帧与目标应用 | 有路径 | [`app/pilot/session.js`](../app/pilot/session.js)<br>[`app/pilot/execute.js`](../app/pilot/execute.js) | [`test/pilot.test.js`](../test/pilot.test.js)<br>[`test/control-guard.test.js`](../test/control-guard.test.js) | 旧 revision/失焦/权限撤销拒绝输入 | 真实窗口切换竞态待测；Mac 待验 |
 | **ACT-06** Retina、多屏负原点与缩放坐标变换 | 有路径 | [`app/pilot/capture.js`](../app/pilot/capture.js)<br>[`app/controls/mac.js`](../app/controls/mac.js) | [`test/capture-geometry.test.js`](../test/capture-geometry.test.js)<br>[`test/mac-controls.test.js`](../test/mac-controls.test.js) | 缩略图坐标唯一映射到显示器逻辑坐标 | 外接屏、旋转和热插拔待测；Mac 待验 |
 | **ACT-07** 跟随指定或所在显示器，换屏使旧帧失效 | 有路径 | [`app/main.js`](../app/main.js)<br>[`app/harness/capture-broker.js`](../app/harness/capture-broker.js) | [`test/capture-geometry.test.js`](../test/capture-geometry.test.js)<br>[`test/harness-capture-broker.test.js`](../test/harness-capture-broker.test.js) | 换屏后不在旧显示器提交坐标 | 实际选择策略和多屏 UI 待测；Mac 待验 |
-| **ACT-08** 应用焦点未就绪不能键入 | 有路径 | [`app/applications.js`](../app/applications.js)<br>[`app/pilot/execute.js`](../app/pilot/execute.js) | [`test/applications.test.js`](../test/applications.test.js)<br>[`test/pilot.test.js`](../test/pilot.test.js) | Spotlight 取消后不继续输入/回车或换路重试 | LaunchServices 已投递动作无法撤销，须核验结果；Mac 待验 |
+| **ACT-08** 应用焦点未就绪不能键入 | 有路径 | [`app/applications.js`](../app/applications.js)<br>[`app/pilot/execute.js`](../app/pilot/execute.js)<br>[`app/main.js`](../app/main.js)<br>[`app/pilot/effect-observation.js`](../app/pilot/effect-observation.js) | [`test/applications.test.js`](../test/applications.test.js)<br>[`test/pilot.test.js`](../test/pilot.test.js)<br>[`test/effect-observation.test.js`](../test/effect-observation.test.js)<br>[`test/voice-interruption.test.js`](../test/voice-interruption.test.js) | Spotlight 取消不继续键入；AnyDive 获焦时 remembered app 不能伪造当前前台 | LaunchServices 已投递动作无法撤销，须核验结果；Mac 待验 |
 | **ACT-09** 滚动一点而非到底、地图缩放 | 有路径 | [`app/controls/mac.js`](../app/controls/mac.js)<br>[`app/handbook.js`](../app/handbook.js) | [`test/mac-scroll.test.js`](../test/mac-scroll.test.js)<br>[`test/handbook.test.js`](../test/handbook.test.js) | 有界滚动与缩放，不把一点解释成到底 | 不同地图 App 手势与惯性待测；Mac 待验 |
 | **ACT-10** 移动、拖动、点击与快捷键动作空间 | 有路径 | [`app/pilot/dsl.js`](../app/pilot/dsl.js)<br>[`app/pilot/execute.js`](../app/pilot/execute.js) | [`test/drag.test.js`](../test/drag.test.js)<br>[`test/mac-keyboard.test.js`](../test/mac-keyboard.test.js) | 动作数量和持续时间有界，取消释放全部持有键 | 原生组合键与控件版本待测；Mac 待验 |
 | **ACT-11** Pilot、游戏、预选共享输入租约 | 有路径 | [`app/harness/input-arbiter.js`](../app/harness/input-arbiter.js)<br>[`app/main.js`](../app/main.js) | [`test/input-arbiter.test.js`](../test/input-arbiter.test.js)<br>[`test/game-mode.test.js`](../test/game-mode.test.js) | 取消撤权后等清理完成再交接，预选不抢游戏 | 原生持键释放失败人工兜底待验；Mac 待验 |
@@ -223,7 +223,7 @@
 | ID / 需求 | 覆盖 | 代码入口 | 回归入口 | 验收判据 | 遗留 / 真机边界 |
 | --- | --- | --- | --- | --- | --- |
 | **APP-01** 按软件和任务检索少量 handbook | 有路径 | [`app/handbook.js`](../app/handbook.js)<br>[`app/handbook/catalog.js`](../app/handbook/catalog.js) | [`test/handbook.test.js`](../test/handbook.test.js) | 检索微信/邮件/地图/浏览器相关段，不塞整本 | 真实软件版本变化需持续维护；Mac 待验 |
-| **APP-02** 跨 App 切换继承同一 Goal | 有路径 | [`app/applications.js`](../app/applications.js)<br>[`app/pilot/session.js`](../app/pilot/session.js) | [`test/applications.test.js`](../test/applications.test.js)<br>[`test/pilot.test.js`](../test/pilot.test.js) | 小红书操作后切微信，重取前台与对象 | 真实版本跨 App 一次成功率待测；Mac 待验 |
+| **APP-02** 跨 App 切换继承同一 Goal | 有路径 | [`app/applications.js`](../app/applications.js)<br>[`app/pilot/session.js`](../app/pilot/session.js)<br>[`app/pilot/effect-observation.js`](../app/pilot/effect-observation.js) | [`test/applications.test.js`](../test/applications.test.js)<br>[`test/pilot.test.js`](../test/pilot.test.js)<br>[`test/effect-observation.test.js`](../test/effect-observation.test.js) | 切换后重取原生前台与对象；延迟激活可在下一帧核验原回执而非重复启动 | 真实版本跨 App 一次成功率待测；Mac 待验 |
 | **APP-03** 微信搜索联系人和群聊、同名澄清 | 部分 | [`app/handbook.js`](../app/handbook.js)<br>[`app/pilot/session.js`](../app/pilot/session.js) | [`test/handbook.test.js`](../test/handbook.test.js)<br>[`test/pilot.test.js`](../test/pilot.test.js) | 发送前核对目标，不把同音名字静默替换 | 目前手册与 GUI 主链，专用可信回执未齐；Mac 待验 |
 | **APP-04** 微信发送文本、表情与语音 | 部分 | [`app/handbook.js`](../app/handbook.js)<br>[`app/pilot/execute.js`](../app/pilot/execute.js) | [`test/handbook.test.js`](../test/handbook.test.js)<br>[`test/pilot.test.js`](../test/pilot.test.js) | 各消息类型按实际 UI 操作并核实结果 | 语音录制时长/控件差异与发送回执未端到端验收；Mac 待验 |
 | **APP-05** 新闻圈选、进入详情、问答后分享到微信 | 部分 | [`app/pilot/session.js`](../app/pilot/session.js)<br>[`app/locate-object.js`](../app/locate-object.js) | [`test/pilot.test.js`](../test/pilot.test.js)<br>[`test/visual-hint.test.js`](../test/visual-hint.test.js) | 不确定联系人/文章先问，失败不重复发送 | 未录出完整真实端到端 case；Mac 待验 |

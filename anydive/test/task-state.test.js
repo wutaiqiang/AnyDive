@@ -1,7 +1,8 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { parse } = require("../app/pilot/dsl");
-const { TaskState, parseIntent } = require("../app/pilot/task-state");
+const { TaskState, parseIntent, appMatch } = require("../app/pilot/task-state");
+const { installed } = require("../app/applications");
 
 function state(goal, app = null) {
   return new TaskState(goal, { app, clock: () => 0 });
@@ -30,9 +31,12 @@ test("goals parse into structured intents with explicit quantity", () => {
   );
 });
 
-test("single open, close, reload and URL goals complete after one action", () => {
+test("an app launch needs foreground evidence; other legacy simple actions keep their receipt policy", () => {
   const open = state("打开 Calculator");
-  assert.deepEqual(open.after(parse("open Calculator"), { completed: 1 }), {
+  assert.equal(open.after(parse("open Calculator"), { completed: 1 }), null);
+  assert.equal(open.needsForegroundVerification(), true);
+  open.verifyOpen("Calculator");
+  assert.deepEqual(open.completion(), {
     achieved: { kind: "open", target: "Calculator" },
   });
 
@@ -181,7 +185,9 @@ test("one scroll satisfies the request and prevents repeated scroll batches", ()
 
 test("failed foreground verification revokes cached completion; unknown evidence cannot repair it", () => {
   const t = state("open Safari");
-  assert(t.after(parse("open Safari"), { completed: 1 }).achieved);
+  assert.equal(t.after(parse("open Safari"), { completed: 1 }), null);
+  t.verifyOpen("Safari");
+  assert(t.completion().achieved);
   assert(t.verifyOpen("Notes"));
   assert.equal(t.observe({ app: "Notes" }).achieved, undefined);
   assert.equal(t.observe({ app: "" }).achieved, undefined);
@@ -217,4 +223,78 @@ test("a scroll update inside a merged goal still guards horizontal-only scrolls"
   assert.equal(horizontal.block, true);
   assert.match(horizontal.reason, /scroll 0,300 is horizontal/);
   assert.equal(merged.before(parse("scroll -340")), null);
+});
+
+test("missing foreground never completes a launch, but a fresh matching app can complete without another action", () => {
+  const task = state("open Calculator", "Notes");
+  assert.equal(task.observe({ app: "Notes" }), null);
+  assert.equal(
+    task.repair,
+    null,
+    "the initially different app is not yet a failed launch",
+  );
+  task.after(parse("open Calculator"), { completed: 1 });
+  assert.equal(task.verifyOpen(null), null);
+  assert.equal(task.completion(), null);
+  assert.equal(task.needsForegroundVerification(), true);
+  assert.deepEqual(task.observe({ app: "Calculator" }), {
+    achieved: { kind: "open", target: "Calculator" },
+  });
+  assert.equal(task.needsForegroundVerification(), false);
+});
+
+test("generic page/site requests are not forced through native app-name matching", () => {
+  for (const goal of ["open the first page", "打开示例文档", "打开 YouTube"])
+    assert.equal(state(goal).needsForegroundVerification(), false, goal);
+  const custom = state("open My Custom App");
+  custom.after(parse('open "My Custom App"'), { completed: 1 });
+  assert.equal(custom.needsForegroundVerification(), true);
+  custom.verifyOpen("My Custom App");
+  assert.equal(custom.needsForegroundVerification(), false);
+  custom.observe({ app: "My Custom App", foreground: null });
+  assert.equal(custom.completion(), null);
+  assert.equal(custom.needsForegroundVerification(), true);
+});
+
+test("exact native app names win over qualifier stripping without fuzzy substring success", () => {
+  assert.equal(appMatch("My Custom App", "My Custom App.app"), true);
+  assert.notEqual(appMatch("My Custom App", "My Custom App Helper"), true);
+  assert.equal(appMatch("计算器", "Calculator"), true);
+  assert.equal(appMatch("System Settings", "System Preferences"), true);
+  assert.equal(appMatch("System Settings", "Notes"), false);
+  assert.equal(appMatch("Mail", "Mail Helper"), false);
+});
+
+test("unknown foreground revokes even an exactly matched custom app", () => {
+  const task = state("open My Custom App");
+  task.after(parse('open "My Custom App"'), { completed: 1 });
+  assert(task.observe({ app: "My Custom App" }).achieved);
+  assert.equal(task.observe({ app: "Unknown Helper" }), null);
+  assert.equal(task.completion(), null);
+  assert.equal(task.needsForegroundVerification(), true);
+  assert.equal(task.repair, null, "unknown is not a confidently wrong app");
+});
+
+test("installed custom and multi-word app goals require foreground evidence before any dispatch", (t) => {
+  t.mock.method(installed, "find", (name) =>
+    name === "my custom app"
+      ? { path: "/Applications/My Custom App.app" }
+      : undefined,
+  );
+  assert.equal(state("open My Custom App").needsForegroundVerification(), true);
+  assert.equal(
+    state("open System Settings").needsForegroundVerification(),
+    true,
+  );
+  assert.equal(state("open Google Chrome").needsForegroundVerification(), true);
+});
+
+test("installed display names can verify their actual bundle without substring guesses", (t) => {
+  t.mock.method(installed, "find", (name) =>
+    name === "my custom app"
+      ? { path: "/Applications/Native Desktop.app" }
+      : undefined,
+  );
+  assert.equal(appMatch("My Custom App", "Native Desktop"), true);
+  assert.equal(appMatch("My Custom App", "Native Desktop Helper"), false);
 });

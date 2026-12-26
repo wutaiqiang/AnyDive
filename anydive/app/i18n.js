@@ -470,6 +470,8 @@ const simplifiedChinese = {
   "Paused · No repeated input was sent.": "已暂停，没有重复操作。",
   "Paused · Check the earlier input result before continuing. No repeated input was sent.":
     "已暂停，请先核对上次操作的结果；没有重复执行。",
+  "Paused · The requested app is not confirmed in the foreground. No repeated launch was sent.":
+    "已暂停，尚未确认目标应用在前台；没有重复启动。",
   Pin: "固定",
   Pinned: "已固定",
   "Pin input panel · Hides temporarily while operating":

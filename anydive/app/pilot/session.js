@@ -27,6 +27,7 @@ const { BUDGETS } = require("../harness/budget");
 const { HarnessBus } = require("../harness/bus");
 const { UncertainEffect } = require("../harness/effect-ledger");
 const { TaskState } = require("./task-state");
+const { reconcileForeground } = require("./effect-observation");
 const { verifiedPoint } = require("./grounding");
 const { mergeFrames, captureTogether, abortable } = require("../visual-lanes");
 const { GoalView } = require("../harness/goal-view");
@@ -748,6 +749,15 @@ class Pilot {
           check: checkWork,
           source: "pilot",
         }),
+      verifyEffect: (step, id) => {
+        if (!["open", "switch"].includes(step.action)) return;
+        checkWork();
+        // Read the actual current foreground, not a pre-action screenshot or
+        // cached page title. No extra model request or fixed wait is added.
+        const app = this.env.foregroundApp?.();
+        checkWork();
+        reconcileForeground(this.harness, work?.token, app, [id]);
+      },
       ...(work?.token &&
         work.authority === "control" && {
           effects: {
@@ -2583,6 +2593,19 @@ class Pilot {
       speechTried = false;
     const speakPartial = (partial) => {
       if (combined.aborted || this.run !== run) return;
+      // Do not announce a result while finish() would require foreground
+      // proof or reconciliation. Other conversation streams remain live.
+      if (
+        !conversationOnly &&
+        !question &&
+        (taskState.needsForegroundVerification() ||
+          (goalToken &&
+            this.harness.effects.unresolved(goalToken.scope, goalToken.goalId)
+              .length))
+      ) {
+        cancelSpeech();
+        return;
+      }
       if (
         typeof c.streamReply !== "function" &&
         typeof c.streamText !== "function"
@@ -2732,6 +2755,7 @@ class Pilot {
         goalToken &&
         this.harness.effects.unresolved(goalToken.scope, goalToken.goalId);
       if (!question && unresolved?.length) {
+        cancelSpeech();
         // The model cannot clear an uncertain side effect by saying "done".
         // Even after confirmation, pause here: a fresh owner continuation
         // must inspect the current app rather than accepting an old plan.
@@ -2740,6 +2764,19 @@ class Pilot {
         return c.done(
           tr(
             "Paused · Check the earlier input result before continuing. No repeated input was sent.",
+          ),
+        );
+      }
+      if (
+        !conversationOnly &&
+        !question &&
+        taskState.needsForegroundVerification()
+      ) {
+        cancelSpeech();
+        this.pause();
+        return c.done(
+          tr(
+            "Paused · The requested app is not confirmed in the foreground. No repeated launch was sent.",
           ),
         );
       }
@@ -3019,12 +3056,20 @@ class Pilot {
           ...frame.metrics,
         };
         const feedback = task?.feedback(view);
-        const currentApp = env.app?.() || frame.meta?.app || null;
+        const nativeApp = env.foregroundApp?.() || null;
+        const currentApp = nativeApp || env.app?.() || frame.meta?.app || null;
+        if (!conversationOnly) {
+          work.check();
+          reconcileForeground(this.harness, goalToken, nativeApp);
+        }
         const observed = conversationOnly
           ? null
           : taskState.observe({
               digest,
               app: currentApp,
+              // The frame label can be a cached pre-action hint. Only the
+              // live adapter supplies foreground completion evidence.
+              foreground: nativeApp,
               screenChanged: feedback?.screenChanged ?? undefined,
             });
         if (observed?.achieved && taskState.foregroundMatches(currentApp)) {
@@ -4445,13 +4490,24 @@ class Pilot {
           }
           record();
         }
-        if (achieved) {
-          const appNow = env.app?.() || frame.meta?.app || null;
+        if (achieved || taskState.openDispatched) {
+          // Only a new native foreground read can validate a just-issued
+          // launch. frame.meta.app still describes the pre-action capture.
+          const appNow = env.foregroundApp?.() || null;
+          work.check();
+          reconcileForeground(
+            this.harness,
+            goalToken,
+            appNow,
+            receipt.effectIds,
+          );
           const repair = taskState.verifyOpen(appNow);
+          if (taskState.intent.kind === "open" && !taskState.intent.url)
+            achieved = taskState.completion()?.achieved ?? null;
           if (repair) {
             achieved = null;
             this.noteRepair(repair, description.frame, goalToken);
-          } else {
+          } else if (achieved) {
             if (taskState.foregroundMatches(appNow)) {
               this.harness.resolveGoalBlock(
                 "foreground",

@@ -2880,7 +2880,7 @@ test("Windows hides the bar and verifies alignment before Smart pointer dispatch
   }
 });
 
-test("Autonomous Pilot replans from a fresh display without replaying the first key", async () => {
+test("Autonomous Pilot replans from a fresh display without replaying or falsely confirming the first key", async () => {
   const f = setup([
     batch(1, "press tab\npress enter"),
     batch(2, 'done "updated"'),
@@ -2894,7 +2894,9 @@ test("Autonomous Pilot replans from a fresh display without replaying the first 
   };
   await f.pilot.ask("focus next");
   assert.deepEqual(f.errors, []);
-  assert.deepEqual(f.messages, ["updated"]);
+  assert.match(f.messages.at(-1), /Check the earlier input result/);
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+  assert.equal(f.pilot.harness.effects.context()[0].state, "unknown");
   assert.deepEqual(f.ctx.events, ["tab"]);
   assert.equal(f.frames(), 2);
   const checkpoint = checkpointContext(f.requests[1][1]);
@@ -3316,6 +3318,9 @@ test("late grounding from a superseded turn cannot pause or mutate the new goal"
   };
   const old = f.pilot.ask("click the save button");
   await entered.promise;
+  // The replacement goal has real foreground evidence; a model merely
+  // returning "new task ready" must not fabricate an application launch.
+  f.pilot.env.foregroundApp = () => "Calendar";
   await f.pilot.ask("打开日历");
   const goal = f.pilot.harness.goalCurrent();
   late.resolve({ source: "planner", x: 400, y: 500 });
@@ -3323,7 +3328,7 @@ test("late grounding from a superseded turn cannot pause or mutate the new goal"
   assert.deepEqual(f.pilot.harness.goalCurrent(), goal);
   assert.equal(f.pilot.pending, false);
   assert.equal(f.pilot.goal, "打开日历");
-  assert.deepEqual(f.messages, ["new task ready"]);
+  assert.deepEqual(f.messages, ["Opened · 日历"]);
   assert.deepEqual(f.ctx.events, []);
 });
 
@@ -3347,7 +3352,7 @@ test("resume retains the unmet grounding barrier until an action actually runs",
 test("a wrong foreground stays a recovery obligation even if the model says done", async () => {
   const f = setup([batch(1, "open Safari"), batch(2, 'done "opened"')]);
   f.pilot.env.platform = "darwin";
-  f.pilot.env.app = () => "Notes";
+  f.pilot.env.foregroundApp = () => "Notes";
   f.ctx.switchApp = async () => {};
   await f.pilot.ask("open Safari");
   assert.deepEqual(f.errors, []);
@@ -3368,7 +3373,7 @@ test("verified foreground recovery releases the same goal rather than starting a
   const f = setup([batch(1, "open Safari"), batch(2, "switch Safari")]);
   f.pilot.env.platform = "darwin";
   let app = "Notes";
-  f.pilot.env.app = () => app;
+  f.pilot.env.app = f.pilot.env.foregroundApp = () => app;
   f.ctx.switchApp = async (_name, open) => {
     if (!open) app = "Safari";
   };
@@ -4209,12 +4214,20 @@ test("a simple open goal finishes immediately after the app opens", async () => 
   const f = setup([batch(1, "open Calculator"), batch(2, 'done "extra"')]);
   f.pilot.env.platform = "darwin";
   const opened = [];
-  f.ctx.switchApp = async (name, open) => opened.push([name, open]);
+  let app = "Notes";
+  f.pilot.env.app = f.pilot.env.foregroundApp = () => app;
+  f.ctx.switchApp = async (name, open) => {
+    opened.push([name, open]);
+    app = name;
+  };
   await f.pilot.ask("打开 Calculator");
   assert.deepEqual(opened, [["Calculator", true]]);
   assert.deepEqual(f.messages, ["Opened · Calculator"]);
   assert.equal(f.requests.length, 1);
   assert.equal(f.pilot.pending, false);
+  const receipt = f.pilot.harness.effects.context()[0];
+  assert.equal(receipt.state, "verified");
+  assert.equal(receipt.evidence.type, "observation");
 });
 test("a simple close goal stops after closing the current page", async () => {
   const f = setup([batch(1, "hotkey cmd+w"), batch(2, 'done "extra"')]);
@@ -5838,4 +5851,270 @@ test("settings receipt snapshots without a provenance token cannot restore task 
   assert.equal(restored, false);
   assert.deepEqual(f.pilot.log, []);
   assert.equal(f.pilot.clarification, null);
+});
+
+test("native acceptance and stale pre-action frame names cannot fabricate an app launch", async () => {
+  const f = setup([
+    batch(1, "open Calculator"),
+    batch(2, 'done "Opened Calculator"'),
+  ]);
+  f.pilot.env.platform = "darwin";
+  let opens = 0;
+  f.ctx.switchApp = async () => {
+    opens++;
+  };
+  f.pilot.env.capture.frame = async () => ({
+    meta: { app: "Calculator" },
+    images: ["before"],
+  });
+  await f.pilot.ask("打开 Calculator");
+  assert.equal(opens, 1);
+  assert.match(f.messages.at(-1), /not confirmed/);
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+  assert.equal(f.pilot.harness.effects.context()[0].state, "dispatched");
+});
+
+test("model-only done cannot complete a known app goal without native foreground evidence", async () => {
+  const f = setup([batch(1, 'done "Opened Calculator"')]);
+  f.pilot.env.app = () => "Calculator";
+  const streamed = [];
+  f.pilot.c.streamText = (text) => streamed.push(text);
+  f.pilot.c.streamReply = (text) => {
+    streamed.push(text);
+    return true;
+  };
+  const send = f.pilot.wire.send;
+  f.pilot.wire.send = async (...args) => {
+    args[7].text("Opened Calculator");
+    return send(...args);
+  };
+  f.pilot.env.capture.frame = async () => ({
+    meta: { app: "Calculator" },
+    images: ["cached"],
+  });
+  await f.pilot.ask("open Calculator");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+  assert.match(f.messages.at(-1), /not confirmed/);
+  assert.deepEqual(
+    streamed,
+    [],
+    "unverified success must not be streamed before final gating",
+  );
+  assert.deepEqual(f.ctx.events, []);
+});
+
+test("a known app already in the foreground completes without extra model or native input", async () => {
+  const f = setup([]);
+  f.pilot.env.foregroundApp = () => "Calculator";
+  await f.pilot.ask("open Calculator");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+  assert.deepEqual(f.messages, ["Opened · Calculator"]);
+  assert.deepEqual(f.ctx.events, []);
+  assert.equal(f.requests.length, 0);
+});
+
+test("foreground probes cannot verify effects after their control source or Goal changes", () => {
+  for (const change of ["source", "goal"]) {
+    const f = setup([]),
+      bus = f.pilot.harness;
+    bus.beginGoal("open Mail");
+    const work = bus.beginWork({
+      kind: "planner",
+      authority: "control",
+      sources: ["control"],
+    });
+    f.pilot.run = { work };
+    const step = { action: "open", text: "Mail" };
+    const id = bus.effects.prepare(step, { token: work.token });
+    bus.effects.transition(id, "dispatched");
+    // Construct the controls before installing the invalidating adapter:
+    // controls also reads the foreground to label the receipt context.
+    const controls = f.pilot.controls();
+    f.pilot.env.foregroundApp = () => {
+      if (change === "source") bus.invalidateSource("control");
+      else bus.replaceGoal("open another app");
+      return "Mail";
+    };
+    assert.throws(
+      () => controls.verifyEffect(step, id),
+      (error) => work.signal.aborted && error === work.signal.reason,
+    );
+    assert.equal(bus.effects.get(id).state, "dispatched");
+    work.close();
+    f.pilot.run = null;
+    f.pilot.close();
+  }
+});
+
+test("a delayed foreground observation verifies the original effect without repeating the launch", async () => {
+  const f = setup([
+    batch(1, "open Calculator"),
+    batch(2, 'done "should not be needed"'),
+  ]);
+  f.pilot.env.platform = "darwin";
+  let app = "Notes",
+    launched = false;
+  const capture = f.pilot.env.capture.frame;
+  f.pilot.env.capture.frame = async (...args) => {
+    if (launched) app = "Calculator";
+    return capture(...args);
+  };
+  f.pilot.env.app = f.pilot.env.foregroundApp = () => app;
+  let opens = 0;
+  f.ctx.switchApp = async () => {
+    opens++;
+    launched = true;
+  };
+  await f.pilot.ask("打开 Calculator");
+  assert.equal(opens, 1);
+  assert.equal(
+    f.requests.length,
+    1,
+    "no extra planner request for deterministic verification",
+  );
+  assert.deepEqual(f.messages, ["Opened · Calculator"]);
+  assert.equal(f.pilot.harness.effects.context()[0].state, "verified");
+});
+
+test("a completed input cancelled during its settle becomes unknown and cannot be replayed", async () => {
+  const { HarnessBus } = require("../app/harness/bus");
+  const { UncertainEffect } = require("../app/harness/effect-ledger");
+  const bus = new HarnessBus();
+  bus.beginGoal("send once");
+  const token = bus.goalToken();
+  const ctx = env(),
+    control = new AbortController();
+  ctx.effects = { ledger: bus.effects, context: { token } };
+  ctx.driver.press = () => setImmediate(() => control.abort());
+  const receipt = { completed: 0 };
+  await assert.rejects(run("press enter", ctx, control, receipt), {
+    name: "AbortError",
+  });
+  assert.equal(receipt.completed, 1);
+  assert.equal(receipt.effects[0].state, "unknown");
+  assert.equal(bus.completeGoal("done"), null);
+  assert.throws(
+    () => bus.effects.prepare({ action: "press", text: "enter" }, { token }),
+    UncertainEffect,
+  );
+});
+
+test("a cancelled streamed suffix does not relabel another invocation's effects", async () => {
+  const { HarnessBus } = require("../app/harness/bus");
+  const bus = new HarnessBus();
+  bus.beginGoal("edit");
+  const token = bus.goalToken(),
+    ctx = env();
+  ctx.effects = { ledger: bus.effects, context: { token } };
+  const receipt = { completed: 0 };
+  await run("press tab", ctx, new AbortController(), receipt);
+  const prior = receipt.effectIds[0];
+  const control = new AbortController();
+  ctx.driver.press = () => setImmediate(() => control.abort());
+  await assert.rejects(run("press enter", ctx, control, receipt), {
+    name: "AbortError",
+  });
+  assert.equal(bus.effects.get(prior).state, "dispatched");
+  assert.equal(receipt.effects.at(-1).state, "unknown");
+  assert.equal(receipt.completed, 2);
+});
+
+test("later cancellation preserves a verified app effect in the same invocation", async () => {
+  const { HarnessBus } = require("../app/harness/bus");
+  const { reconcileForeground } = require("../app/pilot/effect-observation");
+  const bus = new HarnessBus();
+  bus.beginGoal("open Mail then send once");
+  const token = bus.goalToken(),
+    ctx = env(),
+    control = new AbortController();
+  ctx.effects = { ledger: bus.effects, context: { token } };
+  ctx.switchApp = async () => {};
+  ctx.verifyEffect = (step, id) => {
+    if (step.action === "open") reconcileForeground(bus, token, "Mail", [id]);
+  };
+  ctx.driver.press = () => setImmediate(() => control.abort());
+  const receipt = { completed: 0 };
+  await assert.rejects(run("open Mail\npress enter", ctx, control, receipt), {
+    name: "AbortError",
+  });
+  assert.equal(receipt.completed, 2);
+  assert.deepEqual(
+    receipt.effects.map((row) => row.state),
+    ["verified", "unknown"],
+  );
+});
+
+test("exact effect receipts survive more than the model-context window", async () => {
+  const { HarnessBus } = require("../app/harness/bus");
+  const bus = new HarnessBus();
+  bus.beginGoal("test receipts");
+  const token = bus.goalToken(),
+    ctx = env();
+  ctx.effects = { ledger: bus.effects, context: { token } };
+  ctx.driver.press = () => {
+    for (let i = 0; i < 30; i++)
+      bus.effects.prepare({ action: "scroll", dy: i }, { token });
+  };
+  const receipt = await run("press tab", ctx);
+  assert(!bus.effects.context().some((row) => row.id === receipt.effectIds[0]));
+  assert.equal(receipt.effects.length, 1);
+  assert.equal(receipt.effects[0].id, receipt.effectIds[0]);
+});
+
+test("control revocation during settle retains uncertainty even without an aborted signal", async () => {
+  const { HarnessBus } = require("../app/harness/bus");
+  const bus = new HarnessBus();
+  bus.beginGoal("send once");
+  const ctx = env(),
+    control = new AbortController();
+  ctx.effects = { ledger: bus.effects, context: { token: bus.goalToken() } };
+  let revoked = false;
+  ctx.driver.press = () =>
+    setImmediate(() => {
+      revoked = true;
+    });
+  ctx.checkWork = () => {
+    if (revoked) throw Error("Control revoked");
+  };
+  const receipt = { completed: 0 };
+  await assert.rejects(
+    run("press enter", ctx, control, receipt),
+    /Control revoked/,
+  );
+  assert.equal(control.signal.aborted, false);
+  assert.equal(receipt.completed, 1);
+  assert.equal(receipt.effects[0].state, "unknown");
+});
+
+test("an unknown non-app effect blocks premature streamed success as well as final completion", async () => {
+  const f = setup([batch(1, 'done "Sent"')]);
+  const streamed = [];
+  let cancelled = 0;
+  f.pilot.c.cancelReply = () => cancelled++;
+  f.pilot.c.streamText = (text) => streamed.push(text);
+  f.pilot.c.streamReply = (text) => {
+    streamed.push(text);
+    return true;
+  };
+  const send = f.pilot.wire.send;
+  f.pilot.wire.send = async (...args) => {
+    args[7].text("Checking");
+    const bus = f.pilot.harness;
+    const id = bus.effects.prepare(
+      { action: "press", text: "enter" },
+      { token: bus.goalToken() },
+    );
+    bus.effects.transition(id, "dispatched");
+    bus.effects.transition(id, "unknown");
+    args[7].text("Sent");
+    return send(...args);
+  };
+  await f.pilot.ask("send the prepared message");
+  assert.deepEqual(streamed, ["Checking", "Checking"]);
+  assert.equal(cancelled, 1, "the already-started reply must also be stopped");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+  assert.match(f.messages.at(-1), /Check the earlier input result/);
 });

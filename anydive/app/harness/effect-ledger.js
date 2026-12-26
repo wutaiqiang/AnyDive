@@ -18,9 +18,18 @@ class UncertainEffect extends Error {
 function risky(step) {
   return (
     step.deletion ||
-    ["click", "double", "right", "drag", "down", "type", "paste"].includes(
-      step.action,
-    ) ||
+    [
+      "click",
+      "double",
+      "right",
+      "drag",
+      "down",
+      "type",
+      "paste",
+      "open",
+      "switch",
+      "open_url",
+    ].includes(step.action) ||
     (["press", "hotkey"].includes(step.action) &&
       !/^(?:esc|escape|left|right|up|down|tab)$/i.test(step.text || ""))
   );
@@ -41,17 +50,23 @@ class EffectLedger {
   prepare(step, { token, app = "", display = "", frame = 0 } = {}) {
     if (!token || token.scope !== "desktop")
       throw Error("Missing desktop effect ownership.");
+    const appTarget = ["open", "switch"].includes(step.action);
+    const addressed = appTarget || step.action === "open_url";
     const fingerprint = createHash("sha256")
       .update(
         JSON.stringify({
-          action: step.action,
+          // Both open and switch may use Spotlight/LaunchServices. Changing
+          // the verb must not bypass an unresolved launch of the same app.
+          action: appTarget ? "application" : step.action,
           text: step.text,
           x: step.x,
           y: step.y,
           relative: step.relative,
           deletion: !!step.deletion,
-          app,
-          display,
+          // Launches target an explicit app/URL. A changed foreground or
+          // monitor does not make a possibly completed launch safe to repeat.
+          app: addressed ? "" : app,
+          display: addressed ? "" : display,
         }),
       )
       .digest("hex");
@@ -80,6 +95,12 @@ class EffectLedger {
       app: String(app).slice(0, 100),
       display: String(display).slice(0, 100),
       action: describeStep(step),
+      ...(["open", "switch"].includes(step.action) && {
+        expectation: {
+          kind: "foreground",
+          target: String(step.text || "").slice(0, 120),
+        },
+      }),
       fingerprint,
       risky: !!risky(step),
       state: "prepared",
@@ -107,6 +128,7 @@ class EffectLedger {
   // model-generated prose. Compensation must identify this exact effect.
   reconcile(id, { state, evidence } = {}) {
     const row = this.rows.get(id);
+    const now = this.clock();
     if (
       !row ||
       !["dispatched", "unknown"].includes(row.state) ||
@@ -114,8 +136,10 @@ class EffectLedger {
       !["observation", "receipt", "user"].includes(evidence?.type) ||
       evidence.effectId !== id ||
       !String(evidence.detail || "").trim() ||
+      !Number.isFinite(now) ||
       !Number.isFinite(evidence.at) ||
-      evidence.at < (row.updatedAt ?? row.at)
+      evidence.at < (row.updatedAt ?? row.at) ||
+      evidence.at > now
     )
       return null;
     row.state = state;
@@ -124,7 +148,7 @@ class EffectLedger {
       detail: String(evidence.detail).slice(0, 240),
       at: evidence.at,
     };
-    row.updatedAt = this.clock();
+    row.updatedAt = now;
     this.publish?.("effect." + state, this.view(row));
     return this.view(row);
   }
@@ -144,6 +168,18 @@ class EffectLedger {
           (goalId == null || row.goalId === goalId || row.state === "unknown"),
       )
       .slice(-24)
+      .map((row) => this.view(row));
+  }
+  // Trusted observation adapters must not use the model's last-24 context
+  // window as the source of truth. The ledger itself remains bounded.
+  dispatched(scope, goalId) {
+    return [...this.rows.values()]
+      .filter(
+        (row) =>
+          row.scope === scope &&
+          row.goalId === goalId &&
+          row.state === "dispatched",
+      )
       .map((row) => this.view(row));
   }
   unresolved(scope, goalId) {

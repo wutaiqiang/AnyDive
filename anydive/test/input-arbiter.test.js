@@ -338,7 +338,7 @@ test("bookkeeping failure in finally still releases native keys and its input le
     ledger: {
       prepare: () => 1,
       transition() {},
-      context() {
+      get() {
         throw Error("receipt failure");
       },
     },

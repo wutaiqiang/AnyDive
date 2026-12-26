@@ -13,7 +13,13 @@ const {
   repeatKind,
 } = require("./action-semantics");
 const path = require("node:path");
-const { aliasesOf, normalize, installed } = require("../applications");
+const {
+  aliasesOf,
+  normalize,
+  installed,
+  known,
+  website,
+} = require("../applications");
 
 const actionVerbs =
   /(?:打开|開啟|开启|启动|啟動|关闭|關閉|点击|點擊|点开|點開|搜索|查找|输入|輸入|发送|發送|发给|複製|复制|切换|切換|选择|選擇|播放|暂停|暫停|刷新|滚动|滾動|open|launch|click|close|search|type|send|copy|switch|play|pause|refresh|reload|scroll)/iu;
@@ -114,24 +120,46 @@ function appMatch(target, app) {
   if (!raw) return null;
   const actual = normalize(app);
   if (!actual) return null;
-  const wanted = normalize(cleanTarget(raw));
-  if (!wanted) return null;
+  // Some application names contain words such as "App". Compare the exact
+  // normalized name before stripping conversational qualifiers; otherwise
+  // an explicit launch of "My Custom App" can never be acknowledged.
+  if (normalize(raw) === actual) return true;
   const actualNames = expandAppNames(actual);
-  const wantedNames = expandAppNames(wanted);
-  if (actualNames.has(wanted) || wantedNames.has(actual)) return true;
-  for (const name of wantedNames) if (actualNames.has(name)) return true;
-  let known = aliasesOf(wanted).length > 0;
-  try {
-    const entry = installed.find?.(wanted);
-    if (entry === null) return null; // ambiguous catalog name
-    if (entry?.path) {
-      known = true;
-      const bundle = normalize(path.basename(entry.path, ".app"));
-      for (const name of expandAppNames(bundle))
-        if (actualNames.has(name)) return true;
-    }
-  } catch {}
-  return known ? false : null;
+  let recognized = false;
+  for (const wanted of new Set([normalize(raw), normalize(cleanTarget(raw))])) {
+    if (!wanted) continue;
+    for (const name of expandAppNames(wanted))
+      if (actualNames.has(name)) return true;
+    recognized ||= known(wanted);
+    try {
+      const entry = installed.find?.(wanted);
+      if (entry === null) return null; // ambiguous catalog name
+      if (entry?.path) {
+        recognized = true;
+        const bundle = normalize(path.basename(entry.path, ".app"));
+        for (const name of expandAppNames(bundle))
+          if (actualNames.has(name)) return true;
+      }
+    } catch {}
+  }
+  return recognized ? false : null;
+}
+
+function knownApplication(target) {
+  for (const name of new Set([
+    normalize(target),
+    normalize(cleanTarget(target)),
+  ])) {
+    if (!name) continue;
+    try {
+      if (installed.find?.(name)?.path) return true;
+    } catch {}
+    // A generic "open this page" is not an application launch. Sites which
+    // legitimately fall back to a browser also need their own URL evidence,
+    // not an impossible requirement that the site name be a native app.
+    if (known(name) && !website(name)) return true;
+  }
+  return false;
 }
 
 function quantityOf(goal) {
@@ -312,6 +340,7 @@ class TaskState {
     this.focusRestored = false;
     this.restoreFocus = false;
     this.openDispatched = false;
+    this.openAttempted = false;
     this.repair = null;
   }
   blocked(key, reason, { pause = false } = {}) {
@@ -325,7 +354,7 @@ class TaskState {
       pause: pause || seen >= 2,
     };
   }
-  observe({ digest, app, screenChanged } = {}) {
+  observe({ digest, app, foreground = app, screenChanged } = {}) {
     let changed = screenChanged;
     if (
       changed === undefined &&
@@ -339,17 +368,27 @@ class TaskState {
     // An app open/switch only counts as achieved once the frontmost app
     // matches the goal target. Until then keep a repair hint so the planner
     // restores the intended focus without closing user-owned work.
-    if (this.openDispatched && app) {
-      const expectation = this.expectations.find((e) => e.kind === "open");
-      const match = appMatch(this.intent.target, app);
+    const expectation = this.expectations.find((e) => e.kind === "open");
+    if (foreground) {
+      const match = appMatch(this.intent.target, foreground);
       if (expectation && match === true) {
         expectation.done = true;
         this.openDispatched = false;
         this.repair = null;
-      } else if (expectation && match === false) {
+      } else if (expectation) {
+        const previouslyObserved = expectation.done;
         expectation.done = false;
-        this.repair = { expected: this.intent.target, actual: app };
+        if (this.openDispatched || previouslyObserved) {
+          this.openDispatched = true;
+          this.repair =
+            match === false
+              ? { expected: this.intent.target, actual: foreground }
+              : null;
+        }
       }
+    } else if (expectation?.done) {
+      expectation.done = false;
+      this.achieved = null;
     }
     const pending = this.pending;
     if (pending) {
@@ -399,15 +438,33 @@ class TaskState {
   verifyOpen(app) {
     if (this.intent.kind !== "open" || this.intent.url) return null;
     const expectation = this.expectations.find((e) => e.kind === "open");
-    if (!expectation?.done || !app) return this.repair;
+    if (!expectation) return this.repair;
+    if (!app) {
+      expectation.done = false;
+      this.achieved = null;
+      return this.repair;
+    }
     if (this.foregroundMatches(app)) {
+      expectation.done = true;
+      this.openDispatched = false;
       this.repair = null;
       return null;
     }
     expectation.done = false;
     this.openDispatched = true;
-    this.repair = { expected: this.intent.target, actual: app };
+    this.repair =
+      appMatch(this.intent.target, app) === false
+        ? { expected: this.intent.target, actual: app }
+        : null;
     return this.repair;
+  }
+  needsForegroundVerification() {
+    return (
+      this.intent.kind === "open" &&
+      !this.intent.url &&
+      (this.openAttempted || knownApplication(this.intent.target)) &&
+      !this.expectations.every((expectation) => expectation.done)
+    );
   }
   repairHintText() {
     if (!this.repair) return null;
@@ -613,8 +670,12 @@ class TaskState {
         (expectation.kind === "open" || expectation.kind === "open-url") &&
         sent.some((step) => matchesOpen(step, expectation))
       ) {
-        expectation.done = true;
-        if (expectation.kind === "open") this.openDispatched = true;
+        expectation.done = expectation.kind !== "open";
+        if (expectation.kind === "open") {
+          this.openDispatched = true;
+          this.openAttempted = true;
+          this.achieved = null;
+        }
       }
       if (expectation.kind === "close") {
         expectation.progress += sent.filter(
@@ -692,4 +753,5 @@ module.exports = {
   sameTarget,
   cleanGoal,
   quantityOf,
+  appMatch,
 };

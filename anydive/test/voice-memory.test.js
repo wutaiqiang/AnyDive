@@ -133,7 +133,9 @@ async function simulate(host, model, mic) {
   try {
     if (mic) client.pilot.listen();
     wire.http = true;
-    await client.ask("打开日历");
+    // Memory route parity must not depend on accepting an unverified native
+    // app launch merely because the model replied "ok".
+    await client.ask("整理日历安排");
     assert.deepEqual(fail, []);
     assert.equal(control.length, 1);
     assert.equal(memory.length, 0);
@@ -157,13 +159,13 @@ async function simulate(host, model, mic) {
     );
     assert.equal(
       JSON.parse(api ? body.input : body.messages[1].content).turns[0].request,
-      "打开日历",
+      "整理日历安排",
     );
     wire.http = true;
     await client.ask("找明天的会议");
     assert.deepEqual(fail, []);
     const context = control[1].checkpoint.conversation;
-    assert.equal(context.previousTurns[0].request, "打开日历");
+    assert.equal(context.previousTurns[0].request, "整理日历安排");
     assert.deepEqual(
       context.workingContext.references,
       selection.map((row) => ({

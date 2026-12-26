@@ -657,15 +657,17 @@ test("repeated compound attempts across changed screens survive Esc and key inpu
   assert.equal(session.feedback(gray()).repeatedCycles, undefined);
 });
 test("a separate post-turn extraction informs a follow-up without changing its instruction or dispatching any action", async () => {
-  const t = setup('done "已打开日历"', 'done "已找到会议"');
+  // Exercise memory with a read-only answer; model prose is not proof that
+  // a native Calendar launch succeeded.
+  const t = setup('done "日历可安排会议"', 'done "已找到会议"');
   let request;
   t.pilot.wire.summarize = async (_, r, d) => {
     request = JSON.parse(d);
     return { text: '[{"id":1,"field":"request","kind":"app","quote":"日历"}]' };
   };
-  await t.pilot.ask("打开日历");
+  await t.pilot.ask("介绍日历");
   await delay(0);
-  assert.equal(request.turns[0].request, "打开日历");
+  assert.equal(request.turns[0].request, "介绍日历");
   await t.pilot.ask("找明天上午的会议");
   const cp = t.requests[1].info;
   assert.equal(cp.request, "找明天上午的会议");
