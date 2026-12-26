@@ -6,6 +6,7 @@ const {
   precondition,
   barrier,
   repeatKind,
+  navigationSteps,
 } = require("../app/pilot/action-semantics");
 
 test("capabilities recognize browsers and leave unknown apps permissive", () => {
@@ -100,4 +101,45 @@ test("structural shortcut kinds are derived from the action, not wording", () =>
   assert.equal(repeatKind(parse("hotkey cmd+t")[0]), "newTab");
   assert.equal(repeatKind(parse("hotkey cmd+q")[0]), "quit");
   assert.equal(repeatKind(parse("click 10,20")[0]), "");
+});
+
+test("one navigation key ends the batch before speculative activation, typing or more Tabs", () => {
+  for (const key of ["tab", "shift+tab", "ctrl+tab", "cmd+tab", "alt+tab"]) {
+    for (const tail of [
+      "press enter",
+      "press space",
+      "press tab",
+      'type "draft"',
+      "click 10,20",
+    ]) {
+      const plan = planBatch(`press ${key}\n${tail}`, "darwin");
+      assert.equal(plan.steps.length, 1, `${key}: ${tail}`);
+      assert.equal(plan.barrier, "keyboard-navigation");
+      assert.equal(plan.discarded, tail);
+    }
+  }
+  assert.equal(planBatch("press tab\ninspect", "darwin").steps.length, 2);
+  assert.throws(() => planBatch('press tab\ndone "sent"', "darwin"));
+  // Verified blank-browser anchor is still a single atomic preparation batch.
+  assert.equal(
+    planBatch("focusclick 100,200\npress tab\ninspect", "darwin", true).steps
+      .length,
+    3,
+  );
+});
+
+test("held navigation modifiers keep releases but cannot bypass the observation boundary", () => {
+  const keys = "keydown cmd\npress tab\nkeyup cmd";
+  const plan = planBatch(keys + '\ntype "private text"', "darwin");
+  assert.equal(plan.steps.length, 3);
+  assert.equal(plan.commands, keys);
+  assert.equal(plan.discarded, 'type "private text"');
+  assert.equal(navigationSteps(plan.steps)[0].kind, "app");
+  assert.throws(
+    () =>
+      planBatch("keydown shift\npress tab\npress enter\nkeyup shift", "darwin"),
+    /Release held inputs/,
+  );
+  assert.equal(navigationSteps(parse("press ctrl+tab"))[0].kind, "group");
+  assert.equal(navigationSteps(parse("press shift+tab"))[0].kind, "control");
 });

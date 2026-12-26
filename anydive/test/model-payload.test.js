@@ -220,6 +220,16 @@ test("actual long planner POST keeps consumed knowledge and observation lineage 
       observedFrame: 89,
       attempts: 1,
     },
+    keyboardNavigation: {
+      kind: "control",
+      dispatchedFrame: 89,
+      observedFrame: 90,
+      attempts: 1,
+      misses: 0,
+      pending: false,
+      screenChanged: true,
+      policy: "PRIVATE_CONTEXT",
+    },
   };
   const messages = [
     { role: "system", content: "Operate by sight." },
@@ -279,6 +289,15 @@ test("actual long planner POST keeps consumed knowledge and observation lineage 
     observedFrame: 89,
     attempts: 1,
   });
+  assert.deepEqual(summary.keyboardNavigation, {
+    kind: "control",
+    dispatchedFrame: 89,
+    observedFrame: 90,
+    attempts: 1,
+    misses: 0,
+    pending: false,
+    screenChanged: true,
+  });
   assert.doesNotMatch(
     JSON.stringify(summary),
     /PRIVATE_|旧对话|选择|contacts.*联系人/,
@@ -320,6 +339,14 @@ test("persisted context summaries cannot smuggle arbitrary text, images or synth
             dispatchedFrame: 3,
             label: "PRIVATE_TARGET",
           },
+          keyboardNavigation: {
+            kind: "app",
+            attempts: -1,
+            pending: "PRIVATE_STATE",
+            chord: "PRIVATE_KEY",
+            observedFrame: 5,
+            policy: "PRIVATE_POLICY",
+          },
           raw: "PRIVATE_SECRET",
         },
       ],
@@ -331,6 +358,10 @@ test("persisted context summaries cannot smuggle arbitrary text, images or synth
   assert.deepEqual(snapshot.contextSummary[0].handbook.entries, ["mail"]);
   assert.equal(snapshot.contextSummary[0].observations.length, 1);
   assert.equal(snapshot.contextSummary[0].historyCount, undefined);
+  assert.deepEqual(snapshot.contextSummary[0].keyboardNavigation, {
+    kind: "app",
+    observedFrame: 5,
+  });
 });
 
 test("Responses input parts expose the same bounded checkpoint metadata without parsing images", () => {

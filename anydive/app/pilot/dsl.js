@@ -6,6 +6,7 @@ const description = [
   "Browser fallback: focusclick X,Y single-clicks a visually verified empty noninteractive document patch, never a link/player/field. Use ONLY as focusclick X,Y then press tab (or shift+tab/up/down/pageup/pagedown), optionally inspect. It requires independent grounding. Inspect the fresh focus ring/result before activating anything; Tab follows focus order, not geometric proximity. Never blindly count Tabs or submit.",
   "move X,Y [fast|balanced|deliberate], move +DX,-DY (both signed), click [X,Y], double [X,Y], right [X,Y], down, up, drag X,Y [speed], scroll DY[,DX] (DY: - up, + down; DX horizontal), press KEY, hotkey MOD+KEY (cmd,ctrl,alt,shift), keydown MOD, keyup MOD, release. scroll X,Y,DY is also accepted and moves the pointer there first. Balance held inputs in this batch. drag alone presses, moves and releases. For a partial reading-order scroll use 300-600.",
   "open NAME launches an application; open_url URL opens an http(s) site for explicit 网页版/website requests; switch NAME brings an app forward instead of cmd+tab; focus [NAME] gives keyboard focus without clicking.",
+  "In any app, Tab/Shift+Tab navigate supported controls, not arbitrary nearby pixels; editors may insert a tab instead. Send one, inspect the new focus, then decide the next action. Command+Tab changes apps; Control+Tab is app-specific (browser tabs). Switching or tabbing invalidates prior focus; never bundle blind typing/Enter or counted Tabs after it.",
   'type "text" or paste "text" (JSON quoted, escape newlines). sleep MS (0..5000), wait TIME (monotonic ms within 5 seconds), inspect [X,Y,W,H] for HD, observe [MS] for a fresh frame (short settle after input, full interval when watching without input), display INDEX to switch displays. End batch at inspect/observe/display. You receive a fresh image after each batch automatically.',
   'label X,Y "text", box/circle/highlight X,Y,W,H, line/arrow X1,Y1,X2,Y2, clear. Before ANY destructive UI action (including a delete click or confirming deletion) put delete "exact items to delete" on the immediately preceding line.' +
     (process.platform === "win32"
@@ -583,7 +584,11 @@ function planBatch(input, platform = process.platform, verifyClick = false) {
             discarded: rows.slice(line - 1).join("\n"),
             barrier: cut.reason,
           };
-      } catch {
+      } catch (error) {
+        if (cut.reason === "keyboard-navigation")
+          throw Error(
+            "Release held inputs after one navigation key and inspect before further input.",
+          );
         // A held chord or deletion marker spanning the boundary stays intact.
       }
     }

@@ -2595,7 +2595,8 @@ function armBargeIn() {
     }
   }, BUDGETS.bargeInMs);
 }
-function readReply(text) {
+function readReply(text, { signal } = {}) {
+  if (signal?.aborted) return;
   if (!supportsPilot || !config.speakReplies) {
     recordSpeechOmission(!supportsPilot ? "unsupported" : "muted");
     return;
@@ -2603,7 +2604,7 @@ function readReply(text) {
   cancelReplyStream();
   clearCaptionSpeech();
   const generation = ++replyGeneration;
-  const captionToken = {};
+  const captionToken = { signal };
   captionStream()?.cancel();
   captionStream()?.push(text, captionToken);
   captionStream()?.expectSpeech(captionToken);
@@ -2617,6 +2618,7 @@ function readReply(text) {
       undefined,
       undefined,
       (end) => replyCaptionStream?.progress(end, captionToken),
+      signal,
     )
     .catch((error) => {
       if (error?.name !== "AbortError" && generation === replyGeneration) {
@@ -3105,7 +3107,8 @@ async function promptGestureChoice() {
     const question = tr("Show 1, 2 or 3 fingers to choose.");
     const options = [tr("First"), tr("Second"), tr("Third")];
     gestureDemo = questions.ask({ question, options });
-    readReply(question);
+    if (gestureDemo.speechSignal)
+      readReply(question, { signal: gestureDemo.speechSignal });
     const answer = await gestureDemo;
     readReply(tr("Gesture answer: {answer}", { answer }));
     return true;
@@ -3119,7 +3122,8 @@ async function askArtQuestion(question, options = [], signal) {
   namePromptActive++;
   try {
     const pending = questions.ask({ question, options }, signal);
-    readReply(question);
+    if (pending.speechSignal)
+      readReply(question, { signal: pending.speechSignal });
     return await pending;
   } catch (error) {
     if (error?.name === "AbortError") return null;
@@ -4062,7 +4066,8 @@ async function askUser(value, signal) {
   diagnose("question", { stage: "model", state: "waiting", count });
   const reply = questions.ask(value, signal);
   // Keep option labels off the audio track so a short spoken choice is unambiguous.
-  if (!signal.aborted) readReply(value.question);
+  if (reply.speechSignal)
+    readReply(value.question, { signal: reply.speechSignal });
   try {
     const answer = await reply;
     diagnose("question", {

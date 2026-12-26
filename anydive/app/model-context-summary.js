@@ -69,6 +69,22 @@ function cleanSummaries(value) {
               .map((key) => [key, row.navigation[key]]),
           ),
         };
+      const keyboard = row.keyboardNavigation;
+      if (["control", "group", "app"].includes(keyboard?.kind))
+        out.keyboardNavigation = {
+          kind: keyboard.kind,
+          ...Object.fromEntries(
+            ["dispatchedFrame", "observedFrame", "attempts", "misses"]
+              .filter((key) => number(keyboard[key]))
+              .map((key) => [key, keyboard[key]]),
+          ),
+          ...(typeof keyboard.pending === "boolean" && {
+            pending: keyboard.pending,
+          }),
+          ...([true, false, null].includes(keyboard.screenChanged) && {
+            screenChanged: keyboard.screenChanged,
+          }),
+        };
       return out;
     });
 }
@@ -142,6 +158,7 @@ function requestSummaries(body) {
           },
           observations: context.observations,
           navigation: context.navigationFeedback,
+          keyboardNavigation: context.keyboardNavigation,
         });
         if (result.length >= 4) return cleanSummaries(result);
       }

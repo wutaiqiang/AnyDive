@@ -91,6 +91,21 @@ test("a clarification has no default answer and resolves only once", async () =>
   assert.equal(changes.at(-1), null);
 });
 
+test("each question retires its own speech lifetime synchronously on answer or cancel", async () => {
+  const q = new Questions(() => {});
+  const first = q.ask(question);
+  assert.equal(first.speechSignal.aborted, false);
+  q.answer("下载");
+  assert.equal(first.speechSignal.aborted, true);
+  assert.equal(await first, "下载");
+  const second = q.ask({ question: "下一项？", options: [] });
+  assert.notEqual(second.speechSignal, first.speechSignal);
+  assert.equal(second.speechSignal.aborted, false);
+  q.cancel();
+  assert.equal(second.speechSignal.aborted, true);
+  await assert.rejects(second, { name: "AbortError" });
+});
+
 test("cancel and an aborted task cannot resume from a late answer", async () => {
   const questions = new Questions(() => {});
   const controller = new AbortController();

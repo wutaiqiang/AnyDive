@@ -14,6 +14,7 @@ const {
 } = require("./action-semantics");
 const path = require("node:path");
 const { ScrollFeedback } = require("./scroll-feedback");
+const { KeyboardNavigation } = require("./keyboard-navigation");
 const { normalizeUrl } = require("../browser-tabs");
 const pageAddress = (value) => normalizeUrl(value, { preserveFragment: true });
 const {
@@ -345,6 +346,7 @@ class TaskState {
     this.openDispatched = false;
     this.openAttempted = false;
     this.scrollFeedback = new ScrollFeedback();
+    this.keyboardNavigation = new KeyboardNavigation();
     this.selectionPrepared = false;
     this.repair = null;
   }
@@ -359,7 +361,15 @@ class TaskState {
       pause: pause || seen >= 2,
     };
   }
-  observe({ digest, app, foreground = app, page, screenChanged, sample } = {}) {
+  observe({
+    digest,
+    app,
+    foreground = app,
+    page,
+    screenChanged,
+    sample,
+    frame,
+  } = {}) {
     const scrollResult = this.scrollFeedback.observe(sample);
     if (scrollResult === "moved")
       for (const expected of this.expectations)
@@ -375,6 +385,7 @@ class TaskState {
     if (digest !== undefined) this.lastDigest = digest;
     if (app) this.app = app;
     this.screenChanged = changed;
+    this.keyboardNavigation.observe({ frame, screenChanged: changed });
     if (this.intent.url) this.verifyPage(page);
     // An app open/switch only counts as achieved once the frontmost app
     // matches the goal target. Until then keep a repair hint so the planner
@@ -550,6 +561,8 @@ class TaskState {
     return null;
   }
   before(steps, { app, grounded, platform } = {}) {
+    const navigation = this.keyboardNavigation.before(steps);
+    if (navigation) return this.blocked(navigation.code, navigation.reason);
     const page = this.expectations.find((e) => e.kind === "open-url");
     if (
       page?.pendingUrl &&
@@ -724,6 +737,7 @@ class TaskState {
   after(steps, receipt) {
     if (!receipt || receipt.error || !(receipt.completed > 0)) return null;
     const sent = steps.slice(0, receipt.completed);
+    this.keyboardNavigation.sent(sent, receipt);
     this.recordSelection(sent);
     const entry = {
       frame: receipt.frame,

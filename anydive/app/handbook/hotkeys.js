@@ -10,7 +10,17 @@ const entries = [
     match:
       /点击|点开|选中|点一下|点不准|按钮|链接|焦点|滑|滚|\bclick\b|\blink\b|\bfocus\b|\bscroll\b|\btab\b/iu,
     keys: ["tab", "shift+tab"],
-    tip: "If precise clicking fails, focusclick X,Y on verified empty document background then press tab ONCE. Inspect the new focus ring and exact target before Enter; Tab follows DOM order, not distance. One observed overshoot may use shift+tab; otherwise replan. Never focus-click a card/player/field. No Enter, typing or second click in the preparation batch.",
+    tip: "If precise clicking fails, focusclick X,Y on verified empty document background then tab ONCE; inspect before activation. Tab follows focus order, not distance. Never anchor on a card/player/field or bundle Enter, typing or another click with preparation.",
+  },
+  {
+    id: "mac-app-switch",
+    scope: "system",
+    platforms: ["darwin"],
+    sources: ["apple", "policy"],
+    match:
+      /切换|后台|回到|返回.*(?:软件|应用)|\bswitch\b|\bbackground app\b|\bcommand.?tab\b/iu,
+    keys: ["cmd+tab"],
+    tip: "Command+Tab switches among open apps in recent-use order, NOT browser tabs or controls. For a named destination prefer switch NAME, not guessed switcher counts. After switching, inspect the actual foreground app/window before keys or clicks; the old screen/focus is stale. Tab/Shift+Tab navigate supported controls; Control+Tab is app-specific (browser tab cycling), not app switching.",
   },
   {
     id: "system-volume",
@@ -26,9 +36,9 @@ const entries = [
     scope: "focus",
     sources: ["apple"],
     match:
-      /焦点|输入|填写|搜索|联系人|按钮|切换|\btab\b|\bfocus\b|\bfields?\b|\bsearch\b/iu,
+      /焦点|输入|填写|搜索|查找|联系人|按钮|切换|点击|点开|选中|链接|收件|发件|邮件|\btab\b|\bfocus\b|\bfields?\b|\bsearch\b|\bclick\b|\blink\b|\bmail\b/iu,
     keys: ["tab", "shift+tab"],
-    tip: "With verified app focus, Tab/Shift+Tab can move between fields. Inspect the focus ring after each step; keyboard navigation depends on app/settings. Never blindly count Tabs or press Enter in an unverified chat/form; it may send/submit.",
+    tip: "Across browsers, WeChat, Mail and other apps: verify the intended window, press Tab/Shift+Tab ONCE, then inspect the focused control before typing/activation. App foreground alone is not field focus. Follow supported focus order, not nearby pixels or guessed counts. Editors may insert a tab; app/settings may limit navigation. If focus is unclear, use a verified visible control instead; never change system settings automatically or test focus with Enter/Space (may send/submit).",
   },
   {
     id: "edit-selection",
@@ -59,7 +69,7 @@ const entries = [
     id: "browser-tabs",
     scope: "browser",
     sources: ["chrome", "safari"],
-    match: /标签|新建|关闭|切换|\btabs?\b/iu,
+    match: /标签|新建|关闭|\btabs?\b/iu,
     keys: ["primary+t", "ctrl+tab", "ctrl+shift+tab", "primary+w"],
     tip: "New/next/previous/close tab respectively. Closing needs the requested tab verified; do not close a draft or another task's page. macOS tab cycling uses Control, not Command.",
   },
@@ -100,6 +110,14 @@ const entries = [
 ];
 const browser =
   /^(?:Google Chrome|Chrome|Safari|Microsoft Edge|Edge|Firefox)$/iu;
+const priorities = {
+  "edit-delete": 5,
+  "youtube-player": 4,
+  "browser-scroll": 3,
+  "browser-tabs": 2,
+  "mac-app-switch": 1,
+  "focus-navigation": 1,
+};
 function tipsFor(text, { app, webPage, platform = process.platform } = {}) {
   const name = typeof app === "string" ? app : app?.name || "";
   if (!["darwin", "win32", "linux"].includes(platform)) return [];
@@ -124,23 +142,7 @@ function tipsFor(text, { app, webPage, platform = process.platform } = {}) {
         (!e.platforms || e.platforms.includes(platform)) &&
         e.match.test(String(text || "").slice(0, 12000)),
     )
-    .sort(
-      (a, b) =>
-        (b.id === "edit-delete"
-          ? 3
-          : b.scope === "youtube"
-            ? 2
-            : b.id === "browser-scroll"
-              ? 1
-              : 0) -
-        (a.id === "edit-delete"
-          ? 3
-          : a.scope === "youtube"
-            ? 2
-            : a.id === "browser-scroll"
-              ? 1
-              : 0),
-    )
+    .sort((a, b) => (priorities[b.id] || 0) - (priorities[a.id] || 0))
     .map((e) => `${e.id}: ${e.keys.join(" / ")}. ${e.tip}`)
     .filter((tip) =>
       chars + tip.length <= 1100 ? ((chars += tip.length), true) : false,

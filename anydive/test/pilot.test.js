@@ -576,6 +576,68 @@ test("hotkeys are actually supplied to the planner and withheld in a chat-only c
   await call.pilot.ask("在浏览器网页查找这个标题");
   assert.equal(checkpointContext(call.requests[0][1]).hotkeys, undefined);
 });
+
+test("WeChat and Mail navigation feedback reaches the actual next checkpoint, not just a handbook", async () => {
+  for (const app of ["微信", "Mail"]) {
+    const f = setup([
+      batch(1, "press tab\npress enter"),
+      batch(2, 'type "联系人甲"'),
+      batch(3, 'done "填好了，未发送"'),
+    ]);
+    f.pilot.env.platform = "darwin";
+    f.pilot.env.app = () => app;
+    await f.pilot.ask("找到搜索输入框，输入联系人甲，不发送");
+    assert.deepEqual(f.errors, []);
+    assert.deepEqual(
+      f.ctx.events.filter(([kind]) => kind === "key"),
+      [["key", "tab"]],
+    );
+    const first = checkpointContext(f.requests[0][1]);
+    assert(
+      first.hotkeys.tips.some((tip) => tip.startsWith("focus-navigation:")),
+    );
+    const next = checkpointContext(f.requests[1][1]);
+    assert.equal(next.keyboardNavigation.kind, "control");
+    assert.equal(next.keyboardNavigation.dispatchedFrame, 1);
+    assert.equal(next.keyboardNavigation.observedFrame, 2);
+    assert.equal(next.keyboardNavigation.pending, false);
+    assert.match(next.keyboardNavigation.policy, /not proof of activation/);
+    assert.equal(
+      checkpointContext(f.requests[2][1]).keyboardNavigation,
+      undefined,
+    );
+    assert.equal(next.keyboardNavigation.attempts, 1);
+  }
+});
+
+test("an app switch refreshes software knowledge and cannot type into an unobserved destination", async () => {
+  const f = setup([
+    batch(1, 'hotkey cmd+tab\ntype "must not send"'),
+    batch(2, "inspect"),
+    batch(3, 'done "已查看"'),
+  ]);
+  let app = "Safari";
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.app = () => app;
+  const press = f.ctx.driver.press;
+  f.ctx.driver.press = (key) => {
+    press(key);
+    if (key === "meta+tab") app = "微信";
+  };
+  await f.pilot.ask("切换到微信，查找联系人，先不要发消息");
+  assert.deepEqual(f.errors, []);
+  assert(!f.ctx.events.some(([kind]) => kind === "type"));
+  const before = checkpointContext(f.requests[0][1]);
+  const after = checkpointContext(f.requests[1][1]);
+  assert.equal(before.app, "Safari");
+  assert.equal(after.app, "微信");
+  assert(
+    after.handbook.some((tip) => tip.startsWith("WeChat contact search:")),
+  );
+  assert(!after.hotkeys.tips.some((tip) => tip.startsWith("browser")));
+  assert.equal(after.keyboardNavigation.kind, "app");
+  assert.equal(after.keyboardNavigation.observedFrame, 2);
+});
 test("listening owns the resident screen semantic reader", () => {
   const f = setup([]);
   let starts = 0,
@@ -991,7 +1053,7 @@ test("Windows lock snapshot preserves an in-flight Enter once, even after histor
 });
 test("Windows immediate correction carries partial text progress without counting the unsent tail", async () => {
   const f = setup([
-    batch(1, 'press tab\ntype "' + "x".repeat(150) + '"\npress enter'),
+    batch(1, 'press right\ntype "' + "x".repeat(150) + '"\npress enter'),
     batch(2, 'done "paused"'),
   ]);
   f.pilot.env.platform = "win32";
@@ -1015,13 +1077,13 @@ test("Windows immediate correction carries partial text progress without countin
   assert.deepEqual(f.pilot.taskMemory.edits, [
     {
       frame: 1,
-      actions: ["press tab"],
+      actions: ["press right"],
       partialCharacters: 60,
       interrupted: true,
     },
   ]);
   assert.deepEqual(f.ctx.events, [
-    ["key", "tab"],
+    ["key", "right"],
     ["type", 60],
   ]);
   assert.deepEqual(f.errors, []);
@@ -1702,14 +1764,14 @@ test("a delayed physical landing completes only the intended click, and changes 
   assert.deepEqual(busy.events, []);
 });
 test("partial input before an immobile pointer cannot be automatically replayed", async () => {
-  const f = setup([batch(1, "press tab\nclick 216,201\npress enter")]);
+  const f = setup([batch(1, "press right\nclick 216,201\npress enter")]);
   f.pilot.env.platform = "win32";
   stallPointer(f.ctx);
   await f.pilot.ask("check");
   assert.equal(f.frames(), 1);
   assert.equal(f.pilot.progress, 1);
   assert(f.pilot.pending);
-  assert.deepEqual(f.ctx.events, [["key", "tab"]]);
+  assert.deepEqual(f.ctx.events, [["key", "right"]]);
 });
 test("a Windows pointer failure pauses before click and paste, then resumes from a new frame", async () => {
   const f = setup([
@@ -1768,7 +1830,7 @@ test("persistent pre-click misses pause after three corrections and retain progr
 });
 test("a partial batch, deletion, takeover, lost window and unsafe input never trigger replanning", async () => {
   for (const [commands, error] of [
-    ["press tab\nclick\npress enter", new PointerAlignmentError()],
+    ["press right\nclick\npress enter", new PointerAlignmentError()],
     ['delete "item"\nclick', new PointerAlignmentError()],
     ["click", Error("Paused · You took control")],
     ["click", Error("Selected window changed. Select it again.")],
@@ -1785,7 +1847,7 @@ test("a partial batch, deletion, takeover, lost window and unsafe input never tr
     if (commands.startsWith("press")) {
       assert(f.pilot.pending);
       assert.equal(f.pilot.progress, 1);
-      assert.deepEqual(f.ctx.events, [["key", "tab"]]);
+      assert.deepEqual(f.ctx.events, [["key", "right"]]);
     }
   }
 });
@@ -3961,6 +4023,55 @@ test("Windows gives an identical confirmation one replan, then pauses without au
   assert.deepEqual(f.ctx.events, []);
   await f.pilot.ask("取消");
   assert.equal(f.pilot.suspendedTask(), undefined);
+});
+
+test("an answered task question cannot leak through provisional TTS before the repeat gate", async () => {
+  const message = (text) => ({
+    status: "completed",
+    output: [{ type: "message", content: [{ type: "output_text", text }] }],
+  });
+  const f = setup([
+    batch(1, 'done "确认继续吗？"'),
+    message("确认继续吗？"),
+    message("已按确认继续。"),
+  ]);
+  const spoken = [],
+    finished = [];
+  let asked = 0,
+    round = 0;
+  f.pilot.c.askUser = async () => {
+    asked++;
+    return "确认";
+  };
+  f.pilot.c.streamReply = (text, token) => {
+    spoken.push({ text, token });
+    return true;
+  };
+  f.pilot.c.finishReply = (text, token) => finished.push({ text, token });
+  const send = f.pilot.wire.send;
+  f.pilot.wire.send = async (...args) => {
+    if (++round === 2) {
+      args[7].text("确认");
+      args[7].text("确认继续吗？");
+      assert.deepEqual(
+        spoken,
+        [],
+        "provisional re-question must not reach TTS",
+      );
+    }
+    if (round === 3) args[7].text("已按确认继续。");
+    return send(...args);
+  };
+  await f.pilot.ask("整理当前页面");
+  assert.deepEqual(f.errors, []);
+  assert.equal(asked, 1);
+  assert.deepEqual(
+    spoken.map((row) => row.text),
+    ["已按确认继续。"],
+  );
+  assert.deepEqual(finished, spoken);
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+  assert.equal(finished[0].token.signal.aborted, false);
 });
 test("Windows still asks for a new choice after receiving an answer", async () => {
   const f = setup([

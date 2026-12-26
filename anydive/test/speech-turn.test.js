@@ -74,6 +74,55 @@ test("Replacing speech does not let the previous completion clear the new state"
   assert.deepEqual(events, [true, false, true, false]);
 });
 
+test("answering a question retires pending speech, but old question cancellation cannot stop a new result", async () => {
+  const { Questions } = require("../app/questions");
+  const q = new Questions(() => {});
+  const { t, finish } = setup();
+  const first = q.ask({ question: "选哪一个？", options: [] });
+  const speech = t.say(
+    "选哪一个？",
+    1,
+    "zh",
+    undefined,
+    undefined,
+    undefined,
+    first.speechSignal,
+  );
+  q.answer("第二个");
+  assert.equal(t.speaking, false);
+  await Promise.all([speech, first]);
+  const result = t.say("已经打开了。");
+  await t.say(
+    "迟到的旧问题",
+    1,
+    "zh",
+    undefined,
+    undefined,
+    undefined,
+    first.speechSignal,
+  );
+  assert(
+    t.speaking,
+    "a retired producer must not stop or replace the new reply",
+  );
+  const second = q.ask({ question: "要选哪里？", options: [] });
+  const old = t.say(
+    "要选哪里？",
+    1,
+    "zh",
+    undefined,
+    undefined,
+    undefined,
+    second.speechSignal,
+  );
+  const latest = t.say("正常完成结果。");
+  q.cancel();
+  assert(t.speaking, "late question cancellation belongs to its own run only");
+  await assert.rejects(second, { name: "AbortError" });
+  finish();
+  await Promise.all([result, old, latest]);
+});
+
 test("streamed narration grows the echo reference and can be interrupted mid-answer", async () => {
   const pushed = [];
   let finish;

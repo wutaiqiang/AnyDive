@@ -11,7 +11,7 @@ const sources = {
     title: "Mac keyboard shortcuts",
     url: "https://support.apple.com/zh-cn/102650",
     status: "verified",
-    checked,
+    checked: "2026-12-26",
   },
   safari: {
     title: "Safari keyboard shortcuts",

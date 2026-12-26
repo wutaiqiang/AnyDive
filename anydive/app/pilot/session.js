@@ -1461,6 +1461,10 @@ class Pilot {
         ...(extra.task && { task: extra.task.context() }),
         ...(extra.focusHint && { focusHint: extra.focusHint }),
         ...(extra.keyboardHint && { keyboardHint: extra.keyboardHint }),
+        ...(!conversationOnly &&
+          extra.keyboardNavigation && {
+            keyboardNavigation: extra.keyboardNavigation,
+          }),
         ...(extra.navigationFeedback && {
           navigationFeedback: extra.navigationFeedback,
         }),
@@ -2840,7 +2844,8 @@ class Pilot {
     let speechToken = Object.freeze({ signal: combined });
     let speechStarted = false,
       speechTried = false,
-      textFinished = false;
+      textFinished = false,
+      heldSpeech = false;
     const speakPartial = (partial) => {
       if (combined.aborted || this.run !== run || navigationEffect) return;
       // Do not announce a result while finish() would require foreground
@@ -2864,6 +2869,19 @@ class Pilot {
       if (typeof partial !== "string" || !partial.trim()) return;
       // Never narrate tool markup a model wrote instead of a tool call.
       if (looksLikeMarkup(partial)) return;
+      // After an answered task choice, admit narration only after the full
+      // response has passed the repeated-question and finish gates. A model
+      // may ask the SAME resolved question in prose before emitting a tool.
+      // Do not let those provisional deltas escape to TTS first. Ordinary
+      // conversation keeps streaming; no extra classification request/wait.
+      if (
+        !conversationOnly &&
+        !question &&
+        (this.clarification?.answer || this.taskMemory?.choices?.length)
+      ) {
+        heldSpeech = true;
+        return;
+      }
       c.streamText?.(partial, speechToken);
       if (!speechTried) {
         speechTried = true;
@@ -2871,6 +2889,7 @@ class Pilot {
       } else if (speechStarted) c.streamReply?.(partial, speechToken);
     };
     const cancelSpeech = () => {
+      heldSpeech = false;
       c.cancelText?.(speechToken);
       if (!speechStarted) return;
       speechStarted = false;
@@ -2879,6 +2898,11 @@ class Pilot {
     const finishSpeech = (answer) => {
       c.finishText?.(answer, speechToken);
       textFinished = true;
+      if (heldSpeech) {
+        heldSpeech = false;
+        speechTried = true;
+        speechStarted = c.streamReply?.(answer, speechToken) === true;
+      }
       if (!speechStarted) return false;
       speechStarted = false;
       c.finishReply?.(answer, speechToken);
@@ -3391,6 +3415,7 @@ class Pilot {
         const observed = conversationOnly
           ? null
           : taskState.observe({
+              frame: this.sequence + 1,
               digest,
               app: currentApp,
               // The frame label can be a cached pre-action hint. Only the
@@ -3627,6 +3652,7 @@ class Pilot {
             task,
             focusHint: taskState.focusHintText?.() ?? undefined,
             keyboardHint: taskState.keyboardHintText() ?? undefined,
+            keyboardNavigation: taskState.keyboardNavigation.context(),
             ...(navigationEffect && {
               navigationFeedback: {
                 ...navigationEffect,
@@ -4252,6 +4278,9 @@ class Pilot {
           if (stats.length > 200) stats.shift();
         };
         const waitForAnswer = async (value) => {
+          // Includes plain-prose questions and rejected repeated questions,
+          // which do not necessarily arrive with the transport's tool hook.
+          cancelSpeech();
           if (!c.askUser) throw Error("Questions are unavailable.");
           // A gateway may end the turn with the same confirmation instead
           // of using the answer. Rebuild context once, without granting a

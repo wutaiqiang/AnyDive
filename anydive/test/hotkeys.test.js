@@ -97,3 +97,48 @@ test("browser wheel fallback keeps small navigation and verification in the boun
     ),
   );
 });
+
+test("control navigation is available across apps without pretending every surface supports Tab", () => {
+  for (const app of [
+    "微信",
+    "WeChat",
+    "Mail",
+    "Outlook",
+    "Safari",
+    "TextEdit",
+  ]) {
+    const tips = tipsFor("点击链接并填写输入框", { app, platform: "darwin" });
+    const focus = tips.find((tip) => tip.startsWith("focus-navigation:"));
+    assert.match(focus, /press Tab\/Shift\+Tab ONCE/);
+    assert.match(focus, /foreground alone is not field focus/);
+    assert.match(focus, /Editors may insert a tab/);
+    assert.match(focus, /never change system settings automatically/);
+    assert.match(focus, /Enter\/Space/);
+    assert(tips.join("").length <= 1100);
+  }
+  assert.equal(
+    context("点击输入框", { app: "", platform: "darwin" }),
+    undefined,
+  );
+});
+
+test("Mac app switching and browser tabs are distinct, scoped knowledge", () => {
+  const options = { app: "微信", platform: "darwin" };
+  const tips = tipsFor("切换到后台邮件", options);
+  assert.match(tips.join("\n"), /mac-app-switch: cmd\+tab/);
+  assert.match(tips.join("\n"), /prefer switch NAME/);
+  assert.match(tips.join("\n"), /NOT browser tabs or controls/);
+  assert(tips.some((tip) => tip.startsWith("focus-navigation:")));
+  assert(!tips.some((tip) => tip.startsWith("browser-tabs:")));
+  for (const platform of ["linux", "win32"])
+    assert(
+      !tipsFor("切换到后台邮件", { ...options, platform }).some((tip) =>
+        tip.startsWith("mac-app-switch:"),
+      ),
+    );
+  const browser = tipsFor("切换浏览器标签", {
+    app: "Safari",
+    platform: "darwin",
+  });
+  assert(browser.some((tip) => tip.startsWith("browser-tabs:")));
+});

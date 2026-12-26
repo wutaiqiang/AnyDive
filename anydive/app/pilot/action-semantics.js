@@ -73,6 +73,39 @@ function normalizeChord(step) {
     .join("+");
 }
 
+// Tab is not one universal operation: distinguish controls, app-defined
+// groups (browser tabs), and the OS app switcher. Include held modifiers so
+// keydown/press/keyup cannot bypass the same observation boundary.
+function navigationSteps(steps) {
+  const held = new Set();
+  const result = [];
+  steps.forEach((step, index) => {
+    if (!step) return;
+    if (step.action === "keydown") held.add(step.text);
+    if (step.action === "keyup") held.delete(step.text);
+    if (step.action === "release") held.clear();
+    const chord = normalizeChord(step);
+    if (!chord) return;
+    const parts = new Set([...held, ...chord.split("+")]);
+    if (!parts.delete("tab")) return;
+    parts.delete("shift");
+    const kind = !parts.size
+      ? "control"
+      : parts.size === 1 && parts.has("ctrl")
+        ? "group"
+        : parts.size === 1 && (parts.has("meta") || parts.has("alt"))
+          ? "app"
+          : null;
+    if (kind)
+      result.push({
+        index,
+        kind,
+        chord: [...new Set([...held, ...chord.split("+")])].join("+"),
+      });
+  });
+  return result;
+}
+
 function normalizedApp(name) {
   return String(name || "")
     .trim()
@@ -100,7 +133,8 @@ function describe(step) {
     action !== "done";
   const pointer = POINTER.has(action);
   const text = TEXT.has(action);
-  const appSwitch = APP_SWITCH.has(action);
+  const appSwitch =
+    APP_SWITCH.has(action) || navigationSteps([step])[0]?.kind === "app";
   const focus = action === "focus";
   const scroll = action === "scroll";
   const submit = action === "press" && step?.text === "enter";
@@ -163,13 +197,23 @@ function barrier(steps) {
   let mutationPending = false;
   let scrollPending = false;
   let togglePending = false;
+  let navigationPending = false;
+  const navigation = new Map(navigationSteps(steps).map((s) => [s.index, s]));
   for (let i = 0; i < steps.length; i++) {
     const sem = describe(steps[i]);
+    const releasing = ["keyup", "release"].includes(sem.action);
     if (i > 0) {
+      if (
+        navigationPending &&
+        !releasing &&
+        (sem.input || sem.action === "move" || sem.action === "done")
+      )
+        return { index: i, reason: "keyboard-navigation" };
       // A click, submit or navigation may have changed the page or focus.
       // Browser navigation shortcuts and app switches read that new state,
       // so wait for a fresh screenshot instead of acting on a stale frame.
-      if (appPending && sem.input) return { index: i, reason: "app-switch" };
+      if (appPending && sem.input && !releasing)
+        return { index: i, reason: "app-switch" };
       if (mutationPending && sem.toggle) return { index: i, reason: "toggle" };
       if (mutationPending && (sem.appSwitch || sem.focus))
         return { index: i, reason: "app-switch" };
@@ -187,6 +231,7 @@ function barrier(steps) {
       if (togglePending && sem.toggle) return { index: i, reason: "toggle" };
     }
     if (sem.appSwitch || sem.focus) appPending = true;
+    if (navigation.has(i)) navigationPending = true;
     if (sem.pointer || sem.submit || sem.browserNavigation)
       mutationPending = true;
     if (sem.scroll) scrollPending = true;
@@ -237,6 +282,7 @@ function isConsequential(step) {
 }
 
 module.exports = {
+  navigationSteps,
   PASSIVE,
   MARKERS,
   describe,

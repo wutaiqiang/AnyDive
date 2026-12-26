@@ -100,13 +100,17 @@ class Questions {
     const question = validate(value);
     if (this.pending) return Promise.reject(Error("Question already pending."));
     if (signal?.aborted) return Promise.reject(signal.reason);
-    return new Promise((resolve, reject) => {
+    const speech = new AbortController();
+    const reply = new Promise((resolve, reject) => {
       const abort = () => this.cancel();
       this.pending = {
         ...question,
         settle: (error, answer) => {
           signal?.removeEventListener("abort", abort);
           this.pending = null;
+          // Retire only this question's audio, synchronously with its state.
+          // A completed task's normal result reply has a different lifetime.
+          speech.abort(error ? "cancelled" : "answered");
           this.changed(null, error ? "cancelled" : "answered");
           if (error) reject(error);
           else resolve(answer);
@@ -115,6 +119,7 @@ class Questions {
       signal?.addEventListener("abort", abort, { once: true });
       this.changed(question, "waiting");
     });
+    return Object.assign(reply, { speechSignal: speech.signal });
   }
   answer(text) {
     if (!this.pending || typeof text !== "string" || !text.trim()) return false;

@@ -273,7 +273,7 @@ test("superseded version cannot send old actions, repeat history or commit twice
   assert.deepEqual(t.messages, ["updated"]);
 });
 test("cancel during an in-flight batch saves only dispatched progress and no suffix", async () => {
-  const t = setup("press tab\npress enter", 'done "ok"');
+  const t = setup("press right\npress enter", 'done "ok"');
   const entered = Promise.withResolvers();
   t.pilot.env.execute = async (steps, ctx, signal, receipt) => {
     receipt.completed++;
