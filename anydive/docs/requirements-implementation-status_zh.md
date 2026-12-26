@@ -369,7 +369,7 @@
 | 监听/回复完成后悬浮 UI 自动隐藏或让位 | ✅ | `visibility.park()` 在听写空闲/指针动作时收纳悬浮条；回复结束 1.2 秒后 `voiceHideTimer` 自动 park；通话模式按条件保持可见 | 已有窗口/可见性测试；不同多屏和全屏应用下需真机确认 |
 | 切应用后先确认前台，不能继续向旧窗口发键 | ✅ | `TaskState.verifyOpen()`/foreground 检查；`session` 在切换后 inspect；`9faf5b0`、`ae16c4d` 记录 switch 诊断与未落地重规划；失败最多重试一次 | foreground recovery 回归用例已通过；Spotlight/Mission Control 的真实切换时序仍需真机验收 |
 | 常见键盘操作：音量、亮度、媒体键、播放暂停、窗口/标签 | ✅ | `shortcuts.js` 实现 volumeup/volumedown/mute、brightnessup/brightnessdown、媒体键；DSL prompt 指导用 space/方向键/PageUp/PageDown/primary+=/- 等；`main.js` 接入 systemMedia | `shortcuts.test.js`、`mac-keyboard.test.js` 等覆盖；亮度/音量真机行为需确认 |
-| 滚动按人的阅读顺序，不要直接滑到底；上移/下移 | 🟡 | `handbook` 规定 300–600 小步滚动、确认再继续；`task-state.js` 有 `scrollIntent()`/`scrollViolation()`；`74e080b` 曾修正 variadic 参数；本轮改为固定签名的 `CGEventCreateScrollWheelEvent2`，发送前读取事件类型、像素轴及位置 | 最新真机仍复现“不移动”；原生 ABI 是否根因尚未证明，不能标作修好；`scroll half / page / percent` 等语义动作尚未全部进 DSL |
+| 滚动按人的阅读顺序，不要直接滑到底；上移/下移 | 🟡 | `handbook` 规定 300–600 小步滚动、确认再继续；`task-state.js` 有 `scrollIntent()`/`scrollViolation()`；`74e080b` 补全固定 `wheel1`，`c487c6c` 改为固定签名的 `CGEventCreateScrollWheelEvent2`，发送前读取事件类型、像素轴及位置；`51f70ee` 恢复仅滚轮的 HID 投递入口 | 同事反馈曾真机复现旧声明造成的错轴，该声明已修正；较新固定签名构建仍出现“不移动”，不能混为旧 ABI 缺陷；HID 恢复待同机验收，不能标作修好；`scroll half / page / percent` 等语义动作尚未全部进 DSL |
 | 地图缩放、页面缩放 | 🟡 | handbook 指导地图用 `primary+= / primary+-` 或可见 +/-，页面缩放使用浏览器快捷键；`zoomRegion` 用于视觉定位局部放大，不是页面操作 | 需要补明确 DSL 语义动作并在高德/百度地图真机验证 |
 | 亮度调节失败 / 不随便点屏幕聚焦 | 🟡 | `shortcuts.js` 已有 brightnessup/down；focus 规则和 prompt 已改；handbook 明确优先系统亮度键 | 真机未验收；如果视频画面亮度是 App 内调节，需要额外区分 |
 | 网页版/本地 App 区分（如小红书） | 🟡 | `handbook/catalog.js` 定义小红书“网页版”走 `open_url https://www.xiaohongshu.com`，普通“打开小红书”优先本地 App；`open_url` 与 `switch` 分开 | catalog 已提交并有本地检索测试；需真机确认本机未安装时的行为 |
