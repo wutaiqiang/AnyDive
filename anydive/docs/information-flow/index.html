@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>AnyDive · 多路信息流</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./style.css" />
+    <script src="./flow.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <header class="hero">
+        <div>
+          <div class="eyebrow">
+            <span class="brand-mark">A</span> ANYDIVE / HARNESS LAB
+          </div>
+          <h1>看见每一路信息，<span>如何流动。</span></h1>
+          <p class="intro">
+            耳、眼、脑、手、嘴：采集并行，请求独立，状态约束输出。
+          </p>
+        </div>
+        <div class="version">
+          <span class="dot"></span> 代码快照 · 5bebdec<br /><small
+            >2026-12-26 · 当前实现，不是目标架构</small
+          >
+        </div>
+      </header>
+
+      <section class="answer" aria-label="是否把所有输入汇总给模型">
+        <strong>不是把所有通道打包成一个 POST。</strong>
+        <p>
+          单次 Pilot 决策会拼装<strong
+            >当前指令 + Goal / 相关记忆 + 所需画面</strong
+          >；观察、定位、翻译、记忆可各发各的请求。主决策仍是一轮轮请求—响应，不是模型持续接收所有媒体。
+        </p>
+      </section>
+
+      <div class="tabs" role="tablist" aria-label="架构视图">
+        <button
+          id="current-tab"
+          role="tab"
+          aria-selected="true"
+          aria-controls="current-view"
+        >
+          当前实现 · 动态信息流
+        </button>
+        <button
+          id="future-tab"
+          role="tab"
+          aria-selected="false"
+          aria-controls="future-view"
+          tabindex="-1"
+        >
+          未接通的部分 · WebRTC 的位置
+        </button>
+      </div>
+
+      <section id="current-view" role="tabpanel" aria-labelledby="current-tab">
+        <div class="toolbar">
+          <label class="scenario-label"
+            >演示场景<select id="scenario" aria-label="选择信息流场景"></select
+          ></label>
+          <div class="controls">
+            <button id="play" class="primary" title="播放或暂停信息流动画">
+              暂停
+            </button>
+            <button id="step" title="暂停并前进到下一个调度事件">
+              下一步 →
+            </button>
+            <button id="reset" title="重置当前场景">重播 ↺</button>
+            <label class="speed-label"
+              >速度<select id="speed" aria-label="动画速度">
+                <option value="0.65">0.65×</option>
+                <option value="1" selected>1×</option>
+                <option value="1.6">1.6×</option>
+              </select></label
+            >
+          </div>
+        </div>
+        <div class="scenario-summary">
+          <strong id="scenario-title"></strong><span id="scenario-note"></span>
+        </div>
+        <div class="diagram-card">
+          <div class="diagram-top">
+            <span><i class="live-dot"></i> 架构动画 · 非实时日志</span
+            ><span>点节点看输入 / 输出 / 约束 / 代码</span>
+          </div>
+          <div class="now-strip" aria-label="当前演示事件">
+            <span id="now-phase" class="pill"></span>
+            <div>
+              <strong id="now-title"></strong>
+              <p id="now-description"></p>
+            </div>
+          </div>
+          <div
+            class="diagram-scroll"
+            tabindex="0"
+            aria-label="多路信息流示意图，小屏可横向滚动"
+          >
+            <svg
+              id="flow"
+              viewBox="0 0 1440 850"
+              role="img"
+              aria-labelledby="flow-title flow-desc"
+            >
+              <title id="flow-title">AnyDive 当前实现的多路信息流</title>
+              <desc id="flow-desc">
+                五条独立的数据路径：主决策、显式观察、定位执行、系统音翻译、后台记忆。共享
+                HTTP 调度器只分配名额，不合并请求。Harness
+                状态同时约束所有路径。
+              </desc>
+              <defs>
+                <marker
+                  id="arrow"
+                  viewBox="0 0 10 10"
+                  refX="9"
+                  refY="5"
+                  markerWidth="5"
+                  markerHeight="5"
+                  orient="auto-start-reverse"
+                >
+                  <path d="M 0 0 L 10 5 L 0 10 z" fill="#526781" />
+                </marker>
+                <filter id="packet-glow">
+                  <feGaussianBlur stdDeviation="3" />
+                </filter>
+              </defs>
+              <g id="structure"></g>
+              <g id="edges"></g>
+              <g id="nodes"></g>
+              <g id="particles" aria-hidden="true"></g>
+            </svg>
+          </div>
+          <div class="legend">
+            <span class="voice">● 指令 / 回复</span
+            ><span class="vision">● 画面观察</span
+            ><span class="action">● 动作 / 校验</span
+            ><span class="translate">● 翻译</span
+            ><span class="memory">● 记忆</span
+            ><span class="interrupt">● 取消 / 修订</span
+            ><span>虚线＝上下文 / 条件路径</span>
+          </div>
+          <div class="transport">
+            <span id="step-count">步骤 1</span
+            ><input
+              id="seek"
+              type="range"
+              min="0"
+              max="1000"
+              value="0"
+              aria-label="调度演示进度"
+            /><span class="time-note">动画时间 ≠ 实测耗时</span>
+          </div>
+        </div>
+
+        <div class="below-grid">
+          <section class="panel event-panel" aria-labelledby="event-heading">
+            <div class="section-heading">
+              <h2 id="event-heading">此刻发生什么</h2>
+              <span id="event-phase" class="pill"></span>
+            </div>
+            <h3 id="event-title"></h3>
+            <p id="event-detail"></p>
+            <div id="channel-state" class="channel-state"></div>
+            <h4>请求泳道 <small>独立生命周期 · 合成示例</small></h4>
+            <div id="timeline" aria-label="独立请求时间线"></div>
+            <div id="scenario-boundary" class="boundary"></div>
+          </section>
+          <section class="panel detail-panel" aria-labelledby="detail-title">
+            <div class="section-heading">
+              <h2>节点透视</h2>
+              <span id="detail-badge" class="pill"></span>
+            </div>
+            <h3 id="detail-title"></h3>
+            <p id="detail-description"></p>
+            <dl id="detail-fields"></dl>
+            <h4>代码依据 <small>此快照中的实际文件</small></h4>
+            <div id="detail-sources" class="source-list"></div>
+          </section>
+        </div>
+
+        <section
+          class="panel requests-panel"
+          aria-labelledby="requests-heading"
+        >
+          <div class="section-heading">
+            <h2 id="requests-heading">发给模型的是什么？</h2>
+            <span>以下为简化结构，不含真实请求、Key 或图片</span>
+          </div>
+          <div class="request-grid">
+            <article>
+              <span class="pill voice">P1 · 主决策</span>
+              <h3>一次 Pilot 请求</h3>
+              <pre><code>{
+  instruction: "打开这条新闻",
+  goal: { scope: "desktop", revision: 12 },
+  context: ["相关对话", "操作回执"],
+  images: ["当前相关屏幕帧"],
+  tools: ["允许的动作", "visual_hint", "ask_user"]
+}</code></pre>
+              <p>
+                只组装本轮需要的信息；不是强制等麦克风、系统音、相机、桌面都就绪。
+              </p>
+            </article>
+            <article>
+              <span class="pill vision">P2 · 显式观察</span>
+              <h3>另一条独立请求</h3>
+              <pre><code>{
+  objective: "担任石头剪刀布裁判",
+  frame: "新鲜相机采样帧",
+  output: {
+    phase: "waiting | event | complete",
+    key: "稳定事件标识",
+    message: "一句短结论"
+  }
+}</code></pre>
+              <p>
+                没有桌面工具权限。旧帧被替换；不因每一帧到达就重启正在运行的请求。
+              </p>
+            </article>
+            <article>
+              <span class="pill memory">P3 · 后台</span>
+              <h3>记忆不挡前台</h3>
+              <pre><code>{
+  input: "有界对话与引用",
+  job: "summary / reference maintenance",
+  when: "空闲且允许",
+  onForeground: "取消后台工作",
+  result: "合并前检查 Goal / 版本"
+}</code></pre>
+              <p>没有强制的「压缩 LLM → 决策 LLM → 定位 LLM」串行前置链。</p>
+            </article>
+          </div>
+          <p class="scheduler-note">
+            上述 P1 / P2 / P3 指 HTTP 请求调度优先级，不等同于事件总线的 lane
+            标签。HTTP 调度默认容量 12、前台预留 2、等待上限 32，按 URL origin
+            管理资源；它分配名额，不拼接请求内容。
+          </p>
+        </section>
+
+        <section class="facts-grid" aria-label="重要实现边界">
+          <article>
+            <h3>采集持续，理解并非持续</h3>
+            <p>
+              相机采样与预览独立；普通后端看到的是选中的图片请求，不是视频会话。
+            </p>
+          </article>
+          <article>
+            <h3>多路定位是可配置的</h3>
+            <p>
+              默认 refine
+              是单个局部细化请求。多裁剪并发需要开启对应配置，并非每次点击都有九路。
+            </p>
+          </article>
+          <article>
+            <h3>“眼”还不是完整纠错器</h3>
+            <p>
+              ScreenSemantic 在前台语音 /
+              任务阶段会暂停；只有特定导航路径能并行复核，不覆盖所有动作。
+            </p>
+          </article>
+          <article>
+            <h3>Harness 不是一个 LLM</h3>
+            <p>
+              它维护
+              Goal、scope、revision、权限、取消和副作用。代码仍有直接回调路径，不是所有组件都已完全总线化。
+            </p>
+          </article>
+        </section>
+      </section>
+
+      <section
+        id="future-view"
+        role="tabpanel"
+        aria-labelledby="future-tab"
+        hidden
+      >
+        <div class="panel future-panel">
+          <span class="pill future">设计位置 · 以下未实现</span>
+          <h2>WebRTC 是媒体通道，不是整个多路系统。</h2>
+          <p>
+            它解决“画面怎么送到服务端、怎么和文本请求关联”。谁理解、何时触发、谁能操作、过期结果怎么办，仍要由
+            Harness 处理。
+          </p>
+          <div class="future-flow">
+            <div>桌面 / 相机<small>持续媒体采集</small></div>
+            <b>→</b>
+            <div>RTC 媒体会话<small>尚未接入远程视频</small></div>
+            <b>→</b>
+            <div>媒体网关 / 帧缓存<small>按引用时刻选帧</small></div>
+            <b>→</b>
+            <div>模型适配器<small>普通图片 API 或专用实时 API</small></div>
+          </div>
+          <div class="future-flow secondary">
+            <div>文字 / 有效 ASR<small>独立控制请求</small></div>
+            <b>→</b>
+            <div>Harness<small>Goal + 上下文 + frameRef</small></div>
+            <b>→</b>
+            <div>服务端绑定图片<small>不是检索，所以不是 RAG</small></div>
+          </div>
+          <div class="future-cards">
+            <article>
+              <h3>普通 API 仍需要图片</h3>
+              <p>
+                客户端可以只发文本和帧引用，但网关最终仍须将选中图片放入普通模型请求。传输格式改变，不会自动获得原生全双工。
+              </p>
+            </article>
+            <article>
+              <h3>持续传输 ≠ 自动理解</h3>
+              <p>
+                即使媒体一直在传，观察
+                Goal、变化检测、去重、稳定性和调用预算仍不可省略；否则会反复判断同一事件。
+              </p>
+            </article>
+            <article>
+              <h3>现有 WebRTC 在哪里？</h3>
+              <p>
+                <code>voice-playback.js</code> 使用本地 WebRTC 做播放 /
+                回声处理。这不代表已经建立了远程视频模型会话。
+              </p>
+            </article>
+          </div>
+          <h3>当前最关键的缺口</h3>
+          <ol class="gaps">
+            <li>
+              <strong>持续观察 → 带版本的证据 / 事件 → 决策修订</strong
+              >，还没有成为覆盖全部动作的通用闭环。
+            </li>
+            <li>
+              <strong>通用动作验证 / 恢复</strong>仍不完整；EffectLedger
+              能记录状态，不能保证每个外部副作用都可回滚。
+            </li>
+            <li>
+              <strong>全局调度</strong>仍分散于 HTTP
+              请求、截图和原生输入等资源；事件总线并非统一抢占式调度器。
+            </li>
+            <li>
+              <strong>原生全双工 / 远程媒体会话</strong
+              >未实现；不能将这张动画图当作这些能力已经交付的证据。
+            </li>
+          </ol>
+          <button id="back-current" class="primary">回到当前信息流 →</button>
+        </div>
+      </section>
+      <footer>
+        只读架构解释页 · 不连接模型 / 麦克风 / 摄像头 · 不包含用户日志 · 未进行
+        Mac 真机延迟验收
+      </footer>
+    </main>
+  </body>
+</html>
