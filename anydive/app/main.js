@@ -1302,15 +1302,43 @@ function clearDrawing(
     clearFestive({ immediate: true });
 }
 let locationHint = null;
+let locationMarkerSequence = 0;
 function clearLocationHint() {
   if (!locationHint) return;
   locationHint.controller.abort();
   clearTimeout(locationHint.timer);
+  clearTimeout(locationHint.receiptTimer);
+  locationHint.receipt?.(false);
   locationHint = null;
   ui("locationHint", null);
   cameraPip.hint(null);
   mark({ action: "clear" });
 }
+function acceptLocationHintReceipt(event, value) {
+  const job = locationHint;
+  const panel =
+    bar &&
+    !bar.isDestroyed() &&
+    event.sender === bar.webContents &&
+    event.senderFrame === bar.webContents.mainFrame;
+  if (
+    !job ||
+    (!panel && !cameraPip.owns(event)) ||
+    value?.markerId !== job.markerId ||
+    value.revision !== job.revision ||
+    !["rendered", "retired"].includes(value.state)
+  )
+    return;
+  diagnose("location-hint", {
+    ...job.origin,
+    state: value.state === "rendered" ? "shown" : "hidden",
+    reason: value.reason,
+    surface: "call",
+    markerId: job.markerId,
+  });
+  if (value.state === "rendered") job.receipt?.(true);
+}
+ipcMain.on("locationHintReceipt", acceptLocationHintReceipt);
 function locationHintToken(intent = harness.current, speaker) {
   return Object.freeze({
     revision: intent?.revision,
@@ -1357,6 +1385,8 @@ async function locateHint(
     scope: token.scope,
     visual: token.visual,
     display: token.display,
+    markerId: ++locationMarkerSequence,
+    origin: require("./interaction-trace").current(),
   };
   locationHint = job;
   let capture;
@@ -1537,6 +1567,7 @@ async function locateHint(
       // The sampled image initializes a bounded local live-overlay tracker.
       // It never replaces the video; loss/occlusion retires the hint early.
       const hint = {
+        markerId: job.markerId,
         revision: job.revision,
         image,
         width: bounds.width,
@@ -1546,8 +1577,38 @@ async function locateHint(
         frameTime,
         ttl,
       };
+      const rendered = new Promise((resolve) => {
+        job.receipt = resolve;
+        job.receiptTimer = setTimeout(() => resolve(false), 650);
+      });
       ui("locationHint", hint);
       cameraPip.hint(hint);
+      diagnose("location-hint", {
+        state: "dispatched",
+        surface: "call",
+        markerId: job.markerId,
+        markerBox: located.box,
+        displayBounds: bounds,
+        frameTime,
+      });
+      const visible = await rendered;
+      clearTimeout(job.receiptTimer);
+      job.receipt = null;
+      if (!current()) return;
+      if (!visible) {
+        diagnose("location-hint", {
+          state: "failed",
+          reason: "render-timeout",
+          surface: "call",
+          markerId: job.markerId,
+        });
+        clearLocationHint();
+        return result(
+          false,
+          source,
+          "Located the object, but live tracking could not display the marker. Hold it steady and try again.",
+        );
+      }
     } else {
       const [x, y, w, h] = located.box;
       mark(
@@ -1556,14 +1617,15 @@ async function locateHint(
         ttl,
       );
     }
-    diagnose("location-hint", {
-      state: "shown",
-      surface: source === "camera" ? "call" : "screen",
-      durationMs: ttl,
-      markerBox: located.box,
-      displayBounds: bounds,
-      frameTime,
-    });
+    if (source !== "camera")
+      diagnose("location-hint", {
+        state: "shown",
+        surface: source === "camera" ? "call" : "screen",
+        durationMs: ttl,
+        markerBox: located.box,
+        displayBounds: bounds,
+        frameTime,
+      });
     job.timer = setTimeout(() => {
       if (locationHint === job) clearLocationHint();
     }, ttl);
@@ -1929,8 +1991,19 @@ ipcMain.handle("effectRecovery", async (event, value = {}) => {
 // Lower the system volume while the owner speaks over a video that is playing
 // through the speakers, then restore it when the utterance ends. Headphones
 // keep playback out of the microphone, so the bleed check stays false there.
+let outputVolume;
 const duck = new MediaDuck({
   press: (key) => driver.press(key),
+  volume: mac
+    ? {
+        lower: (target) =>
+          (outputVolume ??=
+            require("./mac-output-volume").createMacOutputVolume(
+              require("koffi"),
+            )).lower(target),
+        restore: (lease) => outputVolume?.restore(lease),
+      }
+    : undefined,
   audible: () => {
     if (speechTurn.speaking || replySpeaking) return false;
     const state = bleedState();
@@ -1941,6 +2014,13 @@ const duck = new MediaDuck({
   },
   onEvent: (value) => {
     diagnose("duck", { stage: "voice", ...value });
+    if (value.reason === "volume-restore-failed")
+      ui("caption", {
+        text: tr(
+          "Could not restore speaker volume. Check the system volume control.",
+        ),
+        final: false,
+      });
     void harness
       ?.publish?.("audio.duck", value, {
         lane: "P0",
@@ -2789,6 +2869,9 @@ let perceptionScreenSequence = 0;
 const perception =
   new (require("./harness/visual-perception").VisualPerception)({
     harness,
+    // Resident semantic observation is not video playback or an on-demand
+    // target capture. Pace it independently; neither ASR nor gestures wait.
+    sourceIntervalMs: { camera: 1500 },
     route: () => captionRoute(),
     enabled: (source) =>
       mac &&
@@ -2897,6 +2980,8 @@ function offerScreenPerception(image, description = {}) {
       displayId: description.displayId,
       displayBounds: description.displayBounds,
       scaleFactor: description.scaleFactor,
+      coordinate_system: description.coordinate_system,
+      cursor: description.cursor,
     },
   });
 }
@@ -4175,6 +4260,12 @@ function mediaSnapshot() {
     flowing: !!audioCaptions?.flowing,
     speaking: !!audioCaptions?.speaking,
     bleed: !!state?.bleed,
+    nearEnd: state?.nearEnd === true,
+    mic: state ? Math.round((state.mic || 0) * 1000) : 0,
+    score: state ? Math.round((state.score || 0) * 1000) : 0,
+    lag: state ? Math.round(state.lag || 0) : 0,
+    referenceAgeMs: state?.referenceAgeMs,
+    micAgeMs: state?.micAgeMs,
     system: state ? Math.round((state.system || 0) * 1000) : 0,
     frames: systemAudioProbe.frames,
     ...(audioCaptions?.snapshot?.() ?? {}),
@@ -5041,6 +5132,27 @@ async function setCall(next = {}) {
   if (visualChanged) {
     clearLocationHint();
     callVisualEpoch++;
+    // Fence only an unfinished utterance that straddles two visual scopes.
+    // Keep the recognizer and microphone hot; otherwise the old group can
+    // keep merging new words while currentVisualUtterance rejects every final.
+    // Do not use cb.clear here: it also stops independent narration.
+    if (dictation?.pending) {
+      dictation.invalidate(false);
+      perceptionInputs.clearPartial();
+      ownerGateInstance?.clear();
+      cancelBargeIn();
+      duck.restore();
+      speechTurn.candidate = null;
+      voiceTurnGate.reset();
+      ui("caption", null);
+      diagnose("voice-segment", {
+        state: "cancelled",
+        stage: "voice",
+        reason: "source-changed",
+        voiceEnabled: !!voice,
+        dictationActive: !!dictation,
+      });
+    }
     if (activeChanged)
       harness.invalidateSource("call", "Call lifetime changed.");
     if (cameraChanged)
@@ -8816,9 +8928,18 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     const vad = {
       score: async (chunk) => {
         const probability = await rawVad.score(chunk);
+        const media = bleedState();
+        if (
+          currentRequest() &&
+          client === live &&
+          voice &&
+          !voiceprintRecording &&
+          !voiceprintBusy
+        )
+          duck.consider(probability, media);
         return micGate(
           probability,
-          bleedState(),
+          media,
           speechTurn.speaking || replySpeaking || playback.blocksMicrophone,
         );
       },
@@ -9104,6 +9225,28 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           media: mediaSnapshot(),
         });
       },
+      recovered(receipt) {
+        if (!currentVisualUtterance()) return;
+        diagnose("voice-segment", {
+          stage: "voice",
+          source: voiceSource,
+          state: "retry",
+          ...receipt,
+        });
+        perceptionInputs.clearPartial();
+        cancelBargeIn();
+        duck.restore();
+        playback.duck(false);
+        speechTurn.candidate = null;
+        client.pilot?.abortPreview();
+        client.pilot?.clearSpeechFrame();
+        ui("caption", {
+          text: tr(
+            "Speech fell behind; listening has recovered. Please repeat the last sentence.",
+          ),
+          final: true,
+        });
+      },
       empty(metrics) {
         if (!currentVisualUtterance()) return;
         diagnose("voice-segment", {
@@ -9257,7 +9400,14 @@ ipcMain.handle("voice", async (_, automatic = false) => {
               score: owner.score,
               reason: gate.reason,
             });
-          return ui("caption", { text: "", final: false });
+          return ui("caption", {
+            text: ["voiceprint", "identity-pending"].includes(gate.reason)
+              ? tr(
+                  "Heard speech, but the owner voice was not verified. Say a longer phrase or check the voiceprint in Settings.",
+                )
+              : "",
+            final: false,
+          });
         }
         // A filler word ("嗯", "OK", "然后", "而且") is not a new goal and
         // must not interrupt the task or stop TTS. Pending questions still
@@ -9435,6 +9585,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       "empty",
       "final",
       "invalid",
+      "recovered",
       "error",
     ]) {
       const callback = callbacks[name];

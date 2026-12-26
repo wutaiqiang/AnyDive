@@ -371,7 +371,7 @@ function desktop(
       observationState() { return { active: !!sceneWatch.goal, goal: harness.goalCurrent("call:observation:owner") }; },
       perceptionSetup(detect) {
         captionRoute = () => ({host:"direct", base:"https://example.test/v1", model:"fixture", key:"fixture"});
-        perception.detect = detect; perception.intervalMs = 0;
+        perception.detect = detect; perception.intervalMs = 0; perception.sourceIntervalMs = {};
       },
       perceptionFrame(source, sequence) {
         return perception.offer(source, {sequence, at:performance.now(), url:"fixture-" + source + sequence});
@@ -420,10 +420,13 @@ function desktop(
         systemAudio = value ? { running: true, now: () => 0 } : null;
       },
       mediaDuckProbe(record) {
-        driver.press = record;
+        driver.press = () => { throw Error("Mac duck must not send blind media keys"); };
+        const lease = { values: [{before:0.6, applied:0.03}] };
+        duck.volume = {
+          lower(target) { record("lower:" + target); return lease; },
+          restore(value) { if (value !== lease) throw Error("wrong volume lease"); record("restore"); return true; },
+        };
         duck.audible = () => true;
-        duck.delay = async () => {};
-        duck.steps = 2;
         return () => duck.restore();
       },
       setSpeaking(value) {
@@ -564,7 +567,17 @@ function desktop(
       isVisible: () => true,
       getBounds: () => ({ x: 0, y: 0, width: 480, height: 600 }),
       showInactive() {},
-      webContents: { send: (...args) => ui.push(args) },
+      webContents: {
+        send: (...args) => {
+          ui.push(args);
+          if (args[0] === "ui" && args[1] === "locationHint" && args[2])
+            ipcMain.emit("locationHintReceipt", harness.sender(), {
+              markerId: args[2].markerId,
+              revision: args[2].revision,
+              state: "rendered",
+            });
+        },
+      },
     },
     fake,
     {
@@ -730,6 +743,79 @@ test("call entry inherits screen opt-out and explicit assist override still fenc
   assert.equal(f.harness.callSnapshot().assist, false);
   assert.equal(run.signal.aborted, true);
   run.work.close();
+});
+
+test("an utterance crossing desktop-to-call is fenced, but the same hot recognizer accepts the next turn", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  f.harness.setOwner({
+    known: true,
+    owner: true,
+    score: 0.8,
+    reason: "matched",
+  });
+  const session = f.harness.dictation();
+  await f.audio();
+  await f.audio();
+  assert(session.pending);
+  const generation = session.generation;
+  await f.harness.changeCall({ active: true, camera: true });
+  assert.equal(f.harness.dictation(), session);
+  assert.equal(session.closed, undefined);
+  assert.equal(session.generation, generation + 1);
+  assert.equal(session.pending, false);
+  await f.harness.callbacks().final("旧画面的指令", {});
+  assert(!f.calls.some((x) => Array.isArray(x) && x[1] === "旧画面的指令"));
+  // Continuous audio must also recover from bounded suppression, without
+  // needing to switch the user's voice-input preference off and on.
+  for (let i = 0; i < 66; i++) await f.audio();
+  assert(session.pending);
+  await f.harness.callbacks().final("你好吗", {});
+  await tick();
+  assert(
+    f.calls.some(
+      (x) => Array.isArray(x) && x[0] === "ask" && x[1] === "你好吗",
+    ),
+  );
+  assert.equal(f.harness.state().voice, true);
+});
+
+test("call-entry short speech rejection is visible and cannot gain control or stop the ASR session", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const session = f.harness.dictation();
+  await f.harness.changeCall({ active: true, camera: true, assist: false });
+  f.harness.setOwner({
+    known: true,
+    owner: false,
+    reason: "mismatch",
+    score: 0.266,
+    seconds: 0.6,
+  });
+  const cb = f.harness.callbacks();
+  cb.begin({ first: true });
+  await cb.final("你好", {});
+  assert(
+    f.ui.some(
+      (x) => x[1] === "caption" && /owner voice|主人声纹/.test(x[2]?.text),
+    ),
+  );
+  assert(!f.calls.some((x) => Array.isArray(x) && x[0] === "ask"));
+  assert.equal(f.harness.dictation(), session);
+  assert.equal(f.harness.state().voice, true);
+  f.harness.setOwner({
+    known: true,
+    owner: true,
+    reason: "matched",
+    score: 0.404,
+  });
+  cb.begin({ first: true });
+  await cb.final("你好吗", {});
+  assert(
+    f.calls.some(
+      (x) => Array.isArray(x) && x[0] === "ask" && x[1] === "你好吗",
+    ),
+  );
 });
 
 test("call entry resolves inherited screen preference after camera permission, not before", async (t) => {
@@ -1667,9 +1753,9 @@ test("media duck resumes after owner identity warms on partials, not only at UNK
   });
   cb.caption("请帮我打开新闻");
   await tick();
-  assert.deepEqual(keys, ["volumedown", "volumedown"]);
+  assert.deepEqual(keys, ["lower:0.03"]);
   restore();
-  assert.deepEqual(keys, ["volumedown", "volumedown", "volumeup", "volumeup"]);
+  assert.deepEqual(keys, ["lower:0.03", "restore"]);
 });
 
 test("fragment and duplicate finals do not cancel a reply; a complete correction does", async (t) => {

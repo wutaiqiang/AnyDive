@@ -44,6 +44,8 @@ const liveHint = new AnyDiveLiveCameraHint.Overlay({
   label: document.getElementById("label"),
   source: () => frame,
   marker: window.AnyDiveVisualHint,
+  report: (value) => anydive.send("locationHintReceipt", value),
+  visible: () => frame.getBoundingClientRect().width > 0,
 });
 function showHint(value) {
   liveHint.show(value);

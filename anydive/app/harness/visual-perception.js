@@ -33,6 +33,7 @@ class VisualPerception {
     clock = () => performance.now(),
     wall = Date.now,
     intervalMs = 1000,
+    sourceIntervalMs = {},
     maxAgeMs = 5000,
     timeoutMs = 4800,
     retryMs = 10000,
@@ -50,6 +51,7 @@ class VisualPerception {
       clock,
       wall,
       intervalMs,
+      sourceIntervalMs,
       maxAgeMs,
       timeoutMs,
       retryMs,
@@ -80,6 +82,10 @@ class VisualPerception {
     const lane = this.lanes.get(source);
     if (!lane) throw Error("Unknown perception source.");
     return lane;
+  }
+  interval(source) {
+    const value = this.sourceIntervalMs[source];
+    return Number.isFinite(value) && value > 0 ? value : this.intervalMs;
   }
   emit(row) {
     // Diagnostics are a sink, never another failure source for capture or VLM.
@@ -122,7 +128,7 @@ class VisualPerception {
       wallTime: this.wall() - Math.max(0, this.clock() - frame.at),
       meta: structuredClone(frame.meta || {}),
       sourceKey: key,
-      hash: hash(frame.url),
+      hash: hash(frame.url + JSON.stringify(frame.meta?.cursor || null)),
     };
     if (!this.valid(source, sample)) return false;
     lane.latest = lane.pending = sample;
@@ -180,7 +186,8 @@ class VisualPerception {
     if (
       lane.result?.frameHash === frame.hash &&
       lane.result.contextKey === context.key &&
-      this.clock() - lane.result.capturedAt < this.maxAgeMs - this.intervalMs
+      this.clock() - lane.result.capturedAt <
+        this.maxAgeMs - this.interval(lane.source)
     )
       return;
     if (!route) return;
@@ -189,7 +196,7 @@ class VisualPerception {
   async run(lane, frame, context, route) {
     const controller = new AbortController();
     lane.job = controller;
-    lane.nextAt = this.clock() + this.intervalMs;
+    lane.nextAt = this.clock() + this.interval(lane.source);
     const started = this.clock();
     const timer = setTimeout(
       () =>

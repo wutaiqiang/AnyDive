@@ -514,6 +514,10 @@ const simplifiedChinese = {
   "Camera image": "摄像头画面",
   "Sent a short-lived marker to the live camera.":
     "已发送短时视频标记，移动过大时会自动撤销。",
+  "Located the object, but live tracking could not display the marker. Hold it steady and try again.":
+    "已定位到物体，但实时标记未能显示。请拿稳后再试一次。",
+  "Speech fell behind; listening has recovered. Please repeat the last sentence.":
+    "语音处理积压，已恢复监听。请重说最后一句。",
   "Live marker · clears if tracking is lost": "短时实时标记 · 跟丢即撤销",
   "Location snapshot · Not live tracking": "定位采样画面 · 非实时跟踪",
   "I couldn't locate that confidently. No box was drawn.":
@@ -800,6 +804,10 @@ const simplifiedChinese = {
   "Task cancelled": "任务已取消",
   "No task is paused.": "当前没有暂停的任务",
   "Task token budget reached.": "已达到本次任务的 Token 预算。",
+  "Heard speech, but the owner voice was not verified. Say a longer phrase or check the voiceprint in Settings.":
+    "已听到语音，但未确认主人声纹。请多说几个字，或在设置中检查声纹。",
+  "Could not restore speaker volume. Check the system volume control.":
+    "未能恢复外放音量，请检查系统音量控制。",
   "Task still paused. No actions taken.": "任务仍暂停，未执行操作。",
   "Could not answer. Task still paused.": "暂时无法回答，任务仍暂停。",
   " · Deletion requires confirmation": " · 删除需确认",

@@ -1202,7 +1202,9 @@ class Pilot {
             c.preferences) +
           "\n" +
           phoneticInstructions +
-          (allowInk ? "\n" + require("../screen-ink-tool").instructions : "") +
+          (allowInk
+            ? "\n" + require("../screen-ink-tool").plannerInstructions
+            : "") +
           (allowLocate
             ? "\n" + require("../visual-hint-tool").instructions
             : "") +
@@ -2818,8 +2820,20 @@ class Pilot {
       region,
       guardedBatch,
       spent = 0,
+      plannerRounds = 0,
       corrections = 0,
       answerRetries = 0;
+    const tokenBudgetError = () => {
+      env.diagnose?.("task", {
+        stage: "model",
+        state: "paused",
+        reason: "task-token-budget",
+        tokenSpent: spent,
+        tokenLimit: settings.tokens,
+        plannerRounds,
+      });
+      return Error(tr("Task token budget reached."));
+    };
     let staleClicks = 0;
     let groundingMisses = 0;
     let unverifiedTarget = this.log.at(-1)?.blocked === "grounding";
@@ -3273,8 +3287,7 @@ class Pilot {
       if (voice || redirected || task) cap.fence();
       const startup = performance.now() - started;
       for (let i = 0; ; i++) {
-        if (spent >= settings.tokens)
-          throw Error(tr("Task token budget reached."));
+        if (spent >= settings.tokens) throw tokenBudgetError();
         combined.throwIfAborted();
         if (env.visualSession && task) {
           if (
@@ -4506,6 +4519,7 @@ class Pilot {
             1000000;
         }
         spent += times.tokens;
+        plannerRounds++;
         const record = () => {
           times.total = performance.now() - begin;
           times.task = performance.now() - started;
@@ -4769,7 +4783,7 @@ class Pilot {
         if (spent >= settings.tokens) {
           trace("rejected", Error("Task token budget reached."));
           record();
-          throw Error(tr("Task token budget reached."));
+          throw tokenBudgetError();
         }
         if (env.preview()) {
           trace("preview");

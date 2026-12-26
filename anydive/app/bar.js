@@ -1164,6 +1164,8 @@ function showLocationHint(value) {
     label: $("callLocationLabel"),
     source: () => $("cameraVideo"),
     marker: window.AnyDiveVisualHint,
+    report: (value) => anydive.send("locationHintReceipt", value),
+    visible: () => $("callLocation").getBoundingClientRect?.().width !== 0,
   });
   $("callLocation").hidden = false;
   $("callLocationLabel").textContent = tr(

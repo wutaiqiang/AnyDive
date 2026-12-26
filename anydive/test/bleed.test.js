@@ -113,3 +113,57 @@ test("mixed owner energy admitted by VAD must also reach speaker identification"
   assert.equal(voiceprintSample({ ...mixture, mic: 0.025 }), false);
   assert.equal(voiceprintSample({ playing: true, bleed: true }), false);
 });
+
+test("calibrated echo gain detects a quieter local voice without comparing unrelated digital levels", () => {
+  const d = new BleedDetector();
+  const next = random(31),
+    values = [];
+  let mixed;
+  for (let i = 0; i < 220; i++) {
+    const at = 10000 + i * 20;
+    const playback = 0.07 + next() * 0.09;
+    values.push(playback);
+    d.addSystem(at, playback);
+    if (i >= 6) {
+      const extra = i >= 160 && i < 180 ? 0.018 + next() * 0.018 : 0;
+      d.addMic(at, values[i - 6] * 0.18 + extra);
+    }
+    const state = d.measure(at);
+    if (i < 160)
+      assert.equal(
+        state.nearEnd,
+        false,
+        "pure variable video must not mute itself",
+      );
+    if (i === 175) mixed = state;
+  }
+  assert.equal(mixed.nearEnd, true);
+  assert(
+    mixed.mic < mixed.system,
+    "the previous absolute-level test missed this mixture",
+  );
+  assert.equal(micGate(0.9, mixed), 0.9);
+  assert.equal(voiceprintSample(mixed), true);
+  assert.equal(
+    d.measure(16000).nearEnd,
+    false,
+    "stale reference cannot authorize a new probe",
+  );
+  d.clear();
+  assert.equal(
+    d.echoGain,
+    null,
+    "display/audio-source switches invalidate calibration",
+  );
+});
+
+test("uncorrelated headphone audio never calibrates near-end ducking, even with a loud local voice", () => {
+  const d = new BleedDetector(),
+    next = random(81);
+  for (let i = 0; i < 120; i++) {
+    const at = 20000 + 20 * i;
+    d.addSystem(at, 0.02 + next() * 0.15);
+    d.addMic(at, 0.03 + next() * 0.02);
+    if (i > 75) assert.equal(d.measure(at).nearEnd, false);
+  }
+});

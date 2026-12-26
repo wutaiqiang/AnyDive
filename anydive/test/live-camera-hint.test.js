@@ -52,6 +52,7 @@ test("repeating patterns cannot lock the marker to an ambiguous neighbouring obj
 function fixture() {
   const timers = new Map(),
     images = [],
+    reports = [],
     svg = {
       children: [],
       hidden: true,
@@ -62,6 +63,9 @@ function fixture() {
       },
       setAttribute(k, v) {
         this.attributes[k] = v;
+      },
+      removeAttribute(k) {
+        delete this.attributes[k];
       },
     },
     label = { hidden: true };
@@ -90,6 +94,7 @@ function fixture() {
     label,
     source: () => ({ readyState: 4 }),
     marker,
+    report: (value) => reports.push(value),
     clock: () => clock,
     schedule: (fn, ms) => {
       const id = {};
@@ -110,6 +115,7 @@ function fixture() {
     label,
     timers,
     images,
+    reports,
     setTime: (n) => (clock = n),
     setLive: (a) => (live = a),
   };
@@ -159,4 +165,53 @@ test("late reference decode, old revision and source reset cannot resurrect old 
   f.overlay.clear();
   load();
   assert.equal(f.svg.hidden, true);
+});
+
+test("PiP hidden attribute is removed only after a verified live match and a receipt identifies the marker", () => {
+  const f = fixture();
+  f.svg.setAttribute("hidden", "");
+  f.overlay.show({ ...hint(6), markerId: 19 });
+  assert.equal(f.reports.length, 0);
+  f.images[0].onload();
+  assert(!Object.hasOwn(f.svg.attributes, "hidden"));
+  assert.equal(f.reports[0].state, "rendered");
+  assert.equal(f.reports[0].markerId, 19);
+  f.setLive(noise(29));
+  const tick = [...f.timers.values()].find((t) => t.ms === 100);
+  tick.fn();
+  assert(f.svg.hidden, "never freeze a guessed stale outline");
+  assert.equal(f.reports.length, 1, "one lost video sample is recoverable");
+  f.setLive(noise());
+  tick.fn();
+  assert(!f.svg.hidden);
+  f.setLive(noise(29));
+  tick.fn();
+  tick.fn();
+  tick.fn();
+  assert.equal(f.reports.at(-1).reason, "tracking-lost");
+  assert(Object.hasOwn(f.svg.attributes, "hidden"));
+});
+
+test("untrackable texture reports a failure instead of silently claiming a drawn circle", () => {
+  const f = fixture();
+  f.overlay.show({ ...hint(7), markerId: 20 });
+  f.images[0].pixels = new Uint8Array(width * height).fill(80);
+  f.images[0].onload();
+  assert.equal(f.reports.at(-1).reason, "low-texture");
+  assert(!f.reports.some((row) => row.state === "rendered"));
+});
+
+test("a new marker within the same intent may replace its predecessor, but duplicate packets never extend its lifetime", () => {
+  const f = fixture();
+  f.overlay.show({ ...hint(7), markerId: 20 });
+  f.images[0].onload();
+  f.overlay.show({ ...hint(7), markerId: 21 });
+  assert.equal(f.images.length, 2);
+  f.images[1].onload();
+  const node = f.svg.firstChild;
+  f.overlay.show({ ...hint(7), markerId: 20 });
+  f.overlay.show({ ...hint(7), markerId: 21 });
+  f.overlay.show({ ...hint(6), markerId: 22 });
+  assert.equal(f.svg.firstChild, node);
+  assert.equal(f.images.length, 2);
 });

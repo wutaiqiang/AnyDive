@@ -11,7 +11,7 @@ const { isLetteringText, normalizeLetteringText } = require("./ink-art");
 const { DesktopFormatError } = require("./chat-stream");
 const { relativePositions } = require("./ink-layout");
 const correctionInstructions =
-  "Resolve a lettering correction against current pieces and recent reference-only lettering, not an unrelated older app task. Recent lettering may have faded: it is context, not a live id or permission to erase/redraw. If a short correction could mean replacing the WHOLE lettering or editing only one part while keeping the rest, ask one concise question with the FULL candidate resulting strings as options. Do not ask again whether to write on screen when that destination is already established. Explicit full replacement or an explicit component edit needs no routine confirmation; preserve the owner's exact chosen text and unchanged parts. Never silently drop a suffix or invent one.";
+  "Resolve a lettering correction against current pieces and recent reference-only lettering, not an unrelated older app task. Recent lettering may have faded: it is context, not a live id or permission to erase/redraw. Spoken input may contain an unfinished phrase followed by a self-correction: when the later complete clause clearly replaces the abandoned prefix, use that latest placement/content instead of treating the prefix as a second drawing with missing text. Preserve two separately completed requests; ask only if the final intended effect remains ambiguous. If a short correction could mean replacing the WHOLE lettering or editing only one part while keeping the rest, ask one concise question with the FULL candidate resulting strings as options. Do not ask again whether to write on screen when that destination is already established. Explicit full replacement or an explicit component edit needs no routine confirmation; preserve the owner's exact chosen text and unchanged parts. Never silently drop a suffix or invent one.";
 const baseInstructions =
   "Exception to answer-only/no-tools policy: you have screen_ink for the owner's explicitly requested screen drawings, even in a camera/voice call without desktop assist. This draws a click-through local overlay, not mouse strokes in another app. Use visual_hint, NOT screen_ink paths, to locate/circle/box EXISTING webpage headlines, controls or camera objects. Free drawing is not grounded annotation; never guess paths around a news item. Use screen_ink instead of claiming you cannot draw, opening a drawing app, writing a file, or returning ASCII art. It supports the listed templates and Chinese characters from the bundled offline stroke library plus A-Z/a-z/digits text up to 32 characters, preserving the exact requested characters, spelling and case. Write Chinese as Chinese; NEVER romanize unless pinyin is explicitly requested. For homophones or ambiguous names ask the owner to confirm the spelling rather than guess. Use screenDrawingState for CURRENT overlay visibility; renderer-confirmed conversation receipts describe PAST operations. Fading or clearing is not evidence that lettering was never written. If history is unavailable, say you cannot confirm it rather than claiming it never happened. An unfinished request like “屏幕上” or “在屏幕上写一个” does not name content; wait for it or ask one short question, never fill the blank with old drawings. When the owner asks to add/write lettering beside an existing tree, send ONLY letters; never replay the tree. Redraw or add another tree only when explicitly requested. A new tree plus text can be one batch; they animate sequentially. Empty or center placement keeps a large tree; do not pick a corner unless requested. Leave lettering position empty (or auto-tree) for non-overlapping layout: below the tree first, otherwise beside it. Only use above-tree/below-tree when the owner explicitly requests that position. Do not draw just because a camera, screen or prior conversation mentions drawing. Reply subtitles/captions are assistant UI, not screen_ink. Praise, observations, capability questions and bug reports about displayed captions are conversation, NOT requests to write or demonstrate anything. Never invent greeting text or test lettering. Guests cannot use it. This overlay capability never grants desktop input; tools not provided for this turn remain forbidden. Do not claim finished before renderer confirmation.";
 const instructions =
@@ -21,6 +21,12 @@ const instructions =
   correctionInstructions +
   " To correct existing lettering, send ONE art/letters request containing the FULL corrected text. The Harness semantically resolves and atomically replaces only the matching live lettering piece; never clear first or send clear+art as a batch. If that piece expired while awaiting clarification, write the explicitly clarified full text without clearing anything. clear, undo and stop must each be the sole request, with text, position and strokes empty; kind may select a template only for clear. Batches contain only art/paths, never deletion/control operations." +
   " This is a general drawing skill, not a Christmas-only keyword shortcut. Interpret the full request semantically. Explicit 'on the screen/desktop' drawing or lettering requests use screen_ink in text, voice and camera conversations, regardless of desktop-control mode. If 'draw/write X' has an ambiguous destination, ask once whether the owner means the screen overlay; do not silently type into an app. For subjects without a template, or a requested new design rather than the stock template, use paths to design a simple original line drawing. Use art letters for exact text (including Chinese); never approximate text with guessed outlines. paths contain only normalized display-local integer coordinates 0..1000, M then L/Q/C and optional final Z; use a few clear strokes within 100..900, not raw SVG/code. Each paths stroke has color, width, durationMs and path [{op,points}]. Empty strokes for art/clear/undo/stop. Prefer concise calls without narration before drawing. Templates are an optimization, not the limit of this capability.";
+// Capability discovery for the general brain. Detailed drawing/path rules
+// belong to the dedicated art planner and tool schema, not every mail/news
+// request. Admission keeps the same full semantic and authority checks.
+const plannerInstructions =
+  "screen_ink is an owner-only, click-through display overlay, available for explicit drawing/writing requests even in calls without desktop assist. It is not app input. Use art/letters for exact Chinese/English text (up to 32 characters), art for listed templates, paths for original simple drawings; do not claim you cannot draw or substitute ASCII/files. Do not draw in response to praise, caption discussion or missing content. Use visual_hint, never guessed freehand paths, to circle/box EXISTING screen/camera objects. For new lettering beside a drawing, emit ONLY letters: relative positions require the exact CURRENT screenDrawingState piece id; never replay the anchor. Leave position empty for automatic non-overlap. Correct text in ONE letters request with the full resulting string, never clear+art. clear/undo/stop are sole requests. Expired pieces are historical context, not live anchors or proof that nothing was ever written. Do not claim completion before renderer confirmation. " +
+  correctionInstructions;
 const pathStroke = {
   type: "object",
   properties: {
@@ -128,6 +134,14 @@ function intent(value) {
     } = r;
     // Preserve the one documented redundant spelling before checking anchors.
     if (action === "letters" && kind === "letters") action = "art";
+    // An explicit live id disambiguates the legacy tree-relative alias. This
+    // changes only the tool dialect, never the user's requested position.
+    if (
+      anchor &&
+      kind === "letters" &&
+      ["above-tree", "below-tree"].includes(position)
+    )
+      position = position.replace("-tree", "-object");
     if (
       typeof anchor !== "string" ||
       anchor.length > 80 ||
@@ -266,4 +280,5 @@ module.exports = {
   intent,
   resultMessage,
   correctionInstructions,
+  plannerInstructions,
 };

@@ -1,6 +1,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { MediaDuck } = require("../app/media-duck");
+const { OutputVolume } = require("../app/mac-output-volume");
 test("failed media dispatch does not count a phantom down step or escape as an unhandled rejection", async () => {
   const events = [],
     keys = [];
@@ -116,4 +117,138 @@ test("a later utterance ducks again after the previous one was restored", async 
     "volumeup",
     "volumeup",
   ]);
+});
+
+function volumeDuck(t) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let level = 0.7,
+    now = 0;
+  const events = [];
+  const volume = new OutputVolume({
+    device: () => 1,
+    muted: () => false,
+    writable: (_d, e) => e === 0,
+    read: () => level,
+    write: (_d, _e, value) => (level = value),
+  });
+  const duck = new MediaDuck({
+    volume,
+    press: assert.fail,
+    audible: () => true,
+    clock: () => now,
+    onEvent: (e) => events.push(e),
+  });
+  t.after(() => duck.restore());
+  return {
+    duck,
+    events,
+    level: () => level,
+    tick(ms) {
+      now += ms;
+      t.mock.timers.tick(ms);
+    },
+  };
+}
+test("near-end acoustic probe buys quiet before identification, but cannot be prolonged by arbitrary partials", (t) => {
+  const f = volumeDuck(t);
+  const mixed = { playing: true, nearEnd: true };
+  for (let i = 0; i < 2; i++) f.duck.consider(0.9, mixed);
+  assert.equal(f.level(), 0.7);
+  f.duck.consider(0.9, mixed);
+  assert.equal(f.level(), 0.03);
+  assert.equal(f.events[0].reason, "near-end-probe");
+  f.tick(1000);
+  f.duck.touch();
+  f.tick(401);
+  assert.equal(f.level(), 0.7);
+  for (let i = 0; i < 8; i++) f.duck.consider(0.9, mixed);
+  assert.equal(
+    f.level(),
+    0.7,
+    "bounded cooldown avoids pumping on noisy video",
+  );
+});
+test("a verified speaker promotes the SAME volume lease until final/cancel, without lowering twice", async (t) => {
+  const f = volumeDuck(t);
+  for (let i = 0; i < 3; i++)
+    f.duck.consider(0.9, { playing: true, nearEnd: true });
+  f.tick(1000);
+  await f.duck.maybeDuck();
+  f.tick(1000);
+  assert.equal(f.level(), 0.03);
+  assert.equal(f.events.filter((e) => e.state === "started").length, 1);
+  assert(f.duck.restore());
+  assert.equal(f.level(), 0.7);
+});
+test("playback alone, headphones and a brief VAD spike cannot start an aggressive duck", (t) => {
+  const f = volumeDuck(t);
+  for (const media of [
+    { playing: true, nearEnd: false },
+    { playing: false, nearEnd: true },
+  ])
+    for (let i = 0; i < 6; i++) f.duck.consider(0.99, media);
+  f.duck.consider(0.9, { playing: true, nearEnd: true });
+  f.duck.consider(0.1, { playing: true, nearEnd: true });
+  f.duck.consider(0.9, { playing: true, nearEnd: true });
+  assert.equal(f.level(), 0.7);
+  assert.deepEqual(f.events, []);
+});
+
+test("temporary restoration failure retries the same lease, without another duck or infinite timers", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const lease = { values: [{ before: 0.5, applied: 0.03 }] };
+  let lowers = 0,
+    restores = 0;
+  const duck = new MediaDuck({
+    audible: () => true,
+    volume: {
+      lower() {
+        lowers++;
+        return lease;
+      },
+      restore(value) {
+        assert.equal(value, lease);
+        if (++restores <= 2) throw Error("temporary");
+        return true;
+      },
+    },
+  });
+  await duck.maybeDuck();
+  duck.restore();
+  await duck.maybeDuck();
+  duck.touch();
+  t.mock.timers.tick(150);
+  t.mock.timers.tick(150);
+  assert.equal(restores, 3);
+  assert.equal(lowers, 1);
+  assert.equal(duck.active, false);
+  t.mock.timers.tick(20000);
+  assert.equal(restores, 3);
+});
+
+test("persistent restoration errors are bounded and still report failure", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let attempts = 0;
+  const events = [];
+  const duck = new MediaDuck({
+    audible: () => true,
+    onEvent: (e) => events.push(e),
+    volume: {
+      lower: () => ({ values: [{ before: 0.5, applied: 0.03 }] }),
+      restore() {
+        attempts++;
+        throw Error("unavailable");
+      },
+    },
+  });
+  await duck.maybeDuck();
+  duck.restore();
+  t.mock.timers.tick(300);
+  t.mock.timers.tick(20000);
+  assert.equal(attempts, 3);
+  assert.equal(
+    events.filter((e) => e.reason === "volume-restore-failed").length,
+    3,
+  );
+  assert.equal(duck.timer, null);
 });

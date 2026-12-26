@@ -391,27 +391,73 @@ test("closing during VAD inference does not send late PCM and releases VAD once"
   assert.deepEqual(f.sent, [["close"]]);
 });
 
-test("a native final timeout stops listening without submitting provisional text", async (t) => {
+test("a native final timeout retires one utterance and keeps listening without submitting provisional text", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const f = fixture(t);
+  const recoveries = [];
+  f.adapter.cb.recovered = (receipt) => recoveries.push(receipt);
   await f.feed(3, 0.9);
   f.emit("partial", "尚未确认");
   await f.feed(18, 0);
   t.mock.timers.tick(8001);
   assert.equal(f.finals.length, 0);
-  assert.match(f.errors[0], /timed out/);
-  assert.equal(f.adapter.closed, true);
+  assert.deepEqual(f.errors, []);
+  assert.equal(recoveries[0].reason, "recognition-timeout");
+  assert(!f.adapter.closed);
+  f.emit("final", "不允许执行的迟到指令", 1);
+  assert.equal(f.finals.length, 0);
+  await f.feed(3, 0.9);
+  await f.feed(18, 0);
+  f.emit("final", "新指令");
+  assert.equal(f.finals[0].text, "新指令");
 });
 
-test("invalid or backlogged audio fails closed", async (t) => {
+test("invalid audio stops; transient queue backlog discards its generation without disabling the microphone", async (t) => {
   const f = fixture(t);
   f.adapter.audio(Buffer.alloc(20));
   assert.match(f.errors[0], /fell behind/);
   const g = fixture(t);
+  const recoveries = [];
+  g.adapter.cb.recovered = (receipt) => recoveries.push(receipt);
   for (let i = 0; i < 26; i++) g.adapter.audio(Buffer.alloc(960));
-  assert.match(g.errors[0], /fell behind/);
+  assert.deepEqual(g.errors, []);
+  assert.equal(recoveries[0].reason, "audio-backlog");
+  assert(!g.adapter.closed);
   await g.adapter.serial;
   assert.equal(g.sent.filter(([type]) => type === "audio").length, 0);
+});
+
+test("native PCM pumping yields between bursts and bounds stalled-engine backlog without stale finals", async (t) => {
+  const f = fixture(t);
+  await f.feed(3, 0.9);
+  const first = f.adapter.parts[0].id;
+  const part = f.adapter.parts[0];
+  const start = f.sent.length;
+  part.pcm = Array.from({ length: 100 }, () => Buffer.alloc(960));
+  f.adapter.pump();
+  assert(f.sent.length - start <= 12);
+  assert(part.pcm.length >= 88);
+  const recoveries = [];
+  f.adapter.cb.recovered = (receipt) => recoveries.push(receipt);
+  part.pcm = Array.from({ length: 251 }, () => Buffer.alloc(960));
+  f.adapter.pump();
+  assert.equal(recoveries[0].queuedAudioMs, 5020);
+  assert(!f.adapter.closed);
+  f.emit("final", "迟到的旧指令", first);
+  assert.equal(f.finals.length, 0);
+  await f.feed(70, 0); // bounded suppression, no engine restart
+  await f.feed(3, 0.9);
+  await f.feed(18, 0);
+  f.emit("final", "重新说的指令");
+  assert.equal(f.finals[0].text, "重新说的指令");
+});
+
+test("repeated recognizer recovery is bounded and becomes an explicit error", (t) => {
+  const f = fixture(t);
+  for (let i = 0; i < 3; i++)
+    f.adapter.recover("Timed out", "recognition-timeout");
+  assert(f.adapter.closed);
+  assert.deepEqual(f.errors, ["Timed out"]);
 });
 
 test("native bridge keeps audio on device by default and maps Chinese locales", async (t) => {

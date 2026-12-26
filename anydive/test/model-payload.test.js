@@ -272,6 +272,20 @@ test("actual long planner POST keeps consumed knowledge and observation lineage 
   assert.equal(summary.goalRevision, 4);
   assert.equal(summary.previousTurnCount, 12);
   assert.equal(summary.historyCount, 1);
+  assert.equal(
+    summary.contextBytes,
+    Buffer.byteLength(JSON.stringify(context)),
+  );
+  assert.equal(
+    summary.historyBytes,
+    Buffer.byteLength(JSON.stringify(context.history)),
+  );
+  assert.equal(
+    summary.conversationBytes,
+    Buffer.byteLength(JSON.stringify(context.conversation)),
+  );
+  assert(summary.instructionBytes > 0);
+  assert.equal(summary.toolBytes, 0);
   assert.equal(summary.handbook.count, knowledge.length);
   assert(summary.handbook.entries.includes("wechat-contacts"));
   assert(summary.handbook.entries.includes("wechat-answered-choice"));

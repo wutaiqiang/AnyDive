@@ -95,6 +95,8 @@
       clock = () => performance.now(),
       schedule = (fn, ms) => setTimeout(fn, ms),
       cancel = (id) => clearTimeout(id),
+      report = () => {},
+      visible = () => true,
     }) {
       Object.assign(this, {
         document,
@@ -106,13 +108,36 @@
         clock,
         schedule,
         cancel,
+        report,
+        visible,
       });
       this.revision = -1;
       this.generation = 0;
       this.canvas = document.createElement("canvas");
       this.context = this.canvas.getContext("2d", { willReadFrequently: true });
     }
-    clear() {
+    visibility(hidden) {
+      // SVGElement.hidden is not an HTMLElement reflected property. In the
+      // PiP document an initial `hidden` attribute otherwise survives forever.
+      this.svg.hidden = hidden;
+      if (hidden) this.svg.setAttribute("hidden", "");
+      else this.svg.removeAttribute?.("hidden");
+      this.label.hidden = hidden;
+    }
+    receipt(state, reason) {
+      if (!this.value) return;
+      try {
+        this.report({
+          revision: this.value.revision,
+          markerId: this.value.markerId,
+          state,
+          reason,
+        });
+      } catch {} // A diagnostic sink never owns the live camera.
+    }
+    clear(reason = "cancelled") {
+      this.receipt("retired", reason);
+      this.value = null;
       this.generation++;
       this.cancel(this.timer);
       this.cancel(this.expiry);
@@ -121,16 +146,20 @@
         this.loading = null;
       }
       this.svg.replaceChildren();
-      this.svg.hidden = true;
-      this.label.hidden = true;
+      this.visibility(true);
       this.reference = null;
       this.previous = null;
     }
     show(value) {
       if (!value) return this.clear();
+      const sequenced =
+        Number.isSafeInteger(value.markerId) && value.markerId > 0;
       if (
         !Number.isSafeInteger(value.revision) ||
-        value.revision <= this.revision ||
+        value.revision < this.revision ||
+        (sequenced
+          ? value.markerId <= (this.markerId || 0)
+          : value.revision <= this.revision) ||
         !this.marker.validBox(value.box) ||
         ![value.width, value.height].every(
           (n) => Number.isInteger(n) && n > 0 && n <= 32768,
@@ -145,38 +174,53 @@
         return;
       this.clear();
       this.revision = value.revision;
+      if (sequenced) this.markerId = value.markerId;
+      this.value = value;
       const generation = this.generation,
         expires = this.clock() + this.marker.cameraTTL(value.ttl);
       this.expiry = this.schedule(() => {
-        if (generation === this.generation) this.clear();
+        if (generation === this.generation) this.clear("expired");
       }, this.marker.cameraTTL(value.ttl));
       this.canvas.width = 160;
       this.canvas.height = Math.max(
         1,
         Math.round((160 * value.height) / value.width),
       );
-      if (this.canvas.height > 320) return this.clear();
+      if (this.canvas.height > 320) return this.clear("frame-size");
       const image = (this.loading = new this.Image());
       image.onload = () => {
         if (generation !== this.generation || this.clock() >= expires) return;
         image.onload = image.onerror = null;
         this.loading = null;
         const pixels = this.read(image);
-        if (!pixels) return this.clear();
+        if (!pixels) return this.clear("reference-unavailable");
         this.reference = template(
           pixels,
           this.canvas.width,
           this.canvas.height,
           value.box,
         );
-        if (!this.reference) return this.clear();
+        if (!this.reference) return this.clear("low-texture");
         this.svg.setAttribute("viewBox", `0 0 ${value.width} ${value.height}`);
+        let misses = 0,
+          rendered = false;
         const tick = () => {
           if (generation !== this.generation) return;
-          if (this.clock() >= expires) return this.clear();
+          if (this.clock() >= expires) return this.clear("expired");
+          if (!this.visible()) return this.clear("renderer-not-visible");
           const live = this.read(this.source());
           const next = live && follow(this.reference, live, this.previous);
-          if (!next) return this.clear();
+          if (!next) {
+            // One missed/undecoded video frame must not silently kill the
+            // whole hint. Hide immediately (never freeze a stale box), then
+            // allow at most two fresh-frame retries inside the original TTL.
+            this.visibility(true);
+            if (++misses >= 3)
+              return this.clear(live ? "tracking-lost" : "frame-unavailable");
+            this.timer = this.schedule(tick, 100);
+            return;
+          }
+          misses = 0;
           this.previous = next;
           const outline = this.marker.createMarker(
             this.document,
@@ -185,18 +229,21 @@
             value.height,
             value.shape || "circle",
           );
-          if (!outline) return this.clear();
+          if (!outline) return this.clear("invalid-box");
           // Animate only the first stroke, not each local position update.
           if (this.svg.firstChild) outline.style.animation = "none";
           this.svg.replaceChildren(outline);
-          this.svg.hidden = false;
-          this.label.hidden = false;
+          this.visibility(false);
+          if (!rendered) {
+            rendered = true;
+            this.receipt("rendered");
+          }
           this.timer = this.schedule(tick, 100);
         };
         tick();
       };
       image.onerror = () => {
-        if (generation === this.generation) this.clear();
+        if (generation === this.generation) this.clear("reference-unavailable");
       };
       image.src = value.image;
     }

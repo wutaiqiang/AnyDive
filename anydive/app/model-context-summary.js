@@ -28,6 +28,14 @@ function cleanSummaries(value) {
         "goalRevision",
         "historyCount",
         "previousTurnCount",
+        "contextBytes",
+        "instructionBytes",
+        "toolBytes",
+        "conversationBytes",
+        "historyBytes",
+        "observationBytes",
+        "handbookBytes",
+        "drawingBytes",
       ])
         if (number(row[key])) out[key] = row[key];
       for (const [key, allowed] of [
@@ -91,6 +99,13 @@ function cleanSummaries(value) {
 
 function requestSummaries(body) {
   const result = [];
+  const bytes = (value) =>
+    value == null ? 0 : Buffer.byteLength(JSON.stringify(value));
+  const instructionBytes =
+    bytes(body.instructions) +
+    [...list(body.messages), ...list(body.input)]
+      .filter((message) => ["system", "developer"].includes(message?.role))
+      .reduce((sum, message) => sum + bytes(message.content), 0);
   for (const messages of [body.messages, body.input]) {
     if (!Array.isArray(messages)) continue;
     // Bound parsing work too. Read current user checkpoints, not tool schemas
@@ -135,6 +150,14 @@ function requestSummaries(body) {
           goalRevision: context.goal?.revision,
           historyCount: list(context.history).length,
           previousTurnCount: list(context.conversation?.previousTurns).length,
+          contextBytes: Buffer.byteLength(text),
+          instructionBytes,
+          toolBytes: bytes(body.tools),
+          conversationBytes: bytes(context.conversation),
+          historyBytes: bytes(context.history),
+          observationBytes: bytes(context.observations),
+          handbookBytes: bytes(context.handbook) + bytes(context.hotkeys),
+          drawingBytes: bytes(context.screenDrawingState),
           handbook: {
             count: tips.length,
             entries: tips

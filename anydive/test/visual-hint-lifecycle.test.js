@@ -28,6 +28,8 @@ function fixture(detect = async () => ({ box: [200, 100, 300, 250] })) {
     callMode: true,
     callAssist: false,
     cameraOn: true,
+    ipcMain: { on() {} },
+    bar: null,
     ownerControls: () => true,
     visualRoute: () => "route-a",
     captionRoute: () => ({ model: "fixture" }),
@@ -36,7 +38,14 @@ function fixture(detect = async () => ({ box: [200, 100, 300, 250] })) {
     status: assert.fail,
     mark() {},
     ui: (kind, value) => packets.push({ kind, value }),
-    cameraPip: { hint: (value) => pip.push(value) },
+    cameraPip: {
+      owns: () => true,
+      hint: (value) => {
+        pip.push(value);
+        if (value)
+          ctx.acceptLocationHintReceipt({}, { ...value, state: "rendered" });
+      },
+    },
     cameraCapture: () => ({
       fence() {},
       display: { bounds: { x: 0, y: 0, width: 1280, height: 720 } },
@@ -61,6 +70,7 @@ function fixture(detect = async () => ({ box: [200, 100, 300, 250] })) {
           },
         };
       if (name === "./diagnostics") return { errorFields: () => ({}) };
+      if (name === "./interaction-trace") return { current: () => ({}) };
       throw Error("Unexpected dependency: " + name);
     },
   };
@@ -102,6 +112,24 @@ test("real Harness binds camera marker to one frame/source and expires after 2.5
   timer.fn();
   assert.equal(f.packets.at(-1).value, null);
   assert.equal(f.pip.at(-1), null);
+});
+
+test("camera dispatch without an authenticated render receipt is not reported as a shown marker", async (t) => {
+  const f = fixture();
+  t.after(f.clear);
+  f.ctx.cameraPip.hint = (value) => f.pip.push(value);
+  f.ctx.cameraPip.owns = () => false;
+  const task = f.ctx.locateHint(f.request, f.options(f.token));
+  await tick();
+  const packet = f.packets.find((p) => p.value)?.value;
+  assert(packet);
+  f.ctx.acceptLocationHintReceipt({}, { ...packet, state: "rendered" });
+  const timer = [...f.timers].find((timer) => timer.ms === 650);
+  timer.fn();
+  const result = await task;
+  assert.equal(result.shown, false);
+  assert.match(result.message, /could not display/);
+  assert.equal(f.packets.at(-1).value, null);
 });
 
 test("cancel/source change/model route change drops delayed detector results", async (t) => {

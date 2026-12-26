@@ -78,6 +78,8 @@ function callbacks(callbacks, fallback = () => undefined) {
     "speculate",
     "final",
     "empty",
+    "segment",
+    "recovered",
     "issue",
   ]) {
     if (typeof callbacks[name] !== "function") continue;

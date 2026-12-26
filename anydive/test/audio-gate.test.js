@@ -131,3 +131,21 @@ test("enrolled permitted guests may duck in a call but cannot interrupt or gain 
     false,
   );
 });
+
+test("an acoustic near-end probe is not authority: unknown and guest voices still cannot control or interrupt", () => {
+  const media = {
+    playing: true,
+    bleed: true,
+    nearEnd: true,
+    mic: 0.04,
+    system: 0.3,
+  };
+  for (const purpose of ["command", "interrupt"]) {
+    for (const identity of [unknown, guest])
+      assert.equal(
+        classifyMic({ owner: identity, media, purpose }).accept,
+        false,
+      );
+    assert.equal(classifyMic({ owner, media, purpose }).accept, true);
+  }
+});

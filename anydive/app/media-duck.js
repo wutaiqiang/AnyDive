@@ -5,7 +5,8 @@
 // the caller's `audible` check confirms the microphone is picking up the
 // captured system audio. The volume keys are the same media keys a person
 // presses, so nothing else in the audio pipeline (ScreenCaptureKit, captions,
-// the voiceprint buffer) needs special handling.
+// the voiceprint buffer) needs special handling. macOS uses an exact,
+// compare-before-restore volume lease; media keys are a legacy fallback only.
 const DEFAULT_STEPS = 3;
 const DEFAULT_HOLD_MS = 12000;
 const STEP_GAP_MS = 45;
@@ -13,14 +14,26 @@ const STEP_GAP_MS = 45;
 class MediaDuck {
   constructor({
     press,
+    volume,
     audible,
     steps = DEFAULT_STEPS,
     holdMs = DEFAULT_HOLD_MS,
     gapMs = STEP_GAP_MS,
     delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     onEvent,
+    clock = () => performance.now(),
+    probeHoldMs = 1400,
   } = {}) {
     this.press = press;
+    this.volume = volume;
+    this.clock = clock;
+    this.probeHoldMs = probeHoldMs;
+    this.probeFrames = 0;
+    this.probeAfter = 0;
+    this.provisional = false;
+    this.lease = null;
+    this.restoreAttempts = 0;
+    this.restoring = false;
     this.audible = audible;
     this.steps = steps;
     this.holdMs = holdMs;
@@ -34,46 +47,97 @@ class MediaDuck {
   }
 
   get active() {
-    return this.issued > 0 || this.down;
+    return !!this.lease || this.issued > 0 || this.down;
+  }
+
+  // Acoustic etiquette is not speaker admission. Three consecutive VAD frames
+  // plus independent near-end residual evidence may buy a SHORT quiet window
+  // before the mixed voiceprint becomes usable. No task/TTS is cancelled here.
+  consider(probability, media) {
+    if (!this.volume || this.active || this.clock() < this.probeAfter) return;
+    if (!(probability >= 0.6 && media?.nearEnd && media.playing)) {
+      this.probeFrames = 0;
+      return;
+    }
+    if (++this.probeFrames < 3) return;
+    this.probeFrames = 0;
+    void this.maybeDuck({ probe: true });
   }
 
   // Start ducking for one utterance. Returns false when nothing is playing
   // through the microphone or a duck is already in progress.
-  async maybeDuck() {
-    if (this.down || this.issued > 0) return false;
+  async maybeDuck({ probe = false } = {}) {
+    if (this.active) {
+      if (!probe && this.provisional && !this.restoring) {
+        this.provisional = false;
+        this.arm();
+      }
+      return false;
+    }
     if (!this.audible?.()) return false;
     const generation = ++this.generation;
     this.down = true;
-    this.onEvent?.({ state: "started", count: this.steps });
+    this.restoreAttempts = 0;
+    this.provisional = probe;
     try {
+      if (this.volume) {
+        this.lease = this.volume.lower(0.03);
+        if (!this.lease) return false;
+        this.onEvent?.({
+          state: "started",
+          reason: probe ? "near-end-probe" : "owner-duck",
+          volumeBefore: Math.round(
+            Math.max(...this.lease.values.map((v) => v.before)) * 100,
+          ),
+          volumeAfter: Math.round(
+            Math.max(...this.lease.values.map((v) => v.applied)) * 100,
+          ),
+        });
+        return true;
+      }
+      this.onEvent?.({ state: "started", count: this.steps });
       for (let i = 0; i < this.steps; i++) {
         if (generation !== this.generation) break;
         this.press("volumedown");
         this.issued++;
         if (i + 1 < this.steps) await this.delay(this.gapMs);
       }
-    } catch {
-      this.onEvent?.({ state: "failed", count: this.issued });
+    } catch (error) {
+      if (error?.volumeLease) this.lease = error.volumeLease;
+      this.onEvent?.({
+        state: "failed",
+        count: this.issued,
+        ...(this.volume && { reason: "volume-unavailable" }),
+      });
       this.restore();
       return false;
     } finally {
-      this.down = false;
-      if (generation === this.generation && this.issued > 0) this.arm();
+      if (generation === this.generation) {
+        this.down = false;
+        if (this.active && !this.restoring) this.arm();
+        else if (this.provisional) {
+          this.provisional = false;
+          this.probeAfter = this.clock() + 1500;
+        }
+      }
     }
     return true;
   }
 
   // Keep the safety timer alive while partial transcripts keep arriving.
   touch() {
-    if (this.timer) this.arm();
+    if (this.timer && !this.provisional && !this.restoring) this.arm();
   }
 
   arm() {
     this.clearTimer();
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      this.restore();
-    }, this.holdMs);
+    this.timer = setTimeout(
+      () => {
+        this.timer = null;
+        this.restore();
+      },
+      this.provisional ? this.probeHoldMs : this.holdMs,
+    );
     this.timer?.unref?.();
   }
 
@@ -87,6 +151,32 @@ class MediaDuck {
   restore() {
     this.clearTimer();
     this.generation++;
+    this.down = false;
+    this.probeFrames = 0;
+    if (this.provisional) this.probeAfter = this.clock() + 1500;
+    this.provisional = false;
+    const lease = this.lease;
+    this.lease = null;
+    if (lease) {
+      try {
+        const restored = this.volume.restore(lease);
+        this.restoring = false;
+        this.onEvent?.({
+          state: restored ? "completed" : "skipped",
+          reason: restored ? "volume-restored" : "volume-changed",
+        });
+        return restored;
+      } catch {
+        this.restoring = true;
+        this.lease = lease;
+        if (++this.restoreAttempts < 3) {
+          this.timer = setTimeout(() => this.restore(), 150);
+          this.timer?.unref?.();
+        }
+        this.onEvent?.({ state: "failed", reason: "volume-restore-failed" });
+        return false;
+      }
+    }
     const count = this.issued;
     this.issued = 0;
     if (!count) return false;

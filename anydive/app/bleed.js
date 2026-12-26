@@ -13,10 +13,12 @@ class Envelope {
     this.step = step;
     this.span = span;
     this.buckets = new Map();
+    this.latest = null;
   }
   add(timeMs, value) {
-    if (!Number.isFinite(timeMs) || !Number.isFinite(value) || value <= 0)
+    if (!Number.isFinite(timeMs) || !Number.isFinite(value) || value < 0)
       return;
+    this.latest = Math.max(this.latest ?? timeMs, timeMs);
     const bucket = Math.floor(timeMs / this.step);
     const previous = this.buckets.get(bucket) ?? 0;
     this.buckets.set(bucket, Math.max(previous, value));
@@ -34,6 +36,7 @@ class Envelope {
   }
   clear() {
     this.buckets.clear();
+    this.latest = null;
   }
 }
 
@@ -78,6 +81,8 @@ class BleedDetector {
     this.active = active;
     this.mic = new Envelope({ step });
     this.system = new Envelope({ step });
+    this.echoGain = null;
+    this.echoAt = -Infinity;
   }
   addMic(timeMs, rms) {
     this.mic.add(timeMs, rms);
@@ -88,6 +93,8 @@ class BleedDetector {
   clear() {
     this.mic.clear();
     this.system.clear();
+    this.echoGain = null;
+    this.echoAt = -Infinity;
   }
   // Compares the most recent `frames` microphone buckets with the system
   // envelope, allowing for up to `maxLag` buckets of speaker/capture delay.
@@ -117,6 +124,61 @@ class BleedDetector {
       if (value >= this.floor) loud++;
     }
     const playing = loud >= this.active && peak >= this.floor;
+    const shift = Math.round(lag / this.step);
+    const aligned = system.subarray(
+      this.maxLag - shift,
+      this.maxLag - shift + this.frames,
+    );
+    const referenceAgeMs =
+      this.system.latest === null ? Infinity : endMs - this.system.latest;
+    const micAgeMs =
+      this.mic.latest === null ? Infinity : endMs - this.mic.latest;
+    let residual = 0,
+      expected = 0;
+    const count = Math.min(this.frames, Math.ceil(200 / this.step));
+    const calibrated =
+      this.echoGain !== null &&
+      endMs - this.echoAt <= 4000 &&
+      referenceAgeMs >= -100 &&
+      referenceAgeMs <= 500 &&
+      micAgeMs >= -100 &&
+      micAgeMs <= 200;
+    if (calibrated) {
+      for (let i = mic.length - count; i < mic.length; i++) {
+        const echo = aligned[i] * this.echoGain;
+        residual += Math.max(0, mic[i] - echo) ** 2;
+        expected += echo ** 2;
+      }
+    }
+    const nearEnd =
+      playing &&
+      calibrated &&
+      Math.sqrt(residual / count) >
+        Math.max(this.floor * 1.5, Math.sqrt(expected / count) * 0.45);
+    // Learn the acoustic gain only from correlated playback, not from a new
+    // local voice. Digital system PCM and microphone levels are NOT directly
+    // comparable; their ratio depends on speaker volume, room and distance.
+    if (
+      playing &&
+      score >= this.threshold &&
+      !nearEnd &&
+      micPeak >= this.floor &&
+      referenceAgeMs >= -100 &&
+      referenceAgeMs <= 500 &&
+      micAgeMs >= -100 &&
+      micAgeMs <= 200
+    ) {
+      let dot = 0,
+        square = 0;
+      for (let i = 0; i < mic.length; i++) {
+        dot += mic[i] * aligned[i];
+        square += aligned[i] ** 2;
+      }
+      if (square > 1e-12) {
+        this.echoGain = dot / square;
+        this.echoAt = endMs;
+      }
+    }
     return {
       score,
       lag,
@@ -124,6 +186,9 @@ class BleedDetector {
       mic: micPeak,
       system: peak,
       bleed: playing && micPeak >= this.floor && score >= this.threshold,
+      nearEnd,
+      referenceAgeMs,
+      micAgeMs,
     };
   }
 }
@@ -158,6 +223,7 @@ function micGate(probability, state, outputSpeaking = false) {
   if (probability === undefined || outputSpeaking) return probability;
   if (!state?.playing) return probability;
   if (!state.bleed) return probability;
+  if (state.nearEnd) return probability;
   // A microphone clearly louder than the captured playback has extra voice
   // mixed in, even if a steady loud passage keeps the envelopes correlated.
   if (state.system > 0 && state.mic > state.system * 1.35) return probability;
@@ -174,6 +240,7 @@ function voiceprintSample(state, outputSpeaking = false) {
   // leaving ownerVerdict short/quiet and rejecting the final command.
   return (
     !(state?.bleed && !outputSpeaking) ||
+    state?.nearEnd === true ||
     (state.system > 0 && state.mic > state.system * 1.35)
   );
 }

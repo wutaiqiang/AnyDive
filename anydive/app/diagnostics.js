@@ -286,6 +286,23 @@ const enums = {
     "OperationError",
   ],
   reason: [
+    "render-timeout",
+    "renderer-not-visible",
+    "reference-unavailable",
+    "low-texture",
+    "tracking-lost",
+    "frame-unavailable",
+    "frame-size",
+    "invalid-box",
+    "expired",
+    "source-changed",
+    "task-token-budget",
+    "near-end-probe",
+    "owner-duck",
+    "volume-restored",
+    "volume-changed",
+    "volume-restore-failed",
+    "volume-unavailable",
     "target-preflight",
     "fresh-target-correction",
     "independent-scroll-review",
@@ -717,6 +734,8 @@ function fields(value = {}, event = "") {
         out[key] = value[key];
   }
   if (event === "location-hint") {
+    if (Number.isSafeInteger(value.markerId) && value.markerId >= 0)
+      out.markerId = value.markerId;
     if (require("./visual-hint").validBox(value.markerBox))
       out.markerBox = [...value.markerBox];
     const b = value.displayBounds;
@@ -845,7 +864,13 @@ function fields(value = {}, event = "") {
     if (typeof value[key] === "boolean") out[key] = value[key];
   for (const key of [
     "httpStatus",
+    "tokenSpent",
+    "tokenLimit",
+    "plannerRounds",
+    "volumeBefore",
+    "volumeAfter",
     "durationMs",
+    "queuedAudioMs",
     "queueMs",
     "exitCode",
     "count",
@@ -1046,6 +1071,10 @@ function fields(value = {}, event = "") {
         "frames",
         "system",
         "score",
+        "mic",
+        "lag",
+        "referenceAgeMs",
+        "micAgeMs",
         "peak",
         "segments",
         "translated",
@@ -1053,7 +1082,14 @@ function fields(value = {}, event = "") {
         "dropped",
         "pending",
       ]) || {};
-    for (const key of ["playing", "flowing", "speaking", "bleed", "active"])
+    for (const key of [
+      "playing",
+      "flowing",
+      "speaking",
+      "bleed",
+      "nearEnd",
+      "active",
+    ])
       if (typeof value.media[key] === "boolean") m[key] = value.media[key];
     if (Object.keys(m).length) out.media = m;
   }
@@ -1297,6 +1333,17 @@ function cleanRecords(records) {
   });
 }
 
+// Resident eyes can emit many POSTs per minute. Their snapshots must not
+// rotate away foreground transcripts, questions or planner input/output.
+function backgroundRecord(value = {}) {
+  return (
+    ["screen", "camera"].includes(value.interactionSource) ||
+    value.event === "perception" ||
+    (value.event === "sensor-input" &&
+      ["screen", "camera", "system"].includes(value.channel))
+  );
+}
+
 const maxFrameBytes = 40000;
 const maxFrames = 8;
 const framePattern = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -1358,7 +1405,7 @@ function createDiagnostics({
   platform = process.platform,
   arch = process.arch,
   osVersion = "",
-  maxBytes = 256 * 1024,
+  maxBytes = 512 * 1024,
 }) {
   const enabled = build.channel === "internal";
   const session = randomUUID();
@@ -1367,6 +1414,22 @@ function createDiagnostics({
   // Large request snapshots cannot evict the voice/input/Goal timeline.
   const payloadFile = path.join(directory, "model-payloads.jsonl");
   const payloadFiles = [payloadFile + ".2", payloadFile + ".1", payloadFile];
+  const backgroundBytes = Math.min(maxBytes, 64 * 1024);
+  const backgroundFile = path.join(directory, "perception-events.jsonl");
+  const backgroundPayloadFile = path.join(
+    directory,
+    "perception-payloads.jsonl",
+  );
+  const backgroundFiles = [
+    backgroundFile + ".2",
+    backgroundFile + ".1",
+    backgroundFile,
+  ];
+  const backgroundPayloadFiles = [
+    backgroundPayloadFile + ".2",
+    backgroundPayloadFile + ".1",
+    backgroundPayloadFile,
+  ];
   const frameFile = path.join(directory, "frames.jsonl");
   let frames = [];
   let available = false;
@@ -1408,8 +1471,22 @@ function createDiagnostics({
   function record(event, value) {
     if (!available || !events.has(event)) return;
     try {
-      const target = event === "model-payload" ? payloadFile : file;
-      const rotation = event === "model-payload" ? payloadFiles : files;
+      const background = backgroundRecord({ ...value, event });
+      const target = background
+        ? event === "model-payload"
+          ? backgroundPayloadFile
+          : backgroundFile
+        : event === "model-payload"
+          ? payloadFile
+          : file;
+      const rotation = background
+        ? event === "model-payload"
+          ? backgroundPayloadFiles
+          : backgroundFiles
+        : event === "model-payload"
+          ? payloadFiles
+          : files;
+      const limit = background ? backgroundBytes : maxBytes;
       const line =
         JSON.stringify({
           time: new Date().toISOString(),
@@ -1422,7 +1499,7 @@ function createDiagnostics({
         }) + "\n";
       if (
         fs.existsSync(target) &&
-        fs.statSync(target).size + Buffer.byteLength(line) > maxBytes
+        fs.statSync(target).size + Buffer.byteLength(line) > limit
       ) {
         fs.rmSync(rotation[0], { force: true });
         if (fs.existsSync(rotation[1])) fs.renameSync(rotation[1], rotation[0]);
@@ -1463,10 +1540,20 @@ function createDiagnostics({
     // Re-allowlist at export, including older files. Never include userData or
     // arbitrary adjacent files. Each file is bounded even if edited externally.
     const records = [];
-    for (const name of [...files, ...payloadFiles]) {
+    for (const name of [
+      ...files,
+      ...payloadFiles,
+      ...backgroundFiles,
+      ...backgroundPayloadFiles,
+    ]) {
       if (!fs.existsSync(name)) continue;
       const stat = fs.lstatSync(name);
-      if (!stat.isFile() || stat.size > maxBytes) continue;
+      const limit = [...backgroundFiles, ...backgroundPayloadFiles].includes(
+        name,
+      )
+        ? backgroundBytes
+        : maxBytes;
+      if (!stat.isFile() || stat.size > limit) continue;
       for (const line of fs.readFileSync(name, "utf8").split("\n")) {
         try {
           const r = JSON.parse(line);

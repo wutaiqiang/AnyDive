@@ -25,6 +25,126 @@ function fixture(t, options = {}) {
   });
 }
 const unpack = (d) => JSON.parse(gunzipSync(d.bundle()).toString());
+test("duck evidence and task budgets survive the complete upload sanitization", (t) => {
+  const d = fixture(t);
+  d.record("duck", {
+    state: "started",
+    reason: "near-end-probe",
+    volumeBefore: 70,
+    volumeAfter: 3,
+  });
+  d.record("voice-admission", {
+    media: {
+      nearEnd: true,
+      mic: 84,
+      score: 600,
+      lag: 64,
+      referenceAgeMs: 20,
+      micAgeMs: 10,
+      rawAudio: "PRIVATE",
+    },
+  });
+  d.record("task", {
+    state: "paused",
+    reason: "task-token-budget",
+    tokenSpent: 260000,
+    tokenLimit: 250000,
+    plannerRounds: 18,
+  });
+  const report = JSON.parse(gunzipSync(sanitizeBundle(d.bundle())));
+  assert.equal(report.records[0].reason, "near-end-probe");
+  assert.equal(report.records[0].volumeBefore, 70);
+  assert.equal(report.records[0].volumeAfter, 3);
+  assert.deepEqual(report.records[1].media, {
+    nearEnd: true,
+    mic: 84,
+    score: 600,
+    lag: 64,
+    referenceAgeMs: 20,
+    micAgeMs: 10,
+  });
+  assert.equal(report.records[2].tokenSpent, 260000);
+  assert.equal(report.records[2].tokenLimit, 250000);
+  assert.equal(report.records[2].plannerRounds, 18);
+  assert.doesNotMatch(JSON.stringify(report), /PRIVATE/);
+});
+
+test("continuous eyes cannot evict a foreground transcript or its POST payload", (t) => {
+  const d = fixture(t, { maxBytes: 4096 });
+  const payload = require("../app/model-payload").sanitizePayload;
+  d.record("voice-transcript", {
+    interactionSource: "voice",
+    text: "点开他",
+    interactionId: 7,
+  });
+  d.record("model-payload", {
+    interactionSource: "voice",
+    traceId: 8,
+    state: "request",
+    requestBody: payload(
+      { messages: [{ role: "user", content: "点开他" }] },
+      "request",
+    ),
+  });
+  for (let i = 0; i < 100; i++) {
+    d.record("perception", {
+      interactionSource: "screen",
+      summary: "屏幕摘要".repeat(60),
+    });
+    d.record("model-payload", {
+      interactionSource: "screen",
+      traceId: 100 + i,
+      state: "request",
+      requestBody: payload(
+        { messages: [{ role: "user", content: "屏幕上下文".repeat(60) }] },
+        "request",
+      ),
+    });
+  }
+  const rows = JSON.parse(gunzipSync(sanitizeBundle(d.bundle()))).records;
+  assert(rows.some((r) => r.text === "点开他"));
+  assert(rows.some((r) => r.traceId === 8));
+  assert(fs.existsSync(path.join(d.directory, "perception-payloads.jsonl.2")));
+  assert(fs.existsSync(path.join(d.directory, "perception-events.jsonl.2")));
+  assert(
+    fs
+      .readdirSync(d.directory)
+      .every((n) => fs.statSync(path.join(d.directory, n)).size <= 4096),
+  );
+});
+
+test("camera marker dispatch, renderer visibility and failure remain distinct through upload", (t) => {
+  const d = fixture(t);
+  for (const [state, reason] of [
+    ["dispatched"],
+    ["shown"],
+    ["hidden", "tracking-lost"],
+    ["failed", "render-timeout"],
+  ])
+    d.record("location-hint", {
+      state,
+      reason,
+      markerId: 12,
+      surface: "call",
+      pixels: "PRIVATE",
+    });
+  d.record("voice-segment", {
+    state: "retry",
+    reason: "audio-backlog",
+    queuedAudioMs: 5020,
+    completedCount: 3,
+    speechPhase: "awaiting-final",
+  });
+  const rows = JSON.parse(gunzipSync(sanitizeBundle(d.bundle()))).records;
+  assert.deepEqual(
+    rows.slice(0, 4).map((r) => r.state),
+    ["dispatched", "shown", "hidden", "failed"],
+  );
+  assert(rows.slice(0, 4).every((r) => r.markerId === 12));
+  assert.equal(rows[3].reason, "render-timeout");
+  assert.equal(rows[4].queuedAudioMs, 5020);
+  assert.doesNotMatch(JSON.stringify(rows), /PRIVATE/);
+});
 test("independent navigation feedback survives the diagnostic event allowlist", (t) => {
   const d = fixture(t);
   d.record("navigation-feedback", {

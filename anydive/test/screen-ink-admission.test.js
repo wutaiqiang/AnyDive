@@ -53,6 +53,66 @@ const route = {
 const drawing = { action: "art", kind: "letters", text: "字幕测试" };
 const response = (content) =>
   Response.json({ choices: [{ message: { role: "assistant", content } }] });
+
+test("drawing planner and admission share spoken-repair semantics without deleting raw evidence", async () => {
+  const text = "在圣诞树上面写一个，在圣诞树下面写一个 Merry Christmas";
+  const proposed = {
+    action: "art",
+    kind: "letters",
+    text: "Merry Christmas",
+    position: "below-object",
+    anchor: "6:0",
+  };
+  const state = {
+    revision: 11,
+    pieces: [{ id: "6:0", kind: "tree", complete: true }],
+  };
+  const instructions = require("../app/screen-ink-tool").correctionInstructions;
+  const ink = require("../app/screen-ink-tool");
+  assert(ink.instructions.includes(instructions));
+  assert(ink.plannerInstructions.includes(instructions));
+  assert(ink.plannerInstructions.length < ink.instructions.length / 2);
+  assert.match(ink.plannerInstructions, /visual_hint/);
+  assert.match(instructions, /self-correction/);
+  assert.match(instructions, /Preserve two separately completed requests/);
+  const accepted = await requested(route, text, proposed, state, {
+    request: async (_, options) => {
+      const body = JSON.parse(options.body);
+      assert(body.messages[0].content.includes(instructions));
+      const input = JSON.parse(body.messages[1].content);
+      assert.equal(
+        input.latestRequest,
+        text,
+        "no keyword rewrite invents an intent",
+      );
+      assert.equal(input.proposed[0].position, "below-object");
+      assert.equal(input.existing.pieces[0].id, "6:0");
+      return response('{"requested":true}');
+    },
+  });
+  assert.equal(accepted, true);
+});
+
+test("legacy tree-relative position with an explicit live id normalizes without guessing an anchor", () => {
+  const { intent } = require("../app/screen-ink-tool");
+  for (const where of ["above", "below"]) {
+    const value = intent({
+      requests: [
+        {
+          action: "art",
+          kind: "letters",
+          text: "Hello",
+          position: where + "-tree",
+          anchor: "6:0",
+          strokes: [],
+        },
+      ],
+    });
+    assert.equal(value.position, where + "-object");
+    assert.equal(value.anchor, "6:0");
+    assert.equal(value.text, "Hello");
+  }
+});
 test("a short correction answer keeps question/options after the old lettering has expired", async () => {
   let user;
   const yes = await requested(

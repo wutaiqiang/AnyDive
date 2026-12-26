@@ -4,10 +4,48 @@ const { setImmediate: tick } = require("node:timers/promises");
 const { VisualPerception } = require("../app/harness/visual-perception");
 const { HarnessBus } = require("../app/harness/bus");
 const { parse } = require("../app/perception-model");
+const fs = require("node:fs");
+const vm = require("node:vm");
 const scene = (summary = "page with cards") => ({
   summary,
   facts: ["requested card is visible"],
   uncertainty: "",
+});
+
+test("resident eye receives frame-bound cursor coordinates, not a later global pointer", () => {
+  const source = fs.readFileSync(require.resolve("../app/main"), "utf8");
+  const start = source.indexOf("function offerScreenPerception(");
+  const end = source.indexOf("const captureBroker =", start);
+  assert(start > 0 && end > start);
+  const samples = [];
+  const ctx = {
+    perceptionScreenSequence: 0,
+    performance: { now: () => 100 },
+    activeAppName: () => "browser",
+    perception: { offer: (...args) => samples.push(args) },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(source.slice(start, end), ctx);
+  vm.runInContext(
+    'offerScreenPerception("frame-a", {frameTime: 80, displayId: 2, displayBounds: {x: -1440, y: 0, width: 1440, height: 900}, coordinate_system: "normalized_1000", cursor: [480, 690]})',
+    ctx,
+  );
+  vm.runInContext(
+    'offerScreenPerception("frame-b", {frameTime: 90, displayId: 2, coordinate_system: "normalized_1000", cursor: null})',
+    ctx,
+  );
+  assert.deepEqual(Array.from(samples[0][1].meta.cursor), [480, 690]);
+  assert.equal(samples[0][1].at, 80);
+  assert.equal(samples[0][1].meta.coordinate_system, "normalized_1000");
+  assert.equal(
+    samples[1][1].meta.cursor,
+    null,
+    "pointer on a different display is absent, never borrowed",
+  );
+  assert.match(
+    require("../app/perception-model").instructions,
+    /not proof of a click/,
+  );
 });
 function setup(t, options = {}) {
   let now = 100;
@@ -57,6 +95,36 @@ function setup(t, options = {}) {
     }),
   };
 }
+
+test("resident camera pacing is independent of desktop, and cursor movement invalidates a pixel-identical observation", async (t) => {
+  const f = setup(t, { sourceIntervalMs: { camera: 1500 } });
+  const sample = (sequence, cursor) => ({
+    url: "same-pixels",
+    at: 100 + sequence,
+    sequence,
+    meta: { cursor },
+  });
+  f.advance(10);
+  f.perception.offer("screen", sample(1, [100, 100]));
+  f.perception.offer("camera", sample(1, null));
+  await tick();
+  assert.equal(f.requests.length, 2);
+  f.advance(10);
+  f.perception.offer("screen", sample(2, [100, 100]));
+  await tick();
+  assert.equal(f.requests.length, 2, "same cursor/frame is deduplicated");
+  f.perception.offer("screen", sample(3, [400, 400]));
+  f.perception.offer("camera", { ...sample(2, null), url: "new-camera" });
+  await tick();
+  assert.equal(
+    f.requests.length,
+    3,
+    "camera background waits; the desktop does not",
+  );
+  assert.deepEqual(f.requests.at(-1).frame.meta.cursor, [400, 400]);
+  assert.equal(f.perception.lane("camera").pending.sequence, 2);
+  assert(f.perception.lane("camera").timer);
+});
 
 test("screen and camera progress independently; frame ingress and planner reads never await a slow lane", async (t) => {
   const blocked = Promise.withResolvers();

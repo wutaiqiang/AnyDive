@@ -22,7 +22,8 @@ function classifyMic({
   const bleed = !!media?.bleed;
   const mic = Number(media?.mic) || 0;
   const system = Number(media?.system) || 0;
-  const micLouder = system > 0 && mic > system * 1.25;
+  const micLouder =
+    media?.nearEnd === true || (system > 0 && mic > system * 1.25);
   const strongOwner = !!(
     owner?.known &&
     owner.owner &&

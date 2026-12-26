@@ -59,6 +59,7 @@ contextBridge.exposeInMainWorld("anydive", {
         "warm",
         "cameraPipFrame",
         "cameraPipAck",
+        "locationHintReceipt",
         "inkRendered",
         "inkFinished",
         "gameFrame",

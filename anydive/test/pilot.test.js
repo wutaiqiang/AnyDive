@@ -1509,10 +1509,22 @@ test("Windows checks the token budget before input or a follow-up request", asyn
     chatCall("press enter", { total_tokens: 4 }),
   );
   f.pilot.settings.tokens = 10;
+  const budgetEvents = [];
+  f.pilot.env.diagnose = (event, value) =>
+    budgetEvents.push({ event, ...value });
   await f.pilot.ask("test");
   assert.deepEqual(f.ctx.events, [["key", "tab"]]);
   assert.equal(f.requests.length, 2);
   assert.deepEqual(f.errors, ["Task token budget reached."]);
+  assert(
+    budgetEvents.some(
+      (row) =>
+        row.reason === "task-token-budget" &&
+        row.tokenSpent === 10 &&
+        row.tokenLimit === 10 &&
+        row.plannerRounds === 2,
+    ),
+  );
 });
 test("Windows chat executes only the current screen's commands and replans from fresh pixels", async () => {
   for (const [at, tail] of [

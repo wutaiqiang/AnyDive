@@ -32,6 +32,8 @@ class NativeDictation {
     };
   }
   reset() {
+    clearImmediate(this.pumpTimer);
+    this.pumpTimer = null;
     clearTimeout(this.mergeTimer);
     clearTimeout(this.specTimer);
     for (const part of this.parts || []) clearTimeout(part.timer);
@@ -90,6 +92,10 @@ class NativeDictation {
       count: this.parts.length,
       completedCount: this.parts.filter((p) => p.done).length,
       hasCaption: this.parts.some((p) => !!p.text),
+      queuedAudioMs: this.parts.reduce(
+        (n, p) => n + (p.pcm?.length || 0) * 20,
+        0,
+      ),
     };
   }
   invalidate(clearCaption = true) {
@@ -114,12 +120,38 @@ class NativeDictation {
     this.close();
     this.cb.error(this.tr(message), { ...cause, ...snapshot });
   }
+  recover(message, reason) {
+    if (this.closed) return;
+    const now = performance.now();
+    this.recoveries = (this.recoveries || []).filter((at) => now - at < 30000);
+    if (this.recoveries.length >= 2) return this.fail(message, { reason });
+    this.recoveries.push(now);
+    const snapshot = {
+      ...this.snapshot(),
+      interactionTrace: this.group?.interactionTrace,
+    };
+    this.cb.abortSpeculate?.();
+    // Drop this entire uncommitted utterance, not just its oldest words. A
+    // truncated command must never acquire authority. Keep the microphone and
+    // warm recognizer alive; late results carry retired part ids.
+    try {
+      this.invalidate(false);
+    } catch {
+      return this.fail(message, { reason });
+    }
+    this.cb.recovered?.({ reason, ...snapshot });
+  }
   audio(data, { voiceprint = true } = {}) {
     if (this.closed) return;
-    if (data?.byteLength !== 960 || this.depth >= 25)
+    if (data?.byteLength !== 960)
       return this.fail("Audio processing fell behind. Microphone stopped.", {
         reason: "audio-backlog",
       });
+    if (this.depth >= 25)
+      return this.recover(
+        "Audio processing fell behind. Microphone stopped.",
+        "audio-backlog",
+      );
     const chunk = Buffer.from(data);
     const queuedAt = performance.now();
     const generation = this.generation;
@@ -234,8 +266,21 @@ class NativeDictation {
   }
   pump() {
     if (this.closed) return;
+    // A slow/finalizing native recognizer must not accumulate seconds of old
+    // audio behind it, or drain hundreds of synchronous bridge calls in one
+    // event-loop turn while camera/ASR timers are waiting.
+    if (this.parts.reduce((n, p) => n + p.pcm.length, 0) > 250)
+      return this.recover(
+        "Audio processing fell behind. Microphone stopped.",
+        "audio-backlog",
+      );
     const part = this.parts.find((p) => !p.done);
-    if (!part) return this.flush();
+    if (!part) {
+      clearImmediate(this.pumpTimer);
+      this.pumpTimer = null;
+      return this.flush();
+    }
+    if (this.pumpTimer) return;
     if (!part.started) {
       // Optional recognition hints, never a command or an action authority.
       // Older native adapters may not support them; audio must still start.
@@ -246,30 +291,42 @@ class NativeDictation {
       part.started = true;
       part.timer = setTimeout(
         () =>
-          this.fail(
+          this.recover(
             this.speech.timeoutMessage ||
               "Apple speech recognition timed out. Please restart voice input.",
-            { reason: "recognition-timeout" },
+            "recognition-timeout",
           ),
         55000,
       );
     }
     let sent = 0;
+    const started = performance.now();
     for (const chunk of part.pcm) {
       if (this.speech.audio(part.id, chunk) === false) break;
       sent++;
+      if (sent >= 12 || performance.now() - started >= 4) break;
     }
     part.pcm.splice(0, sent);
+    if (part.pcm.length && sent) {
+      this.pumpTimer = setImmediate(() => {
+        this.pumpTimer = null;
+        try {
+          this.pump();
+        } catch (error) {
+          this.fail(error.message);
+        }
+      });
+    }
     if (part.ended && !part.sentEnd && !part.pcm.length) {
       part.sentEnd = true;
       this.speech.end(part.id);
       clearTimeout(part.timer);
       part.timer = setTimeout(
         () =>
-          this.fail(
+          this.recover(
             this.speech.timeoutMessage ||
               "Apple speech recognition timed out. Please restart voice input.",
-            { reason: "recognition-timeout" },
+            "recognition-timeout",
           ),
         this.speech.finalTimeout || 8000,
       );
@@ -359,6 +416,7 @@ class NativeDictation {
       return this.fail(event.message, {
         reason: "recognition-failed",
         details: event.details,
+        ...this.snapshot(),
       });
     if (
       !["partial", "final"].includes(event.type) ||
@@ -380,6 +438,7 @@ class NativeDictation {
       // Preserve a text-free receipt even if continuous playback starts the
       // next segment before the whole utterance can settle.
       this.cb.segment?.({
+        ...this.snapshot(),
         state: part.text ? "completed" : "skipped",
         ...(part.text ? {} : { reason: "no-transcript" }),
         hasCaption: !!part.text,
