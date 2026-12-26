@@ -7,7 +7,9 @@ const { BarBounds } = require("../app/bar-bounds");
 
 test("1.5x orb and compact input share native hit regions; corners and gap remain click-through", () => {
   assert.equal(geometry.diameter, 40 * 1.5);
-  for (const width of [248, 180]) {
+  assert.equal(geometry.width, 208);
+  assert.equal(geometry.width - 2 * geometry.inset, 184);
+  for (const width of [geometry.width, 180]) {
     assert(contains(width / 2, 42, width));
     assert(contains(width / 2 + 29, 42, width));
     assert(!contains(width / 2 + 31, 42, width));

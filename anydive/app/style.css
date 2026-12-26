@@ -2124,20 +2124,20 @@ html.immersive main > :not(#immersiveOrb):not(#orbCommand) {
   margin: 0 auto;
   border-radius: 50%;
   color: var(--ink);
-  background: light-dark(#f5f8fff2, #17243bf2);
-  backdrop-filter: blur(10px);
-  border: 1px solid #99baff;
+  /* Keep the generous drag target, without an idle disc around the logo.
+     Task activity still owns the animated rim below. */
+  background: transparent;
+  border: 0;
   -webkit-app-region: no-drag;
   padding: 4px;
   display: grid;
   place-items: center;
   cursor: grab;
-  box-shadow:
-    0 0 6px #477aff88,
-    0 2px 4px #08163155;
+  box-shadow: none;
 }
 #immersiveOrb img {
   display: block;
+  margin: 0;
   pointer-events: none;
   user-select: none;
   border-radius: 8px;
@@ -2194,7 +2194,7 @@ html.immersive #immersiveOrb[data-working="true"]::after {
   }
 }
 #immersiveOrb:focus-visible {
-  outline: 2px solid #ffffff;
+  outline: 2px solid var(--blue);
   outline-offset: 2px;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -2284,6 +2284,70 @@ html:not(.mac) #windowHandle {
 }
 #caseRecordingPanel[hidden] {
   display: none;
+}
+#caseRecordProfile {
+  appearance: none;
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 28px 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background-color: light-dark(#ffffff24, #ffffff08);
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position:
+    right 14px center,
+    right 10px center;
+  background-size: 4px 4px;
+  background-repeat: no-repeat;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+#caseRecordProfile:hover:not(:disabled) {
+  background-color: var(--line);
+}
+#caseRecordProfile:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+#caseRecordProfile:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+/* Retain the native select's keyboard and disabled semantics. Newer Electron
+   can also style the open picker; older engines keep a readable native menu. */
+#caseRecordProfile option {
+  background-color: var(--surface);
+  color: var(--ink);
+}
+@supports (appearance: base-select) {
+  #caseRecordProfile,
+  #caseRecordProfile::picker(select) {
+    appearance: base-select;
+  }
+  #caseRecordProfile::picker-icon {
+    display: none;
+  }
+  #caseRecordProfile::picker(select) {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 4px;
+    background: light-dark(#fafcffd9, #171c27d9);
+    backdrop-filter: blur(12px);
+    color: var(--ink);
+    box-shadow: 0 4px 12px #111f3924;
+  }
+  #caseRecordProfile option {
+    border-radius: 8px;
+    padding: 7px 10px;
+    background: transparent;
+  }
+  #caseRecordProfile option:is(:checked, :hover, :focus) {
+    background: var(--line);
+  }
 }
 #caseRecord {
   color: #ef4444;

@@ -1,4 +1,5 @@
 const test = require("node:test");
+const { geometry: orb } = require("../app/orb-composer");
 const assert = require("node:assert/strict");
 const { compact, BarBounds } = require("../app/bar-bounds");
 
@@ -53,7 +54,7 @@ test("measured content and the user width widen the compact bar", () => {
   });
   assert.equal(preferred.width, 620);
   assert.equal(bar.place(area, preferred, 600, true).width, 480);
-  assert.equal(bar.place(area, preferred, 64, false, "orb").width, 248);
+  assert.equal(bar.place(area, preferred, 64, false, "orb").width, orb.width);
   assert.equal(
     bar.place(area, preferred, 0, false, "mac", 478, {
       min: 0,

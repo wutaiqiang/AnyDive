@@ -1,4 +1,5 @@
 const test = require("node:test");
+const { geometry: orb } = require("../app/orb-composer");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
@@ -37,7 +38,7 @@ function fixture({ focused = true, destroyed = false } = {}) {
     layout: {
       place: (_area, current, height, _settings, mode) => ({
         ...current,
-        width: mode === "orb" ? 248 : 480,
+        width: mode === "orb" ? orb.width : 480,
         height,
       }),
     },
@@ -53,7 +54,7 @@ test("manual collapse releases only AnyDive's focus, never a stale external app"
   const f = fixture();
   assert.equal(f.presentation.setImmersive(true), true);
   assert.deepEqual(f.calls, ["collapsed", "blur"]);
-  assert.equal(f.window.getBounds().width, 248);
+  assert.equal(f.window.getBounds().width, orb.width);
   assert.equal(f.ctx.previous, 12345);
   assert.equal(f.presentation.setImmersive(true), false);
   assert.deepEqual(f.calls, ["collapsed", "blur"]);

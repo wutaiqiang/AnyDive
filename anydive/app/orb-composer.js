@@ -6,7 +6,7 @@
   // Native footprint and CSS share these values; only the circle and field
   // consume clicks. The space between/beside them remains click-through.
   const geometry = Object.freeze({
-    width: 248,
+    width: 208,
     height: 124,
     inset: 12,
     diameter: 60,
