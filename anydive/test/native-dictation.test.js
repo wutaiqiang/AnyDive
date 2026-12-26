@@ -112,6 +112,30 @@ test("native partial captions replace revisions; only the final sentence submits
   assert.equal(f.begins.length, 2);
 });
 
+test("empty finalized segments have a separate receipt and never submit microphone commands", async (t) => {
+  const f = fixture(t);
+  const empty = [],
+    statuses = [];
+  f.adapter.cb.empty = (metrics) => empty.push(metrics);
+  f.adapter.cb.status = (text) => statuses.push(text);
+  await f.feed(4, 0.9);
+  await f.feed(18, 0);
+  const id = f.adapter.parts[0].id;
+  f.emit("final", "", id);
+  f.emit("final", "late text", id);
+  assert.equal(empty.length, 1);
+  assert.equal(empty[0].segments, 1);
+  assert(empty[0].totalMs >= 0);
+  assert.equal(statuses.length, 1);
+  assert.equal(f.finals.length, 0);
+  assert.equal(f.adapter.pending, false);
+  await f.feed(4, 0.9);
+  await f.feed(18, 0);
+  f.emit("final", "新指令");
+  assert.equal(empty.length, 1);
+  assert.equal(f.finals.length, 1);
+});
+
 test("snapshot phases distinguish continued speech, final wait and answer settling without transcript", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const f = fixture(t);

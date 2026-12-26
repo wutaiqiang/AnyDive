@@ -68,6 +68,7 @@ class AudioCaptions {
     this.lastVoice = -Infinity;
     this.lastHeardAt = -Infinity;
     this.lastCaptionAt = -Infinity;
+    this.lastEmptyReportAt = -Infinity;
     this.translationVersion = 0;
     this.translationAbort = null;
     this.translationChain = Promise.resolve();
@@ -78,6 +79,8 @@ class AudioCaptions {
       skipped: 0,
       failed: 0,
       dropped: 0,
+      emptyCount: 0,
+      emptySegments: 0,
     };
   }
   get startingUp() {
@@ -169,10 +172,9 @@ class AudioCaptions {
           probability >= 0.55
         ) {
           this.lastVoice = this.clock();
-          // Speech is in progress even before a segment finalizes. Keeping
-          // this current lets the microphone path know playback is active
-          // during a long video sentence instead of only after its pause.
-          this.lastHeardAt = this.clock();
+          // Keep acoustic activity current before a segment finalizes, but
+          // do not treat VAD as recognized words. `speaking` describes sound;
+          // `flowing` describes fresh transcript progress.
         }
         return probability;
       },
@@ -199,12 +201,50 @@ class AudioCaptions {
       vad,
       {
         speechThreshold: () => 0.6,
-        begin: () => {},
+        begin: ({ first }) => {
+          if (!first) return;
+          this.lastEmptyReportAt = -Infinity;
+          this.reportTranscript({ partial: true, chars: 0, state: "started" });
+        },
         caption: (text) => {
-          this.onTranscript?.({ partial: true, chars: text.length });
+          const previous = this.partialText;
           this.partialText = text;
-          this.partialAt = this.clock();
-          if (text && text.trim().length >= 2) this.lastHeardAt = this.clock();
+          if (!text) {
+            this.partialAt = -Infinity;
+            this.stats.emptyCount++;
+            // Native recognizers may repeat blank partials many times. Keep
+            // bounded evidence without calling those callbacks "streaming".
+            const now = this.clock();
+            if (now - this.lastEmptyReportAt >= 2000) {
+              this.lastEmptyReportAt = now;
+              this.reportTranscript({
+                partial: true,
+                chars: 0,
+                state: "waiting",
+                reason: "no-transcript",
+              });
+            }
+            return;
+          }
+          if (text === previous) return;
+          this.partialAt = this.lastHeardAt = this.clock();
+          this.reportTranscript({
+            partial: true,
+            chars: text.length,
+            state: "streaming",
+          });
+        },
+        empty: (metrics) => {
+          this.partialText = "";
+          this.partialAt = -Infinity;
+          this.stats.emptySegments++;
+          this.reportTranscript({
+            partial: false,
+            chars: 0,
+            state: "skipped",
+            reason: "no-transcript",
+            durationMs: Math.round(metrics.totalMs),
+          });
         },
         final: (text) => {
           this.partialText = "";
@@ -252,6 +292,7 @@ class AudioCaptions {
     this.lastVoice = -Infinity;
     this.lastHeardAt = -Infinity;
     this.lastCaptionAt = -Infinity;
+    this.lastEmptyReportAt = -Infinity;
     this.translationVersion++;
     this.translationAbort?.abort();
     this.translationAbort = null;
@@ -290,6 +331,15 @@ class AudioCaptions {
       this.recent.shift();
     if (this.recent.length > 12) this.recent.shift();
   }
+  reportTranscript(value) {
+    this.onTranscript?.({
+      ...this.dictation?.snapshot(),
+      sampleRate: 24000,
+      emptyCount: this.stats.emptyCount,
+      emptySegments: this.stats.emptySegments,
+      ...value,
+    });
+  }
   finalize(text, signal) {
     const origin = trace.current();
     return trace.run(
@@ -301,7 +351,11 @@ class AudioCaptions {
     const said = String(text || "").trim();
     if (!said || signal.aborted) return;
     this.stats.segments++;
-    this.onTranscript?.({ partial: false, chars: said.length });
+    this.reportTranscript({
+      partial: false,
+      chars: said.length,
+      state: "completed",
+    });
     this.lastHeardAt = this.clock();
     this.remember(said);
     const translator = this.translate;

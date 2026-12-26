@@ -286,6 +286,14 @@ const enums = {
     "owner-only",
     "voiceprint",
     "identity-pending",
+    "owner",
+    "pass",
+    "pass-through",
+    "owner-over-media",
+    "echo",
+    "bleed",
+    "enrollment",
+    "no-transcript",
     "confirmed",
     "controller-overlap",
     "command-complete",
@@ -762,6 +770,8 @@ function fields(value = {}, event = "") {
     "translateFailed",
     "schedulerYields",
     "captionChars",
+    "emptyCount",
+    "emptySegments",
     "webChars",
     "frame",
     "completed",
@@ -1041,8 +1051,25 @@ function fields(value = {}, event = "") {
       out.actionEnabled = value.actionEnabled;
   }
   if (event === "voiceprint" || event === "voice-admission") {
-    if (typeof value.owner === "boolean") out.owner = value.owner;
+    if (value.known !== false && typeof value.owner === "boolean")
+      out.owner = value.owner;
     if (typeof value.known === "boolean") out.known = value.known;
+    if (
+      [
+        "idle",
+        "short",
+        "quiet",
+        "unenrolled",
+        "unavailable",
+        "failed",
+        "stale",
+        "budget",
+        "matched",
+        "mismatch",
+        "guest",
+      ].includes(value.identityReason)
+    )
+      out.identityReason = value.identityReason;
     if (Number.isFinite(value.score))
       out.score =
         Math.round(Math.min(1, Math.max(0, value.score)) * 1000) / 1000;

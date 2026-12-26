@@ -98,6 +98,8 @@ function fixture(options = {}) {
         this.closed = true;
       },
       begin() {},
+      audio: () => true,
+      end() {},
       cancel() {},
     };
     speech.push(result);
@@ -137,6 +139,32 @@ test("explicit local ASR also applies to the independent system-audio recognizer
   await tick();
   assert.equal(f.speech.length, 1);
   assert.equal(f.speech[0].kind, "sherpa");
+  f.ctx.stopSystemAudio();
+});
+
+test("production system-ASR diagnostics do not promote empty callbacks to streaming", async (t) => {
+  const f = fixture();
+  t.after(() => f.ctx.stopSystemAudio());
+  f.ctx.ensureSystemAudio();
+  await tick();
+  const d = f.ctx.audioCaptions.dictation;
+  d.process(Buffer.alloc(960), 0.9);
+  d.process(Buffer.alloc(960), 0.9);
+  const id = d.parts[0].id;
+  for (let i = 0; i < 59; i++)
+    f.speech[0].onEvent({ type: "partial", id, text: "" });
+  const waiting = f.events.filter((row) => row.state === "waiting");
+  assert.equal(waiting.length, 1);
+  assert.equal(waiting[0].reason, "no-transcript");
+  assert.equal(waiting[0].captionChars, 0);
+  assert.equal(waiting[0].audioFrames, 2);
+  assert.equal(waiting[0].sampleRate, 24000);
+  assert.equal(f.events.filter((row) => row.state === "streaming").length, 0);
+  f.speech[0].onEvent({ type: "partial", id, text: "private media" });
+  assert.equal(f.events.at(-1).state, "streaming");
+  assert.equal(f.events.at(-1).captionChars, 13);
+  assert.equal(f.events.at(-1).emptyCount, 59);
+  assert.doesNotMatch(JSON.stringify(f.events), /private media/);
   f.ctx.stopSystemAudio();
 });
 

@@ -72,7 +72,14 @@ function goal(token) {
 }
 function callbacks(callbacks, fallback = () => undefined) {
   const wrapped = { ...callbacks };
-  for (const name of ["begin", "caption", "speculate", "final", "issue"]) {
+  for (const name of [
+    "begin",
+    "caption",
+    "speculate",
+    "final",
+    "empty",
+    "issue",
+  ]) {
     if (typeof callbacks[name] !== "function") continue;
     wrapped[name] = (...args) => {
       const metrics = args.find(

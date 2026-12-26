@@ -773,6 +773,66 @@ test("system audio native stage/code and recognition progress survive sanitizati
   assert.doesNotMatch(JSON.stringify(report), /private/);
 });
 
+test("blank system receipts retain bounded lifecycle counters through export, never passive content", (t) => {
+  const d = fixture(t);
+  d.record("system-audio", {
+    stage: "recognizer",
+    source: "system-audio",
+    state: "skipped",
+    reason: "no-transcript",
+    captionChars: 0,
+    sampleRate: 24000,
+    audioFrames: 700,
+    vadFrames: 437,
+    emptyCount: 59,
+    emptySegments: 1,
+    speechPhase: "idle",
+    durationMs: 12000,
+    text: "private media",
+    pcm: [1, 2, 3],
+  });
+  const report = JSON.parse(gunzipSync(sanitizeBundle(d.bundle())));
+  const row = report.records[0];
+  assert.equal(row.reason, "no-transcript");
+  assert.equal(row.emptyCount, 59);
+  assert.equal(row.emptySegments, 1);
+  assert.equal(row.sampleRate, 24000);
+  assert.equal(row.audioFrames, 700);
+  assert.equal(row.vadFrames, 437);
+  assert.equal(row.speechPhase, "idle");
+  assert.doesNotMatch(JSON.stringify(report), /private|pcm/);
+});
+
+test("unknown identity cannot be logged as an owner; gate reason and identity reason stay separate", (t) => {
+  const d = fixture(t);
+  d.record("voice-admission", {
+    known: false,
+    owner: true,
+    reason: "identity-pending",
+    identityReason: "budget",
+    embedding: [1, 2],
+    name: "PRIVATE NAME",
+  });
+  d.record("voice-admission", {
+    known: true,
+    owner: true,
+    reason: "owner-over-media",
+    identityReason: "matched",
+    media: { speaking: true, flowing: false },
+  });
+  d.record("voice-admission", { identityReason: "PRIVATE TOKEN" });
+  const report = JSON.parse(gunzipSync(sanitizeBundle(d.bundle())));
+  assert.equal(report.records[0].owner, undefined);
+  assert.equal(report.records[0].known, false);
+  assert.equal(report.records[0].reason, "identity-pending");
+  assert.equal(report.records[0].identityReason, "budget");
+  assert.equal(report.records[1].reason, "owner-over-media");
+  assert.equal(report.records[1].identityReason, "matched");
+  assert.equal(report.records[1].owner, true);
+  assert.equal(report.records[1].media.flowing, false);
+  assert.doesNotMatch(JSON.stringify(report), /PRIVATE|embedding/);
+});
+
 test("local speech and recording lifecycle retain safe causes, never private paths", (t) => {
   const d = fixture(t);
   d.record("local-speech", {

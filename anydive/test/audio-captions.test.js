@@ -132,14 +132,15 @@ test("recognized media speech marks the audio path as flowing until it goes quie
   f.audio.stop();
   assert.equal(f.audio.flowing, false);
 });
-test("partial captions and VAD speech keep playback marked as flowing", async () => {
+test("VAD marks acoustic activity, but only new transcript text marks recognition progress", async () => {
   let now = 1000;
   const f = fixture({ translate: null, clock: () => now });
   await f.audio.start();
   f.setProbability(0.9);
   f.audio.push(new Int16Array(480 * 6));
   await f.audio.dictation.serial;
-  assert.equal(f.audio.flowing, true);
+  assert.equal(f.audio.speaking, true);
+  assert.equal(f.audio.flowing, false);
   f.speech.onEvent({
     type: "partial",
     id: f.audio.dictation.parts.at(-1)?.id,
@@ -147,7 +148,76 @@ test("partial captions and VAD speech keep playback marked as flowing", async ()
   });
   assert.equal(f.audio.flowing, true);
   now += 4001;
+  // A repeated recognizer snapshot is not new evidence and cannot indefinitely
+  // extend either the progress or the echo-text lease.
+  f.speech.onEvent({
+    type: "partial",
+    id: f.audio.dictation.parts.at(-1)?.id,
+    text: "今天我们来聊聊",
+  });
   assert.equal(f.audio.flowing, false);
+  assert.equal(f.audio.echo("今天我们来聊聊"), false);
+  assert.equal(screenCaptionActive(null, f.audio), true);
+  f.audio.stop();
+});
+
+test("blank system callbacks are bounded waiting evidence, then one empty receipt, never streaming or translation", async () => {
+  const events = [],
+    origins = [];
+  const trace = require("../app/interaction-trace");
+  let now = 1000;
+  const f = fixture({
+    clock: () => now,
+    onTranscript: (value) => {
+      events.push(value);
+      origins.push(trace.current());
+    },
+  });
+  await f.audio.start();
+  f.setProbability(0.9);
+  f.audio.push(new Int16Array(480 * 6));
+  await f.audio.dictation.serial;
+  const id = f.audio.dictation.parts.at(-1).id;
+  for (let i = 0; i < 59; i++)
+    f.speech.onEvent({ type: "partial", id, text: "" });
+  assert.deepEqual(
+    events.map((row) => row.state),
+    ["started", "waiting"],
+  );
+  assert.equal(f.audio.flowing, false);
+  assert.equal(f.audio.speaking, true);
+  assert.equal(f.audio.snapshot().emptyCount, 59);
+  now += 2000;
+  f.speech.onEvent({ type: "partial", id, text: " " });
+  assert.equal(events.at(-1).emptyCount, 60);
+  assert.equal(events.at(-1).sampleRate, 24000);
+  assert(events.at(-1).audioFrames > 0);
+  assert(events.at(-1).vadFrames > 0);
+  f.setProbability(0);
+  f.audio.push(new Int16Array(480 * 6));
+  await f.audio.dictation.serial;
+  f.speech.onEvent({ type: "final", id, text: "" });
+  assert.equal(events.at(-1).state, "skipped");
+  assert.equal(events.at(-1).reason, "no-transcript");
+  assert.equal(events.at(-1).emptySegments, 1);
+  assert.equal(events.at(-1).chars, 0);
+  assert(events.at(-1).durationMs >= 0);
+  assert(origins.every((row) => row.interactionSource === "system"));
+  assert.equal(new Set(origins.map((row) => row.interactionId)).size, 1);
+  assert.equal(f.captions.length, 0);
+  assert.equal(f.audio.snapshot().segments, 0);
+  assert(!events.some((row) => ["streaming", "completed"].includes(row.state)));
+  const count = events.length;
+  f.speech.onEvent({ type: "final", id, text: "" });
+  f.audio.stop();
+  f.speech.onEvent({ type: "partial", id, text: "late private audio" });
+  assert.equal(events.length, count);
+  await f.audio.start();
+  await speak(f, "正常新句子");
+  assert.equal(events.at(-1).state, "completed");
+  assert.equal(events.at(-1).chars, 5);
+  assert.equal(f.captions.length, 1);
+  assert.doesNotMatch(JSON.stringify(events), /private|正常新句子/);
   f.audio.stop();
 });
 

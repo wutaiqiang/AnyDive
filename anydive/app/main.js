@@ -3674,12 +3674,13 @@ function ensureSystemSpeech() {
     onCaption: (value) => captionEmit(value),
     // Metadata only: passive media content never enters the owner command
     // callback, persisted transcripts, or an unsolicited model request.
-    onTranscript: ({ partial, chars }) => {
+    onTranscript: ({ partial, chars, ...progress }) => {
       diagnose("system-audio", {
         stage: "recognizer",
         source: "system-audio",
         state: partial ? "streaming" : "completed",
         captionChars: chars,
+        ...progress,
       });
     },
     onTranslateError: (error) => captionError(error),
@@ -8583,10 +8584,13 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           state: gate.accept ? "valid" : "rejected",
           role: speaker.role,
           reason: gate.reason,
-          owner: owner.owner,
+          // UNKNOWN's compatibility default is not an identity match.
+          owner: owner.known ? owner.owner : undefined,
           known: owner.known,
+          identityReason: owner.reason,
           score: owner.score,
           seconds: owner.seconds,
+          media: mediaSnapshot(),
         });
         void harness
           ?.publish?.(

@@ -2761,6 +2761,29 @@ test("enrolled guests may lower ongoing call narration but cannot cancel it or s
   assert(!f.calls.some((row) => row === "interrupt" || row?.[0] === "ask"));
 });
 
+test("admission logs preserve unknown-identity causes without assigning owner authority or changing gates", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const rows = [];
+  f.harness.recordDiagnostics(rows);
+  for (const reason of ["short", "quiet", "budget", "failed"]) {
+    f.harness.setOwner({ known: false, owner: true, reason, score: 0 });
+    const cb = f.harness.callbacks();
+    cb.begin({ first: true });
+    await cb.final("往下滑一点", {});
+    const admitted = rows
+      .filter((row) => row.event === "voice-admission")
+      .at(-1);
+    assert.equal(admitted.state, "rejected");
+    assert.equal(admitted.reason, "identity-pending");
+    assert.equal(admitted.identityReason, reason);
+    assert.equal(admitted.known, false);
+    assert.equal(admitted.owner, undefined);
+    assert.equal(typeof admitted.media.playing, "boolean");
+  }
+  assert(!f.calls.some((row) => row === "interrupt" || row?.[0] === "ask"));
+});
+
 test("screen-off scroll shortcut posts at the actual pointer and reports unverified, never captures or claims Done", async (t) => {
   const f = desktop(t);
   const diagnostics = [],

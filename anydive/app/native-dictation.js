@@ -441,7 +441,13 @@ class NativeDictation {
     this.reset();
     Object.assign(this, { roll, on, quiet });
     if (text) this.cb.final(text, metrics);
-    else this.cb.status?.(this.tr("No clear transcript. Please repeat."));
+    else {
+      // An empty recognizer result is a completed segment, not a transcript
+      // and never an executable instruction. Passive audio needs this receipt
+      // to distinguish silence/no words from a recognizer that never finishes.
+      this.cb.empty?.(metrics);
+      this.cb.status?.(this.tr("No clear transcript. Please repeat."));
+    }
   }
 }
 module.exports = { NativeDictation };
