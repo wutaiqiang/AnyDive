@@ -20,7 +20,13 @@ const requestState = (error, signal) =>
     : error?.name === "AbortError" || signal?.aborted
       ? "cancelled"
       : "failed";
-function finishRequest(response, error) {
+function finishRequest(response, error, value) {
+  requests
+    .get(response)
+    ?.payload(
+      error ? requestState(error) : "completed",
+      error ? { error: error.diagnosticDetail } : value,
+    );
   requests
     .get(response)
     ?.report(
@@ -36,8 +42,15 @@ function releaseRequest(response) {
 }
 function requestSummary(url, body, profile) {
   let endpointFamily = "other";
+  let apiPath = "other";
   try {
-    const host = new URL(url).hostname;
+    const endpoint = new URL(url);
+    const host = endpoint.hostname;
+    apiPath = endpoint.pathname.endsWith("/chat/completions")
+      ? "chat-completions"
+      : endpoint.pathname.endsWith("/responses")
+        ? "responses"
+        : "other";
     if (host === "dashscope.aliyuncs.com") endpointFamily = "qwen-beijing";
     else if (
       [
@@ -51,7 +64,8 @@ function requestSummary(url, body, profile) {
     else if (host === "api.openai.com") endpointFamily = "openai";
   } catch {}
   let imageCount = 0;
-  for (const message of Array.isArray(body?.messages) ? body.messages : []) {
+  const messages = body?.messages ?? body?.input;
+  for (const message of Array.isArray(messages) ? messages : []) {
     if (!Array.isArray(message?.content)) continue;
     imageCount += message.content.filter(
       (p) => p?.type === "image_url" || p?.type === "input_image",
@@ -59,13 +73,18 @@ function requestSummary(url, body, profile) {
   }
   return {
     endpointFamily,
+    httpMethod: "POST",
+    apiPath,
     modelName: body?.model,
     requestProfile: profile,
     streamed: body?.stream === true,
-    messageCount: body?.messages?.length,
+    messageCount: Array.isArray(messages) ? messages.length : undefined,
     imageCount,
     toolCount: body?.tools?.length || 0,
-    maxTokens: body?.max_tokens ?? body?.max_completion_tokens,
+    maxTokens:
+      body?.max_tokens ??
+      body?.max_completion_tokens ??
+      body?.max_output_tokens,
     thinking:
       body?.enable_thinking ??
       (body?.thinking?.type ? body.thinking.type === "enabled" : undefined),
@@ -74,7 +93,7 @@ function requestSummary(url, body, profile) {
     includeUsage: body?.stream_options?.include_usage === true,
   };
 }
-function beginRequest(url, body, profile, started) {
+function beginRequest(url, body, profile, started, headers) {
   if (!observation.enabled()) return null;
   const base = {
     traceId: ++requestSequence,
@@ -82,6 +101,26 @@ function beginRequest(url, body, profile, started) {
     ...requestSummary(url, body, profile),
   };
   let finished = false;
+  const details = observation.detailsEnabled();
+  const secrets = details
+    ? require("./model-payload").headerSecrets(headers)
+    : [];
+  const payload = (state, value, kind = "response") => {
+    if (finished || !details || !observation.detailsEnabled()) return;
+    try {
+      const snapshot = require("./model-payload").sanitizePayload(
+        value,
+        kind,
+        secrets,
+      );
+      if (snapshot)
+        observation.record("model-payload", {
+          ...base,
+          state,
+          [kind === "request" ? "requestBody" : "responseBody"]: snapshot,
+        });
+    } catch {} // Diagnostics can never fail or delay a request with a retry.
+  };
   const report = (state, values = {}) => {
     if (finished) return;
     if (["completed", "failed", "cancelled"].includes(state)) finished = true;
@@ -93,7 +132,7 @@ function beginRequest(url, body, profile, started) {
     });
   };
   report("started");
-  return { report, base };
+  return { report, base, payload, details };
 }
 
 function unknownProfile(profile) {
@@ -181,7 +220,13 @@ async function startRequest({
   let limit = limitSignal(signal, timeoutMs);
   limit?.throwIfAborted?.();
   const started = performance.now();
-  const trace = beginRequest(url, diagnosticBody, diagnosticProfile, started);
+  const trace = beginRequest(
+    url,
+    diagnosticBody,
+    diagnosticProfile,
+    started,
+    headers,
+  );
   let response;
   let lease;
   try {
@@ -199,6 +244,7 @@ async function startRequest({
       Promise.resolve()
         .then(() => {
           limit.throwIfAborted();
+          trace?.payload("request", diagnosticBody, "request");
           return request(url, {
             method: "POST",
             redirect: "error",
@@ -218,6 +264,9 @@ async function startRequest({
     );
   } catch (error) {
     lease?.release();
+    trace?.payload(requestState(error, limit), {
+      error: require("./diagnostics").errorFields(error),
+    });
     trace?.report(
       requestState(error, limit),
       require("./diagnostics").errorFields(error),
@@ -241,7 +290,11 @@ async function startRequest({
       },
     });
     if (!response.ok) {
-      const detail = await responseErrorFields(response, limit);
+      const detail = await responseErrorFields(
+        response,
+        limit,
+        trace.details ? (value) => trace.payload("failed", value) : undefined,
+      );
       trace.report("failed", { reason: "http", ...detail });
     } else requests.set(response, trace);
   }
@@ -269,6 +322,8 @@ async function readChat({
   let usage;
   let firstTokenMs;
   let firstByteMs;
+  let partialText, partialTool;
+  const detailed = requests.get(response)?.details === true;
   const mark = () => {
     if (firstTokenMs === undefined) firstTokenMs = performance.now() - started;
   };
@@ -280,6 +335,7 @@ async function readChat({
         ? (text) => {
             signal?.throwIfAborted();
             mark();
+            if (detailed) partialText = text;
             onText?.(text);
           }
         : null,
@@ -295,6 +351,7 @@ async function readChat({
         ? (call) => {
             signal?.throwIfAborted();
             mark();
+            if (detailed) partialTool = call;
             onToolDelta?.(call);
           }
         : undefined,
@@ -314,6 +371,13 @@ async function readChat({
       return value;
     })
     .catch((error) => {
+      requests.get(response)?.payload(requestState(error, signal), {
+        partial: true,
+        ...(partialText && { content: partialText }),
+        ...(partialTool && { tool_calls: [partialTool] }),
+        error:
+          error.diagnosticDetail || require("./diagnostics").errorFields(error),
+      });
       requests.get(response)?.report(requestState(error, signal), {
         ...require("./diagnostics").errorFields(error),
         ...(firstTokenMs !== undefined && {
@@ -325,6 +389,7 @@ async function readChat({
       throw error;
     });
   const total = performance.now() - started;
+  requests.get(response)?.payload("completed", message);
   requests.get(response)?.report("completed", {
     timing: {
       total: Math.round(total),

@@ -176,6 +176,9 @@ const diagnose = (event, values) => {
 require("./runtime-diagnostics").configure(
   diagnose,
   () => diagnostics?.enabled === true,
+  () =>
+    diagnostics?.enabled === true &&
+    process.env.ANYDIVE_MODEL_PAYLOAD_LOG !== "0",
 );
 const diagnosticError = (stage, error, context = {}) =>
   diagnose("error", {

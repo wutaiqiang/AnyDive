@@ -1,3 +1,19 @@
+## 2026-12-26：内部版 POST 请求/响应快照
+
+按本次内测要求，新增独立的 `model-payload` 记录，与 `model-request` 共用 **session + traceId**。这是截断、脱敏的诊断副本，不是可直接重放的完整 HTTP 报文。
+
+- 请求真正取得调度名额、即将 POST 时才记录 `requestBody.body`：模型、消息、工具定义、stream/预算等参数。还没发出就取消的排队请求，不会产生 `state=request`。响应结束记录 `responseBody.body`；失败保留可用的部分文本/工具参数及有界供应商错误说明。不会逐 token 写日志，也不会为日志增加模型请求或重试。
+- 主力 DeepSeek/Qwen 的共享 chat-completions，以及 Responses 的 HTTP task/prefill/summary 路径接入；**WebSocket 帧、非共享第三方 transport、ASR/TTS 的供应商请求不在这个 POST 快照覆盖范围**。同一次工具格式降级重试会产生另一个 traceId，而不是覆盖第一份请求。
+- 不保存请求 headers；已知调用凭证与常见 Key/token/password/cookie 字段脱敏，URL/用户目录路径省略。图片/音视频仅保留类型、是否省略及长度，**不保存 base64/PCM，也不能从快照还原当次画面**。已有截图缩略图仍遵循原来的独立限制。
+- **脱敏不等于匿名化。** 请求/响应正文仍可能包含对话、联系人昵称、页面摘要和工具文本；只用于已获授权的内部测试及原有私有诊断仓库，不要测试真实密码、支付或保密内容。实际发送给模型的请求不做任何修改。
+- 单份快照 ≤24 KiB，文本字段 ≤8 KiB，数组最多保留首项与最近 23 项；优先保留最新输入，超限标记 `truncated`/`omitted`。深度/节点也有上限。记录、导出、上传分别再次过滤。
+- payload 写入独立的 `model-payloads.jsonl`，默认每份 256 KiB、最多 3 份轮转；不会挤掉语音/Goal/输入的 `diagnostics.jsonl` 时间线。文件权限 `0600`，目录 `0700`；导出后按时间及同会话 `recordSequence` 合并。
+- 仅内部构建启用；启动时设置 `ANYDIVE_MODEL_PAYLOAD_LOG=0` 可只保留技术摘要。正式构建仍不建立诊断文件。日志失败不改变请求结果；同步过滤和有限写盘仍有开销，**尚未测 Mac 真机耗时，不能承诺零开销**。
+
+复盘时按同一个 `session + traceId` 查看：`started → requestBody → headers/streaming → responseBody + completed/failed/cancelled`；再结合 Goal/work/input-lease 和 ASR/TTS 时间线。请求 ID 只关联请求，不冒充贯穿全部任务的全局 trace。旧构建上传包不会自动补出新内容，同事需要重新构建并运行 case。
+
+下文 12/25 的“只记录请求摘要”是历史实现；本节说明当前内部版的新增范围和隐私边界。
+
 本版内测重点：语音指令改为“边说边准备”，把模型规划从说完后冷启动移到语音流里，并补齐指令执行、系统声音翻译和截图定位。
 
 - 实时规划加速（可在设置里切换对比）：ASR partial 稳定 250ms 就开始规划；partial 一变立即取消旧请求并按新文本重发。partial 到 final 如果只有空白或尾部标点变化，会直接复用已完成的规划，不再冷启第二次。设置新增 `Planning acceleration`：`Both`（默认）、`Partial speculate`、`Screen prefill`、`Off`。Trace 会显示 `speculate`、`prefill` 和缓存命中 token，设置里的统计也会显示提前规划与预热命中比例。

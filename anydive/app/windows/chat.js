@@ -406,7 +406,7 @@ class ChatTransport {
     try {
       text = await opened.response.text();
       opened.signal?.throwIfAborted?.();
-      finishRequest(opened.response);
+      finishRequest(opened.response, null, text);
     } catch (error) {
       finishRequest(opened.response, error);
       throw error;
@@ -590,7 +590,7 @@ class ChatTransport {
           times.received,
         )
         .then((value) => {
-          finishRequest(opened.response);
+          finishRequest(opened.response, null, value);
           return value;
         })
         .catch((error) => {

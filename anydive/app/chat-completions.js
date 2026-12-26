@@ -173,7 +173,7 @@ class ChatCompletions {
               .read(res, opened.signal)
               .then((value) => {
                 opened.signal.throwIfAborted();
-                finishRequest(res);
+                finishRequest(res, null, value);
                 return value;
               })
               .catch((error) => {

@@ -1,5 +1,8 @@
 # AnyDive 需求与实现对照（非整体验收）
 
+> **12/26 续作：** 运行时 Goal 改为 Harness 只读投影；设置/通话的回执恢复增加来源 token 校验；内部版新增脱敏 POST 请求/响应快照。最新机制、验证与缺口见 [多流进展末节](multistream-runtime-progress_zh.md#1226-续作goal-实时投影与可复盘的模型请求) 与 [内部诊断说明](internal-test_zh.md)。下方历史状态不能直接相加为“已完成需求数”。
+
+
 > 状态：持续复盘，更新于 2026-12-26（Asia/Shanghai）
 > 分支：`feat/macos-apple-online-fallback`（remote：`fork`，即 `wutaiqiang/AnyDive`）
 > 后端代码基线：`c537527 feat(aua): support official Qwen Flash with scoped encrypted credentials`；追加视频设置滚动修复见 §1.4；本轮真机 case、沉浸界面与语音边界修复见 §1.5；请求/TTS 诊断与三层验收见 §1.7；隔空控制初版见 §1.8；启动时间快照见 §1.9；开局规则锁见 §1.10；微信工作流见 §1.11。

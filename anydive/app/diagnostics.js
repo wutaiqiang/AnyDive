@@ -7,6 +7,8 @@ const { safeCode, safeRequestId } = require("./model-error");
 const { speechErrorCodes, spawnCodes } = require("./local-speech");
 
 const enums = {
+  httpMethod: ["POST"],
+  apiPath: ["chat-completions", "responses", "other"],
   inputSource: ["pilot", "focus", "legacy", "game", "preselect"],
   workKind: ["planner", "observer", "memory", "speech"],
   scopeKind: ["desktop", "call", "text", "observation"],
@@ -551,6 +553,7 @@ const events = new Set([
   "task",
   "task-route",
   "model-request",
+  "model-payload",
   "narration",
   "speech-preference",
   "turn-interrupt",
@@ -640,11 +643,21 @@ const viewKeys = [
 ];
 
 // Vendor error messages, paths, URLs, window titles, configuration and
-// request bodies never enter the log. Planner rounds keep bounded, sanitized
+// raw request bodies never enter the metadata log. Explicit internal payload
+// traces use a separate bounded, redacted file. Planner rounds keep sanitized
 // command text and the speech transcript that produced an action request so
 // internal builds can replay a bad turn; both are redacted before they get here.
 function fields(value = {}, event = "") {
   const out = {};
+  if (event === "model-payload") {
+    for (const [key, kind] of [
+      ["requestBody", "request"],
+      ["responseBody", "response"],
+    ]) {
+      const clean = require("./model-payload").cleanPayload(value[key], kind);
+      if (clean) out[key] = clean;
+    }
+  }
   if (event === "input-lease") {
     if (Number.isSafeInteger(value.leaseId) && value.leaseId > 0)
       out.leaseId = value.leaseId;
@@ -737,6 +750,7 @@ function fields(value = {}, event = "") {
     "inkRevision",
     "options",
     "traceId",
+    "recordSequence",
     "speechId",
     "playbackId",
     "messageCount",
@@ -766,7 +780,7 @@ function fields(value = {}, event = "") {
   const requestId = safeRequestId(value.requestId);
   if (requestId) out.requestId = requestId;
   if (
-    event === "model-request" &&
+    ["model-request", "model-payload"].includes(event) &&
     typeof value.modelName === "string" &&
     /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,119}$/.test(value.modelName)
   )
@@ -1148,9 +1162,13 @@ function createDiagnostics({
   const session = randomUUID();
   const file = path.join(directory, "diagnostics.jsonl");
   const files = [file + ".2", file + ".1", file];
+  // Large request snapshots cannot evict the voice/input/Goal timeline.
+  const payloadFile = path.join(directory, "model-payloads.jsonl");
+  const payloadFiles = [payloadFile + ".2", payloadFile + ".1", payloadFile];
   const frameFile = path.join(directory, "frames.jsonl");
   let frames = [];
   let available = false;
+  let recordSequence = 0;
   const metadata = {
     schema: 1,
     build: normalizeBuild(build),
@@ -1188,25 +1206,28 @@ function createDiagnostics({
   function record(event, value) {
     if (!available || !events.has(event)) return;
     try {
+      const target = event === "model-payload" ? payloadFile : file;
+      const rotation = event === "model-payload" ? payloadFiles : files;
       const line =
         JSON.stringify({
           time: new Date().toISOString(),
           session,
           event,
           ...fields(value, event),
+          recordSequence: ++recordSequence,
         }) + "\n";
       if (
-        fs.existsSync(file) &&
-        fs.statSync(file).size + Buffer.byteLength(line) > maxBytes
+        fs.existsSync(target) &&
+        fs.statSync(target).size + Buffer.byteLength(line) > maxBytes
       ) {
-        fs.rmSync(files[0], { force: true });
-        if (fs.existsSync(files[1])) fs.renameSync(files[1], files[0]);
-        fs.renameSync(file, files[1]);
+        fs.rmSync(rotation[0], { force: true });
+        if (fs.existsSync(rotation[1])) fs.renameSync(rotation[1], rotation[0]);
+        fs.renameSync(target, rotation[1]);
       }
-      fs.appendFileSync(file, line, { mode: 0o600 });
-      fs.chmodSync(file, 0o600);
+      fs.appendFileSync(target, line, { mode: 0o600 });
+      fs.chmodSync(target, 0o600);
     } catch {
-      available = false;
+      if (event !== "model-payload") available = false;
     }
   }
   function frame(value) {
@@ -1238,7 +1259,7 @@ function createDiagnostics({
     // Re-allowlist at export, including older files. Never include userData or
     // arbitrary adjacent files. Each file is bounded even if edited externally.
     const records = [];
-    for (const name of files) {
+    for (const name of [...files, ...payloadFiles]) {
       if (!fs.existsSync(name)) continue;
       const stat = fs.lstatSync(name);
       if (!stat.isFile() || stat.size > maxBytes) continue;
@@ -1260,17 +1281,20 @@ function createDiagnostics({
         } catch {}
       }
     }
+    records.sort(
+      (a, b) =>
+        a.time.localeCompare(b.time) ||
+        (a.session === b.session
+          ? (a.recordSequence || 0) - (b.recordSequence || 0)
+          : 0),
+    );
     return gzipSync(
-      JSON.stringify(
-        {
-          ...metadata,
-          exportedAt: new Date().toISOString(),
-          records,
-          frames: cleanFrames(frames),
-        },
-        null,
-        2,
-      ),
+      JSON.stringify({
+        ...metadata,
+        exportedAt: new Date().toISOString(),
+        records,
+        frames: cleanFrames(frames),
+      }),
     );
   }
   return {

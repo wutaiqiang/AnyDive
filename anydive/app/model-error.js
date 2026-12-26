@@ -25,12 +25,21 @@ function streamFailure(value) {
         (providerCode ? " Code: " + providerCode + "." : "") +
         (requestId ? " Request: " + requestId + "." : ""),
     ),
-    { code: providerCode || "model_stream_error", requestId },
+    {
+      code: providerCode || "model_stream_error",
+      requestId,
+      ...(require("./runtime-diagnostics").detailsEnabled() && {
+        diagnosticDetail: require("./model-payload").sanitizePayload(
+          value,
+          "response",
+        )?.body,
+      }),
+    },
   );
 }
 // Read only a bounded clone on HTTP failures. Never consume the caller's body,
 // log free text, or wait forever for an error body that the server never ends.
-async function responseErrorFields(response, signal) {
+async function responseErrorFields(response, signal, onDetail) {
   const headerId = safeRequestId(
     response.headers?.get?.("x-request-id") ||
       response.headers?.get?.("x-dashscope-request-id"),
@@ -61,6 +70,9 @@ async function responseErrorFields(response, signal) {
         chunks.push(Buffer.from(value));
       }
       const data = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      try {
+        onDetail?.(data);
+      } catch {}
       return { ...headers, ...providerFields(data) };
     };
     return await Promise.race([read().catch(() => headers), timeout]);

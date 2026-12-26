@@ -4,6 +4,8 @@ const WebSocket = require("ws");
 const questions = require("../questions");
 const { tool, desktopFunction, assistantFunction } = require("./dsl");
 const { openAIBase } = require("../gateway-url");
+const { startRequest, finishRequest } = require("../model-request");
+const { abortable } = require("../visual-lanes");
 const url = openAIBase + "/responses";
 const auth = (key) => ({ Authorization: "Bearer " + key });
 const err = (code) =>
@@ -37,27 +39,53 @@ class Transport {
   }
   async summarize(model, instructions, input, signal) {
     // An independent one-shot request cannot advance the interactive chain.
-    const res = await this.request(url, {
-      method: "POST",
-      redirect: "error",
-      signal,
-      headers: { ...auth(this.key), "Content-Type": "application/json" },
-      body: JSON.stringify({
+    const r = await this.post(
+      {
         model,
         instructions,
         input,
         store: false,
         max_output_tokens: 1600,
-      }),
-    });
-    if (!res.ok) throw Error("Summary unavailable");
-    const r = await res.json();
+      },
+      signal,
+      {},
+      "summary",
+    );
     signal.throwIfAborted();
     if (r.status !== "completed" || r.error) throw Error("Incomplete summary");
     const output = r.output.filter((o) => o.type !== "reasoning");
     if (output.length !== 1 || output[0].type !== "message")
       throw Error("Unexpected memory output");
     return require("./memory-reply").memoryReply(output[0], r.usage);
+  }
+  async post(body, signal, times, profile = "task") {
+    const started = performance.now();
+    const opened = await startRequest({
+      url,
+      headers: auth(this.key),
+      body,
+      signal,
+      request: this.request,
+      diagnosticProfile: profile,
+    });
+    times.headers = performance.now() - started;
+    times.received?.();
+    const response = opened.response;
+    try {
+      if (response.status === 429 || response.status >= 500)
+        throw Object.assign(rejected(response.status), {
+          status: response.status,
+          retryMs: retryAfter(response.headers?.get?.("retry-after")),
+        });
+      const json = await abortable(response.json(), opened.signal);
+      opened.signal?.throwIfAborted();
+      if (!response.ok) throw rejected(response.status, json?.error?.param);
+      finishRequest(response, null, json);
+      return json;
+    } catch (error) {
+      finishRequest(response, error);
+      throw error;
+    }
   }
   warm() {
     if (this.http || this.opening || this.ws?.readyState === 1) return;
@@ -308,17 +336,12 @@ class Transport {
     times.transport = "HTTPS";
     const payload = JSON.stringify({ ...body, stream: false });
     times.bytes = Buffer.byteLength(payload);
-    const response = await this.request(url, {
-      method: "POST",
-      redirect: "error",
-      headers: { ...auth(this.key), "Content-Type": "application/json" },
-      body: payload,
-      signal: timeout,
-    });
-    times.headers = performance.now() - start;
-    times.received?.();
-    const json = await response.json();
-    if (!response.ok) throw rejected(response.status, json?.error?.param);
+    const json = await this.post(
+      { ...body, stream: false },
+      timeout,
+      times,
+      "prefill",
+    );
     times.network = times.response = performance.now() - start;
     return { status: json?.status, usage: json?.usage };
   }
@@ -376,24 +399,9 @@ class Transport {
         } else {
           times.transport = "HTTPS";
           times.chain = "http";
-          const body = JSON.stringify({ ...options, input: checkpoint() });
-          times.bytes = Buffer.byteLength(body);
-          const r = await this.request(url, {
-            method: "POST",
-            redirect: "error",
-            headers: { ...auth(this.key), "Content-Type": "application/json" },
-            body,
-            signal: timeout,
-          });
-          times.headers = performance.now() - start;
-          times.received?.();
-          if (r.status === 429 || r.status >= 500)
-            throw Object.assign(rejected(r.status), {
-              status: r.status,
-              retryMs: retryAfter(r.headers?.get?.("retry-after")),
-            });
-          const json = await r.json();
-          if (!r.ok) throw rejected(r.status, json?.error?.param);
+          const body = { ...options, input: checkpoint() };
+          times.bytes = Buffer.byteLength(JSON.stringify(body));
+          const json = await this.post(body, timeout, times);
           result = json;
           this.http = false;
         }

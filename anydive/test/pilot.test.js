@@ -4449,8 +4449,8 @@ test("an explicit stack parks the old goal without a merge question", async () =
   f.pilot.env.platform = "darwin";
   f.pilot.pending = true;
   f.pilot.goal = "整理小红书收藏";
-  f.pilot.goalState.start("整理小红书收藏");
-  f.pilot.goalState.pause();
+  f.pilot.harness.beginGoal("整理小红书收藏");
+  f.pilot.harness.pauseGoal();
   const asked = [];
   f.pilot.c.askUser = async (value) => {
     asked.push(value);
@@ -4477,8 +4477,8 @@ test("an explicit merge modifies a paused goal without a merge question", async 
   f.pilot.env.platform = "darwin";
   f.pilot.pending = true;
   f.pilot.goal = "整理界面";
-  f.pilot.goalState.start("整理界面");
-  f.pilot.goalState.pause();
+  f.pilot.harness.beginGoal("整理界面");
+  f.pilot.harness.pauseGoal();
   const asked = [];
   f.pilot.c.askUser = async (value) => {
     asked.push(value);
@@ -5097,7 +5097,6 @@ test("settings restore uses authoritative Goal and discards stale task receipts"
   const bus = f.pilot.harness;
   bus.beginGoal("旧任务");
   f.pilot.goal = "旧任务";
-  f.pilot.goalState.sync(bus.goalCurrent());
   f.pilot.pending = true;
   f.pilot.taskMemory = { original: "旧任务" };
   f.pilot.log = [{ frame: 1, commands: "press enter", completed: 1 }];
@@ -5123,7 +5122,6 @@ test("returning from a call projects desktop changes instead of restoring its st
   const bus = f.pilot.harness;
   bus.beginGoal("旧桌面任务");
   f.pilot.goal = "旧桌面任务";
-  f.pilot.goalState.sync(bus.goalCurrent());
   f.pilot.log = [{ commands: "press enter" }];
   f.pilot.beginConversationScope(f.pilot.callSpeaker());
   bus.replaceGoal("新的桌面任务");
@@ -5212,9 +5210,12 @@ test("checkpoints cannot let a stale compatibility question overwrite authoritat
   const bus = f.pilot.harness;
   bus.beginGoal("authoritative draft");
   bus.rememberGoal("never send", { kind: "constraint" });
-  f.pilot.goalState.start("obsolete");
-  f.pilot.goalState.revision = 999;
-  f.pilot.goalState.pendingQuestion = { text: "obsolete question" };
+  const detached = f.pilot.goalState.snapshot();
+  detached.objective = "obsolete";
+  detached.revision = 999;
+  detached.pendingQuestion = { text: "obsolete question" };
+  assert.equal(Reflect.set(f.pilot.goalState, "revision", 999), false);
+  assert.equal(typeof f.pilot.goalState.restore, "undefined");
   const snapshot = checkpointContext(
     f.pilot.checkpointFor("continue", false, {})(),
   );
@@ -5243,7 +5244,6 @@ test("assistant settings preserve the actual paused bus Goal and invalidate its 
   bus.pauseGoal();
   const before = bus.goalCurrent();
   f.pilot.goal = before.objective;
-  f.pilot.goalState.sync(before);
   f.pilot.pending = true;
   f.pilot.session = new (require("../app/pilot/visual-session").VisualSession)(
     before.objective,
@@ -5758,4 +5758,84 @@ test("a guest's short text cannot consume an owner's pending question through th
   assert.equal(bus.goalCurrent("text:guest-2"), null);
   assert.equal(f.requests.length, 0);
   f.pilot.close();
+});
+
+test("call return preserves same-goal evidence but never the old executable screen view", () => {
+  const f = setup([]);
+  const bus = f.pilot.harness;
+  bus.beginGoal("draft only");
+  bus.pauseGoal();
+  f.pilot.evidenceToken = bus.goalToken();
+  f.pilot.goal = "draft only";
+  f.pilot.pending = true;
+  f.pilot.log = [{ frame: 1, completed: 1 }];
+  f.pilot.clarification = { answer: "April" };
+  f.pilot.session = { click: [10, 20] };
+  f.pilot.beginConversationScope(f.pilot.callSpeaker());
+  assert.equal(f.pilot.session, undefined);
+  f.pilot.endConversationScope();
+  assert.deepEqual(f.pilot.log, [{ frame: 1, completed: 1 }]);
+  assert.equal(f.pilot.clarification.answer, "April");
+  assert.equal(f.pilot.goalState.status, "paused");
+  assert.equal(f.pilot.session, undefined);
+});
+
+test("same wording does not let an old call receipt attach to a replaced or revised Goal", () => {
+  for (const operation of ["replace", "update", "reset"]) {
+    const f = setup([]);
+    const bus = f.pilot.harness;
+    bus.beginGoal("draft only");
+    bus.pauseGoal();
+    f.pilot.evidenceToken = bus.goalToken();
+    f.pilot.goal = "draft only";
+    f.pilot.pending = true;
+    f.pilot.log = [{ commands: "press enter", completed: 1 }];
+    f.pilot.clarification = { answer: "April" };
+    f.pilot.taskMemory = { choices: ["April"] };
+    f.pilot.beginConversationScope(f.pilot.callSpeaker());
+    if (operation === "replace") bus.replaceGoal("draft only");
+    if (operation === "update")
+      bus.updateGoal("never submit", { objective: "draft only" });
+    if (operation === "reset") bus.reset();
+    f.pilot.endConversationScope();
+    assert.deepEqual(f.pilot.log, [], operation);
+    assert.equal(f.pilot.clarification, null, operation);
+    assert.equal(f.pilot.taskMemory, undefined, operation);
+    assert.equal(
+      f.pilot.goalState.status,
+      bus.goalCurrent()?.status || "idle",
+      operation,
+    );
+    assert.equal(f.pilot.goal, bus.goalCurrent()?.objective || "", operation);
+  }
+});
+
+test("settings snapshot keeps its evidence token rather than adopting a newer same-text Goal", () => {
+  const f = setup([]);
+  const bus = f.pilot.harness;
+  bus.beginGoal("draft only");
+  f.pilot.evidenceToken = bus.goalToken();
+  f.pilot.goal = "draft only";
+  f.pilot.pending = true;
+  f.pilot.log = [{ frame: 1, completed: 1 }];
+  bus.replaceGoal("draft only");
+  const saved = f.pilot.suspendedTask();
+  assert.notEqual(saved.goalToken.goalId, bus.goalCurrent().id);
+  assert.equal(f.pilot.restoreTask(saved), false);
+  assert.deepEqual(f.pilot.log, []);
+  assert.equal(f.pilot.goalState.id, bus.goalCurrent().id);
+});
+
+test("settings receipt snapshots without a provenance token cannot restore task caches", () => {
+  const f = setup([]);
+  f.pilot.harness.beginGoal("draft only");
+  const restored = f.pilot.restoreTask({
+    goal: "draft only",
+    pending: true,
+    log: [{ commands: "press enter", completed: 1 }],
+    clarification: { answer: "send" },
+  });
+  assert.equal(restored, false);
+  assert.deepEqual(f.pilot.log, []);
+  assert.equal(f.pilot.clarification, null);
 });

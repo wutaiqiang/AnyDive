@@ -29,7 +29,7 @@ const { UncertainEffect } = require("../harness/effect-ledger");
 const { TaskState } = require("./task-state");
 const { verifiedPoint } = require("./grounding");
 const { mergeFrames, captureTogether, abortable } = require("../visual-lanes");
-const { GoalState } = require("./goal-state");
+const { GoalView } = require("../harness/goal-view");
 const {
   classifyInstruction,
   textGoalOperation,
@@ -126,6 +126,19 @@ function compactScreenDigest(digest) {
     ...(controls.length && { controls }),
     ...(text && { text }),
   };
+}
+// A receipt cache may survive its own pause, never a different Goal lifetime
+// or an unrelated refinement. This token labels evidence; it grants no input
+// authority and is not a second task state machine.
+function sameTaskEvidence(token, goal) {
+  return !!(
+    token &&
+    goal &&
+    token.scope === goal.scope &&
+    token.goalId === goal.id &&
+    (token.revision === goal.revision ||
+      (goal.status === "paused" && token.revision + 1 === goal.revision))
+  );
 }
 const simplifySpeech = (text) =>
   String(text || "")
@@ -386,7 +399,8 @@ class Pilot {
     this.memorySession = this.dialogue?.session;
     this.workingMemory = new WorkingMemory();
     this.goal = "";
-    this.goalState = new GoalState();
+    this.goalState = new GoalView(this.harness);
+    this.evidenceToken = this.harness.goalToken("desktop");
     this.goalStack = [];
     this.callEpoch = 0;
     // One call can include several speakers. Every speaker gets a separate
@@ -539,6 +553,7 @@ class Pilot {
     this.clearSpeechFrame();
     this.activeScope = "desktop";
     if (this.goal) this.seedGoal("desktop", this.goal, { status: "paused" });
+    this.evidenceToken = this.harness.goalToken("desktop");
     return true;
   }
   // Restore the goal that was parked while a newer task ran. It comes back
@@ -561,7 +576,7 @@ class Pilot {
     this.goalStack = index < 0 ? [] : this.goalStack.slice(0, index);
     next.goal = busNext.objective;
     this.goal = busNext.objective;
-    this.goalState.sync(busNext);
+    this.evidenceToken = this.harness.goalToken(scope);
     this.pending = true;
     this.taskMemory = next.taskMemory;
     this.clarification = next.clarification ?? null;
@@ -594,7 +609,7 @@ class Pilot {
       },
       token || {},
     );
-    if (blocked) this.goalState.sync(blocked);
+    if (!blocked) return;
     void this.harness
       ?.publish?.(
         "goal.repair",
@@ -608,9 +623,8 @@ class Pilot {
       revision: this.goalState.revision,
     });
   }
-  // Mirror goal lifecycle into the Harness ledger. The bus owns goal identity,
-  // revisioning, history and cancellation; Pilot keeps GoalState as the
-  // checkpoint view for the existing planner protocol.
+  // All lifecycle writes go to the Harness ledger. GoalView is a live,
+  // read-only projection; no local state needs mirroring after these writes.
   syncHarnessGoal(
     operation,
     {
@@ -829,12 +843,6 @@ class Pilot {
     this.abortPreview();
     this.run?.abort();
     this.session?.resetView();
-    if (
-      scope === this.activeScope &&
-      this.goal &&
-      this.goalState.status === "active"
-    )
-      this.goalState.pause();
     const current = this.harness?.goalCurrent?.(scope);
     if ((this.goal || token) && current?.status === "active")
       this.harness?.pauseGoal?.("paused", {
@@ -842,8 +850,6 @@ class Pilot {
         scope,
         ...(token || {}),
       });
-    if (scope === this.activeScope && this.goal)
-      this.goalState.sync(this.harness.goalCurrent(scope));
     this.wire.close();
     if (!options.preserveSpeech) this.clearSpeechFrame();
     if (!this.listening) this.env.capture.stop();
@@ -869,7 +875,7 @@ class Pilot {
       return;
     const task = {
       goal: this.goal,
-      goalToken: this.harness.goalToken("desktop"),
+      goalToken: this.evidenceToken,
       goalState: this.goalState.snapshot(),
       pending: !!this.pending,
       progress: this.progress,
@@ -897,15 +903,7 @@ class Pilot {
       current = this.seedGoal("desktop", task.goal, {
         status: task.pending ? "paused" : goalState?.status || "completed",
       });
-    const matches =
-      current &&
-      (goalToken
-        ? goalToken.scope === "desktop" &&
-          goalToken.goalId === current.id &&
-          (goalToken.revision === current.revision ||
-            (current.status === "paused" &&
-              goalToken.revision + 1 === current.revision))
-        : current.objective === task.goal);
+    const matches = sameTaskEvidence(goalToken, current);
     // Restore only bounded conversational/receipt state, never an old frame,
     // executable queue, controller, speaker privilege or transport chain.
     this.clearSpeechFrame();
@@ -936,7 +934,7 @@ class Pilot {
     }
     this.goalStack ??= [];
     this.goal = current?.objective || "";
-    this.goalState.reset().sync(current);
+    this.evidenceToken = this.harness.goalToken("desktop");
     this.pending = !!current && ["active", "paused"].includes(current.status);
     this.endedAt = current?.endedAt || 0;
     this.wire.previous = null;
@@ -968,6 +966,7 @@ class Pilot {
     if (!entry) return;
     if (!this.desktopGoalState) {
       this.desktopGoalState = this.goalState;
+      this.desktopEvidenceToken = this.evidenceToken;
       this.desktopGoal = this.goal;
       this.desktopPending = this.pending;
       this.desktopGoalStack = this.goalStack;
@@ -979,6 +978,9 @@ class Pilot {
       this.desktopWorking = this.workingMemory;
     }
     this.goalState = entry.goalState;
+    this.evidenceToken = this.harness.goalToken(entry.goalState.scope);
+    this.session = undefined;
+    this.seen = new Set();
     this.goal = entry.goal;
     this.goalStack = [];
     this.pending = false;
@@ -1004,21 +1006,22 @@ class Pilot {
     this.clarification = this.desktopClarification ?? null;
     this.workingMemory = this.desktopWorking || new WorkingMemory();
     const current = this.harness.goalCurrent("desktop");
-    if (current) {
-      if (this.goalState.id !== current.id || this.goal !== current.objective) {
-        this.taskMemory = undefined;
-        this.progress = 0;
-        this.log = [];
-        this.clarification = null;
-        this.goalStack = [];
-        this.workingMemory.clear();
-      }
-      this.goal = current.objective;
-      this.goalState.sync(current);
-      this.pending = ["active", "paused"].includes(current.status);
-      this.endedAt = current.endedAt || 0;
+    if (!sameTaskEvidence(this.desktopEvidenceToken, current)) {
+      this.taskMemory = undefined;
+      this.progress = 0;
+      this.log = [];
+      this.clarification = null;
+      this.goalStack = [];
+      this.workingMemory.clear();
     }
+    this.goal = current?.objective || "";
+    this.evidenceToken = this.harness.goalToken("desktop");
+    this.session = undefined;
+    this.seen = new Set();
+    this.pending = !!current && ["active", "paused"].includes(current.status);
+    this.endedAt = current?.endedAt || 0;
     this.desktopGoalState = null;
+    this.desktopEvidenceToken = null;
     this.desktopGoal = "";
     this.desktopGoalStack = null;
     this.desktopTaskMemory = undefined;
@@ -1053,7 +1056,7 @@ class Pilot {
     let entry = this.callSpeakers.get(key);
     if (!entry) {
       const goal = this.harness.goalCurrent(this.callScope(key));
-      const goalState = new GoalState().sync(goal);
+      const goalState = new GoalView(this.harness, this.callScope(key));
       entry = {
         id: key,
         name: typeof info.name === "string" ? info.name : "",
@@ -1070,7 +1073,6 @@ class Pilot {
       const goal = this.harness.goalCurrent(this.callScope(key));
       if (goal) {
         entry.goal = goal.objective;
-        entry.goalState.sync(goal);
         entry.endedAt = goal.endedAt || entry.endedAt;
       }
     }
@@ -1093,7 +1095,7 @@ class Pilot {
     this.run = null;
     this.log = [];
     this.goal = "";
-    this.goalState.reset();
+    this.evidenceToken = null;
     this.goalStack = [];
     this.callSpeakers.clear();
     this.clarification = null;
@@ -2007,7 +2009,6 @@ class Pilot {
       this.pending = false;
       this.session = undefined;
       this.goal = "";
-      this.goalState.reset();
       this.log = [];
       this.wire.previous = null;
     }
@@ -2041,7 +2042,6 @@ class Pilot {
       );
       if (seeded) {
         callEntry.goal = seeded.objective;
-        callEntry.goalState.sync(seeded);
         callEntry.endedAt = seeded.endedAt || 0;
       }
       this.beginConversationScope(callEntry);
@@ -2054,15 +2054,24 @@ class Pilot {
         this.goalState.snapshot(),
       );
       if (authoritative) {
-        if (this.goalState.id && this.goalState.id !== authoritative.id) {
+        if (
+          this.evidenceToken &&
+          !sameTaskEvidence(this.evidenceToken, authoritative)
+        ) {
           this.workingMemory.clear();
           this.taskMemory = undefined;
           this.log = [];
           this.session = undefined;
           this.clarification = null;
+          this.progress = 0;
+          this.answered = false;
+          this.seen = new Set();
+          this.goalStack = [];
         }
         this.goal = authoritative.objective;
-        this.goalState.sync(authoritative);
+        this.evidenceToken = this.harness.goalToken("desktop");
+        this.pending = ["active", "paused"].includes(authoritative.status);
+        this.endedAt = authoritative.endedAt || 0;
       }
     }
     const assisted =
@@ -2081,7 +2090,6 @@ class Pilot {
     } else if (
       /^(停|暂停|停一下|等一下|先别动|pause|wait|hold on)$/.test(cmd)
     ) {
-      this.goalState.pause();
       this.harness?.pauseGoal?.("paused", {
         intent: inkIntent,
       });
@@ -2092,7 +2100,6 @@ class Pilot {
       this.pending = false;
       this.session = undefined;
       env.clearCheckpoint?.();
-      this.goalState.cancel();
       this.harness?.cancelGoal?.("user", {
         intent: inkIntent,
       });
@@ -2281,6 +2288,7 @@ class Pilot {
     });
     let stacked = false;
     if (planned.operation === "stack" && this.goal && !conversationOnly) {
+      const parent = this.goalState.snapshot();
       this.harness?.stackGoal?.(text, {
         source: voice ? "voice" : "text",
         intent: inkIntent,
@@ -2288,7 +2296,7 @@ class Pilot {
       });
       this.goalStack.push({
         goal: this.goal,
-        goalState: this.goalState.snapshot(),
+        goalState: parent,
         taskMemory: this.taskMemory
           ? structuredClone(this.taskMemory)
           : undefined,
@@ -2332,16 +2340,13 @@ class Pilot {
         if (planned.operation === "cancel") {
           this.goal = "";
           callEntry.goal = "";
-          this.goalState.sync(synced);
         } else {
           this.goal = synced.objective;
-          this.goalState.sync(synced);
           callEntry.goal = synced.objective;
           callEntry.endedAt = synced.endedAt || 0;
         }
       } else if (planned.operation === "cancel") {
         this.goal = "";
-        this.goalState.cancel();
         callEntry.goal = "";
       }
       this.pending = false;
@@ -2416,9 +2421,9 @@ class Pilot {
       if (synced) {
         if (planned.operation === "cancel") this.goal = "";
         else if (synced.objective) this.goal = synced.objective;
-        this.goalState.sync(synced);
       }
     }
+    this.evidenceToken = this.harness.goalToken(this.activeScope);
     const goalView = this.goalState;
     if (planned.operation !== "conversation" && !planned.ignored) {
       void this.harness
@@ -2502,7 +2507,6 @@ class Pilot {
       if (this.run === run) {
         this.active = null;
         if (conversationOnly) this.endConversationScope();
-        else this.goalState.sync(this.harness.goalCurrent(this.activeScope));
         this.run = null;
       }
       if (!signal.aborted) c.fail(error.message);
@@ -2798,7 +2802,6 @@ class Pilot {
                 intent: inkIntent,
               });
               if (waiting) {
-                this.goalState.sync(waiting);
                 callEntry.goal = waiting.objective;
               }
             } else {
@@ -2807,7 +2810,6 @@ class Pilot {
                 intent: inkIntent,
               });
               if (done) {
-                this.goalState.sync(done);
                 callEntry.goal = done.objective;
                 callEntry.endedAt = done.endedAt || performance.now();
               }
@@ -2845,8 +2847,6 @@ class Pilot {
       this.taskMemory = undefined;
       this.clarification = null;
       this.endedAt = performance.now();
-      if (completed) this.goalState.sync(completed);
-      else this.goalState.complete();
       // A read-only question answered in prose is a question turn: the next
       // request starts a fresh goal instead of becoming "User update" of the
       // question.
@@ -3028,7 +3028,7 @@ class Pilot {
               screenChanged: feedback?.screenChanged ?? undefined,
             });
         if (observed?.achieved && taskState.foregroundMatches(currentApp)) {
-          const resolved = this.harness.resolveGoalBlock(
+          this.harness.resolveGoalBlock(
             "foreground",
             {
               type: "observation",
@@ -3038,7 +3038,6 @@ class Pilot {
             },
             goalToken || {},
           );
-          if (resolved) this.goalState.sync(resolved);
         }
         if (observed?.achieved) {
           void this.harness
@@ -3497,7 +3496,7 @@ class Pilot {
               settled.id === priorGoalToken?.goalId &&
               settled.status === "paused";
             this.goal = settled.objective;
-            this.goalState.sync(settled);
+            this.evidenceToken = this.harness.goalToken(this.activeScope);
             this.pending = settled.status === "paused";
             this.endedAt = settled.endedAt || 0;
             this.workingMemory.restore(samePrior ? priorWorking : undefined);
@@ -3765,7 +3764,6 @@ class Pilot {
           env.disarm?.();
           const waiting =
             goalToken && this.harness.setGoalQuestion(value, goalToken);
-          if (waiting) this.goalState.sync(waiting);
           let reply;
           try {
             reply = await c.askUser(value, combined);
@@ -3773,11 +3771,10 @@ class Pilot {
             work.check();
           } finally {
             if (waiting?.pendingQuestion) {
-              const answered = this.harness.clearGoalQuestion({
+              this.harness.clearGoalQuestion({
                 ...goalToken,
                 questionId: waiting.pendingQuestion.id,
               });
-              if (answered && this.run === run) this.goalState.sync(answered);
             }
           }
           const choice = { question: value.question, userAnswer: reply };
@@ -4456,7 +4453,7 @@ class Pilot {
             this.noteRepair(repair, description.frame, goalToken);
           } else {
             if (taskState.foregroundMatches(appNow)) {
-              const resolved = this.harness.resolveGoalBlock(
+              this.harness.resolveGoalBlock(
                 "foreground",
                 {
                   type: "observation",
@@ -4466,7 +4463,6 @@ class Pilot {
                 },
                 goalToken || {},
               );
-              if (resolved) this.goalState.sync(resolved);
             }
             void this.harness
               ?.publish?.(

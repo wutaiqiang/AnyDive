@@ -192,8 +192,8 @@ test("call mode treats pause and cancel words as conversation", async () => {
 test("ordinary call questions preserve desktop state without creating goals", async () => {
   const f = setupCall();
   f.pilot.goal = "发送微信给张三";
-  f.pilot.goalState.start("发送微信给张三");
-  f.pilot.goalState.pause();
+  f.pilot.harness.beginGoal("发送微信给张三");
+  f.pilot.harness.pauseGoal();
   f.pilot.pending = true;
 
   await f.pilot.ask("镜头里这只猫是什么品种？");
@@ -215,8 +215,8 @@ test("ordinary call questions preserve desktop state without creating goals", as
 test("explicit call goals pause, resume and replace without touching desktop goals", async () => {
   const f = setupCall();
   f.pilot.goal = "发送微信给张三";
-  f.pilot.goalState.start("发送微信给张三");
-  f.pilot.goalState.pause();
+  f.pilot.harness.beginGoal("发送微信给张三");
+  f.pilot.harness.pauseGoal();
   f.pilot.pending = true;
   await f.pilot.ask("整理本次通话的问题清单");
   const scope = f.pilot.callScope("owner");
@@ -671,6 +671,9 @@ test("changing call visual context rejects late replies and clears speculative f
 
 test("an old call's finally cannot restore desktop state over a newer call turn", async () => {
   const f = setupCall();
+  f.pilot.harness.beginGoal("desktop task");
+  f.pilot.harness.pauseGoal();
+  f.pilot.evidenceToken = f.pilot.harness.goalToken();
   f.pilot.goal = "desktop task";
   f.pilot.pending = true;
   const old = Promise.withResolvers(),
