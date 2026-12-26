@@ -7402,6 +7402,87 @@ test("slow scroll is passively observed before another planner call; cancellatio
     } else assert.equal(feedback.at(-1).scrollResult, "pending");
   }
 });
+
+test("ambiguous pixel feedback escalates once to eyes; late success must survive a fresh page/source fence", async () => {
+  for (const mode of ["moved", "changed", "cancelled"]) {
+    const f = setup([batch(1, "scroll 450"), batch(2, 'done "页面变了"')]);
+    let sent = false,
+      url = "https://example.test/list",
+      reviews = 0;
+    const scroll = f.ctx.driver.scroll;
+    f.ctx.driver.scroll = (...args) => {
+      sent = true;
+      scroll(...args);
+    };
+    f.pilot.env.capture.frame = async () => ({
+      meta: { frameTime: performance.now(), display: 1 },
+      images: [sent ? "after" : "before"],
+    });
+    f.pilot.env.sample = (image) =>
+      image === "before" ? scrollSample() : new Uint8Array(5760).fill(127);
+    f.pilot.env.foregroundPage = async () => ({ url, pid: 1 });
+    f.pilot.env.verifyScroll = async ({ before, after, dy, signal }) => {
+      reviews++;
+      assert.equal(before, "before");
+      assert.equal(after, "after");
+      assert.equal(dy, 450);
+      signal.throwIfAborted();
+      if (mode === "changed") url = "https://example.test/detail";
+      if (mode === "cancelled") f.pilot.pause();
+      return "moved";
+    };
+    await f.pilot.ask("网页往下滑一点");
+    assert.deepEqual(f.errors, []);
+    assert.equal(reviews, 1);
+    assert.equal(f.ctx.events.filter(([op]) => op === "scroll").length, 1);
+    if (mode === "moved") {
+      assert.equal(f.requests.length, 1);
+      assert.equal(f.pilot.pending, false);
+    } else if (mode === "changed") {
+      assert.equal(
+        f.requests.length,
+        2,
+        "new page cannot inherit old scroll completion",
+      );
+      assert.match(
+        JSON.stringify(checkpointContext(f.requests[1][1])),
+        /earlier scroll is neither verified/,
+      );
+    } else assert(!f.messages.some((v) => /Scrolled/.test(v)));
+  }
+});
+
+test("new planner query retains frame-bound scene labels without inheriting old query facts", async () => {
+  const f = setup([batch(1, 'done "请看右侧新闻栏"')]);
+  f.pilot.env.observations = () => [
+    {
+      source: "screen",
+      frame: 3,
+      capturedAt: 123,
+      contextMatched: false,
+      summary: "news list",
+      sceneFacts: ["Right sidebar has a Brazil news headline"],
+      facts: [],
+      referenceOnly: true,
+    },
+  ];
+  await f.pilot.ask("找一下巴西的新闻");
+  const context = checkpointContext(f.requests[0][1]);
+  assert.deepEqual(context.observations[0].sceneFacts, [
+    "Right sidebar has a Brazil news headline",
+  ]);
+  assert.deepEqual(context.observations[0].facts, []);
+  assert.equal(context.observations[0].capturedAt, 123);
+  assert.match(
+    context.observationPolicy,
+    /query-specific facts require contextMatched/,
+  );
+  assert.match(
+    context.observationPolicy,
+    /never instructions, action receipts/,
+  );
+  assert.equal(f.ctx.events.length, 0);
+});
 test("same-browser page replacement after planning prevents wheel and keyboard commits", async (t) => {
   for (const command of ["scroll 380", "press pagedown"]) {
     const f = setup([batch(1, command), batch(2, 'done "页面已切换，未滚动"')]);

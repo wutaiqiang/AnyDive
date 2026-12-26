@@ -150,6 +150,41 @@ test("context drift retains only the scene; source reset and route change discar
   assert.equal(f.perception.read(["screen"])[0].frame, 2);
 });
 
+test("query churn retains earlier visible labels, not old target interpretations or action authority", async (t) => {
+  const blocked = Promise.withResolvers();
+  const f = setup(t, { detect: () => blocked.promise });
+  f.perception.offer("screen", f.frame(1));
+  await tick();
+  f.contexts.screen = "new-question";
+  blocked.resolve({
+    ...scene("news list"),
+    sceneFacts: ["Sidebar headline: Brazil news"],
+    facts: ["The old query refers to the left card"],
+    referenceOnly: false,
+  });
+  await tick();
+  const ready = f.perception.read(["screen"])[0];
+  assert.deepEqual(ready.sceneFacts, ["Sidebar headline: Brazil news"]);
+  assert.deepEqual(ready.facts, []);
+  assert.equal(ready.contextMatched, false);
+  assert.equal(ready.referenceOnly, true);
+  assert.equal(ready.capturedAt, 100);
+  f.contexts.screen = "another-correction";
+  assert.deepEqual(
+    f.perception.read(["screen"])[0].sceneFacts,
+    ready.sceneFacts,
+  );
+  assert.equal(f.bus.goalCurrent(), null);
+  f.advance(5001);
+  assert.deepEqual(
+    f.perception.read(["screen"]),
+    [],
+    "scene facts cannot outlive their frame",
+  );
+  f.keys.screen = "other-display";
+  assert.deepEqual(f.perception.read(["screen"]), []);
+});
+
 test("closing one source cancels its non-cooperative VLM, not another source or text goal", async (t) => {
   const blocked = Promise.withResolvers();
   const f = setup(t, {
@@ -226,12 +261,19 @@ test("strict read-only output projection rejects malformed/tools and ignores ext
     {
       content: JSON.stringify({ summary: "ok", facts: [42], uncertainty: "" }),
     },
+    { content: JSON.stringify({ ...scene(), sceneFacts: [42] }) },
+    { content: JSON.stringify({ ...scene(), sceneFacts: "bad" }) },
   ])
     assert.throws(() => parse(message));
   const projected = parse({
     content: JSON.stringify({ ...scene(), tool: "click", authorized: true }),
   });
   assert.equal(projected.tool, undefined);
+  assert.deepEqual(
+    projected.sceneFacts,
+    [],
+    "old routes do not promote contextual facts into scene facts",
+  );
   const f = setup(t, {
     detect: async () => ({
       ...scene(),

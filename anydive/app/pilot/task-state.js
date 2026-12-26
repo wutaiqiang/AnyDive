@@ -373,6 +373,7 @@ class TaskState {
     frameTime,
     display,
     identity,
+    image,
   } = {}) {
     const scrollResult = this.scrollFeedback.observe(sample, {
       page,
@@ -380,6 +381,7 @@ class TaskState {
       frameTime,
       display,
       identity,
+      image,
     });
     if (scrollResult === "moved")
       for (const expected of this.expectations)

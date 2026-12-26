@@ -239,3 +239,48 @@ test("textured document can move beside fixed chrome; a localized video/hover pa
     "moved",
   );
 });
+
+test("independent scroll review is once per ambiguous dispatch and cannot repair a different page/attempt", () => {
+  let now = 0;
+  const guard = new ScrollFeedback({ clock: () => now });
+  const page = { url: "https://example.test/list", pid: 1 };
+  guard.observe(sample(), { page, image: "before" });
+  guard.sent({ dy: 450 }, { x: 300, y: 480 });
+  now = 500;
+  guard.observe(new Uint8Array(5760).fill(127), { page, image: "after" });
+  assert.equal(guard.result, "unknown");
+  const proof = guard.reviewCandidate();
+  assert.equal(proof.image, "before");
+  assert.equal(proof.dy, 450);
+  assert.equal(guard.reviewCandidate(), null);
+  assert.equal(guard.reviewed(proof, "uncertain"), false);
+  assert.equal(guard.misses, 1);
+  assert.equal(guard.reviewed(proof, "moved"), true);
+  assert.equal(guard.misses, 0);
+  guard.observe(sample(), {
+    page: { ...page, url: "https://example.test/detail" },
+    image: "new page",
+  });
+  assert.equal(guard.result, "context-changed");
+  assert.equal(guard.reviewed(proof, "moved"), false);
+  guard.sent({ dy: 300 }, { x: 300, y: 480 });
+  assert.equal(guard.reviewed(proof, "moved"), false);
+});
+
+test("empty clipped tiles are not zero-error motion evidence", () => {
+  const before = sample();
+  let seed = 7;
+  const after = Uint8Array.from({ length: 5760 }, () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed >>> 24;
+  });
+  // A small patch correlates with content formerly well below the viewport.
+  // At displacement 24 the top tiles have ZERO compared pixels; these must
+  // not join the partial middle tile to claim two-row scroll consensus.
+  for (let y = 7; y < 14; y++)
+    for (let x = 23; x < 73; x++) after[y * 96 + x] = before[(y + 24) * 96 + x];
+  assert.notEqual(
+    evidence(before, after, { x: 500, y: 800, dy: 300 }),
+    "moved",
+  );
+});

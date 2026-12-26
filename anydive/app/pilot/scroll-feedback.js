@@ -28,6 +28,7 @@ function evidence(before, after, { x = 500, y = 500, dy = 1 } = {}) {
     return {
       delta: sum / Math.max(1, count),
       texture: texture / Math.max(1, count),
+      coverage: count / ((area[2] - area[0]) * (area[3] - area[1])),
     };
   };
   const base = differences(0);
@@ -61,7 +62,13 @@ function evidence(before, after, { x = 500, y = 500, dy = 1 } = {}) {
     const matched = tiles.filter((tile) => {
       if (tile.base.delta < 1.5 || tile.base.texture < 2) return false;
       const match = differences(dy >= 0 ? -n : n, tile.area);
-      return match.delta < 8 && match.delta < tile.base.delta * 0.48;
+      // A tile shifted entirely above the viewport has zero error AND zero
+      // evidence. Clipped/empty tiles must not fabricate a consensus.
+      return (
+        match.coverage >= 0.55 &&
+        match.delta < 8 &&
+        match.delta < tile.base.delta * 0.48
+      );
     });
     if (
       matched.length >= 3 &&
@@ -110,6 +117,7 @@ class ScrollFeedback {
       this.result = "context-changed";
       this.misses = 0;
       this.pending = null;
+      this.lastAttempt = null;
     }
     if (this.pending) {
       const pending = this.pending;
@@ -134,9 +142,11 @@ class ScrollFeedback {
         this.result = result;
         this.misses = result === "moved" ? 0 : this.misses + 1;
         this.pending = null;
+        this.lastAttempt = pending;
       }
     }
     this.sample = sample?.length === 5760 ? Uint8Array.from(sample) : null;
+    this.image = typeof context?.image === "string" ? context.image : null;
     this.surface = current;
     return this.result;
   }
@@ -146,6 +156,7 @@ class ScrollFeedback {
       ...point,
       dy: step.dy,
       sample: this.sample,
+      image: this.image,
       input: step.keyboard ? "keyboard" : "wheel",
       sentAt: this.clock(),
     };
@@ -153,6 +164,25 @@ class ScrollFeedback {
     this.elapsedMs = 0;
     this.observations = 0;
     this.result = "pending";
+    this.lastAttempt = null;
+  }
+  reviewCandidate() {
+    const attempt = this.lastAttempt;
+    if (this.result !== "unknown" || !attempt?.image || attempt.reviewed)
+      return null;
+    attempt.reviewed = true;
+    return attempt;
+  }
+  reviewed(attempt, outcome) {
+    if (
+      attempt !== this.lastAttempt ||
+      this.result !== "unknown" ||
+      outcome !== "moved"
+    )
+      return false;
+    this.result = "moved";
+    this.misses = 0;
+    return true;
   }
   nextObservationDelay() {
     return this.pending

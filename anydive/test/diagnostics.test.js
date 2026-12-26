@@ -47,6 +47,26 @@ test("independent navigation feedback survives the diagnostic event allowlist", 
   assert.equal(rows[0].attempt, 1);
   assert.doesNotMatch(JSON.stringify(rows), /PRIVATE_/);
 });
+test("eye-authorized correction and ambiguous scroll review reasons survive upload", (t) => {
+  const d = fixture(t);
+  d.record("navigation-feedback", {
+    reason: "fresh-target-correction",
+    state: "retry",
+    attempt: 2,
+  });
+  d.record("action", {
+    action: "scroll",
+    reason: "independent-scroll-review",
+    state: "completed",
+    scrollResult: "moved",
+    durationMs: 320,
+  });
+  const rows = JSON.parse(gunzipSync(sanitizeBundle(d.bundle()))).records;
+  assert.equal(rows[0].reason, "fresh-target-correction");
+  assert.equal(rows[1].reason, "independent-scroll-review");
+  assert.equal(rows[1].scrollResult, "moved");
+  assert.equal(rows[1].durationMs, 320);
+});
 test("perception lineage and bounded notes survive export without route secrets or image bytes", (t) => {
   const d = fixture(t);
   d.record("sensor-input", {
@@ -74,6 +94,7 @@ test("perception lineage and bounded notes survive export without route secrets 
     wallTime: 1700000000000,
     summary: "a page of cards",
     facts: ["second card"],
+    sceneFacts: ["sidebar headline"],
     uncertainty: "",
     route: { key: "SECRET" },
     image: "SECRET",
@@ -86,6 +107,7 @@ test("perception lineage and bounded notes survive export without route secrets 
   assert.deepEqual(report.records[1].inputIds, [7]);
   assert.equal(report.records[1].capturedAt, 123);
   assert.equal(report.records[1].summary, "a page of cards");
+  assert.deepEqual(report.records[1].sceneFacts, ["sidebar headline"]);
   assert.equal(report.records[1].contextMatched, false);
   assert.equal(report.records[1].frameAgeMs, 477);
   assert.equal(report.records[1].circuitOpen, true);

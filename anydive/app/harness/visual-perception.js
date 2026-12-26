@@ -2,7 +2,7 @@ const { abortable } = require("../visual-lanes");
 const { hash } = require("./perception-context");
 const trace = require("../interaction-trace");
 const changedContext =
-  "Context changed: only the earlier frame-level summary is available. Re-evaluate the latest request against the current image.";
+  "Context changed: only the earlier frame-level summary and sceneFacts remain. Query-specific facts are withheld. Re-evaluate the latest request against the current image.";
 function transient(error) {
   // Bad credentials/model/schema need configuration changes, not blind
   // probes. Recover only transport/deadline/temporary HTTP failures.
@@ -242,6 +242,9 @@ class VisualPerception {
         typeof value.summary !== "string" ||
         !Array.isArray(value.facts) ||
         value.facts.some((fact) => typeof fact !== "string") ||
+        (value.sceneFacts !== undefined &&
+          (!Array.isArray(value.sceneFacts) ||
+            value.sceneFacts.some((fact) => typeof fact !== "string"))) ||
         typeof value.uncertainty !== "string"
       )
         throw Error("Invalid perception result.");
@@ -271,6 +274,12 @@ class VisualPerception {
           revision,
         })),
         summary: value.summary.slice(0, 500),
+        // These describe the captured scene, not the old query's target or
+        // completion. Keep their frame/source/age and referenceOnly status;
+        // a new question need not lose an already-read headline or label.
+        sceneFacts: (value.sceneFacts || [])
+          .slice(0, 3)
+          .map((v) => v.slice(0, 200)),
         facts: contextMatched
           ? value.facts.slice(0, 4).map((v) => v.slice(0, 200))
           : [],

@@ -286,6 +286,8 @@ const enums = {
     "OperationError",
   ],
   reason: [
+    "fresh-target-correction",
+    "independent-scroll-review",
     "brief-result",
     "stale-reply",
     "reply-conflict",
@@ -759,11 +761,12 @@ function fields(value = {}, event = "") {
       for (const key of ["summary", "uncertainty"])
         if (typeof value[key] === "string")
           out[key] = boundedText(value[key], key === "summary" ? 500 : 300);
-      if (Array.isArray(value.facts))
-        out.facts = value.facts
-          .slice(0, 4)
-          .map((v) => boundedText(v, 200))
-          .filter(Boolean);
+      for (const key of ["facts", "sceneFacts"])
+        if (Array.isArray(value[key]))
+          out[key] = value[key]
+            .slice(0, 4)
+            .map((v) => boundedText(v, 200))
+            .filter(Boolean);
     }
   }
   if (
