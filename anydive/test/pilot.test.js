@@ -4887,6 +4887,49 @@ test("failed target focus rejects the keyboard batch instead of typing into AnyD
   assert.deepEqual(ctx.events, []);
 });
 
+test("planned scroll requires target focus and checks cancellation again before native dispatch", async () => {
+  for (const cancelled of [false, true]) {
+    const ctx = env(),
+      control = new AbortController(),
+      receipt = { completed: 0 };
+    ctx.ensureFocus = async () => {
+      if (cancelled) control.abort();
+      return cancelled;
+    };
+    await assert.rejects(
+      run("scroll 200", ctx, control, receipt),
+      cancelled ? { name: "AbortError" } : /No scroll was sent/,
+    );
+    assert.deepEqual(ctx.events, []);
+    assert.equal(receipt.scroll, undefined);
+  }
+});
+
+test("planned wheel awaits native dispatch and retains uncertain receipt without replay on async error", async () => {
+  const ctx = env(),
+    order = [],
+    receipt = { completed: 0 };
+  ctx.ensureFocus = async () => {
+    order.push("focus");
+    return true;
+  };
+  ctx.driver.scroll = async (dy, dx, point) => {
+    order.push("scroll");
+    assert.deepEqual([dy, dx, point], [200, 0, { x: 20, y: 20 }]);
+    await Promise.resolve();
+    throw Error("Native wheel failed");
+  };
+  ctx.scrollSent = () =>
+    assert.fail("Failed wheel must not be reported dispatched");
+  await assert.rejects(
+    run("scroll 200", ctx, new AbortController(), receipt),
+    /Native wheel failed/,
+  );
+  assert.deepEqual(order, ["focus", "scroll"]);
+  assert.equal(receipt.scroll.state, "uncertain");
+  assert.equal(receipt.completed, 0);
+});
+
 test("text-only resident Pilot sends no screenshot, keeps memory and streams TTS without ASR", async () => {
   const f = setup([
     {

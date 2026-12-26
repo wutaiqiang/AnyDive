@@ -432,17 +432,19 @@ async function executeOwned(steps, ctx, signal, receipt) {
                 });
             }
             if (ctx.beforePointer?.(last)) await wait(35);
+            if ((await ctx.ensureFocus?.(signal)) === false)
+              throw new Reobserve(
+                "Could not focus the target app. No scroll was sent.",
+              );
             await check(true);
             dispatch(s);
-            receipt.scroll = {
-              state: "attempted",
-              bounds: { ...bounds },
-              target: [last.x, last.y],
-              normalized: Object.values(normalizedLocation(last, bounds)),
-              delta: [s.dy, s.dx],
-            };
-            driver.scroll(s.dy, s.dx, last);
-            receipt.scroll.state = "dispatched";
+            await require("../scroll-dispatch").dispatchScroll(
+              driver,
+              s,
+              last,
+              bounds,
+              receipt,
+            );
             ctx.scrollSent?.(s, normalizedLocation(last, bounds));
             dispatched();
             break;

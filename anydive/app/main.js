@@ -5133,8 +5133,8 @@ async function focusPrevious(ms = 240, signal) {
   }
   return driver.active?.() === previous;
 }
-// Called right before keyboard input. If AnyDive still owns the active
-// session, give focus back to the last external app so keys reach it.
+// Called right before keyboard or wheel input. If AnyDive still owns the
+// active session, give focus back to the last external app.
 async function ensureTargetFocus(signal) {
   signal?.throwIfAborted();
   if (windows || linux) return true;
@@ -5463,13 +5463,13 @@ function listeningTip() {
     ? tr("AnyDive · Sharing screen and microphone")
     : tr("AnyDive · Listening");
 }
-function finish(message) {
+function finish(message, { unverified = false } = {}) {
   driver.endKeyboardWatch?.();
   if (guard.unverified)
     message = tr("No visible change. Check the result before continuing.");
   const last = journal?.current?.events.at(-1)?.state;
   journal?.finish(
-    guard.unverified
+    guard.unverified || unverified
       ? "unverified"
       : ["rejected", "preview", "failed", "interrupted"].includes(last)
         ? last
@@ -6442,7 +6442,39 @@ async function execute(
     if (a === "scroll") {
       await check(false, true);
       if (scoped()) scope.check(last);
-      await driver.scroll(s.dy, s.dx);
+      if (mac && !(await ensureTargetFocus(signal))) {
+        const message = "Could not focus the target app. No scroll was sent.";
+        throw localOnly ? Error(message) : new Reobserve(message);
+      }
+      await check(false, true);
+      const scrollBounds =
+        mac && localOnly && !scoped()
+          ? screen.getDisplayNearestPoint(last)?.bounds || bounds
+          : bounds;
+      try {
+        await require("./scroll-dispatch").dispatchScroll(
+          driver,
+          s,
+          last,
+          scrollBounds,
+          progress,
+        );
+      } finally {
+        if (progress.scroll)
+          diagnose("action", {
+            action: "scroll",
+            provider: provider(),
+            state:
+              progress.scroll.state === "uncertain"
+                ? "unknown"
+                : progress.scroll.state,
+            scroll: progress.scroll,
+          });
+      }
+      if (localOnly)
+        result = tr(
+          "Scroll sent at the pointer · Turn on Live screen to verify the page.",
+        );
       if (windows) tracePointer(last, "scroll", s.dy);
     }
     if (a === "press") {
@@ -9345,9 +9377,10 @@ async function submitTurn(input, voiceMetrics, speaker) {
       const result = await act([step], true);
       if (token === epoch) {
         if (!previewing()) shortcuts.completed(step);
+        const unverified = step.action === "scroll" && !previewing();
         diagnose("task", {
           stage: "model",
-          state: "completed",
+          state: unverified ? "unverified" : "completed",
           provider: provider(),
           visual,
           preview: previewing(),
@@ -9355,7 +9388,7 @@ async function submitTurn(input, voiceMetrics, speaker) {
           replyKind: "result",
           durationMs: Math.round(performance.now() - submitted),
         });
-        finish(result || tr("Done"));
+        finish(result || tr("Done"), { unverified });
       }
     } else {
       if (target) {

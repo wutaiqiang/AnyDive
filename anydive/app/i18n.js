@@ -460,6 +460,10 @@ const korean = {
 };
 
 const simplifiedChinese = {
+  "Could not focus the target app. No scroll was sent.":
+    "未能聚焦目标应用，没有发送滚动。",
+  "Scroll sent at the pointer · Turn on Live screen to verify the page.":
+    "已在鼠标处发送滚动；开启实时看屏可定位并核实。",
   "Collapse AnyDive to orb · Click to minimize, drag to move":
     "收起为悬浮球 · 点击收起，拖动移动",
   "Paused · Scroll was sent, but page movement is not verified.":

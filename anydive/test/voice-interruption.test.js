@@ -274,6 +274,36 @@ function desktop(
         tray = { setToolTip() {}, setContextMenu() {} };
       },
       setBusy(value) { busy = value; },
+      localScrollSetup({ visual = false, focus = true, cancelOnFocus = false } = {}, record = () => {}) {
+        config.autoVisionProvider = visual ? visionProvider() : "";
+        previous = 0;
+        let activeReads = 0;
+        driver.active = () => {
+          if (cancelOnFocus && ++activeReads === 2) epoch++;
+          return focus ? 200 : 100;
+        };
+        driver.typing = () => false;
+        driver.scroll = (...args) => record(["native-scroll", ...args]);
+        let visible = true;
+        bar.hide = () => { visible = false; };
+        bar.isVisible = () => visible;
+        bar.showInactive = () => { visible = true; };
+        visibility = new Visibility(bar);
+        config.language = "zh";
+        return visualInput();
+      },
+      scrollDisplay(point, bounds) {
+        screen.getCursorScreenPoint = () => point;
+        screen.getDisplayNearestPoint = () => ({id: 2, bounds, scaleFactor: 2});
+      },
+      scrollHistory(record) {
+        journal = {
+          start() { return this.current = {events: []}; },
+          voice() {},
+          event(row, event) { row.events.push(event); },
+          finish(state) { record(state); },
+        };
+      },
       setGame(value) { gameMode = value; },
       setPreview(value) { config.dryRun = value; },
       callDrawingState(enable = false, assist = true) {
@@ -2729,4 +2759,110 @@ test("enrolled guests may lower ongoing call narration but cannot cancel it or s
   assert.equal(f.harness.playbackState().ducked, false);
   assert.equal(f.harness.speaking(), true);
   assert(!f.calls.some((row) => row === "interrupt" || row?.[0] === "ask"));
+});
+
+test("screen-off scroll shortcut posts at the actual pointer and reports unverified, never captures or claims Done", async (t) => {
+  const f = desktop(t);
+  const diagnostics = [],
+    history = [];
+  f.harness.recordDiagnostics(diagnostics);
+  f.harness.scrollHistory((state) => history.push(state));
+  assert.equal(
+    f.harness.localScrollSetup({}, (row) => f.calls.push(row)),
+    false,
+  );
+  await f.harness.submit("这个网页往下滑动一点");
+  const sent = f.calls.filter((row) => row?.[0] === "native-scroll");
+  assert.equal(sent.length, 1, JSON.stringify({ calls: f.calls, ui: f.ui }));
+  assert.equal(sent[0][1], 200);
+  assert.equal(sent[0][2], 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(sent[0][3])), { x: 0, y: 0 });
+  assert(!f.calls.some((row) => row?.[0] === "ask"));
+  assert(!f.ui.some((row) => row[1] === "capture"));
+  assert.equal(history.at(-1), "unverified");
+  assert(
+    diagnostics.some(
+      (row) => row.event === "action" && row.scroll?.state === "dispatched",
+    ),
+  );
+  assert(
+    diagnostics.some(
+      (row) =>
+        row.event === "task" &&
+        row.fastPath === "shortcut" &&
+        row.state === "unverified",
+    ),
+  );
+  assert(
+    !diagnostics.some(
+      (row) => row.event === "task" && row.state === "completed",
+    ),
+  );
+  assert(
+    f.ui.some(
+      (row) => row[1] === "status" && /Scroll sent|已在鼠标处发送/.test(row[2]),
+    ),
+  );
+});
+test("Live screen keeps the same scroll request on the visual planner path", async (t) => {
+  const f = desktop(t);
+  assert.equal(
+    f.harness.localScrollSetup({ visual: true }, (row) => f.calls.push(row)),
+    true,
+  );
+  await f.harness.submit("这个网页往下滑动一点");
+  assert(!f.calls.some((row) => row?.[0] === "native-scroll"));
+  assert(
+    f.calls.some(
+      (row) => row?.[0] === "ask" && row[1] === "这个网页往下滑动一点",
+    ),
+  );
+});
+test("screen-off scroll never posts to AnyDive when no external focus is available", async (t) => {
+  const f = desktop(t);
+  f.harness.localScrollSetup({ focus: false }, (row) => f.calls.push(row));
+  await f.harness.submit("这个网页往下滑动一点");
+  assert(!f.calls.some((row) => row?.[0] === "native-scroll"));
+  assert(
+    f.ui.some((row) => /No scroll was sent|没有发送滚动/.test(String(row[2]))),
+    JSON.stringify(f.ui),
+  );
+});
+
+test("supersession during target focus cancels the old local wheel", async (t) => {
+  const f = desktop(t);
+  f.harness.localScrollSetup({ cancelOnFocus: true }, (row) =>
+    f.calls.push(row),
+  );
+  await f.harness.submit("这个网页往下滑动一点");
+  assert(!f.calls.some((row) => row?.[0] === "native-scroll"));
+  assert(
+    !f.ui.some((row) => /Scroll sent|已在鼠标处发送/.test(String(row[2]))),
+  );
+});
+test("screen-off pointer scrolling uses the external monitor's global DIP bounds, not the primary display", async (t) => {
+  const f = desktop(t);
+  const diagnostics = [];
+  f.harness.recordDiagnostics(diagnostics);
+  f.harness.localScrollSetup({}, (row) => f.calls.push(row));
+  f.harness.scrollDisplay(
+    { x: -850, y: 420 },
+    { x: -1000, y: 20, width: 1000, height: 800 },
+  );
+  await f.harness.submit("这个网页往下滑动一点");
+  const receipt = diagnostics.find((row) => row.scroll)?.scroll;
+  assert(receipt, JSON.stringify({ calls: f.calls, ui: f.ui }));
+  assert.deepEqual(JSON.parse(JSON.stringify(receipt.target)), [-850, 420]);
+  assert.deepEqual(JSON.parse(JSON.stringify(receipt.normalized)), [150, 500]);
+  assert.equal(f.calls.filter((row) => row?.[0] === "native-scroll").length, 1);
+});
+test("preview scroll never focuses or dispatches a native wheel", async (t) => {
+  const f = desktop(t);
+  f.harness.localScrollSetup({}, (row) => f.calls.push(row));
+  f.harness.setPreview(true);
+  await f.harness.submit("这个网页往下滑动一点");
+  assert(!f.calls.some((row) => row?.[0] === "native-scroll"));
+  assert(
+    !f.ui.some((row) => /Scroll sent|已在鼠标处发送/.test(String(row[2]))),
+  );
 });
