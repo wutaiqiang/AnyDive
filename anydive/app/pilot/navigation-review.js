@@ -31,6 +31,7 @@ async function review(route, { text, label, image, signal, request }) {
     ],
   });
   signal?.throwIfAborted();
+  if (message?.tool_calls?.length || message?.function_call) return "uncertain";
   const value = JSON.parse(message?.content || "null");
   if (
     !value ||

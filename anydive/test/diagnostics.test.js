@@ -53,6 +53,7 @@ test("eye-authorized correction and ambiguous scroll review reasons survive uplo
     reason: "fresh-target-correction",
     state: "retry",
     attempt: 2,
+    plannerPreempted: true,
   });
   d.record("action", {
     action: "scroll",
@@ -70,6 +71,7 @@ test("eye-authorized correction and ambiguous scroll review reasons survive uplo
   });
   const rows = JSON.parse(gunzipSync(sanitizeBundle(d.bundle()))).records;
   assert.equal(rows[0].reason, "fresh-target-correction");
+  assert.equal(rows[0].plannerPreempted, true);
   assert.equal(rows[1].reason, "independent-scroll-review");
   assert.equal(rows[1].scrollResult, "moved");
   assert.equal(rows[1].durationMs, 320);

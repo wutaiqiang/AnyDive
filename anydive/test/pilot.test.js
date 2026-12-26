@@ -7122,10 +7122,11 @@ test("eyes prepare before the brain finishes, reuse the exact navigation target,
     return "opened";
   };
   const send = f.pilot.wire.send;
-  f.pilot.wire.send = async (...args) => {
-    await prepared.promise;
-    await new Promise((resolve) => setImmediate(resolve));
-    return send(...args);
+  f.pilot.wire.send = (...args) => {
+    if (f.requests.length) return send(...args);
+    return prepared.promise
+      .then(() => new Promise((resolve) => setImmediate(resolve)))
+      .then(() => send(...args));
   };
   await f.pilot.ask("点开这个新闻");
   assert.deepEqual(f.errors, []);
@@ -7351,6 +7352,143 @@ test("verified navigation discards a concurrently drafted scroll and exposes com
   assert.equal(context.verifiedNavigation.outcome, "opened");
   assert.equal(context.verifiedNavigation.label, "新加坡");
   assert.match(context.verifiedNavigation.instruction, /finish now/);
+});
+
+test("Brazil timing race: confirmed arrival preempts the unfinished scroll draft and fences ALL its late callbacks", async (t) => {
+  const f = setup([
+    batch(1, "click 500,500"),
+    batch(2, "scroll 500,500,600"),
+    batch(3, 'done "已切到新加坡栏目"'),
+  ]);
+  t.after(() => f.pilot.close());
+  const late = Promise.withResolvers(),
+    reviewed = Promise.withResolvers();
+  const reports = [],
+    texts = [],
+    statuses = [],
+    debug = [];
+  f.pilot.c.streamText = (text) => texts.push(text);
+  f.pilot.c.status = (text) => statuses.push(text);
+  f.pilot.env.debugOutput = (row) => debug.push(row);
+  f.pilot.env.diagnose = (event, row) => reports.push({ event, ...row });
+  f.pilot.env.ground = async () => ({ ...navProof, label: "新加坡" });
+  f.pilot.env.verifyNavigation = () => reviewed.promise;
+  const send = f.pilot.wire.send;
+  let old;
+  f.pilot.wire.send = async (...args) => {
+    const result = await send(...args);
+    if (f.requests.length !== 2) return result;
+    old = args;
+    args[6].feed("late-scroll", "scroll 600\n");
+    reviewed.resolve("opened");
+    await late.promise; // deliberately ignores cancellation like a bad adapter
+    args[7].text("OBSOLETE speech");
+    args[7].tool();
+    args[5]("OBSOLETE status");
+    args[7].stream({ kind: "text", text: "OBSOLETE trace" });
+    return result;
+  };
+  await f.pilot.ask("切到新加坡新闻栏目");
+  assert.deepEqual(f.errors, []);
+  assert.equal(old[3].aborted, true);
+  assert.equal(
+    f.requests.length,
+    3,
+    "replacement starts BEFORE old network completion",
+  );
+  assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 1);
+  assert.equal(f.ctx.events.filter(([op]) => op === "scroll").length, 0);
+  assert.equal(
+    checkpointContext(f.requests[2][1]).verifiedNavigation.label,
+    "新加坡",
+  );
+  assert(
+    reports.some(
+      (r) =>
+        r.event === "navigation-feedback" &&
+        r.reason === "opened" &&
+        r.plannerPreempted,
+    ),
+  );
+  const before = [
+    texts.length,
+    statuses.length,
+    debug.length,
+    f.ctx.events.length,
+  ];
+  late.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    [texts.length, statuses.length, debug.length, f.ctx.events.length],
+    before,
+  );
+});
+
+test("source revision changes during concurrent review cannot publish old-display arrival", async (t) => {
+  const f = setup([
+    batch(1, "click 500,500"),
+    batch(2, 'done "旧显示器已打开"'),
+    batch(3, 'done "新显示器未确认"'),
+  ]);
+  t.after(() => f.pilot.close());
+  let revision = 1,
+    reviews = 0;
+  const reports = [];
+  f.pilot.env.displayRevision = () => revision;
+  f.pilot.env.diagnose = (event, row) => reports.push({ event, ...row });
+  f.pilot.env.ground = async () => navProof;
+  f.pilot.env.verifyNavigation = async () => {
+    if (++reviews === 1) {
+      revision++;
+      return "opened";
+    }
+    f.pilot.pause();
+    return "uncertain";
+  };
+  await f.pilot.ask("打开新闻");
+  assert.deepEqual(f.errors, []);
+  assert(
+    !reports.some(
+      (r) => r.event === "navigation-feedback" && r.reason === "opened",
+    ),
+  );
+  assert(!f.messages.includes("旧显示器已打开"));
+  assert.equal(
+    checkpointContext(f.requests[2][1]).verifiedNavigation,
+    undefined,
+  );
+});
+
+test("owner cancellation wins over a late opened review and a noncooperative draft", async (t) => {
+  const f = setup([batch(1, "click 500,500"), batch(2, "scroll 600")]);
+  t.after(() => f.pilot.close());
+  const entered = Promise.withResolvers(),
+    eye = Promise.withResolvers(),
+    late = Promise.withResolvers();
+  f.pilot.env.ground = async () => navProof;
+  f.pilot.env.verifyNavigation = () => eye.promise;
+  const send = f.pilot.wire.send;
+  let oldSignal;
+  f.pilot.wire.send = async (...args) => {
+    const value = await send(...args);
+    if (f.requests.length !== 2) return value;
+    oldSignal = args[3];
+    entered.resolve();
+    await late.promise;
+    return value;
+  };
+  const running = f.pilot.ask("打开新闻");
+  await entered.promise;
+  f.pilot.pause();
+  await running;
+  assert(oldSignal.aborted);
+  eye.resolve("opened");
+  late.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 1);
+  assert.equal(f.ctx.events.filter(([op]) => op === "scroll").length, 0);
 });
 
 test("Brazil trace: fresh eyes authorize ONE interior retry despite wide target, centered first click and noisy chrome", async () => {

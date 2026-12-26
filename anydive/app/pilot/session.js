@@ -30,6 +30,7 @@ const { TaskState } = require("./task-state");
 const { reconcileForeground, reconcilePage } = require("./effect-observation");
 const { verifiedPoint } = require("./grounding");
 const { TargetPreflight } = require("./target-preflight");
+const { reviewedPlan } = require("./reviewed-plan");
 const { navigationCorrection } = require("./navigation-correction");
 const { mergeFrames, captureTogether, abortable } = require("../visual-lanes");
 const { GoalView } = require("../harness/goal-view");
@@ -3806,9 +3807,10 @@ class Pilot {
           if (i) times.chain = "periodic";
         }
         c.status("Thinking…", "Thinking");
+        const draft = new AbortController();
         const stream = new CommandStream(
           this,
-          combined,
+          AbortSignal.any([combined, draft.signal]),
           times,
           description.frame,
           revision,
@@ -3816,6 +3818,8 @@ class Pilot {
         );
         // Observe and plan concurrently. Neither provisional speech nor a
         // streamed prefix may escape before this independent outcome check.
+        const reviewStarted = performance.now();
+        let reviewCompleted;
         const navigationReview = navigationEffect
           ? Promise.resolve()
               .then(() =>
@@ -3827,6 +3831,10 @@ class Pilot {
                 }),
               )
               .catch(() => "uncertain")
+              .then((outcome) => {
+                reviewCompleted = performance.now();
+                return outcome;
+              })
           : null;
         if (navigationReview) stream.blocked = true;
         if (task) {
@@ -3835,6 +3843,7 @@ class Pilot {
           stream.onEarly = () => save(true);
         }
         let r, call, answer, grounding, control, ink, location;
+        let plannerPreempted = false;
         // Ambient scene reading runs independently. Once there is an admitted
         // desktop goal, warm its next navigation target on THIS exact frame
         // while the brain plans. Post-action verification has priority.
@@ -4013,12 +4022,16 @@ class Pilot {
               typeof c.streamReply === "function" ||
               typeof c.streamText === "function"
             ) {
-              hooks.text = speakPartial;
-              hooks.tool = cancelSpeech;
+              hooks.text = (partial) => {
+                if (!stream.signal.aborted) speakPartial(partial);
+              };
+              hooks.tool = () => {
+                if (!stream.signal.aborted) cancelSpeech();
+              };
             }
             if (typeof env.debugOutput === "function") {
               hooks.stream = (update) => {
-                if (this.run !== run) return;
+                if (this.run !== run || stream.signal.aborted) return;
                 const output = readable(update);
                 if (!output.trim()) return;
                 env.debugOutput({
@@ -4033,20 +4046,40 @@ class Pilot {
               };
             }
             try {
-              r = await this.wire.send(
+              const planSignal = watcher?.signal ?? stream.signal;
+              const planned = this.wire.send(
                 fallback ? { ...base, inklingFallback: true } : base,
                 output ? [output, image] : [],
                 checkpoint,
-                watcher?.signal ?? stream.signal,
+                planSignal,
                 times,
                 (message, values) => {
-                  if (this.run === run && !combined.aborted)
+                  if (this.run === run && !stream.signal.aborted)
                     c.status(tr(message, values));
                 },
                 question ? undefined : stream,
                 ...(Object.keys(hooks).length ? [hooks] : []),
               );
-              watcher?.signal.throwIfAborted();
+              const result = await reviewedPlan(planned, navigationReview, {
+                signal: combined,
+                planSignal,
+                decisive: (outcome) =>
+                  outcome === "opened" || navigationAttempts >= 2,
+              });
+              plannerPreempted = result.preempted;
+              if (plannerPreempted) {
+                draft.abort(
+                  new DOMException(
+                    "Navigation observation superseded this draft.",
+                    "AbortError",
+                  ),
+                );
+                await stream.cancel();
+                cancelSpeech();
+              } else {
+                r = result.result;
+                watcher?.signal.throwIfAborted();
+              }
             } catch (error) {
               if (watcher?.signal.aborted && !stream.signal.aborted)
                 throw watcher.signal.reason;
@@ -4058,18 +4091,27 @@ class Pilot {
           }
           targetPreflight?.close();
           combined.throwIfAborted();
-          ({ call, answer, control, ink, location } = decision(r));
+          if (!plannerPreempted)
+            ({ call, answer, control, ink, location } = decision(r));
           if (navigationReview) {
             const outcome = await navigationReview;
             combined.throwIfAborted();
             work.check();
             if (this.run !== run) return;
+            if (revision !== env.displayRevision?.()) {
+              this.wire.previous = null;
+              output = undefined;
+              cap.fence();
+              continue;
+            }
             env.diagnose?.("navigation-feedback", {
               stage: "action",
               state: outcome === "opened" ? "completed" : "unverified",
               reason: outcome,
               frame: description.frame,
               attempt: navigationAttempts,
+              plannerPreempted,
+              durationMs: Math.round(reviewCompleted - reviewStarted),
             });
             if (outcome === "opened") {
               verifiedNavigation = {
@@ -4089,6 +4131,7 @@ class Pilot {
               // Terminal replies send no input; action drafts must instead
               // consume the now-known progress before they can be committed.
               if (
+                plannerPreempted ||
                 (call && !/^done(?:\s|$)/u.test(call.input?.trim() || "")) ||
                 ink ||
                 location ||

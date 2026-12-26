@@ -840,6 +840,7 @@ function fields(value = {}, event = "") {
     "thinking",
     "wasPlaying",
     "includeUsage",
+    "plannerPreempted",
   ])
     if (typeof value[key] === "boolean") out[key] = value[key];
   for (const key of [

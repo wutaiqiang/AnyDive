@@ -7685,7 +7685,11 @@ function connect(preparedKey) {
                       rows: 2,
                       includeOverview: true,
                       deadlineMs: Math.min(800, groundDeadline),
-                      emptyGraceMs: 0,
+                      emptyGraceMs: Math.max(
+                        0,
+                        Math.min(groundHardDeadline, BUDGETS.groundHardMs) -
+                          Math.min(800, groundDeadline),
+                      ),
                       crop,
                       ask,
                     });

@@ -1,15 +1,21 @@
 const { parse } = require("./dsl");
 const { verifiedPoint } = require("./grounding");
 const { abortable } = require("../visual-lanes");
+const { BUDGETS } = require("../harness/budget");
 
 // Read-only eyes run alongside the brain, never in front of it. Only evidence
 // ready when planning finishes is reusable; a slow precheck adds NO wait.
 class TargetPreflight {
-  constructor(prepare, { image, goal, taskContext, signal }, timeoutMs = 1000) {
+  constructor(
+    prepare,
+    { image, goal, taskContext, signal },
+    timeoutMs = BUDGETS.groundHardMs,
+  ) {
     this.parent = signal;
     this.image = image;
     this.goal = goal;
     this.contextKey = JSON.stringify(taskContext);
+    this.maxAgeMs = Math.min(5000, timeoutMs + 500);
     this.controller = new AbortController();
     this.signal = signal
       ? AbortSignal.any([signal, this.controller.signal])
@@ -68,7 +74,7 @@ class TargetPreflight {
     this.result = null; // one capture, one planning round, at most one consumer
     if (
       this.parent?.aborted ||
-      performance.now() - this.started > 1500 ||
+      performance.now() - this.started > this.maxAgeMs ||
       !result ||
       this.image !== image ||
       this.goal !== goal ||

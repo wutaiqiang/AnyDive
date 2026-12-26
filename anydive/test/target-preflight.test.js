@@ -80,6 +80,23 @@ test("planner never waits for a slow precheck; noncooperative late results and c
   const expired = new TargetPreflight(async () => evidence, input);
   await expired.response;
   expired.close();
-  expired.started -= 2000;
+  expired.started -= 6000;
   assert.equal(expired.take(input), null);
+});
+
+test("precheck shares the grounding hard budget instead of expiring before the real case's 1251 ms result", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const pending = Promise.withResolvers();
+  let signal;
+  const task = new TargetPreflight((request) => {
+    signal = request.signal;
+    return pending.promise;
+  }, input);
+  await Promise.resolve();
+  t.mock.timers.tick(1251);
+  assert.equal(signal.aborted, false);
+  pending.resolve(evidence);
+  await task.response;
+  task.close();
+  assert.deepEqual(task.take(input), evidence);
 });
