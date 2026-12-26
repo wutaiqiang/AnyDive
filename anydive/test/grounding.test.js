@@ -1056,3 +1056,76 @@ test("selection/edit commands identify the editable field, not a send/delete but
     );
   }
 });
+
+test("anticipatory overview corroborates a sidebar target even when only one crop contains it", async () => {
+  const seen = [];
+  const result = await groundScreenshot({
+    image: "same-frame",
+    goal: "打开右侧新闻",
+    commands: "click",
+    includeOverview: true,
+    deadlineMs: 200,
+    emptyGraceMs: 0,
+    crop: () => "crop",
+    ask: async ({ index, region }) => {
+      seen.push(index);
+      const bounds = [780, 230, 840, 270];
+      if (
+        bounds[0] < region.x ||
+        bounds[1] < region.y ||
+        bounds[2] > region.x + region.w ||
+        bounds[3] > region.y + region.h
+      )
+        return '{"found":false}';
+      const local = (n, start, size) => ((n - start) * 1000) / size;
+      return JSON.stringify({
+        found: true,
+        x: local(810, region.x, region.w),
+        y: local(250, region.y, region.h),
+        confidence: 0.98,
+        box: bounds.map((n, i) =>
+          local(n, i % 2 ? region.y : region.x, i % 2 ? region.h : region.w),
+        ),
+        label: "右侧新闻",
+        role: "navigation",
+      });
+    },
+  });
+  assert.equal(seen.length, 5);
+  assert.equal(result.cropCount, 5);
+  assert(result.targetVotes >= 2);
+  assert.equal(result.x, 810);
+  assert.equal(result.y, 250);
+});
+
+test("preflight crop requests ask only for the next navigation target without tools or proposed coordinates", async () => {
+  const ask = createCropAsk(
+    { host: "ollama", base: "http://localhost:11434/v1", model: "fixture" },
+    {
+      navigationOnly: true,
+      scheduling: { priority: "P2" },
+      request: async (_, options) => {
+        const body = JSON.parse(options.body);
+        const context = JSON.parse(body.messages[1].content[0].text);
+        assert.match(context.find, /Read-only precheck/);
+        assert.match(context.find, /send\/pay\/delete\/toggle/);
+        assert.equal(context.context.nextAction, "click");
+        assert.equal(body.tools, undefined);
+        return Response.json({
+          choices: [{ message: { content: '{"found":false}' } }],
+        });
+      },
+    },
+  );
+  assert.equal(
+    await ask({
+      crop: "crop",
+      reference: "frame",
+      index: 1,
+      total: 5,
+      goal: "打开新闻",
+      commands: "click",
+    }),
+    '{"found":false}',
+  );
+});

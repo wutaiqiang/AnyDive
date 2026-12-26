@@ -7098,6 +7098,71 @@ const navProof = {
   role: "navigation",
   box: [480, 480, 520, 520],
 };
+test("eyes prepare before the brain finishes, reuse the exact navigation target, then independently verify its effect", async (t) => {
+  const f = setup([batch(1, "click 500,500"), batch(2, 'done "已打开"')]);
+  t.after(() => f.pilot.close());
+  const prepared = Promise.withResolvers();
+  const reports = [];
+  f.pilot.env.diagnose = (event, row) => reports.push({ event, ...row });
+  f.pilot.env.prepareTarget = async ({ goal, image }) => {
+    assert.equal(goal, "点开这个新闻");
+    assert.equal(image, "data:image/jpeg;base64,a");
+    assert.equal(f.ctx.events.length, 0);
+    prepared.resolve();
+    return navProof;
+  };
+  let lateGround = 0;
+  f.pilot.env.ground = async () => {
+    lateGround++;
+    return navProof;
+  };
+  let reviewed = 0;
+  f.pilot.env.verifyNavigation = async () => {
+    reviewed++;
+    return "opened";
+  };
+  const send = f.pilot.wire.send;
+  f.pilot.wire.send = async (...args) => {
+    await prepared.promise;
+    await new Promise((resolve) => setImmediate(resolve));
+    return send(...args);
+  };
+  await f.pilot.ask("点开这个新闻");
+  assert.deepEqual(f.errors, []);
+  assert.equal(lateGround, 0, "ready precheck removes a serial grounding call");
+  assert.equal(reviewed, 1, "precheck never substitutes for postcheck");
+  assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 1);
+  assert.equal(f.messages.at(-1), "已打开");
+  assert(
+    reports.some(
+      (r) => r.reason === "target-preflight" && r.state === "prepared",
+    ),
+  );
+});
+test("late precheck adds no waiting and cannot replace normal grounding or certify a click", async (t) => {
+  const f = setup([batch(1, "click 500,500"), batch(2, 'done "已打开"')]);
+  t.after(() => f.pilot.close());
+  const late = Promise.withResolvers();
+  let signal;
+  f.pilot.env.prepareTarget = (input) => {
+    signal = input.signal;
+    return late.promise;
+  };
+  let grounds = 0;
+  f.pilot.env.ground = async () => {
+    grounds++;
+    return navProof;
+  };
+  f.pilot.env.verifyNavigation = async () => "opened";
+  await f.pilot.ask("点开这个新闻");
+  assert.deepEqual(f.errors, []);
+  assert.equal(grounds, 1);
+  assert(signal.aborted);
+  const count = f.ctx.events.length;
+  late.resolve({ ...navProof, x: 900 });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.ctx.events.length, count);
+});
 test("independent eye overlaps planning and vetoes false done until fresh target-corrected navigation is visible", async () => {
   const f = setup([
     batch(1, "click 500,500"),

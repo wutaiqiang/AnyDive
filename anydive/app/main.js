@@ -7634,6 +7634,13 @@ function connect(preparedKey) {
             }),
             ...(groundClicks &&
               pilotProfile() && {
+                prepareTarget(payload) {
+                  return this.ground({
+                    ...payload,
+                    commands: "click",
+                    preflight: true,
+                  });
+                },
                 async ground(payload) {
                   if (live !== client || previewing() || !payload?.image)
                     return null;
@@ -7646,6 +7653,7 @@ function connect(preparedKey) {
                   if (source.isEmpty()) return null;
                   const {
                     groundWithRecovery,
+                    groundScreenshot,
                     groundRefine,
                     createCropAsk,
                     gridForRoutes,
@@ -7657,9 +7665,31 @@ function connect(preparedKey) {
                   const crop = (_, region) => cropNativeImage(source, region);
                   const ask = createCropAsk(
                     { ...activeVision(), key },
-                    { request: fetch },
+                    {
+                      request: fetch,
+                      ...(input.preflight && {
+                        scheduling: { priority: "P2" },
+                        navigationOnly: true,
+                      }),
+                    },
                   );
                   const imageSize = [size.width, size.height];
+                  if (input.preflight) {
+                    // Overview plus four crops, no guessed planner point
+                    // and no serial recovery. This low-priority work overlaps
+                    // planning; cancellation cannot populate the normal cache.
+                    return groundScreenshot({
+                      ...input,
+                      fallback: undefined,
+                      columns: 2,
+                      rows: 2,
+                      includeOverview: true,
+                      deadlineMs: Math.min(800, groundDeadline),
+                      emptyGraceMs: 0,
+                      crop,
+                      ask,
+                    });
+                  }
                   const cacheKey = groundingKey({
                     image,
                     goal: input.goal,

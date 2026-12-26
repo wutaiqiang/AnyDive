@@ -61,11 +61,21 @@ test("eye-authorized correction and ambiguous scroll review reasons survive uplo
     scrollResult: "moved",
     durationMs: 320,
   });
+  d.record("action", {
+    action: "click",
+    reason: "target-preflight",
+    state: "prepared",
+    frame: 3,
+    durationMs: 280,
+  });
   const rows = JSON.parse(gunzipSync(sanitizeBundle(d.bundle()))).records;
   assert.equal(rows[0].reason, "fresh-target-correction");
   assert.equal(rows[1].reason, "independent-scroll-review");
   assert.equal(rows[1].scrollResult, "moved");
   assert.equal(rows[1].durationMs, 320);
+  assert.equal(rows[2].reason, "target-preflight");
+  assert.equal(rows[2].state, "prepared");
+  assert.equal(rows[2].frame, 3);
 });
 test("perception lineage and bounded notes survive export without route secrets or image bytes", (t) => {
   const d = fixture(t);

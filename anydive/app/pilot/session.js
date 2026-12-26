@@ -29,6 +29,7 @@ const { UncertainEffect } = require("../harness/effect-ledger");
 const { TaskState } = require("./task-state");
 const { reconcileForeground, reconcilePage } = require("./effect-observation");
 const { verifiedPoint } = require("./grounding");
+const { TargetPreflight } = require("./target-preflight");
 const { navigationCorrection } = require("./navigation-correction");
 const { mergeFrames, captureTogether, abortable } = require("../visual-lanes");
 const { GoalView } = require("../harness/goal-view");
@@ -3834,6 +3835,31 @@ class Pilot {
           stream.onEarly = () => save(true);
         }
         let r, call, answer, grounding, control, ink, location;
+        // Ambient scene reading runs independently. Once there is an admitted
+        // desktop goal, warm its next navigation target on THIS exact frame
+        // while the brain plans. Post-action verification has priority.
+        const targetPreflight =
+          !question &&
+          !conversationOnly &&
+          !preview &&
+          !navigationEffect &&
+          taskState.intent.kind === "general" &&
+          !env.preview() &&
+          work.authority === "control" &&
+          env.prepareTarget &&
+          frame.images?.[0]
+            ? new TargetPreflight((input) => env.prepareTarget(input), {
+                image: frame.images[0],
+                goal: this.goal || text,
+                taskContext: require("./grounding-context").groundingContext({
+                  goal: this.harness.goalCurrent(this.activeScope),
+                  memory: this.taskMemory,
+                  log: this.log,
+                  clarification: this.clarification,
+                }),
+                signal: stream.signal,
+              })
+            : null;
         let actionStart, calledAt, returnedAt;
         const fallback = retryInkling;
         retryInkling = false;
@@ -4030,6 +4056,7 @@ class Pilot {
               watcher?.close();
             }
           }
+          targetPreflight?.close();
           combined.throwIfAborted();
           ({ call, answer, control, ink, location } = decision(r));
           if (navigationReview) {
@@ -4410,6 +4437,8 @@ class Pilot {
             );
           }
           throw error;
+        } finally {
+          targetPreflight?.close();
         }
         networkRetried = false;
         times.tier = r.service_tier || settings.tier;
@@ -4748,20 +4777,41 @@ class Pilot {
               preview.ground.y === original.y
                 ? preview.ground
                 : null;
+            const preflight =
+              !stream.receipt.completed &&
+              targetPreflight?.take({
+                image: frame.images[0],
+                goal: groundGoal,
+                taskContext,
+                commands: call.input,
+              });
             const groundStart = preground ? preground.start : performance.now();
             try {
-              const result = preground
-                ? await preground.response
-                : await env.ground({
-                    image: frame.images[0],
-                    capture: cap,
-                    goal: groundGoal,
-                    commands: call.input,
-                    taskContext,
-                    fallback: original,
-                    signal: combined,
-                  });
+              const result =
+                preflight ||
+                (preground
+                  ? await preground.response
+                  : await env.ground({
+                      image: frame.images[0],
+                      capture: cap,
+                      goal: groundGoal,
+                      commands: call.input,
+                      taskContext,
+                      fallback: original,
+                      signal: combined,
+                    }));
               combined.throwIfAborted();
+              if (targetPreflight)
+                env.diagnose?.("action", {
+                  action: "click",
+                  stage: "action",
+                  state: preflight ? "prepared" : "fallback",
+                  reason: "target-preflight",
+                  frame: description.frame,
+                  durationMs: Math.round(
+                    performance.now() - targetPreflight.started,
+                  ),
+                });
               if (preground?.error()) throw preground.error();
               times.grounding = performance.now() - groundStart;
               if (result) {

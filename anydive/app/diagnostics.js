@@ -286,6 +286,7 @@ const enums = {
     "OperationError",
   ],
   reason: [
+    "target-preflight",
     "fresh-target-correction",
     "independent-scroll-review",
     "brief-result",

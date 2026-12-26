@@ -535,10 +535,14 @@ async function groundScreenshot({
   graceMs = 200,
   deadlineMs = 800,
   emptyGraceMs = 250,
+  includeOverview = false,
   crop,
   ask,
 }) {
-  const regions = layout(columns, rows, overlap);
+  const regions = [
+    ...(includeOverview ? [{ x: 0, y: 0, w: 1000, h: 1000 }] : []),
+    ...layout(columns, rows, overlap),
+  ];
   const answered = (list) =>
     list.filter((item) => item && ["point", "none"].includes(item.state))
       .length;
@@ -927,7 +931,15 @@ async function groundWithRecovery(options) {
   }
 }
 
-function createCropAsk(route, { request = fetch, timeoutMs = 12000 } = {}) {
+function createCropAsk(
+  route,
+  {
+    request = fetch,
+    timeoutMs = 12000,
+    scheduling,
+    navigationOnly = false,
+  } = {},
+) {
   return async ({
     crop,
     reference,
@@ -949,7 +961,9 @@ function createCropAsk(route, { request = fetch, timeoutMs = 12000 } = {}) {
               type: "text",
               text: JSON.stringify({
                 goal: String(goal || "").slice(0, 1200),
-                find: "coordinate of the first click, double-click, or right-click action",
+                find: navigationOnly
+                  ? "Read-only precheck: locate the next visible navigation link/tab required by the goal and current progress. Do not guess a future step or locate send/pay/delete/toggle controls. If obscured, ambiguous, already reached, or no navigation is needed, return found:false."
+                  : "coordinate of the first click, double-click, or right-click action",
                 crop: index,
                 cropCount: total,
                 ...(viewport && {
@@ -980,6 +994,7 @@ function createCropAsk(route, { request = fetch, timeoutMs = 12000 } = {}) {
         },
       ],
       profile: "fast",
+      scheduling,
       signal,
       timeoutMs,
       request,
