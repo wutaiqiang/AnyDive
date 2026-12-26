@@ -138,6 +138,16 @@ class ReviewTests(unittest.TestCase):
                 for name in ["", "review.js", "review.css", "data.json"]:
                     self.assertEqual(get("/review/" + name)[0], 200)
                 self.assertEqual(get("/review/data.json")[2], srv.review_data)
+                # urllib follows /review -> review/, preserving proxy prefixes
+                # in a browser; the no-slash route is no longer a 404.
+                self.assertEqual(get("/review")[0], 200)
+                srv.mount_path = "/anydive-flow"
+                mounted = get("/")[2]
+                self.assertIn(b'href="/anydive-flow/review/"', mounted)
+                for asset in [b"style.css", b"flow.js", b"case-player.js"]:
+                    self.assertIn(b'"/anydive-flow/' + asset + b'"', mounted)
+                    self.assertNotIn(b'"./' + asset + b'"', mounted)
+                srv.mount_path = ""
                 self.assertEqual(get("/review/%2e%2e/data.json")[0], 404)
                 srv.review_entry = False
                 self.assertEqual(get("/review/")[0], 404)

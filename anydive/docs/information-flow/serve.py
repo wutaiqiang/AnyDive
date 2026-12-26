@@ -58,7 +58,17 @@ class Handler(BaseHTTPRequestHandler):
         self.serve(head=True)
 
     def serve(self, head=False):
-        path = urlsplit(self.path).path
+        parsed = urlsplit(self.path)
+        path = parsed.path
+        if path == "/review" and getattr(self.server, "review_entry", False):
+            # Relative Location preserves an arbitrary reverse-proxy prefix.
+            self.send_response(302)
+            self.send_header("Location", "review/" + ("?" + parsed.query if parsed.query else ""))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         private = path.startswith(("/review/", "/r/"))
         if private:
             parts = path.split("/")
@@ -90,10 +100,18 @@ class Handler(BaseHTTPRequestHandler):
         elif path in FILES:
             filename, content_type = FILES[path]
             body = (ROOT / filename).read_bytes()
+            mount = getattr(self.server, "mount_path", "")
+            if filename == "index.html" and mount:
+                # A proxy strips its prefix, so /anydive-flow and /anydive-flow/
+                # both arrive as /. Explicit mount-relative URLs work in both.
+                for asset in ("style.css", "flow.js", "case-player.js"):
+                    body = body.replace(('"./' + asset + '"').encode(),
+                                        ('"' + mount + '/' + asset + '"').encode())
             if filename == "index.html" and getattr(self.server, "review_entry", False):
+                href = mount + "/review/" if mount else "./review/"
                 body = body.replace(b"<!-- REVIEW_ENTRY -->", (
                     '<nav class="review-entry" aria-label="真实日志入口">'
-                    '<a id="real-review-link" href="./review/">真实日志复盘 →</a>'
+                    f'<a id="real-review-link" href="{href}">真实日志复盘 →</a>'
                     '<small>真实 Case · 模型输入 / 输出 / Harness 执行记录</small></nav>'
                 ).encode())
         else:
@@ -121,11 +139,16 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8951)
+    parser.add_argument("--mount-path", default="",
+                        help="Reverse-proxy prefix, e.g. /anydive-flow; fixes entry URLs without a trailing slash")
     parser.add_argument("--review-data", help="Optional private bundle, outside Git, mode 0600")
     parser.add_argument("--review-key-file", help="Optional file containing a 64-hex capability")
     parser.add_argument("--review-entry", action="store_true",
                         help="Expose a one-click review entry to ALL users of this controlled local dashboard")
     args = parser.parse_args()
+    args.mount_path = args.mount_path.rstrip("/")
+    if args.mount_path and not re.fullmatch(r"(?:/[A-Za-z0-9_-]+)+", args.mount_path):
+        parser.error("--mount-path must contain only safe path segments")
     if bool(args.review_data) != bool(args.review_key_file):
         parser.error("--review-data and --review-key-file must be provided together")
     if args.review_entry and not args.review_data:
@@ -139,5 +162,6 @@ if __name__ == "__main__":
     with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
         server.review_data, server.review_token = data, token
         server.review_entry = args.review_entry
+        server.mount_path = args.mount_path
         print(f"AnyDive information flow: http://127.0.0.1:{args.port}/", flush=True)
         server.serve_forever()
