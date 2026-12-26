@@ -195,35 +195,49 @@ test("pin keeps the idle input panel expanded but never blocks action avoidance"
   assert.equal(f.p.autoImmerse(), true);
 });
 
-test("pinned action preparation leaves the panel visible unless the pointer overlaps it", () => {
-  for (const call of [false, true]) {
+test("pinned text always yields during input and restores the user's chosen footprint", () => {
+  for (const collapsed of [false, true]) {
     const f = fixture();
     const v = new Visibility(f.window);
     f.p.setPinned(true);
+    if (collapsed) f.p.setImmersive(true);
     const before = f.window.getBounds();
-    assert.equal(f.p.prepareInput(v, { call, input: true }), false);
-    assert.equal(f.window.isVisible(), true);
-    assert.equal(f.p.immersive, false);
-    assert.equal(v.park({ x: before.x - 1, y: before.y - 1 }), false);
-    assert.equal(f.window.isVisible(), true);
-    assert.equal(v.park({ x: before.x + 10, y: before.y + 10 }), true);
+    assert.equal(f.p.prepareInput(v, { input: true }), true);
+    assert.equal(f.window.isVisible(), false);
+    assert.equal(f.p.immersive, collapsed);
+    assert.equal(
+      f.p.prepareInput(v, { input: true }),
+      false,
+      "no mid-batch restore",
+    );
     v.restore();
+    assert.equal(f.window.isVisible(), true);
     assert.deepEqual(f.window.getBounds(), before);
+    assert.equal(f.p.pinned, true);
   }
 });
-
-test("passive waits and marks do not park the video panel; unpinned input still does", () => {
-  const f = fixture();
-  const v = new Visibility(f.window);
+test("passive observations do not hide; voice execution restores only the orb", () => {
+  const f = fixture(),
+    v = new Visibility(f.window);
   for (const call of [true, false]) {
     assert.equal(f.p.prepareInput(v, { call, input: false }), false);
     assert.equal(f.window.isVisible(), true);
-    assert.equal(f.p.immersive, false);
   }
-  assert.equal(f.p.prepareInput(v, { call: true, input: true }), true);
+  f.p.setPinned(true);
+  assert.equal(f.p.prepareInput(v, { voice: true }), true);
   assert.equal(f.window.isVisible(), false);
   v.restore();
-  assert.equal(f.p.prepareInput(v, { call: false, input: true }), false);
-  assert.equal(f.window.isVisible(), true);
   assert.equal(f.p.immersive, true);
+  assert.equal(f.window.getBounds().width, 64);
+});
+test("camera layout survives input avoidance and focused text yields only for committed input", () => {
+  const f = fixture(),
+    v = new Visibility(f.window, () => true);
+  const before = f.window.getBounds();
+  assert.equal(v.park(), false, "observation does not hide a focused editor");
+  assert.equal(f.p.prepareInput(v, { call: true }), true);
+  assert.equal(f.window.isVisible(), false);
+  v.restore();
+  assert.equal(f.p.immersive, false);
+  assert.deepEqual(f.window.getBounds(), before);
 });

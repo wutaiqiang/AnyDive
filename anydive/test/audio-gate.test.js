@@ -87,3 +87,47 @@ test("ducking requires audible playback, not just active system-audio ASR", () =
     false,
   );
 });
+
+test("enrolled permitted guests may duck in a call but cannot interrupt or gain owner rights", () => {
+  const { classifyMic } = require("../app/audio-gate");
+  const guest = { known: true, owner: false, score: 0.1, speakerId: "guest-1" };
+  assert.equal(
+    classifyMic({ owner: guest, othersAllowed: true, purpose: "duck" }).accept,
+    true,
+  );
+  assert.equal(
+    classifyMic({ owner: guest, othersAllowed: true, purpose: "interrupt" })
+      .accept,
+    false,
+  );
+  assert.equal(
+    classifyMic({ owner: guest, othersAllowed: false, purpose: "duck" }).accept,
+    false,
+  );
+  assert.equal(
+    classifyMic({
+      owner: { known: false },
+      othersAllowed: true,
+      purpose: "duck",
+    }).accept,
+    false,
+  );
+  assert.equal(
+    classifyMic({
+      owner: guest,
+      othersAllowed: true,
+      purpose: "duck",
+      echo: true,
+    }).accept,
+    false,
+  );
+  assert.equal(
+    classifyMic({
+      owner: guest,
+      othersAllowed: true,
+      purpose: "duck",
+      media: { playing: true, bleed: true, mic: 0.1, system: 1 },
+    }).accept,
+    false,
+  );
+});

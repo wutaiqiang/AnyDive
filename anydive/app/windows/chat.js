@@ -4,6 +4,7 @@ const { normalizeBaseUrl } = require("../gateway-url");
 const { DesktopFormatError } = require("../chat-stream");
 const {
   startRequest,
+  httpError,
   readChat,
   isModernModel,
   finishRequest,
@@ -413,11 +414,14 @@ class ChatTransport {
     }
     times.headers = performance.now() - start;
     if (!opened.response.ok)
-      throw Error(
-        (this.label ?? "Custom gateway") +
-          " returned " +
-          opened.response.status +
-          ".",
+      throw httpError(
+        opened.response,
+        Error(
+          (this.label ?? "Custom gateway") +
+            " returned " +
+            opened.response.status +
+            ".",
+        ),
       );
     let usage;
     try {
@@ -524,11 +528,14 @@ class ChatTransport {
     times.received?.();
     if (!opened.response.ok)
       throw Object.assign(
-        Error(
-          (this.label ?? "Custom gateway") +
-            " returned " +
-            opened.response.status +
-            ". Check your model and connection.",
+        httpError(
+          opened.response,
+          Error(
+            (this.label ?? "Custom gateway") +
+              " returned " +
+              opened.response.status +
+              ". Check your model and connection.",
+          ),
         ),
         {
           retryable:

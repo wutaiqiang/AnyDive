@@ -242,6 +242,7 @@ function quartz() {
   const field = lib.func(
     "void CGEventSetIntegerValueField(void *, int, int64_t)",
   );
+  const setLocation = lib.func("CGEventSetLocation", "void", ["void *", point]);
   const post = lib.func("void CGEventPost(int, void *)");
   const postToPid = lib.func("void CGEventPostToPid(int, void *)");
   const release = lib.func("void CFRelease(void *)");
@@ -290,10 +291,21 @@ function quartz() {
           emit(e, undefined, sessionTap);
         }
     },
-    scroll: (dy, dx = 0) =>
-      dx
-        ? emit(wheel(null, 0, 2, -dy, "int", -dx))
-        : emit(wheel(null, 0, 1, -dy)),
+    scroll(dy, dx = 0, target) {
+      const e = dx
+        ? wheel(null, 0, 2, -dy, "int", -dx)
+        : wheel(null, 0, 1, -dy);
+      if (!e) throw Error("Could not create scroll event.");
+      try {
+        if (target && Number.isFinite(target.x) && Number.isFinite(target.y))
+          setLocation(e, target);
+        flags(e, heldMask());
+        // Same global DIP target and event tap as the preceding pointer move.
+        post(sessionTap, e);
+      } finally {
+        release(e);
+      }
+    },
     brightness(direction) {
       const api = brightnessApi();
       if (!api) throw Error("Unsupported shortcut");

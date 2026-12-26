@@ -104,3 +104,26 @@ test("Merry Christmas uses a single readable line instead of a forced two-line c
   assert(narrow.height > 165);
   assert(narrow.scale * 100 >= 22);
 });
+
+test("mixed Chinese/numerals share visible cap height without stretching sparse characters or changing lowercase", () => {
+  const { paths } = require("../app/hanzi-ink");
+  const box = (strokes) => {
+    const ps = strokes.flat().filter((c) => c.length >= 3);
+    const xs = ps.map((c) => c[1]),
+      ys = ps.map((c) => c[2]);
+    return [
+      Math.max(...xs) - Math.min(...xs),
+      Math.max(...ys) - Math.min(...ys),
+    ];
+  };
+  for (const char of "喜迎年") {
+    const [w, h] = box(paths(char));
+    assert(w >= 90 && w <= 100.01, char);
+    assert(h >= 90 && h <= 100.01, char);
+  }
+  assert(box(paths("一"))[1] < 20, "a horizontal stroke stays horizontal");
+  const drawing = lettering("喜迎2027年");
+  assert.equal(drawing.width, 840);
+  assert.equal(drawing.height, 165);
+  assert.equal(lettering("Merry Christmas", 32).width, 1500);
+});

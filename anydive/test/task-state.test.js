@@ -178,12 +178,11 @@ test("a scroll instruction parses into a signed direction and one-step amount", 
   assert.equal(parseIntent("上移 下移 的操作你没做好").kind, "general");
 });
 
-test("one scroll satisfies the request and prevents repeated scroll batches", () => {
+test("scroll dispatch alone is not completion and repeated batches need observation", () => {
   const t = state("网页往下滑一点");
   assert.equal(t.before(parse("scroll 400")), null);
-  assert.deepEqual(t.after(parse("scroll 400"), { completed: 1 }), {
-    achieved: { kind: "scroll" },
-  });
+  assert.equal(t.after(parse("scroll 400"), { completed: 1 }), null);
+  assert.equal(t.completion(), null);
   // Even before completion reaches the loop, a multi-scroll batch is rejected.
   const before = state("网页往下滑一点");
   assert.equal(before.before(parse("scroll 200\nscroll 200")).block, true);

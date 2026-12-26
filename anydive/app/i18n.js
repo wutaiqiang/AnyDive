@@ -460,6 +460,16 @@ const korean = {
 };
 
 const simplifiedChinese = {
+  "Collapse AnyDive to orb · Click to minimize, drag to move":
+    "收起为悬浮球 · 点击收起，拖动移动",
+  "Paused · Scroll was sent, but page movement is not verified.":
+    "尚未确认页面滑动，已暂停。",
+  "Paused · No action was executed. Please clarify the target or retry.":
+    "尚未执行动作，请补充目标或重试。",
+  "Paused · The page did not visibly scroll. Check the scrollable area or whether it is already at the edge.":
+    "页面没有明显滑动，请确认滚动区域或是否已到边缘。",
+  "Paused · The requested page is not confirmed open. No further clicks were sent.":
+    "尚未确认打开目标页面，已停止重复点击。",
   "Turn on Live screen to operate the desktop. No actions were sent.":
     "请打开实时看屏后再操作桌面。这次没有执行动作。",
   "It already happened · Do not repeat": "已经生效，不要重复",

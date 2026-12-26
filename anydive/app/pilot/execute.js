@@ -194,7 +194,7 @@ async function executeOwned(steps, ctx, signal, receipt) {
   try {
     for (const s of steps) {
       await check();
-      ctx.progress?.(s);
+      if (ctx.progress?.(s) === true) await wait(35);
       const started = performance.now();
       if (s.deletion) {
         const prior = last;
@@ -426,12 +426,24 @@ async function executeOwned(steps, ctx, signal, receipt) {
               throw Error("Move to the selected display first.");
             {
               const violation = ctx.checkStep?.(s);
-              if (violation) throw new Reobserve(violation.reason);
+              if (violation)
+                throw Object.assign(new Reobserve(violation.reason), {
+                  code: violation.code,
+                });
             }
             if (ctx.beforePointer?.(last)) await wait(35);
             await check(true);
             dispatch(s);
-            driver.scroll(s.dy, s.dx);
+            receipt.scroll = {
+              state: "attempted",
+              bounds: { ...bounds },
+              target: [last.x, last.y],
+              normalized: Object.values(normalizedLocation(last, bounds)),
+              delta: [s.dy, s.dx],
+            };
+            driver.scroll(s.dy, s.dx, last);
+            receipt.scroll.state = "dispatched";
+            ctx.scrollSent?.(s, normalizedLocation(last, bounds));
             dispatched();
             break;
           case "press":

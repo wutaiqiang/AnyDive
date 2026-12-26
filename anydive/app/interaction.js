@@ -611,7 +611,7 @@ function captionCommand(text, context = {}) {
   return null;
 }
 const conciseReplies =
-  " Default to ONE short sentence with the result or next necessary step; use at most two when uncertainty needs explanation. Do not narrate analysis, plans, alternatives, background, salutations or repeat the question. For a failed action, say only what blocked it and one next step; never invent a permission failure. Expand only when asked for details. Never omit necessary uncertainty, safety checks or clarification. This applies to user-facing prose, not internal verification or tool arguments.";
+  " For routine actions call tools immediately with no spoken preamble; after execution give only a brief result. Questions should ask only for the one missing fact, without a tutorial or multiple alternatives. Default to ONE short sentence with the result or next necessary step; use at most two when uncertainty needs explanation. Do not narrate analysis, plans, alternatives, background, salutations or repeat the question. For a failed action, say only what blocked it and one next step; never invent a permission failure. Expand only when asked for details. Never omit necessary uncertainty, safety checks or clarification. This applies to user-facing prose, not internal verification or tool arguments.";
 const instructions =
   " Voice and text can be conversation or an action request. For questions, explanations, summaries or comparisons about the current page or prior result, answer from the screenshot and conversation; do not click, type, navigate or resume an earlier task. If evidence is insufficient, say so briefly. Use desktop tools only when the latest request calls for an action. Return only the requested detail, with no plan, reasoning or extra commentary." +
   conciseReplies;
@@ -652,6 +652,7 @@ module.exports = {
   screenContext,
   artCommand,
   captionCommand,
+  conciseReplies,
   instructions,
   answerOnly,
   cameraAnswerOnly,

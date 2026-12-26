@@ -20,14 +20,17 @@ class BarPresentation {
   autoImmerse() {
     return !this.pinned && this.setImmersive(true);
   }
-  prepareInput(visibility, { call = false, input = true } = {}) {
-    // Pin keeps an unobstructing input panel visible. The executor's point-aware
-    // park() still hides it immediately before clicking/dragging through it.
-    // Observations, waits and annotations are not reasons to flash the panel.
-    if (!input || this.pinned) return false;
-    if (call) return visibility?.park() || false;
-    if (this.autoImmerse()) visibility?.restore();
-    return false;
+  prepareInput(visibility, { call = false, voice = false, input = true } = {}) {
+    // Execution avoidance is temporary; pin is an idle presentation preference,
+    // never permission for our window to cover a target or consume keyboard input.
+    // Camera layout stays user-controlled. Voice defaults to an orb; pinned text
+    // retains its chosen expanded/collapsed state for inactive restoration.
+    if (!input) return false;
+    if (!call) {
+      if (voice) this.setImmersive(true);
+      else this.autoImmerse();
+    }
+    return visibility?.parkForInput() || false;
   }
   resize(height, settings, mode, callWidth, width) {
     if (this.window.isDestroyed()) return;

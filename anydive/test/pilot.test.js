@@ -929,6 +929,8 @@ test("working memory summarizes long runs and keeps milestones beyond history", 
     ...Array.from({ length: 30 }, (_, i) => batch(i + 2, "scroll -120")),
     batch(32, 'done "scrolled"'),
   ]);
+  let scrollFrame = 0;
+  f.pilot.env.sample = () => scrollSample(scrollFrame++ * -3);
   await f.pilot.ask("scroll to the bottom");
   const state = checkpointContext(f.requests.at(-1)[1]);
   assert.equal(state.history.length, 12);
@@ -1106,6 +1108,8 @@ test("Windows 80 navigation batches, two choices, connection loss and a settings
     recover: (m) => paused.push(m),
   });
   f.pilot.settings.tokens = 5000000;
+  let scrollFrame = 0;
+  f.pilot.env.sample = () => scrollSample(scrollFrame++ * -3);
   await f.pilot.ask("Prepare an export without sending it");
   assert.match(paused[0] ?? "", /401/);
   const task = f.pilot.suspendedTask();
@@ -6342,4 +6346,247 @@ test("Pilot dispatches one border correction through both loop guards, then bloc
     ],
   );
   assert.match(f.messages.at(-1), /Paused/);
+});
+
+test("ignored short speech does not create a control worker on a paused goal, and the next turn still executes", async () => {
+  const f = setup([
+    batch(1, 'done "ready"'),
+    batch(2, "press tab"),
+    batch(3, 'done "ok"'),
+  ]);
+  await f.pilot.ask("打开浏览器");
+  f.pilot.harness.beginGoal("查看新闻", { scope: "desktop" });
+  f.pilot.harness.pauseGoal("test", { scope: "desktop" });
+  f.pilot.goal = "查看新闻";
+  f.pilot.pending = true;
+  let starts = 0;
+  const begin = f.pilot.harness.beginWork.bind(f.pilot.harness);
+  f.pilot.harness.beginWork = (...args) => {
+    starts++;
+    return begin(...args);
+  };
+  await f.pilot.ask("推荐吧");
+  assert.equal(starts, 0);
+  assert.equal(f.pilot.run, null);
+  assert.deepEqual(f.errors, []);
+  await f.pilot.ask("按 Tab");
+  assert(f.ctx.events.some((e) => e[0] === "key" && e[1] === "tab"));
+});
+
+test("semantic review restores tools for indirect operations but not genuine tutorials", async () => {
+  for (const text of [
+    "怎么一下就往下滑动一点吗我要看一下我的帖子",
+    "下滑啊你不是要下滑吗",
+  ]) {
+    const f = setup([batch(1, "press tab"), batch(2, 'done "ok"')]);
+    f.pilot.c.askUser = async () => assert.fail("not ambiguous");
+    f.pilot.env.reviewTurn = async (value) => {
+      assert.equal(value, text);
+      return { mode: "action" };
+    };
+    await f.pilot.ask(text);
+    assert.equal(f.bases[0].tool_choice, undefined);
+    assert.equal(f.ctx.events.filter((e) => e[0] === "key").length, 1);
+    assert.deepEqual(f.errors, []);
+  }
+  const f = setup([
+    {
+      output: [
+        {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: "滚动滚轮即可。" }],
+        },
+      ],
+    },
+  ]);
+  f.pilot.c.askUser = async () => assert.fail("no question");
+  f.pilot.env.reviewTurn = async () => ({ mode: "answer" });
+  await f.pilot.ask("怎么下滑页面");
+  assert.equal(f.bases[0].tool_choice, "none");
+  assert.deepEqual(f.ctx.events, []);
+});
+
+test("aborted semantic review cannot authorize a late action or revive speculative output", async () => {
+  const f = setup([]);
+  f.pilot.c.askUser = async () => {};
+  f.pilot.env.reviewTurn = async (_text, _ctx, signal) => {
+    f.pilot.pause();
+    assert(signal.aborted);
+    return { mode: "action" };
+  };
+  await f.pilot.ask("下滑啊你不是要下滑吗");
+  assert.equal(f.requests.length, 0);
+  assert.deepEqual(f.ctx.events, []);
+  assert.equal(f.pilot.run, null);
+});
+
+function scrollSample(offset = 0) {
+  return Uint8Array.from({ length: 5760 }, (_, i) => {
+    const row = Math.floor(i / 96) + offset,
+      col = i % 96;
+    return col >= 2 ? (((row * 29 + col * 37) % 220) + 220) % 220 : 250;
+  });
+}
+
+test("HTTP failure followed by the exact owner scroll command reaches the executor on the resident client", async () => {
+  const f = setup([batch(2, "scroll 500,600,380"), batch(3, 'done "ok"')]);
+  const ChatCompletions = require("../app/chat-completions");
+  const client = new ChatCompletions("fixture", {
+    ...f.pilot.c,
+    error: (message) => f.errors.push(message),
+    cancel() {},
+  });
+  client.pilot = f.pilot;
+  f.pilot.c = client;
+  const send = f.pilot.wire.send;
+  let first = true;
+  f.pilot.wire.send = async (...args) => {
+    if (first) {
+      first = false;
+      throw Error("Qwen returned 400.");
+    }
+    return send(...args);
+  };
+  await client.ask("查看新闻");
+  assert.match(f.errors[0], /400/);
+  assert.notEqual(client.closed, true);
+  let sample = 0;
+  f.pilot.env.sample = () => scrollSample(sample++ ? 5 : 0);
+  await client.ask("这条网页往下滑动一点");
+  assert.deepEqual(
+    f.ctx.events.filter((e) => e[0] === "scroll"),
+    [["scroll", 380, 0]],
+  );
+  assert.equal(f.errors.length, 1);
+  assert.equal(f.pilot.pending, false);
+  client.close();
+  await client.ask("不要再执行");
+  assert.equal(f.ctx.events.filter((e) => e[0] === "scroll").length, 1);
+});
+
+test("two dispatched scrolls without content movement stop with pane feedback, not unstable-screen errors", async () => {
+  const f = setup([
+    batch(1, "scroll 500,600,380"),
+    batch(2, "scroll 450,650,260"),
+    batch(3, "scroll 480,700,320"),
+  ]);
+  f.pilot.env.sample = () => scrollSample();
+  await f.pilot.ask("这条网页往下滑动一点");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.ctx.events.filter((e) => e[0] === "scroll").length, 2);
+  assert.match(f.messages.at(-1), /scrollable area/);
+  assert.equal(f.pilot.pending, true);
+  assert.match(JSON.stringify(f.requests[1]), /No page movement verified/);
+});
+
+test("semantic clarification has a one-question budget and never repeats old input", async () => {
+  const f = setup([]);
+  let questions = 0;
+  f.pilot.c.askUser = async () => {
+    questions++;
+    return "不知道怎么下滑吗";
+  };
+  f.pilot.env.reviewTurn = async () => ({
+    mode: "clarify",
+    question: { question: "哪个区域？", options: [] },
+  });
+  await f.pilot.ask("下滑啊你不是要下滑吗");
+  assert.equal(questions, 1);
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.pilot.run, null);
+});
+
+const navProof = {
+  x: 500,
+  y: 500,
+  confidence: 0.95,
+  source: "consensus",
+  votes: 2,
+  targetVotes: 2,
+  label: "目标新闻",
+  role: "navigation",
+  box: [480, 480, 520, 520],
+};
+test("independent eye overlaps planning and vetoes false done until fresh target-corrected navigation is visible", async () => {
+  const f = setup([
+    batch(1, "click 500,500"),
+    batch(2, 'done "打开了"'),
+    batch(3, "click 500,500"),
+    batch(4, 'done "已打开"'),
+  ]);
+  f.pilot.env.ground = async () => navProof;
+  let calls = 0;
+  const reviewed = [];
+  f.pilot.env.verifyNavigation = async ({ label }) => {
+    assert.equal(label, navProof.label);
+    // The next planner is already in flight, not launched after this finishes.
+    reviewed.push(f.requests.length);
+    return ++calls <= 2 ? "still-list" : "opened";
+  };
+  await f.pilot.ask("点开这个新闻");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.ctx.events.filter((e) => e[0] === "click").length, 2);
+  assert.equal(f.messages.at(-1), "已打开");
+  assert.deepEqual(reviewed, [2, 3, 4]);
+});
+test("eye failure cannot certify completion, replay a third click or leak a streamed scroll prefix", async () => {
+  const f = setup([
+    batch(1, "click 500,500"),
+    batch(2, "scroll 300"),
+    batch(3, "click 500,500"),
+    batch(4, "click 500,500"),
+  ]);
+  f.pilot.env.ground = async () => navProof;
+  f.pilot.env.verifyNavigation = async () => "still-list";
+  const send = f.pilot.wire.send;
+  let rounds = 0;
+  f.pilot.wire.send = async (...args) => {
+    if (++rounds === 2) {
+      args[6].feed("id2", "scroll 300\n");
+      await args[6].queue;
+    }
+    return send(...args);
+  };
+  await f.pilot.ask("点开这个新闻");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.ctx.events.filter((e) => e[0] === "click").length, 2);
+  assert.equal(f.ctx.events.filter((e) => e[0] === "scroll").length, 0);
+  assert.match(f.messages.at(-1), /not confirmed open/);
+  assert.equal(f.pilot.pending, true);
+});
+test("a cancelled eye cannot certify an older goal or issue its corrective click", async () => {
+  const f = setup([batch(1, "click 500,500"), batch(2, "click 500,500")]);
+  f.pilot.env.ground = async () => navProof;
+  f.pilot.env.verifyNavigation = async () => {
+    f.pilot.pause();
+    return "opened";
+  };
+  await f.pilot.ask("点开这个新闻");
+  assert.equal(f.ctx.events.filter((e) => e[0] === "click").length, 1);
+  assert.equal(f.pilot.pending, true);
+});
+
+test("semantic review cannot grant authority to guests, assist-off calls, or revoked control", async () => {
+  for (const mode of ["guest", "assist-off", "revoked"]) {
+    const f = setup([
+      { output: [{ type: "message", content: [{ text: "没有执行。" }] }] },
+    ]);
+    f.pilot.c.askUser = async () => assert.fail("No review question");
+    f.pilot.env.reviewTurn = async () =>
+      assert.fail("Read-only context must not gain tools");
+    if (mode === "guest") {
+      f.pilot.env.call = () => true;
+      f.pilot.env.assist = () => true;
+      f.pilot.env.speaker = { id: "guest-1", role: "guest" };
+    }
+    if (mode === "assist-off") {
+      f.pilot.env.call = () => true;
+      f.pilot.env.assist = () => false;
+    }
+    if (mode === "revoked") f.pilot.env.controlAllowed = () => false;
+    await f.pilot.ask("怎么下滑页面");
+    assert.deepEqual(f.ctx.events, []);
+    assert.deepEqual(f.errors, []);
+  }
 });

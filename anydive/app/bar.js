@@ -8,6 +8,10 @@ function applyLanguage(settings) {
     settings.platform === "darwin",
   );
   if (settings.platform === "darwin") CommandToolbar.mount($("command"), tr);
+  $("panelCollapse").title = tr(
+    "Collapse AnyDive to orb · Click to minimize, drag to move",
+  );
+  $("panelCollapse").setAttribute("aria-label", $("panelCollapse").title);
   document.documentElement.classList.toggle(
     "internal",
     settings.modelDebug === true || settings.build?.channel === "internal",
@@ -1151,6 +1155,11 @@ WindowDrag.bind(
     setImmersive(false);
     input.focus();
   },
+);
+WindowDrag.bind(
+  $("panelCollapse"),
+  (phase) => anydive.send("barDrag", phase),
+  () => setImmersive(true),
 );
 WindowDrag.bind($("windowHandle"), (phase) => anydive.send("barDrag", phase));
 // Frameless macOS panels do not get reliable native drag regions, so the

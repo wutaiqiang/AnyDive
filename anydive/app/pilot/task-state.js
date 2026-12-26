@@ -13,6 +13,7 @@ const {
   repeatKind,
 } = require("./action-semantics");
 const path = require("node:path");
+const { ScrollFeedback } = require("./scroll-feedback");
 const { normalizeUrl } = require("../browser-tabs");
 const pageAddress = (value) => normalizeUrl(value, { preserveFragment: true });
 const {
@@ -343,6 +344,7 @@ class TaskState {
     this.restoreFocus = false;
     this.openDispatched = false;
     this.openAttempted = false;
+    this.scrollFeedback = new ScrollFeedback();
     this.repair = null;
   }
   blocked(key, reason, { pause = false } = {}) {
@@ -356,7 +358,12 @@ class TaskState {
       pause: pause || seen >= 2,
     };
   }
-  observe({ digest, app, foreground = app, page, screenChanged } = {}) {
+  observe({ digest, app, foreground = app, page, screenChanged, sample } = {}) {
+    const scrollResult = this.scrollFeedback.observe(sample);
+    if (scrollResult === "moved")
+      for (const expected of this.expectations)
+        if (expected.kind === "scroll" && expected.amount === "one")
+          expected.done = true;
     let changed = screenChanged;
     if (
       changed === undefined &&
@@ -508,7 +515,10 @@ class TaskState {
     return intent.kind === "scroll" ? intent : null;
   }
   scrollViolation(step, intent = this.scrollIntent()) {
-    if (!intent || !step || step.action !== "scroll") return null;
+    if (!step || step.action !== "scroll") return null;
+    const stalled = this.scrollFeedback.violation();
+    if (stalled) return stalled;
+    if (!intent) return null;
     const dy = Number(step.dy);
     if (
       !Number.isFinite(dy) ||
@@ -739,7 +749,7 @@ class TaskState {
         expectation.amount === "one" &&
         sent.some((step) => step.action === "scroll")
       )
-        expectation.done = true;
+        expectation.done = false; // Dispatch alone does not prove movement.
     }
     if (
       sent.some((step) =>
@@ -753,6 +763,12 @@ class TaskState {
     this.ledger.push(entry);
     if (this.ledger.length > 24) this.ledger.shift();
     return this.completion();
+  }
+  scrollSent(step, point) {
+    this.scrollFeedback.sent(step, point);
+  }
+  needsScrollVerification() {
+    return this.scrollFeedback.result && this.scrollFeedback.result !== "moved";
   }
   completion() {
     // Verification can revoke a dispatch-based completion (e.g. wrong app).

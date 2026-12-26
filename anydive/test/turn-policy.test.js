@@ -367,3 +367,31 @@ test("a trailing subject keeps a split thought buffered, not answered or merged"
   for (const text of ["然后我们暂停", "我两只手都举起来了", "我想打开微信"])
     assert.equal(incomplete(text), false, text);
 });
+
+test("a paused destination/write clause waits for content instead of inheriting a completed tree", () => {
+  const { incomplete, TurnGate } = require("../app/pilot/turn-policy");
+  let now = 0;
+  const gate = new TurnGate({ clock: () => now });
+  for (const text of [
+    "屏幕上",
+    "在屏幕上",
+    "这个圣诞树 在屏幕上写一个",
+    "draw a",
+  ])
+    assert.equal(incomplete(text), true, text);
+  assert.equal(gate.accept("屏幕上").buffered, true);
+  now += 900;
+  assert.equal(gate.accept("写一个").buffered, true);
+  now += 500;
+  const ready = gate.accept("喜迎2027年");
+  assert.equal(ready.submit, true);
+  assert.equal(ready.text, "屏幕上写一个喜迎2027年");
+  assert.equal(incomplete("在屏幕上写一个A"), false);
+  gate.reset();
+  gate.accept("这个圣诞树 在屏幕上写一个");
+  now += 1000;
+  assert.equal(
+    gate.accept("Merry Christmas").text,
+    "这个圣诞树 在屏幕上写一个Merry Christmas",
+  );
+});

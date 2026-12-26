@@ -280,6 +280,9 @@ const enums = {
     "OperationError",
   ],
   reason: [
+    "opened",
+    "still-list",
+    "uncertain",
     "owner-only",
     "voiceprint",
     "identity-pending",
@@ -800,6 +803,16 @@ function fields(value = {}, event = "") {
     value.pointer,
   );
   if (pointer) out.pointer = pointer;
+  const scroll = require("./pilot/pointer-receipt").pointerReceipt(
+    value.scroll,
+  );
+  if (
+    scroll &&
+    Array.isArray(value.scroll.delta) &&
+    value.scroll.delta.length === 2 &&
+    value.scroll.delta.every((n) => Number.isFinite(n) && Math.abs(n) <= 10000)
+  )
+    out.scroll = { ...scroll, delta: value.scroll.delta.map(Math.round) };
   if (
     Array.isArray(value.clickPoint) &&
     value.clickPoint.length === 2 &&
@@ -1064,10 +1077,10 @@ function errorFields(error) {
     /\b(UND_ERR_[A-Z_]+|E(?:CONNREFUSED|CONNRESET|NOTFOUND|TIMEDOUT|HOSTUNREACH|NETUNREACH|PIPE)|EAI_AGAIN)\b/.exec(
       message,
     )?.[1];
-  const reason = providerCode
-    ? "stream-error"
-    : httpStatus
-      ? "http"
+  const reason = httpStatus
+    ? "http"
+    : providerCode
+      ? "stream-error"
       : error?.name === "TimeoutError"
         ? "timeout"
         : error?.name === "AbortError" ||

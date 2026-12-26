@@ -91,3 +91,38 @@ test("caption praise does not match local art commands or force an action retry"
     assert.equal(i.actionRequest(text), false);
   }
 });
+
+test("unfinished writing cannot reuse a tree; semantic corrections can ask once or admit exact lettering", async () => {
+  const { review } = require("../app/screen-ink-admission");
+  const incomplete = await review(
+    route,
+    "这个圣诞树 在屏幕上写一个",
+    drawing,
+    {},
+    { request: assert.fail },
+  );
+  assert.equal(incomplete.requested, false);
+  assert(incomplete.question);
+  const clarify = await review(
+    route,
+    "写几个字",
+    drawing,
+    {},
+    {
+      request: async () =>
+        response('{"requested":false,"question":"写什么内容？"}'),
+    },
+  );
+  assert.equal(clarify.question, "写什么内容？");
+  assert.equal(require("../app/pilot/turn-policy").incomplete("画树"), false);
+  const correction = await review(
+    route,
+    "对 应该是叫喜迎2027年吧",
+    { ...drawing, text: "喜迎2027年" },
+    { pieces: [drawing] },
+    {
+      request: async () => response('{"requested":true}'),
+    },
+  );
+  assert.equal(correction.requested, true);
+});

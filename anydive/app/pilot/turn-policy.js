@@ -456,7 +456,7 @@ function mergeIntent(text) {
 // read-only answer. It separates an object fragment ("把第一个回答", "把")
 // from a complete instruction ("把第一个回答点开", "按 Tab").
 const predicate =
-  /(?:打开|開啟|开启|启动|啟動|关闭|關閉|关掉|點擊|点击|双击|点开|点一下|按|敲|搜索|查找|查查|查看|查|下单|支付|付款|转账|点赞|收藏|关注|评论|回复|截图|录屏|輸入|输入|发送|發送|发给|分享|转发|复制|複製|剪切|粘贴|切換|切换|切到|选择|選擇|选中|滾動|滚动|拖动|拖|刷新|播放|暂停|暫停|停止|静音|翻譯|翻译|朗读|读出来|换|換|改|加|删|刪|去掉|保存|下载|上传|截图|返回|回去|回来|进入|進入|退出|整理|合并|处理|完成|准备|弄|放|写|读|听|说|问|找|搜|发|收|买|卖|转|付|拉|调|点|开|关|播|停|选|进|退|翻|滑|滚|填|剪|截|录|存|移|设|装|登|取消|确认|提交|浏览|查询|放大|缩小|\bopen\b|\bclose\b|\bclick\b|\bpress\b|\btype\b|\bsearch\b|\bfind\b|\bsend\b|\bshare\b|\bcopy\b|\bpaste\b|\bswitch\b|\bscroll\b|\bplay\b|\bpause\b|\bstop\b|\brefresh\b|\breload\b)/iu;
+  /(?:打开|開啟|开启|启动|啟動|关闭|關閉|关掉|點擊|点击|双击|点开|点一下|按|敲|搜索|查找|查查|查看|查|下单|支付|付款|转账|点赞|收藏|关注|评论|回复|截图|录屏|輸入|输入|发送|發送|发给|分享|转发|复制|複製|剪切|粘贴|切換|切换|切到|选择|選擇|选中|滾動|滚动|拖动|拖|刷新|播放|暂停|暫停|停止|静音|翻譯|翻译|朗读|读出来|换|換|改|加|删|刪|去掉|保存|下载|上传|截图|返回|回去|回来|进入|進入|退出|整理|合并|处理|完成|准备|弄|放|写|画|绘制|读|听|说|问|找|搜|发|收|买|卖|转|付|拉|调|点|开|关|播|停|选|进|退|翻|滑|滚|填|剪|截|录|存|移|设|装|登|取消|确认|提交|浏览|查询|放大|缩小|\bopen\b|\bclose\b|\bclick\b|\bpress\b|\btype\b|\bsearch\b|\bfind\b|\bsend\b|\bshare\b|\bcopy\b|\bpaste\b|\bswitch\b|\bscroll\b|\bplay\b|\bpause\b|\bstop\b|\brefresh\b|\breload\b)/iu;
 const danglingEnd =
   /(?:然后|而且|并且|还有|另外|以及|或者|但是|不过|把|将|給|给|在|到|就是|比如|例如)$/u;
 // A connector followed only by a subject/measure word is still an unfinished
@@ -493,6 +493,23 @@ function incomplete(text) {
   // Trailing connectors ("然后把") and a transitive verb still waiting for
   // its object ("把链接发给") end mid-phrase by construction.
   if (danglingEnd.test(value) || danglingClause.test(value)) return true;
+  // Structural incompleteness, not an art/content shortcut. A destination
+  // alone or a transitive clause ending in a measure word cannot authorize an
+  // effect, even when a previous clause names a finished drawing.
+  if (
+    /^(?:(?:请|帮我|我想|然后)\s*)*(?:在)?(?:当前)?(?:屏幕|桌面)(?:上|上面)?$/u.test(
+      value,
+    )
+  )
+    return true;
+  if (
+    /(?:写|画|绘制|输入|发送|打开|选择|点开)(?:上|下|出)?\s*(?:一个|一段|一句|一行|几个|一些)$/u.test(
+      value,
+    )
+  )
+    return true;
+  if (/\b(?:write|draw|type|send|open)\s+(?:a|an|the)$/iu.test(value))
+    return true;
   if (/(?:我|我们|咱们)(?:想|要|是)$/u.test(value)) return true;
   if (objectPrefix.test(value) && transitiveEnd.test(value)) return true;
   if (objectMarker.test(value) && !hasPredicate(value) && value.length <= 10)

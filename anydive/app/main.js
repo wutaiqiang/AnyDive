@@ -929,11 +929,17 @@ function applyScreenInk(
     return false;
   }
 }
-async function commitModelScreenInk(request, signal, token, latestRequest) {
+async function commitModelScreenInk(
+  request,
+  signal,
+  token,
+  latestRequest,
+  mayAsk = true,
+) {
   signal?.throwIfAborted();
   if (!currentInkToken(token))
     throw new DOMException("Drawing superseded", "AbortError");
-  const admitted = await require("./screen-ink-admission").requested(
+  const admission = await require("./screen-ink-admission").review(
     captionRoute(),
     latestRequest,
     request,
@@ -943,13 +949,42 @@ async function commitModelScreenInk(request, signal, token, latestRequest) {
   signal?.throwIfAborted();
   if (!currentInkToken(token))
     throw new DOMException("Drawing superseded", "AbortError");
-  if (!admitted) {
+  if (!admission.requested) {
     diagnose("ink", {
       state: "rejected",
       stage: "intent",
       action: request.action,
       surface: "screen",
     });
+    if (admission.question && mayAsk) {
+      // One scoped question, not a guessed effect or an untracked prose ask.
+      // The original proposal is discarded; the model replans from the answer.
+      const answer = await askArtQuestion(admission.question, [], signal);
+      signal?.throwIfAborted();
+      if (!currentInkToken(token))
+        throw new DOMException("Drawing superseded", "AbortError");
+      if (typeof answer === "string" && answer.trim()) {
+        const clarified = latestRequest + "\nUser clarification: " + answer;
+        const result = await require("./screen-ink-skill").plan(
+          captionRoute(),
+          clarified,
+          screenInk?.snapshot() || {},
+          { signal },
+        );
+        signal?.throwIfAborted();
+        if (!currentInkToken(token))
+          throw new DOMException("Drawing superseded", "AbortError");
+        // No recursive chain of questions or fallback to the rejected tree.
+        if (result.drawing)
+          return commitModelScreenInk(
+            result.drawing,
+            signal,
+            token,
+            clarified,
+            false,
+          );
+      }
+    }
     return {
       applied: false,
       message: tr("Understood · No screen drawing was changed."),
@@ -1018,6 +1053,31 @@ async function runInkSkill(
         if (answer === null || !current()) return;
         exchanges.push({ question: result.question.question, answer });
         continue;
+      }
+      const latest =
+        input +
+        exchanges.map((e) => "\nUser clarification: " + e.answer).join("");
+      const admission = await require("./screen-ink-admission").review(
+        route,
+        latest,
+        result.drawing,
+        screenInk.snapshot(),
+        { signal: job.controller.signal },
+      );
+      if (!current()) return;
+      if (!admission.requested) {
+        if (admission.question) {
+          const answer = await askArtQuestion(
+            admission.question,
+            [],
+            job.controller.signal,
+          );
+          if (answer === null || !current()) return;
+          exchanges.push({ question: admission.question, answer });
+          continue;
+        }
+        status(tr("Understood · No screen drawing was changed."));
+        return;
       }
       if (!applyScreenInk(result.drawing, job.token))
         throw Error("Screen annotation could not be displayed.");
@@ -2040,29 +2100,13 @@ function recordPlanner(entry, key) {
   } catch {}
 }
 function cropNativeImage(image, region) {
-  const { width, height } = image.getSize();
-  const x = Math.max(
-    0,
-    Math.min(width - 1, Math.round((region.x * width) / 1000)),
-  );
-  const y = Math.max(
-    0,
-    Math.min(height - 1, Math.round((region.y * height) / 1000)),
-  );
-  const w = Math.max(
-    1,
-    Math.min(width - x, Math.round((region.w * width) / 1000)),
-  );
-  const h = Math.max(
-    1,
-    Math.min(height - y, Math.round((region.h * height) / 1000)),
-  );
-  if (w < 32 || h < 32) return null;
-  return (
-    "data:image/jpeg;base64," +
-    image.crop({ x, y, width: w, height: h }).toJPEG(88).toString("base64")
+  return require("./pilot/grounding-crop").squareCrop(
+    image,
+    region,
+    nativeImage,
   );
 }
+
 const SPEECH_CACHE_TTL = 60000;
 let cachedVad = null,
   vadWarm = null,
@@ -6077,6 +6121,7 @@ async function act(
       if (
         presentation?.prepareInput(visibility, {
           call: callMode,
+          voice,
           input: steps.some(require("./pilot/execute").sendsInput),
         })
       )
@@ -6735,6 +6780,12 @@ function pilotEnvironment(prepare) {
       screenInk?.snapshot() || { revision: 0, drawing: false, pieces: [] },
     screenInkToken,
     screenInk: commitModelScreenInk,
+    reviewTurn: (text, context, signal) =>
+      require("./turn-review").review(captionRoute(), text, context, {
+        signal,
+      }),
+    verifyNavigation: (context) =>
+      require("./pilot/navigation-review").review(captionRoute(), context),
     async assistantControl(control, signal) {
       signal?.throwIfAborted();
       if (!ownerControls())
@@ -6793,8 +6844,9 @@ function pilotEnvironment(prepare) {
         ...(mac && {
           progress: (step) => {
             taskStatus?.update("Executing");
-            presentation?.prepareInput(visibility, {
+            return presentation?.prepareInput(visibility, {
               call: callMode,
+              voice,
               input: require("./pilot/execute").sendsInput(step),
             });
           },
@@ -7167,6 +7219,7 @@ function connect(preparedKey) {
     language: languageCode(config.language),
     preferences: [
       languageInstructions(config.language),
+      require("./interaction").conciseReplies,
       config.preferences,
       scoped()
         ? "Only the selected window is visible. Stay inside it. Do not launch, switch, close or resize windows. Use coordinates relative to the supplied image."
@@ -7243,9 +7296,9 @@ function connect(preparedKey) {
     streamReply: (partial, token) => pushReplyStream(partial, token),
     finishReply: (text, token) => finishReplyStream(text, token),
     cancelReply: (token) => cancelReplyStream(token),
-    error: (message) => {
+    error: (message, cause) => {
       if (client !== live) return;
-      diagnosticError("model", message, {
+      diagnosticError("model", cause || new Error(message), {
         stage: "model",
         provider: provider(),
       });
@@ -8353,6 +8406,17 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         ownerGate().start();
         const owner = ownerGate().sync();
         if (!micDecision(text, owner).accept) {
+          if (
+            callMode &&
+            micDecision(text, owner, "duck").accept &&
+            !require("./speech-turn").echo(
+              text,
+              speechTurn.candidate?.reply || "",
+            )
+          ) {
+            playback.duck(true);
+            void duck.maybeDuck();
+          }
           client.pilot?.abortPreview();
           client.pilot?.clearSpeechFrame();
           // Keep the echo reference while identity is still warming. This
@@ -9830,10 +9894,11 @@ else
         },
       });
     const park = visibility.park.bind(visibility);
-    visibility.park = (point) => {
+    visibility.park = (point, options) => {
       // Before pointer commit an overlapping orb must still get out of the
       // way. Completion restores only the orb, never the large call panel.
-      if (!mac || point || callMode || presentation?.pinned) return park(point);
+      if (options?.input || !mac || point || callMode || presentation?.pinned)
+        return park(point, options);
       // Text-only questions still restore their readable answer panel. Only
       // actual desktop execution (progress/act), voice or a call stays an orb.
       if (!voice && !callMode && !presentation?.immersive) return park();

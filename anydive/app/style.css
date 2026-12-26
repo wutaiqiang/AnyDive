@@ -188,6 +188,39 @@ summary:hover {
   display: grid;
   place-items: center;
 }
+/* A permanent manual entry, outside the scrollable tools: never swallowed
+   when the text field is narrow. Non-mac platforms retain their original logo. */
+#command #panelCollapse {
+  display: none;
+}
+html.mac #command > img {
+  display: none;
+}
+html.mac #command #panelCollapse {
+  display: grid;
+  position: relative;
+  padding: 3px;
+  margin-right: 3px;
+}
+#command #panelCollapse img {
+  margin: 0;
+}
+#panelCollapse > span {
+  position: absolute;
+  bottom: -2px;
+  right: -2px;
+  font-size: 12px;
+  line-height: 12px;
+  width: 12px;
+  border-radius: 4px;
+  background: light-dark(#edf3fa, #25344b);
+}
+html.mac.inCall #command #panelCollapse {
+  display: none;
+}
+#callCollapse img {
+  margin: 0;
+}
 #command #quit {
   display: flex;
   width: auto;

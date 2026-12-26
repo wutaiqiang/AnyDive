@@ -109,3 +109,32 @@ test("closed ChatCompletions client ignores late ask() and duplicate fail()", as
   assert.equal(requests, 0);
   assert.deepEqual(errors, []);
 });
+
+test("a failed model turn leaves the resident client able to consume the next voice/text input", async () => {
+  const errors = [],
+    answers = [];
+  let calls = 0;
+  const client = makeClient(async () => {
+    calls++;
+    return calls === 1
+      ? Response.json(null)
+      : Response.json({
+          choices: [
+            {
+              finish_reason: "stop",
+              message: { role: "assistant", content: "还在听，请说。" },
+            },
+          ],
+        });
+  }, errors);
+  client.done = (t) => answers.push(t);
+  await client.ask("第一句");
+  assert.equal(errors.length, 1);
+  assert.notEqual(client.closed, true);
+  await client.ask("第二句");
+  assert.equal(calls, 2);
+  assert.deepEqual(answers, ["还在听，请说。"]);
+  client.close();
+  await client.ask("关闭后的旧回调");
+  assert.equal(calls, 2);
+});

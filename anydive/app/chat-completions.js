@@ -276,7 +276,7 @@ class ChatCompletions {
       }
       throw Error("Paused after 20 steps.");
     } catch (e) {
-      if (!turn.signal.aborted) this.fail(e.message);
+      if (!turn.signal.aborted) this.fail(e.message, e);
     }
   }
   interrupt(options) {
@@ -293,10 +293,16 @@ class ChatCompletions {
     this.speech.reset();
     this.history = [];
   }
-  fail(message) {
+  fail(message, cause) {
     if (this.closed) return;
-    this.close();
-    this.error(message);
+    // A failed turn is not the lifetime of a resident voice/text client.
+    // ASR callbacks retain this instance; closing it here made every later
+    // ask() silently return while the microphone still transcribed normally.
+    // Retire transport/input work, but keep memory and the next-turn channel.
+    this.pilot?.pause();
+    this.turn?.abort();
+    this.speech.reset();
+    this.error(message, cause);
   }
 }
 module.exports = ChatCompletions;

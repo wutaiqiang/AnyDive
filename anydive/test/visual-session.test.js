@@ -191,6 +191,16 @@ test("streamed scroll X,Y,DY runs the implicit move once before scrolling", asyn
     },
     'done "ok"',
   );
+  let samples = 0;
+  t.pilot.env.sample = () => {
+    const offset = samples++ ? -5 : 0;
+    return Uint8Array.from(
+      { length: 5760 },
+      (_, i) =>
+        ((((Math.floor(i / 96) + offset) * 29 + (i % 96) * 37) % 220) + 220) %
+        220,
+    );
+  };
   await t.pilot.ask("往上滑");
   assert.deepEqual(t.errors, []);
   assert.deepEqual(t.driverEvents.filter(([kind]) => kind === "move").at(-1), [

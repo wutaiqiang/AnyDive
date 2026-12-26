@@ -226,7 +226,7 @@ test("HTTP diagnostic extraction is bounded and rejects untrusted error fields",
     status: 500,
   });
   const waiting = responseErrorFields(stalled);
-  t.mock.timers.tick(301);
+  t.mock.timers.tick(1201);
   assert.deepEqual(await waiting, {});
   void stalled.body.cancel();
 });

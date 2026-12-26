@@ -4,8 +4,15 @@ class Visibility {
     this.isFocused = isFocused;
     this.onChange = onChange;
   }
-  park(point) {
-    if (this.win.isDestroyed() || !this.win.isVisible() || this.isFocused())
+  parkForInput() {
+    return this.park(undefined, { input: true });
+  }
+  park(point, { input = false } = {}) {
+    if (
+      this.win.isDestroyed() ||
+      !this.win.isVisible() ||
+      (!input && this.isFocused())
+    )
       return false;
     if (point) {
       const b = this.win.getBounds();

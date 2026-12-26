@@ -36,7 +36,9 @@ function desktop(
   const mainPath = require.resolve("../app/main");
   const mainRequire = createRequire(mainPath);
   const stubs = {
-    "./screen-ink-admission": { requested: inkRequested },
+    "./screen-ink-admission": {
+      review: async (...args) => ({ requested: await inkRequested(...args) }),
+    },
     ...(readTab && {
       "./browser-tabs": {
         ...mainRequire("./browser-tabs"),
@@ -2704,4 +2706,27 @@ test("standalone camera PiP IPC is sender-bound, survives assist changes, closes
   await f.harness.changeCall({ camera: false });
   assert.equal(pip.snapshot().open, false);
   assert.equal(f.harness.callSnapshot().active, true);
+});
+
+test("enrolled guests may lower ongoing call narration but cannot cancel it or submit desktop input", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  f.harness.configureCallContext({ assist: true });
+  f.harness.setOthers(true);
+  f.harness.setOwner({
+    known: true,
+    owner: false,
+    speakerId: "guest-1",
+    score: 0.9,
+  });
+  f.harness.setSpeaking(true);
+  const cb = f.harness.callbacks();
+  cb.begin({ first: true });
+  cb.caption("等一下，我说句话");
+  assert.equal(f.harness.playbackState().ducked, true);
+  assert.equal(f.harness.speaking(), true);
+  await cb.final("等一下，我说句话", {});
+  assert.equal(f.harness.playbackState().ducked, false);
+  assert.equal(f.harness.speaking(), true);
+  assert(!f.calls.some((row) => row === "interrupt" || row?.[0] === "ask"));
 });

@@ -1,4 +1,5 @@
 const { chatCompletions } = require("../model-request");
+const { cropPoint } = require("./grounding-crop");
 const { runQuorum } = require("../harness/quorum");
 const { abortable } = require("../visual-lanes");
 
@@ -476,7 +477,8 @@ async function groundScreenshot({
           result = { crop: index + 1, region, state: "error", detail: "crop" };
         } else {
           const raw = await ask({
-            crop: url,
+            crop: url.image || url,
+            viewport: url.viewport,
             reference: image,
             region,
             index: index + 1,
@@ -485,7 +487,7 @@ async function groundScreenshot({
             commands,
             signal: combined,
           });
-          const point = parsePoint(raw);
+          const point = cropPoint(parsePoint(raw), url.viewport);
           if (!point) {
             result = { crop: index + 1, region, state: "invalid", output: raw };
           } else if (!point.found) {
@@ -634,7 +636,8 @@ async function groundRefine({
   let raw;
   try {
     raw = await ask({
-      crop: url,
+      crop: url.image || url,
+      viewport: url.viewport,
       reference: image,
       region,
       index: 1,
@@ -655,7 +658,7 @@ async function groundRefine({
   } finally {
     if (timer) clearTimeout(timer);
   }
-  const point = parsePoint(raw);
+  const point = cropPoint(parsePoint(raw), url.viewport);
   const output = typeof raw === "string" ? raw.slice(0, 300) : undefined;
   if (!point) return { ...keep("invalid", { output }), invalid: 1, settled: 1 };
   if (!point.found)
@@ -803,7 +806,32 @@ async function groundWithRecovery(options) {
         rejection: "conflicting-lanes",
       };
     }
-    if (verifiedPoint(refined)) return { ...refined, recovery: true };
+    if (verifiedPoint(refined)) {
+      const corroborating =
+        grid.crops?.filter(
+          (c) =>
+            c.state === "point" &&
+            distance(c, refined) <= 40 &&
+            sameLabel(c, refined),
+        ) || [];
+      // A lone zoom must not drag the click to another part of the page when
+      // the grid had no agreement. High self-reported confidence is not quorum.
+      if (distance(refined, options.fallback) > 45 && !corroborating.length)
+        return {
+          ...grid,
+          source: "planner",
+          confidence: 0,
+          votes: 0,
+          rejection: "uncorroborated-zoom-shift",
+        };
+      return {
+        ...refined,
+        recovery: true,
+        votes: 1 + corroborating.length,
+        targetVotes:
+          (refined.targetVotes || 0) + targetVotes(corroborating, refined),
+      };
+    }
     return {
       ...grid,
       refine: refined
@@ -822,7 +850,16 @@ async function groundWithRecovery(options) {
 }
 
 function createCropAsk(route, { request = fetch, timeoutMs = 12000 } = {}) {
-  return async ({ crop, reference, index, total, goal, commands, signal }) => {
+  return async ({
+    crop,
+    reference,
+    viewport,
+    index,
+    total,
+    goal,
+    commands,
+    signal,
+  }) => {
     const result = await chatCompletions(route, {
       messages: [
         { role: "system", content: instructions },
@@ -836,6 +873,12 @@ function createCropAsk(route, { request = fetch, timeoutMs = 12000 } = {}) {
                 find: "coordinate of the first click, double-click, or right-click action",
                 crop: index,
                 cropCount: total,
+                ...(viewport && {
+                  coordinateCanvas: [1000, 1000],
+                  contentViewport: viewport,
+                  coordinateRule:
+                    "CROP is exactly 1000 by 1000 pixels. Return coordinates on this padded canvas, not original pixels or full-screen coordinates. White padding is not clickable.",
+                }),
                 context: commandContext(commands),
               }),
             },

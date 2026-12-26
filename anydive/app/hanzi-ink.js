@@ -19,11 +19,26 @@ function medians(char) {
 function paths(char) {
   const strokes = medians(char);
   if (!strokes) return null;
+  // The font's em square includes side bearings unlike the Latin center-line
+  // alphabet. Normalize *visible* geometry isotropically to the same 100-unit
+  // cap box; keep sparse characters (一/丨) sparse rather than stretching them.
+  const points = strokes.flat();
+  const xs = points.map(([x]) => x),
+    ys = points.map(([, y]) => y);
+  const left = Math.min(...xs),
+    right = Math.max(...xs);
+  const top = Math.max(...ys),
+    bottom = Math.min(...ys);
+  const width = right - left,
+    height = top - bottom;
+  const scale = 100 / Math.max(1, width, height);
+  const xPad = (100 - width * scale) / 2;
+  const yPad = (100 - height * scale) / 2;
   return strokes.map((points) =>
     points.map(([x, y], i) => [
       i ? "L" : "M",
-      Math.max(1, Math.min(99, (x * 100) / 1024)),
-      Math.max(1, Math.min(110, ((900 - y) * 100) / 1024)),
+      xPad + (x - left) * scale,
+      yPad + (top - y) * scale,
     ]),
   );
 }

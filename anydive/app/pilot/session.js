@@ -785,6 +785,7 @@ class Pilot {
       ...(this.env.visualSession && { visualTiming: times }),
       ...(taskState && {
         checkStep: (step) => taskState.scrollViolation(step),
+        scrollSent: (step, point) => taskState.scrollSent(step, point),
       }),
       checkTarget: () => {
         checkWork();
@@ -1963,7 +1964,7 @@ class Pilot {
       await this.prefillNow(signal, frame);
     }
   }
-  async ask(text) {
+  async ask(text, { reviewQuestions = 1 } = {}) {
     const c = this.c,
       env = this.env,
       cap = env.capture;
@@ -2282,6 +2283,94 @@ class Pilot {
           text,
           now: performance.now(),
         });
+    let semanticMode;
+    if (
+      !conversationOnly &&
+      !windows &&
+      speaker.role === "owner" &&
+      env.controlAllowed?.() !== false &&
+      !resume &&
+      typeof env.reviewTurn === "function" &&
+      (question || planned.ignored || planned.operation === "conversation")
+    ) {
+      try {
+        const reviewed = await env.reviewTurn(
+          text,
+          {
+            goal: this.goal?.slice(0, 1200) || "",
+            status: goalStatus,
+            previousTurn: previous?.text?.slice(0, 1200) || "",
+          },
+          signal,
+        );
+        signal.throwIfAborted();
+        if (this.run !== run) return;
+        if (env.controlAllowed?.() === false) {
+          this.run = null;
+          return;
+        }
+        semanticMode = reviewed?.mode;
+        if (semanticMode === "action") {
+          question = false;
+          prompt = text;
+          this.abortPreview();
+          // The reviewer resolves action vs answer, not how to merge goals.
+          // A complete new request replaces old work; corrections are planned
+          // from the latest wording plus reference context, never auto-replay.
+          planned = {
+            operation: "new",
+            ignored: false,
+            merging: false,
+            redirected: wasPending,
+            goal: text,
+          };
+        } else if (semanticMode === "answer") {
+          question = true;
+          planned = {
+            ...planned,
+            operation: "question",
+            ignored: false,
+            merging: false,
+            redirected: false,
+            goal: this.goal,
+          };
+        } else if (semanticMode === "clarify") {
+          this.abortPreview();
+          if (c.askUser && reviewQuestions > 0) {
+            const reply = await c.askUser(reviewed.question, signal);
+            signal.throwIfAborted();
+            if (this.run !== run) return;
+            if (env.controlAllowed?.() === false) {
+              this.run = null;
+              return;
+            }
+            this.run = null;
+            if (typeof reply === "string" && reply.trim())
+              return this.ask(text + "\nUser clarification: " + reply, {
+                reviewQuestions: reviewQuestions - 1,
+              });
+          } else
+            c.done(reviewed.question.question, {
+              kind: "answer",
+              question: true,
+            });
+          if (this.run === run) this.run = null;
+          return;
+        }
+      } catch (error) {
+        if (signal.aborted || this.run !== run) {
+          if (this.run === run) this.run = null;
+          return;
+        }
+        // Timeout/invalid review does not grant new authority. Retain the
+        // existing read-only route; ignored input never creates a worker.
+        env.diagnose?.("task-route", {
+          state: "failed",
+          stage: "intent",
+          ...require("../diagnostics").errorFields(error),
+        });
+      }
+    }
     // Conversational turns keep any paused task intact, answer from context
     // with no tools, and never create or replace a goal.
     if (
@@ -2309,6 +2398,17 @@ class Pilot {
               ? "read-only"
               : "action",
     });
+    if (planned.ignored) {
+      // Ignored fragments must not acquire control work on a paused goal.
+      // Previously WorkRegistry rejected that worker, closing the resident
+      // client and leaving later voice input with no consumer.
+      this.abortPreview();
+      this.active = null;
+      if (this.run === run) this.run = null;
+      env.voiceMetrics = env.submitted = env.clientWait = undefined;
+      c.done("");
+      return;
+    }
     let stacked = false;
     if (planned.operation === "stack" && this.goal && !conversationOnly) {
       const parent = this.goalState.snapshot();
@@ -2571,6 +2671,18 @@ class Pilot {
     let staleClicks = 0;
     let groundingMisses = 0;
     let unverifiedTarget = this.log.at(-1)?.blocked === "grounding";
+    let navigationEffect = null,
+      navigationAttempts = 0,
+      navigationReplans = 0;
+    const pauseNavigation = () => {
+      cancelSpeech();
+      this.pause();
+      return c.done(
+        tr(
+          "Paused · The requested page is not confirmed open. No further clicks were sent.",
+        ),
+      );
+    };
     let retriedConnection = false;
     let taskRounds = 0;
     let taskActions = 0;
@@ -2606,7 +2718,7 @@ class Pilot {
     let speechStarted = false,
       speechTried = false;
     const speakPartial = (partial) => {
-      if (combined.aborted || this.run !== run) return;
+      if (combined.aborted || this.run !== run || navigationEffect) return;
       // Do not announce a result while finish() would require foreground
       // proof or reconciliation. Other conversation streams remain live.
       if (
@@ -2796,6 +2908,18 @@ class Pilot {
           ),
         );
       }
+      if (
+        !conversationOnly &&
+        !question &&
+        taskState.needsScrollVerification()
+      ) {
+        cancelSpeech();
+        this.pause();
+        return c.done(
+          tr("Paused · Scroll was sent, but page movement is not verified."),
+        );
+      }
+      if (!question && navigationEffect) return pauseNavigation();
       // A model's "done" cannot turn a rejected click into success. Keep the
       // goal resumable until a verified/deterministic action actually runs.
       if (
@@ -2811,6 +2935,21 @@ class Pilot {
             unverifiedTarget
               ? "Paused · Could not verify the click target. Nothing was clicked."
               : "Paused · The target changed. Ask again.",
+          ),
+        );
+      }
+      if (
+        semanticMode === "action" &&
+        !question &&
+        !acted &&
+        !task?.milestones.length &&
+        prose
+      ) {
+        cancelSpeech();
+        this.pause();
+        return c.done(
+          tr(
+            "Paused · No action was executed. Please clarify the target or retry.",
           ),
         );
       }
@@ -3101,6 +3240,12 @@ class Pilot {
             reconcilePage(this.harness, goalToken, currentPage);
           }
         }
+        let scrollSample;
+        if (!conversationOnly && env.sample && frame.images?.[0]) {
+          try {
+            scrollSample = view || env.sample(frame.images[0]);
+          } catch {}
+        }
         const observed = conversationOnly
           ? null
           : taskState.observe({
@@ -3111,7 +3256,26 @@ class Pilot {
               foreground: nativeApp,
               page: currentPage,
               screenChanged: feedback?.screenChanged ?? undefined,
+              sample: scrollSample,
             });
+        if (taskState.needsScrollVerification()) {
+          this.log.push({
+            error:
+              "Scroll feedback: " +
+              taskState.scrollFeedback.result +
+              ". No page movement verified. Inspect the actual scrollable pane/boundary; do not claim success or repeat blindly.",
+          });
+          this.log = this.log.slice(-12);
+        }
+        if (taskState.scrollFeedback.misses >= 2) {
+          cancelSpeech();
+          this.pause();
+          return c.done(
+            tr(
+              "Paused · The page did not visibly scroll. Check the scrollable area or whether it is already at the edge.",
+            ),
+          );
+        }
         if (observed?.achieved && taskState.foregroundMatches(currentApp)) {
           this.harness.resolveGoalBlock(
             "foreground",
@@ -3329,6 +3493,21 @@ class Pilot {
           revision,
           taskState,
         );
+        // Observe and plan concurrently. Neither provisional speech nor a
+        // streamed prefix may escape before this independent outcome check.
+        const navigationReview = navigationEffect
+          ? Promise.resolve()
+              .then(() =>
+                env.verifyNavigation({
+                  text: this.goal || text,
+                  label: navigationEffect.label,
+                  image: frame.images[0],
+                  signal: combined,
+                }),
+              )
+              .catch(() => "uncertain")
+          : null;
+        if (navigationReview) stream.blocked = true;
         if (task) {
           activeBatch = { stream, view };
           // Persist a possible in-flight prefix even if the app exits before EOF.
@@ -3357,6 +3536,7 @@ class Pilot {
             requested: receipt.requested,
             clickPoint: receipt.clickPoint,
             pointer: receipt.pointer,
+            scroll: receipt.scroll,
             partial: receipt.partialCharacters,
             ...(screenProgress && { screenProgress }),
             line: error?.line,
@@ -3531,6 +3711,42 @@ class Pilot {
           }
           combined.throwIfAborted();
           ({ call, answer, control, ink } = decision(r));
+          if (navigationReview) {
+            const outcome = await navigationReview;
+            combined.throwIfAborted();
+            work.check();
+            if (this.run !== run) return;
+            env.diagnose?.("navigation-feedback", {
+              stage: "action",
+              state: outcome === "opened" ? "completed" : "unverified",
+              reason: outcome,
+            });
+            if (outcome === "opened") navigationEffect = null;
+            else {
+              navigationEffect.outcome = outcome;
+              if (navigationAttempts >= 2) return pauseNavigation();
+              if (
+                outcome !== "still-list" ||
+                !call ||
+                call.question ||
+                /^done(?:\s|$)/u.test(call.input?.trim() || "")
+              ) {
+                cancelSpeech();
+                if (++navigationReplans > 2) return pauseNavigation();
+                this.log.push({
+                  error:
+                    "Independent navigation observation: " +
+                    outcome +
+                    ". The requested detail is not confirmed open. Reinspect; only a freshly grounded correction of the SAME navigation link is allowed. Do not claim success or continue into unrelated input.",
+                });
+                this.log = this.log.slice(-12);
+                this.wire.previous = null;
+                output = undefined;
+                cap.fence();
+                continue;
+              }
+            }
+          }
           if (call && !call.question) times.commandAt ??= performance.now();
           if (question && (call || control)) {
             trace("rejected");
@@ -3920,8 +4136,8 @@ class Pilot {
             !question &&
             !acted &&
             answerRetries < 1 &&
-            interaction.actionRequest(text) &&
-            interaction.describesAction(answer)
+            (semanticMode === "action" || interaction.actionRequest(text)) &&
+            (semanticMode === "action" || interaction.describesAction(answer))
           ) {
             answerRetries++;
             cancelSpeech();
@@ -4189,6 +4405,26 @@ class Pilot {
           cap.fence();
           continue;
         }
+        if (
+          navigationEffect &&
+          (navigationEffect.outcome !== "still-list" ||
+            steps.length !== 1 ||
+            steps[0].action !== "click" ||
+            grounding?.role !== "navigation" ||
+            grounding?.label !== navigationEffect.label)
+        ) {
+          cancelSpeech();
+          if (++navigationReplans > 2) return pauseNavigation();
+          this.log.push({
+            error:
+              "The preceding navigation click did not open the requested page. Do not act on a presumed detail page or switch targets; correct only the same freshly grounded link, or ask the user.",
+          });
+          this.log = this.log.slice(-12);
+          this.wire.previous = null;
+          output = undefined;
+          cap.fence();
+          continue;
+        }
         const passiveWait = steps.every((step) =>
           ["observe", "sleep", "wait"].includes(step.action),
         );
@@ -4412,6 +4648,17 @@ class Pilot {
                 goalToken || {},
               );
             }
+            if (
+              env.verifyNavigation &&
+              steps.length === 1 &&
+              steps[0].action === "click" &&
+              receipt.completed === 1 &&
+              grounding?.role === "navigation" &&
+              grounding.label
+            ) {
+              navigationEffect = { label: grounding.label, outcome: "pending" };
+              navigationAttempts++;
+            }
             achieved = taskState.after(steps, receipt)?.achieved ?? null;
           }
         } catch (error) {
@@ -4446,7 +4693,11 @@ class Pilot {
           ) {
             // Preserve partial receipts. Never run the remainder on the new screen.
             receipt.error = error.recovery || error.message;
-            if (error instanceof Reobserve && ++staleClicks > 2) {
+            if (
+              error instanceof Reobserve &&
+              !error.code?.startsWith("scroll-") &&
+              ++staleClicks > 2
+            ) {
               trace("interrupted", error);
               throw Error(
                 tr("The target keeps changing. Resume when it is stable."),
@@ -4631,7 +4882,7 @@ class Pilot {
           this.pause();
           this.wire.previous = null;
           env.recover(message);
-        } else c.fail(message);
+        } else c.fail(message, deadline.aborted ? undefined : e);
       }
     } finally {
       cancelSpeech();

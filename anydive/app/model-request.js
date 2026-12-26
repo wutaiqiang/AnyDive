@@ -13,6 +13,7 @@ const { modelScheduler, modelPriority } = require("./harness/scheduler");
 const { abortable } = require("./visual-lanes");
 const requests = new WeakMap();
 const leases = new WeakMap();
+const failures = new WeakMap();
 let requestSequence = 0;
 const requestState = (error, signal) =>
   error?.name === "TimeoutError" || signal?.reason?.name === "TimeoutError"
@@ -275,7 +276,7 @@ async function startRequest({
     throw describeNetworkError(url, error);
   }
   leases.set(response, lease);
-  if (!response.ok) releaseRequest(response);
+
   const headersMs = performance.now() - started;
   if (trace) {
     trace.base.httpStatus = response.status;
@@ -290,14 +291,20 @@ async function startRequest({
         queue: Math.round(lease.queueMs),
       },
     });
-    if (!response.ok) {
+    if (response.ok) requests.set(response, trace);
+  }
+  if (!response.ok) {
+    try {
       const detail = await responseErrorFields(
         response,
         limit,
-        trace.details ? (value) => trace.payload("failed", value) : undefined,
+        trace?.details ? (value) => trace.payload("failed", value) : undefined,
       );
-      trace.report("failed", { reason: "http", ...detail });
-    } else requests.set(response, trace);
+      failures.set(response, detail);
+      trace?.report("failed", { reason: "http", ...detail });
+    } finally {
+      releaseRequest(response);
+    }
   }
   return {
     response,
@@ -457,14 +464,17 @@ async function chatCompletions(
     scheduler,
   });
   if (!opened.response.ok)
-    throw errorFor
-      ? errorFor(opened.response.status, opened.response)
-      : Error(
-          (label === "the model" ? "The model" : label) +
-            " returned " +
-            opened.response.status +
-            ".",
-        );
+    throw httpError(
+      opened.response,
+      errorFor
+        ? errorFor(opened.response.status, opened.response)
+        : Error(
+            (label === "the model" ? "The model" : label) +
+              " returned " +
+              opened.response.status +
+              ".",
+          ),
+    );
   return readChat({
     response: opened.response,
     signal: opened.signal,
@@ -477,7 +487,24 @@ async function chatCompletions(
   });
 }
 
+function httpError(response, error) {
+  const { providerCode, requestId } = failures.get(response) || {};
+  error.status = response.status;
+  if (providerCode) {
+    error.code = providerCode;
+    error.message += " Code: " + providerCode + ".";
+    if (["Arrearage", "insufficient_quota"].includes(providerCode))
+      error.message += " Check billing/quota in the provider console.";
+  }
+  if (requestId) {
+    error.requestId = requestId;
+    error.message += " Request: " + requestId + ".";
+  }
+  return error;
+}
+
 module.exports = {
+  httpError,
   isModernModel,
   completionOptions,
   chatEndpoint,

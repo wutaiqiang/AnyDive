@@ -883,3 +883,42 @@ test("parallel zoom counts as target evidence only when it confirms the same nav
     assert.equal(result.targetVotes, role === "navigation" ? 2 : 1);
   }
 });
+
+test("a far lone zoom cannot override planner/grid disagreement as recovery", async () => {
+  const {
+    groundWithRecovery,
+    verifiedPoint,
+  } = require("../app/pilot/grounding");
+  const result = await groundWithRecovery({
+    image: "frame",
+    fallback: { x: 217, y: 782 },
+    crop: () => "crop",
+    columns: 2,
+    rows: 2,
+    ask: async ({ total }) =>
+      total === 1
+        ? '{"found":true,"x":250,"y":190,"confidence":0.96,"box":[180,155,320,225],"label":"目标新闻","role":"navigation"}'
+        : '{"found":false}',
+  });
+  assert.equal(verifiedPoint(result), false);
+  assert.equal(result.rejection, "uncorroborated-zoom-shift");
+});
+test("padded canonical crop coordinates are unpadded once, then mapped to the full screen", async () => {
+  const { groundRefine } = require("../app/pilot/grounding");
+  const { cropPoint } = require("../app/pilot/grounding-crop");
+  assert.equal(
+    cropPoint({ found: true, x: 500, y: 50 }, [0, 176, 1000, 648]),
+    null,
+  );
+  const result = await groundRefine({
+    image: "frame",
+    fallback: { x: 217, y: 782 },
+    crop: () => ({ image: "canonical", viewport: [0, 176, 1000, 648] }),
+    ask: async ({ crop, viewport }) => {
+      assert.equal(crop, "canonical");
+      assert.deepEqual(viewport, [0, 176, 1000, 648]);
+      return '{"found":true,"x":500,"y":500,"confidence":0.98}';
+    },
+  });
+  assert.deepEqual([result.x, result.y], [217, 782]);
+});

@@ -34,6 +34,19 @@ function classifyMic({
   // Admitting a participant to a call is not permission to interrupt speech.
   // Unknown/failed identity is not an owner match. Explicitly unenrolled
   // devices retain the compatibility path, still subject to echo/bleed gates.
+  // Ducking is temporary output etiquette, never desktop/turn authority.
+  // Only the owner or an enrolled, allowed participant may dim narration.
+  if (
+    purpose === "duck" &&
+    !(
+      strongOwner ||
+      (othersAllowed &&
+        owner?.known &&
+        owner.owner === false &&
+        owner.speakerId)
+    )
+  )
+    return drop("identity-pending");
   if (purpose === "interrupt") {
     if (owner?.known && !owner.owner) return drop("voiceprint");
     if (!owner?.known && owner?.reason !== "unenrolled")

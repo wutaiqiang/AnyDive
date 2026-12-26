@@ -473,12 +473,18 @@ function lettering(text, columns = 12) {
     rest = rest.slice(end).trimStart();
   }
   rows.push(rest);
-  const width = Math.max(...rows.map((r) => r.length)) * 100;
+  // Mixed text needs a full ideograph cell; don't squeeze Han strokes into
+  // Latin side bearings. All scripts share one scale/baseline per scene.
+  const advance = /\p{Script=Han}/u.test(value) ? 120 : 100;
+  const width = Math.max(...rows.map((r) => r.length)) * advance;
   const strokes = [];
   rows.forEach((row, line) =>
     [...row].forEach((char, col) => {
       for (const path of glyph(char) || []) {
-        const x = (width - row.length * 100) / 2 + col * 100 + 9,
+        const x =
+            (width - row.length * advance) / 2 +
+            col * advance +
+            (advance - (/\p{Script=Han}/u.test(char) ? 100 : 82)) / 2,
           y = line * 165 + 10;
         strokes.push({
           color: "red",

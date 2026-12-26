@@ -250,6 +250,43 @@ async function verify() {
     ["quit"],
   ]);
   assert.equal(await run(`$('quit').textContent.trim()`), "退出");
+  await run(`callOn=false; showCall(); await frame(); void 0;`);
+  assert.equal(
+    await run(`getComputedStyle($('panelCollapse')).display`),
+    "grid",
+  );
+  assert.match(await run(`$('panelCollapse').title`), /收起为悬浮球/);
+  await run(
+    `$('panelCollapse').focus(); await new Promise(r=>setTimeout(r,30)); void 0;`,
+  );
+  assert.equal(
+    await run(
+      `!$('anydiveTooltip').hidden && $('anydiveTooltip').textContent.includes('收起')`,
+    ),
+    true,
+  );
+  await run(`$('panelCollapse').click(); await frame(); void 0;`);
+  assert.equal(await run(`immersive && !$('immersiveOrb').hidden`), true);
+  assert.deepEqual(await run(`requests.filter(r=>r[0]==='immersive').at(-1)`), [
+    "immersive",
+    true,
+  ]);
+  await run(`$('immersiveOrb').click(); await frame(); void 0;`);
+  assert.equal(await run(`immersive`), false);
+  await run(`callOn=true; showCall(); await frame(); void 0;`);
+  assert.equal(
+    await run(`getComputedStyle($('panelCollapse')).display`),
+    "none",
+  );
+  assert.equal(
+    await run(
+      `$('callCollapse').querySelector('img').getAttribute('aria-hidden')`,
+    ),
+    "true",
+  );
+  console.log(
+    "manual logo collapse, tooltip, orb expansion and call-only entry: passed",
+  );
   const assistPoint = await run(
     `(() => { const r=$('callAssist').getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()`,
   );

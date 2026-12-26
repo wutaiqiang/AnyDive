@@ -6,6 +6,9 @@ const fs = require("node:fs");
 function load() {
   const decls = [];
   const calls = [];
+  const posts = [],
+    locations = [],
+    released = [];
   const lib = {
     func(...args) {
       const spec = args[0];
@@ -17,8 +20,10 @@ function load() {
           return {};
         };
       if (name === "CGEventCreateMouseEvent") return () => ({});
-      if (name === "CGEventPost") return () => {};
-      if (name === "CFRelease") return () => {};
+      if (name === "CGEventPost") return (tap, e) => posts.push([tap, e]);
+      if (name === "CGEventSetLocation")
+        return (e, p) => locations.push([e, p]);
+      if (name === "CFRelease") return (e) => released.push(e);
       if (name === "CGEventSourceCounterForEventType") return () => 0;
       if (name === "CGEventSourceSecondsSinceLastEventType") return () => 10;
       return () => 0;
@@ -38,7 +43,7 @@ function load() {
           : require("../app/input-guard"),
     },
   );
-  return { driver: module.exports, decls, calls };
+  return { driver: module.exports, decls, calls, posts, locations, released };
 }
 
 test("the macOS scroll prototype declares the fixed vertical wheel1 argument", () => {
@@ -59,4 +64,13 @@ test("macOS scroll passes the vertical delta as the fixed wheel1 argument", () =
   // Both axes: wheel1 is fixed, wheel2 is the only variadic argument.
   driver.scroll(300, 40);
   assert.deepEqual(calls[1], [null, 0, 2, -300, "int", -40]);
+});
+
+test("mac scroll posts at the same session tap and global DIP position as its pointer move", () => {
+  const { driver, posts, locations, released } = load();
+  driver.scroll(380, 0, { x: -530, y: 822 });
+  assert.deepEqual(locations[0][1], { x: -530, y: 822 });
+  assert.equal(posts[0][0], 1);
+  assert.equal(posts[0][1], locations[0][0]);
+  assert.equal(released[0], locations[0][0]);
 });

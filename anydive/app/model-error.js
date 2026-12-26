@@ -45,43 +45,96 @@ async function responseErrorFields(response, signal, onDetail) {
       response.headers?.get?.("x-dashscope-request-id"),
   );
   const headers = headerId ? { requestId: headerId } : {};
-  if (signal?.aborted || typeof response.clone !== "function") return headers;
-  let reader;
-  let timer;
-  const aborted = () => void reader?.cancel().catch(() => {});
+  let settled = false;
+  const detail = (value) => {
+    if (settled) return;
+    settled = true;
+    try {
+      onDetail?.(value);
+    } catch {}
+  };
+  const reportRead = (state, extra = {}) =>
+    detail({ errorBodyState: state, ...extra });
+  if (signal?.aborted || typeof response.clone !== "function") {
+    reportRead(signal?.aborted ? "aborted" : "unavailable");
+    return headers;
+  }
+  let reader, timer, resolveAbort;
+  const cancel = () => {
+    try {
+      void Promise.resolve(reader?.cancel()).catch(() => {});
+    } catch {}
+  };
+  const aborted = () => {
+    reportRead("aborted");
+    cancel();
+    resolveAbort?.(headers);
+  };
   try {
     reader = response.clone().body?.getReader();
-    if (!reader) return headers;
-    const timeout = new Promise((resolve) => {
-      timer = setTimeout(() => {
-        aborted();
-        resolve(headers);
-      }, 300);
+    if (!reader) {
+      reportRead("empty");
+      return headers;
+    }
+    const interrupted = new Promise((resolve) => {
+      resolveAbort = resolve;
     });
     signal?.addEventListener("abort", aborted, { once: true });
+    if (signal?.aborted) aborted();
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        reportRead("timeout");
+        cancel();
+        resolve(headers);
+      }, 1200);
+    });
     const read = async () => {
       const chunks = [];
       let length = 0;
       for (;;) {
         const { done, value } = await reader.read();
+        if (settled) return headers;
         if (done) break;
         length += value.byteLength;
-        if (length > 16384 || signal?.aborted) return headers;
+        if (length > 16384) {
+          reportRead("oversized");
+          return headers;
+        }
         chunks.push(Buffer.from(value));
       }
-      const data = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      const raw = Buffer.concat(chunks).toString("utf8");
+      if (!raw.trim()) {
+        reportRead("empty");
+        return headers;
+      }
+      let data;
       try {
-        onDetail?.(data);
-      } catch {}
+        data = JSON.parse(raw);
+      } catch {
+        // Private diagnostics sanitizes this bounded provider payload. UI
+        // sees only allowlisted code/request ID, never arbitrary vendor prose.
+        reportRead("non-json", { bodyPreview: raw.slice(0, 2048) });
+        return headers;
+      }
+      detail(data);
       return { ...headers, ...providerFields(data) };
     };
-    return await Promise.race([read().catch(() => headers), timeout]);
+    return await Promise.race([
+      read().catch(() => {
+        reportRead("unreadable");
+        return headers;
+      }),
+      timeout,
+      interrupted,
+    ]);
   } catch {
+    reportRead("unavailable");
     return headers;
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", aborted);
-    aborted();
+    settled = true;
+    cancel();
   }
 }
 module.exports = {
