@@ -168,3 +168,97 @@ test("effect evidence timestamps use the ledger clock and cannot be in the futur
     "verified",
   );
 });
+
+test("foreground page evidence is scoped to the same current native browser", async () => {
+  const { foregroundPage } = require("../app/pilot/effect-observation");
+  let pid = 22,
+    bundle = "/Applications/Safari.app",
+    change = false;
+  const driver = { active: () => pid, bundlePath: () => bundle };
+  const read = async (options) => {
+    assert.equal(options.preserveFragment, true);
+    assert.equal(options.timeout, 350);
+    if (change) pid = 33;
+    return { url: "https://example.com/page?v=1#item" };
+  };
+  assert.deepEqual(await foregroundPage(driver, 1, { read }), {
+    pid: 22,
+    bundle,
+    name: "Safari",
+    url: "https://example.com/page?v=1#item",
+  });
+  change = true;
+  assert.equal(await foregroundPage(driver, 1, { read }), null);
+  bundle = "/Applications/Mail.app";
+  assert.equal(
+    await foregroundPage(driver, 1, {
+      read: () => {
+        throw Error("must not read");
+      },
+    }),
+    null,
+  );
+  pid = 1;
+  assert.equal(await foregroundPage(driver, 1, { read }), null);
+});
+
+test("noncooperative active-tab reads are cancelled without reviving a stale page", async () => {
+  const { foregroundPage } = require("../app/pilot/effect-observation");
+  const driver = {
+    active: () => 22,
+    bundlePath: () => "/Applications/Safari.app",
+  };
+  const controller = new AbortController();
+  let started = false,
+    release;
+  const pending = foregroundPage(driver, 1, {
+    signal: controller.signal,
+    read: () => {
+      started = true;
+      return new Promise((r) => {
+        release = r;
+      });
+    },
+  });
+  while (!started) await new Promise((r) => setImmediate(r));
+  controller.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+  release({ url: "https://example.com" });
+});
+
+test("URL effect verification requires exact path/query/fragment and cannot clear unknown or stale effects", () => {
+  const { reconcilePage } = require("../app/pilot/effect-observation");
+  const { bus, token, prepare } = setup();
+  const url = "https://example.com/article?id=2#comments";
+  const id = prepare({ action: "open_url", text: url });
+  const page = { pid: 22, bundle: "/Applications/Safari.app", url };
+  for (const other of [
+    "https://example.com/article?id=3#comments",
+    "https://example.com/article?id=2#top",
+    "https://example.com.evil.test/article?id=2#comments",
+  ])
+    assert.deepEqual(reconcilePage(bus, token, { ...page, url: other }), []);
+  assert.deepEqual(reconcilePage(bus, token, { url }), []);
+  assert.deepEqual(
+    reconcilePage(bus, token, page).map((r) => r.id),
+    [id],
+  );
+  assert.equal(bus.effects.get(id).state, "verified");
+  const uncertain = prepare({ action: "open_url", text: url });
+  bus.effects.transition(uncertain, "unknown");
+  assert.deepEqual(reconcilePage(bus, token, page), []);
+  const old = prepare({ action: "open_url", text: "https://example.com/next" });
+  bus.replaceGoal("new task");
+  assert.deepEqual(
+    reconcilePage(bus, token, { ...page, url: "https://example.com/next" }),
+    [],
+  );
+  assert.deepEqual(
+    reconcilePage(bus, bus.goalToken(), {
+      ...page,
+      url: "https://example.com/next",
+    }),
+    [],
+  );
+  assert.equal(bus.effects.get(old).state, "dispatched");
+});

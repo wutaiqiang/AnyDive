@@ -13,6 +13,8 @@ const {
   repeatKind,
 } = require("./action-semantics");
 const path = require("node:path");
+const { normalizeUrl } = require("../browser-tabs");
+const pageAddress = (value) => normalizeUrl(value, { preserveFragment: true });
 const {
   aliasesOf,
   normalize,
@@ -354,7 +356,7 @@ class TaskState {
       pause: pause || seen >= 2,
     };
   }
-  observe({ digest, app, foreground = app, screenChanged } = {}) {
+  observe({ digest, app, foreground = app, page, screenChanged } = {}) {
     let changed = screenChanged;
     if (
       changed === undefined &&
@@ -365,6 +367,7 @@ class TaskState {
     if (digest !== undefined) this.lastDigest = digest;
     if (app) this.app = app;
     this.screenChanged = changed;
+    if (this.intent.url) this.verifyPage(page);
     // An app open/switch only counts as achieved once the frontmost app
     // matches the goal target. Until then keep a repair hint so the planner
     // restores the intended focus without closing user-owned work.
@@ -459,12 +462,31 @@ class TaskState {
     return this.repair;
   }
   needsForegroundVerification() {
+    if (this.intent.kind === "open" && this.intent.url)
+      return !this.expectations.every((expectation) => expectation.done);
     return (
       this.intent.kind === "open" &&
       !this.intent.url &&
       (this.openAttempted || knownApplication(this.intent.target)) &&
       !this.expectations.every((expectation) => expectation.done)
     );
+  }
+  verifyPage(page) {
+    if (this.intent.kind !== "open" || !this.intent.url) return;
+    const expectation = this.expectations.find((e) => e.kind === "open-url");
+    if (!expectation) return;
+    const target = expectation.pendingUrl || pageAddress(expectation.target);
+    const explicit = pageAddress(expectation.target);
+    const actual = pageAddress(page?.url);
+    expectation.done =
+      !!target &&
+      !!actual &&
+      target === actual &&
+      (!explicit || explicit === actual);
+    if (expectation.done) {
+      this.openDispatched = false;
+      this.repair = null;
+    } else this.achieved = null;
   }
   repairHintText() {
     if (!this.repair) return null;
@@ -506,6 +528,20 @@ class TaskState {
     return null;
   }
   before(steps, { app, grounded, platform } = {}) {
+    const page = this.expectations.find((e) => e.kind === "open-url");
+    if (
+      page?.pendingUrl &&
+      steps.some(
+        (step) =>
+          step.action === "open_url" &&
+          pageAddress(step.text) === page.pendingUrl,
+      )
+    )
+      return this.blocked(
+        "page-unverified",
+        "This address was already dispatched. Read the current browser tab before reporting success; do not open the same URL again.",
+        { pause: true },
+      );
     const currentApp = app ?? this.app;
     const seen = new Set();
     for (const step of steps) {
@@ -670,8 +706,12 @@ class TaskState {
         (expectation.kind === "open" || expectation.kind === "open-url") &&
         sent.some((step) => matchesOpen(step, expectation))
       ) {
-        expectation.done = expectation.kind !== "open";
-        if (expectation.kind === "open") {
+        expectation.done = false;
+        if (expectation.kind === "open-url")
+          expectation.pendingUrl = pageAddress(
+            sent.find((step) => matchesOpen(step, expectation))?.text,
+          );
+        if (["open", "open-url"].includes(expectation.kind)) {
           this.openDispatched = true;
           this.openAttempted = true;
           this.achieved = null;

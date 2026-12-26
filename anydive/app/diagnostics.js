@@ -7,9 +7,10 @@ const { safeCode, safeRequestId } = require("./model-error");
 const { speechErrorCodes, spawnCodes } = require("./local-speech");
 
 const enums = {
+  interactionSource: ["voice", "text", "camera", "screen", "system"],
   httpMethod: ["POST"],
   apiPath: ["chat-completions", "responses", "other"],
-  inputSource: ["pilot", "focus", "legacy", "game", "preselect"],
+  inputSource: ["pilot", "focus", "legacy", "game", "preselect", "recovery"],
   workKind: ["planner", "observer", "memory", "speech"],
   scopeKind: ["desktop", "call", "text", "observation"],
   authority: ["observe", "control"],
@@ -166,6 +167,10 @@ const enums = {
     "typeless",
   ],
   state: [
+    "prepared",
+    "dispatched",
+    "unknown",
+    "compensated",
     "skipped",
     "valid",
     "invalid",
@@ -511,6 +516,7 @@ const enums = {
   ],
 };
 const events = new Set([
+  "interaction",
   "scene-watch",
   "location-hint",
   "ink",
@@ -538,6 +544,7 @@ const events = new Set([
   "voice-segment",
   "voice-context",
   "voice-playback",
+  "effect-recovery",
   "voice-bleed",
   "voice-echo",
   "voiceprint",
@@ -649,6 +656,12 @@ const viewKeys = [
 // internal builds can replay a bad turn; both are redacted before they get here.
 function fields(value = {}, event = "") {
   const out = {};
+  if (
+    Number.isSafeInteger(value.monotonicMs) &&
+    value.monotonicMs >= 0 &&
+    value.monotonicMs <= 1e12
+  )
+    out.monotonicMs = value.monotonicMs;
   if (event === "model-payload") {
     for (const [key, kind] of [
       ["requestBody", "request"],
@@ -750,6 +763,10 @@ function fields(value = {}, event = "") {
     "inkRevision",
     "options",
     "traceId",
+    "interactionId",
+    "goalId",
+    "goalRevision",
+    "effectId",
     "recordSequence",
     "speechId",
     "playbackId",
@@ -768,6 +785,10 @@ function fields(value = {}, event = "") {
     if (Number.isSafeInteger(value[key]) && Math.abs(value[key]) <= 1e9)
       out[key] = value[key];
   const timing = numericFields(value.timing, timingKeys);
+  const related = require("./interaction-trace").merge([
+    value,
+  ]).relatedInteractionIds;
+  if (related) out.relatedInteractionIds = [...related];
   if (timing) out.timing = timing;
   if (
     Array.isArray(value.clickPoint) &&
@@ -1215,6 +1236,8 @@ function createDiagnostics({
           event,
           ...fields(value, event),
           recordSequence: ++recordSequence,
+          // One MAIN-process clock, not renderer/device/provider timestamps.
+          monotonicMs: Math.round(performance.now()),
         }) + "\n";
       if (
         fs.existsSync(target) &&

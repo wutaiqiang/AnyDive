@@ -111,6 +111,15 @@ class SceneWatch {
       context,
       expires: this.clock() + this.durationMs,
       requests: 0,
+      trace: {
+        ...(require("./interaction-trace").current().interactionId
+          ? require("./interaction-trace").current()
+          : require("./interaction-trace").create("camera")),
+        ...(context?.goalToken && {
+          goalId: context.goalToken.goalId,
+          goalRevision: context.goalToken.revision,
+        }),
+      },
     };
     this.lastAt = -Infinity;
     this.lastFrameAt = -Infinity;
@@ -129,7 +138,10 @@ class SceneWatch {
     this.clearQueued();
     this.clearPending();
     this.job?.abort();
-    if (goal) this.ended(reason, goal.context);
+    if (goal)
+      require("./interaction-trace").run(goal.trace, () =>
+        this.ended(reason, goal.context),
+      );
   }
   pause() {
     this.job?.abort();
@@ -211,7 +223,9 @@ class SceneWatch {
     }
     if (!this.canPublish()) return false;
     this.clearPending();
-    this.result(value.message, goal.context);
+    require("./interaction-trace").run(goal.trace, () =>
+      this.result(value.message, goal.context),
+    );
     if (value.phase === "complete" && this.goal === goal)
       this.stop("completed");
     return true;
@@ -238,6 +252,11 @@ class SceneWatch {
     retry();
   }
   async offer(frame, route) {
+    return require("./interaction-trace").run(this.goal?.trace || {}, () =>
+      this.offerFrame(frame, route),
+    );
+  }
+  async offerFrame(frame, route) {
     this.flush();
     const goal = this.goal,
       at = this.clock();

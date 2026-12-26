@@ -1,5 +1,6 @@
 const { ScreenDigest } = require("./screen-digest");
 const { abortable } = require("../visual-lanes");
+const trace = require("../interaction-trace");
 
 function sleep(ms, signal) {
   return new Promise((resolve) => {
@@ -98,7 +99,10 @@ class ScreenSemantic {
     const sample = this.sample;
     return sample && this.clock() - sample.at <= maxAge ? sample : null;
   }
-  async refresh(signal) {
+  refresh(signal) {
+    return trace.run(trace.create("screen"), () => this.refreshSample(signal));
+  }
+  async refreshSample(signal) {
     if (this.inflight) return this.inflight;
     if (this.paused || signal?.aborted) return null;
     const controller = new AbortController();

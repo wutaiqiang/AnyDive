@@ -212,3 +212,114 @@ test("target binding includes window, content stamp and geometry, not just app P
   for (const key of Object.keys(a))
     assert(!sameTarget(a, { ...a, [key]: "changed" }));
 });
+test("one confirmed rule set supports pointer + distinct right-click and skill gestures, not macros", () => {
+  const f = fixture({
+    action: "move",
+    trigger: "continuous",
+    extras: [
+      { action: "click", trigger: "ok", button: "right" },
+      { action: "key", trigger: "fist", key: "q" },
+    ],
+  });
+  f.ready();
+  for (let i = 0; i < 6; i++) f.frame({ gesture: "ok" });
+  const clicks = f.events.filter((e) => e.type === "click");
+  assert.equal(clicks.length, 1);
+  assert.equal(clicks[0].button, "right");
+  f.frame({ gesture: "five" });
+  f.frame({ gesture: "fist" });
+  f.frame({ gesture: "fist" });
+  f.frame({ gesture: "fist" });
+  assert.equal(f.events.filter((e) => e.type === "key").length, 1);
+  assert.equal(f.events.find((e) => e.type === "key").key, "q");
+  for (const patch of [
+    { extras: [{ action: "key", trigger: "continuous", key: "q" }] },
+    {
+      extras: [
+        { action: "click", trigger: "ok" },
+        { action: "key", trigger: "ok", key: "w" },
+      ],
+    },
+    { extras: [{ action: "key", trigger: "fist", key: "primary+q" }] },
+    { extras: [{ action: "click", trigger: "ok", extras: [] }] },
+    { action: "drag", extras: [{ action: "click", trigger: "ok" }] },
+  ])
+    assert.throws(() =>
+      mapping({
+        action: "move",
+        trigger: "continuous",
+        mirror: true,
+        ...patch,
+      }),
+    );
+});
+test("held key is bounded, does not auto-repeat, releases on neutral or stale frames", () => {
+  const f = fixture({
+    action: "hold",
+    trigger: "fist",
+    key: "w",
+    durationMs: 100,
+  });
+  f.ready();
+  f.frame({ gesture: "fist" });
+  f.frame({ gesture: "fist" });
+  assert.equal(f.s.heldKey.key, "w");
+  f.advance(101);
+  f.s.tick();
+  assert.equal(f.s.heldKey, null);
+  assert.equal(f.events.at(-1).type, "keyUp");
+  f.frame({ gesture: "fist" });
+  assert.equal(f.events.filter((e) => e.type === "keyDown").length, 1);
+  f.frame({ gesture: "five" });
+  f.frame({ gesture: "fist" });
+  f.frame({ gesture: "fist" });
+  f.frame({ gesture: "five" });
+  assert.equal(f.s.heldKey, null);
+  assert.equal(f.events.filter((e) => e.type === "keyUp").length, 2);
+  for (const durationMs of [undefined, -1, 0, 501, Infinity, NaN])
+    assert.throws(() =>
+      mapping({
+        action: "hold",
+        trigger: "fist",
+        mirror: true,
+        key: "w",
+        durationMs,
+      }),
+    );
+});
+test("extra held key releases immediately on neutral despite continuous pointer movement", () => {
+  const f = fixture({
+    action: "move",
+    trigger: "continuous",
+    extras: [{ action: "hold", trigger: "fist", key: "w", durationMs: 500 }],
+  });
+  f.ready();
+  f.frame({ gesture: "fist" });
+  f.frame({ gesture: "fist" });
+  assert(f.s.heldKey);
+  f.frame({ gesture: "five" });
+  assert.equal(f.s.heldKey, null);
+  assert(f.events.some((e) => e.type === "keyUp"));
+});
+test("failed key-down or release retains exact hold ownership until cleanup succeeds", () => {
+  const f = fixture({
+    action: "hold",
+    trigger: "fist",
+    key: "w",
+    durationMs: 250,
+  });
+  f.ready();
+  const emit = f.s.emit;
+  f.s.emit = (e) => {
+    if (e.type === "keyDown" || e.type === "keyUp") throw Error("native");
+    emit(e);
+  };
+  f.frame({ gesture: "fist" });
+  assert.throws(() => f.frame({ gesture: "fist" }));
+  assert(f.s.heldKey);
+  assert.throws(() => f.s.pause());
+  assert(f.s.heldKey);
+  f.s.emit = emit;
+  f.s.pause();
+  assert.equal(f.s.heldKey, null);
+});

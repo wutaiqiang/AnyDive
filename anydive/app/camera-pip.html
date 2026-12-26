@@ -1,0 +1,37 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' data:; style-src 'self'"
+    />
+    <link rel="stylesheet" href="camera-pip.css" />
+    <link rel="stylesheet" href="visual-hint.css" />
+    <title>AnyDive · Camera</title>
+  </head>
+  <body>
+    <header>
+      <span>AnyDive · Camera</span
+      ><button
+        id="close"
+        title="Return camera to panel / 返回面板"
+        aria-label="Return camera to panel"
+      >
+        ×
+      </button>
+    </header>
+    <main>
+      <img id="frame" alt="Local camera preview" /><svg
+        id="hint"
+        preserveAspectRatio="xMidYMid meet"
+        hidden
+      ></svg
+      ><small id="label" hidden
+        >Location snapshot · Not live tracking / 定位快照</small
+      >
+    </main>
+    <script src="visual-hint.js"></script>
+    <script src="camera-pip-renderer.js"></script>
+  </body>
+</html>

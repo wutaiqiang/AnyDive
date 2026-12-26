@@ -10,9 +10,14 @@ class NativeDictation {
   constructor(speech, vad, callbacks, handlers = {}) {
     this.speech = speech;
     this.vad = vad;
-    this.cb = callbacks;
+    this.cb = require("./interaction-trace").callbacks(
+      callbacks,
+      () => this.group?.interactionTrace,
+    );
     this.tr = callbacks.translate || ((s) => s);
     this.releaseSpeech = handlers.closeSpeech || (() => speech.close());
+    // Passive computer audio is a separate origin, never a microphone command.
+    this.traceSource = handlers.traceSource === "system" ? "system" : "voice";
     this.sequence = this.generation = this.depth = 0;
     this.audioFrames = this.vadFrames = 0;
     this.serial = Promise.resolve();
@@ -168,6 +173,9 @@ class NativeDictation {
       clearTimeout(this.mergeTimer);
       const first = !this.group;
       this.group ??= {
+        interactionTrace: require("./interaction-trace").create(
+          this.traceSource,
+        ),
         start: performance.now(),
         frames: 0,
         settleMs: this.cb.settleMs?.() ?? 0,
@@ -267,6 +275,9 @@ class NativeDictation {
     const now = performance.now();
     const end = group.end ?? now;
     return {
+      ...(group.interactionTrace && {
+        interactionTrace: group.interactionTrace,
+      }),
       start: group.start,
       end,
       segments: this.parts.length,

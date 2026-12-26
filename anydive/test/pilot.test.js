@@ -3932,7 +3932,22 @@ test("a quick supplement after a finished task keeps the earlier goal and record
   assert.match(turns.at(-1).request, /把文件保存到桌面[\s\S]*再复制一份/);
 });
 test("a new send instruction after a finished task starts a fresh goal even when it mentions the previous app", async () => {
-  const f = setup([batch(1, 'done "opened"'), batch(2, 'done "sent"')]);
+  const f = setup([
+    batch(1, "open_url https://www.xiaohongshu.com"),
+    batch(2, 'done "sent"'),
+  ]);
+  let opened = false;
+  f.ctx.openUrl = async () => {
+    opened = true;
+  };
+  f.pilot.env.foregroundPage = async () =>
+    opened
+      ? {
+          url: "https://www.xiaohongshu.com",
+          pid: 44,
+          bundle: "/Applications/Safari.app",
+        }
+      : null;
   await f.pilot.ask("打开小红书网页版");
   assert.equal(f.pilot.pending, false);
   await f.pilot.ask("把这个辣妹穿搭的帖子的链接发给微信里面的李佳艺");
@@ -4421,7 +4436,7 @@ test("an address-bar shortcut in a known non-browser app is rejected before exec
   assert.deepEqual(f.messages, ["skipped"]);
 });
 
-test("a website open finishes after open_url without spending another model round", async () => {
+test("a website open finishes after native tab verification without another model round", async () => {
   const f = setup([
     batch(1, "open_url https://www.xiaohongshu.com"),
     batch(2, 'done "extra"'),
@@ -4429,6 +4444,10 @@ test("a website open finishes after open_url without spending another model roun
   f.pilot.env.platform = "darwin";
   const opened = [];
   f.ctx.openUrl = async (url) => opened.push(url);
+  f.pilot.env.foregroundPage = async () =>
+    opened.length
+      ? { url: opened.at(-1), pid: 44, bundle: "/Applications/Safari.app" }
+      : null;
   await f.pilot.ask("打开小红书网页版");
   assert.deepEqual(opened, ["https://www.xiaohongshu.com"]);
   assert.equal(f.requests.length, 1);
@@ -6117,4 +6136,46 @@ test("an unknown non-app effect blocks premature streamed success as well as fin
   assert.deepEqual(f.errors, []);
   assert.equal(f.pilot.harness.goalCurrent().status, "paused");
   assert.match(f.messages.at(-1), /Check the earlier input result/);
+});
+
+test("a model cannot report a website opened when foreground tab evidence is missing", async () => {
+  const f = setup([
+    batch(1, "open_url https://example.com/article"),
+    batch(2, 'done "opened successfully"'),
+  ]);
+  f.pilot.env.platform = "darwin";
+  const opened = [];
+  f.ctx.openUrl = async (url) => opened.push(url);
+  f.pilot.env.foregroundPage = async () => null;
+  await f.pilot.ask("打开 https://example.com/article");
+  assert.deepEqual(opened, ["https://example.com/article"]);
+  assert.deepEqual(f.errors, []);
+  assert.match(f.messages.at(-1), /Paused.*page address/);
+  assert(!f.messages.includes("opened successfully"));
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+});
+
+test("delayed browser activation is verified on the next frame without reopening the URL", async () => {
+  const f = setup([
+    batch(1, "open_url https://example.com/article"),
+    batch(2, 'done "unneeded"'),
+  ]);
+  f.pilot.env.platform = "darwin";
+  const opened = [];
+  let reads = 0;
+  f.ctx.openUrl = async (url) => opened.push(url);
+  f.pilot.env.foregroundPage = async () =>
+    ++reads >= 3
+      ? {
+          url: "https://example.com/article",
+          pid: 44,
+          bundle: "/Applications/Safari.app",
+        }
+      : null;
+  await f.pilot.ask("打开 https://example.com/article");
+  assert.deepEqual(opened, ["https://example.com/article"]);
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(f.messages, ["Opened · https://example.com/article"]);
+  assert.equal(f.pilot.harness.effects.context().at(-1).state, "verified");
 });

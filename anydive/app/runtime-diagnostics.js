@@ -25,7 +25,10 @@ function detailsEnabled() {
 function record(event, fields) {
   if (!enabled()) return;
   try {
-    sink(event, fields)?.catch?.(() => {});
+    sink(event, {
+      ...require("./interaction-trace").current(),
+      ...fields,
+    })?.catch?.(() => {});
   } catch {}
 }
 module.exports = { configure, enabled, detailsEnabled, record };

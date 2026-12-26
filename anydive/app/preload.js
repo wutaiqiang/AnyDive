@@ -29,6 +29,8 @@ contextBridge.exposeInMainWorld("anydive", {
         "inkPlay",
         "inkFade",
         "gameScene",
+        "cameraPipFrame",
+        "cameraPipHint",
       ].includes(name)
     )
       ipc.on(name, (_, ...args) => fn(...args));
@@ -50,6 +52,8 @@ contextBridge.exposeInMainWorld("anydive", {
         "command",
         "warm",
         "cameraFrame",
+        "cameraPipFrame",
+        "cameraPipAck",
         "inkRendered",
         "inkFinished",
         "gameFrame",
@@ -85,6 +89,8 @@ contextBridge.exposeInMainWorld("anydive", {
           ? [
               "captionTranslate",
               "call",
+              "cameraPip",
+              "effectRecovery",
               "pinPanel",
               "gameMode",
               "voiceprintStatus",

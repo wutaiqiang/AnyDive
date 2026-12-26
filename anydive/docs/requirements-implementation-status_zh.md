@@ -1,8 +1,10 @@
 # AnyDive 需求与实现对照（非整体验收）
 
-> **逐条核对入口已拆出：[原子需求台账](requirements-ledger_zh.md)**。累计反馈目前拆为 147 条可追踪检查项，每项有代码/回归入口、验收判据和遗留；115 条有路径、27 条部分覆盖、5 条缺实现或最终成果。这个分类不是“115 条验收完成”。本文保留历史记录，不直接相加历史 ✅，也不把旧日志当新版 Mac 验收。
+> **逐条核对入口已拆出：[原子需求台账](requirements-ledger_zh.md)**。累计反馈目前拆为 147 条可追踪检查项，每项有代码/回归入口、验收判据和遗留。最新代码覆盖计数由台账生成，不等于通过了真机验收。本文保留历史记录，不直接相加历史 ✅，也不把旧日志当新版 Mac 验收。
 
 > **12/26 续作：** 运行时 Goal 改为 Harness 只读投影；设置/通话的回执恢复增加来源 token 校验；内部版新增脱敏 POST 请求/响应快照。最新机制、验证与缺口见 [多流进展末节](multistream-runtime-progress_zh.md#1226-续作goal-实时投影与可复盘的模型请求) 与 [内部诊断说明](internal-test_zh.md)。下方历史状态不能直接相加为“已完成需求数”。
+
+> **12/26 本次代码补齐：** 独立相机 PiP（执行时自动穿透）、多手势/有界按住/游戏档案、录屏残片发现与另存、按 effect ID 确认的焦点补偿、输入到 POST/TTS 的关联 trace，以及未知声纹不继承来宾身份，见 [实际接线与使用边界](multistream-runtime-progress_zh.md#1226-补齐窗口映射恢复与追踪)。不是只修改台账，也没有把逻辑测试说成真机通过。
 
 > **12/26 后续：** App 打开/切换新增独立的原生前台核验；AnyDive 后面的 remembered app、旧截图和模型 `done` 不再当作成功证据；输入后等待期中断保留未知回执，避免重放。机制与剩余边界见 [原生前台证据与中断回执](multistream-runtime-progress_zh.md#1226-续作原生前台证据与中断回执)。这不是通用应用级完成判定，`GOAL-10` 仍为部分覆盖。
 
@@ -85,15 +87,15 @@
 | partial 预选 → final commit、改口与旧结果隔离 | `voice-interruption`、`pilot`、`harness-bus`、`grounding`、`reply-stream-gate` | 自动通过；Mac 指针反馈、点击命中和改口窗口待测 |
 | 声纹、短句、回声/主人打断、duck | `speaker-gate`、`voice-interruption`、`speech-turn`、`audio-gate`、`media-duck` | 自动通过；耳机/外放/轻声/多人必须真机标注，未登记仍是兼容模式 |
 | Goal 新建/替换/继续/合并/入栈/问题/完成 | `turn-policy`、`harness-bus`、`goal-state`、`pilot`、`camera-call` | 自动通过；旧 token、终态、防反馈误合并已补；兼容状态仍未全清理 |
-| 误操作恢复 | `task-state`、`harness-bus`、`pilot` | 前台/grounding 义务自动通过；通用副作用台账与补偿执行器未实现 |
+| 误操作恢复 | `task-state`、`harness-bus`、`pilot` | effect 台账及具体焦点补偿已接入，恢复前需确认并核验原生前后置条件；发送/付款等不可盲目撤销 |
 | 流式回复与播放边界 | `speech-turn`、`reply-stream-gate`、`mac-narration`、`voice-interruption` | 自动通过；首音/连续自然度无当前 Mac p50/p95 |
 | 现有 ASR context / 设置音色与试听 | `asr-context`、`native-dictation`、`mac-narration`、`voice-interruption` | 接线通过；不增加供应商，系统安装音色的听感需用户试听 |
 | 屏幕/相机并发、只读屏幕、过期帧 | `visual-lanes`、`camera-capture`、`camera-call`、`voice-interruption` | 自动通过；系统权限、网络与真实采样协同待测 |
 | VLM 手势与问题绑定 | `gesture-vlm`、`gesture`、`voice-interruption` | 自动通过；仅纯通话明确选项可自动作答，不能据手势授权付款/发送 |
 | 截图/视频系统音翻译、顺序队列、停止 | `live-captions`、`audio-captions`、`caption-speech`、`translate-caption` | 自动通过；通话系统音翻译、字幕贴位尚未完成 |
 | 微信/邮件等跨 App 与 handbook | `handbook`、`applications`、`shortcuts`、`pilot` | 本地检索/保护规则通过；真实 App 版本与端到端发送流程待复测 |
-| 英雄联盟 / 王者荣耀 | `handbook` | 手册检索通过；不是实时对战自动操作验收 |
-| 画画、PiP 与 UI | `festive-art`、`name-art`、绘画路由回归 | 默认整屏及桌面逐笔路径已接通；PiP、中文笔画仍未完成；自定义 tooltip 已接入 |
+| 英雄联盟 / 王者荣耀 | `game-profiles`、`game-mode`、`game-motion`、`handbook` | 已接参考 profile、右击/技能键、多手势和有界按住；实际键位需确认，不是自动代打或已通过真实对战 |
+| 画画、PiP 与 UI | `festive-art`、`name-art`、绘画路由回归 | 默认整屏及桌面逐笔路径已接通；独立 PiP 已接入；原生拖拽/录制仍待验，中文真笔顺不等同于现有矢量描边；tooltip 已接入 |
 | Key、本地诊断与构建辅助 | `mac-vault`、`diagnostics`、`diagnostics-upload`、构建相关测试 | Linux 自动回归通过；Mac 签名/权限/安装覆盖未在本环境验收 |
 | 全局性能/费用与优先级 | `harness-budget`、`harness-quorum`、离线 evaluator | 局部预算与取消通过；统一真实回放 ground truth、p50/p95 和 CI 闸门未完成 |
 
@@ -610,3 +612,11 @@ Qwen 接入轮修改的 9 个 JavaScript 文件通过 `node --check`，10 个代
 - [桌面逐笔绘画：用法与边界](screen-drawing_zh.md)
 - [浏览器结构通道与后续适配器](browser-reference_zh.md)
 - [普通后端＋Harness 的边界清单](harness-boundaries_zh.md)
+
+
+### 2026-12-26 接续修复（代码路径，不等同 Mac 验收）
+
+- PiP、多映射档案、明确焦点补偿和残片恢复之外，又修复持续字幕的捕获/分析跨代际取消、过期译音抢话以及系统音 trace 错归主人轮次。
+- 网页打开增加可信原生前台地址回执；模型 `done`/驱动返回不再自动证明 URL 打开成功，取消或慢激活不重复打开。未增加固定结句等待。
+- `scripts/diagnostics-latency.js` 使用主进程单调时间分组输出程序阶段统计，缺数据/失败/取消均保留；实际听感、手势跟手、点击命中和 demo 录制仍须真机测量。
+- 补偿确认/准备可取消；来源切换撤销资格，不合作的在途输入不能把锁直接交给下一路。

@@ -52,7 +52,10 @@ class Dictation {
     this.host = new URL(this.session.url).host;
     this.tr = callbacks.translate || ((text) => text);
     this.vad = vad;
-    this.cb = callbacks;
+    this.cb = require("./interaction-trace").callbacks(
+      callbacks,
+      () => this.group?.interactionTrace,
+    );
     this.Socket = Socket;
     this.serial = Promise.resolve();
     this.depth = 0;
@@ -419,6 +422,9 @@ class Dictation {
   metricsFor(group, extra = {}) {
     const end = group.end ?? performance.now();
     return {
+      ...(group.interactionTrace && {
+        interactionTrace: group.interactionTrace,
+      }),
       start: group.start,
       end,
       segments: this.parts.length,
@@ -602,13 +608,19 @@ class Dictation {
       const now = performance.now();
       const first = !this.group;
       this.group ??= {
+        interactionTrace: require("./interaction-trace").create("voice"),
         start: now,
         reconnects: 0,
         retries: [],
         onsetMs: Math.max(0, now - (this.candidate ?? now)),
       };
       this.active = true;
-      this.cb.begin({ first, time: now, preRollMs: this.roll.length * 20 });
+      this.cb.begin({
+        first,
+        time: now,
+        preRollMs: this.roll.length * 20,
+        interactionTrace: this.group.interactionTrace,
+      });
       if (this.closed || !this.active) return;
       this.frames = 0;
       this.newPart(this.roll);

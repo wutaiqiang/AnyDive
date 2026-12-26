@@ -535,6 +535,13 @@ driver.modifier = (name, down) => {
   else pressed.delete(name);
   driver.key(keys[name][mac ? 0 : 1], down, heldMask());
 };
+// Bounded game holds use named non-modifier keys and track releases in the
+// motion session. This deliberately does not accept shortcut chords.
+driver.keyButton = (name, down) => {
+  if (!require("./game-motion").keys.has(name) || typeof down !== "boolean")
+    throw Error("Unsupported game key");
+  driver.key(keys[name][mac ? 0 : 1], down, heldMask());
+};
 driver.press = (value) => {
   const chord = value
     .toLowerCase()

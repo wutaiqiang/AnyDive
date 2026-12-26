@@ -27,7 +27,7 @@ const { BUDGETS } = require("../harness/budget");
 const { HarnessBus } = require("../harness/bus");
 const { UncertainEffect } = require("../harness/effect-ledger");
 const { TaskState } = require("./task-state");
-const { reconcileForeground } = require("./effect-observation");
+const { reconcileForeground, reconcilePage } = require("./effect-observation");
 const { verifiedPoint } = require("./grounding");
 const { mergeFrames, captureTogether, abortable } = require("../visual-lanes");
 const { GoalView } = require("../harness/goal-view");
@@ -754,10 +754,12 @@ class Pilot {
         checkWork();
         // Read the actual current foreground, not a pre-action screenshot or
         // cached page title. No extra model request or fixed wait is added.
-        const app = this.env.foregroundApp?.();
+        const identity = this.env.foregroundIdentity?.();
+        const app = identity?.name || this.env.foregroundApp?.();
         checkWork();
-        reconcileForeground(this.harness, work?.token, app, [id]);
+        reconcileForeground(this.harness, work?.token, app, [id], identity);
       },
+      foregroundIdentity: this.env.foregroundIdentity,
       ...(work?.token &&
         work.authority === "control" && {
           effects: {
@@ -1783,7 +1785,15 @@ class Pilot {
   // One bounded, cancellable warm operation includes capture and network.
   // It cannot execute outputs, advance a response chain or publish after a
   // mode/route/prompt change, even when an adapter ignores AbortSignal.
-  async prefillNow(signal, providedFrame) {
+  prefillNow(signal, providedFrame) {
+    const trace = require("../interaction-trace");
+    const origin = trace.current();
+    return trace.run(
+      origin.interactionSource === "screen" ? origin : trace.create("screen"),
+      () => this.prefillSample(signal, providedFrame),
+    );
+  }
+  async prefillSample(signal, providedFrame) {
     if (
       !this.prefillAllowed() ||
       signal?.aborted ||
@@ -2495,6 +2505,7 @@ class Pilot {
       executed: false,
     });
     const goalToken = this.harness.goalToken(this.activeScope);
+    require("../interaction-trace").goal(goalToken);
     let work;
     try {
       work = run.work = this.harness.beginWork({
@@ -2776,7 +2787,9 @@ class Pilot {
         this.pause();
         return c.done(
           tr(
-            "Paused · The requested app is not confirmed in the foreground. No repeated launch was sent.",
+            taskState.intent.url
+              ? "Paused · The requested page address is not confirmed in the foreground browser. No repeated URL was opened."
+              : "Paused · The requested app is not confirmed in the foreground. No repeated launch was sent.",
           ),
         );
       }
@@ -3056,11 +3069,34 @@ class Pilot {
           ...frame.metrics,
         };
         const feedback = task?.feedback(view);
-        const nativeApp = env.foregroundApp?.() || null;
+        const nativeIdentity = env.foregroundIdentity?.();
+        const nativeApp = nativeIdentity?.name || env.foregroundApp?.() || null;
         const currentApp = nativeApp || env.app?.() || frame.meta?.app || null;
+        let currentPage = null;
         if (!conversationOnly) {
           work.check();
-          reconcileForeground(this.harness, goalToken, nativeApp);
+          reconcileForeground(
+            this.harness,
+            goalToken,
+            nativeApp,
+            undefined,
+            nativeIdentity,
+          );
+          if (
+            taskState.intent.url &&
+            work.authority === "control" &&
+            (taskState.openAttempted ||
+              /^https?:\/\//i.test(taskState.intent.target))
+          ) {
+            currentPage = await abortable(
+              env.foregroundPage?.(combined),
+              combined,
+            );
+            work.check();
+            if (env.controlAllowed?.() === false)
+              throw new Reobserve("Desktop input permission changed.");
+            reconcilePage(this.harness, goalToken, currentPage);
+          }
         }
         const observed = conversationOnly
           ? null
@@ -3070,6 +3106,7 @@ class Pilot {
               // The frame label can be a cached pre-action hint. Only the
               // live adapter supplies foreground completion evidence.
               foreground: nativeApp,
+              page: currentPage,
               screenChanged: feedback?.screenChanged ?? undefined,
             });
         if (observed?.achieved && taskState.foregroundMatches(currentApp)) {
@@ -4493,16 +4530,29 @@ class Pilot {
         if (achieved || taskState.openDispatched) {
           // Only a new native foreground read can validate a just-issued
           // launch. frame.meta.app still describes the pre-action capture.
-          const appNow = env.foregroundApp?.() || null;
+          const identityNow = env.foregroundIdentity?.();
+          const appNow = identityNow?.name || env.foregroundApp?.() || null;
           work.check();
           reconcileForeground(
             this.harness,
             goalToken,
             appNow,
             receipt.effectIds,
+            identityNow,
           );
           const repair = taskState.verifyOpen(appNow);
-          if (taskState.intent.kind === "open" && !taskState.intent.url)
+          if (taskState.intent.url && work.authority === "control") {
+            const pageNow = await abortable(
+              env.foregroundPage?.(combined),
+              combined,
+            );
+            work.check();
+            if (env.controlAllowed?.() === false)
+              throw new Reobserve("Desktop input permission changed.");
+            reconcilePage(this.harness, goalToken, pageNow, receipt.effectIds);
+            taskState.verifyPage(pageNow);
+          }
+          if (taskState.intent.kind === "open")
             achieved = taskState.completion()?.achieved ?? null;
           if (repair) {
             achieved = null;

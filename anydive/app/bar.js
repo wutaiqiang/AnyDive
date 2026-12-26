@@ -16,6 +16,7 @@ function applyLanguage(settings) {
     settings.build?.channel === "internal" &&
     settings.build?.caseRecording === true
   );
+  if (!$("caseRecordingPanel").hidden) void discoverRecordings();
   showMode(settings.dryRun);
   if (settings.platform === "win32") {
     windowsBar.init();
@@ -38,6 +39,48 @@ function applyLanguage(settings) {
 // Independent of voice/display capture: resetting ASR or switching calls must
 // not stop the evidence recording halfway through a case.
 let caseRecorder, caseRecordTimer;
+let recoveryVersion = 0;
+async function discoverRecordings() {
+  const version = ++recoveryVersion;
+  try {
+    const entries = await anydive.invoke("caseRecording", {
+      action: "discover",
+    });
+    if (version !== recoveryVersion) return;
+    $("caseRecoveryList").replaceChildren();
+    $("caseRecovery").hidden = !entries.length;
+    for (const entry of entries) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = `${entry.name} · ${(entry.bytes / 1024 / 1024).toFixed(1)} MB · 恢复`;
+      button.title = "保留原始 partial 文件；不会上传或删除";
+      button.onclick = async () => {
+        button.disabled = true;
+        $("caseRecoveryState").textContent = "正在恢复数据…";
+        try {
+          const result = await anydive.invoke("caseRecording", {
+            action: "recover",
+            id: entry.id,
+          });
+          $("caseRecoveryState").textContent = result.warning;
+          $("caseRecoveryReveal").hidden = false;
+        } catch (error) {
+          $("caseRecoveryState").textContent = error.message;
+          button.disabled = false;
+        }
+        resizeBar();
+      };
+      $("caseRecoveryList").append(button);
+    }
+    resizeBar();
+  } catch (error) {
+    $("caseRecoveryState").textContent = error.message;
+  }
+}
+$("caseRecoveryReveal").onclick = () =>
+  void anydive
+    .invoke("caseRecording", { action: "revealRecovered" })
+    .catch(fail);
 function caseRecordingState(value) {
   const active = ["preparing", "recording", "stopping", "saving"].includes(
     value.phase,
@@ -77,6 +120,7 @@ function caseRecordingState(value) {
   render();
   if (value.phase === "recording") caseRecordTimer = setInterval(render, 1000);
   $("caseRecordReveal").hidden = value.phase !== "saved";
+  if (value.phase === "failed") void discoverRecordings();
   resizeBar();
 }
 function demoRecorder() {
@@ -131,6 +175,10 @@ let voice = false,
 const video = document.createElement("video");
 video.muted = true;
 const cameraCanvas = document.createElement("canvas");
+const pipCanvas = document.createElement("canvas");
+let cameraPip = { open: false, epoch: 0 },
+  pipSequence = 0,
+  cameraSentAt = -Infinity;
 const panel = document.querySelector("main");
 const MIN_INPUT_WIDTH = 120;
 let barWidth = 0,
@@ -427,6 +475,21 @@ function showCall() {
   $("callStage").classList.toggle("voice", callOn && voice);
   $("callStage").classList.toggle("hasArt", callOn && !!callArt);
   $("callStage").classList.toggle("assist", callOn && callAssist);
+  $("callStage").hidden = callOn && cameraPip.open;
+  $("callPip").disabled = !callOn || !cameraOn;
+  $("callPip").textContent = tr(
+    cameraPip.open ? "Return camera to panel" : "Floating camera",
+  );
+  $("callPip").title = $("callPip").textContent;
+  $("callPip").setAttribute("aria-pressed", String(cameraPip.open));
+  $("callPipThrough").hidden = !cameraPip.open;
+  $("callPipThrough").textContent = tr(
+    cameraPip.passThrough ? "Move camera window" : "Camera click-through",
+  );
+  $("callPipThrough").setAttribute(
+    "aria-pressed",
+    String(!!cameraPip.passThrough),
+  );
   if (!callOn || !cameraOn) showLocationHint(null);
   updateCallArtButton();
   renderCallGesture();
@@ -667,6 +730,25 @@ function startCameraFrames() {
     const w = video.videoWidth,
       h = video.videoHeight;
     if (!w || !h) return;
+    try {
+      if (cameraPip.open) {
+        const ratio = Math.min(1, 640 / Math.max(w, h));
+        pipCanvas.width = Math.max(1, Math.round(w * ratio));
+        pipCanvas.height = Math.max(1, Math.round(h * ratio));
+        const context = pipCanvas.getContext("2d");
+        if (context) {
+          context.drawImage(video, 0, 0, pipCanvas.width, pipCanvas.height);
+          anydive.send("cameraPipFrame", {
+            epoch: cameraPip.epoch,
+            sequence: ++pipSequence,
+            image: pipCanvas.toDataURL("image/jpeg", 0.72),
+          });
+        }
+      }
+    } catch {}
+    // Floating preview does not increase VLM upload/capture frequency.
+    if (performance.now() - cameraSentAt < 300) return;
+    cameraSentAt = performance.now();
     const scale = Math.min(1, 1280 / Math.max(w, h));
     const width = Math.max(1, Math.round(w * scale));
     const height = Math.max(1, Math.round(h * scale));
@@ -680,8 +762,27 @@ function startCameraFrames() {
     } catch {}
   };
   send();
-  cameraTimer = setInterval(send, 300);
+  cameraTimer = setInterval(send, cameraPip.open ? 80 : 300);
 }
+$("callPip").onclick = async () => {
+  try {
+    await anydive.invoke("cameraPip", {
+      action: cameraPip.open ? "close" : "open",
+    });
+  } catch (error) {
+    fail(error);
+  }
+};
+$("callPipThrough").onclick = async () => {
+  try {
+    await anydive.invoke("cameraPip", {
+      action: "through",
+      on: !cameraPip.passThrough,
+    });
+  } catch (error) {
+    fail(error);
+  }
+};
 function stopCameraStream() {
   cameraVersion++;
   clearInterval(cameraTimer);
@@ -1370,6 +1471,37 @@ async function media(kind, arg) {
 }
 anydive.on("ui", async (name, data) => {
   switch (name) {
+    case "effectRecovery":
+      $("effectRecoveryList").replaceChildren();
+      $("effectRecoveryPanel").hidden = !data?.length;
+      for (const row of data || []) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = `${row.to} → ${row.from}${row.state === "unknown" ? " · 结果待核对，不能重试" : " · 恢复焦点"}`;
+        button.disabled = !["available", "failed"].includes(row.state);
+        button.onclick = async () => {
+          button.disabled = true;
+          try {
+            await anydive.invoke("effectRecovery", {
+              action: "recover",
+              id: row.id,
+            });
+            $("effectRecoveryStatus").textContent = "已恢复并核验窗口焦点。";
+          } catch (error) {
+            $("effectRecoveryStatus").textContent = error.message;
+          }
+          resizeBar();
+        };
+        $("effectRecoveryList").append(button);
+      }
+      resizeBar();
+      return;
+    case "cameraPip":
+      cameraPip = data || { open: false, epoch: 0 };
+      if (cameraStream) startCameraFrames();
+      showCall();
+      refresh();
+      return;
     case "caseRecordingStop":
       await caseRecorder?.stop();
       return;

@@ -107,19 +107,23 @@ function appleScript(browser) {
   return "";
 }
 
-function normalizeUrl(value) {
-  const raw = String(value || "")
-    .trim()
-    .replace(/\0/g, "");
-  if (!raw || raw.length > 4096) return "";
+function normalizeUrl(value, { preserveFragment = false } = {}) {
+  const raw = String(value || "").trim();
+  if (!raw || raw.length > 4096 || /[\u0000-\u001f\u007f]/u.test(raw))
+    return "";
   let url;
   try {
     url = new URL(raw);
   } catch {
     return "";
   }
-  if (!["http:", "https:"].includes(url.protocol)) return "";
-  url.hash = "";
+  if (
+    !["http:", "https:"].includes(url.protocol) ||
+    url.username ||
+    url.password
+  )
+    return "";
+  if (!preserveFragment) url.hash = "";
   return url.href.length <= 2048 ? url.href : "";
 }
 
@@ -128,10 +132,18 @@ async function readActiveTab({
   bundlePath = "",
   exec = run,
   timeout = 1800,
+  preserveFragment = false,
 } = {}) {
   const browser = browserFor(app, bundlePath);
   if (!browser) return null;
-  const script = appleScript(browser);
+  // The browser family can contain distinct running applications. Reading
+  // stable Chrome while Canary is frontmost is not foreground evidence.
+  const script = appleScript(
+    browser.key === "chrome" &&
+      normalizeName(path.basename(bundlePath || app)).includes("canary")
+      ? { ...browser, bundleIds: ["com.google.Chrome.canary"] }
+      : browser,
+  );
   if (!script) return null;
   try {
     const result = await exec("/usr/bin/osascript", ["-e", script], {
@@ -143,7 +155,7 @@ async function readActiveTab({
       .replace(/\n+$/u, "");
     if (!stdout) return null;
     const [rawUrl, ...rest] = stdout.split("\n");
-    const url = normalizeUrl(rawUrl);
+    const url = normalizeUrl(rawUrl, { preserveFragment });
     if (!url) return null;
     return {
       browser: browser.key,

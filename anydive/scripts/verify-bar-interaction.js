@@ -138,6 +138,8 @@ async function verify() {
         if (name === 'pinPanel') return value;
         if (name === 'systemVoices') return [];
         if (name === 'diagnostics') return {};
+        if (name === 'cameraPip') return value;
+        if (name === 'effectRecovery') return [];
         throw Error('Unexpected IPC: ' + name);
       }
     };
@@ -194,6 +196,55 @@ async function verify() {
   await checkCall(
     "full renderer: one text composer, one toolbar, preserved camera",
   );
+  await run(
+    `requests.length=0; handlers.ui('cameraPip',{open:true,epoch:7,passThrough:false}); await new Promise(r=>setTimeout(r,350)); void 0;`,
+  );
+  assert.equal(
+    await run(
+      `$('callStage').hidden && !$('callPipThrough').hidden && cameraStream===camera && voice && callOn`,
+    ),
+    true,
+  );
+  assert.equal(
+    await run(
+      `requests.filter(v=>v[0]==='cameraPipFrame').every(v=>v[1].epoch===7 && v[1].image.startsWith('data:image/jpeg'))`,
+    ),
+    true,
+  );
+  assert(
+    (await run(`requests.filter(v=>v[0]==='cameraPipFrame').length`)) >= 2,
+  );
+  assert((await run(`requests.filter(v=>v[0]==='cameraFrame').length`)) <= 2);
+  await run(
+    `$('callPipThrough').click(); $('callPip').click(); await frame(); void 0;`,
+  );
+  assert.equal(
+    await run(
+      `requests.some(v=>v[1]==='cameraPip' && v[2].action==='through') && requests.some(v=>v[1]==='cameraPip' && v[2].action==='close')`,
+    ),
+    true,
+  );
+  await run(
+    `handlers.ui('cameraPip',{open:false,epoch:8,passThrough:false}); void 0;`,
+  );
+  assert.equal(
+    await run(
+      `!$('callStage').hidden && $('callPipThrough').hidden && cameraStream===camera && voice && callOn`,
+    ),
+    true,
+  );
+  console.log(
+    "detached camera uses the existing stream, preserves call/voice, bounds model sampling and rejoins explicitly: passed",
+  );
+  await run(
+    `handlers.ui('effectRecovery',[{id:4,from:'Mail',to:'Safari',state:'available'},{id:5,from:'Mail',to:'Safari',state:'unknown'}]); void 0;`,
+  );
+  assert.equal(
+    await run(`$('effectRecoveryList').children[0].disabled`),
+    false,
+  );
+  assert.equal(await run(`$('effectRecoveryList').children[1].disabled`), true);
+  await run(`handlers.ui('effectRecovery',[]); void 0;`);
   await run(`$('quit').click(); void 0;`);
   assert.deepEqual(await run(`requests.filter(r => r[0] === 'quit')`), [
     ["quit"],
@@ -995,6 +1046,88 @@ async function verify() {
   );
   console.log(
     "production SVG: sequential paths, start/finish ACKs, cancellation, reduced motion, tree and vector lettering: passed",
+  );
+  // Exact standalone PiP renderer, real JPEG decode and ACK; no new camera.
+  const { targetId: pipTarget } = await send("Target.createTarget", {
+    url: "about:blank",
+  });
+  const { sessionId: pipSession } = await send("Target.attachToTarget", {
+    targetId: pipTarget,
+    flatten: true,
+  });
+  const pipCDP = (method, params) => send(method, params, pipSession);
+  const pipRun = async (expression) => {
+    const r = await pipCDP("Runtime.evaluate", {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+      replMode: true,
+    });
+    if (r.exceptionDetails)
+      throw Error(
+        r.exceptionDetails.exception?.description || r.exceptionDetails.text,
+      );
+    return r.result.value;
+  };
+  await pipCDP("Page.enable");
+  const { frameTree: pipTree } = await pipCDP("Page.getFrameTree");
+  const pipHTML = fs
+    .readFileSync(path.join(root, "camera-pip.html"), "utf8")
+    .replace(
+      /<meta[\s\S]*?http-equiv="Content-Security-Policy"[\s\S]*?\/>/u,
+      "",
+    )
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gu, "")
+    .replace(
+      /<link rel="stylesheet" href="([^"]+)"\s*\/>/gu,
+      (_, file) =>
+        "<style>" + fs.readFileSync(path.join(root, file), "utf8") + "</style>",
+    );
+  await pipCDP("Page.setDocumentContent", {
+    frameId: pipTree.frame.id,
+    html: pipHTML,
+  });
+  await pipRun(
+    `const sent=[],handlers={};const anydive={on:(n,f)=>handlers[n]=f,send:(...v)=>sent.push(v),invoke:async(...v)=>sent.push(v)}; void 0;`,
+  );
+  await pipRun(fs.readFileSync(path.join(root, "visual-hint.js"), "utf8"));
+  await pipRun(
+    fs.readFileSync(path.join(root, "camera-pip-renderer.js"), "utf8"),
+  );
+  await pipRun(
+    `const canvas=document.createElement('canvas');canvas.width=320;canvas.height=180;const jpeg=canvas.toDataURL('image/jpeg');handlers.cameraPipFrame({epoch:2,sequence:1,image:jpeg});await new Promise(r=>setTimeout(r,70));void 0;`,
+  );
+  assert.deepEqual(await pipRun(`sent`), [
+    ["cameraPipAck", { epoch: 2, sequence: 1 }],
+  ]);
+  await pipRun(
+    `handlers.cameraPipFrame({epoch:2,sequence:2,image:jpeg});handlers.cameraPipFrame({epoch:1,sequence:50,image:jpeg});handlers.cameraPipFrame({epoch:2,sequence:2,image:jpeg});void 0;`,
+  );
+  assert.equal(await pipRun(`sent.length`), 2);
+  await pipRun(
+    `handlers.cameraPipHint({revision:1,image:jpeg,width:320,height:180,box:[100,200,300,400],shape:'box'});void 0;`,
+  );
+  assert.equal(
+    await pipRun(
+      `!document.querySelector('#hint').hidden && !document.querySelector('#label').hidden`,
+    ),
+    true,
+  );
+  assert.equal(
+    await pipRun(
+      `document.querySelector('#hint rect').getAttribute('width') !== null`,
+    ),
+    true,
+  );
+  await pipRun(`await new Promise(r=>setTimeout(r,5100));void 0;`);
+  assert.equal(await pipRun(`document.querySelector('#hint').hidden`), true);
+  await pipRun(`document.querySelector('#close').click();void 0;`);
+  assert.deepEqual(await pipRun(`sent.at(-1)`), [
+    "cameraPip",
+    { action: "close" },
+  ]);
+  console.log(
+    "standalone PiP renderer: JPEG/identical-frame ACKs, epoch rejection, bounded location snapshot TTL and close-only action: passed",
   );
   // Run the exact production DOM collector against a real renderer, using
   // a lexical test URL instead of a network request or a signed-in profile.

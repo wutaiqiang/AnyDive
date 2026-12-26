@@ -1,10 +1,10 @@
 # AnyDive 原子需求台账（非完工声明）
 
-核对日期：2026-12-26。代码基线：`ba4e6f4 + 本台账所在提交`。
+核对日期：2026-12-26。代码基线：`8bf13e0 + 本台账所在提交`。
 
 按用户累计反馈和十二组设计拆出的去重检查项；数量取决于拆分粒度，不是完成率或全部自然语言意图覆盖证明。
 
-共 **147 项**：**115 项有对应代码路径、27 项部分覆盖、5 项缺实现或缺最终成果**。这是代码覆盖分类，不是已验收数量；不输出完成百分比。
+共 **147 项**：**118 项有对应代码路径、27 项部分覆盖、2 项缺实现或缺最终成果**。这是代码覆盖分类，不是已验收数量；不输出完成百分比。
 
 - **有路径**：找到对应实现和回归入口，仍需按本行判据验证；不等于完整实现或产品验收通过。
 - **部分**：已明确存在代码/集成/场景缺口，不能仅等编译就关闭。
@@ -18,27 +18,27 @@
 | 组 | 总项数 | 有路径 | 部分 | 缺实现/成果 |
 | --- | ---: | ---: | ---: | ---: |
 | SRC 多源输入、持续感知与总线 | 13 | 12 | 1 | 0 |
-| GOAL Goal、记忆与恢复 | 13 | 11 | 1 | 1 |
+| GOAL Goal、记忆与恢复 | 13 | 11 | 2 | 0 |
 | ASR ASR、停顿与本地引擎 | 11 | 9 | 2 | 0 |
 | ID 主人、来宾与授权 | 9 | 7 | 2 | 0 |
 | TTS TTS、表达与打断 | 13 | 9 | 4 | 0 |
 | ACT 点击、焦点、多屏与提交 | 13 | 11 | 2 | 0 |
 | CALL 通话、翻译与视觉互动 | 11 | 9 | 2 | 0 |
 | INK 桌面画画、文字与定位 | 13 | 12 | 1 | 0 |
-| GAME 手势、游戏与动作映射 | 12 | 8 | 3 | 1 |
+| GAME 手势、游戏与动作映射 | 12 | 9 | 3 | 0 |
 | APP 常用软件、浏览器与 handoff | 11 | 5 | 6 | 0 |
-| UI 界面、沉浸与可操作性 | 14 | 13 | 0 | 1 |
-| OPS 录制、诊断、凭证与验收 | 14 | 9 | 3 | 2 |
+| UI 界面、沉浸与可操作性 | 14 | 14 | 0 | 0 |
+| OPS 录制、诊断、凭证与验收 | 14 | 10 | 2 | 2 |
 
 ## 明确未闭环，不能当成只差真机
 
 - **SRC-12 全局设备、CPU、系统输出资源统一调度**（部分）：目前 HTTP、截图、原生输入分资源管理，未统一覆盖全部设备
-- **GOAL-10 Goal 完成须检查问题、阻碍和未知副作用**（部分）：本轮仅核验 App 打开/切换；关闭/刷新/网页/发送等应用级成功仍未全部接入可信核验
-- **GOAL-13 通用自动补偿、撤回与回滚**（缺实现/成果）：目前仅有账本、核对及重放屏障；不能盲目 Undo
+- **GOAL-10 Goal 完成须检查问题、阻碍和未知副作用**（部分）：已核验 App 打开/切换及前台网页地址；地址匹配不证明页面成功加载。关闭/刷新/媒体/发送等应用级成功仍未全部接入可信核验
+- **GOAL-13 通用自动补偿、撤回与回滚**（部分）：已接 typed compensation、确认 UI、共享输入锁、原生前后置条件、模式/来源代际与单次尝试账本；不合作适配器可取消，未退场的输入会封锁交接。具体适配器仅恢复已核验 App 焦点，消息/付款/删除仍不能通用撤回
 - **ASR-04 中英混合识别与语言选择**（部分）：依赖引擎实际语言支持，识别质量未验收
 - **ASR-07 外放时继续听主人而非关闭 ASR**（部分）：旧日志存在系统音读取失败；新版 Mac 检出率待测
 - **ID-05 来宾须主人授权且随撤销失效**（部分）：完整带操作范围和期限的临时能力模型仍未闭环
-- **ID-06 身份不明不能永久当来宾或直接放权**（部分）：重确认主人提示与所有短句降级路径需继续审计
+- **ID-06 身份不明不能永久当来宾或直接放权**（部分）：已阻止 UNKNOWN/弱匹配短句继承上一个来宾昵称或污染声纹簇；重确认主人体验和真实短句误识别仍需复测
 - **TTS-03 语音 worker 和音色热启**（部分）：所有 fallback 尚非原生块输出；首声提速无实测
 - **TTS-09 中英文朗读分段策略**（部分）：系统音色混合语言能力与听感未测
 - **TTS-11 回复精简；无必要时 silence/noop**（部分）：不是仅靠 prompt 即可保证全场景自然交流
@@ -48,21 +48,18 @@
 - **CALL-06 非通话模式系统外放 ASR/翻译**（部分）：系统音路由旧失败需新版真机复测
 - **CALL-07 通话系统音实时翻译**（部分）：真实通话路由/AEC 与双向音轨尚未闭环
 - **INK-11 任意图形受限矢量生成**（部分）：自由图形美观、布局与模型生成可靠性未闭环
-- **GAME-05 移动、点击、键盘与组合映射**（部分）：持续键、多映射/profile 完整度未达任意游戏
 - **GAME-09 控制手关联不清时暂停**（部分）：可靠多人手身份绑定尚未完成
-- **GAME-10 规则自适应与映射保存**（部分）：已有舒适区校准，自动学习与持久 profile 不完整
-- **GAME-12 英雄联盟、王者荣耀实际对战支持**（缺实现/成果）：仅手册/参考规则，不是实时对战自动操作实现
+- **GAME-10 规则自适应与映射保存**（部分）：映射已本地持久化，载入整组确认且不保留窗口/授权；已有舒适区校准，仍没有自动学习新的动作语义或可靠多手身份
+- **GAME-12 英雄联盟、王者荣耀实际对战支持**（部分）：新增 LoL/王者模拟器参考映射、语音/文字技能键、右击、多手势和有界按住；必须用户先核对实际键位。没有真实对战录像/帧率数据，也不是自动代打
 - **APP-03 微信搜索联系人和群聊、同名澄清**（部分）：目前手册与 GUI 主链，专用可信回执未齐
 - **APP-04 微信发送文本、表情与语音**（部分）：语音录制时长/控件差异与发送回执未端到端验收
 - **APP-05 新闻圈选、进入详情、问答后分享到微信**（部分）：未录出完整真实端到端 case
 - **APP-06 邮件收件人、草稿与发送核验**（部分）：真实客户端版本和应用回执未验
 - **APP-10 可选视频播放、音量、跳到指定秒**（部分）：在线视频精确进度和音量未真机测，demo 可剔除
 - **APP-11 不支持或结果未知时一次询问/安全停止**（部分）：并非所有软件都有结构化恢复策略
-- **UI-13 独立可拖动摄像头 PiP 小窗**（缺实现/成果）：目前是面板视频与折叠，不是完整独立 PiP
 - **OPS-04 桌面画作、光标和视频能入录制**（部分）：Mac 原生排除/包含窗口组合待验
-- **OPS-05 录制异常或退出有恢复和收尾**（部分）：真实强退与损坏封装矩阵待补
-- **OPS-12 贯穿输入到动作/首声的完整 trace**（部分）：仍存在独立 speech/request trace，未完全全链路关联
-- **OPS-13 新版真机 p50/p95、点击与语音误差统计**（缺实现/成果）：没有当前分支 Mac 样本，不能用逻辑测试代替
+- **OPS-12 贯穿输入到动作/首声的完整 trace**（部分）：文字/ASR、Goal/work/effect/input lease、POST/response、TTS/renderer ACK、相机、本地跟踪、系统音翻译及屏幕预热已有来源关联；字幕合并保留相关 ID。主进程单调时钟可离线分组统计；少数独立初始化/辅助供应商仍未完全串联，不能替代原生采样
+- **OPS-13 新版真机 p50/p95、点击与语音误差统计**（缺实现/成果）：已提供内部日志阶段 p50/p95 汇总工具，保留缺失/失败/取消和预计算计数；没有当前分支 Mac 样本，不生成伪统计、不把播放 ACK 当实际声音
 - **OPS-14 三个主 Case 完整可展示录屏**（缺实现/成果）：尚未产生三条真实 demo 文件；可选网页视频单独验收
 
 ## SRC 多源输入、持续感知与总线
@@ -96,10 +93,10 @@
 | **GOAL-07** 桌面、通话与来宾 scope 隔离 | 有路径 | [`app/harness/work-context.js`](../app/harness/work-context.js)<br>[`app/pilot/session.js`](../app/pilot/session.js) | [`test/harness-work.test.js`](../test/harness-work.test.js)<br>[`test/pilot.test.js`](../test/pilot.test.js) | 一个 scope 改口不误杀无关 planner | 更多来源组合仍须真机测；Mac 待验 |
 | **GOAL-08** 摘要并行压缩而非阻塞前台 | 有路径 | [`app/pilot/conversation.js`](../app/pilot/conversation.js) | [`test/conversation.test.js`](../test/conversation.test.js) | 摘要悬挂时新请求继续，旧摘要迟到不回写 | 压缩质量和长会话 token 实测待补；Mac 待验 |
 | **GOAL-09** 记忆保留真实说话人和 Goal 来源 | 有路径 | [`app/pilot/memory-source.js`](../app/pilot/memory-source.js)<br>[`app/pilot/memory.js`](../app/pilot/memory.js) | [`test/memory-source.test.js`](../test/memory-source.test.js)<br>[`test/voice-memory.test.js`](../test/voice-memory.test.js) | 同名来宾不混淆，模型摘要不能提升权限 | 跨长期会话的检索质量未量化；Mac 待验 |
-| **GOAL-10** Goal 完成须检查问题、阻碍和未知副作用 | 部分 | [`app/harness/bus.js`](../app/harness/bus.js)<br>[`app/harness/effect-ledger.js`](../app/harness/effect-ledger.js)<br>[`app/pilot/task-state.js`](../app/pilot/task-state.js)<br>[`app/pilot/session.js`](../app/pilot/session.js)<br>[`app/pilot/effect-observation.js`](../app/pilot/effect-observation.js) | [`test/harness-bus.test.js`](../test/harness-bus.test.js)<br>[`test/task-state.test.js`](../test/task-state.test.js)<br>[`test/effect-observation.test.js`](../test/effect-observation.test.js)<br>[`test/pilot.test.js`](../test/pilot.test.js) | 未知 effect 不可标完成；简单 App 打开须有当前原生前台证据，旧画面/模型 done 不算 | 本轮仅核验 App 打开/切换；关闭/刷新/网页/发送等应用级成功仍未全部接入可信核验；Mac 待验 |
+| **GOAL-10** Goal 完成须检查问题、阻碍和未知副作用 | 部分 | [`app/harness/bus.js`](../app/harness/bus.js)<br>[`app/harness/effect-ledger.js`](../app/harness/effect-ledger.js)<br>[`app/pilot/task-state.js`](../app/pilot/task-state.js)<br>[`app/pilot/session.js`](../app/pilot/session.js)<br>[`app/pilot/effect-observation.js`](../app/pilot/effect-observation.js)<br>[`app/browser-tabs.js`](../app/browser-tabs.js) | [`test/harness-bus.test.js`](../test/harness-bus.test.js)<br>[`test/task-state.test.js`](../test/task-state.test.js)<br>[`test/effect-observation.test.js`](../test/effect-observation.test.js)<br>[`test/pilot.test.js`](../test/pilot.test.js)<br>[`test/browser-tabs.test.js`](../test/browser-tabs.test.js) | 未知 effect 不可标完成；App 打开须有当前原生前台证据；URL 打开须核对前台浏览器地址（路径、query、fragment），旧画面/模型 done 不算 | 已核验 App 打开/切换及前台网页地址；地址匹配不证明页面成功加载。关闭/刷新/媒体/发送等应用级成功仍未全部接入可信核验；Mac 待验 |
 | **GOAL-11** 误操作记账，未知发送不自动重放 | 有路径 | [`app/harness/effect-ledger.js`](../app/harness/effect-ledger.js)<br>[`app/pilot/execute.js`](../app/pilot/execute.js) | [`test/pilot.test.js`](../test/pilot.test.js)<br>[`test/harness-work.test.js`](../test/harness-work.test.js)<br>[`test/effect-observation.test.js`](../test/effect-observation.test.js) | 输入后等待期中断仍保留未知回执；跨 Goal/屏幕或改 open 为 switch 不可绕过 | fingerprint 尚不能识别所有语义等价副作用；Mac 待验 |
 | **GOAL-12** 主人核对后重新观察与规划 | 有路径 | [`app/pilot/session.js`](../app/pilot/session.js)<br>[`app/harness/effect-ledger.js`](../app/harness/effect-ledger.js) | [`test/pilot.test.js`](../test/pilot.test.js) | 核对带具体回执 ID，不继续存下来的旧队列 | 真实 App 的核对 UI 与权限待测；Mac 待验 |
-| **GOAL-13** 通用自动补偿、撤回与回滚 | 缺实现/成果 | [`app/harness/effect-ledger.js`](../app/harness/effect-ledger.js)<br>[`app/pilot/recovery.js`](../app/pilot/recovery.js) | 尚无对应回归 | 误操作后按 App 能力核实并执行明确补偿 | 目前仅有账本、核对及重放屏障；不能盲目 Undo；Mac 待验 |
+| **GOAL-13** 通用自动补偿、撤回与回滚 | 部分 | [`app/harness/effect-recovery.js`](../app/harness/effect-recovery.js)<br>[`app/harness/effect-ledger.js`](../app/harness/effect-ledger.js)<br>[`app/pilot/effect-observation.js`](../app/pilot/effect-observation.js)<br>[`app/main.js`](../app/main.js) | [`test/effect-recovery.test.js`](../test/effect-recovery.test.js)<br>[`test/effect-observation.test.js`](../test/effect-observation.test.js) | 误操作后按 App 能力核实并执行明确补偿 | 已接 typed compensation、确认 UI、共享输入锁、原生前后置条件、模式/来源代际与单次尝试账本；不合作适配器可取消，未退场的输入会封锁交接。具体适配器仅恢复已核验 App 焦点，消息/付款/删除仍不能通用撤回；Mac 待验 |
 
 ## ASR ASR、停顿与本地引擎
 
@@ -126,7 +123,7 @@
 | **ID-03** 来宾昵称、声纹录入与删除 | 有路径 | [`app/speaker-directory.js`](../app/speaker-directory.js)<br>[`app/bar.js`](../app/bar.js) | [`test/speaker-profiles.test.js`](../test/speaker-profiles.test.js)<br>[`test/speaker-directory.test.js`](../test/speaker-directory.test.js) | 来宾明确同意后录入，删除后不再匹配 | 真实录入质量与多人场景待测；Mac 待验 |
 | **ID-04** 来宾默认只聊天不能操作桌面 | 有路径 | [`app/main.js`](../app/main.js)<br>[`app/pilot/session.js`](../app/pilot/session.js) | [`test/speaker-profiles.test.js`](../test/speaker-profiles.test.js)<br>[`test/voice-interruption.test.js`](../test/voice-interruption.test.js) | 来宾发送点击或设置指令不取得控制权 | 模拟声音/电视多人环境待测；Mac 待验 |
 | **ID-05** 来宾须主人授权且随撤销失效 | 部分 | [`app/speaker-directory.js`](../app/speaker-directory.js)<br>[`app/main.js`](../app/main.js) | [`test/speaker-profiles.test.js`](../test/speaker-profiles.test.js)<br>[`test/voice-interruption.test.js`](../test/voice-interruption.test.js) | 授权变化立即影响准入，不靠模型自报身份 | 完整带操作范围和期限的临时能力模型仍未闭环；Mac 待验 |
-| **ID-06** 身份不明不能永久当来宾或直接放权 | 部分 | [`app/speaker-gate.js`](../app/speaker-gate.js)<br>[`app/main.js`](../app/main.js) | [`test/speaker-gate.test.js`](../test/speaker-gate.test.js)<br>[`test/voice-interruption.test.js`](../test/voice-interruption.test.js) | 不确定时拒绝电脑提交但不永久改身份 | 重确认主人提示与所有短句降级路径需继续审计；Mac 待验 |
+| **ID-06** 身份不明不能永久当来宾或直接放权 | 部分 | [`app/speaker-gate.js`](../app/speaker-gate.js)<br>[`app/main.js`](../app/main.js)<br>[`app/speaker-directory.js`](../app/speaker-directory.js) | [`test/speaker-gate.test.js`](../test/speaker-gate.test.js)<br>[`test/voice-interruption.test.js`](../test/voice-interruption.test.js)<br>[`test/speaker-directory.test.js`](../test/speaker-directory.test.js) | 不确定时拒绝电脑提交但不永久改身份 | 已阻止 UNKNOWN/弱匹配短句继承上一个来宾昵称或污染声纹簇；重确认主人体验和真实短句误识别仍需复测；Mac 待验 |
 | **ID-07** 外放、系统声不能授权或打断主人 | 有路径 | [`app/audio-gate.js`](../app/audio-gate.js)<br>[`app/system-speech.js`](../app/system-speech.js) | [`test/audio-gate.test.js`](../test/audio-gate.test.js)<br>[`test/voice-interruption.test.js`](../test/voice-interruption.test.js) | 视频中出现助手名及控制词不执行 | 真实外放混音误判待测；Mac 待验 |
 | **ID-08** 初见可称呼，不每句叫名字 | 有路径 | [`app/pilot/session.js`](../app/pilot/session.js) | [`test/camera-call.test.js`](../test/camera-call.test.js) | 多人自然寒暄，称呼用于歧义而非固定前缀 | 对话体验依赖真实模型，未验收；Mac 待验 |
 | **ID-09** 声纹与昵称安全保存，不保存录音 PCM | 有路径 | [`app/speaker-directory.js`](../app/speaker-directory.js)<br>[`app/mac-vault.js`](../app/mac-vault.js) | [`test/speaker-profiles.test.js`](../test/speaker-profiles.test.js)<br>[`test/mac-vault.test.js`](../test/mac-vault.test.js) | 重启恢复配置；导出无原始声纹 PCM | Mac 钥匙串和升级覆盖待测；Mac 待验 |
@@ -209,14 +206,14 @@
 | **GAME-02** 开局一次确认游戏、窗口和映射 | 有路径 | [`app/game-dialogue.js`](../app/game-dialogue.js)<br>[`app/game-mode.js`](../app/game-mode.js) | [`test/game-dialogue.test.js`](../test/game-dialogue.test.js)<br>[`test/game-mode.test.js`](../test/game-mode.test.js) | 开始前协商映射，游戏中不反复询问 | 复杂游戏理解与按键表待补；Mac 待验 |
 | **GAME-03** VLM 识别类型，本地跟踪连续位置 | 有路径 | [`app/gesture-vlm.js`](../app/gesture-vlm.js)<br>[`app/game-tracking-worker.js`](../app/game-tracking-worker.js)<br>[`app/game-motion.js`](../app/game-motion.js) | [`test/gesture-vlm.test.js`](../test/gesture-vlm.test.js)<br>[`test/game-motion.test.js`](../test/game-motion.test.js) | 鼠标不逐帧等 HTTP，离散姿态仍需授权 | Mac tracker 及真实端到端延迟待测；Mac 待验 |
 | **GAME-04** 切水果映射滑动与鼠标拖动 | 有路径 | [`app/game-motion.js`](../app/game-motion.js)<br>[`app/game-mode.js`](../app/game-mode.js) | [`test/game-motion.test.js`](../test/game-motion.test.js)<br>[`test/game-mode.test.js`](../test/game-mode.test.js) | 轨迹连续、丢手松键、目标窗口不串 | 切水果真人跟手与成功率未验收；Mac 待验 |
-| **GAME-05** 移动、点击、键盘与组合映射 | 部分 | [`app/game-command.js`](../app/game-command.js)<br>[`app/game-motion.js`](../app/game-motion.js) | [`test/game-command.test.js`](../test/game-command.test.js)<br>[`test/game-motion.test.js`](../test/game-motion.test.js) | 连续位置 latest-only，点击边沿不帧帧重复 | 持续键、多映射/profile 完整度未达任意游戏；Mac 待验 |
+| **GAME-05** 移动、点击、键盘与组合映射 | 有路径 | [`app/game-command.js`](../app/game-command.js)<br>[`app/game-motion.js`](../app/game-motion.js)<br>[`app/game-mode.js`](../app/game-mode.js)<br>[`app/game-dialogue.js`](../app/game-dialogue.js)<br>[`app/native.js`](../app/native.js) | [`test/game-command.test.js`](../test/game-command.test.js)<br>[`test/game-motion.test.js`](../test/game-motion.test.js)<br>[`test/game-mode.test.js`](../test/game-mode.test.js)<br>[`test/game-dialogue.test.js`](../test/game-dialogue.test.js) | 连续位置 latest-only，点击边沿不帧帧重复 | 已接最多 5 个不同手势、右击与 50–500 ms 有界按住键；失焦/过期/失手/撤权释放，释放失败锁死输入；不是任意宏或无限持续键；Mac 待验 |
 | **GAME-06** 显示虚拟鼠标且不挡游戏 | 有路径 | [`app/game-overlay.js`](../app/game-overlay.js)<br>[`app/game-overlay-window.js`](../app/game-overlay-window.js) | [`test/game-overlay.test.js`](../test/game-overlay.test.js) | 用户能看到位置，overlay 不吃游戏输入 | Mac cursor 捕获与穿透待测；Mac 待验 |
 | **GAME-07** 游戏中语音和文字均可暂停/控制 | 有路径 | [`app/game-command.js`](../app/game-command.js)<br>[`app/main.js`](../app/main.js) | [`test/game-command.test.js`](../test/game-command.test.js)<br>[`test/game-mode.test.js`](../test/game-mode.test.js) | owner 指令撤销旧手势 epoch，来宾不能操作 | 真实 ASR 灵敏度影响仍待测；Mac 待验 |
 | **GAME-08** 丢手、失焦、接管时释放按键 | 有路径 | [`app/game-mode.js`](../app/game-mode.js)<br>[`app/harness/input-arbiter.js`](../app/harness/input-arbiter.js) | [`test/game-mode.test.js`](../test/game-mode.test.js)<br>[`test/input-arbiter.test.js`](../test/input-arbiter.test.js) | watchdog 失效立即停，不持键跨模式 | 原生释放失败兜底待测；Mac 待验 |
 | **GAME-09** 控制手关联不清时暂停 | 部分 | [`app/game-motion.js`](../app/game-motion.js)<br>[`app/game-mode.js`](../app/game-mode.js) | [`test/game-motion.test.js`](../test/game-motion.test.js)<br>[`test/game-mode.test.js`](../test/game-mode.test.js) | 多人进入不把任意手当主人控制手 | 可靠多人手身份绑定尚未完成；Mac 待验 |
-| **GAME-10** 规则自适应与映射保存 | 部分 | [`app/game-motion.js`](../app/game-motion.js)<br>[`app/game-dialogue.js`](../app/game-dialogue.js) | [`test/game-motion.test.js`](../test/game-motion.test.js)<br>[`test/game-dialogue.test.js`](../test/game-dialogue.test.js) | 只保存/执行用户确认映射，不自动改危险键 | 已有舒适区校准，自动学习与持久 profile 不完整；Mac 待验 |
+| **GAME-10** 规则自适应与映射保存 | 部分 | [`app/game-motion.js`](../app/game-motion.js)<br>[`app/game-dialogue.js`](../app/game-dialogue.js)<br>[`app/game-profiles.js`](../app/game-profiles.js)<br>[`app/game-ui.js`](../app/game-ui.js) | [`test/game-motion.test.js`](../test/game-motion.test.js)<br>[`test/game-dialogue.test.js`](../test/game-dialogue.test.js)<br>[`test/game-profiles.test.js`](../test/game-profiles.test.js)<br>[`test/game-mode.test.js`](../test/game-mode.test.js) | 只保存/执行用户确认映射，不自动改危险键 | 映射已本地持久化，载入整组确认且不保留窗口/授权；已有舒适区校准，仍没有自动学习新的动作语义或可靠多手身份；Mac 待验 |
 | **GAME-11** 结束画面主动停止并问是否继续 | 有路径 | [`app/game-end-watch.js`](../app/game-end-watch.js)<br>[`app/game-mode.js`](../app/game-mode.js) | [`test/game-end-watch.test.js`](../test/game-end-watch.test.js)<br>[`test/game-mode.test.js`](../test/game-mode.test.js) | 不同新帧确认结束，只问一次，不自动再开局 | 真实终局误判与问询延迟待测；Mac 待验 |
-| **GAME-12** 英雄联盟、王者荣耀实际对战支持 | 缺实现/成果 | [`app/handbook.js`](../app/handbook.js)<br>[`app/handbook/catalog.js`](../app/handbook/catalog.js) | 尚无对应回归 | 各游戏动作、焦点、持续键与映射实测 | 仅手册/参考规则，不是实时对战自动操作实现；Mac 待验 |
+| **GAME-12** 英雄联盟、王者荣耀实际对战支持 | 部分 | [`app/game-profiles.js`](../app/game-profiles.js)<br>[`app/game-mode.js`](../app/game-mode.js)<br>[`app/game-motion.js`](../app/game-motion.js)<br>[`app/game-ui.js`](../app/game-ui.js)<br>[`app/handbook/catalog.js`](../app/handbook/catalog.js) | [`test/game-profiles.test.js`](../test/game-profiles.test.js)<br>[`test/game-mode.test.js`](../test/game-mode.test.js)<br>[`test/game-motion.test.js`](../test/game-motion.test.js) | 各游戏动作、焦点、持续键与映射实测 | 新增 LoL/王者模拟器参考映射、语音/文字技能键、右击、多手势和有界按住；必须用户先核对实际键位。没有真实对战录像/帧率数据，也不是自动代打；Mac 待验 |
 
 ## APP 常用软件、浏览器与 handoff
 
@@ -250,7 +247,7 @@
 | **UI-10** 视频手动折叠恢复，不每轮自动弹出 | 有路径 | [`app/bar-presentation.js`](../app/bar-presentation.js)<br>[`app/main.js`](../app/main.js) | [`test/bar-presentation.test.js`](../test/bar-presentation.test.js)<br>[`test/window-lifecycle.test.js`](../test/window-lifecycle.test.js) | 收起不关闭摄像头，动作结束不抢着展开 | Mac 生命周期与用户体验待测；Mac 待验 |
 | **UI-11** 透明球有 Logo、可拖动且边角穿透 | 有路径 | [`app/bar-presentation.js`](../app/bar-presentation.js)<br>[`app/bar.js`](../app/bar.js) | [`test/bar-presentation.test.js`](../test/bar-presentation.test.js)<br>[`test/bar-layout.test.js`](../test/bar-layout.test.js) | 球可见、可展开、移动不误点击 | 多屏和透明命中区待真机测；Mac 待验 |
 | **UI-12** 折叠时文字输出半透明字幕 | 有路径 | [`app/reply-caption-window.js`](../app/reply-caption-window.js)<br>[`app/reply-caption.js`](../app/reply-caption.js) | [`test/reply-caption.test.js`](../test/reply-caption.test.js) | TTS 关闭仍能看到短答，全文留在面板 | 原生穿透、焦点、多屏待测；Mac 待验 |
-| **UI-13** 独立可拖动摄像头 PiP 小窗 | 缺实现/成果 | [`app/bar-presentation.js`](../app/bar-presentation.js)<br>[`app/bar.js`](../app/bar.js) | 尚无对应回归 | 相机小窗独立移动缩放，不挡目标软件 | 目前是面板视频与折叠，不是完整独立 PiP；Mac 待验 |
+| **UI-13** 独立可拖动摄像头 PiP 小窗 | 有路径 | [`app/camera-pip.js`](../app/camera-pip.js)<br>[`app/camera-pip-renderer.js`](../app/camera-pip-renderer.js)<br>[`app/main.js`](../app/main.js)<br>[`app/bar.js`](../app/bar.js) | [`test/camera-pip.test.js`](../test/camera-pip.test.js)<br>[`test/voice-interruption.test.js`](../test/voice-interruption.test.js)<br>[`scripts/verify-bar-interaction.js`](../scripts/verify-bar-interaction.js) | 相机小窗独立移动缩放，不挡目标软件 | 独立宽高/移动、显式穿透、输入锁期间自动穿透、录制包含与相机生命周期已接线；多显示器和 Mac 原生拖动/捕获仍需实测；Mac 待验 |
 | **UI-14** 一键退出先收尾录制并释放设备 | 有路径 | [`app/recording-quit.js`](../app/recording-quit.js)<br>[`app/main.js`](../app/main.js) | [`test/recording-quit.test.js`](../test/recording-quit.test.js)<br>[`test/window-lifecycle.test.js`](../test/window-lifecycle.test.js) | 录制封装完成再退；失败不无限等待 | Mac 退出/崩溃与实际文件可播待测；Mac 待验 |
 
 ## OPS 录制、诊断、凭证与验收
@@ -261,13 +258,13 @@
 | **OPS-02** 录制用原始分辨率而非模型缩略图 | 有路径 | [`app/case-recorder.js`](../app/case-recorder.js) | [`test/case-recorder.test.js`](../test/case-recorder.test.js) | 模型压缩不改变录像清晰度或点击坐标 | Retina 高清录制 CPU 与磁盘吞吐待测；Mac 待验 |
 | **OPS-03** 录制麦克风、系统音及 TTS | 有路径 | [`app/case-recording-audio.js`](../app/case-recording-audio.js)<br>[`app/voice-playback.js`](../app/voice-playback.js) | [`test/case-recording-audio.test.js`](../test/case-recording-audio.test.js)<br>[`test/voice-playback.test.js`](../test/voice-playback.test.js) | 系统回环含 TTS 时不双录，不含时补播放流 | Mac 音轨路由、延迟及音画同步待测；Mac 待验 |
 | **OPS-04** 桌面画作、光标和视频能入录制 | 部分 | [`app/case-recorder.js`](../app/case-recorder.js)<br>[`app/screen-ink-window.js`](../app/screen-ink-window.js) | [`test/case-recorder.test.js`](../test/case-recorder.test.js)<br>[`test/game-overlay.test.js`](../test/game-overlay.test.js) | 画树、手势光标可见，私密设置不无意录入 | Mac 原生排除/包含窗口组合待验；Mac 待验 |
-| **OPS-05** 录制异常或退出有恢复和收尾 | 部分 | [`app/case-recorder.js`](../app/case-recorder.js)<br>[`app/recording-quit.js`](../app/recording-quit.js) | [`test/case-recorder.test.js`](../test/case-recorder.test.js)<br>[`test/recording-quit.test.js`](../test/recording-quit.test.js) | 中间片段尽量恢复，不宣称所有崩溃可恢复 | 真实强退与损坏封装矩阵待补；Mac 待验 |
+| **OPS-05** 录制异常或退出有恢复和收尾 | 有路径 | [`app/case-recorder.js`](../app/case-recorder.js)<br>[`app/recording-quit.js`](../app/recording-quit.js)<br>[`app/case-recording-recovery.js`](../app/case-recording-recovery.js)<br>[`app/main.js`](../app/main.js)<br>[`app/bar.js`](../app/bar.js) | [`test/case-recorder.test.js`](../test/case-recorder.test.js)<br>[`test/recording-quit.test.js`](../test/recording-quit.test.js)<br>[`test/case-recording-recovery.test.js`](../test/case-recording-recovery.test.js) | 中间片段尽量恢复，不宣称所有崩溃可恢复 | 启动发现中断录屏并显式另存，原件保留，防路径/符号链接/换文件/活动录制；只恢复已有字节，不把缺索引/损坏封装称为完整可播放影片；Mac 待验 |
 | **OPS-06** DeepSeek 与百炼北京官方路由 | 有路径 | [`app/pilot/routes.js`](../app/pilot/routes.js)<br>[`app/providers.js`](../app/providers.js) | [`test/qwen-official.test.js`](../test/qwen-official.test.js)<br>[`test/pilot-routes.test.js`](../test/pilot-routes.test.js) | endpoint 与模型用户配置，工具适配相同权限 | 真实当前 API 模型可用性未在本轮调用验证；Mac 待验 |
 | **OPS-07** Key 按规范化 endpoint 隔离并安全保存 | 有路径 | [`app/mac-vault.js`](../app/mac-vault.js)<br>[`app/pilot/accounts.js`](../app/pilot/accounts.js) | [`test/mac-vault.test.js`](../test/mac-vault.test.js)<br>[`test/pilot-accounts.test.js`](../test/pilot-accounts.test.js) | 重启可读；切 endpoint 不误用旧 key | Mac 钥匙串、签名与旧版本迁移待测；Mac 待验 |
 | **OPS-08** 流错误保留 HTTP/SSE 阶段与 request ID | 有路径 | [`app/model-request.js`](../app/model-request.js)<br>[`app/model-error.js`](../app/model-error.js) | [`test/model-request.test.js`](../test/model-request.test.js)<br>[`test/chat-stream.test.js`](../test/chat-stream.test.js) | 失败不执行半截工具，日志可区分取消与供应商错误 | 旧 Qwen 日志信息不足，确切根因仍未知；Mac 待验 |
 | **OPS-09** 内部 POST 请求/响应副本可关联 | 有路径 | [`app/model-payload.js`](../app/model-payload.js)<br>[`app/diagnostics.js`](../app/diagnostics.js) | [`test/model-payload.test.js`](../test/model-payload.test.js)<br>[`test/diagnostics.test.js`](../test/diagnostics.test.js) | session/trace 对齐；无 Key、图片 base64、PCM | 不覆盖所有 WS、第三方及 ASR/TTS vendor 请求；Mac 待验 |
 | **OPS-10** 详细日志限额轮转，不挤掉控制时间线 | 有路径 | [`app/diagnostics.js`](../app/diagnostics.js)<br>[`app/runtime-diagnostics.js`](../app/runtime-diagnostics.js) | [`test/diagnostics.test.js`](../test/diagnostics.test.js)<br>[`test/runtime-diagnostics.test.js`](../test/runtime-diagnostics.test.js) | 日志失败不改业务；有界独立 payload 文件 | 文本可能含私有对话，并非完全匿名化；Mac 待验 |
 | **OPS-11** 私有日志/录制不上公共主线 | 有路径 | [`app/diagnostics-upload.js`](../app/diagnostics-upload.js)<br>[`scripts/build-info.js`](../scripts/build-info.js) | [`test/diagnostics-upload.test.js`](../test/diagnostics-upload.test.js)<br>[`test/stage-mac.test.js`](../test/stage-mac.test.js) | 仅内部显式开启；原始媒体和凭证不入 Git | 本轮只推 fork 功能分支，不推 origin；Mac 待验 |
-| **OPS-12** 贯穿输入到动作/首声的完整 trace | 部分 | [`app/runtime-diagnostics.js`](../app/runtime-diagnostics.js)<br>[`app/model-request.js`](../app/model-request.js) | [`test/runtime-diagnostics.test.js`](../test/runtime-diagnostics.test.js)<br>[`test/model-request.test.js`](../test/model-request.test.js) | 同一次请求关联输入、Goal、模型、播放、driver | 仍存在独立 speech/request trace，未完全全链路关联；Mac 待验 |
-| **OPS-13** 新版真机 p50/p95、点击与语音误差统计 | 缺实现/成果 | [`docs/mac-acceptance_zh.md`](../docs/mac-acceptance_zh.md) | 尚无对应回归 | 同一 trace 端到端计时，不把各段 p95 相加 | 没有当前分支 Mac 样本，不能用逻辑测试代替；Mac 待验 |
+| **OPS-12** 贯穿输入到动作/首声的完整 trace | 部分 | [`app/interaction-trace.js`](../app/interaction-trace.js)<br>[`app/runtime-diagnostics.js`](../app/runtime-diagnostics.js)<br>[`app/model-request.js`](../app/model-request.js)<br>[`app/narration-playback.js`](../app/narration-playback.js)<br>[`app/harness/work-context.js`](../app/harness/work-context.js)<br>[`app/audio-captions.js`](../app/audio-captions.js)<br>[`app/caption-speech.js`](../app/caption-speech.js)<br>[`app/harness/screen-semantic.js`](../app/harness/screen-semantic.js)<br>[`app/diagnostics-latency.js`](../app/diagnostics-latency.js)<br>[`scripts/diagnostics-latency.js`](../scripts/diagnostics-latency.js) | [`test/interaction-trace.test.js`](../test/interaction-trace.test.js)<br>[`test/model-request.test.js`](../test/model-request.test.js)<br>[`test/scene-watch.test.js`](../test/scene-watch.test.js)<br>[`test/voice-interruption.test.js`](../test/voice-interruption.test.js)<br>[`test/diagnostics-latency.test.js`](../test/diagnostics-latency.test.js)<br>[`test/audio-captions.test.js`](../test/audio-captions.test.js)<br>[`test/caption-speech.test.js`](../test/caption-speech.test.js) | 同一次请求关联输入、Goal、模型、播放、driver | 文字/ASR、Goal/work/effect/input lease、POST/response、TTS/renderer ACK、相机、本地跟踪、系统音翻译及屏幕预热已有来源关联；字幕合并保留相关 ID。主进程单调时钟可离线分组统计；少数独立初始化/辅助供应商仍未完全串联，不能替代原生采样；Mac 待验 |
+| **OPS-13** 新版真机 p50/p95、点击与语音误差统计 | 缺实现/成果 | [`docs/mac-acceptance_zh.md`](../docs/mac-acceptance_zh.md)<br>[`app/diagnostics-latency.js`](../app/diagnostics-latency.js)<br>[`scripts/diagnostics-latency.js`](../scripts/diagnostics-latency.js) | [`test/diagnostics-latency.test.js`](../test/diagnostics-latency.test.js) | 同一 trace 端到端计时，不把各段 p95 相加 | 已提供内部日志阶段 p50/p95 汇总工具，保留缺失/失败/取消和预计算计数；没有当前分支 Mac 样本，不生成伪统计、不把播放 ACK 当实际声音；Mac 待验 |
 | **OPS-14** 三个主 Case 完整可展示录屏 | 缺实现/成果 | [`docs/demo-cases-2026-12-25_zh.md`](../docs/demo-cases-2026-12-25_zh.md) | 尚无对应回归 | 桌面树和新闻分享、多人物体/RPS、手势切水果各完整录出 | 尚未产生三条真实 demo 文件；可选网页视频单独验收；Mac 待验 |

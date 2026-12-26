@@ -81,6 +81,7 @@ useExistingStorage(app);
 const { buildInfo } = require("./build-info");
 let caseRecording;
 let caseRecordingAudio;
+let caseRecordingRecovery;
 const caseRecordingClosed = new Set();
 function caseCaptureVisible() {
   return !!caseRecording?.active;
@@ -91,6 +92,7 @@ function refreshCaseCaptureProtection() {
   screenInk?.refreshCaptureProtection?.();
   replyCaption?.refreshCaptureProtection?.();
   gameOverlay?.refreshCaptureProtection?.();
+  cameraPip.refreshCaptureProtection();
   if (!caseRecording?.active) {
     caseRecordingAudio?.stop();
     for (const done of caseRecordingClosed) done();
@@ -124,6 +126,21 @@ function internalRecorder(event) {
 ipcMain.handle("caseRecording", async (event, request = {}) => {
   const recorder = internalRecorder(event);
   try {
+    if (["discover", "recover", "revealRecovered"].includes(request.action)) {
+      caseRecordingRecovery ??=
+        new (require("./case-recording-recovery").RecordingRecovery)({
+          enabled: true,
+          directory: recorder.directory,
+          active: () => recorder.active?.partial,
+        });
+      if (request.action === "discover")
+        return await caseRecordingRecovery.discover();
+      if (request.action === "recover")
+        return await caseRecordingRecovery.recover(request.id);
+      if (caseRecordingRecovery.last)
+        shell.showItemInFolder(caseRecordingRecovery.last);
+      return true;
+    }
     if (request.action === "start") {
       const display = screen.getDisplayNearestPoint(
         screen.getCursorScreenPoint(),
@@ -170,7 +187,10 @@ ipcMain.handle("caseRecordingChunk", (event, request = {}) =>
 let diagnostics;
 let diagnosticUpload;
 const diagnose = (event, values) => {
-  diagnostics?.record(event, values);
+  diagnostics?.record(event, {
+    ...require("./interaction-trace").current(),
+    ...values,
+  });
   diagnosticUpload?.changed(event);
 };
 require("./runtime-diagnostics").configure(
@@ -412,6 +432,22 @@ function cancelInkPlanning() {
 }
 let gameMode;
 let gameOverlay;
+let gameProfiles;
+const cameraPip = new (require("./camera-pip").CameraPip)({
+  allowed: () => mac && callMode && cameraOn,
+  workArea: (bounds) =>
+    (bounds ? screen.getDisplayMatching(bounds) : primary()).workArea,
+  createWindow: (bounds) =>
+    windowFor("camera-pip", {
+      ...bounds,
+      resizable: true,
+      minWidth: 220,
+      minHeight: 160,
+      title: "AnyDive · Camera",
+    }),
+  changed: (value) => ui("cameraPip", value),
+  captureVisible: caseCaptureVisible,
+});
 const activeGame = () => gameMode && !gameMode.closed;
 function closeGame(reason = "closed") {
   gameMode?.close(reason);
@@ -543,6 +579,35 @@ async function requestGameMode(value = {}) {
   const mode = gameMode;
   if (!mode || mode.closed) return mode?.snapshot() || { phase: "off" };
   switch (value.action) {
+    case "profiles":
+      gameProfiles ??= new (require("./game-profiles").GameProfiles)(
+        path.join(app.getPath("userData"), "game-profiles.json"),
+      );
+      return { ...mode.snapshot(), profiles: gameProfiles.list() };
+    case "saveProfile":
+      gameProfiles ??= new (require("./game-profiles").GameProfiles)(
+        path.join(app.getPath("userData"), "game-profiles.json"),
+      );
+      gameProfiles.save(value.name, mode.exportProfile());
+      return { ...mode.snapshot(), profiles: gameProfiles.list() };
+    case "loadProfile": {
+      gameProfiles ??= new (require("./game-profiles").GameProfiles)(
+        path.join(app.getPath("userData"), "game-profiles.json"),
+      );
+      const row = gameProfiles.get(value.id);
+      mode.proposeProfile(row.value, row.name);
+      break;
+    }
+    case "deleteProfile":
+      mode.requireEditing();
+      gameProfiles ??= new (require("./game-profiles").GameProfiles)(
+        path.join(app.getPath("userData"), "game-profiles.json"),
+      );
+      gameProfiles.remove(value.id);
+      return { ...mode.snapshot(), profiles: gameProfiles.list() };
+    case "proposeProfile":
+      mode.proposeProfile(value.profile);
+      break;
     case "select":
       bar.hide();
       try {
@@ -1005,6 +1070,7 @@ function clearLocationHint() {
   clearTimeout(locationHint.timer);
   locationHint = null;
   ui("locationHint", null);
+  cameraPip.hint(null);
   mark({ action: "clear" });
 }
 async function locateHint(request) {
@@ -1161,7 +1227,7 @@ async function locateHint(request) {
     if (source === "camera") {
       // A box belongs to the sampled image, not a later live video frame.
       // The camera keeps capturing; this labelled snapshot expires in 5 s.
-      ui("locationHint", {
+      const hint = {
         revision: job.revision,
         image,
         width: bounds.width,
@@ -1170,7 +1236,9 @@ async function locateHint(request) {
         shape: request.shape || "circle",
         frameTime,
         ttl,
-      });
+      };
+      ui("locationHint", hint);
+      cameraPip.hint(hint);
     } else {
       const [x, y, w, h] = result.box;
       mark(
@@ -1430,18 +1498,96 @@ let captions = null,
 let systemAudioWatch = null;
 const bleed = new BleedDetector();
 const harness = new HarnessBus();
-harness.on("work.*", ({ payload }) => diagnose("work", payload));
-harness.on("input.*", ({ payload }) => diagnose("input-lease", payload));
-harness.on("effect.*", ({ payload }) =>
+harness.on("work.*", ({ payload }) => {
+  diagnose("work", payload);
+  if (
+    payload.operation === "source-changed" &&
+    ["screen", "control", "call"].includes(payload.laneSource)
+  )
+    effectRecovery?.cancel();
+});
+harness.on("input.*", ({ payload }) => {
+  cameraPip.setExecuting(harness.input.snapshot().active);
+  diagnose("input-lease", payload);
+});
+harness.on("effect.*", ({ payload }) => {
   diagnose("effect", {
+    interactionId: payload.interactionId,
+    interactionSource: payload.interactionSource,
     effectId: payload.id,
     goalId: payload.goalId,
     goalRevision: payload.revision,
     frame: payload.frame,
     effectState: payload.state,
     effectAction: payload.action?.split(" ")[0],
-  }),
-);
+  });
+  if (["verified", "compensated"].includes(payload.state))
+    queueMicrotask(() => ui("effectRecovery", recoveryController().list()));
+});
+let effectRecovery;
+function recoveryController() {
+  return (effectRecovery ??=
+    new (require("./harness/effect-recovery").EffectRecovery)({
+      ledger: harness.effects,
+      input: harness.input,
+      allowed: () =>
+        mac &&
+        ownerControls() &&
+        (callMode ? callAssist : visualInput()) &&
+        !busy &&
+        !questions.pending &&
+        !activeGame(),
+      context: () =>
+        JSON.stringify([
+          epoch,
+          displayRevision,
+          harness.work.sources.screen,
+          harness.work.sources.control,
+          harness.work.sources.call,
+        ]),
+      adapters: {
+        foreground: require("./harness/effect-recovery").foregroundAdapter({
+          driver,
+          ownPid: process.pid,
+          previous: () => previous,
+          observe: () =>
+            require("./pilot/effect-observation").foregroundIdentity(
+              driver,
+              process.pid,
+            ),
+        }),
+      },
+      report: (values) => diagnose("effect-recovery", values),
+    }));
+}
+ipcMain.handle("effectRecovery", async (event, value = {}) => {
+  checkBarSender(event);
+  const recovery = recoveryController();
+  if (value.action === "list") return recovery.list();
+  if (value.action !== "recover" || !Number.isSafeInteger(value.id))
+    throw Error("Invalid recovery request.");
+  try {
+    await recovery.recover(value.id, {
+      confirm: async ({ descriptor }, signal) => {
+        const reply = await dialog.showMessageBox(bar, {
+          type: "question",
+          title: "恢复误操作影响",
+          message: `恢复 ${descriptor.before.name} 的窗口焦点？`,
+          detail: `只恢复 ${descriptor.after.name} 之前的应用焦点，不关闭应用，不撤回消息、付款或删除操作。`,
+          buttons: ["取消", "恢复焦点"],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+        });
+        signal.throwIfAborted();
+        return reply.response === 1;
+      },
+    });
+  } finally {
+    ui("effectRecovery", recovery.list());
+  }
+  return recovery.list();
+});
 // Lower the system volume while the owner speaks over a video that is playing
 // through the speakers, then restore it when the utterance ends. Headphones
 // keep playback out of the microphone, so the bleed check stays false there.
@@ -1582,52 +1728,56 @@ function scheduleWebPrewarm() {
   if (!mac || webWarmTimer || webWarmWork?.current()) return;
   const now = Date.now();
   if (now - webWarmAt < 1200) return;
-  webWarmTimer = setTimeout(async () => {
-    webWarmTimer = null;
-    webWarmAt = Date.now();
-    const bundlePath = targetBundlePath();
-    if (!browserFor("", bundlePath)) {
-      webTab = null;
-      return;
-    }
-    const context = webContext();
-    let work;
-    const valid = () => work?.current() && webContext() === context;
-    try {
-      work = webWarmWork = harness.beginWork({
-        kind: "observer",
-        token: null,
-        sources: ["screen"],
-        signal: AbortSignal.timeout(4000),
-      });
-      const tab = await require("./visual-lanes").abortable(
-        readActiveTab({ bundlePath }),
-        work.signal,
-      );
-      if (!valid()) return;
-      const url = normalizeWebUrl(tab?.url);
-      if (!url) {
+  const trace = require("./interaction-trace");
+  webWarmTimer = setTimeout(
+    trace.bind(async () => {
+      webWarmTimer = null;
+      webWarmAt = Date.now();
+      const bundlePath = targetBundlePath();
+      if (!browserFor("", bundlePath)) {
         webTab = null;
         return;
       }
-      webTab = { bundlePath, context, url, at: Date.now() };
-      if (webDigest.get(url, { maxAge: 25000 })) return;
-      const started = performance.now();
-      const page = await webDigest.prefetch(url, { signal: work.signal });
-      if (!valid()) return;
-      diagnose("web", {
-        stage: "web",
-        state: page ? "ready" : "missing",
-        durationMs: Math.round(performance.now() - started),
-        webChars: page?.text?.length || 0,
-      });
-    } catch {
-      if (valid()) webTab = null;
-    } finally {
-      work?.close();
-      if (webWarmWork === work) webWarmWork = null;
-    }
-  }, 40);
+      const context = webContext();
+      let work;
+      const valid = () => work?.current() && webContext() === context;
+      try {
+        work = webWarmWork = harness.beginWork({
+          kind: "observer",
+          token: null,
+          sources: ["screen"],
+          signal: AbortSignal.timeout(4000),
+        });
+        const tab = await require("./visual-lanes").abortable(
+          readActiveTab({ bundlePath }),
+          work.signal,
+        );
+        if (!valid()) return;
+        const url = normalizeWebUrl(tab?.url);
+        if (!url) {
+          webTab = null;
+          return;
+        }
+        webTab = { bundlePath, context, url, at: Date.now() };
+        if (webDigest.get(url, { maxAge: 25000 })) return;
+        const started = performance.now();
+        const page = await webDigest.prefetch(url, { signal: work.signal });
+        if (!valid()) return;
+        diagnose("web", {
+          stage: "web",
+          state: page ? "ready" : "missing",
+          durationMs: Math.round(performance.now() - started),
+          webChars: page?.text?.length || 0,
+        });
+      } catch {
+        if (valid()) webTab = null;
+      } finally {
+        work?.close();
+        if (webWarmWork === work) webWarmWork = null;
+      }
+    }, trace.create("screen")),
+    40,
+  );
   webWarmTimer.unref?.();
 }
 function currentWebPage() {
@@ -2940,7 +3090,8 @@ function captionRoute() {
 function captionSpeechQueue() {
   captionSpeaker ??= new CaptionSpeechQueue({
     say: (text, rate) => speechTurn.say(text, rate),
-    busy: () => replySpeaking,
+    busy: () =>
+      replySpeaking || busy || !!speechTurn.candidate || !!questions.pending,
     rate: () => config.speechRate ?? 1,
   });
   return captionSpeaker;
@@ -4398,6 +4549,7 @@ async function setCall(next = {}) {
     live?.pilot?.invalidateVisualContext?.({ cancelRun: !!legacyRun });
     if (legacyRun) live.interrupt();
     if (activeChanged || (cameraChanged && !wantsCamera)) {
+      cameraPip.close();
       sceneWatch.stop("source-closed");
       closeGame("source-closed");
     }
@@ -4536,6 +4688,30 @@ ipcMain.handle("call", async (event, next = {}) => {
   checkBarSender(event);
   return setCall(next);
 });
+ipcMain.handle("cameraPip", (event, value = {}) => {
+  if (cameraPip.owns(event)) {
+    if (value.action !== "close") throw Error("Invalid camera window request.");
+    return cameraPip.close();
+  }
+  checkBarSender(event);
+  if (value.action === "open") return cameraPip.open();
+  if (value.action === "close") return cameraPip.close();
+  if (value.action === "through") return cameraPip.through(value.on);
+  throw Error("Invalid camera window request.");
+});
+ipcMain.on("cameraPipFrame", (event, value) => {
+  if (
+    !bar ||
+    bar.isDestroyed() ||
+    event.sender !== bar.webContents ||
+    event.senderFrame !== bar.webContents.mainFrame
+  )
+    return;
+  cameraPip.offer(value);
+});
+ipcMain.on("cameraPipAck", (event, value) =>
+  cameraPip.acknowledge(event, value),
+);
 ipcMain.handle("art", (event, next = {}) => {
   checkBarSender(event);
   const shape = next?.shape;
@@ -6339,6 +6515,21 @@ function pilotEnvironment(prepare) {
         ? require("./pilot/effect-observation").foregroundApplication(
             driver,
             process.pid,
+          )
+        : null,
+    foregroundIdentity: () =>
+      mac && (!callMode || callAssist)
+        ? require("./pilot/effect-observation").foregroundIdentity(
+            driver,
+            process.pid,
+          )
+        : null,
+    foregroundPage: (signal) =>
+      mac && ownerControls() && (callMode ? callAssist : visualInput())
+        ? require("./pilot/effect-observation").foregroundPage(
+            driver,
+            process.pid,
+            { signal },
           )
         : null,
     call: () => callMode,
@@ -8662,7 +8853,20 @@ ipcMain.on("command", (event, input, id) => {
   return submit(input);
 });
 async function submit(input, voiceMetrics, speaker) {
+  const trace = require("./interaction-trace");
+  return trace.run(
+    voiceMetrics?.interactionTrace ||
+      trace.create(voiceMetrics ? "voice" : "text"),
+    () => submitTurn(input, voiceMetrics, speaker),
+  );
+}
+async function submitTurn(input, voiceMetrics, speaker) {
   if (!input.trim()) return;
+  diagnose("interaction", {
+    stage: "main",
+    state: "started",
+    textLength: input.length,
+  });
   const who =
     speaker && typeof speaker === "object" ? speaker : speakerDirectory.owner();
   const guest = who.role !== "owner";
@@ -8678,6 +8882,7 @@ async function submit(input, voiceMetrics, speaker) {
   )
     return;
   if (!guest) {
+    effectRecovery?.cancel();
     // ASR has already filtered feedback; typed local commands need the same
     // output cancellation as model-backed commands (without disabling TTS).
     if (!filler(input)) {
@@ -9133,13 +9338,18 @@ function windowFor(file, options) {
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (e) => e.preventDefault());
   win.webContents.on("render-process-gone", (_, details) => {
-    if (win === bar) closeGame("renderer-failed");
+    if (win === bar) {
+      closeGame("renderer-failed");
+      cameraPip.close();
+    }
     diagnose("renderer-exit", details);
   });
   win.loadFile(path.join(__dirname, file + ".html"));
   return win;
 }
 function cleanup() {
+  effectRecovery?.cancel();
+  cameraPip.close();
   replyCaptionStream?.cancel();
   replyCaption?.close();
   closeGame("closed");
@@ -9653,6 +9863,7 @@ else
       }
     });
     const refreshDisplay = () => {
+      cameraPip.refit();
       closeGame("display-changed");
       clearLocationHint();
       if (bar.isDestroyed()) return;

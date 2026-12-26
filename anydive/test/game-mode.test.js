@@ -729,3 +729,51 @@ test("a failed game mouse release blocks further native batches instead of dropp
     code: "INPUT_RELEASE_UNCONFIRMED",
   });
 });
+test("loading a saved profile only stages one confirmation; applying replaces rules without input", (t) => {
+  const f = fixture(t);
+  f.mode.dialogue.bind("旧技能", { type: "key", key: "w" });
+  f.mode.proposeProfile(
+    { bindings: [{ name: "新技能", command: { type: "key", key: "q" } }] },
+    "我的游戏",
+  );
+  assert.equal(f.mode.dialogue.lookup("新技能"), undefined);
+  assert.equal(f.mode.snapshot().proposal !== null, true);
+  assert.deepEqual(f.effects, []);
+  const value = f.mode.takeProposal(f.mode.proposal.id);
+  f.mode.applyProfile(value);
+  assert.equal(f.mode.dialogue.lookup("旧技能"), undefined);
+  assert.equal(f.mode.dialogue.lookup("新技能").key, "q");
+  assert.equal(f.mode.session.rule, null);
+  assert.deepEqual(f.effects, []);
+  f.mode.startPlaying();
+  assert.throws(() => f.mode.proposeProfile({ bindings: [] }), /locked/);
+  assert.throws(() => f.mode.exportProfile(), /locked/);
+});
+test("multi-mapping continuous position still requires VLM consent and fresh gesture", (t) => {
+  const f = fixture(t, true);
+  const rule = {
+    action: "move",
+    trigger: "continuous",
+    mirror: true,
+    extras: [{ action: "key", trigger: "fist", key: "q" }],
+  };
+  assert.throws(() => f.mode.configure(rule), /Confirm/);
+  f.mode.configure({ ...rule, consent: true });
+  assert.equal(f.mode.needsGesture(), true);
+  f.frame();
+  f.frame();
+  f.frame();
+  assert.equal(f.mode.snapshot().canActivate, false);
+});
+test("held-key release failure poisons the shared input lease instead of admitting another owner", (t) => {
+  const f = fixture(t);
+  f.mode.acquireInput();
+  f.mode.session.heldKey = { key: "w", until: 500, trigger: "fist" };
+  f.mode.driver.keyButton = () => {
+    throw Error("release failed");
+  };
+  f.mode.pause("lost-hand");
+  assert.equal(f.mode.reason, "release-failed");
+  assert.equal(f.mode.input.snapshot().blocked, true);
+  f.mode.driver.keyButton = () => {}; // after-test cleanup can retry, but cannot unpoison the arbiter
+});

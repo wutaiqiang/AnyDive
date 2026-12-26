@@ -73,6 +73,8 @@ function command(text) {
   if (/^(?:帮助|怎么操作|支持哪些指令|help)$/u.test(s)) return { type: "help" };
   if (/^(?:点击|点一下|单击|左键点击|click)$/u.test(s))
     return { type: "click" };
+  if (/^(?:右键点击|点击右键|右击|right click)$/u.test(s))
+    return { type: "click", button: "right" };
   const key =
     /^(?:按(?:一下)?\s*|press\s+)([a-z0-9]+|空格键?|回车键?|上|下|左|右)(?:键|一下)?$/u.exec(
       s,

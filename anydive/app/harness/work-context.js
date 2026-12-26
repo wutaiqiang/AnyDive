@@ -41,11 +41,13 @@ class WorkRegistry {
       throw Error("This worker cannot hold desktop authority.");
     const id = ++this.serial;
     const started = this.bus.clock();
+    const origin = require("../interaction-trace").current();
     const report = (operation) => {
       void this.bus
         .publish(
           "work." + operation,
           {
+            ...origin,
             operation,
             workId: id,
             workKind: kind,

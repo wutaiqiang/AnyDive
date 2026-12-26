@@ -97,3 +97,29 @@ test("speaker directory peek does not create a guest cluster", () => {
     "guest-1",
   );
 });
+test("unknown or too-short voices never borrow the last guest identity or train profiles", () => {
+  const d = new SpeakerDirectory({ threshold: 0.5, translate });
+  d.adopt({ id: "profile-guest", name: "Alice", embedding: vec(0, 1) });
+  const original = JSON.stringify(d.guests);
+  for (const value of [
+    {
+      known: false,
+      owner: true,
+      reason: "short",
+      embedding: vec(0, 1),
+      seconds: 0.2,
+    },
+    { known: false, speakerId: "profile-guest", speakerName: "Alice" },
+    { known: true, owner: false, embedding: vec(1, 0), seconds: 0.2 },
+    undefined,
+  ]) {
+    const who = d.identify(value);
+    assert.equal(who.id, "guest");
+    assert.equal(who.known, false);
+    assert.notEqual(who.name, "Alice");
+  }
+  assert.equal(JSON.stringify(d.guests), original);
+  const owner = d.identify({ known: true, owner: true, score: 0.9 });
+  assert.equal(owner.id, "owner");
+  assert.equal(d.identify({ known: false, reason: "unenrolled" }).id, "owner"); // explicit existing compatibility, not a failed enrolled match
+});

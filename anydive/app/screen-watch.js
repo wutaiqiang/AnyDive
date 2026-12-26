@@ -1,4 +1,6 @@
 const { key, similarity } = require("./text-match");
+const { abortable } = require("./visual-lanes");
+const trace = require("./interaction-trace");
 
 function sleep(ms, signal) {
   return new Promise((resolve) => {
@@ -173,49 +175,72 @@ class ScreenWatch {
       }
     }
   }
-  async tick(signal) {
+  tick(signal) {
+    // A resident subscription must not inherit the command that enabled it.
+    return trace.run(trace.create("screen"), () => this.sample(signal));
+  }
+  async sample(signal) {
     const started = performance.now();
-    const image = await this.grab(signal);
-    if (!image || signal.aborted || this.suspended) return this.interval;
-    this.stats.scanCount++;
     const request = new AbortController();
+    // Own capture as well as analysis: pause/resume during a slow grab must
+    // not revive the pre-pause screenshot or publish a late callback.
+    this.request?.abort();
     this.request = request;
     const limited = AbortSignal.any([signal, request.signal]);
+    const current = () =>
+      !limited.aborted && this.request === request && !this.suspended;
     let firstPartial = false;
     let outcome;
     try {
-      outcome = await this.analyze(image, {
-        signal: limited,
-        history: this.history.slice(-this.historySize),
-        previous:
-          this.lastValue === null
-            ? null
-            : { key: this.lastKey, value: this.lastValue },
-        onPartial: (partial) => {
-          if (
-            !this.running ||
-            this.suspended ||
-            !partial ||
-            partial.value === undefined
-          )
-            return;
-          const partKey = partial.key ?? "";
-          if (partKey && this.lastKey && this.sameKey(partKey)) return;
-          if (!firstPartial) {
-            firstPartial = true;
-            this.stats.firstTokenMs = Math.round(performance.now() - started);
-          }
-          this.stats.partialCount++;
-          this.emitPartial(partial.value);
-        },
-      });
+      const image = await abortable(
+        Promise.resolve().then(() => {
+          limited.throwIfAborted();
+          return this.grab(limited);
+        }),
+        limited,
+      );
+      if (!image || !current()) return this.interval;
+      this.stats.scanCount++;
+      outcome = await abortable(
+        Promise.resolve().then(() => {
+          limited.throwIfAborted();
+          return this.analyze(image, {
+            signal: limited,
+            history: this.history.slice(-this.historySize),
+            previous:
+              this.lastValue === null
+                ? null
+                : { key: this.lastKey, value: this.lastValue },
+            onPartial: trace.bind((partial) => {
+              if (
+                !this.running ||
+                !current() ||
+                !partial ||
+                partial.value === undefined
+              )
+                return;
+              const partKey = partial.key ?? "";
+              if (partKey && this.lastKey && this.sameKey(partKey)) return;
+              if (!firstPartial) {
+                firstPartial = true;
+                this.stats.firstTokenMs = Math.round(
+                  performance.now() - started,
+                );
+              }
+              this.stats.partialCount++;
+              this.emitPartial(partial.value);
+            }),
+          });
+        }),
+        limited,
+      );
     } catch (error) {
       if (request.signal.aborted || signal.aborted) return this.interval;
       throw error;
     } finally {
       if (this.request === request) this.request = null;
     }
-    if (signal.aborted || this.suspended || !outcome) return this.interval;
+    if (limited.aborted || this.suspended || !outcome) return this.interval;
     const elapsed = Math.max(0, Math.round(performance.now() - started));
     this.stats.latencyMs = elapsed;
     this.stats.totalMs += elapsed;

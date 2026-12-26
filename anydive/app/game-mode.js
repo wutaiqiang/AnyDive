@@ -85,7 +85,7 @@ class GameMode {
         this.consent === true &&
         context?.epoch === this.epoch &&
         context?.route === this.routeKey() &&
-        this.session.rule?.trigger !== "continuous",
+        this.needsGesture(),
       onResult: (tracked, context) => {
         this.gesture = {
           gesture: tracked.stable ? tracked.gesture : "none",
@@ -133,6 +133,9 @@ class GameMode {
     const r = this.route();
     return r ? JSON.stringify([r.host, r.base, r.model]) : "";
   }
+  needsGesture(rule = this.session.rule) {
+    return !!rule && (rule.trigger !== "continuous" || !!rule.extras?.length);
+  }
   freshGesture() {
     return (
       !!this.gesture &&
@@ -160,7 +163,7 @@ class GameMode {
       reason: this.reason || this.session.reason || "",
       selected: !!this.region,
       point: this.session.point,
-      held: this.session.held,
+      held: this.session.held || !!this.session.heldKey,
       latencyMs: this.latencyMs,
       gesture: this.gesture?.gesture || "none",
       rule: this.session.rule,
@@ -185,7 +188,7 @@ class GameMode {
         this.session.released &&
         !this.session.pressed &&
         this.now() - this.session.lastAt <= MAX_AGE_MS &&
-        (this.session.rule?.trigger === "continuous" || this.freshGesture()),
+        (!this.needsGesture() || this.freshGesture()),
     };
   }
   endCurrent(context) {
@@ -279,7 +282,7 @@ class GameMode {
     this.inputLease = null;
     lease?.signal.removeEventListener("abort", this.inputAbort);
     this.inputAbort = null;
-    lease?.release({ clean: !this.session.held });
+    lease?.release({ clean: !this.session.held && !this.session.heldKey });
   }
   pause(reason = "paused") {
     this.invalidate();
@@ -383,9 +386,9 @@ class GameMode {
     if (this.closed || !this.region)
       throw Error("Select the target area first.");
     const rule = mapping(value);
-    if (rule.trigger !== "continuous" && value.consent !== true)
+    if (this.needsGesture(rule) && value.consent !== true)
       throw Error("Confirm camera-frame sharing for VLM gestures.");
-    if (rule.trigger !== "continuous" && !this.route())
+    if (this.needsGesture(rule) && !this.route())
       throw Error("Configure a vision model before using VLM gestures.");
     return rule;
   }
@@ -464,7 +467,7 @@ class GameMode {
       );
   }
   requireConsent() {
-    if (this.session.rule && this.session.rule.trigger !== "continuous") {
+    if (this.needsGesture()) {
       if (!this.consent)
         throw Error("Confirm camera-frame sharing for VLM gestures.");
       if (!this.route())
@@ -511,14 +514,17 @@ class GameMode {
     this.requireEditing();
     if (!this.region) throw Error("Select the target area first.");
     const checked = profile(value);
-    const bindings = this.dialogue.prepareBindings(checked.bindings);
+    const bindings =
+      value.replace === true
+        ? new Map(checked.bindings.map((b) => [b.name, b.command]))
+        : this.dialogue.prepareBindings(checked.bindings);
     // Validate every item and mapping permission before changing ANY rules.
     // Motion configure may throw on release; save bindings last and publish
     // only one complete snapshot, never half of the new profile.
     if (checked.mapping) {
       const rule = this.prepareMapping({
         ...checked.mapping,
-        mirror: this.session.rule?.mirror ?? true,
+        mirror: checked.mirror ?? this.session.rule?.mirror ?? true,
         consent: this.consent === true,
       });
       this.invalidate();
@@ -526,10 +532,41 @@ class GameMode {
       this.reason = "";
     } else {
       this.invalidate();
-      this.session.pause("rules-saved");
+      if (value.replace === true) this.session.close();
+      else this.session.pause("rules-saved");
       this.reason = "rules-saved";
     }
     this.dialogue.bindings = bindings;
+    this.publish();
+  }
+  exportProfile() {
+    this.requireEditing();
+    if (this.proposal || this.planning || this.conversation)
+      throw Error("Confirm or cancel the pending rules first.");
+    return profile({
+      bindings: [...this.dialogue.bindings].map(([name, command]) => ({
+        name,
+        command,
+      })),
+      ...(this.session.rule
+        ? { mapping: this.session.rule, mirror: this.session.rule.mirror }
+        : {}),
+    });
+  }
+  proposeProfile(value, label = "自定义映射") {
+    this.requireEditing();
+    if (!this.region) throw Error("Select the target area first.");
+    const checked = profile(value);
+    this.pause("profile-loaded");
+    const summary = `${label}：请先核对当前游戏的实际键位。确认将替换本次规则，不会启用输入；仍须预览和启用。`;
+    this.conversation = summary;
+    this.proposal = {
+      id: ++this.serial,
+      epoch: this.epoch,
+      route: this.routeKey(),
+      until: this.now() + 60000,
+      value: { kind: "profile", summary, ...checked, replace: true },
+    };
     this.publish();
   }
   // Text and admitted owner finals use the same exclusive lease as motion.
@@ -542,6 +579,9 @@ class GameMode {
       !value ||
       !["move", "swipe", "click", "key"].includes(value.type) ||
       (value.type === "key" && !keys.has(value.key)) ||
+      (value.type === "click" &&
+        value.button != null &&
+        !["left", "right"].includes(value.button)) ||
       (["move", "swipe"].includes(value.type) &&
         (![value.dx, value.dy].every(Number.isFinite) ||
           Math.abs(value.dx) + Math.abs(value.dy) > 500))
@@ -597,7 +637,11 @@ class GameMode {
           throw Error(
             "Move the pointer inside the selected area before clicking.",
           );
-        this.effect({ type: "click", point: start });
+        this.effect({
+          type: "click",
+          point: start,
+          ...(value.button ? { button: value.button } : {}),
+        });
       } else {
         const from = inside(start)
           ? start
@@ -669,7 +713,7 @@ class GameMode {
       this.now() - s.lastAt > MAX_AGE_MS
     )
       throw Error("Preview one open hand before enabling input.");
-    if (s.rule.trigger !== "continuous" && !this.freshGesture())
+    if (this.needsGesture() && !this.freshGesture())
       throw Error("Wait for a fresh VLM gesture result.");
     const lease = this.acquireInput();
     // Explicit enabling also locks the reviewed rules. Keep current preview
@@ -723,6 +767,7 @@ class GameMode {
     // target on release, and never release buttons not held by this session.
     if (event.type === "up")
       return this.driver.mouseButton(this.cursor(), false);
+    if (event.type === "keyUp") return this.driver.keyButton(event.key, false);
     if (!this.inputLease) throw Error("No game input lease.");
     this.inputLease.check();
     const blocked = this.guard();
@@ -735,8 +780,10 @@ class GameMode {
       this.movedAt = this.now();
     } else if (event.type === "down")
       this.driver.mouseButton(event.point, true);
-    else if (event.type === "click") this.driver.click(event.point, "left", 1);
+    else if (event.type === "click")
+      this.driver.click(event.point, event.button || "left", 1);
     else if (event.type === "key") this.driver.press(event.key);
+    else if (event.type === "keyDown") this.driver.keyButton(event.key, true);
   }
   tick() {
     if (this.closed) return;
@@ -763,7 +810,7 @@ class GameMode {
       if (this.session.phase === "active") {
         const blocked = this.guard();
         if (blocked) return this.pause(blocked);
-        if (this.session.rule.trigger !== "continuous" && !this.freshGesture())
+        if (this.needsGesture() && !this.freshGesture())
           return this.pause("gesture-stale");
       }
       if (this.arming && this.now() >= this.arming.until)
@@ -821,10 +868,18 @@ class GameMode {
     )
       return false;
     this.nativePending = { ...ticket, image };
+    this.nativePending.trace = require("./interaction-trace").create("camera");
     this.worker.postMessage({ id, image, pid: this.driver.active() });
     return true;
   }
   receive(message) {
+    const job = this.nativePending;
+    return require("./interaction-trace").run(
+      job && job.id === message?.id ? job.trace || {} : {},
+      () => this.receiveFrame(message),
+    );
+  }
+  receiveFrame(message) {
     if (this.closed) return;
     if (message.type === "unavailable")
       return this.fail("tracking-unavailable");
@@ -873,7 +928,7 @@ class GameMode {
       } else if (
         this.session.phase !== "calibrating" &&
         this.consent === true &&
-        this.session.rule.trigger !== "continuous"
+        this.needsGesture()
       ) {
         const route = this.route();
         if (route)

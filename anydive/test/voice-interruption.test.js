@@ -445,6 +445,7 @@ function desktop(
       newReply: () => { streamToken = {}; },
       readReply: (text) => readReply(text),
       speaking: () => speechTurn.speaking,
+      pipSetup(factory) { cameraPip.createWindow=factory; cameraPip.workArea=()=>({x:-1000,y:0,width:1000,height:800}); return cameraPip; },
       callbacks: () => dictation?.cb,
       dictation: () => dictation,
       state: () => ({ busy, voice, epoch, live: !!live, speakReplies: config.speakReplies }),
@@ -455,7 +456,7 @@ function desktop(
       setOthers(value) { allowOthers = value; },
       semanticActive: () => screenSemanticReader().active(),
       setRealtime(value) { config.deepseekRealtime = value; },
-      close() { pageTranslation.cancel(); webWarmWork?.cancel(); clearTimeout(webWarmTimer); dictation?.close(); sceneWatch.stop(); screenSemantic?.stop(); clearIdleTaskTimer(); },
+      close() { cameraPip.close(); effectRecovery?.cancel(); pageTranslation.cancel(); webWarmWork?.cancel(); clearTimeout(webWarmTimer); dictation?.close(); sceneWatch.stop(); screenSemantic?.stop(); clearIdleTaskTimer(); },
     };
   `,
     context,
@@ -2606,4 +2607,73 @@ test("main-process foreground evidence never falls back to the app remembered be
   assert.equal(f.harness.foregroundLabels(200).evidence, "Mail");
   f.harness.callDrawingState(true, false);
   assert.equal(f.harness.foregroundLabels(200).evidence, null);
+});
+test("standalone camera PiP IPC is sender-bound, survives assist changes, closes with camera without hanging up", async (t) => {
+  const f = desktop(t);
+  await f.harness.changeCall({ active: true, camera: true, assist: false });
+  let win;
+  const pip = f.harness.pipSetup((bounds) => {
+    win = new EventEmitter();
+    win.webContents = new EventEmitter();
+    win.webContents.mainFrame = {};
+    win.frames = [];
+    win.webContents.send = (...args) => win.frames.push(args);
+    Object.assign(win, {
+      isDestroyed: () => !!win.destroyed,
+      setFocusable() {},
+      setContentProtection() {},
+      setIgnoreMouseEvents() {},
+      showInactive() {},
+      getBounds: () => bounds,
+      destroy() {
+        this.destroyed = true;
+        this.emit("closed");
+      },
+    });
+    return win;
+  });
+  const handle = f.handlers.get("cameraPip"),
+    main = f.harness.sender();
+  assert.throws(() => handle({ ...main, senderFrame: {} }, { action: "open" }));
+  const opened = handle(main, { action: "open" });
+  win.webContents.emit("did-finish-load");
+  const packet = {
+    epoch: opened.epoch,
+    sequence: 1,
+    image: "data:image/jpeg;base64,AAAA",
+  };
+  f.ipcMain.emit("cameraPipFrame", { ...main, senderFrame: {} }, packet);
+  assert.equal(win.frames.length, 0);
+  f.ipcMain.emit("cameraPipFrame", main, packet);
+  assert.equal(win.frames.length, 1);
+  f.ipcMain.emit(
+    "cameraPipAck",
+    { sender: win.webContents, senderFrame: {} },
+    packet,
+  );
+  assert(pip.inflight);
+  f.ipcMain.emit(
+    "cameraPipAck",
+    { sender: win.webContents, senderFrame: win.webContents.mainFrame },
+    packet,
+  );
+  assert.equal(pip.inflight, null);
+  await f.harness.changeCall({ assist: true });
+  assert.equal(pip.snapshot().open, true);
+  assert.throws(() =>
+    handle(
+      { sender: win.webContents, senderFrame: win.webContents.mainFrame },
+      { action: "open" },
+    ),
+  );
+  handle(
+    { sender: win.webContents, senderFrame: win.webContents.mainFrame },
+    { action: "close" },
+  );
+  assert.equal(f.harness.callSnapshot().active, true);
+  assert.equal(f.harness.callSnapshot().camera, true);
+  handle(main, { action: "open" });
+  await f.harness.changeCall({ camera: false });
+  assert.equal(pip.snapshot().open, false);
+  assert.equal(f.harness.callSnapshot().active, true);
 });

@@ -86,6 +86,7 @@ async function executeOwned(steps, ctx, signal, receipt) {
     if (effectId == null) {
       effectId = effects.ledger.prepare(step, {
         ...effects.context,
+        beforeForeground: ctx.foregroundIdentity?.(),
         frame: receipt.frame,
       });
       (receipt.effectIds ??= []).push(effectId);

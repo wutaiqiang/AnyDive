@@ -849,3 +849,30 @@ test("Harness work and effect diagnostics retain causal IDs without text, app ti
   assert(!JSON.stringify(row).includes("secret"));
   assert(!JSON.stringify(row).includes("abc"));
 });
+
+test("main-process monotonic timestamps survive export and cannot be injected by payload", (t) => {
+  const d = fixture(t);
+  d.record("interaction", {
+    interactionId: 8,
+    interactionSource: "text",
+    state: "started",
+    monotonicMs: 999999999999,
+  });
+  d.record("voice-playback", {
+    interactionId: 8,
+    state: "playing",
+    relatedInteractionIds: [9, "PRIVATE"],
+  });
+  const report = JSON.parse(gunzipSync(sanitizeBundle(d.bundle())));
+  assert(
+    report.records.every(
+      (r) =>
+        Number.isSafeInteger(r.monotonicMs) &&
+        r.monotonicMs >= 0 &&
+        r.monotonicMs < 999999999999,
+    ),
+  );
+  assert(report.records[1].monotonicMs >= report.records[0].monotonicMs);
+  assert.deepEqual(report.records[1].relatedInteractionIds, [9]);
+  assert.doesNotMatch(JSON.stringify(report), /PRIVATE/);
+});

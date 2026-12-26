@@ -1,11 +1,13 @@
 const observation = require("./runtime-diagnostics");
 let speechSequence = 0;
 function speechTrace(streamed) {
+  const origin = require("./interaction-trace").current();
   const id = observation.enabled() ? ++speechSequence : undefined;
   const started = performance.now();
   const report = (audioPhase, state, values = {}) => {
     if (id === undefined) return;
     observation.record("narration", {
+      ...origin,
       speechId: id,
       stage: "narration",
       audioPhase,

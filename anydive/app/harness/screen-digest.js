@@ -4,6 +4,7 @@
 // trip; the hash keeps every cached value verifiably fresh.
 const { createHash } = require("node:crypto");
 const { abortable } = require("../visual-lanes");
+const trace = require("../interaction-trace");
 
 function defaultHash(image) {
   return createHash("sha256").update(String(image)).digest("hex").slice(0, 24);
@@ -90,10 +91,17 @@ class ScreenDigest {
       [entry.controller.signal, options.signal].filter(Boolean),
     ));
     const pending = abortable(
-      Promise.resolve().then(() => {
-        signal.throwIfAborted();
-        return analyze(image, description, { ...options, signal });
-      }),
+      Promise.resolve().then(
+        trace.bind(
+          () => {
+            signal.throwIfAborted();
+            return analyze(image, description, { ...options, signal });
+          },
+          trace.current().interactionSource === "screen"
+            ? trace.current()
+            : trace.create("screen"),
+        ),
+      ),
       signal,
     )
       .then((result) => {

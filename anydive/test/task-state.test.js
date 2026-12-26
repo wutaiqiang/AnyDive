@@ -31,7 +31,7 @@ test("goals parse into structured intents with explicit quantity", () => {
   );
 });
 
-test("an app launch needs foreground evidence; other legacy simple actions keep their receipt policy", () => {
+test("app and URL launches need foreground evidence; other legacy actions retain receipt policy", () => {
   const open = state("打开 Calculator");
   assert.equal(open.after(parse("open Calculator"), { completed: 1 }), null);
   assert.equal(open.needsForegroundVerification(), true);
@@ -51,12 +51,18 @@ test("an app launch needs foreground evidence; other legacy simple actions keep 
   });
 
   const site = state("打开小红书网页版");
-  assert.deepEqual(
-    site.after(parse("open_url https://www.xiaohongshu.com"), {
-      completed: 1,
-    }),
-    { achieved: { kind: "open", target: "小红书" } },
+  assert.equal(
+    site.after(parse("open_url https://www.xiaohshu.com"), { completed: 1 }),
+    null,
   );
+  assert.equal(site.needsForegroundVerification(), true);
+  site.verifyPage({ url: "https://www.xiaohongshu.com" });
+  assert.equal(site.completion(), null, "a different address is not evidence");
+  site.after(parse("open_url https://www.xiaohongshu.com"), { completed: 1 });
+  site.verifyPage({ url: "https://www.xiaohongshu.com/" });
+  assert.deepEqual(site.completion(), {
+    achieved: { kind: "open", target: "小红书" },
+  });
 });
 
 test("a failed receipt never completes a goal", () => {
@@ -297,4 +303,36 @@ test("installed display names can verify their actual bundle without substring g
   );
   assert.equal(appMatch("My Custom App", "Native Desktop"), true);
   assert.equal(appMatch("My Custom App", "Native Desktop Helper"), false);
+});
+
+test("URL dispatch cannot complete or repeat until its foreground address is observed", () => {
+  const task = state("打开 https://example.com/page?id=2#comments");
+  assert.equal(
+    task.after(parse("open_url https://example.com/page?id=2#comments"), {
+      completed: 1,
+    }),
+    null,
+  );
+  assert.equal(task.needsForegroundVerification(), true);
+  assert.equal(
+    task.before(parse("open_url https://example.com/page?id=2#comments")).pause,
+    true,
+  );
+  for (const url of [
+    "https://example.com/page?id=3#comments",
+    "https://example.com/page?id=2",
+    "https://example.com/other",
+  ])
+    assert.equal(task.observe({ page: { url } }), null);
+  assert.deepEqual(
+    task.observe({ page: { url: "https://example.com/page?id=2#comments" } }),
+    {
+      achieved: {
+        kind: "open",
+        target: "https://example.com/page?id=2#comments",
+      },
+    },
+  );
+  assert.equal(task.observe({ page: null }), null);
+  assert.equal(task.needsForegroundVerification(), true);
 });

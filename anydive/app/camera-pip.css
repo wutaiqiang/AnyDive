@@ -1,0 +1,58 @@
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #111820;
+  color: #edf3fa;
+  font: 12px system-ui;
+  border-radius: 12px;
+}
+body {
+  display: flex;
+  flex-direction: column;
+}
+header {
+  display: flex;
+  flex: 0 0 30px;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0 10px;
+  -webkit-app-region: drag;
+}
+button {
+  -webkit-app-region: no-drag;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: 20px system-ui;
+  cursor: pointer;
+}
+main {
+  flex: 1;
+  position: relative;
+  min-height: 0;
+}
+img,
+svg {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  transform: scaleX(-1);
+}
+svg {
+  position: absolute;
+  inset: 0;
+  background: #111820;
+}
+small {
+  position: absolute;
+  bottom: 6px;
+  left: 6px;
+  padding: 3px 5px;
+  background: #111c;
+}
+[hidden] {
+  display: none !important;
+}

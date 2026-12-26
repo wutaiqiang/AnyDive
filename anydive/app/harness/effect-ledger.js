@@ -47,7 +47,10 @@ class EffectLedger {
     this.rows = new Map();
     this.serial = 0;
   }
-  prepare(step, { token, app = "", display = "", frame = 0 } = {}) {
+  prepare(
+    step,
+    { token, app = "", display = "", frame = 0, beforeForeground } = {},
+  ) {
     if (!token || token.scope !== "desktop")
       throw Error("Missing desktop effect ownership.");
     const appTarget = ["open", "switch"].includes(step.action);
@@ -89,6 +92,7 @@ class EffectLedger {
         );
     }
     const row = {
+      ...require("../interaction-trace").current(),
       id: ++this.serial,
       ...token,
       frame,
@@ -101,10 +105,22 @@ class EffectLedger {
           target: String(step.text || "").slice(0, 120),
         },
       }),
+      ...(step.action === "open_url" && {
+        expectation: {
+          kind: "page-address",
+          target: require("../browser-tabs").normalizeUrl(step.text, {
+            preserveFragment: true,
+          }),
+        },
+      }),
       fingerprint,
       risky: !!risky(step),
       state: "prepared",
       at: this.clock(),
+      ...(["open", "switch"].includes(step.action) &&
+      validIdentity(beforeForeground)
+        ? { restore: { kind: "foreground", before: { ...beforeForeground } } }
+        : {}),
     };
     this.rows.set(row.id, row);
     this.publish?.("effect.prepared", this.view(row));
@@ -153,8 +169,57 @@ class EffectLedger {
     return this.view(row);
   }
   view(row) {
-    const { fingerprint, risky, ...value } = row;
+    const { fingerprint, risky, restore, ...value } = row;
     return structuredClone(value);
+  }
+  recordForeground(id, identity) {
+    const row = this.rows.get(id);
+    if (
+      row?.state === "verified" &&
+      row.restore &&
+      validIdentity(identity) &&
+      identity.pid !== row.restore.before.pid
+    )
+      row.restore.after = { ...identity };
+  }
+  recovery(id) {
+    const row = this.rows.get(id);
+    return row?.state === "verified" && row.restore?.after
+      ? structuredClone(row.restore)
+      : null;
+  }
+  recoverable() {
+    return [...this.rows.values()]
+      .filter((r) => r.state === "verified" && r.restore?.after)
+      .map((r) => ({
+        id: r.id,
+        from: r.restore.before.name,
+        to: r.restore.after.name,
+      }));
+  }
+  compensated(id, evidence) {
+    const row = this.rows.get(id),
+      now = this.clock();
+    if (
+      row?.state !== "verified" ||
+      !row.restore?.after ||
+      evidence?.effectId !== id ||
+      evidence?.type !== "observation" ||
+      !String(evidence.detail || "").trim() ||
+      !Number.isFinite(evidence.at) ||
+      evidence.at < (row.updatedAt ?? row.at) ||
+      evidence.at > now
+    )
+      return false;
+    row.state = "compensated";
+    row.updatedAt = now;
+    row.evidence = {
+      type: "observation",
+      detail: String(evidence.detail).slice(0, 240),
+      at: evidence.at,
+    };
+    this.publish?.("effect.compensated", this.view(row));
+    return true;
   }
   get(id) {
     const row = this.rows.get(id);
@@ -195,6 +260,18 @@ class EffectLedger {
   reset() {
     this.rows.clear();
   }
+}
+function validIdentity(value) {
+  return (
+    Number.isInteger(value?.pid) &&
+    value.pid > 0 &&
+    typeof value.bundle === "string" &&
+    value.bundle.length > 0 &&
+    value.bundle.length <= 4096 &&
+    typeof value.name === "string" &&
+    value.name.length > 0 &&
+    value.name.length <= 120
+  );
 }
 
 module.exports = { EffectLedger, UncertainEffect };

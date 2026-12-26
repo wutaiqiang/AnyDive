@@ -80,6 +80,16 @@ class SpeakerDirectory {
   peek(verdict) {
     if ((verdict?.known && verdict.owner) || verdict?.reason === "unenrolled")
       return this.owner();
+    const unidentified = () => ({
+      id: "guest",
+      name: this.translate("Unidentified speaker"),
+      role: "guest",
+      known: false,
+      score: verdict?.score ?? 0,
+    });
+    // A failed/short evaluation is neither an owner nor a remembered guest.
+    // Do not train clusters or inherit a preceding person's nickname from it.
+    if (verdict?.known !== true) return unidentified();
     if (verdict.speakerId) {
       const existing = this.guests.find(
         (guest) => guest.id === String(verdict.speakerId),
@@ -103,13 +113,7 @@ class SpeakerDirectory {
         known: true,
         score: verdict.score ?? 0,
       };
-    return {
-      id: "guest",
-      name: this.translate("Guest"),
-      role: "guest",
-      known: true,
-      score: verdict.score ?? 0,
-    };
+    return unidentified();
   }
   identify(verdict) {
     const speaker = this.peek(verdict);
@@ -137,7 +141,11 @@ class SpeakerDirectory {
       }
       return speaker;
     }
-    if (verdict?.embedding?.length) {
+    if (
+      verdict?.known === true &&
+      verdict.owner === false &&
+      verdict?.embedding?.length
+    ) {
       const best = this.bestMatch(verdict.embedding);
       const seconds = Number.isFinite(verdict.seconds)
         ? verdict.seconds
@@ -148,17 +156,6 @@ class SpeakerDirectory {
         this.active = best.guest.id;
         this.lastAt = this.clock();
         best.guest.lastAt = this.lastAt;
-        return {
-          id: best.guest.id,
-          name: best.guest.name,
-          role: "guest",
-          known: true,
-          score: verdict.score ?? 0,
-        };
-      }
-      if (!canCreate && best) {
-        this.active = best.guest.id;
-        this.lastAt = this.clock();
         return {
           id: best.guest.id,
           name: best.guest.name,

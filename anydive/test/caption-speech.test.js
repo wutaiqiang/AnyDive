@@ -123,3 +123,59 @@ test("a revised key replaces the queued line instead of repeating it", async () 
   await tick(20);
   assert.deepEqual(said, ["first", "final line"]);
 });
+
+test("caption TTL is checked again after an owner reply, not just before waiting", async () => {
+  let now = 0,
+    busy = true,
+    waiting;
+  const said = [];
+  const queue = new CaptionSpeechQueue({
+    clock: () => now,
+    busy: () => busy,
+    maxAgeMs: 100,
+    sleep: () =>
+      new Promise((r) => {
+        waiting = r;
+      }),
+    say: async (text) => said.push(text),
+  });
+  queue.push("outdated subtitle");
+  now = 101;
+  busy = false;
+  waiting();
+  await tick();
+  assert.deepEqual(said, []);
+  assert.equal(queue.snapshot().dropped, 1);
+  queue.push("current subtitle");
+  await tick();
+  assert.deepEqual(said, ["current subtitle"]);
+});
+
+test("merged subtitle narration retains every origin rather than the queue-draining input", async () => {
+  const trace = require("../app/interaction-trace");
+  const a = trace.create("system"),
+    b = trace.create("screen"),
+    later = trace.create("voice");
+  let busy = true,
+    resume;
+  const seen = [];
+  const queue = new CaptionSpeechQueue({
+    busy: () => busy,
+    sleep: () =>
+      new Promise((r) => {
+        resume = r;
+      }),
+    say: async (text) => seen.push({ text, origin: trace.current() }),
+  });
+  trace.run(a, () => queue.push("first line"));
+  trace.run(b, () => queue.push("second line"));
+  busy = false;
+  trace.run(later, () => resume());
+  await tick();
+  assert.deepEqual(seen, [
+    {
+      text: "first line second line",
+      origin: { ...a, relatedInteractionIds: [b.interactionId] },
+    },
+  ]);
+});

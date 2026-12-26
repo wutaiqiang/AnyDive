@@ -96,6 +96,7 @@ function requestSummary(url, body, profile) {
 function beginRequest(url, body, profile, started, headers) {
   if (!observation.enabled()) return null;
   const base = {
+    ...require("./interaction-trace").current(),
     traceId: ++requestSequence,
     stage: "model",
     ...requestSummary(url, body, profile),

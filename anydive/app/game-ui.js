@@ -60,17 +60,18 @@
     $("gameButton").setAttribute("aria-pressed", String(state.phase !== "off"));
   }
   function renderForm() {
-    const key = $("gameAction").value === "key";
+    const key = ["key", "hold"].includes($("gameAction").value);
     const edge = key || $("gameAction").value === "click";
     $("gameTrigger").options[0].disabled = edge;
     if (edge && $("gameTrigger").value === "continuous")
       $("gameTrigger").value = "ok";
     video.style.transform = $("gameMirror").checked ? "scaleX(-1)" : "none";
-    $("gameConsentRow").hidden = $("gameTrigger").value === "continuous";
+    $("gameConsentRow").hidden = false;
     $("gameHint").textContent = tr(
-      $("gameTrigger").value === "continuous"
+      $("gameTrigger").value === "continuous" &&
+        !(state.rule?.extras?.length && !dirty)
         ? "Local position tracking; no camera frames sent to a model. In drag mode, enabling holds the left button while your hand moves."
-        : "Position follows locally. Discrete gestures use your configured VLM and may respond more slowly. No continuous key holding in this version.",
+        : "位置本地跟踪；离散手势通过 VLM，可能较慢。按住键最长 500 ms，松手、失焦或跟踪过期立即释放。",
     );
   }
   function formChanged() {
@@ -94,7 +95,18 @@
     const locked = state.playing === true;
     for (const id of ["gameSelect", "gameAction", "gameTrigger", "gameMirror"])
       $(id).disabled = locked;
-    $("gameKey").disabled = locked || $("gameAction").value !== "key";
+    $("gameKey").disabled =
+      locked || !["key", "hold"].includes($("gameAction").value);
+    $("gameHoldMs").disabled = locked || $("gameAction").value !== "hold";
+    for (const id of [
+      "gameProfileLoad",
+      "gameProfileSave",
+      "gameProfileDelete",
+      "gameMappingReview",
+      "gameProfileName",
+      "gameMappingSet",
+    ])
+      $(id).disabled = locked;
     // Locking rules must never lock the owner into sharing camera frames.
     $("gameConsent").disabled = locked && !$("gameConsent").checked;
     $("gameEndConsent").disabled = locked && !$("gameEndConsent").checked;
@@ -122,7 +134,8 @@
       state.phase === "loading" ||
       (locked &&
         (!state.rule ||
-          (state.rule.trigger !== "continuous" && !state.consent)));
+          ((state.rule.trigger !== "continuous" || state.rule.extras?.length) &&
+            !state.consent)));
     $("gamePause").disabled = ![
       "active",
       "arming",
@@ -192,6 +205,18 @@
       value?.sessionId !== state.sessionId ||
       (state.selected && !value?.selected);
     state = value || { phase: "off" };
+    if (value?.profiles) {
+      const selected = $("gameProfile").value;
+      $("gameProfile").replaceChildren();
+      for (const p of value.profiles) {
+        const option = document.createElement("option");
+        option.value = p.id;
+        option.textContent = p.name;
+        $("gameProfile").append(option);
+      }
+      if (value.profiles.some((p) => p.id === selected))
+        $("gameProfile").value = selected;
+    }
     if (resetTarget) {
       dirty = true;
       $("gameConsent").checked = false;
@@ -216,6 +241,7 @@
       $("gameAction").value = value.rule.action;
       $("gameTrigger").value = value.rule.trigger;
       if (value.rule.key) $("gameKey").value = value.rule.key;
+      if (value.rule.durationMs) $("gameHoldMs").value = value.rule.durationMs;
       $("gameMirror").checked = value.rule.mirror;
       $("gameConsent").checked = value.consent === true;
       renderForm();
@@ -246,6 +272,8 @@
     controls();
     refresh();
     resizeBar();
+    if (resetTarget && state.phase !== "off" && !value?.profiles)
+      void invoke("profiles");
     return true;
   }
   function sample(ticket) {
@@ -280,17 +308,21 @@
     try {
       await camera();
       if (!stream || state.phase === "off") return;
-      const value = state.playing
-        ? await invoke("preview")
-        : await invoke("configure", {
-            mapping: {
-              action: $("gameAction").value,
-              trigger: $("gameTrigger").value,
-              key: $("gameKey").value,
-              mirror: $("gameMirror").checked,
-              consent: $("gameConsent").checked,
-            },
-          });
+      const value =
+        state.playing || (!dirty && state.rule)
+          ? await invoke("preview")
+          : await invoke("configure", {
+              mapping: {
+                action: $("gameAction").value,
+                trigger: $("gameTrigger").value,
+                key: $("gameKey").value,
+                mirror: $("gameMirror").checked,
+                consent: $("gameConsent").checked,
+                ...($("gameAction").value === "hold"
+                  ? { durationMs: Number($("gameHoldMs").value) }
+                  : {}),
+              },
+            });
       if (value) {
         dirty = false;
         controls();
@@ -308,11 +340,16 @@
   $("gameConfirm").onclick = () =>
     invoke("confirm", { id: state.proposal?.id });
   $("gameReject").onclick = () => invoke("pause");
-  for (const id of ["gameAction", "gameTrigger", "gameKey", "gameMirror"])
+  for (const id of [
+    "gameAction",
+    "gameTrigger",
+    "gameKey",
+    "gameMirror",
+    "gameHoldMs",
+  ])
     $(id).onchange = formChanged;
   $("gameConsent").onchange = () => {
     if (!$("gameConsent").checked) {
-      if (!state.playing) dirty = true;
       void invoke("revokeConsent");
       controls();
     } else {
@@ -324,6 +361,23 @@
     void invoke(
       $("gameEndConsent").checked ? "allowEndWatch" : "revokeEndWatch",
     );
+  $("gameProfileLoad").onclick = () =>
+    invoke("loadProfile", { id: $("gameProfile").value });
+  $("gameProfileDelete").onclick = () =>
+    invoke("deleteProfile", { id: $("gameProfile").value });
+  $("gameProfileSave").onclick = () =>
+    invoke("saveProfile", { name: $("gameProfileName").value });
+  $("gameMappingReview").onclick = () => {
+    try {
+      const text = $("gameMappingSet").value;
+      if (text.length > 12000) throw Error("Mapping is too large.");
+      void invoke("proposeProfile", {
+        profile: { bindings: [], mapping: JSON.parse(text) },
+      });
+    } catch (error) {
+      fail(error);
+    }
+  };
   window.addEventListener("beforeunload", stopCamera);
   globalThis.GameUI = { apply, sample, refresh };
   formChanged();

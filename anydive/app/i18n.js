@@ -470,6 +470,8 @@ const simplifiedChinese = {
   "Paused · No repeated input was sent.": "已暂停，没有重复操作。",
   "Paused · Check the earlier input result before continuing. No repeated input was sent.":
     "已暂停，请先核对上次操作的结果；没有重复执行。",
+  "Paused · The requested page address is not confirmed in the foreground browser. No repeated URL was opened.":
+    "已暂停：尚未核实前台网页地址，没有重复打开。",
   "Paused · The requested app is not confirmed in the foreground. No repeated launch was sent.":
     "已暂停，尚未确认目标应用在前台；没有重复启动。",
   Pin: "固定",
@@ -497,6 +499,12 @@ const simplifiedChinese = {
   "Location failed. No box was drawn.":
     "这次定位失败，未画框。请检查模型或画面权限后重试。",
   Collapse: "收起",
+  "Floating camera": "悬浮摄像头",
+  "Unidentified speaker": "身份未确认",
+  "Bounded key hold": "限时按住按键",
+  "Return camera to panel": "摄像头返回面板",
+  "Camera click-through": "摄像头鼠标穿透",
+  "Move camera window": "移动摄像头窗口",
   "Collapse to orb · Call and camera stay on":
     "收起为悬浮球（通话和相机继续工作，点击球展开）",
   "Drawing visibility after completion": "画完后的保留时间",

@@ -49,6 +49,15 @@
         <button type="button" id="caseRecordReveal" hidden>
           打开视频文件夹
         </button>
+        <details id="caseRecovery" hidden>
+          <summary>发现中断的录屏 · 恢复数据</summary>
+          <p>另存副本，保留原件。封装可能不完整，恢复后请先检查播放。</p>
+          <div id="caseRecoveryList"></div>
+          <span id="caseRecoveryState" role="status"></span>
+          <button type="button" id="caseRecoveryReveal" hidden>
+            打开恢复文件
+          </button>
+        </details>
       </section>
       <form id="command">
         <img
@@ -218,6 +227,15 @@
         <button type="button" id="runTask" hidden>Run</button>
       </form>
       <div id="traceLive" hidden></div>
+      <details id="effectRecoveryPanel" hidden>
+        <summary>误操作恢复 · 仅列出可核验的操作</summary>
+        <p>
+          只恢复对应操作之前的应用焦点；不盲目
+          Undo，不声称可撤回消息、付款或删除。
+        </p>
+        <div id="effectRecoveryList"></div>
+        <span id="effectRecoveryStatus" role="status"></span>
+      </details>
       <section id="gamePanel" hidden>
         <h3>Air control · Agree on a mapping first</h3>
         <p id="gameStage"></p>
@@ -245,6 +263,30 @@
           <button type="button" id="gameReject">Cancel proposal</button>
         </div>
         <p id="gameBindings"></p>
+        <details>
+          <summary>游戏映射档案 · 多手势 / 常用游戏</summary>
+          <p>
+            参考键位不等于游戏当前键位；载入只生成待确认清单，不授权摄像头、不启用输入。王者荣耀需你已打开并配置模拟器键位。不是自动对战。
+          </p>
+          <select id="gameProfile" aria-label="游戏映射档案"></select>
+          <button type="button" id="gameProfileLoad">载入并核对</button>
+          <button type="button" id="gameProfileDelete">删除保存的档案</button>
+          <input
+            id="gameProfileName"
+            maxlength="40"
+            placeholder="保存名称，例如我的切水果"
+          />
+          <button type="button" id="gameProfileSave">保存已确认规则</button>
+          <label for="gameMappingSet"
+            >高级：完整手势映射 JSON（最多 5 个不同手势）</label
+          >
+          <textarea
+            id="gameMappingSet"
+            rows="3"
+            placeholder='{"action":"move","trigger":"continuous","extras":[{"action":"click","trigger":"ok","button":"right"},{"action":"key","trigger":"fist","key":"q"}]}'
+          ></textarea>
+          <button type="button" id="gameMappingReview">生成待确认映射</button>
+        </details>
         <p>
           Text and owner voice commands remain available: pause, press space,
           move right 100, swipe left. A command pauses hand control; resume goes
@@ -263,7 +305,17 @@
           <option value="drag">Hold left button and slide</option>
           <option value="click">Single left click</option>
           <option value="key">Single key press</option>
+          <option value="hold">Bounded key hold</option>
         </select>
+        <label for="gameHoldMs">最长按住时间（50–500 ms；松手立即释放）</label>
+        <input
+          id="gameHoldMs"
+          type="number"
+          min="50"
+          max="500"
+          step="50"
+          value="250"
+        />
         <label for="gameTrigger"
           >Which hand gesture triggers the operation?</label
         >
@@ -420,6 +472,23 @@
           <button type="button" id="callRenameCancel">Cancel</button>
         </form>
         <div id="callControls">
+          <button
+            type="button"
+            id="callPip"
+            aria-pressed="false"
+            title="Floating camera"
+          >
+            Floating camera
+          </button>
+          <button
+            type="button"
+            id="callPipThrough"
+            hidden
+            aria-pressed="false"
+            title="Camera click-through"
+          >
+            Camera click-through
+          </button>
           <button
             type="button"
             id="callCamera"

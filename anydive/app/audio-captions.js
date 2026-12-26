@@ -6,6 +6,8 @@
 const { NativeDictation } = require("./native-dictation");
 const { key, similarity } = require("./text-match");
 const { BUDGETS } = require("./harness/budget");
+const trace = require("./interaction-trace");
+const { abortable } = require("./visual-lanes");
 
 // Media transcripts older than this are no longer useful for echo detection:
 // a user command spoken a few seconds later must not be mistaken for a line
@@ -232,7 +234,7 @@ class AudioCaptions {
         // audio captions keep up with the picture.
         continuousPartFrames: () => BUDGETS.mediaPartFrames,
       },
-      { closeSpeech: () => speech?.close?.() },
+      { closeSpeech: () => speech?.close?.(), traceSource: "system" },
     );
     this.dictation = dictation;
   }
@@ -288,7 +290,14 @@ class AudioCaptions {
       this.recent.shift();
     if (this.recent.length > 12) this.recent.shift();
   }
-  async finalize(text, signal) {
+  finalize(text, signal) {
+    const origin = trace.current();
+    return trace.run(
+      origin.interactionSource === "system" ? origin : trace.create("system"),
+      () => this.finalizeSegment(text, signal),
+    );
+  }
+  async finalizeSegment(text, signal) {
     const said = String(text || "").trim();
     if (!said || signal.aborted) return;
     this.stats.segments++;
@@ -313,9 +322,12 @@ class AudioCaptions {
     // Translate in order instead of aborting the previous line when the next
     // segment arrives. Aborting in-flight work made the English jump between
     // disconnected fragments and silently lost sentences.
-    const run = async () => {
+    // The preceding promise may belong to another caption/owner command.
+    // Capture this segment, not the context in which the queue is released.
+    const run = trace.bind(async () => {
       const current = new AbortController();
       const combined = AbortSignal.any([signal, current.signal]);
+      let accepting = true;
       this.translationAbort = current;
       try {
         if (
@@ -324,29 +336,36 @@ class AudioCaptions {
           this.translate !== translator
         )
           return;
-        const outcome = await translator(said, {
-          target: this.target,
-          previousSource: this.lastSource || "",
-          previousTranslation: this.history.at(-1)?.translation || "",
-          context: this.history.slice(),
-          signal: combined,
-          onPartial: (partial) => {
-            if (
-              signal.aborted ||
-              combined.aborted ||
-              version !== this.translationVersion ||
-              this.translate !== translator ||
-              !partial?.translation
-            )
-              return;
-            this.lastCaptionAt = this.clock();
-            this.onCaption?.({
-              source: partial.source || said,
-              translation: partial.translation,
-              partial: true,
+        const outcome = await abortable(
+          Promise.resolve().then(() => {
+            combined.throwIfAborted();
+            return translator(said, {
+              target: this.target,
+              previousSource: this.lastSource || "",
+              previousTranslation: this.history.at(-1)?.translation || "",
+              context: this.history.slice(),
+              signal: combined,
+              onPartial: trace.bind((partial) => {
+                if (
+                  signal.aborted ||
+                  combined.aborted ||
+                  !accepting ||
+                  version !== this.translationVersion ||
+                  this.translate !== translator ||
+                  !partial?.translation
+                )
+                  return;
+                this.lastCaptionAt = this.clock();
+                this.onCaption?.({
+                  source: partial.source || said,
+                  translation: partial.translation,
+                  partial: true,
+                });
+              }),
             });
-          },
-        });
+          }),
+          combined,
+        );
         if (
           signal.aborted ||
           combined.aborted ||
@@ -367,15 +386,16 @@ class AudioCaptions {
         this.lastCaptionAt = this.clock();
         this.onCaption?.({ source, translation });
       } catch (error) {
-        if (signal.aborted || this.translationVersion !== version) return;
+        if (combined.aborted || this.translationVersion !== version) return;
         this.stats.failed++;
         this.onTranslateError?.(error);
       } finally {
+        accepting = false;
         if (version === this.translationVersion)
           this.pendingTranslations = Math.max(0, this.pendingTranslations - 1);
         if (this.translationAbort === current) this.translationAbort = null;
       }
-    };
+    });
     const next = this.translationChain.then(run, run);
     this.translationChain = next.catch(() => {});
     return next;

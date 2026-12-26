@@ -68,6 +68,7 @@ async function askText(pilot, text, decision) {
     else if (planned.operation === "stack") harness.stackGoal(text, options);
     else harness.beginGoal(text, options);
     token = harness.goalToken(scope);
+    require("../interaction-trace").goal(token);
     work = run.work = harness.beginWork({ kind: "planner", token, signal });
     work.signal.addEventListener("abort", cancelWork, { once: true });
     if (work.signal.aborted) cancelWork();

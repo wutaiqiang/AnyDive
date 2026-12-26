@@ -25,9 +25,11 @@ class NarrationPlayback {
       return Promise.reject(Error("Invalid speech audio."));
     this.stop();
     const id = ++this.sequence;
+    const origin = require("./interaction-trace").current();
     const startedAt = performance.now();
     const report = (state, fields = {}) =>
       observation.record("voice-playback", {
+        ...origin,
         stage: "playback",
         audioPhase: "playback",
         state,
@@ -100,9 +102,11 @@ class NarrationPlayback {
       return Promise.reject(Error("Invalid speech stream."));
     this.stop();
     const id = ++this.sequence;
+    const origin = require("./interaction-trace").current();
     const startedAt = performance.now();
     const report = (state, values = {}) =>
       observation.record("voice-playback", {
+        ...origin,
         stage: "playback",
         audioPhase: "playback",
         state,

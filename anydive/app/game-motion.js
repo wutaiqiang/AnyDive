@@ -22,22 +22,55 @@ const keys = new Set([
   "4",
 ]);
 const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
-function mapping(value) {
+function mapping(value, nested = false) {
   if (
     !value ||
-    !["move", "drag", "click", "key"].includes(value.action) ||
+    !["move", "drag", "click", "key", "hold"].includes(value.action) ||
     !["continuous", "fist", "ok", "one", "thumbUp"].includes(value.trigger) ||
     typeof value.mirror !== "boolean" ||
-    (["click", "key"].includes(value.action) &&
+    (["click", "key", "hold"].includes(value.action) &&
       value.trigger === "continuous") ||
-    (value.action === "key" && !keys.has(value.key))
+    (["key", "hold"].includes(value.action) && !keys.has(value.key)) ||
+    (value.button != null && !["left", "right"].includes(value.button)) ||
+    (value.action === "hold" &&
+      (!Number.isInteger(value.durationMs) ||
+        value.durationMs < 50 ||
+        value.durationMs > 500)) ||
+    (nested && value.extras != null)
   )
     throw Error("Choose a supported game mapping.");
+  let extras;
+  if (value.extras != null) {
+    if (
+      !Array.isArray(value.extras) ||
+      value.extras.length > 4 ||
+      (value.action === "drag" && value.trigger === "continuous")
+    )
+      throw Error("Choose non-conflicting game mappings.");
+    extras = value.extras.map((v) =>
+      mapping({ ...v, mirror: value.mirror }, true),
+    );
+    if (
+      extras.some(
+        (v) =>
+          v.trigger === "continuous" ||
+          !["click", "key", "hold"].includes(v.action),
+      ) ||
+      new Set([value.trigger, ...extras.map((v) => v.trigger)]).size !==
+        extras.length + 1
+    )
+      throw Error("Choose distinct gestures for each mapping.");
+  }
   return {
     action: value.action,
     trigger: value.trigger,
     mirror: value.mirror,
-    key: value.action === "key" ? value.key : "",
+    key: ["key", "hold"].includes(value.action) ? value.key : "",
+    ...(value.action === "click" && value.button === "right"
+      ? { button: "right" }
+      : {}),
+    ...(value.action === "hold" ? { durationMs: value.durationMs } : {}),
+    ...(extras?.length ? { extras } : {}),
   };
 }
 function rectangle(r) {
@@ -87,6 +120,11 @@ class MotionSession {
     this.pressed = false;
     this.pressFrames = 0;
     this.goodFrames = 0;
+    this.extraState = (this.rule?.extras || []).map(() => ({
+      released: false,
+      pressed: false,
+      frames: 0,
+    }));
   }
   calibrate() {
     if (!["preview", "paused"].includes(this.phase))
@@ -132,9 +170,42 @@ class MotionSession {
     this.reason = "";
   }
   release() {
-    if (!this.held) return;
-    this.emit({ type: "up", point: this.point });
-    this.held = false;
+    let failure;
+    if (this.held) {
+      try {
+        this.emit({ type: "up", point: this.point });
+        this.held = false;
+      } catch (error) {
+        failure = error;
+      }
+    }
+    if (this.heldKey) {
+      try {
+        this.emit({ type: "keyUp", key: this.heldKey.key });
+        this.heldKey = null;
+      } catch (error) {
+        failure ||= error;
+      }
+    }
+    if (failure) throw failure;
+  }
+  pressRule(rule) {
+    if (rule.action === "hold") {
+      if (this.heldKey) return;
+      // Register BEFORE dispatch: even a throwing driver may have sent down.
+      this.heldKey = {
+        key: rule.key,
+        trigger: rule.trigger,
+        until: this.now() + rule.durationMs,
+      };
+      this.emit({ type: "keyDown", key: rule.key });
+    } else if (rule.action === "click")
+      this.emit({
+        type: "click",
+        point: this.point,
+        ...(rule.button ? { button: rule.button } : {}),
+      });
+    else if (rule.action === "key") this.emit({ type: "key", key: rule.key });
   }
   pause(reason = "paused") {
     const wasOff = this.phase === "off";
@@ -156,6 +227,10 @@ class MotionSession {
     }
   }
   tick() {
+    if (this.heldKey && this.now() >= this.heldKey.until) {
+      this.emit({ type: "keyUp", key: this.heldKey.key });
+      this.heldKey = null;
+    }
     if (this.phase === "calibrating" && this.now() >= this.calibration.until)
       this.finishCalibration();
     if (this.phase === "active" && this.now() - this.lastAt > MAX_AGE_MS)
@@ -226,31 +301,53 @@ class MotionSession {
     }
     this.point = { x: Math.round(target.x), y: Math.round(target.y) };
     const continuous = this.rule.trigger === "continuous";
+    if (this.heldKey && hand.gesture !== this.heldKey.trigger) {
+      this.emit({ type: "keyUp", key: this.heldKey.key });
+      this.heldKey = null;
+    }
     const pressed = continuous
       ? this.phase === "active"
       : hand.gesture === this.rule.trigger;
+    const extraPressed = this.rule.extras?.some(
+      (r) => hand.gesture === r.trigger,
+    );
     if (!pressed) {
       this.released = true;
       this.pressFrames = 0;
       this.pressed = false;
-      if (this.phase === "active") this.release();
+      if (
+        this.phase === "active" &&
+        (this.held || (this.heldKey && hand.gesture !== this.heldKey.trigger))
+      )
+        this.release();
     } else this.pressFrames++;
     if (this.phase !== "active") {
-      this.pressed = pressed;
+      this.pressed = pressed || !!extraPressed;
+      for (const [i, r] of (this.rule.extras || []).entries()) {
+        this.extraState[i].pressed = hand.gesture === r.trigger;
+        if (!this.extraState[i].pressed) this.extraState[i].released = true;
+      }
       return true;
     }
     // Keyboard-only bindings do not move the mouse. Preview never emits input.
-    if (this.rule.action !== "key")
+    if (!["key", "hold"].includes(this.rule.action))
       this.emit({ type: "move", point: this.point, dragging: this.held });
     if (pressed && !this.pressed && this.released && this.pressFrames >= 2) {
       this.pressed = true;
       if (this.rule.action === "drag") {
         this.held = true;
         this.emit({ type: "down", point: this.point });
-      } else if (this.rule.action === "click") {
-        this.emit({ type: "click", point: this.point });
-      } else if (this.rule.action === "key") {
-        this.emit({ type: "key", key: this.rule.key });
+      } else this.pressRule(this.rule);
+    }
+    for (const [i, r] of (this.rule.extras || []).entries()) {
+      const s = this.extraState[i];
+      if (hand.gesture !== r.trigger) {
+        s.pressed = false;
+        s.frames = 0;
+        s.released = true;
+      } else if (++s.frames >= 2 && !s.pressed && s.released) {
+        s.pressed = true;
+        this.pressRule(r);
       }
     }
     return true;

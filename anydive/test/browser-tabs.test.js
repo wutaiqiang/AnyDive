@@ -73,3 +73,28 @@ test("readActiveTab ignores unsupported apps, local URLs and AppleScript failure
     "https://example.com/a",
   );
 });
+
+test("foreground address reads preserve fragments and reject embedded credentials", async () => {
+  const tab = await readActiveTab({
+    app: "Safari",
+    preserveFragment: true,
+    exec: async () => ({
+      stdout: "https://example.com/page?a=1#comments\nTitle",
+    }),
+  });
+  assert.equal(tab.url, "https://example.com/page?a=1#comments");
+  assert.equal(normalizeUrl("https://user:secret@example.com"), "");
+  assert.equal(normalizeUrl("https://example.com/pa\0ge"), "");
+});
+
+test("Canary tab reads target Canary rather than stable Chrome", async () => {
+  let script;
+  await readActiveTab({
+    bundlePath: "/Applications/Google Chrome Canary.app",
+    exec: async (_command, args) => {
+      script = args[1];
+      return { stdout: "https://example.com\nTitle" };
+    },
+  });
+  assert.match(script, /com\.google\.Chrome\.canary/);
+});

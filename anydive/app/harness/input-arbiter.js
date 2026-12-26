@@ -37,6 +37,7 @@ class InputArbiter {
   event(job, operation) {
     try {
       this.report({
+        ...job.origin,
         operation,
         leaseId: job.id,
         inputSource: job.source,
@@ -57,6 +58,7 @@ class InputArbiter {
     if (this.blocked) throw unsafe();
     const controller = new AbortController();
     return {
+      origin: require("../interaction-trace").current(),
       id: ++this.serial,
       source,
       check,

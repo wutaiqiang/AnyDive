@@ -205,3 +205,106 @@ test("scheduler preemption yields capture without a false Key/translation error"
   assert.equal(watch.snapshot().yieldedCount, 2);
   assert.deepEqual(errors, []);
 });
+
+test("pause during capture fences the old frame even after immediate resume", async (t) => {
+  let release,
+    grabbing = false;
+  const analyzed = [],
+    results = [];
+  const watch = new ScreenWatch({
+    grab: () => {
+      grabbing = true;
+      return new Promise((r) => {
+        release = r;
+      });
+    },
+    analyze: async (image) => {
+      analyzed.push(image);
+      return { key: image, value: image };
+    },
+    onResult: (v) => results.push(v),
+  });
+  t.after(() => watch.stop());
+  watch.running = true;
+  const pending = watch.tick(new AbortController().signal);
+  await until(() => grabbing);
+  watch.pause();
+  watch.resume();
+  await pending;
+  release("pre-pause frame");
+  await wait(0);
+  assert.deepEqual(analyzed, []);
+  assert.deepEqual(results, []);
+  watch.grab = async () => "fresh frame";
+  await watch.tick(new AbortController().signal);
+  assert.deepEqual(results, ["fresh frame"]);
+});
+
+test("uncooperative analysis cannot block resume or publish old partial/final", async (t) => {
+  const trace = require("../app/interaction-trace");
+  let release,
+    partial,
+    analyzing = false;
+  const results = [],
+    origins = [];
+  const watch = new ScreenWatch({
+    grab: async () => "frame",
+    analyze: (_image, options) => {
+      analyzing = true;
+      partial = options.onPartial;
+      return new Promise((r) => {
+        release = r;
+      });
+    },
+    onPartial: (v) => {
+      results.push(v);
+      origins.push(trace.current());
+    },
+    onResult: (v) => {
+      results.push(v);
+      origins.push(trace.current());
+    },
+  });
+  t.after(() => watch.stop());
+  watch.running = true;
+  const pending = trace.run(trace.create("voice"), () =>
+    watch.tick(new AbortController().signal),
+  );
+  await until(() => analyzing);
+  partial({ key: "before", value: "before" });
+  watch.pause();
+  watch.resume();
+  await pending;
+  partial({ key: "late", value: "late" });
+  release({ key: "late", value: "late" });
+  await wait(0);
+  watch.analyze = async () => ({ key: "new", value: "new" });
+  await watch.tick(new AbortController().signal);
+  partial({ key: "latest-late", value: "latest-late" });
+  assert.deepEqual(results, ["before", "new"]);
+  assert(origins.every((v) => v.interactionSource === "screen"));
+  assert.notEqual(origins[0].interactionId, origins[1].interactionId);
+  assert.equal(watch.snapshot().resultCount, 1);
+});
+
+test("completed analysis cannot emit detached late partials into a later sample", async (t) => {
+  const trace = require("../app/interaction-trace");
+  let partial;
+  const seen = [];
+  const watch = new ScreenWatch({
+    grab: async () => "frame",
+    analyze: async (_image, options) => {
+      partial = options.onPartial;
+      return { key: "finished", value: "finished" };
+    },
+    onPartial: (v) => seen.push(v),
+    onResult: (v) => seen.push(v),
+  });
+  watch.running = true;
+  t.after(() => watch.stop());
+  await watch.tick(new AbortController().signal);
+  trace.run(trace.create("text"), () =>
+    partial({ key: "late", value: "late" }),
+  );
+  assert.deepEqual(seen, ["finished"]);
+});

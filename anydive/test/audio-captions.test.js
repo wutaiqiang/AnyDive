@@ -374,3 +374,66 @@ test("media diagnostics report progress without transcript contents or owner com
   assert.equal(f.captions.length, 0);
   f.audio.stop();
 });
+
+test("system recognition keeps one passive origin through queued translation and late provider callbacks", async () => {
+  const trace = require("../app/interaction-trace");
+  const seen = [],
+    origins = [];
+  let partial;
+  const f = fixture({
+    translate: async (text, options) => {
+      origins.push(trace.current());
+      partial = options.onPartial;
+      trace.run(trace.create("voice"), () =>
+        partial({ translation: "partial" }),
+      );
+      return { translation: text };
+    },
+    onCaption: (value) => {
+      seen.push(value);
+      origins.push(trace.current());
+    },
+    onTranscript: () => origins.push(trace.current()),
+  });
+  await f.audio.start();
+  await speak(f, "独立的系统声音");
+  assert(origins.length >= 3);
+  assert(origins.every((v) => v.interactionSource === "system"));
+  assert.equal(new Set(origins.map((v) => v.interactionId)).size, 1);
+  const count = seen.length;
+  partial({ translation: "after completion" });
+  assert.equal(seen.length, count);
+  f.audio.stop();
+});
+
+test("stopped system translation returns without a cooperative provider and cannot revive after restart", async () => {
+  const trace = require("../app/interaction-trace");
+  let partial,
+    release,
+    started = false;
+  const captions = [];
+  const f = fixture({
+    translate: (_text, options) => {
+      started = true;
+      partial = options.onPartial;
+      return new Promise((resolve) => {
+        release = resolve;
+      });
+    },
+    onCaption: (v) => captions.push(v),
+  });
+  const controller = new AbortController();
+  const pending = trace.run(trace.create("text"), () =>
+    f.audio.finalize("first", controller.signal),
+  );
+  while (!started) await new Promise((r) => setImmediate(r));
+  f.audio.setTranslator(async () => ({ translation: "fresh" }));
+  await pending;
+  await f.audio.finalize("second", controller.signal);
+  partial({ translation: "stale partial" });
+  release({ translation: "stale final" });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(captions, [{ source: "second", translation: "fresh" }]);
+  assert.equal(f.audio.snapshot().pending, 0);
+  assert.equal(f.audio.snapshot().failed, 0);
+});

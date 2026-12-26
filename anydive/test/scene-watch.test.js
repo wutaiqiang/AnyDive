@@ -521,3 +521,30 @@ test("a result discarded while observation is unavailable cannot bridge two conf
   await f.watch.offer(f.frame(), {});
   assert.deepEqual(f.outputs, ["右手赢了。"]);
 });
+test("camera detections and spoken results retain their observation goal trace across later input", async (t) => {
+  const trace = require("../app/interaction-trace"),
+    seen = [];
+  const f = fixture(t, {
+    detect: async () => {
+      seen.push(trace.current());
+      return { phase: "event", key: "r", message: "右手赢了。" };
+    },
+  });
+  const original = trace.create("text");
+  trace.run(original, () =>
+    f.watch.start("观察", { goalToken: { goalId: 8, revision: 2 } }),
+  );
+  const other = trace.create("voice");
+  await trace.run(other, () => f.watch.offer(f.frame(), {}));
+  f.advance(900);
+  await trace.run(other, () => f.watch.offer(f.frame(), {}));
+  assert.equal(seen.length, 2);
+  assert(
+    seen.every(
+      (s) =>
+        s.interactionId === original.interactionId &&
+        s.goalId === 8 &&
+        s.goalRevision === 2,
+    ),
+  );
+});

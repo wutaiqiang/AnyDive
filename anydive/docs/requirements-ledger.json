@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "reviewedAt": "2026-12-26",
-  "baseline": "ba4e6f4 + 本台账所在提交",
+  "baseline": "8bf13e0 + 本台账所在提交",
   "scope": "按用户累计反馈和十二组设计拆出的去重检查项；数量取决于拆分粒度，不是完成率或全部自然语言意图覆盖证明。",
   "groups": [
     {
@@ -330,16 +330,18 @@
         "app/harness/effect-ledger.js",
         "app/pilot/task-state.js",
         "app/pilot/session.js",
-        "app/pilot/effect-observation.js"
+        "app/pilot/effect-observation.js",
+        "app/browser-tabs.js"
       ],
       "tests": [
         "test/harness-bus.test.js",
         "test/task-state.test.js",
         "test/effect-observation.test.js",
-        "test/pilot.test.js"
+        "test/pilot.test.js",
+        "test/browser-tabs.test.js"
       ],
-      "acceptance": "未知 effect 不可标完成；简单 App 打开须有当前原生前台证据，旧画面/模型 done 不算",
-      "gap": "本轮仅核验 App 打开/切换；关闭/刷新/网页/发送等应用级成功仍未全部接入可信核验",
+      "acceptance": "未知 effect 不可标完成；App 打开须有当前原生前台证据；URL 打开须核对前台浏览器地址（路径、query、fragment），旧画面/模型 done 不算",
+      "gap": "已核验 App 打开/切换及前台网页地址；地址匹配不证明页面成功加载。关闭/刷新/媒体/发送等应用级成功仍未全部接入可信核验",
       "native": "pending"
     },
     {
@@ -372,11 +374,19 @@
       "id": "GOAL-13",
       "group": "GOAL",
       "title": "通用自动补偿、撤回与回滚",
-      "status": "missing",
-      "code": ["app/harness/effect-ledger.js", "app/pilot/recovery.js"],
-      "tests": [],
+      "status": "partial",
+      "code": [
+        "app/harness/effect-recovery.js",
+        "app/harness/effect-ledger.js",
+        "app/pilot/effect-observation.js",
+        "app/main.js"
+      ],
+      "tests": [
+        "test/effect-recovery.test.js",
+        "test/effect-observation.test.js"
+      ],
       "acceptance": "误操作后按 App 能力核实并执行明确补偿",
-      "gap": "目前仅有账本、核对及重放屏障；不能盲目 Undo",
+      "gap": "已接 typed compensation、确认 UI、共享输入锁、原生前后置条件、模式/来源代际与单次尝试账本；不合作适配器可取消，未退场的输入会封锁交接。具体适配器仅恢复已核验 App 焦点，消息/付款/删除仍不能通用撤回",
       "native": "pending"
     },
     {
@@ -598,10 +608,18 @@
       "group": "ID",
       "title": "身份不明不能永久当来宾或直接放权",
       "status": "partial",
-      "code": ["app/speaker-gate.js", "app/main.js"],
-      "tests": ["test/speaker-gate.test.js", "test/voice-interruption.test.js"],
+      "code": [
+        "app/speaker-gate.js",
+        "app/main.js",
+        "app/speaker-directory.js"
+      ],
+      "tests": [
+        "test/speaker-gate.test.js",
+        "test/voice-interruption.test.js",
+        "test/speaker-directory.test.js"
+      ],
       "acceptance": "不确定时拒绝电脑提交但不永久改身份",
-      "gap": "重确认主人提示与所有短句降级路径需继续审计",
+      "gap": "已阻止 UNKNOWN/弱匹配短句继承上一个来宾昵称或污染声纹簇；重确认主人体验和真实短句误识别仍需复测",
       "native": "pending"
     },
     {
@@ -1312,11 +1330,22 @@
       "id": "GAME-05",
       "group": "GAME",
       "title": "移动、点击、键盘与组合映射",
-      "status": "partial",
-      "code": ["app/game-command.js", "app/game-motion.js"],
-      "tests": ["test/game-command.test.js", "test/game-motion.test.js"],
+      "status": "path",
+      "code": [
+        "app/game-command.js",
+        "app/game-motion.js",
+        "app/game-mode.js",
+        "app/game-dialogue.js",
+        "app/native.js"
+      ],
+      "tests": [
+        "test/game-command.test.js",
+        "test/game-motion.test.js",
+        "test/game-mode.test.js",
+        "test/game-dialogue.test.js"
+      ],
       "acceptance": "连续位置 latest-only，点击边沿不帧帧重复",
-      "gap": "持续键、多映射/profile 完整度未达任意游戏",
+      "gap": "已接最多 5 个不同手势、右击与 50–500 ms 有界按住键；失焦/过期/失手/撤权释放，释放失败锁死输入；不是任意宏或无限持续键",
       "native": "pending"
     },
     {
@@ -1368,10 +1397,20 @@
       "group": "GAME",
       "title": "规则自适应与映射保存",
       "status": "partial",
-      "code": ["app/game-motion.js", "app/game-dialogue.js"],
-      "tests": ["test/game-motion.test.js", "test/game-dialogue.test.js"],
+      "code": [
+        "app/game-motion.js",
+        "app/game-dialogue.js",
+        "app/game-profiles.js",
+        "app/game-ui.js"
+      ],
+      "tests": [
+        "test/game-motion.test.js",
+        "test/game-dialogue.test.js",
+        "test/game-profiles.test.js",
+        "test/game-mode.test.js"
+      ],
       "acceptance": "只保存/执行用户确认映射，不自动改危险键",
-      "gap": "已有舒适区校准，自动学习与持久 profile 不完整",
+      "gap": "映射已本地持久化，载入整组确认且不保留窗口/授权；已有舒适区校准，仍没有自动学习新的动作语义或可靠多手身份",
       "native": "pending"
     },
     {
@@ -1389,11 +1428,21 @@
       "id": "GAME-12",
       "group": "GAME",
       "title": "英雄联盟、王者荣耀实际对战支持",
-      "status": "missing",
-      "code": ["app/handbook.js", "app/handbook/catalog.js"],
-      "tests": [],
+      "status": "partial",
+      "code": [
+        "app/game-profiles.js",
+        "app/game-mode.js",
+        "app/game-motion.js",
+        "app/game-ui.js",
+        "app/handbook/catalog.js"
+      ],
+      "tests": [
+        "test/game-profiles.test.js",
+        "test/game-mode.test.js",
+        "test/game-motion.test.js"
+      ],
       "acceptance": "各游戏动作、焦点、持续键与映射实测",
-      "gap": "仅手册/参考规则，不是实时对战自动操作实现",
+      "gap": "新增 LoL/王者模拟器参考映射、语音/文字技能键、右击、多手势和有界按住；必须用户先核对实际键位。没有真实对战录像/帧率数据，也不是自动代打",
       "native": "pending"
     },
     {
@@ -1670,11 +1719,20 @@
       "id": "UI-13",
       "group": "UI",
       "title": "独立可拖动摄像头 PiP 小窗",
-      "status": "missing",
-      "code": ["app/bar-presentation.js", "app/bar.js"],
-      "tests": [],
+      "status": "path",
+      "code": [
+        "app/camera-pip.js",
+        "app/camera-pip-renderer.js",
+        "app/main.js",
+        "app/bar.js"
+      ],
+      "tests": [
+        "test/camera-pip.test.js",
+        "test/voice-interruption.test.js",
+        "scripts/verify-bar-interaction.js"
+      ],
       "acceptance": "相机小窗独立移动缩放，不挡目标软件",
-      "gap": "目前是面板视频与折叠，不是完整独立 PiP",
+      "gap": "独立宽高/移动、显式穿透、输入锁期间自动穿透、录制包含与相机生命周期已接线；多显示器和 Mac 原生拖动/捕获仍需实测",
       "native": "pending"
     },
     {
@@ -1739,11 +1797,21 @@
       "id": "OPS-05",
       "group": "OPS",
       "title": "录制异常或退出有恢复和收尾",
-      "status": "partial",
-      "code": ["app/case-recorder.js", "app/recording-quit.js"],
-      "tests": ["test/case-recorder.test.js", "test/recording-quit.test.js"],
+      "status": "path",
+      "code": [
+        "app/case-recorder.js",
+        "app/recording-quit.js",
+        "app/case-recording-recovery.js",
+        "app/main.js",
+        "app/bar.js"
+      ],
+      "tests": [
+        "test/case-recorder.test.js",
+        "test/recording-quit.test.js",
+        "test/case-recording-recovery.test.js"
+      ],
       "acceptance": "中间片段尽量恢复，不宣称所有崩溃可恢复",
-      "gap": "真实强退与损坏封装矩阵待补",
+      "gap": "启动发现中断录屏并显式另存，原件保留，防路径/符号链接/换文件/活动录制；只恢复已有字节，不把缺索引/损坏封装称为完整可播放影片",
       "native": "pending"
     },
     {
@@ -1817,13 +1885,29 @@
       "group": "OPS",
       "title": "贯穿输入到动作/首声的完整 trace",
       "status": "partial",
-      "code": ["app/runtime-diagnostics.js", "app/model-request.js"],
+      "code": [
+        "app/interaction-trace.js",
+        "app/runtime-diagnostics.js",
+        "app/model-request.js",
+        "app/narration-playback.js",
+        "app/harness/work-context.js",
+        "app/audio-captions.js",
+        "app/caption-speech.js",
+        "app/harness/screen-semantic.js",
+        "app/diagnostics-latency.js",
+        "scripts/diagnostics-latency.js"
+      ],
       "tests": [
-        "test/runtime-diagnostics.test.js",
-        "test/model-request.test.js"
+        "test/interaction-trace.test.js",
+        "test/model-request.test.js",
+        "test/scene-watch.test.js",
+        "test/voice-interruption.test.js",
+        "test/diagnostics-latency.test.js",
+        "test/audio-captions.test.js",
+        "test/caption-speech.test.js"
       ],
       "acceptance": "同一次请求关联输入、Goal、模型、播放、driver",
-      "gap": "仍存在独立 speech/request trace，未完全全链路关联",
+      "gap": "文字/ASR、Goal/work/effect/input lease、POST/response、TTS/renderer ACK、相机、本地跟踪、系统音翻译及屏幕预热已有来源关联；字幕合并保留相关 ID。主进程单调时钟可离线分组统计；少数独立初始化/辅助供应商仍未完全串联，不能替代原生采样",
       "native": "pending"
     },
     {
@@ -1831,10 +1915,14 @@
       "group": "OPS",
       "title": "新版真机 p50/p95、点击与语音误差统计",
       "status": "missing",
-      "code": ["docs/mac-acceptance_zh.md"],
-      "tests": [],
+      "code": [
+        "docs/mac-acceptance_zh.md",
+        "app/diagnostics-latency.js",
+        "scripts/diagnostics-latency.js"
+      ],
+      "tests": ["test/diagnostics-latency.test.js"],
       "acceptance": "同一 trace 端到端计时，不把各段 p95 相加",
-      "gap": "没有当前分支 Mac 样本，不能用逻辑测试代替",
+      "gap": "已提供内部日志阶段 p50/p95 汇总工具，保留缺失/失败/取消和预计算计数；没有当前分支 Mac 样本，不生成伪统计、不把播放 ACK 当实际声音",
       "native": "pending"
     },
     {
