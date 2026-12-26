@@ -217,9 +217,18 @@ class ChatCompletions {
           const drawing = require("./screen-ink-tool").intent(
             JSON.parse(message.tool_calls[0].function.arguments),
           );
-          const result = await this.screenInk(drawing, turn.signal, inkToken);
+          const result = await this.screenInk(
+            drawing,
+            turn.signal,
+            inkToken,
+            text,
+          );
           if (!turn.signal.aborted)
-            this.done(result || "Drawing on screen, one stroke at a time…");
+            this.done(
+              result?.message ||
+                result ||
+                "Drawing on screen, one stroke at a time…",
+            );
           return;
         }
         if (

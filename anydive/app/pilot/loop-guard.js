@@ -52,7 +52,8 @@ function nearClick(a, b) {
 function batchGuard() {
   let last = null;
   const history = [];
-  return (steps, digest, view) => {
+  const corrected = new Set();
+  return (steps, digest, view, grounding) => {
     const next = keys(steps);
     if (!next.length) return null;
     const click = pointer(next);
@@ -70,6 +71,74 @@ function batchGuard() {
     // The exact screenshot hash changes on hover/cursor noise; a tiny sampled
     // difference is still the same screen for the purpose of detecting a loop.
     const sameScreen = last && screenMatches(last);
+    // One evidence-bound border correction, not a general repeat allowance.
+    // It is only for the same navigation control on an unchanged fresh frame,
+    // with a newly corroborated interior point. Submissions, toggles, unknown
+    // targets and multi-action batches keep the original repeat guard.
+    const label =
+      typeof grounding?.label === "string" ? grounding.label.trim() : "";
+    const box = grounding?.box;
+    const validBox =
+      Array.isArray(box) &&
+      box.length === 4 &&
+      box.every((n) => Number.isFinite(n) && n >= 0 && n <= 1000) &&
+      box[2] > box[0] &&
+      box[3] > box[1] &&
+      box[2] - box[0] <= 160 &&
+      box[3] - box[1] <= 80;
+    if (
+      sameScreen &&
+      next.length === 1 &&
+      next[0].action === "click" &&
+      !steps[0].deletion &&
+      last.keys.length === 1 &&
+      last.keys[0].action === "click" &&
+      last.target?.label === label &&
+      last.target.role === "navigation" &&
+      grounding?.role === "navigation" &&
+      grounding.votes >= 2 &&
+      grounding.confidence >= 0.85 &&
+      validBox &&
+      label &&
+      !corrected.has(label) &&
+      !/send|submit|delete|pay|buy|transfer|confirm|发送|提交|删除|支付|购买|转账|确认/iu.test(
+        label,
+      )
+    ) {
+      const old = last.click;
+      const inset = Math.min(4, (box[2] - box[0]) / 4, (box[3] - box[1]) / 4);
+      const atEdge =
+        old &&
+        old.x >= box[0] - 3 &&
+        old.x <= box[2] + 3 &&
+        old.y >= box[1] - 3 &&
+        old.y <= box[3] + 3 &&
+        (old.x < box[0] + inset ||
+          old.x > box[2] - inset ||
+          old.y < box[1] + inset ||
+          old.y > box[3] - inset);
+      const centered =
+        click &&
+        Math.abs(click.x - (box[0] + box[2]) / 2) <= 1 &&
+        Math.abs(click.y - (box[1] + box[3]) / 2) <= 1;
+      if (
+        atEdge &&
+        centered &&
+        Math.hypot(click.x - old.x, click.y - old.y) >= 4 &&
+        nearClick(old, click)
+      ) {
+        corrected.add(label);
+        remember({
+          keys: next,
+          digest,
+          view,
+          repeats: 0,
+          click,
+          target: { label, role: grounding.role },
+        });
+        return null;
+      }
+    }
     if (sameScreen && same(next, last.keys)) {
       last.repeats += 1;
       return last.repeats >= 2 ? { pause: true } : { replan: true };
@@ -104,7 +173,14 @@ function batchGuard() {
         return { replan: true, nearby: true };
       }
     }
-    remember({ keys: next, digest, view, repeats: 0, click });
+    remember({
+      keys: next,
+      digest,
+      view,
+      repeats: 0,
+      click,
+      target: label ? { label, role: grounding?.role } : null,
+    });
     return null;
   };
 }

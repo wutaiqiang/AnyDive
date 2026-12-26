@@ -743,3 +743,86 @@ test("cancelled grounding cannot return a late recovery coordinate", async () =>
   controller.abort();
   await assert.rejects(request, { name: "AbortError" });
 });
+
+test("overlapping crops cannot outvote an independently confirmed near-planner target", async () => {
+  const {
+    groundWithRecovery,
+    verifiedPoint,
+  } = require("../app/pilot/grounding");
+  // Synthetic replay of the Profile miss: two right-hand crops agreed on an
+  // unrelated centre-page control while the left crop and zoom agreed below.
+  const result = await groundWithRecovery({
+    image: "frame",
+    fallback: { x: 185, y: 917 },
+    columns: 2,
+    rows: 2,
+    crop: () => "crop",
+    ask: async ({ total, index }) => {
+      if (total === 1)
+        return JSON.stringify({
+          found: true,
+          x: 440,
+          y: 870,
+          confidence: 0.82,
+        });
+      return JSON.stringify(
+        [
+          { found: false },
+          { found: true, x: 449, y: 817, confidence: 0.82 },
+          { found: true, x: 320, y: 912, confidence: 0.86 },
+          { found: true, x: 450, y: 35, confidence: 0.72 },
+        ][index - 1],
+      );
+    },
+  });
+  assert(verifiedPoint(result));
+  assert.equal(result.recovery, true);
+  assert.deepEqual([result.x, result.y], [176, 948]);
+});
+
+test("a far crop consensus without zoom corroboration cannot commit a click", async () => {
+  const {
+    groundWithRecovery,
+    verifiedPoint,
+  } = require("../app/pilot/grounding");
+  const result = await groundWithRecovery({
+    image: "frame",
+    fallback: { x: 185, y: 917 },
+    columns: 2,
+    rows: 2,
+    crop: () => "crop",
+    ask: async ({ total, index }) => {
+      if (total === 1 || index === 1 || index === 3) return '{"found":false}';
+      return JSON.stringify(
+        index === 2
+          ? { found: true, x: 449, y: 817, confidence: 0.9 }
+          : { found: true, x: 450, y: 35, confidence: 0.9 },
+      );
+    },
+  });
+  assert.equal(verifiedPoint(result), false);
+  assert.equal(result.rejection, "conflicting-lanes");
+});
+
+test("valid small target boxes use an interior centre; malformed boxes cannot move the point", () => {
+  const { parsePoint, fuse } = require("../app/pilot/grounding");
+  const p = parsePoint(
+    JSON.stringify({
+      found: true,
+      x: 100,
+      y: 200,
+      confidence: 0.95,
+      box: [100, 190, 140, 210],
+      label: "Profile",
+      role: "navigation",
+    }),
+  );
+  assert.deepEqual(p.box, [100, 190, 140, 210]);
+  const result = fuse([{ ...p, state: "point", crop: 1 }], { x: 100, y: 200 });
+  assert.deepEqual([result.x, result.y], [120, 200]);
+  assert.equal(result.label, "Profile");
+  assert.equal(
+    parsePoint(JSON.stringify({ ...p, box: [300, 300, 400, 400] })).box,
+    undefined,
+  );
+});

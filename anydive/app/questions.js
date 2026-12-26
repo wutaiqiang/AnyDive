@@ -13,7 +13,7 @@ const tool = {
   },
 };
 const instructions =
-  " Call ask_user before acting when a choice blocks safe progress, especially if several similar controls/results match, an ASR homophone name is ambiguous, two attempts made no progress, or the recipient/account is unclear. Ask one concise question with zero to four visible candidate labels and output nothing else. Do not click through candidates or repeat guesses. Never put a pending question in a final answer or done command. Wait for the answer, then inspect the current screen and continue without repeating completed actions. Use the final self-corrected choice (for example 'A, no, B' means B); ask again if unclear.";
+  " Call ask_user before acting when a choice blocks safe progress, especially if several similar controls/results match, an ASR homophone name is ambiguous, two attempts made no progress, or the recipient/account is unclear. Ask one concise question with zero to four visible candidate labels and output nothing else. Send options: [] for a free-text answer. Do not click through candidates or repeat guesses. Never put a pending question in a final answer or done command. Wait for the answer, then inspect the current screen and continue without repeating completed actions. Use the final self-corrected choice (for example 'A, no, B' means B); ask again if unclear.";
 
 // Some compatible models ignore ask_user and finish with a direct question.
 // Inspect only the completed assistant reply, never screen text, tool output
@@ -64,6 +64,16 @@ function spoken(value) {
   return question + (missing.length ? "\n" + missing.join("；") + "。" : "");
 }
 function validate(value) {
+  // Compatible providers sometimes omit the empty choices array. This is a
+  // free-text question, NOT a default answer/approval. Explicit invalid values
+  // remain protocol errors.
+  if (
+    value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    !Object.hasOwn(value, "options")
+  )
+    value = { ...value, options: [] };
   if (
     !value ||
     Object.keys(value).some((k) => !["question", "options"].includes(k)) ||

@@ -7,6 +7,7 @@ function applyLanguage(settings) {
     "mac",
     settings.platform === "darwin",
   );
+  if (settings.platform === "darwin") CommandToolbar.mount($("command"), tr);
   document.documentElement.classList.toggle(
     "internal",
     settings.modelDebug === true || settings.build?.channel === "internal",
@@ -190,6 +191,8 @@ let barWidth = 0,
 // text field. Measure the rendered controls instead of a fixed window width;
 // macOS adds toolbar buttons over time and a constant silently ate the input.
 function minimumWidth() {
+  // macOS has a scrollable toolbar: its natural width is NOT a window minimum.
+  if ($("commandTools")?.id === "commandTools") return 360;
   const command = $("command");
   if (!command || typeof command.getBoundingClientRect !== "function") return 0;
   const style = getComputedStyle(panel);
@@ -438,9 +441,18 @@ function showCall() {
     "quit",
   ]) {
     const button = $(id),
-      container = callOn ? $("callControls") : $("command");
+      container = callOn
+        ? $("callControls")
+        : $("commandToolsScroll") || $("command");
     if (button.parentElement !== container)
-      container.insertBefore(button, callOn ? $("callCollapse") : $("go"));
+      container.insertBefore(
+        button,
+        callOn
+          ? $("callCollapse")
+          : container === $("command")
+            ? $("go")
+            : null,
+      );
   }
   showPanelPin();
   $("gameButtonLabel").hidden = !callOn;
@@ -980,7 +992,7 @@ $("callVoice").onclick = async () => {
   }
 };
 function resizeCall(width) {
-  callWidth = Math.max(398, Math.min(900, Math.round(width)));
+  callWidth = Math.max(398, Math.min(32768, Math.round(width)));
   panel.dataset.callWidth = callOn ? String(callWidth) : "";
   resizeBar();
 }
@@ -996,7 +1008,7 @@ function setPanelSize({ mode, width, height }) {
   if (Number.isFinite(width)) {
     const value = Math.max(
       mode === "settings" ? 420 : mode === "call" ? 398 : 360,
-      Math.min(900, Math.round(width)),
+      Math.min(32768, Math.round(width)),
     );
     if (mode === "settings") settingsWidth = value;
     else if (mode === "call") {
@@ -1145,7 +1157,7 @@ WindowDrag.bind($("windowHandle"), (phase) => anydive.send("barDrag", phase));
 // command row and the video stage drive the native move themselves. Real
 // controls keep their own pointer events.
 const dragIgnore =
-  "button, input, textarea, select, a, summary, label, [contenteditable]";
+  "button, input, textarea, select, a, summary, label, [contenteditable], #commandTools";
 for (const id of ["command", "callStage"])
   WindowDrag.bind($(id), (phase) => anydive.send("barDrag", phase), undefined, {
     ignore: dragIgnore,

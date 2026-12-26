@@ -108,6 +108,52 @@ textarea:focus {
      it to zero width. The window grows to fit measured content instead. */
   min-width: 120px;
 }
+/* On macOS the input owns spare width. It stops shrinking at a usable size;
+   only then does the toolbar scroll. No control is removed to make room. */
+html.mac #entry {
+  flex: 1 0 120px;
+}
+html.mac #command > img {
+  flex: none;
+}
+#commandTools {
+  display: flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 76px;
+  gap: 2px;
+  -webkit-app-region: no-drag;
+}
+#commandToolsScroll {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+#commandToolsScroll::-webkit-scrollbar {
+  display: none;
+}
+#commandToolsScroll > button {
+  scroll-margin-inline: 4px;
+}
+#command .toolbarScroll {
+  flex: none;
+  width: 18px;
+  padding: 0;
+  border-radius: 5px;
+  color: var(--blue);
+}
+#command .toolbarScroll:disabled {
+  opacity: 0.3;
+}
+html.inCall #commandTools {
+  display: none;
+}
 #prompt {
   display: block;
   border: none;
@@ -1162,9 +1208,6 @@ footer button {
 }
 #dryRun {
   flex: none;
-}
-#command:has(#stop:not([hidden])) #gear {
-  display: none;
 }
 
 #pilotPanel {

@@ -1,8 +1,8 @@
 const compact = { width: 360, height: 62 };
-// Every visible control in the command bar plus a readable text field must
-// fit. The renderer measures the real intrinsic width; these bounds only keep
-// a malformed or stale request from producing an unusable window.
-const limits = { min: 360, max: 900 };
+// Keep a usable input field. macOS scrolls its control strip at narrow widths;
+// other platforms can still supply their measured intrinsic minimum.
+// The display work area, not an arbitrary design width, is the visible limit.
+const limits = { min: 360, max: 32768 };
 
 class BarBounds {
   place(area, current, height, settings = false, mode, callWidth, width) {
@@ -33,7 +33,11 @@ class BarBounds {
       // A call has its own resize handle; the compact preferred width must
       // not leak into the video panel.
       const wanted = Math.max(
-        base,
+        Number.isFinite(width?.preferred) &&
+          width.preferred > 0 &&
+          !Number.isFinite(callWidth)
+          ? width.preferred
+          : base,
         Number.isFinite(width?.min) ? width.min : 0,
         !Number.isFinite(callWidth) && Number.isFinite(width?.preferred)
           ? width.preferred

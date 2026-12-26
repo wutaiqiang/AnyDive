@@ -580,13 +580,108 @@ async function verify() {
   await run(`await applyCall({active:false}); await frame(); void 0;`);
   assert.equal(
     await run(
-      `['replyAudio','modeBadge','gear','quit'].every(id => $(id).parentElement === $('command'))`,
+      `['replyAudio','modeBadge','gear','quit'].every(id => $(id).parentElement === $('commandToolsScroll'))`,
     ),
     true,
   );
   assert.equal(
     await run(`document.documentElement.classList.contains('inCall')`),
     false,
+  );
+  // Regression: starting voice used to hide Settings, and the intrinsic
+  // toolbar minimum prevented shrinking. Wide panels grow only the input;
+  // narrow panels retain every control in a horizontally scrollable strip.
+  await run(
+    `prefs.visionProvider='fixture'; prefs.visionEnabled=true; voice=true; busy=false; refresh(); void 0;`,
+  );
+  const toolbarGeometry = () =>
+    run(`(() => {
+    const port=$('commandToolsScroll');
+    return {
+      input: $('entry').getBoundingClientRect().width,
+      gear: $('gear').getBoundingClientRect().width,
+      stop: $('stop').getBoundingClientRect().width,
+      scrollable: port.scrollWidth > port.clientWidth,
+      next: !$('commandToolsNext').hidden,
+      buttons: [...port.children].filter(e=>!e.hidden).every(e=>getComputedStyle(e).display!=='none'),
+      pageFits: document.documentElement.scrollWidth===innerWidth,
+    };
+  })()`);
+  await viewport(1100, 180);
+  await run("frame()");
+  const wide = await toolbarGeometry();
+  await viewport(1200, 180);
+  await run("frame()");
+  const wider = await toolbarGeometry();
+  assert.equal(Math.round(wider.input - wide.input), 100);
+  assert.equal(wider.gear, wide.gear);
+  assert.equal(wider.stop, wide.stop);
+  assert.equal(wider.scrollable, false);
+  for (const width of [478, 360, 420, 360]) {
+    await viewport(width, 180);
+    await run("frame()");
+    const narrow = await toolbarGeometry();
+    assert.equal(narrow.input, 120);
+    assert.equal(narrow.scrollable, true);
+    assert.equal(narrow.next, true);
+    assert.equal(narrow.buttons, true);
+    assert.equal(narrow.pageFits, true);
+  }
+  await run(
+    `$('commandToolsScroll').scrollLeft=0; await frame(); $('commandToolsNext').click(); await frame(); void 0;`,
+  );
+  assert(
+    await run(`$('commandToolsScroll').scrollLeft > 0`),
+    JSON.stringify(
+      await run(
+        `({left:$('commandToolsScroll').scrollLeft,width:$('commandToolsScroll').clientWidth,total:$('commandToolsScroll').scrollWidth,next:$('commandToolsNext').disabled,group:$('commandTools').clientWidth})`,
+      ),
+    ),
+  );
+  await run(`$('gear').focus(); await frame(); void 0;`);
+  assert.equal(
+    await run(
+      `(() => {const b=$('gear').getBoundingClientRect(), p=$('commandToolsScroll').getBoundingClientRect(); return b.left>=p.left && b.right<=p.right;})()`,
+    ),
+    true,
+  );
+  await run(`$('vision').focus(); await frame(); void 0;`);
+  const screenIcon = await run(
+    `(() => {const r=$('vision').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`,
+  );
+  await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", ...screenIcon });
+  await run(`new Promise(r=>setTimeout(r,230))`);
+  assert.equal(
+    await run(
+      `!$('anydiveTooltip').hidden && $('anydiveTooltip').textContent.includes('已开启')`,
+    ),
+    true,
+    JSON.stringify(
+      await run(
+        `({tip: $('anydiveTooltip').textContent, hidden: $('anydiveTooltip').hidden, label: $('vision').getAttribute('aria-label'), hit:document.elementFromPoint(${screenIcon.x},${screenIcon.y})?.id})`,
+      ),
+    ),
+  );
+  await viewport(360, 210);
+  await run("frame()");
+  assert.equal(
+    await run(`!$('anydiveTooltip').hidden`),
+    true,
+    "resize must not silently remove a stationary hover tip",
+  );
+  await run(
+    `$('barResizeWidth').focus(); $('barResizeWidth').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true})); void 0;`,
+  );
+  assert.equal(
+    await run(`requests.filter(r=>r[0]==='barWidth').at(-1)[1]`),
+    400,
+  );
+  await viewport(478, 670);
+  await run(
+    `document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'})); voice=false; refresh(); await frame(); void 0;`,
+  );
+  console.log(
+    "independent width, input expansion, scrolling controls, voice Settings and compact hover tips: passed",
   );
   assert.deepEqual(await run("errors"), []);
   await run(`$('quit').click(); void 0;`);

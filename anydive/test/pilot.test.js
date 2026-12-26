@@ -6179,3 +6179,77 @@ test("delayed browser activation is verified on the next frame without reopening
   assert.deepEqual(f.messages, ["Opened · https://example.com/article"]);
   assert.equal(f.pilot.harness.effects.context().at(-1).state, "verified");
 });
+
+test("click diagnostics distinguish normalized geometry, DIP cursor and foreground from GUI success", async () => {
+  const ctx = env();
+  ctx.visualTiming = true;
+  ctx.bounds = { x: -1400, y: 50, width: 1400, height: 900 };
+  ctx.foregroundIdentity = () => ({
+    pid: 123,
+    bundle: "/PRIVATE",
+    name: "Browser",
+  });
+  const receipt = await run("click 250,500", ctx);
+  assert.equal(receipt.pointer.state, "dispatched");
+  assert.deepEqual(receipt.pointer.target, [-1050, 500]);
+  assert.deepEqual(receipt.pointer.normalized, [250, 500]);
+  assert.deepEqual(receipt.pointer.cursorBefore, [-1050, 500]);
+  assert.deepEqual(receipt.pointer.cursorAfter, [-1050, 500]);
+  assert.equal(receipt.pointer.foregroundPid, 123);
+  assert.equal(receipt.pointer.externalForeground, true);
+  assert.doesNotMatch(
+    JSON.stringify(receipt.pointer),
+    /PRIVATE|Browser|success/,
+  );
+});
+
+test("one fresh corroborated navigation-center correction is allowed, never repeated or used for submission", () => {
+  const { batchGuard } = require("../app/pilot/loop-guard");
+  const view = new Uint8Array(96 * 60);
+  const evidence = {
+    box: [500, 485, 540, 515],
+    label: "Profile",
+    role: "navigation",
+    votes: 2,
+    confidence: 0.95,
+  };
+  const g = batchGuard();
+  assert.equal(g(parse("click 500,500"), "same", view, evidence), null);
+  assert.equal(g(parse("click 520,500"), "same", view, evidence), null);
+  assert(g(parse("click 520,500"), "same", view, evidence));
+  assert(g(parse("click 519,500"), "same", view, evidence));
+  for (const blocked of [
+    { ...evidence, role: "action" },
+    { ...evidence, label: "Send" },
+    { ...evidence, votes: 1 },
+    { ...evidence, confidence: 0.6 },
+    { ...evidence, box: null },
+  ]) {
+    const guard = batchGuard();
+    guard(parse("click 500,500"), "same", view, blocked);
+    assert(guard(parse("click 520,500"), "same", view, blocked));
+  }
+  const different = batchGuard();
+  different(parse("click 500,500"), "same", view, evidence);
+  assert(
+    different(parse("click 520,500"), "same", view, {
+      ...evidence,
+      label: "Another link",
+    }),
+  );
+});
+
+test("a greeting does not instruct the model to invent a paused task", async () => {
+  const f = setup([
+    {
+      status: "completed",
+      output: [{ type: "message", content: [{ text: "你好" }] }],
+    },
+  ]);
+  await f.pilot.ask("你好");
+  assert.deepEqual(f.errors, []);
+  const context = checkpointContext(f.requests[0][1]);
+  assert.doesNotMatch(context.instruction, /Keep the task paused/);
+  assert.equal(context.pausedGoal, undefined);
+  assert.match(context.instruction, /ONLY when the current goal state/);
+});

@@ -795,6 +795,10 @@ function fields(value = {}, event = "") {
   ]).relatedInteractionIds;
   if (related) out.relatedInteractionIds = [...related];
   if (timing) out.timing = timing;
+  const pointer = require("./pilot/pointer-receipt").pointerReceipt(
+    value.pointer,
+  );
+  if (pointer) out.pointer = pointer;
   if (
     Array.isArray(value.clickPoint) &&
     value.clickPoint.length === 2 &&
@@ -820,7 +824,19 @@ function fields(value = {}, event = "") {
     if (enums.groundSource.includes(value.grounding.source))
       g.source = value.grounding.source;
     if (
-      ["uncorroborated-shift", "ambiguous-votes"].includes(
+      Array.isArray(value.grounding.box) &&
+      value.grounding.box.length === 4 &&
+      value.grounding.box.every(
+        (n) => Number.isFinite(n) && n >= 0 && n <= 1000,
+      )
+    )
+      g.box = value.grounding.box.map(Math.round);
+    if (["navigation", "action"].includes(value.grounding.role))
+      g.role = value.grounding.role;
+    if (typeof value.grounding.label === "string")
+      g.label = boundedText(value.grounding.label, 80);
+    if (
+      ["uncorroborated-shift", "ambiguous-votes", "conflicting-lanes"].includes(
         value.grounding.rejection,
       )
     )

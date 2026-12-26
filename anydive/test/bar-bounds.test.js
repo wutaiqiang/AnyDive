@@ -66,8 +66,22 @@ test("measured content and the user width widen the compact bar", () => {
       min: 0,
       preferred: 5000,
     }).width,
-    900,
+    area.width,
   );
+});
+
+test("window width may use the work area and shrink below the default without changing height", () => {
+  const bar = new BarBounds();
+  let b;
+  for (const width of [478, 1200, 360, 1000, 400]) {
+    b = bar.place(area, b, 210, false, "replies", undefined, {
+      min: 360,
+      preferred: width,
+    });
+    assert.equal(b.width, width);
+    assert.equal(b.height, 210);
+  }
+  assert.equal(bar.place(area, b, 210, false, "mac", 1200).width, 1200);
 });
 
 test("repeated expansion and contraction do not ratchet the minimum or lose the anchor", () => {

@@ -333,6 +333,24 @@ async function executeOwned(steps, ctx, signal, receipt) {
             if (ctx.beforePointer?.(last)) await wait(35);
             await check(true);
             ctx.verifyClick?.();
+            if (ctx.visualTiming) {
+              const normalized = normalizedLocation(last, bounds);
+              receipt.pointer = {
+                state: "attempted",
+                bounds: { ...bounds },
+                normalized: [normalized.x, normalized.y],
+                target: [last.x, last.y],
+              };
+              try {
+                const cursor = point();
+                receipt.pointer.cursorBefore = [cursor.x, cursor.y];
+                if (ctx.foregroundIdentity) {
+                  const foreground = ctx.foregroundIdentity();
+                  receipt.pointer.externalForeground = !!foreground;
+                  receipt.pointer.foregroundPid = foreground?.pid;
+                }
+              } catch {} // Optional diagnostics must never change execution.
+            }
             dispatch(s);
             try {
               driver.click(
@@ -341,6 +359,11 @@ async function executeOwned(steps, ctx, signal, receipt) {
                 s.action === "double" ? 2 : 1,
               );
             } catch (error) {
+              if (receipt.pointer)
+                receipt.pointer.state =
+                  error instanceof PointerAlignmentError
+                    ? "rejected"
+                    : "uncertain";
               // This typed guard is explicitly pre-click. Generic native
               // exceptions do NOT carry that guarantee and stay unknown.
               if (effectId != null && error instanceof PointerAlignmentError)
@@ -355,6 +378,13 @@ async function executeOwned(steps, ctx, signal, receipt) {
                   },
                 });
               throw error;
+            }
+            if (receipt.pointer) {
+              receipt.pointer.state = "dispatched";
+              try {
+                const cursor = point();
+                receipt.pointer.cursorAfter = [cursor.x, cursor.y];
+              } catch {}
             }
             if (ctx.visualTiming)
               receipt.clickPoint = [

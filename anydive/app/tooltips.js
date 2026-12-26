@@ -8,7 +8,8 @@
   document.body.append(tip);
   let active = null,
     timer = 0,
-    title = null;
+    title = null,
+    pointer = null;
   const observer = new MutationObserver(() => {
     if (!active) return;
     if (active.hasAttribute("title")) {
@@ -83,13 +84,20 @@
       update();
     }, delay);
   }
-  document.addEventListener("pointerover", (event) =>
+  document.addEventListener("pointerover", (event) => {
+    pointer = { x: event.clientX, y: event.clientY };
     show(
       active?.contains(event.target)
         ? active
         : event.target.closest?.("[title],button[aria-label]"),
-    ),
-  );
+    );
+  });
+  // A resize/scroll/state transition can hide a tip without the stationary
+  // pointer leaving its button. Re-arm on movement, not just pointer entry.
+  document.addEventListener("pointermove", (event) => {
+    pointer = { x: event.clientX, y: event.clientY };
+    if (!active) show(event.target.closest?.("[title],button[aria-label]"));
+  });
   document.addEventListener("pointerout", (event) => {
     if (active && !active.contains(event.relatedTarget)) hide();
   });
@@ -101,6 +109,22 @@
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") hide();
   });
-  document.addEventListener("scroll", hide, true);
-  window.addEventListener("resize", hide);
+  document.addEventListener(
+    "scroll",
+    () => {
+      // Focus auto-scroll and a toolbar's overflow layout can emit scroll AFTER
+      // the hover/focus event. Hiding unconditionally loses the only show event.
+      if (!active) return;
+      const hovered =
+        pointer &&
+        active.contains(document.elementFromPoint(pointer.x, pointer.y));
+      if (hovered || active === document.activeElement) {
+        if (!tip.hidden) update();
+      } else hide();
+    },
+    true,
+  );
+  window.addEventListener("resize", () => {
+    if (!tip.hidden) update();
+  });
 })();

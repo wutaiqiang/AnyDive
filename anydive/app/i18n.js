@@ -883,6 +883,10 @@ const simplifiedChinese = {
     "本地语音推理失败，请检查运行环境及模型安装。",
 
   "Drag to resize · Double-click to reset": "拖动调整宽高 · 双击恢复自动大小",
+  "Understood · No screen drawing was changed.": "明白，这次不改动屏幕绘画。",
+  "Command controls · Scroll horizontally": "功能按钮 · 可左右滑动",
+  "Previous controls · Scroll left": "前面的按钮 · 向左滑动",
+  "More controls · Scroll right": "更多按钮 · 向右滑动",
   "Drag to adjust width": "左右拖动调整宽度",
   "Drag to adjust height": "上下拖动调整高度",
   "Adjust window width": "调整窗口宽度",

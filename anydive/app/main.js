@@ -929,6 +929,45 @@ function applyScreenInk(
     return false;
   }
 }
+async function commitModelScreenInk(request, signal, token, latestRequest) {
+  signal?.throwIfAborted();
+  if (!currentInkToken(token))
+    throw new DOMException("Drawing superseded", "AbortError");
+  const admitted = await require("./screen-ink-admission").requested(
+    captionRoute(),
+    latestRequest,
+    request,
+    screenInk?.snapshot() || { revision: 0, drawing: false, pieces: [] },
+    { signal },
+  );
+  signal?.throwIfAborted();
+  if (!currentInkToken(token))
+    throw new DOMException("Drawing superseded", "AbortError");
+  if (!admitted) {
+    diagnose("ink", {
+      state: "rejected",
+      stage: "intent",
+      action: request.action,
+      surface: "screen",
+    });
+    return {
+      applied: false,
+      message: tr("Understood · No screen drawing was changed."),
+    };
+  }
+  if (!applyScreenInk(request, token))
+    throw Error("Screen annotation could not be displayed.");
+  return {
+    applied: true,
+    message: tr(
+      request.action === "clear"
+        ? "Screen annotations cleared"
+        : request.action === "stop"
+          ? "Drawing stopped · Earlier finished drawings are kept."
+          : "Drawing on screen, one stroke at a time…",
+    ),
+  };
+}
 async function runInkSkill(
   input,
   token = screenInkToken(harness.current, speakerDirectory.owner()),
@@ -1994,6 +2033,7 @@ function recordPlanner(entry, key) {
       timing: t.timing,
       grounding: t.grounding,
       clickPoint: t.clickPoint,
+      pointer: t.pointer,
       view:
         plannerView && plannerView.frame === t.frame ? plannerView : undefined,
     });
@@ -6694,20 +6734,7 @@ function pilotEnvironment(prepare) {
     screenInkState: () =>
       screenInk?.snapshot() || { revision: 0, drawing: false, pieces: [] },
     screenInkToken,
-    screenInk(request, signal, token) {
-      signal?.throwIfAborted();
-      if (!currentInkToken(token))
-        throw new DOMException("Drawing superseded", "AbortError");
-      if (!applyScreenInk(request, token))
-        throw Error("Screen annotation could not be displayed.");
-      return tr(
-        request.action === "clear"
-          ? "Screen annotations cleared"
-          : request.action === "stop"
-            ? "Drawing stopped · Earlier finished drawings are kept."
-            : "Drawing on screen, one stroke at a time…",
-      );
-    },
+    screenInk: commitModelScreenInk,
     async assistantControl(control, signal) {
       signal?.throwIfAborted();
       if (!ownerControls())
@@ -6943,20 +6970,7 @@ function connect(preparedKey) {
     screenInkState: () =>
       screenInk?.snapshot() || { revision: 0, drawing: false, pieces: [] },
     screenInkToken,
-    screenInk(request, signal, token) {
-      signal?.throwIfAborted();
-      if (!currentInkToken(token))
-        throw new DOMException("Drawing superseded", "AbortError");
-      if (!applyScreenInk(request, token))
-        throw Error("Screen annotation could not be displayed.");
-      return tr(
-        request.action === "clear"
-          ? "Screen annotations cleared"
-          : request.action === "stop"
-            ? "Drawing stopped · Earlier finished drawings are kept."
-            : "Drawing on screen, one stroke at a time…",
-      );
-    },
+    screenInk: commitModelScreenInk,
     ...(usingPilot()
       ? {
           askUser,
@@ -7935,7 +7949,7 @@ ipcMain.on("barWidth", (event, value) => {
   checkBarSender(event);
   if (!Number.isFinite(value) || value < 0) return;
   const width =
-    value === 0 ? 0 : Math.max(360, Math.min(900, Math.round(value)));
+    value === 0 ? 0 : Math.max(360, Math.min(32768, Math.round(value)));
   if (config.barWidth === width) return;
   const next = { ...config, barWidth: width };
   if (mac) accounts.write(configPath, next);

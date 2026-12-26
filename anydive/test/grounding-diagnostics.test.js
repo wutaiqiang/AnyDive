@@ -22,6 +22,17 @@ test("grounding audit retains geometry, rejection and actual dispatch through sa
   const trace = traceEntry({
     state: "executed",
     clickPoint: [70, 720],
+    pointer: {
+      state: "dispatched",
+      normalized: [70, 720],
+      target: [-1342, 668],
+      bounds: { x: -1440, y: 20, width: 1400, height: 900 },
+      cursorBefore: [-1342, 668],
+      cursorAfter: [-1342, 668],
+      externalForeground: true,
+      foregroundPid: 123,
+      secret: "PRIVATE_KEY",
+    },
     timing: { grounding: 821 },
     grounding: {
       source: "zoom",
@@ -43,6 +54,9 @@ test("grounding audit retains geometry, rejection and actual dispatch through sa
   const report = JSON.parse(gunzipSync(sanitizeBundle(diagnostics.bundle())));
   const [row, invalid] = report.records;
   assert.deepEqual(row.clickPoint, [70, 720]);
+  assert.deepEqual(row.pointer.target, [-1342, 668]);
+  assert.equal(row.pointer.state, "dispatched");
+  assert.equal(row.pointer.externalForeground, true);
   assert.equal(row.timing.grounding, 821);
   assert.equal(row.grounding.rejection, "uncorroborated-shift");
   assert.equal(row.grounding.recovery, true);

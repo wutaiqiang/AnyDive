@@ -397,3 +397,13 @@ test("asking why an action failed or whether something is open remains read-only
   }
   assert.equal(actionRequest("你能不能帮我点一下"), true);
 });
+
+test("acknowledgement plus hesitation is not a new command, but instructions survive", () => {
+  const { filler, taskIntent } = require("../app/interaction");
+  for (const text of ["好的呃", "嗯，呃", "好啦 嗯", "收到啊"]) {
+    assert(filler(text), text);
+    assert(!taskIntent(text), text);
+  }
+  for (const text of ["好的，打开微信", "嗯，选第二个", "打开微信呃"])
+    assert(!filler(text), text);
+});

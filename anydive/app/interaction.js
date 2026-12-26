@@ -9,7 +9,7 @@ const { asksCharByChar, cleanName } = require("./name-art");
 const spokenAction =
   /(?:(?:往|向|朝)(?:上|下|左|右)(?:挪|移|滑|滚|拖)|(?:挪动|移到|挪到|移开|挪开)|(?:铺满|充满|占满)(?:整个)?屏幕|最大化|^(?:(?:我说|我是说|你|请|麻烦|帮我|给我|再)\s*)*点(?:一下|这个|那个|第|这里|那里|$)|(?:帮我|给我)点(?:一下|这个|那个|第|这里|那里|$))/u;
 const actionVerbs =
-  /(?:打开|開啟|开启|啟動|启动|关闭|關閉|关掉|退出|进入|進入|点击|點擊|双击|点一下|點一下|点开|點開|搜索|查找|筛选|排序|保存|发送|發送|发给|發給|发送给|转发|转发给|转发到|分享给|分享到|转给|删除|刪除|输入|輸入|滚动|滾動|滑动|滑到|切换|切換|切到|返回|刷新|暂停|暫停|播放|停止播放|继续播放|繼續播放|停止|开始播放|翻譯|翻译|转译|字幕|静音|取消静音|声音|音量|亮度|调亮|调暗|放大|缩小|縮小|缩放|全屏|退出全屏|快进|快退|上一(?:个|首|集|条)|下一(?:个|首|集|条)|选择|选中|复制|複製|粘贴|剪切|点赞|收藏|关注|评论|回复|下单|支付|付款|转账|按下|拖动|朗读|讀出|读出来|念出来|\bopen\b|\bclose\b|\bclick\b|\bsearch\b|\bfind\b|\bsave\b|\bsend\b|\bshare\b|\bforward\b|\bdelete\b|\btype\b|\bscroll\b|\bswitch\b|\bpause\b|\bplay\b|\bstop\b|\btranslate\b|\bmute\b|\bunmute\b|\bvolume\b|\bsound\b|\bbrightness\b|\bzoom\b|\bcopy\b|\bpaste\b|\bselect\b|\bchoose\b|\blike\b|\bcomment\b|\breply\b|\bpay\b|\btransfer\b|\bfullscreen\b|\bsubtitle\b|\bcaption\b|\bread\s+(?:it|this|aloud|out loud)\b)/iu;
+  /(?:打开|開啟|开启|啟動|启动|关闭|關閉|关掉|退出|进入|進入|点击|點擊|双击|点一下|點一下|点开|點開|搜索|查找|筛选|排序|保存|发送|發送|发给|發給|发送给|转发|转发给|转发到|分享给|分享到|转给|删除|刪除|输入|輸入|滚动|滾動|滑动|滑到|切换|切換|切到|返回|刷新|暂停|暫停|播放|停止播放|继续播放|繼續播放|停止|开始播放|翻譯|翻译|转译|静音|取消静音|声音|音量|亮度|调亮|调暗|放大|缩小|縮小|缩放|全屏|退出全屏|快进|快退|上一(?:个|首|集|条)|下一(?:个|首|集|条)|选择|选中|复制|複製|粘贴|剪切|点赞|收藏|关注|评论|回复|下单|支付|付款|转账|按下|拖动|朗读|讀出|读出来|念出来|\bopen\b|\bclose\b|\bclick\b|\bsearch\b|\bfind\b|\bsave\b|\bsend\b|\bshare\b|\bforward\b|\bdelete\b|\btype\b|\bscroll\b|\bswitch\b|\bpause\b|\bplay\b|\bstop\b|\btranslate\b|\bmute\b|\bunmute\b|\bvolume\b|\bsound\b|\bbrightness\b|\bzoom\b|\bcopy\b|\bpaste\b|\bselect\b|\bchoose\b|\blike\b|\bcomment\b|\breply\b|\bpay\b|\btransfer\b|\bfullscreen\b|\bread\s+(?:it|this|aloud|out loud)\b)/iu;
 
 // Recognize explicit requests for an explanation before offering desktop tools.
 // Imperative actions keep their existing path, including polite questions such
@@ -117,7 +117,13 @@ function filler(text) {
     .trim()
     .replace(/[。.!！?？,，、~～…]+$/gu, "")
     .trim();
-  return !!value && fillerPattern.test(value);
+  if (!value || value.length > 80) return false;
+  // Acknowledgement followed by hesitation is still just filler. Only remove
+  // a bounded trailing hesitation, never tokens from a meaningful instruction.
+  return (
+    fillerPattern.test(value) ||
+    fillerPattern.test(value.replace(/[\s,，、]*(?:嗯|呃|额|啊|哦|噢)+$/u, ""))
+  );
 }
 const smallTalkPattern =
   /^(?:你好|您好|嗨|哈喽|早安|早上好|上午好|下午好|晚上好|晚安|在吗|谢谢|多谢|感谢|辛苦了|不客气|再见|拜拜|hi|hello|hey|hiya|good\s+(?:morning|afternoon|evening|night)|thanks?|thank\s+you|how\s+are\s+you|nice\s+to\s+meet\s+you|bye|see\s+you)(?:[\s,，、!！。.]*(?:andy|anydive|安迪|你好|您好|嗨|hi|hello|hey|谢谢|thanks?)){0,3}[!！。.~～]*$/iu;

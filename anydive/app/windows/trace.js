@@ -65,9 +65,11 @@ function traceEntry(row, key) {
       )
         ? value.source
         : undefined,
-      rejection: ["uncorroborated-shift", "ambiguous-votes"].includes(
-        value.rejection,
-      )
+      rejection: [
+        "uncorroborated-shift",
+        "ambiguous-votes",
+        "conflicting-lanes",
+      ].includes(value.rejection)
         ? value.rejection
         : undefined,
       recovery:
@@ -125,6 +127,19 @@ function traceEntry(row, key) {
             y: coordinate(value.original.y),
           }
         : undefined,
+      box:
+        Array.isArray(value.box) &&
+        value.box.length === 4 &&
+        value.box.every((n) => coordinate(n) !== undefined)
+          ? value.box.map(coordinate)
+          : undefined,
+      label:
+        typeof value.label === "string"
+          ? clean(value.label).slice(0, 80)
+          : undefined,
+      role: ["navigation", "action"].includes(value.role)
+        ? value.role
+        : undefined,
       detail: clean(value.detail).slice(0, 300),
       crops,
     };
@@ -175,6 +190,7 @@ function traceEntry(row, key) {
       ? row.prefill
       : undefined,
     grounding: grounding(row.grounding),
+    pointer: require("../pilot/pointer-receipt").pointerReceipt(row.pointer),
     clickPoint:
       Array.isArray(row.clickPoint) &&
       row.clickPoint.length === 2 &&

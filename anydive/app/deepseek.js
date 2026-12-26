@@ -342,9 +342,13 @@ class DeepSeek {
     );
     if (signal.aborted) return;
     if (ink) {
-      const message = await this.screenInk(ink, signal, inkToken);
+      const message = await this.screenInk(ink, signal, inkToken, text);
       if (!signal.aborted)
-        this.done(message || "Drawing on screen, one stroke at a time…");
+        this.done(
+          message?.message ||
+            message ||
+            "Drawing on screen, one stroke at a time…",
+        );
       return;
     }
     if (answer) return this.done(answer);

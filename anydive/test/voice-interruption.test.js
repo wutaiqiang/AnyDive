@@ -19,6 +19,7 @@ function desktop(
     capture,
     matchingDisplay,
     inkPlan,
+    inkRequested = async () => true,
     sameTarget = () => true,
     semanticSnapshot,
     readTab,
@@ -35,6 +36,7 @@ function desktop(
   const mainPath = require.resolve("../app/main");
   const mainRequire = createRequire(mainPath);
   const stubs = {
+    "./screen-ink-admission": { requested: inkRequested },
     ...(readTab && {
       "./browser-tabs": {
         ...mainRequire("./browser-tabs"),
@@ -297,7 +299,7 @@ function desktop(
       pendingQuestion() { return questions.pending; },
       inkState() { return screenInk?.strokes || []; },
       inkAdmission(scope = "desktop") { return screenInkToken(harness.intent("draw", {scope})); },
-      inkCommit(token) { return pilotEnvironment(() => {}).screenInk({action:"clear"}, new AbortController().signal, token); },
+      inkCommit(token, text = "清除屏幕绘画") { return pilotEnvironment(() => {}).screenInk({action:"clear"}, new AbortController().signal, token, text); },
       switchInkSpeaker(role, scope) { live.pilot.env.speaker = {id:role, role}; return harness.intent("new input", {scope}); },
       moveInkDisplay() { displayRevision++; },
       pageSetup(snapshot, translate) {
@@ -2552,20 +2554,46 @@ test("typed local drawing clears old narration and the busy UI without muting AS
   assert.equal(f.harness.state().speakReplies, true);
 });
 
-test("main-process ink keeps owner admission across a guest turn but rejects same-scope replacement and moved displays", (t) => {
+test("main-process ink keeps owner admission across a guest turn but rejects same-scope replacement and moved displays", async (t) => {
   const f = desktop(t);
   const token = f.harness.inkAdmission("text:owner");
   f.harness.switchInkSpeaker("guest", "call:0:guest");
-  assert.match(f.harness.inkCommit(token), /cleared|清除/);
+  assert.match((await f.harness.inkCommit(token)).message, /cleared|清除/);
   f.harness.switchInkSpeaker("owner", "text:owner");
-  assert.throws(() => f.harness.inkCommit(token), { name: "AbortError" });
+  await assert.rejects(f.harness.inkCommit(token), { name: "AbortError" });
   const moved = f.harness.inkAdmission("text:owner");
   f.harness.moveInkDisplay();
-  assert.throws(() => f.harness.inkCommit(moved), { name: "AbortError" });
+  await assert.rejects(f.harness.inkCommit(moved), { name: "AbortError" });
   f.harness.switchInkSpeaker("guest", "call:0:guest");
   const guest = f.harness.inkAdmission("call:0:guest");
   f.harness.switchInkSpeaker("owner", "text:owner");
-  assert.throws(() => f.harness.inkCommit(guest), { name: "AbortError" });
+  await assert.rejects(f.harness.inkCommit(guest), { name: "AbortError" });
+});
+
+test("ink semantic denial and a superseding turn cannot change the screen", async (t) => {
+  const denied = desktop(t, {
+    inkRequested: async (_route, text) => {
+      assert.equal(text, "我只是说你能在屏幕上显示字幕");
+      return false;
+    },
+  });
+  const result = await denied.harness.inkCommit(
+    denied.harness.inkAdmission(),
+    "我只是说你能在屏幕上显示字幕",
+  );
+  assert.equal(result.applied, false);
+  assert(!denied.calls.some((r) => r[0] === "ink"));
+  let resolve;
+  const late = desktop(t, {
+    inkRequested: () => new Promise((r) => (resolve = r)),
+  });
+  const pending = late.harness.inkCommit(
+    late.harness.inkAdmission("text:owner"),
+  );
+  late.harness.switchInkSpeaker("owner", "text:owner");
+  resolve(true);
+  await assert.rejects(pending, { name: "AbortError" });
+  assert(!late.calls.some((r) => r[0] === "ink"));
 });
 
 test("an owner's local drawing after a guest conversation uses this submitter, not the previous env speaker", async (t) => {

@@ -3,6 +3,23 @@ const assert = require("node:assert/strict");
 const { Questions, validate } = require("../app/questions");
 const question = { question: "保存到哪个文件夹？", options: ["桌面", "下载"] };
 
+test("omitted choices are a free-text question, not an implicit answer", async () => {
+  assert.deepEqual(validate({ question: "你想让我接下来做什么？" }), {
+    question: "你想让我接下来做什么？",
+    options: [],
+  });
+  for (const options of [null, undefined, "yes", {}, [false]])
+    assert.throws(
+      () => validate({ question: "下一步？", options }),
+      /Invalid question/,
+    );
+  const q = new Questions(() => {});
+  const waiting = q.ask({ question: "下一步？" });
+  assert(q.pending);
+  q.answer("打开个人主页");
+  assert.equal(await waiting, "打开个人主页");
+});
+
 test("spoken questions include choices without reading repeated choices twice", () => {
   const { spoken } = require("../app/questions");
   assert.equal(spoken(question), "保存到哪个文件夹？\n桌面；下载。");
