@@ -475,6 +475,10 @@ function hasPredicate(text) {
     interaction.actionRequest(value) ||
     interaction.readOnly(value) ||
     pressPredicate.test(value) ||
+    // Annotation verbs complete a clause just like click/type. This is only
+    // an endpoint completeness hint: target/source/intent still go to the
+    // model, never directly to a drawing or input tool.
+    /(?:圈|框|标注|标记|定位)/u.test(value) ||
     predicate.test(value)
   );
 }
@@ -493,6 +497,10 @@ function incomplete(text) {
   // Trailing connectors ("然后把") and a transitive verb still waiting for
   // its object ("把链接发给") end mid-phrase by construction.
   if (danglingEnd.test(value) || danglingClause.test(value)) return true;
+  if (
+    /^(?:(?:请|帮我|麻烦)\s*)*(?:圈出|框出|标出|标注|标记|定位)$/u.test(value)
+  )
+    return true;
   // Structural incompleteness, not an art/content shortcut. A destination
   // alone or a transitive clause ending in a measure word cannot authorize an
   // effect, even when a previous clause names a finished drawing.

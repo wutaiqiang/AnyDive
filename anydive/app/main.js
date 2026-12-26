@@ -1185,21 +1185,60 @@ function clearLocationHint() {
   cameraPip.hint(null);
   mark({ action: "clear" });
 }
-async function locateHint(request) {
-  clearLocationHint();
-  const intent = harness.current;
-  const job = {
-    controller: new AbortController(),
+function locationHintToken(intent = harness.current, speaker) {
+  return Object.freeze({
     revision: intent?.revision,
     scope: intent?.scope,
+    owner: speaker ? speaker.role === "owner" : ownerControls(),
     visual: callVisualEpoch,
     display: displayRevision,
+    route: visualRoute(),
+  });
+}
+function currentLocationHintToken(token) {
+  return (
+    !!token &&
+    token.owner &&
+    harness.isCurrent(token.revision, token.scope) &&
+    token.visual === callVisualEpoch &&
+    token.display === displayRevision &&
+    token.route === visualRoute()
+  );
+}
+async function locateHint(
+  request,
+  {
+    signal: callerSignal,
+    token = locationHintToken(),
+    latestRequest = "",
+    silent = false,
+  } = {},
+) {
+  callerSignal?.throwIfAborted();
+  // A delayed result from another Goal/speaker must not erase a newer marker.
+  if (!currentLocationHintToken(token))
+    throw new DOMException("Visual marker superseded.", "AbortError");
+  clearLocationHint();
+  const intent = harness.intentCurrent(token.scope);
+  const result = (shown, source, message) => {
+    const value = { shown, source, message: tr(message) };
+    if (!silent) status(value.message);
+    return value;
+  };
+  const job = {
+    controller: new AbortController(),
+    revision: token.revision,
+    scope: token.scope,
+    visual: token.visual,
+    display: token.display,
   };
   locationHint = job;
   let capture;
   const current = () =>
     locationHint === job &&
     !job.controller.signal.aborted &&
+    !callerSignal?.aborted &&
+    currentLocationHintToken(token) &&
     harness.isCurrent(job.revision, job.scope) &&
     job.visual === callVisualEpoch &&
     job.display === displayRevision;
@@ -1213,10 +1252,17 @@ async function locateHint(request) {
   try {
     let source = request.source;
     if (!source && callMode && callAssist && cameraOn) {
-      const reply = await askArtQuestion(tr("Where should I look?"), [
-        tr("Desktop screen"),
-        tr("Camera image"),
-      ]);
+      const reply = await askArtQuestion(
+        tr("Where should I look?"),
+        [tr("Desktop screen"), tr("Camera image")],
+        AbortSignal.any(
+          [
+            job.controller.signal,
+            callerSignal,
+            intent?.controller.signal,
+          ].filter(Boolean),
+        ),
+      );
       if (!current()) return;
       source = /^(?:桌面屏幕|屏幕|桌面|Desktop screen)$/iu.test(reply || "")
         ? "screen"
@@ -1235,11 +1281,14 @@ async function locateHint(request) {
       kind: "observer",
       token: null,
       sources: source === "camera" ? ["camera", "call"] : ["screen"],
-      signal: AbortSignal.any([
-        job.controller.signal,
-        intent?.controller.signal,
-        AbortSignal.timeout(4000),
-      ]),
+      signal: AbortSignal.any(
+        [
+          job.controller.signal,
+          callerSignal,
+          intent?.controller.signal,
+          AbortSignal.timeout(4000),
+        ].filter(Boolean),
+      ),
     });
     const signal = job.work.signal;
     const grabScreen = () =>
@@ -1295,21 +1344,24 @@ async function locateHint(request) {
       frameTime = frame.meta.frameTime;
     }
     if (!current() || !image) return;
-    const result = await require("./locate-object").locateObject(
+    const located = await require("./locate-object").locateObject(
       route,
       image,
       request.target,
-      { signal },
+      { signal, latestRequest },
     );
     if (!current() || signal.aborted) return;
     if (source === "screen" && !sameDisplay()) {
       clearLocationHint();
       return;
     }
-    if (!result) {
+    if (!located) {
       clearLocationHint();
-      status(tr("I couldn't locate that confidently. No box was drawn."));
-      return;
+      return result(
+        false,
+        source,
+        "I couldn't locate that confidently. No box was drawn.",
+      );
     }
     if (source === "screen") {
       const fresh = await grabScreen();
@@ -1325,26 +1377,28 @@ async function locateHint(request) {
           nativeImage,
           image,
           fresh.images[0],
-          result.box,
+          located.box,
         )
       ) {
         clearLocationHint();
-        status(
-          tr("The target area changed. Please ask again; no box was drawn."),
+        return result(
+          false,
+          source,
+          "The target area changed. Please ask again; no box was drawn.",
         );
-        return;
       }
     }
-    const ttl = source === "camera" ? 5000 : 3000;
+    const ttl =
+      source === "camera" ? require("./visual-hint").CAMERA_TTL_MS : 3000;
     if (source === "camera") {
       // A box belongs to the sampled image, not a later live video frame.
-      // The camera keeps capturing; this labelled snapshot expires in 5 s.
+      // The camera keeps capturing; this labelled snapshot expires in 2.5 s.
       const hint = {
         revision: job.revision,
         image,
         width: bounds.width,
         height: bounds.height,
-        box: result.box,
+        box: located.box,
         shape: request.shape || "circle",
         frameTime,
         ttl,
@@ -1352,7 +1406,7 @@ async function locateHint(request) {
       ui("locationHint", hint);
       cameraPip.hint(hint);
     } else {
-      const [x, y, w, h] = result.box;
+      const [x, y, w, h] = located.box;
       mark(
         { action: request.shape || "circle", x, y, w, h, location: true },
         bounds,
@@ -1368,6 +1422,13 @@ async function locateHint(request) {
       if (locationHint === job) clearLocationHint();
     }, ttl);
     job.timer.unref?.();
+    return result(
+      true,
+      source,
+      source === "camera"
+        ? "Marked in a camera snapshot for 2.5 seconds."
+        : "Marked on screen.",
+    );
   } catch (error) {
     if (current()) {
       clearLocationHint();
@@ -1375,7 +1436,11 @@ async function locateHint(request) {
         state: "failed",
         ...require("./diagnostics").errorFields(error),
       });
-      status(tr("Location failed. No box was drawn."));
+      return result(
+        false,
+        request.source,
+        "Location failed. No box was drawn.",
+      );
     }
   } finally {
     job.work?.close();
@@ -6871,6 +6936,9 @@ function pilotEnvironment(prepare) {
       screenInk?.snapshot() || { revision: 0, drawing: false, pieces: [] },
     screenInkToken,
     screenInk: commitModelScreenInk,
+    locationHintToken,
+    locateHint: (request, signal, token, latestRequest) =>
+      locateHint(request, { signal, token, latestRequest, silent: true }),
     reviewTurn: (text, context, signal) =>
       require("./turn-review").review(captionRoute(), text, context, {
         signal,
@@ -9248,9 +9316,16 @@ async function submitTurn(input, voiceMetrics, speaker) {
   const art =
     !ink &&
     artCommand(input, { active: !!festive || !!screenInk?.strokes?.length });
-  const locating = !ink && !art && require("./visual-hint").command(input);
+  // Video marking is a semantic model capability, not a list of accepted
+  // spoken phrasings. Keep the established desktop-only fast path separate.
+  const locating =
+    !ink && !art && !callMode && require("./visual-hint").command(input);
   const drawingSkill =
-    !ink && !art && !locating && require("./screen-ink-skill").candidate(input);
+    !ink &&
+    !art &&
+    !locating &&
+    !callMode &&
+    require("./screen-ink-skill").candidate(input);
   if (guest && (ink || art || locating || drawingSkill)) {
     // A chat-admitted voice is not an owner. Explain the actual boundary,
     // rather than letting the model claim that drawing is unavailable in calls.
@@ -9319,7 +9394,10 @@ async function submitTurn(input, voiceMetrics, speaker) {
     if (busy) finish("");
     cancelReplyStream();
     speechTurn.stop();
-    void locateHint(locating);
+    void locateHint(locating, {
+      token: locationHintToken(intent, who),
+      latestRequest: input,
+    });
     return;
   }
   const spoken = !guest && speechCommand(input);

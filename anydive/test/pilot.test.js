@@ -3527,7 +3527,7 @@ test("Terra and Flash recover malformed desktop arguments, then stop after three
     );
     await f.pilot.ask("scroll");
     assert.equal(requests.length, 4);
-    assert.match(chatText(requests[1].messages), /Invalid desktop arguments/);
+    assert.match(chatText(requests[1].messages), /Invalid tool arguments/);
     assert.match(chatText(requests[2].messages), /scroll down/);
     assert.equal(f.errors.length, 1);
     assert.deepEqual(f.ctx.events, []);
@@ -6747,4 +6747,170 @@ test("resident text completion leaves the caption lease alive until cancellation
   captions.cancel();
   assert.equal(output.at(-1), "clear");
   f.pilot.close();
+});
+
+for (const [target, source, text] of [
+  ["左边人物的头发", "camera", "把左边这位的头发圈一下"],
+  ["手里的笔", "camera", "圈一下我手里的那支笔"],
+  ["衣服上的纽扣", "camera", "把衣服上的纽扣圈一下"],
+  ["网页上的搜索按钮", "screen", "把网页上的搜索按钮圈一下"],
+])
+  test(`owner can mark ${target} via one semantic request and no desktop input`, async (t) => {
+    const output = assistantCall({ target, source, shape: "circle" });
+    output.output[0].name = "visual_hint";
+    const f = setup([output]);
+    t.after(() => f.pilot.close());
+    f.pilot.env.call = () => true;
+    f.pilot.env.callAssist = () => false;
+    f.pilot.env.camera = () => true;
+    f.pilot.env.speaker = { id: "owner", role: "owner" };
+    const expectedToken = Object.freeze({ revision: 123 });
+    f.pilot.env.locationHintToken = () => expectedToken;
+    const markers = [];
+    f.pilot.env.locateHint = (request, signal, token, text) => {
+      markers.push({ request, signal, token, text });
+      return { shown: true, source };
+    };
+    await f.pilot.ask(text);
+    assert.deepEqual(f.errors, []);
+    assert.equal(markers.length, 1);
+    assert.equal(markers[0].token, expectedToken);
+    assert.equal(markers[0].text, text);
+    assert.deepEqual(markers[0].request, { target, source, shape: "circle" });
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.bases[0].allowLocate, true);
+    assert.equal(f.bases[0].inkOnly, true);
+    assert.match(f.bases[0].instructions, /visual_hint/);
+    assert.deepEqual(f.ctx.events, []);
+    assert.match(
+      f.messages[0],
+      source === "camera" ? /snapshot.*2.5 seconds/ : /Marked on screen/,
+    );
+  });
+
+test("guest, stale goal, mixed and malformed marker tools cannot show or execute input", async (t) => {
+  for (const scenario of [
+    "guest",
+    "stale",
+    "superseded",
+    "invalid",
+    "mixed",
+    "desktop-in-call",
+  ]) {
+    const output = assistantCall({
+      target: "头发",
+      source: "camera",
+      shape: scenario === "invalid" ? "click" : "circle",
+    });
+    output.output[0].name = "visual_hint";
+    if (scenario === "mixed")
+      output.output.push(...batch(2, "click 10,20").output);
+    const f = setup([
+      scenario === "desktop-in-call" ? batch(1, "click 10,20") : output,
+    ]);
+    t.after(() => f.pilot.close());
+    f.pilot.env.call = () => true;
+    f.pilot.env.callAssist = () => false;
+    f.pilot.env.camera = () => true;
+    f.pilot.env.speaker = {
+      id: scenario === "guest" ? "visitor" : "owner",
+      role: scenario === "guest" ? "guest" : "owner",
+    };
+    let markers = 0;
+    f.pilot.env.locateHint = () => {
+      markers++;
+      return { shown: true };
+    };
+    if (["stale", "superseded"].includes(scenario)) {
+      const scope = f.pilot.callScope("owner");
+      f.pilot.harness.intent("circle hair", { scope });
+      const send = f.pilot.wire.send;
+      f.pilot.wire.send = async (...args) => {
+        const result = await send(...args);
+        if (scenario === "stale") f.pilot.pause();
+        else f.pilot.harness.intent("new question", { scope });
+        return result;
+      };
+    }
+    await f.pilot.ask("把头发标出来");
+    assert.equal(markers, 0, scenario);
+    assert.deepEqual(f.ctx.events, [], scenario);
+    if (scenario === "guest") assert.equal(f.bases[0].allowLocate, undefined);
+  }
+});
+
+for (const source of ["screen", "camera"])
+  test(`marker grounding receives original request plus ${source} clarification`, async (t) => {
+    const ask = assistantCall(
+      { question: "圈左边还是右边的杯子？", options: ["左边", "右边"] },
+      "ask-location",
+    );
+    ask.output[0].name = "ask_user";
+    const mark = assistantCall(
+      { target: "左边的杯子", source, shape: "circle" },
+      "mark-location",
+    );
+    mark.output[0].name = "visual_hint";
+    const f = setup([ask, mark]);
+    t.after(() => f.pilot.close());
+    if (source === "camera") {
+      f.pilot.env.call = () => true;
+      f.pilot.env.callAssist = () => false;
+      f.pilot.env.camera = () => true;
+      f.pilot.env.speaker = { id: "owner", role: "owner" };
+    }
+    f.pilot.c.askUser = async () => "左边";
+    let context;
+    f.pilot.env.locateHint = (_request, _signal, _token, text) => {
+      context = JSON.parse(text);
+      return { shown: true, source };
+    };
+    const text =
+      source === "screen" ? "请在屏幕上圈出杯子" : "把视频里的杯子圈一下";
+    await f.pilot.ask(text);
+    assert.deepEqual(f.errors, []);
+    assert.deepEqual(context, {
+      request: text,
+      clarification: [
+        { question: "圈左边还是右边的杯子？", userAnswer: "左边" },
+      ],
+    });
+    assert.deepEqual(f.ctx.events, []);
+    assert.equal(f.requests.length, 2);
+    assert.equal(f.bases[0].allowQuestions, true);
+    assert.equal(f.frames(), 2);
+  });
+
+test("camera clarification in prose retains the original marker query without an extra rewrite request", async (t) => {
+  const marker = assistantCall({
+    target: "右边的笔",
+    source: "camera",
+    shape: "circle",
+  });
+  marker.output[0].name = "visual_hint";
+  const f = setup([
+    {
+      status: "completed",
+      output: [{ type: "message", content: [{ text: "左边还是右边？" }] }],
+    },
+    marker,
+  ]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.call = () => true;
+  f.pilot.env.camera = () => true;
+  f.pilot.env.speaker = { id: "owner", role: "owner" };
+  f.pilot.c.askUser = async () => "右边";
+  let context;
+  f.pilot.env.locateHint = (_request, _signal, _token, text) => {
+    context = JSON.parse(text);
+    return { shown: true, source: "camera" };
+  };
+  await f.pilot.ask("把笔圈一下");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(context, {
+    request: "把笔圈一下",
+    clarification: [{ question: "左边还是右边？", userAnswer: "右边" }],
+  });
+  assert.equal(f.requests.length, 2);
+  assert.deepEqual(f.ctx.events, []);
 });

@@ -279,10 +279,15 @@ class Transport {
                   : { ...tool, format: { type: "text" } },
             ]
           : []),
+        ...(base.allowLocate
+          ? [{ type: "function", ...require("../visual-hint-tool").tool }]
+          : []),
         ...(base.allowInk
           ? [{ type: "function", ...require("../screen-ink-tool").tool }]
           : []),
-        ...(base.allowQuestions && !base.inkOnly && !base.localOnly
+        ...(base.allowQuestions &&
+        (!base.inkOnly || base.allowLocate) &&
+        !base.localOnly
           ? [{ type: "function", ...questions.tool, strict: true }]
           : []),
         ...(base.allowAssistant && !base.inkOnly
@@ -292,6 +297,7 @@ class Transport {
     };
     delete options.allowQuestions;
     delete options.allowAssistant;
+    delete options.allowLocate;
     delete options.allowInk;
     delete options.inkOnly;
     delete options.localOnly;

@@ -40,6 +40,19 @@ test("incomplete phrases are separated from real commands", () => {
     assert.equal(incomplete(value), false, value);
 });
 
+test("short complete marker requests reach the model, without requiring verbose wording", () => {
+  for (const text of [
+    "把笔圈一下",
+    "把纽扣框出来",
+    "把视频里的杯子圈一下",
+    "将它标注出来",
+    "圈出按钮",
+  ])
+    assert.equal(incomplete(text), false, text);
+  for (const text of ["把笔", "把第一个回答", "然后我们", "请圈出", "标注"])
+    assert.equal(incomplete(text), true, text);
+});
+
 test("a half sentence during a task neither replaces the goal nor becomes an update", () => {
   const base = {
     goal: "打开知乎",

@@ -66,7 +66,7 @@ test("late, duplicate or invalid video hints neither clear nor extend the curren
   f.show({ ...f.hint(4), shape: "unknown" });
   assert.equal(f.elements.callLocationImage.children[1], outline);
   assert.equal(f.elements.callLocation.hidden, false);
-  t.mock.timers.tick(3999);
+  t.mock.timers.tick(1499);
   assert.equal(f.elements.callLocation.hidden, false);
   t.mock.timers.tick(1);
   assert.equal(f.elements.callLocation.hidden, true);

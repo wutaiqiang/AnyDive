@@ -559,6 +559,18 @@ async function verify() {
     await run(`!!$('callLocationImage').querySelector('rect')`),
     true,
   );
+  // Even a legacy five-second payload is clamped by the renderer. Capture
+  // and voice stay live while the labelled location snapshot expires.
+  await run(
+    `handlers.ui('locationHint', {revision:3, image:canvas.toDataURL('image/png'), width:320, height:180, box:[100,200,300,400], ttl:5000}); await new Promise(r=>setTimeout(r,2700)); void 0;`,
+  );
+  assert.equal(await run(`$('callLocation').hidden`), true);
+  assert.equal(
+    await run(
+      `voice && cameraStream===camera && camera.getVideoTracks()[0].readyState==='live'`,
+    ),
+    true,
+  );
   await run(`handlers.ui('locationHint', null); void 0;`);
   assert.equal(await run(`$('callLocationImage').childElementCount`), 0);
   assert.equal(await run(`camera.getVideoTracks()[0].readyState`), "live");
@@ -1554,7 +1566,7 @@ async function verify() {
     ),
     true,
   );
-  await pipRun(`await new Promise(r=>setTimeout(r,5100));void 0;`);
+  await pipRun(`await new Promise(r=>setTimeout(r,2700));void 0;`);
   assert.equal(await pipRun(`document.querySelector('#hint').hidden`), true);
   await pipRun(`document.querySelector('#close').click();void 0;`);
   assert.deepEqual(await pipRun(`sent.at(-1)`), [

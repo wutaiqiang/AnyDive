@@ -75,7 +75,10 @@ function showHint(value) {
   if (!outline) return;
   svg.append(image, outline);
   svg.hidden = label.hidden = false;
-  hintTimer = setTimeout(() => showHint(null), 5000);
+  hintTimer = setTimeout(
+    () => showHint(null),
+    window.AnyDiveVisualHint.cameraTTL(value.ttl),
+  );
 }
 anydive.on("cameraPipHint", showHint);
 document.getElementById("close").onclick = () =>

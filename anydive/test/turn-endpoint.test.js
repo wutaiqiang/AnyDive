@@ -1,6 +1,10 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { silenceMs, remainingMs } = require("../app/turn-endpoint");
+test("a complete short marker command does not pay the unfinished-clause wait", () => {
+  assert.equal(silenceMs("把笔圈一下"), 420);
+  assert.equal(silenceMs("请圈出"), 850);
+});
 test("silence policy distinguishes incomplete thoughts, conversation, commands and stop", () => {
   assert.equal(silenceMs("往下挪一点"), 420);
   assert.equal(silenceMs("这里是什么？"), 600);

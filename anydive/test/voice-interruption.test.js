@@ -12,6 +12,7 @@ function desktop(
   {
     probability = 0.9,
     locate,
+    marker,
     gameSetup = false,
     localEngine = false,
     appleReadiness,
@@ -377,6 +378,15 @@ function desktop(
         callMode = true; cameraOn = true; callAssist = assist; sessionKey = "fixture-only";
         cameraCaptureInstance = { fence() {}, setEnabled() {}, clear() {}, stop() {}, display: {bounds:{width:640,height:480}}, frame: async () => ({ images:["data:image/jpeg;base64,AA=="], meta:{frameTime:1} }) };
       },
+      async modelMarker(request, text) {
+        // Simulate an explicit semantic model tool call, not a regex router.
+        // The separate Pilot tests exercise parsing and tool admission.
+        const env = pilotEnvironment(() => {});
+        const intent = harness.current;
+        const token = env.locationHintToken(intent, live.pilot.env.speaker);
+        const result = await env.locateHint(request, intent.controller.signal, token, text);
+        if (result) finish(result.message);
+      },
       clearHint() { clearLocationHint(); },
       inputLease(signal) { return harness.input.acquire({signal, source:"pilot"}); },
       pointerMoves(record) { driver.move = (point) => record(point); },
@@ -517,7 +527,7 @@ function desktop(
     },
     ask(text) {
       calls.push(["ask", text]);
-      return Promise.resolve();
+      return marker ? harness.modelMarker(marker, text) : Promise.resolve();
     },
     fail(message) {
       calls.push(["fail", message]);
@@ -1934,21 +1944,25 @@ test("explicit call decoration clearing does not delete completed desktop ink", 
   assert.equal(f.harness.inkState().length, 1);
 });
 test("location hints use a camera snapshot, are read-only, and clear on the next owner turn", async (t) => {
-  const f = desktop(t, { locate: async () => ({ box: [100, 200, 80, 60] }) });
+  const f = desktop(t, {
+    marker: { target: "杯子", source: "camera", shape: "circle" },
+    locate: async () => ({ box: [100, 200, 80, 60] }),
+  });
   f.harness.locationSetup();
   await f.harness.submit("视频里的杯子在哪儿");
   await tick();
   const hint = f.ui.find((r) => r[1] === "locationHint" && r[2]);
   assert(hint);
-  assert.equal(hint[2].ttl, 5000);
+  assert.equal(hint[2].ttl, 2500);
   assert.equal(hint[2].width, 640);
-  assert(!f.calls.some((c) => Array.isArray(c) && c[0] === "ask"));
+  assert(f.calls.some((c) => c[0] === "ask" && c[1] === "视频里的杯子在哪儿"));
   await f.harness.submit("写字母 ABC");
   assert.equal(f.ui.filter((r) => r[1] === "locationHint").at(-1)[2], null);
 });
 test("the logged polite lamp request uses the camera marker lane, never a chat denial", async (t) => {
   let target;
   const f = desktop(t, {
+    marker: { target: "那个吊灯", source: "camera", shape: "box" },
     locate: async (_route, _image, text) => {
       target = text;
       return { box: [380, 190, 600, 70] };
@@ -1958,35 +1972,41 @@ test("the logged polite lamp request uses the camera marker lane, never a chat d
   await f.harness.submit("你能框出 那个吊灯的位置");
   await tick();
   assert.equal(target, "那个吊灯");
-  assert(f.ui.some((r) => r[1] === "locationHint" && r[2]?.ttl === 5000));
-  assert(!f.calls.some((c) => Array.isArray(c) && c[0] === "ask"));
+  assert(f.ui.some((r) => r[1] === "locationHint" && r[2]?.ttl === 2500));
+  assert(
+    f.calls.some((c) => c[0] === "ask" && c[1] === "你能框出 那个吊灯的位置"),
+  );
   assert.equal(f.harness.callDrawingState().callAssist, false);
 });
 test("cancelled localization cannot show a late box after a newer turn", async (t) => {
   let finish;
   const f = desktop(t, {
+    marker: { target: "杯子", source: "camera", shape: "circle" },
     locate: () =>
       new Promise((resolve) => {
         finish = resolve;
       }),
   });
   f.harness.locationSetup();
-  await f.harness.submit("视频里的杯子在哪儿");
+  const pending = f.harness.submit("视频里的杯子在哪儿");
   await tick();
   assert(finish);
   await f.harness.submit("写字母 ABC");
   finish({ box: [10, 20, 50, 60] });
-  await tick();
+  await pending;
   assert(!f.ui.some((r) => r[1] === "locationHint" && r[2]));
 });
-test("camera hint expires at five seconds without ending capture", async (t) => {
+test("camera hint expires at 2.5 seconds without ending capture", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const f = desktop(t, { locate: async () => ({ box: [100, 200, 80, 60] }) });
+  const f = desktop(t, {
+    marker: { target: "杯子", source: "camera", shape: "circle" },
+    locate: async () => ({ box: [100, 200, 80, 60] }),
+  });
   f.harness.locationSetup();
   await f.harness.submit("摄像头里杯子在哪");
   await tick();
   assert(f.ui.some((r) => r[1] === "locationHint" && r[2]));
-  t.mock.timers.tick(4999);
+  t.mock.timers.tick(2499);
   assert(f.ui.filter((r) => r[1] === "locationHint").at(-1)[2]);
   t.mock.timers.tick(1);
   assert.equal(f.ui.filter((r) => r[1] === "locationHint").at(-1)[2], null);
@@ -2011,19 +2031,20 @@ test("desktop marker lasts three seconds and an older timer cannot erase a repla
 test("camera mode switch invalidates an in-flight marker without giving a guest control", async (t) => {
   let finish;
   const f = desktop(t, {
+    marker: { target: "杯子", source: "camera", shape: "circle" },
     locate: () =>
       new Promise((resolve) => {
         finish = resolve;
       }),
   });
   f.harness.locationSetup();
-  await f.harness.submit("视频里的杯子在哪");
+  const pending = f.harness.submit("视频里的杯子在哪");
   await tick();
   await f.harness.submit("清除画画", {}, { id: "guest", role: "guest" });
   assert(!f.calls.some((c) => Array.isArray(c) && c[0] === "ink"));
   await f.harness.changeCall({ camera: false });
   finish({ box: [100, 200, 80, 60] });
-  await tick();
+  await pending;
   assert(!f.ui.some((r) => r[1] === "locationHint" && r[2]));
 });
 test("unspecified lettering asks for content once, then preserves case without the model", async (t) => {
@@ -2102,6 +2123,7 @@ test("desktop localization during a camera call uses the original fresh target a
   const captured = hintCapture(display);
   let target, checked;
   const f = desktop(t, {
+    marker: { target: "搜索按钮", source: "screen", shape: "circle" },
     capture: captured.Capture,
     matchingDisplay: () => display,
     locate: async (_route, image, text) => {
@@ -2134,7 +2156,9 @@ test("desktop localization during a camera call uses the original fresh target a
   assert.deepEqual(JSON.parse(JSON.stringify(placed)), display.bounds);
   assert.equal(captured.state.stopped, 1);
   assert(!f.ui.some((r) => r[1] === "locationHint" && r[2]));
-  assert(!f.calls.some((c) => Array.isArray(c) && c[0] === "ask"));
+  assert(
+    f.calls.some((c) => c[0] === "ask" && c[1] === "圈出屏幕上的搜索按钮"),
+  );
   t.mock.timers.tick(3000);
   assert(f.calls.some((c) => c[0] === "mark-ipc" && c[1] === "clear"));
 });
@@ -2154,6 +2178,7 @@ test("moving displays during the final screenshot cannot reveal a marker on the 
     if (count === 2) display = second;
   });
   const f = desktop(t, {
+    marker: { target: "按钮", source: "screen", shape: "circle" },
     capture: captured.Capture,
     matchingDisplay: () => display,
     locate: async () => ({ box: [100, 100, 80, 60] }),
@@ -2174,6 +2199,7 @@ test("changed target pixels reject desktop localization without drawing a fallba
   };
   const captured = hintCapture(display);
   const f = desktop(t, {
+    marker: { target: "按钮", source: "screen", shape: "circle" },
     capture: captured.Capture,
     matchingDisplay: () => display,
     sameTarget: () => false,

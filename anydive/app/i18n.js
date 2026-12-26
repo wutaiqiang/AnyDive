@@ -505,6 +505,9 @@ const simplifiedChinese = {
   "The target area changed. Please ask again; no box was drawn.":
     "目标区域已经变化，这次未画框，请重新定位。",
   "Where should I look?": "要定位桌面屏幕，还是摄像头画面？",
+  "Marked in a camera snapshot for 2.5 seconds.":
+    "已在定位快照里标出，约 2.5 秒后消失。",
+  "Marked on screen.": "已在屏幕上标出。",
   "Desktop screen": "桌面屏幕",
   "Camera image": "摄像头画面",
   "Location snapshot · Not live tracking": "定位采样画面 · 非实时跟踪",

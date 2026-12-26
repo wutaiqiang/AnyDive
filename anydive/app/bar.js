@@ -1197,7 +1197,10 @@ function showLocationHint(value) {
     "Location snapshot · Not live tracking",
   );
   container.hidden = false;
-  locationHintTimer = setTimeout(() => showLocationHint(null), 5000);
+  locationHintTimer = setTimeout(
+    () => showLocationHint(null),
+    window.AnyDiveVisualHint.cameraTTL(value.ttl),
+  );
 }
 WindowDrag.bind(
   $("immersiveOrb"),

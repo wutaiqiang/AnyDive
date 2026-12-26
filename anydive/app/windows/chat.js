@@ -62,6 +62,7 @@ function output(
   allowCommandArray = false,
   canObserve = false,
   allowInk = false,
+  allowLocate = false,
 ) {
   const invalid = () => {
     throw Error("Invalid response from custom gateway.");
@@ -81,7 +82,8 @@ function output(
       (call.function?.name !== "desktop" &&
         !(allowQuestions && !streamed && call.function?.name === "ask_user") &&
         !(allowAssistant && call.function?.name === "assistant") &&
-        !(allowInk && call.function?.name === "screen_ink")) ||
+        !(allowInk && call.function?.name === "screen_ink") &&
+        !(allowLocate && call.function?.name === "visual_hint")) ||
       typeof call.function.arguments !== "string"
     )
       invalid();
@@ -89,6 +91,13 @@ function output(
       return {
         type: "function_call",
         name: "ask_user",
+        call_id: call.id,
+        arguments: call.function.arguments,
+      };
+    if (call.function.name === "visual_hint")
+      return {
+        type: "function_call",
+        name: "visual_hint",
         call_id: call.id,
         arguments: call.function.arguments,
       };
@@ -173,6 +182,13 @@ function output(
         return {
           type: "function_call",
           name: "ask_user",
+          call_id: randomUUID(),
+          arguments: JSON.stringify(embedded.args),
+        };
+      if (embedded.name === "visual_hint" && allowLocate)
+        return {
+          type: "function_call",
+          name: "visual_hint",
           call_id: randomUUID(),
           arguments: JSON.stringify(embedded.args),
         };
@@ -289,10 +305,15 @@ function toolList(base, desktop = desktopFunction) {
     ...(!base.inkOnly && !base.localOnly
       ? [{ type: "function", function: desktop }]
       : []),
+    ...(base.allowLocate
+      ? [{ type: "function", function: require("../visual-hint-tool").tool }]
+      : []),
     ...(base.allowInk
       ? [{ type: "function", function: require("../screen-ink-tool").tool }]
       : []),
-    ...(base.allowQuestions && !base.inkOnly && !base.localOnly
+    ...(base.allowQuestions &&
+    (!base.inkOnly || base.allowLocate) &&
+    !base.localOnly
       ? [{ type: "function", function: require("../questions").tool }]
       : []),
     ...(base.allowAssistant && !base.inkOnly
@@ -301,12 +322,14 @@ function toolList(base, desktop = desktopFunction) {
   ];
 }
 
-function formatPrompt(question, tools, allowInk = false) {
+function formatPrompt(question, tools, allowInk = false, allowLocate = false) {
   if (question) return "";
   if (tools)
-    return allowInk
-      ? "\nFor actions, output one appropriate tool call: screen_ink for overlay drawing, desktop for app input. No prose, plan, reasoning, or Markdown with tool calls."
-      : "\nOutput only one desktop tool call for the next batch. No prose, plan, reasoning, or Markdown.";
+    return allowLocate
+      ? "\nUse visual_hint for requested object markers, screen_ink if supplied for free drawings, and desktop for app input only when supplied. One tool call, no spoken preamble or analysis."
+      : allowInk
+        ? "\nFor actions, output one appropriate tool call: screen_ink for overlay drawing, desktop for app input. No prose, plan, reasoning, or Markdown with tool calls."
+        : "\nOutput only one desktop tool call for the next batch. No prose, plan, reasoning, or Markdown.";
   return (
     "\n" +
     tool.description +
@@ -478,6 +501,7 @@ class ChatTransport {
                 question || base.inkOnly || base.localOnly,
                 tools,
                 base.allowInk,
+                base.allowLocate,
               ) +
               rules,
           },
@@ -649,6 +673,7 @@ class ChatTransport {
           this.allowCommandArray,
           observe,
           base.allowInk,
+          base.allowLocate,
         ),
       ],
       usage: counts,

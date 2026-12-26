@@ -3,6 +3,11 @@
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.AnyDiveVisualHint = api;
 })(globalThis, function () {
+  const CAMERA_TTL_MS = 2500;
+  const cameraTTL = (value) =>
+    Number.isFinite(value) && value > 0
+      ? Math.min(CAMERA_TTL_MS, Math.round(value))
+      : CAMERA_TTL_MS;
   function command(input) {
     if (typeof input !== "string" || input.length > 160) return null;
     let body = input
@@ -140,5 +145,13 @@
     node.setAttribute("vector-effect", "non-scaling-stroke");
     return node;
   }
-  return { command, parse, validBox, markerBox, createMarker };
+  return {
+    command,
+    parse,
+    validBox,
+    markerBox,
+    createMarker,
+    CAMERA_TTL_MS,
+    cameraTTL,
+  };
 });
