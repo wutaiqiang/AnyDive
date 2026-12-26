@@ -29,7 +29,7 @@ test("scroll packet and foreground receipt survive the actual main trace mapper 
     pointDelta: [-450, 0],
     location: [-500, 600],
     flags: 0,
-    tap: 1,
+    tap: 0,
     secret: "PRIVATE_PACKET",
   };
   await dispatchScroll(
@@ -78,7 +78,7 @@ test("scroll packet and foreground receipt survive the actual main trace mapper 
   assert.deepEqual(row.scroll.native.location, [-500, 600]);
   assert.equal(row.scroll.native.builder, "quartz-fixed");
   assert.equal(row.scroll.native.flags, 0);
-  assert.equal(row.scroll.native.tap, 1);
+  assert.equal(row.scroll.native.tap, 0);
   assert.equal(observation.scrollResult, "unchanged");
   assert.equal(observation.state, "unverified");
   assert.doesNotMatch(JSON.stringify(report), /PRIVATE/);

@@ -258,6 +258,7 @@ function quartz() {
     "uint32_t CGEventSourceCounterForEventType(int, uint32_t)",
   );
   const sessionTap = 1;
+  const scrollTap = 0; // kCGHIDEventTap; retain the original wheel ingress.
   const apps = macApps();
   let mediaKeys;
   const emit = (e, pid, tap = 0) => {
@@ -319,7 +320,7 @@ function quartz() {
           ],
           location: [position.x, position.y],
           flags: Number(eventFlags(e)),
-          tap: sessionTap,
+          tap: scrollTap,
         };
         if (
           native.eventType !== 22 ||
@@ -337,8 +338,11 @@ function quartz() {
               scrollNative: native,
             },
           );
-        // Same global DIP target and event tap as the preceding pointer move.
-        post(sessionTap, e);
+        // A wheel is not a pointer click. Keep its original HID ingress rather
+        // than coupling it to the session-only pointer/keyboard path. Preserve
+        // explicit DIP hit location and packet validation. Never post at both
+        // taps: a successful dispatch still needs fresh-frame effect evidence.
+        post(scrollTap, e);
         return native;
       } catch (error) {
         error.scrollNative = native;

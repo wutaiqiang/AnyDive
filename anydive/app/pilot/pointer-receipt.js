@@ -70,7 +70,7 @@ function scrollNative(value) {
     !Number.isSafeInteger(value.flags) ||
     value.flags < 0 ||
     value.flags > 0xffffffff ||
-    value.tap !== 1
+    ![0, 1].includes(value.tap)
   )
     return;
   return {
@@ -81,7 +81,8 @@ function scrollNative(value) {
     pointDelta,
     location,
     flags: value.flags,
-    tap: 1,
+    // Keep historical session-tap receipts readable alongside HID receipts.
+    tap: value.tap,
   };
 }
 function scrollReceipt(value) {

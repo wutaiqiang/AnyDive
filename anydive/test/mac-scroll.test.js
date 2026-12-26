@@ -83,16 +83,31 @@ test("macOS scroll passes the vertical delta as the fixed wheel1 argument", () =
   assert.deepEqual(calls[1], [null, 0, 2, -300, -40, 0]);
 });
 
-test("mac scroll posts at the same session tap and global DIP position as its pointer move", () => {
+test("mac scroll restores HID ingress with the explicit global DIP position", () => {
   const { driver, posts, locations, released } = load();
   const packet = driver.scroll(380, 0, { x: -530, y: 822 });
   assert.deepEqual(Array.from(packet.pointDelta), [-380, -0]);
   assert.deepEqual(Array.from(packet.location), [-530, 822]);
   assert.equal(packet.builder, "quartz-fixed");
   assert.deepEqual(locations[0][1], { x: -530, y: 822 });
-  assert.equal(posts[0][0], 1);
+  assert.equal(posts[0][0], 0);
+  assert.equal(packet.tap, 0);
   assert.equal(posts[0][1], locations[0][0]);
   assert.equal(released[0], locations[0][0]);
+});
+
+test("wheel ingress does not move pointer or keyboard events into the physical takeover channel", () => {
+  const { driver, posts } = load();
+  const point = { x: 530, y: 822 };
+  driver.move(point);
+  driver.click(point, "left", 1);
+  driver.press("down");
+  assert(posts.length > 0);
+  assert(posts.every(([tap]) => tap === 1));
+  const prior = posts.length;
+  driver.scroll(380, 0, point);
+  assert.equal(posts.length, prior + 1, "no session+HID double post");
+  assert.equal(posts.at(-1)[0], 0);
 });
 
 test("bad native wheel type, zero/swapped deltas or wrong location never post or leak an event", () => {
