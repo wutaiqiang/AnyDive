@@ -65,7 +65,10 @@ python3 docs/information-flow/serve.py --port 8951 \
 
 密钥文件需包含 `secrets.token_hex(32)` 生成的 64 位十六进制随机串。
 查看路径为 `/review/<密钥>/`，数据与资源同样受该路径保护。8921 子应用代理挂载后
-路径是 `/anydive-flow/review/<密钥>/`。**持有链接即可读取，不是用户账号认证**；
+路径是 `/anydive-flow/review/<密钥>/`。也可用 `/anydive-flow/r/<短密钥>/`：
+`serve.py` 的 `short_capability()` 从主密钥派生 128 位、22 字符的 URL-safe 密钥，
+仍然保护页面和数据；不是公开的可猜测别名，随主密钥一起撤销。
+**持有链接即可读取，不是用户账号认证**；
 只在 loopback / 受控端口转发使用，不公开转发 8921。不要把密钥、链接、私有正文、
 manifest、数据或截图提交到 Git，也不要写进公共解释页。子服务不记录请求 URL，
 响应使用 `no-store / no-referrer / noindex`；上游代理和浏览器历史仍可能留下访问链接，

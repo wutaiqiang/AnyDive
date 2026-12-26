@@ -6,6 +6,7 @@ restart. This is not the 8921 dashboard backend and cannot access its APIs.
 """
 
 import argparse
+import base64
 import hmac
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,6 +26,12 @@ REVIEW_FILES = {
     "review.css": ("review.css", "text/css; charset=utf-8"),
     "review.js": ("review.js", "text/javascript; charset=utf-8"),
 }
+
+
+def short_capability(token):
+    """128-bit, URL-safe capability; not a guessable/public alias."""
+    digest = hmac.new(bytes.fromhex(token), b"anydive-review-short-url-v1", "sha256").digest()
+    return base64.urlsafe_b64encode(digest[:16]).decode().rstrip("=")
 
 
 def private_file(value):
@@ -52,10 +59,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def serve(self, head=False):
         path = urlsplit(self.path).path
-        private = path.startswith("/review/")
+        private = path.startswith(("/review/", "/r/"))
         if private:
             parts = path.split("/")
             token = getattr(self.server, "review_token", "")
+            if token and parts[1] == "r":
+                token = short_capability(token)
             if (len(parts) != 4 or not token or
                     not hmac.compare_digest(parts[2].encode(), token.encode())):
                 self.send_error(404)

@@ -112,6 +112,13 @@ class ReviewTests(unittest.TestCase):
                              "/review/" + srv.review_token + "/unknown", "/review.json", "/review.js"]:
                     self.assertEqual(get(path)[0], 404)
                 url = "/review/" + srv.review_token + "/"
+                short_url = "/r/" + server_module.short_capability(srv.review_token) + "/"
+                self.assertEqual(len(server_module.short_capability(srv.review_token)), 22)
+                self.assertEqual(get(short_url)[0], 200)
+                self.assertEqual(get(short_url + "data.json")[2], srv.review_data)
+                self.assertEqual(get("/r/wrong/data.json")[0], 404)
+                self.assertEqual(get("/r/" + srv.review_token + "/")[0], 404)
+                self.assertEqual(get(short_url + "%2e%2e/data.json")[0], 404)
                 for name in ["", "review.js", "review.css", "data.json"]:
                     status, headers, body = get(url + name)
                     self.assertEqual(status, 200)
@@ -125,6 +132,7 @@ class ReviewTests(unittest.TestCase):
                 self.assertIn("connect-src 'none'", public[1]["Content-Security-Policy"])
                 srv.review_token = ""
                 self.assertEqual(get(url)[0], 404)
+                self.assertEqual(get(short_url)[0], 404)
             self.assertNotIn("a" * 64, log.getvalue())
         finally:
             srv.shutdown(); srv.server_close(); thread.join()
