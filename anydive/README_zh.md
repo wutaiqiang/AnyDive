@@ -24,6 +24,7 @@ npm start
 
 - 如果旧版配置目录里有 `.legacy-storage`，并且保存的密钥依赖旧版钥匙串服务，可在启动时将 `ANYDIVE_LEGACY_KEYCHAIN_NAME` 设为原应用名（区分大小写，不含 ` Safe Storage` 后缀）。此项只对带标记的 macOS 安装版生效。无需在这里填入密钥。
 - 自定义语法约束使用 `ANYDIVE_DSL_GRAMMAR`，构建签名使用 `ANYDIVE_SIGN_IDENTITY` 或 `dist/.anydive-identity`。升级前请将旧配置值移到对应位置。
+- 本机 Key 仍是加密保存，不是明文文件。旧版 `pilotSecrets` 副本会在启动时一并迁移；“清空所有密钥”也删除这些副本，避免重启恢复已清除的 Key。钥匙串授权与升级签名、菜单栏/Dock 入口的复测见 [Mac 验收清单](docs/mac-acceptance_zh.md#菜单栏dock-与钥匙串补充复测未验收)。
 
 ## 执行模式
 

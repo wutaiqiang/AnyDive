@@ -30,19 +30,20 @@ if (requested && !identity)
   throw Error("Configured code-signing identity unavailable.");
 if (!identity && matches.length)
   throw Error("Select the stable identity with ANYDIVE_SIGN_IDENTITY.");
-const old = path.resolve("dist", outputName, "AnyDive.app");
 const signing = (app) =>
   require("node:child_process").spawnSync(
     "codesign",
     ["-dv", "--verbose=4", app],
     { encoding: "utf8" },
   ).stderr;
-if (
-  !identity &&
-  fs.existsSync(old) &&
-  !signing(old).includes("Signature=adhoc")
-)
-  throw Error("Refusing to replace an identity-signed bundle with ad hoc.");
+// The live output is the actual predecessor. Checking only dist/mac-* missed
+// a signed bundle in dist/live and silently allowed a downgrade to ad hoc.
+for (const old of [bundle, path.resolve("dist", outputName, "AnyDive.app")])
+  if (fs.existsSync(old))
+    require("../app/mac-signing").assertSigningContinuity(
+      signing(old),
+      identity,
+    );
 if (!identity)
   console.warn(
     "No code-signing identity found. Ad hoc updates can require renewed macOS consent.",

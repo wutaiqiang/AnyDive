@@ -17,6 +17,73 @@ const target = {
   model: "test",
 };
 const voice = { ...target, role: "voice" };
+test("vault diagnostics distinguish a native authorization failure without prompting again or exposing data", () => {
+  const rows = [];
+  let calls = 0;
+  const vault = createVault(
+    {},
+    () => {
+      calls++;
+      throw Object.assign(Error("PRIVATE credential path and token"), {
+        nativeCode: -25308,
+      });
+    },
+    { report: (row) => rows.push(row) },
+  );
+  assert.deepEqual(vault.status(), { state: "unopened" });
+  assert.equal(calls, 0);
+  for (let i = 0; i < 10; i++) {
+    assert.equal(vault.isEncryptionAvailable(), false);
+    assert.throws(() => vault.scoped("voiceprint").encryptString("PRIVATE"));
+  }
+  assert.equal(calls, 1);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].state, "started");
+  assert.equal(rows[1].nativeCode, -25308);
+  assert.equal(rows[1].state, "unavailable");
+  assert.equal(rows[1].storageBackend, "local-vault");
+  assert.equal(typeof rows[1].durationMs, "number");
+  assert.doesNotMatch(JSON.stringify(rows), /PRIVATE/);
+  assert.deepEqual(vault.status(), {
+    state: "unavailable",
+    nativeCode: -25308,
+  });
+});
+test("new encrypted reads share one unlock and do not touch legacy Keychain; diagnostics cannot deny access", () => {
+  let opens = 0,
+    legacyReads = 0;
+  const rows = [];
+  const vault = createVault(
+    {
+      decryptString() {
+        legacyReads++;
+        throw Error("Unexpected");
+      },
+    },
+    () => {
+      opens++;
+      return createSecretKey(randomBytes(32));
+    },
+    {
+      report: (row) => {
+        rows.push(row);
+        throw Error("Diagnostic failure");
+      },
+    },
+  );
+  for (const scope of ["pilot", "conversation", "history", "voiceprint"]) {
+    const storage = vault.scoped(scope);
+    assert.equal(
+      storage.decryptString(storage.encryptString("PRIVATE")),
+      "PRIVATE",
+    );
+  }
+  assert.equal(opens, 1);
+  assert.equal(legacyReads, 0);
+  assert.deepEqual(vault.status(), { state: "ready" });
+  assert.equal(rows.length, 2);
+  assert.equal(rows[1].state, "ready");
+});
 const master = createSecretKey(randomBytes(32));
 const legacy = {
   isEncryptionAvailable: () => true,
@@ -24,6 +91,103 @@ const legacy = {
   decryptString: (b) => b.toString().slice(3),
   decryptStringAsync: async (b) => ({ result: b.toString().slice(3) }),
 };
+test("older pilotSecrets migrate once as well, and clear-all cannot resurrect their saved keys", () => {
+  const names = [
+    "deepseek",
+    "vision",
+    "deepseekSpeech",
+    "gateway",
+    "customVoice",
+  ];
+  const original = {
+    autoListen: true,
+    pilotSecrets: Object.fromEntries(
+      names.map((name) => [
+        name,
+        legacy.encryptString("PRIVATE-" + name).toString("base64"),
+      ]),
+    ),
+  };
+  const saved = JSON.stringify(original);
+  let reads = 0;
+  const store = createVault(
+    {
+      decryptString(bytes) {
+        reads++;
+        return legacy.decryptString(bytes);
+      },
+    },
+    () => master,
+  );
+  assert.equal(accounts.hasLegacyKeys(original, store), true);
+  const migrated = accounts.migrate(original, store);
+  assert.equal(JSON.stringify(original), saved);
+  assert.equal(reads, names.length);
+  assert.equal(accounts.hasLegacyKeys(migrated, store), false);
+  assert.equal(accounts.migrate(migrated, store), migrated);
+  store.endMigration();
+  const restart = createVault(
+    {
+      decryptString() {
+        assert.fail("legacy access on restart");
+      },
+    },
+    () => master,
+  );
+  for (const name of names)
+    assert.equal(
+      restart.decryptString(Buffer.from(migrated.pilotSecrets[name], "base64")),
+      "PRIVATE-" + name,
+    );
+  const cleared = accounts.withoutKeys(migrated);
+  assert.equal(cleared.pilotSecrets, undefined);
+  assert.equal(cleared.autoListen, false);
+  assert.equal(accounts.hasLegacyKeys(cleared, restart), false);
+});
+test("failed legacy duplicate migration retains the original ciphertext without requesting access repeatedly", () => {
+  const original = {
+    pilotSecrets: {
+      vision: legacy.encryptString("PRIVATE").toString("base64"),
+    },
+  };
+  const saved = JSON.stringify(original);
+  let reads = 0;
+  const store = createVault(
+    {
+      decryptString() {
+        reads++;
+        throw Error("Denied");
+      },
+    },
+    () => master,
+  );
+  assert.throws(() => accounts.migrate(original, store));
+  assert.throws(() => accounts.migrate(original, store));
+  assert.equal(reads, 1);
+  assert.equal(JSON.stringify(original), saved);
+});
+test("old voice profiles migrate within startup, preserving owner/guest data and scope after legacy access closes", async (t) => {
+  const file = path.join(directory(t), "voiceprint.dat");
+  const data = JSON.stringify({
+    owner: { name: "synthetic-owner" },
+    guests: [{ name: "synthetic-guest" }],
+  });
+  fs.writeFileSync(file, legacy.encryptString(data));
+  const store = createVault(legacy, () => master);
+  await require("../app/mac-vault").migrateSnapshot(
+    file,
+    store.scoped("voiceprint"),
+  );
+  store.endMigration();
+  assert.equal(
+    store.scoped("voiceprint").decryptString(fs.readFileSync(file)),
+    data,
+  );
+  assert.throws(() =>
+    store.scoped("history").decryptString(fs.readFileSync(file)),
+  );
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+});
 function directory(t) {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), "anydive-synthetic-"));
   t.after(() => fs.rmSync(d, { recursive: true, force: true }));

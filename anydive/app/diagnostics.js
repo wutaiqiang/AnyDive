@@ -7,6 +7,9 @@ const { safeCode, safeRequestId } = require("./model-error");
 const { speechErrorCodes, spawnCodes } = require("./local-speech");
 
 const enums = {
+  storageBackend: ["local-vault", "legacy-electron"],
+  signatureKind: ["development", "signed", "adhoc", "unsigned", "unknown"],
+  presenceComponent: ["tray-image", "dock-image", "tray", "dock"],
   interactionSource: ["voice", "text", "camera", "screen", "system"],
   httpMethod: ["POST"],
   apiPath: ["chat-completions", "responses", "other"],
@@ -516,6 +519,8 @@ const enums = {
   ],
 };
 const events = new Set([
+  "app-presence",
+  "local-storage",
   "interaction",
   "scene-watch",
   "location-hint",

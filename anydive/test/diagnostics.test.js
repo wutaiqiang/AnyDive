@@ -25,6 +25,32 @@ function fixture(t, options = {}) {
   });
 }
 const unpack = (d) => JSON.parse(gunzipSync(d.bundle()).toString());
+test("storage and app presence survive export without raw signing output or credentials", (t) => {
+  const d = fixture(t);
+  d.record("local-storage", {
+    storageBackend: "local-vault",
+    state: "unavailable",
+    nativeCode: -25308,
+    durationMs: 100,
+    key: "PRIVATE",
+    message: "PRIVATE",
+  });
+  d.record("app-presence", {
+    presenceComponent: "tray",
+    state: "ready",
+    signatureKind: "adhoc",
+    executable: "PRIVATE",
+    authority: "PRIVATE",
+    CDHash: "PRIVATE",
+  });
+  const report = JSON.parse(gunzipSync(sanitizeBundle(d.bundle())));
+  assert.equal(report.records.length, 2);
+  assert.equal(report.records[0].storageBackend, "local-vault");
+  assert.equal(report.records[0].nativeCode, -25308);
+  assert.equal(report.records[1].presenceComponent, "tray");
+  assert.equal(report.records[1].signatureKind, "adhoc");
+  assert.doesNotMatch(JSON.stringify(report), /PRIVATE/);
+});
 test("voice readiness records survive upload sanitization without settings secrets", (t) => {
   const d = fixture(t);
   d.record("voice-check", {

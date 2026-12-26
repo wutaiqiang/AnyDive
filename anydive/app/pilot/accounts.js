@@ -3,6 +3,19 @@ const { gatewayVoices, customVoiceRoute } = require("../speech-models");
 const { openAIBase } = require("../gateway-url");
 const fs = require("node:fs");
 const { randomUUID } = require("node:crypto");
+const legacySecretNames = [
+  "deepseek",
+  "vision",
+  "deepseekSpeech",
+  "gateway",
+  "customVoice",
+];
+function legacySecrets(config) {
+  const value = config.pilotSecrets;
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value
+    : {};
+}
 
 function vision(r) {
   return {
@@ -118,6 +131,9 @@ function write(path, config) {
 // Work on a copy so an unsuccessful write cannot change the live profile.
 function withoutKeys(config) {
   const next = { ...config, autoListen: false, autoVisionProvider: null };
+  // Older versions kept extra encrypted copies outside pilotAccounts. Keeping
+  // those would restore a supposedly forgotten key on the following launch.
+  delete next.pilotSecrets;
   for (const slot of require("../providers").credentialSlots) delete next[slot];
   next.pilotAccounts = list(config).map(
     ({ encrypted, ...metadata }) => metadata,
@@ -129,6 +145,7 @@ function hasLegacyKeys(config, storage) {
   return [
     ...require("../providers").credentialSlots.map((slot) => config[slot]),
     ...list(config).map((entry) => entry.encrypted),
+    ...legacySecretNames.map((slot) => legacySecrets(config)[slot]),
   ].some(
     (value) =>
       typeof value === "string" &&
@@ -163,6 +180,15 @@ function migrate(config, storage) {
   for (const slot of credentialSlots)
     if (config[slot])
       next[slot] = convert(config[slot], credentialStorage(storage, slot));
+  // These copies use the default Pilot scope (unsealSecret), not a provider
+  // slot scope. Leaving them behind reopened legacy Keychain every launch.
+  const secrets = legacySecrets(config);
+  if (legacySecretNames.some((slot) => secrets[slot])) {
+    next.pilotSecrets = { ...secrets };
+    for (const slot of legacySecretNames)
+      if (secrets[slot])
+        next.pilotSecrets[slot] = convert(secrets[slot], storage);
+  }
   return changed ? next : config;
 }
 module.exports = {

@@ -17,24 +17,51 @@ function loadKey() {
   const open = lib.func("int32_t anydive_local_vault(_Out_ void *, int32_t)");
   const bytes = Buffer.alloc(32);
   try {
-    if (open(bytes, bytes.length) !== 0)
-      throw Error("Local storage unavailable");
+    const nativeCode = open(bytes, bytes.length);
+    if (nativeCode !== 0)
+      throw Object.assign(Error("Local storage unavailable"), { nativeCode });
     return createSecretKey(bytes);
   } finally {
     bytes.fill(0);
   }
 }
 
-function createVault(legacy, open = loadKey) {
+function createVault(legacy, open = loadKey, { report = () => {} } = {}) {
   let key,
     attempted = false,
-    denied = false;
+    denied = false,
+    storageState = "unopened",
+    nativeCode;
+  function record(storageBackend, state, started, error) {
+    try {
+      report({
+        storageBackend,
+        state,
+        ...(started !== undefined && {
+          durationMs: Math.round(performance.now() - started),
+        }),
+        ...(Number.isSafeInteger(error?.nativeCode) && {
+          nativeCode: error.nativeCode,
+        }),
+      });
+    } catch {
+      /* Diagnostics must not affect access to local data. */
+    }
+  }
   function available() {
     if (!attempted) {
       attempted = true;
+      const started = performance.now();
+      record("local-vault", "started");
       try {
         key = open();
-      } catch {
+        storageState = key ? "ready" : "unavailable";
+        record("local-vault", storageState, started);
+      } catch (error) {
+        storageState = "unavailable";
+        if (Number.isSafeInteger(error?.nativeCode))
+          nativeCode = error.nativeCode;
+        record("local-vault", "unavailable", started, error);
         /* No retry loop or plaintext fallback. */
       }
     }
@@ -80,28 +107,41 @@ function createVault(legacy, open = loadKey) {
     function decryptString(bytes) {
       if (current(bytes)) return unlock(bytes);
       checkLegacy(bytes);
+      const started = performance.now();
+      record("legacy-electron", "started");
       try {
-        return legacy.decryptString(bytes);
+        const result = legacy.decryptString(bytes);
+        record("legacy-electron", "ready", started);
+        return result;
       } catch (e) {
         denied = true;
+        record("legacy-electron", "unavailable", started);
         throw e;
       }
     }
     async function decryptStringAsync(bytes) {
       if (current(bytes)) return { result: unlock(bytes) };
       checkLegacy(bytes);
+      const started = performance.now();
+      record("legacy-electron", "started");
       try {
         const old = await legacy.decryptStringAsync(bytes);
         if (typeof old?.result !== "string" || old.isTemporarilyUnavailable)
           throw Error("Previous storage unavailable");
+        record("legacy-electron", "ready", started);
         return { result: old.result, shouldReEncrypt: true };
       } catch (e) {
         denied = true;
+        record("legacy-electron", "unavailable", started);
         throw e;
       }
     }
     return {
       scoped,
+      status: () => ({
+        state: storageState,
+        ...(nativeCode !== undefined && { nativeCode }),
+      }),
       endMigration() {
         denied = true;
       },

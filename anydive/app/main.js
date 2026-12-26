@@ -3784,8 +3784,11 @@ const officialOpenAI = () =>
   provider() === "custom" && config.customBaseUrl === openAIBase;
 const safeStorage =
   mac && app.isPackaged
-    ? require("./mac-vault").createVault(electronStorage)
+    ? require("./mac-vault").createVault(electronStorage, undefined, {
+        report: (value) => diagnose("local-storage", value),
+      })
     : electronStorage;
+let appPresence;
 let voiceprintStorage;
 function voiceprintStore() {
   if (!voiceprintStorage) {
@@ -4377,6 +4380,7 @@ function settings() {
       app.isPackaged &&
       (!safeStorage.isEncryptionAvailable() ||
         accounts.hasLegacyKeys(config, safeStorage)),
+    localStorageState: mac ? safeStorage.status?.() : undefined,
     customPilotVoice: config.customPilotVoice,
     customVoiceReady: !!customVoiceKey,
     gatewayVoices,
@@ -5319,13 +5323,15 @@ function interruptCurrentTurn(message) {
   );
 }
 function updateTrayMenu() {
-  if (!tray) return;
+  if (!tray || tray.isDestroyed()) return;
+  const ready = !!bar && !bar.isDestroyed();
   taskStatus?.render();
   tray.setContextMenu(
     Menu.buildFromTemplate([
-      { label: tr("Show AnyDive"), click: show },
+      { label: tr("Show AnyDive"), enabled: ready, click: show },
       {
         label: tr("Clear screen annotations"),
+        enabled: ready,
         click: () => screenInk?.clear(),
       },
       ...(supportsPilot
@@ -5337,6 +5343,7 @@ function updateTrayMenu() {
                   : "Show task status in menu bar",
               ),
               type: "checkbox",
+              enabled: ready,
               checked: config.showTaskStatus !== false,
               click: (item) => {
                 try {
@@ -5353,6 +5360,7 @@ function updateTrayMenu() {
         ? [
             {
               label: tr("Desktop permissions…"),
+              enabled: ready,
               click: () => {
                 show();
                 ui("desktopPermissions");
@@ -5360,7 +5368,7 @@ function updateTrayMenu() {
             },
           ]
         : []),
-      { label: tr("Stop"), click: () => stop() },
+      { label: tr("Stop"), enabled: ready, click: () => stop() },
       { type: "separator" },
       { label: tr("Quit AnyDive"), click: () => requestQuit("tray") },
     ]),
@@ -6919,7 +6927,7 @@ function connect(preparedKey) {
   let settled, frameRevision, capturedRevision;
   function prepare() {
     if (!windows && visibility.park()) {
-      tray.setToolTip(
+      tray?.setToolTip(
         voice
           ? listeningTip()
           : Client.visualDesktop
@@ -8756,7 +8764,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
   });
   taskStatus?.finish(true);
   ui("busy", false);
-  tray.setToolTip(listeningTip());
+  tray?.setToolTip(listeningTip());
   watchEscape();
   status(tr("Listening…"));
   // Hands-free listening should not leave the controller bar on top of the
@@ -9552,6 +9560,34 @@ else
       revision: buildInfo.revision,
       version: app.getVersion(),
     });
+    // Establish recovery entries before discovery or any Keychain read can
+    // wait for consent. Hiding an assistant window must not hide these icons.
+    appPresence = new (require("./app-presence").AppPresence)({
+      app,
+      Tray,
+      nativeImage,
+      assets: path.join(__dirname, "../assets"),
+      platform: process.platform,
+      report: (value) => diagnose("app-presence", value),
+    });
+    tray = appPresence.start(appTitle);
+    updateTrayMenu();
+    if (mac) {
+      app.dock?.setMenu(
+        Menu.buildFromTemplate([
+          { label: tr("Show AnyDive"), click: show },
+          { label: tr("Quit AnyDive"), click: () => requestQuit("tray") },
+        ]),
+      );
+      void require("./mac-signing")
+        .inspectSigning(app)
+        .then((signatureKind) =>
+          diagnose("app-presence", { stage: "startup", signatureKind }),
+        );
+      powerMonitor.on("resume", () => void appPresence.restoreDock());
+    }
+    app.on("activate", show);
+    if (!mac) tray?.on("click", show);
     if (!windows)
       await refresh().catch(() =>
         console.warn("Application discovery unavailable"),
@@ -9627,6 +9663,14 @@ else
             );
         } catch {
           console.warn("Previous conversation retained but unavailable.");
+        }
+        try {
+          await require("./mac-vault").migrateSnapshot(
+            path.join(app.getPath("userData"), "voiceprint.dat"),
+            safeStorage.scoped("voiceprint"),
+          );
+        } catch {
+          console.warn("Previous voice profiles retained but unavailable.");
         }
         safeStorage.endMigration();
       }
@@ -9818,20 +9862,14 @@ else
       : globalShortcut.register("Alt+Space", toggle)
         ? "Alt + Space"
         : tr("Tray only");
-    tray = new Tray(
-      nativeImage
-        .createFromPath(path.join(__dirname, "../assets/tray.png"))
-        .resize({ width: 18, height: 18 }),
-    );
-    tray.setToolTip(appTitle);
-    if (supportsPilot) {
+    if (supportsPilot && tray) {
       const { TaskStatus } = require("./task-status");
       taskStatus = new TaskStatus(
         windows
           ? {
               isDestroyed: () => tray.isDestroyed(),
               setTitle: (title) =>
-                tray.setToolTip(appTitle + (title ? " · " + title : "")),
+                tray?.setToolTip(appTitle + (title ? " · " + title : "")),
             }
           : tray,
         tr,
@@ -9839,15 +9877,15 @@ else
       );
     }
     updateTrayMenu();
-    // macOS opens the native context menu. Focusing the bar would interrupt a task.
-    if (!mac) tray.on("click", show);
+    // Creating cross-workspace panels can temporarily transform the macOS
+    // process type. Re-establish the Dock without focusing/restoring the panel.
+    void appPresence.restoreDock();
     if (windows)
       powerMonitor.on("lock-screen", () => {
         // Drop the transport, input, pending plan and captured images. Keep a
         // text-only checkpoint for an explicit resume after unlocking.
         stop("", !!(live?.pilot?.pending || suspended?.pending));
       });
-    app.on("activate", show);
     if (mac) {
       powerMonitor.on("lock-screen", () => closeGame("mode-change"));
       powerMonitor.on("suspend", () => closeGame("mode-change"));
@@ -9976,6 +10014,7 @@ app.on("before-quit", (event) => {
   ]).finally(() => app.quit());
 });
 app.on("will-quit", () => {
+  appPresence?.dispose();
   diagnose("quit", { quitSource, recording: !!caseRecording?.active });
   diagnosticUpload?.dispose();
   cleanup();

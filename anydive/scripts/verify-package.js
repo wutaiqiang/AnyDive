@@ -93,6 +93,12 @@ module.exports = async ({
   if (buildTool)
     throw Error("Unexpected build dependency in app: " + buildTool);
   for (const file of [
+    "/app/app-presence.js",
+    "/app/mac-signing.js",
+    "/assets/icon.png",
+    "/assets/tray.png",
+    "/assets/trayTemplate.png",
+    "/assets/trayTemplate@2x.png",
     "/app/compatibility.js",
     "/app/system-clock.js",
     "/app/game-command.js",

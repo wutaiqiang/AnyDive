@@ -236,8 +236,8 @@ const pilotAccountsUI = (() => {
               "Some keys are unavailable. Encrypted data has been retained. Reopen AnyDive after unlocking the login keychain.",
             )
           : word(
-              "默认在本机加密保存。清空不影响环境变量和订阅登录。",
-              "Keys are encrypted on this Mac by default. Clearing them leaves environment variables and subscription sign-ins alone.",
+              "默认在本机加密保存。首次读取可能请求钥匙串授权；确认是你安装的 AnyDive 后，可选择「始终允许」。只允许一次、锁定钥匙串或重新签名安装，都可能再次询问，不代表 Key 丢失。清空不影响环境变量和订阅登录。",
+              "Keys are encrypted on this Mac. The first read may request Keychain access; choose Always Allow only for the AnyDive you installed. Allowing once, locking Keychain or installing a newly signed build can prompt again; this does not mean the key was deleted. Clearing leaves environment variables and subscription sign-ins alone.",
             );
     }
     button.onclick = () => {
