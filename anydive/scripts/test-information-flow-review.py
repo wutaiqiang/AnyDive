@@ -129,7 +129,19 @@ class ReviewTests(unittest.TestCase):
                 public = get("/")
                 self.assertNotIn(srv.review_token.encode(), public[2])
                 self.assertNotIn(b"privateFixture", public[2])
+                self.assertNotIn(b'id="real-review-link"', public[2])
                 self.assertIn("connect-src 'none'", public[1]["Content-Security-Policy"])
+                srv.review_entry = True
+                portal = get("/")
+                self.assertIn(b'id="real-review-link" href="./review/"', portal[2])
+                self.assertNotIn(srv.review_token.encode(), portal[2])
+                for name in ["", "review.js", "review.css", "data.json"]:
+                    self.assertEqual(get("/review/" + name)[0], 200)
+                self.assertEqual(get("/review/data.json")[2], srv.review_data)
+                self.assertEqual(get("/review/%2e%2e/data.json")[0], 404)
+                srv.review_entry = False
+                self.assertEqual(get("/review/")[0], 404)
+                self.assertEqual(get("/review/data.json")[0], 404)
                 srv.review_token = ""
                 self.assertEqual(get(url)[0], 404)
                 self.assertEqual(get(short_url)[0], 404)

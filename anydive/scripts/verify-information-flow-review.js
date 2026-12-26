@@ -10,6 +10,7 @@ const { spawn } = require("node:child_process");
 const executable = process.env.ANYDIVE_LAYOUT_BROWSER;
 if (!executable) throw Error("Set ANYDIVE_LAYOUT_BROWSER to a local Chromium.");
 const url = process.env.ANYDIVE_REVIEW_URL;
+const entryUrl = process.env.ANYDIVE_REVIEW_ENTRY_URL;
 if (!url)
   throw Error("Set ANYDIVE_REVIEW_URL to an authorized local review URL.");
 const directory = fs.mkdtempSync(
@@ -97,8 +98,25 @@ async function verify() {
   };
   await cdp("Page.enable");
   await cdp("Runtime.enable");
-  await cdp("Network.enable");
-  await cdp("Page.navigate", { url });
+  if (entryUrl) {
+    await cdp("Page.navigate", { url: entryUrl });
+    let entryReady = false;
+    for (let i = 0; i < 100; i++) {
+      try {
+        entryReady = await run(
+          "document.documentElement.dataset.flowReady === 'true' && !!document.getElementById('real-review-link')",
+        );
+      } catch {}
+      if (entryReady) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(entryReady, "home page exposes the opt-in review entry");
+    await cdp("Network.enable");
+    await run("document.getElementById('real-review-link').click()");
+  } else {
+    await cdp("Network.enable");
+    await cdp("Page.navigate", { url });
+  }
   let ready = false;
   for (let i = 0; i < 100; i++) {
     try {
@@ -110,6 +128,11 @@ async function verify() {
     await new Promise((r) => setTimeout(r, 100));
   }
   assert.ok(ready, "private page ready");
+  assert.equal(
+    await run("location.href"),
+    url,
+    "home entry opens the intended review",
+  );
   const expected = await run("fetch('./data.json').then(r => r.json())");
   assert.equal(
     await run("document.querySelectorAll('#cases button').length"),

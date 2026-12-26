@@ -62,18 +62,27 @@ class Handler(BaseHTTPRequestHandler):
         private = path.startswith(("/review/", "/r/"))
         if private:
             parts = path.split("/")
-            token = getattr(self.server, "review_token", "")
-            if token and parts[1] == "r":
-                token = short_capability(token)
-            if (len(parts) != 4 or not token or
-                    not hmac.compare_digest(parts[2].encode(), token.encode())):
-                self.send_error(404)
-                return
-            if parts[3] == "data.json":
+            # Opt-in local portal: access is governed by the controlled 8921
+            # network/port-forward, NOT by a secret URL. Never enable publicly.
+            direct = (len(parts) == 3 and parts[1] == "review"
+                      and getattr(self.server, "review_entry", False)
+                      and getattr(self.server, "review_data", None) is not None)
+            if direct:
+                resource = parts[2]
+            else:
+                token = getattr(self.server, "review_token", "")
+                if token and parts[1] == "r":
+                    token = short_capability(token)
+                if (len(parts) != 4 or not token or
+                        not hmac.compare_digest(parts[2].encode(), token.encode())):
+                    self.send_error(404)
+                    return
+                resource = parts[3]
+            if resource == "data.json":
                 content_type = "application/json; charset=utf-8"
                 body = self.server.review_data
-            elif parts[3] in REVIEW_FILES:
-                filename, content_type = REVIEW_FILES[parts[3]]
+            elif resource in REVIEW_FILES:
+                filename, content_type = REVIEW_FILES[resource]
                 body = (ROOT / filename).read_bytes()
             else:
                 self.send_error(404)
@@ -81,6 +90,12 @@ class Handler(BaseHTTPRequestHandler):
         elif path in FILES:
             filename, content_type = FILES[path]
             body = (ROOT / filename).read_bytes()
+            if filename == "index.html" and getattr(self.server, "review_entry", False):
+                body = body.replace(b"<!-- REVIEW_ENTRY -->", (
+                    '<nav class="review-entry" aria-label="真实日志入口">'
+                    '<a id="real-review-link" href="./review/">真实日志复盘 →</a>'
+                    '<small>真实 Case · 模型输入 / 输出 / Harness 执行记录</small></nav>'
+                ).encode())
         else:
             self.send_error(404)
             return
@@ -108,9 +123,13 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=8951)
     parser.add_argument("--review-data", help="Optional private bundle, outside Git, mode 0600")
     parser.add_argument("--review-key-file", help="Optional file containing a 64-hex capability")
+    parser.add_argument("--review-entry", action="store_true",
+                        help="Expose a one-click review entry to ALL users of this controlled local dashboard")
     args = parser.parse_args()
     if bool(args.review_data) != bool(args.review_key_file):
         parser.error("--review-data and --review-key-file must be provided together")
+    if args.review_entry and not args.review_data:
+        parser.error("--review-entry requires --review-data; use only on a controlled local dashboard")
     data, token = None, ""
     if args.review_data:
         data = private_file(args.review_data).read_bytes()
@@ -119,5 +138,6 @@ if __name__ == "__main__":
             parser.error("Review capability must be 32 random bytes encoded as lowercase hex")
     with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
         server.review_data, server.review_token = data, token
+        server.review_entry = args.review_entry
         print(f"AnyDive information flow: http://127.0.0.1:{args.port}/", flush=True)
         server.serve_forever()

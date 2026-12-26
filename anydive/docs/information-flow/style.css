@@ -118,6 +118,25 @@ code {
   align-items: center;
   gap: 20px;
 }
+.review-entry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 22px 0;
+  padding: 15px 18px;
+  border: 1px solid #368a79;
+  border-radius: 12px;
+  background: #122c2c;
+}
+.review-entry a {
+  font-weight: 750;
+  color: var(--voice);
+}
+.review-entry a:focus-visible {
+  outline: 2px solid var(--voice);
+  outline-offset: 4px;
+}
 .eyebrow {
   font:
     12px ui-monospace,
