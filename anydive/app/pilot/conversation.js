@@ -335,17 +335,54 @@ class Conversation {
     this.check();
     this.save();
   }
-  context(query = "", display) {
+  context(query = "", display, source) {
     this.check();
     if (!this.turns.length) return;
-    const previousTurns = select(this.turns, query);
+    // Select this consumer's scope/speaker BEFORE spending its recent-turn
+    // budget. Filtering after retrieval lets unrelated call traffic evict
+    // the owner's last desktop referent. Unscoped callers retain group chat.
+    const matches = (row) =>
+      (!source?.scope || !row.goal?.scope || row.goal.scope === source.scope) &&
+      (!source?.speaker ||
+        !row.speakerIdentity ||
+        (row.speakerIdentity.id === source.speaker.id &&
+          row.speakerIdentity.role === source.speaker.role));
+    let turns = this.turns.filter(matches);
+    const boundary = source
+      ? turns.findLast((row) => row.status === "cancelled")?.id
+      : undefined;
+    const eligible = (row) =>
+      matches(row) && (boundary == null || row.id > boundary);
+    turns = turns.filter(eligible);
+    // The planner may also need guest/call dialogue as attributed reference
+    // data (e.g. a guest's name), but it must not evict its own recent context.
+    const otherTurns = source?.includeOthers
+      ? select(
+          this.turns.filter((row) => !matches(row)),
+          query,
+        )
+      : [];
+    if (!turns.length && !otherTurns.length) return;
+    const primaryTurns = select(turns, query);
+    const previousTurns = [...primaryTurns, ...otherTurns].sort(
+      (a, b) => a.id - b.id,
+    );
     const result = { referenceOnly: true, previousTurns };
+    if (source)
+      result.referenceFocus = {
+        ...(source.scope && { scope: source.scope }),
+        ...(speakerReference(source.speaker) && {
+          speakerIdentity: speakerReference(source.speaker),
+        }),
+      };
     // Prior turns and older notes change only when a turn completes. The
     // short-lived working context (receipt, references, last seen) is added
     // last so provider prompt caches can reuse the leading prefix across the
     // rounds of one task.
-    if (this.notes.length) result.earlierNotes = this.notes;
-    if (this.pending.length) result.earlierExcerpts = this.pending.slice(-5);
+    const notes = this.notes.filter(eligible);
+    const pending = this.pending.filter(eligible);
+    if (notes.length) result.earlierNotes = notes;
+    if (pending.length) result.earlierExcerpts = pending.slice(-5);
     if (display != null) {
       const hints = this.experience.filter(
         (item) =>
@@ -359,19 +396,24 @@ class Conversation {
           hits,
         }));
     }
-    const prior = this.turns.at(-1);
-    if (!["cancelled", "preview"].includes(prior.status)) {
-      const screen = this.lastScreen;
+    const prior = turns.at(-1);
+    if (prior && !["cancelled", "preview"].includes(prior.status)) {
+      // lastScreen/lastDispatch belong to the global latest turn, not to an
+      // older same-speaker turn selected after another person spoke.
+      const latest = prior === this.turns.at(-1);
+      const screen = latest ? this.lastScreen : undefined;
       const age = screen && this.now() - screen.time;
       // A short-lived report about a past frame. Never infer present focus.
       result.workingContext = {
         priorTurn: prior.id,
         priorRequest: excerpt(prior.request, 200),
         status: prior.status,
-        ...(this.lastDispatch && { receipt: this.lastDispatch }),
+        ...(latest && this.lastDispatch && { receipt: this.lastDispatch }),
         ...(prior.uncertain && { uncertain: true }),
         ...(this.referencesAt === prior.id &&
-          this.references.length && { references: this.references }),
+          this.references.length && {
+            references: this.references.filter(eligible),
+          }),
         ...(screen &&
           screen.display === display &&
           age >= 0 &&
@@ -384,6 +426,13 @@ class Conversation {
       result.earlierExcerpts.shift();
     while (size(result) > 16000 && result.earlierNotes?.length)
       result.earlierNotes = result.earlierNotes.slice(1);
+    while (size(result) > 16000 && otherTurns.length) {
+      const old = otherTurns.shift();
+      previousTurns.splice(
+        previousTurns.findIndex((row) => row.id === old.id),
+        1,
+      );
+    }
     while (size(result) > 16000 && previousTurns.length > 1)
       previousTurns.shift();
     return result;

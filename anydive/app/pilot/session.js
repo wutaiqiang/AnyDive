@@ -1429,6 +1429,7 @@ class Pilot {
             clarification: this.clarification.answer,
           }),
         ...(extra.turn && { turn: extra.turn }),
+        ...(extra.intentReview && { intentReview: extra.intentReview }),
         // Per-frame fields: everything below may change on every round.
         ...(!conversationOnly && app && { app }),
         ...(webPage && { webPage }),
@@ -2351,7 +2352,7 @@ class Pilot {
           text,
           now: performance.now(),
         });
-    let semanticMode;
+    let semanticMode, intentReview;
     if (
       !conversationOnly &&
       !windows &&
@@ -2372,7 +2373,10 @@ class Pilot {
             status: goalStatus,
             previousTurn: previous?.text,
             conversation: dialogue
-              ? dialogue.context(text)
+              ? dialogue.context(text, undefined, {
+                  scope: this.activeScope,
+                  speaker,
+                })
               : this.memory.context(),
             memory: this.taskMemory,
             log: this.log,
@@ -2399,6 +2403,13 @@ class Pilot {
           return;
         }
         semanticMode = reviewed?.mode;
+        if (reviewed?.missing === "reference")
+          intentReview = {
+            mode: semanticMode,
+            missing: "reference",
+            policy:
+              "The text-only router could not resolve a referent, not the user's intent. Resolve it from this speaker's recent context and current images; ask only if candidates remain ambiguous. This is not a located target, action receipt or permission. Do not turn an operation request into a tutorial, guess coordinates, or replay earlier effects.",
+          };
         if (semanticMode === "action") {
           question = false;
           prompt = text;
@@ -3589,7 +3600,13 @@ class Pilot {
         // The prior turns are immutable during a request. Avoid matching
         // all 30 exchanges again on each visual frame.
         if (dialogue && (!remembered || rememberedDisplay !== displayKey)) {
-          remembered = dialogue.context(resume ? this.goal : text, displayKey);
+          remembered = dialogue.context(
+            resume ? this.goal : text,
+            displayKey,
+            conversationOnly
+              ? undefined
+              : { scope: this.activeScope, speaker, includeOthers: true },
+          );
           rememberedDisplay = displayKey;
         }
         const context = this.checkpointFor(
@@ -3599,6 +3616,7 @@ class Pilot {
           this.goal,
           {
             browserPage: frame.browserPage,
+            intentReview,
             conversation: dialogue ? remembered : this.memory.context(),
             turn: turn?.id,
             history: dialogue && question ? [] : this.log.slice(-12),
@@ -4543,7 +4561,16 @@ class Pilot {
                   steps[targetIndex].x = Math.round(x);
                   steps[targetIndex].y = Math.round(y);
                 }
-              }
+              } else
+                // An observer returning no target is missing evidence, not
+                // permission to keep the planner's guessed coordinates.
+                grounding = {
+                  ...original,
+                  confidence: 0,
+                  source: "planner",
+                  votes: 0,
+                  detail: "Grounding returned no target.",
+                };
             } catch (error) {
               times.grounding = performance.now() - groundStart;
               if (combined.aborted) throw error;

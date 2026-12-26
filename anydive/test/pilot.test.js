@@ -6677,6 +6677,19 @@ for (const ambiguous of [false, true])
       speakerIdentity: speaker,
       goal: { scope: "desktop", goalId: 2, revision: 1 },
     });
+    // Camera/chat traffic occurs between the owner's question and its retry.
+    // Selection must reserve the owner's context before clipping recent rows.
+    for (let i = 0; i < 5; i++)
+      dialogue.finish(
+        dialogue.start(),
+        "来宾闲聊" + i,
+        "我叫小夏",
+        "answered",
+        {
+          speakerIdentity: { id: "guest", role: "guest" },
+          goal: { scope: "call:1:guest", goalId: 3, revision: 1 },
+        },
+      );
     f.pilot.harness.beginGoal(text);
     f.pilot.harness.pauseGoal();
     const prior = f.pilot.harness.goalCurrent();
@@ -6745,6 +6758,8 @@ for (const ambiguous of [false, true])
     const planner = checkpointContext(f.requests[0][1]);
     assert.equal(planner.request, text);
     assert.match(JSON.stringify(planner.conversation), /林明/);
+    assert.match(JSON.stringify(planner.conversation), /我叫小夏/);
+    assert.equal(planner.conversation.workingContext.priorTurn, 4);
     assert.equal(
       checkpointScreen(f.requests[0][1]),
       "data:image/jpeg;base64,a",
@@ -6770,6 +6785,115 @@ test("reference fallback cannot resume a cancelled goal or dispatch a guessed cl
   assert.equal(f.pilot.harness.goalCurrent().id, previous.id);
   assert.equal(f.pilot.harness.goalCurrent().status, "cancelled");
   assert.match(f.messages.at(-1), /No actions taken/);
+});
+
+test("an unresolved action referent reaches visual clarification then grounded execution, not a tutorial", async (t) => {
+  const choice = assistantCall(
+    { question: "点哪个标题？", options: ["标题甲", "标题乙"] },
+    "target-choice",
+  );
+  choice.output[0].name = "ask_user";
+  const f = setup([
+    choice,
+    batch(2, "click 500,500"),
+    batch(3, 'done "已打开标题乙"'),
+  ]);
+  t.after(() => f.pilot.close());
+  const { review } = require("../app/turn-review");
+  f.pilot.harness.beginGoal("在当前新闻列表打开指定报道");
+  f.pilot.harness.pauseGoal();
+  const original = f.pilot.harness.goalCurrent();
+  f.pilot.goal = original.objective;
+  f.pilot.pending = true;
+  let asks = 0;
+  f.pilot.c.askUser = async (value) => {
+    assert.equal(
+      f.requests.length,
+      1,
+      "only the visual planner may ask about the target",
+    );
+    assert.deepEqual(
+      f.ctx.events,
+      [],
+      "no input before a referent is selected",
+    );
+    assert.deepEqual(value.options, ["标题甲", "标题乙"]);
+    asks++;
+    return "标题乙";
+  };
+  f.pilot.env.reviewTurn = (text, context, signal) =>
+    review(
+      {
+        host: "qwen",
+        base: "https://fixture.test/v1",
+        model: "fixture",
+        key: "fixture",
+      },
+      text,
+      context,
+      {
+        signal,
+        request: async () =>
+          Response.json({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    mode: "clarify",
+                    missing: "reference",
+                    intent: "action",
+                    operation: "modify",
+                    question: "指哪个目标？",
+                  }),
+                },
+              },
+            ],
+          }),
+      },
+    );
+  let grounded = 0;
+  f.pilot.env.ground = async (request) => {
+    assert.equal(asks, 1);
+    assert.equal(request.taskContext.choices.at(-1).answer, "标题乙");
+    grounded++;
+    return {
+      ...request.fallback,
+      source: "consensus",
+      votes: 3,
+      confidence: 0.95,
+    };
+  };
+  await f.pilot.ask("点开它");
+  assert.deepEqual(f.errors, []);
+  assert.equal(asks, 1);
+  assert.equal(grounded, 1);
+  assert.equal(f.ctx.events.filter((e) => e[0] === "click").length, 1);
+  assert.deepEqual(f.messages, ["已打开标题乙"]);
+  assert.equal(f.bases[0].tool_choice, undefined);
+  const input = checkpointContext(f.requests[0][1]);
+  assert.equal(input.intentReview.mode, "action");
+  assert.equal(input.intentReview.missing, "reference");
+  assert.match(input.request, /当前新闻列表/);
+  assert.match(input.request, /点开它/);
+  assert.equal(f.pilot.harness.goalCurrent().id, original.id);
+});
+
+test("routing an action with a missing reference never bypasses independent grounding", async (t) => {
+  const f = setup([batch(1, "click 500,500"), batch(2, "click 500,500")]);
+  t.after(() => f.pilot.close());
+  f.pilot.harness.beginGoal("点开这个报道");
+  f.pilot.harness.pauseGoal();
+  f.pilot.pending = true;
+  f.pilot.env.reviewTurn = async () => ({
+    mode: "action",
+    missing: "reference",
+    operation: "modify",
+  });
+  f.pilot.env.ground = async () => null;
+  await f.pilot.ask("点开它");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.ctx.events.filter((e) => e[0] === "click").length, 0);
+  assert.equal(f.pilot.pending, true);
 });
 
 function scrollSample(offset = 0) {

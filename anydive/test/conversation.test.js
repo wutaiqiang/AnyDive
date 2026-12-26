@@ -829,3 +829,115 @@ test("encrypted history restores same-nickname speaker provenance only as refere
   c.clear();
   restored.clear();
 });
+
+test("scoped retrieval reserves owner context before unrelated call traffic consumes recent slots", () => {
+  const c = new Conversation({ now: () => now });
+  const owner = { id: "owner", role: "owner" };
+  const guest = { id: "guest", role: "guest" };
+  const source = { scope: "desktop", speaker: owner };
+  add(c, "搜索示例学者", "示例学者的主页已显示", {
+    speakerIdentity: owner,
+    goal: { scope: "desktop", goalId: 1, revision: 1 },
+  });
+  const ownId = c.turns.at(-1).id;
+  for (let i = 0; i < 5; i++)
+    add(c, "来宾闲聊" + i, "我叫小夏", {
+      speakerIdentity: guest,
+      goal: { scope: "call:1:guest", goalId: 2, revision: 1 },
+      dispatched: true,
+      screen: { display: "screen", app: "Guest App", time: now },
+    });
+  const text = "他引用最高的论文是哪一篇";
+  const scoped = c.context(text, "screen", source);
+  assert.deepEqual(
+    scoped.previousTurns.map((v) => v.id),
+    [ownId],
+  );
+  assert.equal(scoped.workingContext.priorTurn, ownId);
+  assert.equal(scoped.workingContext.lastSeen, undefined);
+  assert.equal(scoped.workingContext.receipt, undefined);
+  assert.deepEqual(scoped.referenceFocus.speakerIdentity.id, "owner");
+  const shared = c.context(text, "screen", { ...source, includeOthers: true });
+  assert(shared.previousTurns.some((v) => v.id === ownId));
+  assert(shared.previousTurns.some((v) => v.speakerIdentity.id === "guest"));
+  assert.equal(shared.workingContext.priorTurn, ownId);
+  // Pure group conversations still see other participants, not only owner.
+  assert(
+    c
+      .context(text)
+      .previousTurns.every((v) => v.speakerIdentity.id === "guest"),
+  );
+  c.clear();
+});
+
+test("a scoped cancel boundary precedes relevance retrieval and does not erase another scope", () => {
+  const c = new Conversation({ now: () => now });
+  const owner = { id: "owner", role: "owner" };
+  const goal = { scope: "desktop", goalId: 1, revision: 1 };
+  add(c, "旧学者资料", "旧的结果", { speakerIdentity: owner, goal });
+  const old = c.turns.at(-1);
+  c.notes = [
+    {
+      id: old.id,
+      status: "answered",
+      text: "旧学者资料",
+      goal,
+      speakerIdentity: owner,
+    },
+  ];
+  c.pending = [{ ...old }];
+  c.finish(c.start(), "取消", "", "cancelled", {
+    speakerIdentity: owner,
+    goal,
+  });
+  for (let i = 0; i < 5; i++)
+    add(c, "当前阅读" + i, "新话题", {
+      speakerIdentity: owner,
+      goal: { ...goal, goalId: 2 },
+    });
+  c.finish(c.start(), "结束聊天", "", "cancelled", {
+    speakerIdentity: { id: "guest", role: "guest" },
+    goal: { scope: "call:1:guest", goalId: 3, revision: 1 },
+  });
+  const ctx = c.context("旧学者资料", undefined, {
+    scope: "desktop",
+    speaker: owner,
+  });
+  assert.equal(ctx.previousTurns.length, 4);
+  assert(ctx.previousTurns.every((v) => v.id > old.id));
+  assert.equal(ctx.earlierNotes, undefined);
+  assert.equal(ctx.earlierExcerpts, undefined);
+  assert.doesNotMatch(JSON.stringify(ctx), /旧学者/);
+  assert.equal(
+    c.notes.length,
+    1,
+    "reading context does not mutate stored memory",
+  );
+  c.clear();
+});
+
+test("noisy shared history cannot evict primary speaker context or exceed the token budget", () => {
+  const c = new Conversation({ now: () => now });
+  const owner = { id: "owner", role: "owner" };
+  for (let i = 0; i < 4; i++)
+    add(c, "主人话题" + i + "中".repeat(1500), "主".repeat(1500), {
+      speakerIdentity: owner,
+      goal: { scope: "desktop", goalId: 1, revision: 1 },
+    });
+  const ownId = c.turns.at(-1).id;
+  for (let i = 0; i < 20; i++)
+    add(c, "来宾话题" + i + "中".repeat(1500), "客".repeat(1500), {
+      speakerIdentity: { id: "guest", role: "guest" },
+      goal: { scope: "call:1:guest", goalId: 2, revision: 1 },
+    });
+  const ctx = c.context("他是哪一位", undefined, {
+    scope: "desktop",
+    speaker: owner,
+    includeOthers: true,
+  });
+  assert(size(ctx) <= 16000);
+  assert(ctx.previousTurns.some((v) => v.id === ownId));
+  assert.equal(ctx.workingContext.priorTurn, ownId);
+  assert.equal(ctx.workingContext.lastSeen, undefined);
+  c.clear();
+});

@@ -102,7 +102,10 @@ test("missing referents are deferred to the visual planner, not asked by the tex
           ),
       },
     );
-    assert.deepEqual(result, { mode: "answer" });
+    assert.deepEqual(result, {
+      mode: "answer",
+      ...(missing && { missing }),
+    });
   }
 });
 
@@ -127,13 +130,72 @@ test("authored content can still be clarified without inventing a previous drawi
     question: { question: "要发送什么内容？", options: [] },
   });
   for (const value of [
-    { mode: "answer", missing: "reference", question: "" },
+    { mode: "answer", missing: "authored-content", question: "" },
     { mode: "clarify", missing: "permission", question: "允许吗？" },
   ])
     await assert.rejects(
       review(
         route,
         "发送",
+        {},
+        {
+          request: async () => response(JSON.stringify(value)),
+        },
+      ),
+      /Invalid turn review/,
+    );
+});
+
+test("intent survives reference uncertainty, while readiness never grants permissions", async () => {
+  for (const mode of ["action", "answer"])
+    for (const clarification of [false, true]) {
+      const value = {
+        mode: clarification ? "clarify" : mode,
+        missing: "reference",
+        question: clarification ? "哪个目标？" : "",
+        ...(clarification && { intent: mode }),
+        ...(mode === "action" && { operation: "modify" }),
+      };
+      const result = await review(
+        route,
+        "点开它",
+        {},
+        {
+          request: async () => response(JSON.stringify(value)),
+        },
+      );
+      assert.deepEqual(result, {
+        mode,
+        missing: "reference",
+        ...(mode === "action" && { operation: "modify" }),
+      });
+    }
+  for (const value of [
+    {
+      mode: "clarify",
+      missing: "reference",
+      intent: "owner",
+      question: "哪个？",
+    },
+    {
+      mode: "clarify",
+      missing: "authored-content",
+      intent: "action",
+      question: "写什么？",
+    },
+    {
+      mode: "clarify",
+      missing: "reference",
+      intent: "answer",
+      operation: "new",
+      question: "哪位？",
+    },
+    { mode: "action", missing: "reference", intent: "action", question: "" },
+  ])
+    await assert.rejects(
+      review(
+        route,
+        "点开它",
         {},
         {
           request: async () => response(JSON.stringify(value)),
