@@ -2105,8 +2105,8 @@ html.immersive {
   --panel-bottom: 12px;
 }
 html.immersive main {
-  width: 40px;
-  height: 40px;
+  width: calc(100vw - 2 * var(--orb-inset));
+  height: calc(var(--orb-height) - 2 * var(--orb-inset));
   padding: 0;
   margin: 12px;
   border: 0;
@@ -2114,13 +2114,14 @@ html.immersive main {
   box-shadow: none;
   overflow: visible;
 }
-html.immersive main > :not(#immersiveOrb) {
+html.immersive main > :not(#immersiveOrb):not(#orbCommand) {
   display: none !important;
 }
 #immersiveOrb {
   position: relative;
-  width: 40px;
-  height: 40px;
+  width: var(--orb-diameter);
+  height: var(--orb-diameter);
+  margin: 0 auto;
   border-radius: 50%;
   color: var(--ink);
   background: light-dark(#f5f8fff2, #17243bf2);
@@ -2140,6 +2141,29 @@ html.immersive main > :not(#immersiveOrb) {
   pointer-events: none;
   user-select: none;
   border-radius: 8px;
+}
+#orbCommand {
+  position: absolute;
+  left: 0;
+  top: calc(var(--orb-inputTop) - var(--orb-inset));
+  width: 100%;
+  height: var(--orb-inputHeight);
+  margin: 0;
+  padding: 0;
+  -webkit-app-region: no-drag;
+}
+#orbPrompt {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  border: 1px solid #99baff;
+  border-radius: 10px;
+  padding: 0 10px;
+  background: light-dark(#f5f8fff2, #17243bf2);
+  color: var(--ink);
+  font-size: 13px;
+  outline-offset: -2px;
 }
 /* Only the rim rotates; the logo remains readable and the hit target does
    not grow. Hidden/idle orbs have no animation and no JS/frame timer. */
@@ -2218,6 +2242,11 @@ html.immersive main:has(#settings[hidden]) {
   --panel-top: 12px;
   --panel-bottom: 12px;
   margin: 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  scrollbar-gutter: auto;
   overflow: visible;
 }
 html.immersive main[data-call-width] {

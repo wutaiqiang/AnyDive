@@ -46,10 +46,10 @@ function fixture() {
 test("automatic collapse changes the native footprint; stale resize cannot reopen it", () => {
   const f = fixture();
   f.p.setImmersive(true);
-  assert.equal(f.window.getBounds().width, 64);
-  assert.equal(f.window.getBounds().height, 64);
+  assert.equal(f.window.getBounds().width, 248);
+  assert.equal(f.window.getBounds().height, 124);
   f.p.resize(601, false, "mac", 478);
-  assert.equal(f.window.getBounds().width, 64);
+  assert.equal(f.window.getBounds().width, 248);
   f.p.resize(64, false, "orb", 478);
   f.p.setImmersive(false);
   assert.equal(f.window.getBounds().width, 478);
@@ -96,7 +96,7 @@ test("transparent orb corners ignore clicks; expansion always restores mouse inp
   f.pointer({ x: b.x + 2, y: b.y + 2 });
   f.p.hitTest();
   assert.equal(f.calls.at(-1)[1], true);
-  f.pointer({ x: b.x + 32, y: b.y + 32 });
+  f.pointer({ x: b.x + b.width / 2, y: b.y + 42 });
   f.p.hitTest();
   assert.equal(f.calls.at(-1)[1], false);
   f.p.setImmersive(false);
@@ -111,10 +111,10 @@ test("an orb overlapping the click target parks and restores only its small foot
   const v = new Visibility(f.window);
   const b = f.window.getBounds();
   assert.equal(v.park({ x: b.x - 1, y: b.y - 1 }), false);
-  assert.equal(v.park({ x: b.x + 32, y: b.y + 32 }), true);
+  assert.equal(v.park({ x: b.x + b.width / 2, y: b.y + 42 }), true);
   v.restore();
   assert.equal(f.window.isVisible(), true);
-  assert.equal(f.window.getBounds().width, 64);
+  assert.equal(f.window.getBounds().width, 248);
   assert.equal(f.p.immersive, true);
 });
 test("orb click expands, dragging does not, and keyboard activation still works", () => {
@@ -228,7 +228,7 @@ test("passive observations do not hide; voice execution restores only the orb", 
   assert.equal(f.window.isVisible(), false);
   v.restore();
   assert.equal(f.p.immersive, true);
-  assert.equal(f.window.getBounds().width, 64);
+  assert.equal(f.window.getBounds().width, 248);
 });
 test("camera layout survives input avoidance and focused text yields only for committed input", () => {
   const f = fixture(),

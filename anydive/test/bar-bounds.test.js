@@ -53,7 +53,7 @@ test("measured content and the user width widen the compact bar", () => {
   });
   assert.equal(preferred.width, 620);
   assert.equal(bar.place(area, preferred, 600, true).width, 480);
-  assert.equal(bar.place(area, preferred, 64, false, "orb").width, 64);
+  assert.equal(bar.place(area, preferred, 64, false, "orb").width, 248);
   assert.equal(
     bar.place(area, preferred, 0, false, "mac", 478, {
       min: 0,
@@ -134,6 +134,6 @@ test("manual height exceeds the automatic 670 cap, clamps to work area and can s
     bar.place(screen, null, 1400, false, "orb", undefined, {
       manualHeight: true,
     }).height,
-    64,
+    124,
   );
 });

@@ -302,6 +302,52 @@ class Conversation {
       this.lastDispatch = uncertain
         ? "interrupted, outcome unknown"
         : "input dispatched, effect unverified";
+    this.append(turn, request, answer, status, {
+      key,
+      observations,
+      uncertain,
+      speaker,
+      speakerIdentity,
+      goal,
+    });
+    if (paused !== undefined) {
+      this.paused = progress(paused);
+      if (
+        this.paused &&
+        safeText(this.paused.updates[0].text, key) !==
+          this.paused.updates[0].text
+      )
+        this.paused = undefined;
+    }
+    this.check();
+    this.save();
+  }
+  // A renderer receipt can arrive while a different dialogue turn is active.
+  // Record it without start()/finish(): those own the foreground turn and its
+  // paused task. Clearing/changing the store invalidates delayed receipts.
+  recordEffect(request, answer, { generation, ...options } = {}) {
+    this.check();
+    if (generation !== this.generation) return false;
+    this.cancelBackground("new-effect");
+    this.last = this.now();
+    this.append(
+      { id: ++this.serial, time: this.last },
+      request,
+      answer,
+      "answered",
+      options,
+    );
+    this.check();
+    this.save();
+    return true;
+  }
+  append(
+    turn,
+    request,
+    answer,
+    status,
+    { key, observations, uncertain, speaker, speakerIdentity, goal } = {},
+  ) {
     this.turns.push({
       ...turn,
       request: safeText(request, key),
@@ -319,21 +365,11 @@ class Conversation {
           .map((s) => excerpt(safeText(s, key), 140)),
       }),
     });
+    this.turns.sort((a, b) => a.id - b.id);
     if (this.turns.length > limit) {
       this.pending.push(compact(this.turns.shift()));
       this.pending = this.pending.slice(-12);
     }
-    if (paused !== undefined) {
-      this.paused = progress(paused);
-      if (
-        this.paused &&
-        safeText(this.paused.updates[0].text, key) !==
-          this.paused.updates[0].text
-      )
-        this.paused = undefined;
-    }
-    this.check();
-    this.save();
   }
   context(query = "", display, source) {
     this.check();

@@ -1,5 +1,6 @@
 // Window presentation only: never restart a call, microphone, model or task.
 // The main process owns the native footprint; hiding HTML alone is not enough.
+const { geometry: orb, contains } = require("./orb-composer");
 class BarPresentation {
   constructor({ window, layout, area, cursor, notify, release = () => {} }) {
     this.window = window;
@@ -47,7 +48,7 @@ class BarPresentation {
     const next = this.layout.place(
       this.area(current),
       current,
-      this.immersive ? 64 : height,
+      this.immersive ? orb.height : height,
       settings,
       this.immersive ? "orb" : mode,
       callWidth,
@@ -115,11 +116,11 @@ class BarPresentation {
     const bounds = this.window.getBounds(),
       point = this.cursor();
     // Transparent corners forward mouse movement, but never consume clicks.
-    const outside =
-      Math.hypot(
-        point.x - bounds.x - bounds.width / 2,
-        point.y - bounds.y - bounds.height / 2,
-      ) > 20;
+    const outside = !contains(
+      point.x - bounds.x,
+      point.y - bounds.y,
+      bounds.width,
+    );
     this.window.setIgnoreMouseEvents(outside, { forward: true });
   }
 }

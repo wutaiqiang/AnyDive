@@ -1,0 +1,98 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const { parse, planBatch, tool, instructions } = require("../app/pilot/dsl");
+const { execute } = require("../app/pilot/execute");
+
+test("application target notation is shared, bounded and does not rewrite quoted literal names", () => {
+  for (const action of ["focus", "switch", "open"]) {
+    for (const value of [
+      "Microsoft Edge",
+      "[Microsoft Edge]",
+      '["Microsoft Edge"]',
+      "APP [Microsoft Edge]",
+    ])
+      assert.deepEqual(parse(`${action} ${value}`, "darwin"), [
+        { action, text: "Microsoft Edge" },
+      ]);
+    assert.deepEqual(parse(`${action} "[My App]"`, "darwin"), [
+      { action, text: "[My App]" },
+    ]);
+    for (const value of [
+      "[]",
+      "[ ]",
+      "[Microsoft Edge",
+      "Microsoft Edge]",
+      "[[Microsoft Edge]]",
+      '""',
+      JSON.stringify("x".repeat(81)),
+    ])
+      assert.throws(() => parse(`${action} ${value}`, "darwin"));
+  }
+  assert.deepEqual(parse("focus", "darwin"), [{ action: "focus" }]);
+  assert.throws(() => parse("switch", "darwin"));
+  assert.deepEqual(parse('type "[Microsoft Edge]"', "darwin"), [
+    { action: "type", text: "[Microsoft Edge]" },
+  ]);
+  assert.doesNotMatch(tool.description + instructions, /focus \[NAME\]/);
+  assert.match(tool.description, /neither clicks content nor selects a field/);
+});
+
+function fixture({ success = true } = {}) {
+  const names = [],
+    keys = [];
+  const source = fs.readFileSync(require.resolve("../app/main"), "utf8");
+  const start = source.indexOf("async function focusProgram(");
+  const end = source.indexOf("async function openProgram(", start);
+  assert(start >= 0 && end > start);
+  const context = {
+    mac: true,
+    activateProgram: async (name) => {
+      names.push(name);
+      return success && name === "Microsoft Edge";
+    },
+    switchProgram: assert.fail,
+    driver: { active: assert.fail },
+  };
+  vm.runInNewContext(source.slice(start, end), context);
+  return {
+    names,
+    keys,
+    ctx: {
+      focusApp: context.focusProgram,
+      point: () => ({ x: 0, y: 0 }),
+      bounds: { x: 0, y: 0, width: 1000, height: 1000 },
+      driver: { press: (key) => keys.push(key), click: assert.fail },
+      mode: "standard",
+      taken: () => false,
+    },
+  };
+}
+
+test("recorded focus bracket batch activates the intended app and keeps the next shortcut behind observation", async () => {
+  const f = fixture();
+  const planned = planBatch("focus [Microsoft Edge]\nhotkey cmd+l", "darwin");
+  const receipt = { completed: 0 };
+  await execute(planned.steps, f.ctx, new AbortController().signal, receipt);
+  assert.deepEqual(f.names, ["Microsoft Edge"]);
+  assert.deepEqual(f.keys, []);
+  assert.equal(receipt.completed, 1);
+  assert.equal(planned.discarded, "hotkey cmd+l");
+});
+
+test("failed application activation never opens Spotlight or sends the speculative tail", async () => {
+  const f = fixture({ success: false });
+  const receipt = { completed: 0 };
+  await execute(
+    parse("focus Missing\nhotkey cmd+l", "darwin"),
+    f.ctx,
+    new AbortController().signal,
+    receipt,
+  );
+  assert.deepEqual(f.names, ["Missing"]);
+  assert.equal(receipt.failed, "focus");
+  assert.equal(receipt.completed, 0);
+  assert.match(receipt.error, /Could not activate/);
+  assert.deepEqual(f.keys, []);
+});

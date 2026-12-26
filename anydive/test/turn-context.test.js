@@ -13,6 +13,39 @@ const row = (id, request, answer = "") => ({
   answer,
 });
 
+test("local drawing referents survive in the semantic lane without carrying expired ids or leaking to guests", () => {
+  const state = {
+    drawing: false,
+    pieces: [],
+    recent: [
+      {
+        kind: "letters",
+        text: "2027年新年快乐",
+        visible: false,
+        referenceOnly: true,
+        id: "expired",
+        other: "PRIVATE",
+      },
+    ],
+  };
+  const context = turnContext({
+    speaker,
+    scope: "desktop",
+    screenDrawingState: state,
+  });
+  assert.deepEqual(context.screenDrawingState.recent, [
+    { text: "2027年新年快乐", visible: false, referenceOnly: true },
+  ]);
+  assert(!JSON.stringify(context).includes("expired"));
+  assert.equal(
+    turnContext({
+      speaker: { id: "guest1", role: "guest" },
+      screenDrawingState: state,
+    }).screenDrawingState,
+    undefined,
+  );
+});
+
 test("routing reuses recent literal dialogue and choices, not only a repeated paused goal", () => {
   const conversation = {
     previousTurns: [

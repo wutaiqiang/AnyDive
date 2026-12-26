@@ -20,6 +20,7 @@ function fixture(settings = false, measured = false) {
   const requests = [];
   const context = vm.createContext({
     immersive: false,
+    OrbComposer: require("../app/orb-composer"),
     document: { querySelector: () => panel },
     $: (id) =>
       id === "command" && measured
@@ -156,7 +157,7 @@ test("manual heights override content measurement and are isolated per mode", ()
   assert.equal(f.requests.at(-1)[1], 450);
   f.run("immersive = true");
   f.resize();
-  assert.equal(f.requests.at(-1)[1], 64);
+  assert.equal(f.requests.at(-1)[1], 124);
   assert.equal(f.requests.at(-1)[5].manualHeight, undefined);
   assert.equal(f.panel.dataset.userHeight, "");
 });

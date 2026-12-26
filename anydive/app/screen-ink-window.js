@@ -12,6 +12,7 @@ class ScreenInkWindow {
     lifetime = () => 0,
     diagnose = () => {},
     captureVisible = () => false,
+    now = Date.now,
   }) {
     Object.assign(this, {
       createWindow,
@@ -20,6 +21,7 @@ class ScreenInkWindow {
       lifetime,
       diagnose,
       captureVisible,
+      now,
     });
     this.revision = 0;
     this.sequence = 0;
@@ -27,12 +29,13 @@ class ScreenInkWindow {
     this.strokes = [];
     this.expiries = new Map();
     this.pieceMetadata = new Map();
+    this.recentPieces = new Map();
   }
   refreshCaptureProtection() {
     if (this.window && !this.window.isDestroyed())
       this.window.setContentProtection(!this.captureVisible());
   }
-  snapshot() {
+  snapshot({ history = false, scope = "desktop" } = {}) {
     const display = this.display();
     const key = JSON.stringify([
       display.id,
@@ -55,6 +58,24 @@ class ScreenInkWindow {
       revision: this.revision,
       drawing: !!this.pendingGroup,
       pieces: [...pieces.values()],
+      ...(history && {
+        recent: [...this.recentPieces.values()]
+          .filter(
+            (p) =>
+              p.display === key &&
+              p.scope === scope &&
+              this.now() - p.at >= 0 &&
+              this.now() - p.at <= 120000,
+          )
+          .slice(-4)
+          .map((p) => ({
+            kind: p.kind,
+            text: p.text,
+            completedAt: p.at,
+            visible: pieces.has(p.id),
+            referenceOnly: true,
+          })),
+      }),
     };
   }
   ensureWindow(bounds) {
@@ -91,6 +112,8 @@ class ScreenInkWindow {
       if (request.kind) {
         this.cancelPending();
         this.removeStrokes((s) => s.artKind === request.kind);
+        for (const [id, piece] of this.recentPieces)
+          if (piece.kind === request.kind) this.recentPieces.delete(id);
       } else this.clear();
       this.report("cleared", token);
       this.event("completed", "clear");
@@ -219,6 +242,13 @@ class ScreenInkWindow {
       throw Error("Screen annotation limit reached. Clear some marks first.");
     if (this.displayKey !== key && this.window && !this.window.isDestroyed())
       this.window.hide();
+    if (this.displayKey !== key) this.recentPieces.clear();
+    if (replacement) this.recentPieces.delete(replacement.id);
+    if (request.action === "undo") {
+      const live = new Set(next.map((s) => s.pieceId));
+      for (const s of this.strokes)
+        if (!live.has(s.pieceId)) this.recentPieces.delete(s.pieceId);
+    }
     this.displayKey = key;
     this.bounds = bounds;
     this.groupSequence = group;
@@ -405,7 +435,34 @@ class ScreenInkWindow {
     this.completed = this.revision;
     this.pendingGroup = null;
     this.play = [];
-    this.report("drawn", this.token);
+    // Animation expiry is not conversation expiry. Keep a tiny, display- and
+    // scope-bound reference to ACKed lettering, never an erasable expired id.
+    if (this.token?.owner)
+      for (const s of this.strokes) {
+        const text = this.pieceMetadata.get(s.pieceId)?.text;
+        if (s.group !== group || s.artKind !== "letters" || !text) continue;
+        this.recentPieces.set(s.pieceId, {
+          id: s.pieceId,
+          kind: "letters",
+          text,
+          at: this.now(),
+          display: this.displayKey,
+          scope: this.token.scope || "desktop",
+        });
+      }
+    while (this.recentPieces.size > 4)
+      this.recentPieces.delete(this.recentPieces.keys().next().value);
+    const completedPieces = new Map();
+    for (const s of this.strokes) {
+      if (s.group !== group) continue;
+      completedPieces.set(s.pieceId || s.id, {
+        kind: s.artKind || s.shape || "paths",
+        ...(this.pieceMetadata.get(s.pieceId)?.text && {
+          text: this.pieceMetadata.get(s.pieceId).text,
+        }),
+      });
+    }
+    this.report("drawn", this.token, { pieces: [...completedPieces.values()] });
     this.event("completed");
     for (const anchor of [group, ...(this.relatedGroups || [])].filter(
       Boolean,
@@ -454,13 +511,16 @@ class ScreenInkWindow {
         this.expiries.delete(group);
       }
   }
-  removeGroups(groups) {
+  removeGroups(groups, options) {
     if (!groups.size) return;
-    this.removeStrokes((s) => groups.has(s.group));
+    this.removeStrokes((s) => groups.has(s.group), options);
   }
-  removeStrokes(matches) {
+  removeStrokes(matches, { expired = false } = {}) {
     const next = this.strokes.filter((s) => !matches(s));
     if (next.length === this.strokes.length) return;
+    if (!expired)
+      for (const s of this.strokes)
+        if (matches(s)) this.recentPieces.delete(s.pieceId);
     this.strokes = next;
     this.syncExpiries();
     this.play = [];
@@ -498,7 +558,7 @@ class ScreenInkWindow {
       entry.fadeTimer.unref?.();
     }
     if (remove.size) {
-      this.removeGroups(remove);
+      this.removeGroups(remove, { expired: true });
       this.event("removed");
     }
   }
@@ -524,6 +584,7 @@ class ScreenInkWindow {
     clearTimeout(this.timer);
     this.revision++;
     this.strokes = [];
+    this.recentPieces.clear();
     this.play = [];
     this.pendingGroup = null;
     this.syncExpiries();

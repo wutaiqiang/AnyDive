@@ -100,6 +100,56 @@ function fixture(options = {}) {
     },
   };
 }
+test("completed lettering remains reference-only after fade, while clears and scope/display boundaries invalidate edit references", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let now = 1000;
+  const f = fixture({ lifetime: () => 10000, now: () => now });
+  const token = { owner: true, scope: "desktop" };
+  f.ink.apply(
+    { action: "art", kind: "letters", text: "2027年新年快乐" },
+    token,
+  );
+  const w = f.created[0];
+  w.webContents.emit("did-finish-load");
+  f.ack(w);
+  assert.deepEqual(f.ink.snapshot({ history: true }).recent, []);
+  f.finish(w);
+  assert.deepEqual(f.reports.at(-1)[2].pieces, [
+    { kind: "letters", text: "2027年新年快乐" },
+  ]);
+  t.mock.timers.tick(10000);
+  t.mock.timers.tick(500);
+  now += 10500;
+  const state = f.ink.snapshot({ history: true });
+  assert.deepEqual(state.pieces, []);
+  assert.deepEqual(state.recent, [
+    {
+      kind: "letters",
+      text: "2027年新年快乐",
+      completedAt: 1000,
+      visible: false,
+      referenceOnly: true,
+    },
+  ]);
+  assert.equal(
+    state.recent[0].id,
+    undefined,
+    "an expired referent cannot authorize replacement by id",
+  );
+  assert.equal(f.ink.snapshot().recent, undefined);
+  assert.deepEqual(f.ink.snapshot({ history: true, scope: "call" }).recent, []);
+  now = 122000;
+  assert.deepEqual(f.ink.snapshot({ history: true }).recent, []);
+  now = 12000;
+  f.ink.apply({ action: "clear", kind: "letters" }, token);
+  assert.deepEqual(f.ink.snapshot({ history: true }).recent, []);
+  f.ink.apply({ action: "art", kind: "letters", text: "ABC" }, token);
+  f.ack(w);
+  f.finish(w);
+  f.display({ id: 2, bounds, scaleFactor: 2 });
+  assert.deepEqual(f.ink.snapshot({ history: true }).recent, []);
+  f.ink.close();
+});
 test("annotations show only after a current renderer ACK and clear fences stale ACKs", () => {
   const f = fixture();
   f.ink.apply(command("画圆"), 1);
@@ -114,7 +164,7 @@ test("annotations show only after a current renderer ACK and clear fences stale 
   assert.equal(f.finish(w), true);
   assert.deepEqual(f.reports, [
     ["drawing", 1],
-    ["drawn", 1],
+    ["drawn", 1, { pieces: [{ kind: "circle" }] }],
   ]);
   const old = f.ink.revision;
   f.ink.clear();
@@ -134,7 +184,7 @@ test("undoing the last stroke cannot time out later or redisplay a stale frame",
   t.mock.timers.tick(4000);
   assert.deepEqual(f.reports, [
     ["drawing", 1],
-    ["drawn", 1],
+    ["drawn", 1, { pieces: [{ kind: "circle" }] }],
     ["cleared", 2],
   ]);
   assert.equal(w.visible, false);
@@ -730,7 +780,7 @@ test("window creation and play IPC failures are bounded and the next request rec
     ["failed", 1],
     ["failed", 2],
     ["drawing", 3],
-    ["drawn", 3],
+    ["drawn", 3, { pieces: [{ kind: "circle" }] }],
   ]);
   f.ink.close();
 });

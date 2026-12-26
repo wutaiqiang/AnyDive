@@ -30,13 +30,22 @@
       >
         <img
           src="../assets/icon.svg"
-          width="30"
-          height="30"
+          width="45"
+          height="45"
           alt=""
           aria-hidden="true"
           draggable="false"
         />
       </button>
+      <form id="orbCommand" hidden>
+        <input
+          id="orbPrompt"
+          dir="auto"
+          placeholder="Ask AnyDive…"
+          autocomplete="off"
+          aria-label="Command"
+        />
+      </form>
       <section id="caseRecordingPanel" hidden aria-label="内测录屏">
         <button
           type="button"
@@ -1561,6 +1570,7 @@
     <script src="visual-hint.js"></script>
     <script src="case-recorder.js"></script>
     <script src="camera-sampler.js"></script>
+    <script src="orb-composer.js"></script>
     <script src="bar.js"></script>
     <script src="game-ui.js"></script>
     <script src="gateway-url.js"></script>

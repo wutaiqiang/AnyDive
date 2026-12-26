@@ -23,6 +23,7 @@ function turnContext({
   log,
   clarification,
   screenDigest,
+  screenDrawingState,
   observations,
   sources = ["screen"],
   speaker,
@@ -103,6 +104,28 @@ function turnContext({
       effect: "unverified",
     })),
     conversation: { referenceOnly: true, previousTurns, references: quoted },
+    ...(speaker?.role === "owner" &&
+      screenDrawingState && {
+        screenDrawingState: {
+          referenceOnly: true,
+          drawing: screenDrawingState.drawing === true,
+          pieces: list(screenDrawingState.pieces)
+            .slice(-4)
+            .map((p) => ({
+              kind: text(p.kind, 32),
+              text: text(p.text, 32),
+              complete: p.complete === true,
+            })),
+          recent: list(screenDrawingState.recent)
+            .filter((p) => p.referenceOnly === true && p.kind === "letters")
+            .slice(-4)
+            .map((p) => ({
+              text: text(p.text, 32),
+              visible: p.visible === true,
+              referenceOnly: true,
+            })),
+        },
+      }),
     ...(screenDigest && {
       screenDigest: {
         source: "screen",

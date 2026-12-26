@@ -32,7 +32,8 @@ function applyLanguage(settings) {
   }
   const entry = settings.languages.find((l) => l.id === settings.language);
   commandDone = entry?.status?.done;
-  input.lang = $("answer").lang = entry?.id || "";
+  input.lang = $("orbPrompt").lang = $("answer").lang = entry?.id || "";
+  $("orbPrompt").placeholder = tr(defaultPrompt);
   input.placeholder =
     entry?.examples && entry.id !== "en"
       ? "“" + entry.examples[0] + "”"
@@ -263,7 +264,7 @@ function resizeBar() {
       parseFloat(style.marginTop) +
       parseFloat(style.marginBottom);
   const request = [
-    immersive ? 64 : height,
+    immersive ? OrbComposer.geometry.height : height,
     settings,
     immersive ? "orb" : panel.dataset.mode,
     panel.dataset.callWidth ? Number(panel.dataset.callWidth) : undefined,
@@ -1102,6 +1103,8 @@ function setImmersive(value, notify = true) {
   if (notify) anydive.send("immersive", immersive);
   document.documentElement.classList.toggle("immersive", immersive);
   $("immersiveOrb").hidden = !immersive;
+  $("orbCommand").hidden = !immersive;
+  $("orbPrompt").value = input.value;
   resizeBar();
 }
 function showOrbActivity() {
@@ -1434,14 +1437,28 @@ async function startVoice(automatic) {
   await context.resume();
   if (current() && session.capture) await capture();
 }
+function submitText(value) {
+  if (!$("settings").hidden || !value.trim()) return false;
+  anydive.send("command", value, activeQuestion);
+  input.value = "";
+  $("orbPrompt").value = "";
+  refresh();
+  return true;
+}
+OrbComposer.bind({
+  form: $("orbCommand"),
+  field: $("orbPrompt"),
+  expanded: input,
+  submit: submitText,
+  refresh,
+});
+for (const [key, value] of Object.entries(OrbComposer.geometry))
+  document.documentElement.style.setProperty(`--orb-${key}`, `${value}px`);
 $("command").onsubmit = async (e) => {
   e.preventDefault();
   if (!$("settings").hidden) return;
-  if (input.value.trim()) {
-    anydive.send("command", input.value, activeQuestion);
-    input.value = "";
-    refresh();
-  } else if (callOn) return;
+  if (submitText(input.value)) return;
+  else if (callOn) return;
   else if (voice) {
     stopVoiceCapture();
     await anydive.invoke("voiceStop");

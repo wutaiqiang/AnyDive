@@ -6,6 +6,12 @@ if (process.platform === "darwin") {
       if (
         e.isTrusted &&
         e.button === 0 &&
+        e.target?.closest?.("#orbPrompt:not(:disabled)")
+      )
+        ipc.send("orb-edit-focus");
+      if (
+        e.isTrusted &&
+        e.button === 0 &&
         e.target?.closest?.(
           "#settings input:not(:disabled), #settings textarea:not(:disabled)",
         )

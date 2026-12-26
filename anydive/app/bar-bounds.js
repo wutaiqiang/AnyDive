@@ -1,4 +1,5 @@
 const compact = { width: 360, height: 62 };
+const { geometry: orb } = require("./orb-composer");
 // Keep a usable input field. macOS scrolls its control strip at narrow widths;
 // other platforms can still supply their measured intrinsic minimum.
 // The display work area, not an arbitrary design width, is the visible limit.
@@ -9,7 +10,7 @@ class BarBounds {
     const base = settings
       ? 480
       : mode === "orb"
-        ? 64
+        ? orb.width
         : Number.isFinite(callWidth)
           ? Math.max(398, callWidth)
           : mode === "composer"
@@ -23,7 +24,7 @@ class BarBounds {
                   : compact.width;
     // Settings have a separate preference; the orb always owns its footprint.
     let resolved;
-    if (mode === "orb" && !settings) resolved = Math.min(area.width, 64);
+    if (mode === "orb" && !settings) resolved = Math.min(area.width, orb.width);
     else if (settings)
       resolved = Math.min(
         area.width,
@@ -48,7 +49,7 @@ class BarBounds {
         Math.min(wanted, Math.min(limits.max, area.width)),
       );
     }
-    if (mode === "orb" && !settings) height = 64;
+    if (mode === "orb" && !settings) height = orb.height;
     height = Math.min(
       area.height,
       // Keep automatic content growth bounded, but an explicit resize may

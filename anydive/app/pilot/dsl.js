@@ -5,7 +5,7 @@ const description = [
   "Use desktop for one ordered batch of up to 16 commands. One per line. Coordinates are integers 0..1000 per axis on the FULL selected display, origin top left, not pixels or crop coordinates. Never use app APIs; open and switch are the supported app commands.",
   "Browser fallback: focusclick X,Y single-clicks a visually verified empty noninteractive document patch, never a link/player/field. Use ONLY as focusclick X,Y then press tab (or shift+tab/up/down/pageup/pagedown), optionally inspect. It requires independent grounding. Inspect the fresh focus ring/result before activating anything; Tab follows focus order, not geometric proximity. Never blindly count Tabs or submit.",
   "move X,Y [fast|balanced|deliberate], move +DX,-DY (both signed), click [X,Y], double [X,Y], right [X,Y], down, up, drag X,Y [speed], scroll DY[,DX] (DY: - up, + down; DX horizontal), press KEY, hotkey MOD+KEY (cmd,ctrl,alt,shift), keydown MOD, keyup MOD, release. scroll X,Y,DY is also accepted and moves the pointer there first. Balance held inputs in this batch. drag alone presses, moves and releases. For a partial reading-order scroll use 300-600.",
-  "open NAME launches an application; open_url URL opens an http(s) site for explicit 网页版/website requests; switch NAME brings an app forward instead of cmd+tab; focus [NAME] gives keyboard focus without clicking.",
+  "open NAME launches an application; open_url URL opens an http(s) site for explicit 网页版/website requests; switch NAME brings an app forward instead of cmd+tab. Use focus alone to reactivate the current app, or focus NAME to activate a named app (example: focus Microsoft Edge). Do not put square brackets around NAME. App activation neither clicks content nor selects a field/control inside it.",
   "In any app, Tab/Shift+Tab navigate supported controls, not arbitrary nearby pixels; editors may insert a tab instead. Send one, inspect the new focus, then decide the next action. Command+Tab changes apps; Control+Tab is app-specific (browser tabs). Switching or tabbing invalidates prior focus; never bundle blind typing/Enter or counted Tabs after it.",
   'type "text" or paste "text" (JSON quoted, escape newlines). sleep MS (0..5000), wait TIME (monotonic ms within 5 seconds), inspect [X,Y,W,H] for HD, observe [MS] for a fresh frame (short settle after input, full interval when watching without input), display INDEX to switch displays. End batch at inspect/observe/display. You receive a fresh image after each batch automatically.',
   'label X,Y "text", box/circle/highlight X,Y,W,H, line/arrow X1,Y1,X2,Y2, clear. Before ANY destructive UI action (including a delete click or confirming deletion) put delete "exact items to delete" on the immediately preceding line.' +
@@ -106,7 +106,7 @@ function pilotInstructions(assisted = false, visualHints = false) {
       ? " End the batch at the first click and check focus on the next frame before typing."
       : " For a known target and focus, combine click, typing and requested submit when no further check is needed.") +
     " Verify the app, target, focus, recipient and content before input; stop before uncertain targets or changed context. Each batch returns a fresh screenshot; end at inspect/observe/display for a new decision. Avoid sleeps between inputs; never stack sleep and observe. Inspect after uncertain navigation. Do not ask routine confirmation for explicitly requested actions. For deletion, put the delete marker immediately before the action and never split them. Never replay completed actions or claim success without evidence. Observe when asked to monitor." +
-    " Keep batches short and deliberate: prefer 1-4 commands, and never repeat the same command more than 3 times in one batch. For a slider or list, drag it or click the target directly instead of sending long runs of arrow keys. Use switch NAME for another app (on macOS switch opens Command+Space Spotlight internally), focus [NAME] restores keyboard focus without clicking, and open NAME to launch one; never use cmd+tab or send a raw Spotlight shortcut. Confirm the target app is frontmost before typing or shortcuts; if input has no effect, use focus once instead of clicking. Retry a navigation shortcut (like cmd+l) at most once." +
+    " Keep batches short and deliberate: prefer 1-4 commands, and never repeat the same command more than 3 times in one batch. For a slider or list, drag it or click the target directly instead of sending long runs of arrow keys. Use switch NAME for another app (on macOS switch can use Spotlight internally), focus alone or focus NAME to activate an app without clicking, and open NAME to launch one; never send a raw Spotlight shortcut. Write the actual app name without square brackets. App activation does not establish document/control focus; focusclick plus one navigation key requires a verified safe blank patch and a fresh observation. Confirm the target app is frontmost before typing or shortcuts; if input has no effect, use focus once instead of clicking. Retry a navigation shortcut (like cmd+l) at most once." +
     " Use open NAME for a local app and open_url URL only for an explicit 网页版/website request; a plain 打开小红书 prefers the installed app and falls back to its official site." +
     " Work like a person at the keyboard: focus the window, read the nearest label, prefer the standard shortcut (space play/pause, left/right seek, pageup/pagedown scroll, primary+f find, primary+=/- zoom, esc menu), act once and verify." +
     " When the user names one item among several similar controls (e.g. one post among many Like buttons), act only on that named item: read its surrounding text first, and if you cannot identify it, inspect or scroll and use ask_user instead of clicking several candidates. Never click multiple similar controls to try them, and never repeat a click on the same spot after the screen stayed unchanged. If input has no visible effect, restore focus with focus (or switch NAME) instead of clicking; never click video, a link or page center to focus. To reveal player controls, hover with move and click the specific visible control. Do not resend the hotkey." +
@@ -244,6 +244,22 @@ function parseAll(input, platform = process.platform) {
       if (typeof v !== "string" || !v || v.length > 5000 || v.includes("\0"))
         fail();
       return v;
+    }
+    function appTarget(optional = false) {
+      let target = rest.replace(/^(?:app|application)\s+/i, "").trim();
+      // The old "focus [NAME]" notation leaked into real tool calls. Accept
+      // one unquoted notation wrapper for all app commands, not arbitrary
+      // punctuation edits. Quoted app names remain literal, even with brackets.
+      if (target.startsWith("[") && target.endsWith("]"))
+        target = target.slice(1, -1).trim();
+      if (target.startsWith('"')) target = quoted(target);
+      else if (/[\[\]]/.test(target))
+        fail(
+          "Use one app name without notation brackets, or a JSON-quoted literal name.",
+        );
+      if ((!target && (!optional || rest)) || target.length > 80)
+        fail("Name one application.");
+      return target;
     }
     if (!verbs.includes(action)) fail("Use one supported command per line.");
     if (action === "done" && rows.length !== 1)
@@ -390,21 +406,15 @@ function parseAll(input, platform = process.platform) {
       case "open":
       case "switch": {
         if (held.size || down) fail();
-        // The prompt used to write the grammar as "open APP" / "switch APP",
-        // and models copied that placeholder literally ("switch APP 微信").
-        // Strip it so both spellings reach the same app switcher.
-        const target = rest.replace(/^(?:app|application)\s+/i, "").trim();
-        if (!target || target.length > 80) fail("Name one application.");
-        s.text = /^".*"$/.test(target) ? quoted(target) : target;
+        s.text = appTarget();
         break;
       }
       case "focus": {
         // Focus the named app, or the app being operated when no name is
         // given. It activates the window without clicking its content.
         if (held.size || down) fail();
-        const target = rest.replace(/^(?:app|application)\s+/i, "").trim();
-        if (target.length > 80) fail("Name one application.");
-        if (target) s.text = /^".*"$/.test(target) ? quoted(target) : target;
+        const target = appTarget(true);
+        if (target) s.text = target;
         break;
       }
       case "open_url": {

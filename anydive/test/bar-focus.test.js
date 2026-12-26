@@ -37,7 +37,7 @@ function fixture({ focused = true, destroyed = false } = {}) {
     layout: {
       place: (_area, current, height, _settings, mode) => ({
         ...current,
-        width: mode === "orb" ? 64 : 480,
+        width: mode === "orb" ? 248 : 480,
         height,
       }),
     },
@@ -53,7 +53,7 @@ test("manual collapse releases only AnyDive's focus, never a stale external app"
   const f = fixture();
   assert.equal(f.presentation.setImmersive(true), true);
   assert.deepEqual(f.calls, ["collapsed", "blur"]);
-  assert.equal(f.window.getBounds().width, 64);
+  assert.equal(f.window.getBounds().width, 248);
   assert.equal(f.ctx.previous, 12345);
   assert.equal(f.presentation.setImmersive(true), false);
   assert.deepEqual(f.calls, ["collapsed", "blur"]);

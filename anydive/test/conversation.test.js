@@ -11,6 +11,32 @@ const now = 1700000000000;
 const add = (c, q, a = "answer", params = {}) =>
   c.finish(c.start(), q, a, "answered", params);
 
+test("renderer history uses the existing encrypted restore and redaction policy, never resurrects a task", async (t) => {
+  const args = disk(t);
+  const c = new Conversation({ ...args, now: () => now });
+  c.recordEffect(
+    "在屏幕上写字",
+    "Screen renderer confirmed letters: ABC test-secret",
+    {
+      generation: c.generation,
+      key: "test-secret",
+      speakerIdentity: { id: "owner", role: "owner" },
+      goal: { scope: "desktop", goalId: 1, revision: 1 },
+    },
+  );
+  await c.writing;
+  assert(!fs.readFileSync(args.file).includes(Buffer.from("ABC")));
+  const restored = new Conversation({ ...args, now: () => now + 150000 });
+  await restored.ready;
+  const context = restored.context("写字");
+  assert(context.previousTurns[0].answer.includes("ABC"));
+  assert(!context.previousTurns[0].answer.includes("test-secret"));
+  assert.equal(restored.active, null);
+  assert.equal(restored.paused, undefined);
+  c.clear();
+  restored.clear();
+});
+
 test("request scheduler preemption preserves memory and does not chain more background work", async () => {
   for (const error of [
     new DOMException("Preempted", "AbortError"),
