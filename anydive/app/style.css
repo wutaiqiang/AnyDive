@@ -201,12 +201,15 @@ html.mac #command #panelCollapse {
   width: auto;
   gap: 4px;
   padding: 4px 7px;
-  border: 1px solid var(--line);
   border-radius: 9px;
-  color: var(--ink);
-  background: var(--line);
   white-space: nowrap;
   font-size: 12px;
+}
+/* Use the same transparent idle / subtle hover treatment as nearby tools.
+   A focus ring belongs to keyboard navigation, not the permanent button. */
+html.mac #command #panelCollapse:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
 }
 #command #panelCollapse img {
   margin: 0;

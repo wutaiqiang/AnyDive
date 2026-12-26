@@ -294,6 +294,87 @@ async function verify() {
     });
     await run("frame()");
   }
+  // Verify real computed styles in both themes: manual collapse is a toolbar
+  // action, not a permanently selected pill. Preserve keyboard accessibility.
+  await viewport(478, 180);
+  for (const scheme of ["light", "dark"]) {
+    await cdp("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-color-scheme", value: scheme }],
+    });
+    await cdp("Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      x: 4,
+      y: 150,
+    });
+    await run(`document.activeElement?.blur(); await frame(); void 0;`);
+    const appearance = () =>
+      run(`(() => {
+        const s = getComputedStyle($('panelCollapse'));
+        return { background: s.backgroundColor, border: s.borderTopWidth,
+          shadow: s.boxShadow, color: s.color, outline: s.outlineStyle,
+          outlineWidth: s.outlineWidth,
+          keyboardFocus: $('panelCollapse').matches(':focus-visible') };
+      })()`);
+    const idle = await appearance();
+    assert.equal(idle.background, "rgba(0, 0, 0, 0)", scheme + " idle");
+    assert.equal(idle.border, "0px");
+    assert.equal(idle.shadow, "none");
+    assert.equal(idle.outline, "none");
+    assert.equal(
+      idle.color,
+      await run(`getComputedStyle($('quit')).color`),
+      scheme + " matches adjacent toolbar text",
+    );
+    if (process.env.ANYDIVE_INK_PREVIEW_DIR) {
+      fs.mkdirSync(process.env.ANYDIVE_INK_PREVIEW_DIR, { recursive: true });
+      const shot = await cdp("Page.captureScreenshot", { format: "png" });
+      fs.writeFileSync(
+        path.join(
+          process.env.ANYDIVE_INK_PREVIEW_DIR,
+          `collapse-${scheme}.png`,
+        ),
+        Buffer.from(shot.data, "base64"),
+      );
+    }
+    const point = await run(`(() => {
+      const r=$('panelCollapse').getBoundingClientRect();
+      return {x:r.x+r.width/2, y:r.y+r.height/2};
+    })()`);
+    await cdp("Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      ...point,
+    });
+    await run(`frame()`);
+    const hover = await appearance();
+    assert.notEqual(hover.background, idle.background, scheme + " hover");
+    assert.equal(hover.border, "0px");
+    assert.equal(hover.outline, "none");
+    // Establish real keyboard input modality before focusing the control.
+    await cdp("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: "Tab",
+      code: "Tab",
+      windowsVirtualKeyCode: 9,
+    });
+    await cdp("Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key: "Tab",
+      code: "Tab",
+      windowsVirtualKeyCode: 9,
+    });
+    await run(`$('panelCollapse').focus(); await frame(); void 0;`);
+    const focused = await appearance();
+    assert.equal(focused.keyboardFocus, true);
+    assert.equal(focused.outline, "solid");
+    assert.equal(focused.outlineWidth, "2px");
+    assert.equal(focused.border, "0px");
+  }
+  await cdp("Emulation.setEmulatedMedia", { features: [] });
+  await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: 4, y: 150 });
+  await run(`document.activeElement?.blur(); await frame(); void 0;`);
+  console.log(
+    "collapse appearance: transparent idle, borderless hover and keyboard-only focus in light/dark themes: passed",
+  );
   for (const [width, listening, pinned] of [
     [360, false, false],
     [478, true, true],
