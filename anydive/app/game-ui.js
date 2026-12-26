@@ -16,6 +16,9 @@
     "command-complete":
       "Game command completed · Preview again to resume gestures.",
     "new-command": "Input paused · Preview again before resuming.",
+    "input-cancelled": "Input paused · Preview again before resuming.",
+    "release-failed":
+      "Could not confirm released keys/buttons. Release them manually and restart AnyDive before continuing.",
     "controller-overlap":
       "Move the AnyDive panel away from the selected area, then preview again.",
     "lost-hand": "Hand lost · Input released. Preview again to resume.",

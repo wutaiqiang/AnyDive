@@ -311,8 +311,10 @@ test("P0 cancellation attempts every key release even if one native release fail
     receipt,
   );
   assert(controller.signal.aborted);
-  assert.deepEqual(released, ["ctrl", "shift"]);
-  assert.equal(receipt.releaseErrors, 1);
+  // The failed key is retried in finally, after every other key got its P0 release.
+  assert.deepEqual(released, ["ctrl", "shift", "ctrl"]);
+  assert.equal(receipt.releaseErrors, 2);
+  assert.equal(receipt.releasePending, true);
   assert.match(receipt.error, /release an input/);
 });
 

@@ -23,6 +23,7 @@ const GOAL_STATUSES = Object.freeze([
 ]);
 const { WorkRegistry } = require("./work-context");
 const { EffectLedger } = require("./effect-ledger");
+const { InputArbiter } = require("./input-arbiter");
 
 function normalizeLane(value) {
   return Object.hasOwn(LANES, value) ? value : "P2";
@@ -95,6 +96,16 @@ class HarnessBus {
           source: "effect-ledger",
           scope: row.scope,
           goalId: row.goalId,
+        }).catch(() => {});
+      },
+    });
+    this.input = new InputArbiter({
+      clock,
+      report: (row) => {
+        void this.publish("input." + row.operation, row, {
+          lane: "P1",
+          source: "input-arbiter",
+          scope: "desktop",
         }).catch(() => {});
       },
     });

@@ -628,6 +628,47 @@ class TurnGate {
   }
 }
 
+// Text-only uses the same replacement/correction/stack policy as visual
+// requests. A pending question is not a blanket permission to reinterpret any
+// new instruction as its answer. Only a plain answer/choice refines that Goal;
+// unrelated tasks replace it, conversation remains a separate aside.
+function textGoalOperation(previous, text) {
+  const planned = classifyInstruction({
+    text,
+    goal: previous?.objective,
+    pending: ["active", "paused"].includes(previous?.status),
+    status: previous?.status,
+    endedAt: previous?.endedAt || 0,
+    pausedAt: previous?.pausedAt || 0,
+  });
+  const value = cleanUtterance(text);
+  const assent = /^(?:好|好的|可以|行|是|不是|不|不用|yes|no|ok|okay)$/iu.test(
+    value,
+  );
+  if (
+    previous?.pendingQuestion &&
+    ["new", "ignore"].includes(planned.operation) &&
+    value &&
+    !danglingEnd.test(value) &&
+    !danglingClause.test(value) &&
+    !objectMarker.test(value) &&
+    !/^(?:我|我们|咱们)(?:想|要|是)?$/u.test(value) &&
+    (!interaction.filler(value) || assent) &&
+    !standaloneRequest(text) &&
+    !interaction.actionRequest(text) &&
+    !interaction.taskIntent(text) &&
+    !conversationLike(text)
+  )
+    return {
+      ...planned,
+      ignored: false,
+      redirected: false,
+      operation: "answer",
+      goal: previous.objective,
+    };
+  return planned;
+}
+
 module.exports = {
   cleanUtterance,
   supplement,
@@ -638,6 +679,7 @@ module.exports = {
   redundant,
   nextGoal,
   classifyInstruction,
+  textGoalOperation,
   questionClarification,
   incomplete,
   hasPredicate,

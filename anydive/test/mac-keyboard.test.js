@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const { parse } = require("../app/pilot/dsl");
 const guard = require("../app/input-guard");
 const { Pilot } = require("../app/pilot/session");
+const { HarnessBus } = require("../app/harness/bus");
 
 // Replay an asynchronously delivered space key in a virtual clock. A real
 // user's key can land in the exact same interval as generated input.
@@ -71,6 +72,7 @@ function replay(external, oldRoute = false) {
     times = {};
   const controls = Pilot.prototype.controls.call(
     {
+      harness: new HarnessBus(),
       env: {
         visualSession: true,
         controls: () => ({

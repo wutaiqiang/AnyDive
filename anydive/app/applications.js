@@ -300,36 +300,41 @@ async function refresh() {
   const catalog = await discover();
   installed.names = catalog.names;
 }
-async function launch(entry, document) {
+async function launch(entry, document, signal) {
+  signal?.throwIfAborted();
   if (process.platform === "win32")
     throw Error("Windows requires visual input.");
   const stat = await fs.lstat(entry.path);
+  signal?.throwIfAborted();
   if (stat.isSymbolicLink()) throw Error("Application changed. Try again.");
   if (process.platform === "darwin") {
     await run(
       "/usr/bin/open",
       ["-a", entry.path, ...(document ? [document] : [])],
-      { timeout: 10000 },
+      { timeout: 10000, signal },
     );
   } else if (process.platform === "linux") {
     await run("gio", ["launch", entry.path, ...(document ? [document] : [])], {
       timeout: 10000,
+      signal,
     });
   }
 }
 // macOS activation for an already running app. `open -a` hands focus to the
 // app the way the Dock would, which still works when NSRunningApplication's
 // activate returns before the window server processes the switch.
-async function activatePath(appPath) {
+async function activatePath(appPath, signal) {
+  signal?.throwIfAborted();
   if (process.platform !== "darwin" || !appPath) return false;
-  await run("/usr/bin/open", ["-a", appPath], { timeout: 5000 });
+  await run("/usr/bin/open", ["-a", appPath], { timeout: 5000, signal });
   return true;
 }
 // LaunchServices resolves an app name (including localized display names)
 // without showing the Spotlight user interface. Try the spoken name first,
 // then its known aliases so "微信" can still land on an app bundle named
 // "WeChat". Returns the candidate that opened, or "" when none matched.
-async function launchByName(name) {
+async function launchByName(name, signal) {
+  signal?.throwIfAborted();
   if (process.platform !== "darwin") return "";
   const raw = String(name || "").trim();
   if (!raw) return "";
@@ -342,10 +347,14 @@ async function launchByName(name) {
     candidates.push(value);
   }
   for (const candidate of candidates) {
+    signal?.throwIfAborted();
     try {
-      await run("/usr/bin/open", ["-a", candidate], { timeout: 8000 });
+      await run("/usr/bin/open", ["-a", candidate], { timeout: 8000, signal });
+      signal?.throwIfAborted();
       return candidate;
-    } catch {}
+    } catch (error) {
+      if (signal?.aborted) throw error;
+    }
   }
   return "";
 }
@@ -360,9 +369,22 @@ async function spotlight(
     driver,
     frontmost,
     probe,
+    signal,
+    check = () => {},
     delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   } = {},
 ) {
+  const current = () => {
+    signal?.throwIfAborted();
+    check();
+  };
+  const wait = async (ms) => {
+    // Race injected delays too: a late/uncooperative adapter must not type.
+    if (signal) await require("./visual-lanes").abortable(delay(ms), signal);
+    else await delay(ms);
+    current();
+  };
+  current();
   const name = preferredQuery(query);
   if (!name) throw Error("Unsupported app");
   if (!driver) throw Error("Application switching unavailable.");
@@ -371,7 +393,7 @@ async function spotlight(
   if (frontmost || probe) {
     let focused = false;
     for (let attempt = 0; attempt < 12 && !focused; attempt++) {
-      await delay(60);
+      await wait(60);
       focused = !!(probe?.() || (frontmost && frontmost() !== before));
     }
     if (!focused) {
@@ -379,14 +401,18 @@ async function spotlight(
       error.code = "SPOTLIGHT_UNAVAILABLE";
       throw error;
     }
-    await delay(120);
-  } else await delay(380);
+    await wait(120);
+  } else await wait(380);
   // Spotlight can retain the previous query. Select it first so the new
   // spoken/localized name replaces the old one instead of appending to it.
+  current();
   await driver.press("meta+a");
+  current();
   await driver.type(name);
-  await delay(260);
+  await wait(260);
+  current();
   await driver.press("enter");
+  current();
 }
 module.exports = {
   Catalog,

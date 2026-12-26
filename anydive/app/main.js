@@ -447,6 +447,7 @@ async function requestGameMode(value = {}) {
       onFailure: () => gameMode?.close("overlay-failed"),
     });
     gameMode = new (require("./game-mode").GameMode)({
+      input: harness.input,
       captureGameFrame: async (context, signal) => {
         signal.throwIfAborted();
         const mode = gameMode;
@@ -1427,6 +1428,7 @@ let systemAudioWatch = null;
 const bleed = new BleedDetector();
 const harness = new HarnessBus();
 harness.on("work.*", ({ payload }) => diagnose("work", payload));
+harness.on("input.*", ({ payload }) => diagnose("input-lease", payload));
 harness.on("effect.*", ({ payload }) =>
   diagnose("effect", {
     effectId: payload.id,
@@ -4834,13 +4836,15 @@ function rememberFrontmost() {
   if (active && active !== process.pid) previous = active;
   return active;
 }
-async function focusPrevious(ms = 240) {
+async function focusPrevious(ms = 240, signal) {
+  signal?.throwIfAborted();
   if (windows || linux || !previous || previous === process.pid) return false;
   driver.focus?.(previous);
   const end = performance.now() + ms;
   while (performance.now() < end) {
     if (driver.active?.() === previous) return true;
-    await delay(25);
+    await delay(25, null, { signal });
+    signal?.throwIfAborted();
   }
   if (driver.active?.() === previous) return true;
   // Recent macOS versions can ignore NSRunningApplication activation. `open
@@ -4849,11 +4853,14 @@ async function focusPrevious(ms = 240) {
     const path = driver.bundlePath?.(previous);
     if (path) {
       try {
-        await activatePath(path);
-      } catch {}
+        await activatePath(path, signal);
+      } catch (error) {
+        if (signal?.aborted) throw error;
+      }
       for (let i = 0; i < 12; i++) {
         if (driver.active?.() === previous) return true;
-        await delay(25);
+        await delay(25, null, { signal });
+        signal?.throwIfAborted();
       }
     }
   }
@@ -4861,11 +4868,12 @@ async function focusPrevious(ms = 240) {
 }
 // Called right before keyboard input. If AnyDive still owns the active
 // session, give focus back to the last external app so keys reach it.
-async function ensureTargetFocus() {
+async function ensureTargetFocus(signal) {
+  signal?.throwIfAborted();
   if (windows || linux) return true;
   const active = driver.active?.();
   if (active && active !== process.pid) return true;
-  return focusPrevious();
+  return focusPrevious(240, signal);
 }
 function show() {
   if (!bar || bar.isDestroyed()) return;
@@ -5008,6 +5016,7 @@ function cancel() {
   guard.reset();
   disarm();
   epoch++;
+  harness.input.cancel("turn-cancelled");
   ui("cancel");
   if (overlay && !overlay.isDestroyed()) {
     overlay.hide();
@@ -5465,12 +5474,14 @@ function spotlightFrontmost() {
     return 0;
   }
 }
-async function spotlightProgram(name) {
+async function spotlightProgram(name, signal) {
+  signal?.throwIfAborted();
   if (!mac) throw Error("Unsupported app");
   if (!systemPreferences.isTrustedAccessibilityClient(false))
     throw Error("Allow Accessibility in Settings to control apps.");
   await spotlight(name, {
     driver,
+    signal,
     frontmost: spotlightFrontmost,
     probe: () => driver.spotlightFocused?.() === true,
   });
@@ -5493,7 +5504,8 @@ function sameBundle(a, b) {
 // keyboard before the next batch sends keys. When `from` is supplied, also
 // wait for it to stop being frontmost: returning as soon as any external app
 // was active let keys fire against the app we were leaving.
-async function awaitFrontmost(ms = 700, from = 0, expectedPath = "") {
+async function awaitFrontmost(ms = 700, from = 0, expectedPath = "", signal) {
+  signal?.throwIfAborted();
   if (!mac) return true;
   const matches = (active) =>
     !!(
@@ -5505,51 +5517,62 @@ async function awaitFrontmost(ms = 700, from = 0, expectedPath = "") {
   const end = performance.now() + ms;
   do {
     if (matches(driver.active?.())) return true;
-    await delay(30);
+    await delay(30, null, { signal });
+    signal?.throwIfAborted();
   } while (performance.now() < end);
   return matches(driver.active?.());
 }
 // Direct activation is for focus recovery and for the LaunchServices fallback
 // after Spotlight fails. It never opens a search panel.
-async function activateProgram(name) {
+async function activateProgram(name, signal) {
+  signal?.throwIfAborted();
   const before = driver.active?.() || 0;
   const entry = installed.find(name);
   if (entry?.path) {
     if (before && sameBundle(driver.bundlePath?.(before), entry.path)) {
       if (mac)
-        await activatePath(entry.path).catch(() => driver.focus?.(before));
+        await activatePath(entry.path, signal).catch(() => {
+          signal?.throwIfAborted();
+          return driver.focus?.(before);
+        });
       else await driver.focus?.(before);
-      if (mac) await delay(80);
+      if (mac) await delay(80, null, { signal });
+      signal?.throwIfAborted();
       scheduleWebPrewarm();
       return true;
     }
     try {
-      await launch(entry);
-      if (await awaitFrontmost(2500, before, entry.path)) {
+      await launch(entry, undefined, signal);
+      if (await awaitFrontmost(2500, before, entry.path, signal)) {
         const active = driver.active?.();
         if (active && active !== process.pid) previous = active;
-        await delay(80);
+        await delay(80, null, { signal });
+        signal?.throwIfAborted();
         scheduleWebPrewarm();
         return true;
       }
-    } catch {}
+    } catch (error) {
+      if (signal?.aborted) throw error;
+    }
   }
-  if (await launchByName(name)) {
-    if (await awaitFrontmost(2500, before)) {
+  if (await launchByName(name, signal)) {
+    if (await awaitFrontmost(2500, before, "", signal)) {
       const active = driver.active?.();
       if (active && active !== process.pid) previous = active;
-      await delay(80);
+      await delay(80, null, { signal });
+      signal?.throwIfAborted();
       scheduleWebPrewarm();
       return true;
     }
   }
   return false;
 }
-async function switchProgram(name) {
+async function switchProgram(name, signal) {
+  signal?.throwIfAborted();
   const folder = name.replace(/ folder$/, "");
-  if (folders.includes(folder)) return openProgram(folder);
+  if (folders.includes(folder)) return openProgram(folder, undefined, signal);
   if (!mac) {
-    if (await activateProgram(name)) return;
+    if (await activateProgram(name, signal)) return;
     throw Error("Unsupported app");
   }
   const before = driver.active?.() || 0;
@@ -5559,8 +5582,12 @@ async function switchProgram(name) {
     before &&
     sameBundle(driver.bundlePath?.(before), entry.path)
   ) {
-    await activatePath(entry.path).catch(() => driver.focus?.(before));
-    await delay(120);
+    await activatePath(entry.path, signal).catch(() => {
+      signal?.throwIfAborted();
+      return driver.focus?.(before);
+    });
+    await delay(120, null, { signal });
+    signal?.throwIfAborted();
     scheduleWebPrewarm();
     diagnose("switch", {
       target: name,
@@ -5584,13 +5611,14 @@ async function switchProgram(name) {
   });
   let spotlightError;
   try {
-    await spotlightProgram(name);
-    if (await awaitFrontmost(2500, before, entry?.path)) {
+    await spotlightProgram(name, signal);
+    if (await awaitFrontmost(2500, before, entry?.path, signal)) {
       const active = driver.active?.();
       if (active && active !== process.pid) previous = active;
       // Give the window server a moment to map the new app's window so the
       // next inspect screenshot already belongs to the target app.
-      await delay(120);
+      await delay(120, null, { signal });
+      signal?.throwIfAborted();
       scheduleWebPrewarm();
       diagnose("switch", {
         target: name,
@@ -5601,6 +5629,7 @@ async function switchProgram(name) {
       return;
     }
   } catch (error) {
+    if (signal?.aborted) throw error;
     spotlightError = error;
     if (
       !/Spotlight|Allow Accessibility/i.test(error?.message || "") &&
@@ -5615,7 +5644,7 @@ async function switchProgram(name) {
     method: "launchservices",
     app: activeAppName(),
   });
-  if (await activateProgram(name)) {
+  if (await activateProgram(name, signal)) {
     diagnose("switch", {
       target: name,
       state: "completed",
@@ -5636,8 +5665,11 @@ async function switchProgram(name) {
   const url = website(name);
   if (url) {
     prewarmWebUrl(url);
+    signal?.throwIfAborted();
     await shell.openExternal(url);
-    await delay(220);
+    signal?.throwIfAborted();
+    await delay(220, null, { signal });
+    signal?.throwIfAborted();
     scheduleWebPrewarm();
     return;
   }
@@ -5646,29 +5678,38 @@ async function switchProgram(name) {
 // Restore keyboard focus without clicking content. A click on a video toggles
 // playback and a click on a link navigates, so focus recovery goes through
 // app/window activation instead of the pointer.
-async function focusProgram(name) {
+async function focusProgram(name, signal) {
+  signal?.throwIfAborted();
   if (!mac) return;
   const target = String(name || "").trim();
   if (target) {
     // Focus is often recovery from a mis-targeted key, not a user-visible app
     // switch. Prefer direct activation; only fall back to Spotlight if
     // LaunchServices cannot resolve the name.
-    if (await activateProgram(target)) return;
-    return switchProgram(target);
+    if (await activateProgram(target, signal)) return;
+    return switchProgram(target, signal);
   }
   const active = driver.active?.();
   if (!active || active === process.pid) {
-    if (!(await focusPrevious())) throw Error("No app window to focus.");
+    if (!(await focusPrevious(240, signal)))
+      throw Error("No app window to focus.");
     return;
   }
   const path = driver.bundlePath?.(active);
-  if (path) await activatePath(path).catch(() => driver.focus?.(active));
+  if (path)
+    await activatePath(path, signal).catch(() => {
+      signal?.throwIfAborted();
+      return driver.focus?.(active);
+    });
   else driver.focus?.(active);
-  await delay(120);
+  await delay(120, null, { signal });
+  signal?.throwIfAborted();
 }
-async function openProgram(name, document) {
+async function openProgram(name, document, signal) {
+  signal?.throwIfAborted();
   if (folders.includes(name)) {
     const error = await shell.openPath(app.getPath(name));
+    signal?.throwIfAborted();
     if (error) throw Error("Could not open the " + name + " folder.");
     return;
   }
@@ -5682,24 +5723,27 @@ async function openProgram(name, document) {
   if (entry) {
     let launched = false;
     try {
-      await launch(entry, document);
+      await launch(entry, document, signal);
       launched = true;
     } catch (error) {
+      if (signal?.aborted) throw error;
       if (!mac || document) throw error;
     }
-    if (launched && (await awaitFrontmost(2500, before, entry.path))) {
+    if (launched && (await awaitFrontmost(2500, before, entry.path, signal))) {
       const active = driver.active?.();
       if (active && active !== process.pid) previous = active;
-      await delay(80);
+      await delay(80, null, { signal });
+      signal?.throwIfAborted();
       scheduleWebPrewarm();
       return;
     }
   }
-  if (await launchByName(name)) {
-    if (await awaitFrontmost(2500, before)) {
+  if (await launchByName(name, signal)) {
+    if (await awaitFrontmost(2500, before, "", signal)) {
       const active = driver.active?.();
       if (active && active !== process.pid) previous = active;
-      await delay(80);
+      await delay(80, null, { signal });
+      signal?.throwIfAborted();
       scheduleWebPrewarm();
       return;
     }
@@ -5707,17 +5751,20 @@ async function openProgram(name, document) {
   const url = website(name);
   if (url) {
     prewarmWebUrl(url);
+    signal?.throwIfAborted();
     await shell.openExternal(url);
-    await awaitFrontmost(1500);
+    signal?.throwIfAborted();
+    await awaitFrontmost(1500, 0, "", signal);
     scheduleWebPrewarm();
     return;
   }
   try {
-    await spotlightProgram(name);
-    if (await awaitFrontmost(2500, before, entry?.path)) {
+    await spotlightProgram(name, signal);
+    if (await awaitFrontmost(2500, before, entry?.path, signal)) {
       const active = driver.active?.();
       if (active && active !== process.pid) previous = active;
-      await delay(80);
+      await delay(80, null, { signal });
+      signal?.throwIfAborted();
       scheduleWebPrewarm();
       return;
     }
@@ -5752,6 +5799,7 @@ async function act(
   const taskRow = journal?.current;
   const startTime = performance.now();
   const preview = previewing();
+  let inputLease;
   try {
     if (revision !== undefined && revision !== displayRevision)
       throw new Reobserve();
@@ -5768,6 +5816,15 @@ async function act(
       for (const marker of batch.marks) mark(marker);
       return batch.message;
     }
+    inputLease = await harness.input.acquire({
+      source: "legacy",
+      signal: harness.intentCurrent("desktop")?.controller.signal,
+      check: () => {
+        if (token !== epoch)
+          throw new DOMException("Input superseded.", "AbortError");
+      },
+    });
+    inputLease.check();
     if (steps.some((s) => s.action === "create_text")) {
       const started = performance.now();
       disarm();
@@ -5798,7 +5855,14 @@ async function act(
       )
         await delay(55);
     }
-    return await execute(steps, batch.direct, metrics, revision, progress);
+    return await execute(
+      steps,
+      batch.direct,
+      metrics,
+      revision,
+      progress,
+      inputLease,
+    );
   } catch (error) {
     if (error instanceof Reobserve && revision !== undefined && token === epoch)
       return (
@@ -5813,6 +5877,7 @@ async function act(
       );
     throw error;
   } finally {
+    inputLease?.release();
     if (taskRow)
       journal.event(taskRow, {
         state: preview
@@ -5828,7 +5893,16 @@ async function act(
     if (executing === token) executing = undefined;
   }
 }
-async function execute(steps, localOnly, metrics, revision, progress) {
+async function execute(
+  steps,
+  localOnly,
+  metrics,
+  revision,
+  progress,
+  inputLease,
+) {
+  inputLease?.check();
+  const signal = inputLease?.signal;
   const { motion, clicks = watchClicks(driver) } = disarm() ?? {};
   if (!localOnly) shortcuts.reset();
   const token = epoch;
@@ -5855,6 +5929,7 @@ async function execute(steps, localOnly, metrics, revision, progress) {
           alignWindowsPointer(target, screen, driver, mode, settled)
       : undefined,
     checkContext() {
+      inputLease?.check();
       if (token !== epoch) throw Error("Cancelled");
       if (scoped()) scope.check();
       if (revision !== undefined && revision !== displayRevision)
@@ -5869,6 +5944,7 @@ async function execute(steps, localOnly, metrics, revision, progress) {
     }
     const current = await inspect(last, { align, postedFrom });
     postedFrom = undefined;
+    inputLease?.check();
     return current;
   };
   const wait = async (ms) => {
@@ -5884,6 +5960,7 @@ async function execute(steps, localOnly, metrics, revision, progress) {
     progress.partial = 0;
     let s = step;
     const a = s.action;
+    inputLease?.check();
     if (token !== epoch) throw Error("Cancelled");
     if (revision !== undefined && revision !== displayRevision)
       throw new Reobserve();
@@ -5925,9 +6002,11 @@ async function execute(steps, localOnly, metrics, revision, progress) {
       await check();
     }
     const before = localOnly ? {} : await guard.before(s, check);
+    inputLease?.check();
     if (token !== epoch) throw Error("Cancelled");
     const verify = async () => {
       if (localOnly) return;
+      inputLease?.check();
       if (token !== epoch) throw Error("Cancelled");
       const feedback = await guard.after(s, index < steps.length - 1);
       if (feedback) result = [result, feedback].filter(Boolean).join(" ");
@@ -5959,6 +6038,7 @@ async function execute(steps, localOnly, metrics, revision, progress) {
     }
     if (a === "record") {
       const data = await media("record", s.seconds);
+      inputLease?.check();
       if (token !== epoch) return;
       const file = path.join(
         app.getPath("videos"),
@@ -5983,7 +6063,8 @@ async function execute(steps, localOnly, metrics, revision, progress) {
       continue;
     }
     if (a === "open") {
-      await openProgram(s.text, s.document ? document : undefined);
+      await openProgram(s.text, s.document ? document : undefined, signal);
+      inputLease?.check();
       if (token !== epoch) throw Error("Cancelled");
       if (
         !localOnly &&
@@ -6001,8 +6082,9 @@ async function execute(steps, localOnly, metrics, revision, progress) {
     if (a === "open_url") {
       prewarmWebUrl(s.text);
       await shell.openExternal(s.text);
-      await awaitFrontmost(900);
+      await awaitFrontmost(900, 0, "", signal);
       scheduleWebPrewarm();
+      inputLease?.check();
       if (token !== epoch) throw Error("Cancelled");
       result = [result, tr("Requested open") + " · " + s.text]
         .filter(Boolean)
@@ -6012,7 +6094,8 @@ async function execute(steps, localOnly, metrics, revision, progress) {
       continue;
     }
     if (a === "switch") {
-      await switchProgram(s.text);
+      await switchProgram(s.text, signal);
+      inputLease?.check();
       if (token !== epoch) throw Error("Cancelled");
       if (
         !localOnly &&
@@ -6371,7 +6454,7 @@ function pilotEnvironment(prepare) {
     webDigest: () => (desktopContext() ? currentWebPage() : null),
     ...(mac && {
       visualSession: true,
-      focusApp: (name) => focusProgram(name),
+      focusApp: (name, signal) => focusProgram(name, signal),
       voiceActive: () => voice,
       transcribing: () => !!dictation?.group,
       romanize: (text) => require("./mac-speech").macSpeechRomanize(text),
@@ -6478,14 +6561,17 @@ function pilotEnvironment(prepare) {
             });
           },
           beforePointer: (point) => visibility.park(point),
-          ensureFocus: () => ensureTargetFocus(),
-          switchApp: (name, open) =>
-            open ? openProgram(name) : switchProgram(name),
-          focusApp: (name) => focusProgram(name),
-          openUrl: async (url) => {
+          ensureFocus: (signal) => ensureTargetFocus(signal),
+          switchApp: (name, open, signal) =>
+            open
+              ? openProgram(name, undefined, signal)
+              : switchProgram(name, signal),
+          focusApp: (name, signal) => focusProgram(name, signal),
+          openUrl: async (url, signal) => {
+            signal?.throwIfAborted();
             prewarmWebUrl(url);
             await shell.openExternal(url);
-            await awaitFrontmost(900);
+            await awaitFrontmost(900, 0, "", signal);
             scheduleWebPrewarm();
           },
         }),
@@ -6511,7 +6597,8 @@ function pilotEnvironment(prepare) {
     // Tentative target for a speculative plan. Moves the pointer to the
     // planned spot (with no click) and draws a marker, so a confirmed click
     // starts from the target and a continued sentence can move it again.
-    preSelect(point) {
+    preSelect(point, signal) {
+      if (signal?.aborted) return;
       if (!overlay || overlay.isDestroyed()) return;
       mark({ action: "clear" });
       if (!point) return;
@@ -6527,8 +6614,14 @@ function pilotEnvironment(prepare) {
         h: size,
       });
       mark({ action: "label", x, y, text: tr("Pre-select") });
-      if (previewing()) return;
+      if (previewing() || !desktopContext() || !ownerControls()) return;
+      let lease;
       try {
+        // Predictions never queue behind an input. Keep their visual marker,
+        // but do not move an executor/game pointer or wait for its native cleanup.
+        lease = harness.input.tryAcquire({ signal, source: "preselect" });
+        if (!lease) return;
+        lease.check();
         driver.move(
           {
             x:
@@ -6543,7 +6636,10 @@ function pilotEnvironment(prepare) {
           },
           false,
         );
-      } catch {}
+      } catch {
+      } finally {
+        lease?.release();
+      }
     },
   };
 }
@@ -9043,6 +9139,7 @@ function cleanup() {
   keys.clear();
   guard.reset();
   epoch++;
+  harness.input.cancel("turn-cancelled");
   disarm();
   stopActiveWatch?.();
   stopActiveWatch = null;

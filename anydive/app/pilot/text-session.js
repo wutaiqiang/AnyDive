@@ -1,5 +1,6 @@
 const questions = require("../questions");
 const { looksLikeMarkup } = require("./embedded");
+const { textGoalOperation } = require("./turn-policy");
 
 // The same resident transport and memory can answer with the visual port
 // closed. No capture, desktop executor, previous screenshot or implicit
@@ -21,7 +22,7 @@ async function askText(pilot, text, decision) {
   const signal = AbortSignal.any(
     [run.signal, intent?.controller.signal].filter(Boolean),
   );
-  let token, work, sideCheckpoint, settledAside;
+  let token, work, sideCheckpoint, settledAside, planned, previous;
   const cancelWork = () => {
     if (work.signal.reason !== "completed") run.abort(work.signal.reason);
   };
@@ -41,15 +42,31 @@ async function askText(pilot, text, decision) {
     signal.throwIfAborted();
     if (pilot.run !== run) return;
     sideCheckpoint = harness.checkpointGoal(scope);
-    const previous = harness.goalCurrent(scope);
-    if (previous?.pendingQuestion)
-      harness.updateGoal(text, {
-        scope,
-        intent,
-        objective: previous.objective,
-      });
-    else
-      harness.beginGoal(text, { scope, intent, source, speakerId: speaker.id });
+    previous = harness.goalCurrent(scope);
+    planned = textGoalOperation(previous, text);
+    const options = { scope, intent, source, speakerId: speaker.id };
+    if (planned.operation === "ignore") return;
+    if (["cancel", "interrupt"].includes(planned.operation)) {
+      if (previous) {
+        if (planned.operation === "cancel") harness.cancelGoal("user", options);
+        else harness.pauseGoal("user", options);
+      }
+      c.done(
+        c.translate(
+          previous
+            ? planned.operation === "cancel"
+              ? "Task cancelled"
+              : "Paused · Add instructions or resume"
+            : "No task is paused.",
+        ),
+      );
+      return;
+    }
+    if (planned.operation === "answer" || planned.operation === "modify")
+      harness.updateGoal(text, { ...options, objective: planned.goal });
+    else if (planned.operation === "continue") harness.resumeGoal(options);
+    else if (planned.operation === "stack") harness.stackGoal(text, options);
+    else harness.beginGoal(text, options);
     token = harness.goalToken(scope);
     work = run.work = harness.beginWork({ kind: "planner", token, signal });
     work.signal.addEventListener("abort", cancelWork, { once: true });
@@ -75,6 +92,21 @@ async function askText(pilot, text, decision) {
       speaker: { id: speaker.id, name: speaker.name, role: speaker.role },
       taskContext: work.context(),
       conversation: memory?.context(text) ?? pilot.memory.context(),
+      ...(planned.operation === "answer" && {
+        answeredQuestion: {
+          id: previous.pendingQuestion.id,
+          text: previous.pendingQuestion.text,
+          answer: text,
+        },
+      }),
+      ...(planned.operation === "conversation" &&
+        previous?.pendingQuestion && {
+          unrelatedPendingQuestion: {
+            referenceOnly: true,
+            goalId: previous.id,
+            text: previous.pendingQuestion.text,
+          },
+        }),
       startupSystemTime: require("../system-clock").startupSystemTime(),
       ...(base.allowInk && { screenDrawingState: env.screenInkState?.() }),
     };
@@ -133,6 +165,15 @@ async function askText(pilot, text, decision) {
       answer = c.translate(
         "Turn on Live screen to operate the desktop. No actions were sent.",
       );
+      harness.blockGoal(
+        "screen-disabled",
+        {
+          kind: "capability",
+          reason:
+            "No desktop input tools are available while live screen is off.",
+        },
+        token,
+      );
     } else if (result.ink) {
       cancelSpeech();
       if (
@@ -145,18 +186,52 @@ async function askText(pilot, text, decision) {
       signal.throwIfAborted();
     } else answer = result.answer;
     if (!String(answer || "").trim()) throw Error("No answer from this model.");
+    const question = questions.fromReply(answer);
+    const status = result.call
+      ? "paused"
+      : question
+        ? "clarification"
+        : "answered";
     if (memory)
-      memory.finish(turn, text, answer, "answered", {
+      memory.finish(turn, text, answer, status, {
         key: c.key,
         speaker: speaker.name || speaker.id,
+        speakerIdentity: speaker,
         goal: token,
       });
-    else pilot.memory.add(text, answer, speaker);
-    const question = questions.fromReply(answer);
+    else
+      pilot.memory.add(text, answer, speaker, {
+        goal: token,
+        key: c.key,
+        status,
+      });
+    // The response owns its output, but settlement may pause/restore a Goal.
+    // Retire its worker first so that pausing the Goal cannot cancel the very
+    // question that needs to be displayed/read to the user.
+    work.signal.removeEventListener("abort", cancelWork);
+    work.close();
+    if (
+      !settledAside &&
+      !question &&
+      planned.operation === "conversation" &&
+      ["active", "paused"].includes(previous?.status)
+    )
+      settledAside = harness.finishGoalAside(answer, {
+        checkpoint: sideCheckpoint,
+        token,
+      });
     if (!settledAside) {
-      if (question) harness.setGoalQuestion(question, token);
-      else harness.completeGoal(answer, token);
+      if (question) {
+        harness.setGoalQuestion(question, token);
+        harness.pauseGoal("question", token);
+      } else {
+        const completed = harness.completeGoal(answer, token);
+        if (!completed) harness.pauseGoal("unresolved", token);
+        else if (harness.goalStack(scope).length)
+          harness.popGoal({ scope, intent });
+      }
     }
+    signal.throwIfAborted();
     c.finishText?.(answer, speechToken);
     const finishedStream = streamed;
     if (streamed) {
@@ -179,7 +254,12 @@ async function askText(pilot, text, decision) {
   } finally {
     cancelSpeech();
     if (memory && turn && memory.active === turn)
-      memory.finish(turn, text, "", "paused", { key: c.key, goal: token });
+      memory.finish(turn, text, "", "paused", {
+        key: c.key,
+        goal: token,
+        speaker: speaker.name || speaker.id,
+        speakerIdentity: speaker,
+      });
     work?.signal.removeEventListener("abort", cancelWork);
     work?.close();
     if (pilot.run === run) pilot.run = null;

@@ -168,6 +168,8 @@ async function simulate(host, model, mic) {
       context.workingContext.references,
       selection.map((row) => ({
         ...row,
+        speaker: "owner",
+        speakerIdentity: { id: "owner", name: "", role: "owner" },
         goal: context.previousTurns[0].goal,
       })),
     );

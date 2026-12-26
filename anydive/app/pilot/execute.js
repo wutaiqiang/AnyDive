@@ -43,6 +43,31 @@ function location(s, p, b) {
   return to;
 }
 async function execute(steps, ctx, signal, receipt) {
+  signal.throwIfAborted();
+  ctx.checkWork?.();
+  ctx.validate?.(steps);
+  const lease = steps.some(sendsInput)
+    ? await ctx.acquireInput?.(signal)
+    : null;
+  if (lease) signal = lease.signal;
+  try {
+    return await executeOwned(
+      steps,
+      {
+        ...ctx,
+        checkWork: () => {
+          lease?.check();
+          ctx.checkWork?.();
+        },
+      },
+      signal,
+      receipt,
+    );
+  } finally {
+    lease?.release({ clean: receipt.releasePending !== true });
+  }
+}
+async function executeOwned(steps, ctx, signal, receipt) {
   ctx.validate?.(steps);
   const { driver, bounds, point, mark, approve } = ctx;
   let postedFrom,
@@ -75,7 +100,10 @@ async function execute(steps, ctx, signal, receipt) {
     alignPhysical: driver.alignPhysical,
     checkContext: () => ctx.checkTarget?.(),
     taken: () => ctx.taken(),
-    move: (p) => driver.move(p, false),
+    move: (p) => {
+      ctx.checkWork?.();
+      return driver.move(p, false);
+    },
   });
   async function check(align = false) {
     do {
@@ -97,6 +125,7 @@ async function execute(steps, ctx, signal, receipt) {
     const attempt = (fn) => {
       try {
         fn();
+        return true;
       } catch {
         receipt.releaseErrors = (receipt.releaseErrors || 0) + 1;
         receipt.error ||=
@@ -104,13 +133,12 @@ async function execute(steps, ctx, signal, receipt) {
       }
     };
     if (down) {
-      down = false;
-      attempt(() => driver.mouseButton(point(), false));
+      if (attempt(() => driver.mouseButton(point(), false))) down = false;
     }
     for (const k of held) {
-      held.delete(k);
-      attempt(() => driver.modifier(k, false));
+      if (attempt(() => driver.modifier(k, false))) held.delete(k);
     }
+    receipt.releasePending = down || held.size > 0;
   }
   async function wait(ms) {
     while (ms > 0) {
@@ -197,7 +225,7 @@ async function execute(steps, ctx, signal, receipt) {
             s.action,
           )
         ) {
-          if ((await ctx.ensureFocus?.()) === false)
+          if ((await ctx.ensureFocus?.(signal)) === false)
             throw new Reobserve(
               "Could not focus the target app. No keyboard input was sent.",
             );
@@ -210,7 +238,7 @@ async function execute(steps, ctx, signal, receipt) {
               throw Error("Application switching unavailable.");
             try {
               dispatch(s);
-              await ctx.switchApp(s.text, s.action === "open");
+              await ctx.switchApp(s.text, s.action === "open", signal);
             } catch (error) {
               if (signal.aborted) throw error;
               receipt.error =
@@ -229,7 +257,7 @@ async function execute(steps, ctx, signal, receipt) {
             if (!ctx.focusApp) throw Error("Focusing an app is unavailable.");
             try {
               dispatch(s);
-              await ctx.focusApp(s.text || "");
+              await ctx.focusApp(s.text || "", signal);
             } catch (error) {
               if (signal.aborted) throw error;
               receipt.error =
@@ -248,7 +276,7 @@ async function execute(steps, ctx, signal, receipt) {
             if (!ctx.openUrl) throw Error("Opening a website is unavailable.");
             try {
               dispatch(s);
-              await ctx.openUrl(s.text);
+              await ctx.openUrl(s.text, signal);
             } catch (error) {
               if (signal.aborted) throw error;
               receipt.error =
@@ -337,9 +365,10 @@ async function execute(steps, ctx, signal, receipt) {
               throw Error("Move to the selected display first.");
             if (ctx.beforePointer?.(last)) await wait(35);
             await check(s.action === "down");
-            down = s.action === "down";
+            if (s.action === "down") down = true;
             dispatch(s);
-            driver.mouseButton(last, down);
+            driver.mouseButton(last, s.action === "down");
+            if (s.action === "up") down = false;
             dispatched();
             break;
           case "keydown":
@@ -356,6 +385,7 @@ async function execute(steps, ctx, signal, receipt) {
             break;
           case "release":
             release();
+            if (receipt.releasePending) throw Error(receipt.error);
             break;
           case "scroll":
             if (!inside(last, bounds))
@@ -432,13 +462,17 @@ async function execute(steps, ctx, signal, receipt) {
         await wait(s.action === "press" && s.text === "meta" ? 250 : 40);
     }
   } finally {
-    if (effectId != null) effects.ledger.transition(effectId, "unknown");
-    if (effects && receipt.effectIds?.length)
-      receipt.effects = effects.ledger
-        .context(effects.context.token.scope)
-        .filter((row) => receipt.effectIds.includes(row.id));
-    signal.removeEventListener("abort", release);
-    release();
+    try {
+      if (effectId != null) effects.ledger.transition(effectId, "unknown");
+      if (effects && receipt.effectIds?.length)
+        receipt.effects = effects.ledger
+          .context(effects.context.token.scope)
+          .filter((row) => receipt.effectIds.includes(row.id));
+    } finally {
+      // Receipt/diagnostic failures must never skip native cleanup.
+      signal.removeEventListener("abort", release);
+      release();
+    }
   }
 }
 module.exports = { execute, duration, location, sendsInput };

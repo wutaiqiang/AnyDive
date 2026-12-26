@@ -133,8 +133,8 @@ class MotionSession {
   }
   release() {
     if (!this.held) return;
-    this.held = false;
     this.emit({ type: "up", point: this.point });
+    this.held = false;
   }
   pause(reason = "paused") {
     const wasOff = this.phase === "off";

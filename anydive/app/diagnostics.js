@@ -7,6 +7,7 @@ const { safeCode, safeRequestId } = require("./model-error");
 const { speechErrorCodes, spawnCodes } = require("./local-speech");
 
 const enums = {
+  inputSource: ["pilot", "focus", "legacy", "game", "preselect"],
   workKind: ["planner", "observer", "memory", "speech"],
   scopeKind: ["desktop", "call", "text", "observation"],
   authority: ["observe", "control"],
@@ -558,6 +559,7 @@ const events = new Set([
   "switch",
   "goal",
   "work",
+  "input-lease",
   "effect",
   "call",
   "gesture",
@@ -643,6 +645,16 @@ const viewKeys = [
 // internal builds can replay a bad turn; both are redacted before they get here.
 function fields(value = {}, event = "") {
   const out = {};
+  if (event === "input-lease") {
+    if (Number.isSafeInteger(value.leaseId) && value.leaseId > 0)
+      out.leaseId = value.leaseId;
+    if (
+      ["queued", "acquired", "cancelled", "released", "blocked"].includes(
+        value.operation,
+      )
+    )
+      out.operation = value.operation;
+  }
   if (event === "work" || event === "effect") {
     for (const key of ["workId", "goalId", "goalRevision", "effectId", "frame"])
       if (Number.isSafeInteger(value[key]) && value[key] >= 0)
@@ -693,6 +705,7 @@ function fields(value = {}, event = "") {
   for (const key of [
     "httpStatus",
     "durationMs",
+    "queueMs",
     "exitCode",
     "count",
     "line",

@@ -5552,3 +5552,210 @@ for (const visual of [true, false]) {
     );
   });
 }
+
+for (const answer of ["学生", "好", "不是", "company directors"]) {
+  test(`text answer ${answer} belongs to the exact pending question and retains Goal provenance`, async () => {
+    const f = setup([
+      {
+        status: "completed",
+        output: [{ type: "message", content: [{ text: "已整理好。" }] }],
+      },
+    ]);
+    f.pilot.env.visualEnabled = () => false;
+    const bus = f.pilot.harness,
+      scope = "text:owner";
+    bus.beginGoal("prepare an outline", { scope });
+    bus.setGoalQuestion("Which audience?", { scope });
+    bus.pauseGoal("question", { scope });
+    const before = bus.goalCurrent(scope);
+    bus.intent(answer, { scope });
+    await f.pilot.ask(answer);
+    const after = bus.goalCurrent(scope);
+    assert.equal(after.id, before.id);
+    assert.equal(after.objective, before.objective);
+    assert.equal(after.status, "completed");
+    assert.equal(after.pendingQuestion, null);
+    assert.equal(after.updates.at(-1).text, answer);
+    const ctx = JSON.parse(f.requests[0][1][0].content);
+    assert.equal(ctx.answeredQuestion.id, before.pendingQuestion.id);
+    assert.equal(ctx.answeredQuestion.answer, answer);
+    assert.equal(f.pilot.memory.turns.at(-1).goal.goalId, before.id);
+    assert.equal(f.pilot.memory.turns.at(-1).speakerIdentity.id, "owner");
+    assert.equal(bus.work.active.size, 0);
+    assert.deepEqual(f.errors, []);
+    f.pilot.close();
+  });
+}
+
+test("a new text task replaces an unanswered goal, instead of masquerading as its answer", async () => {
+  const f = setup([
+    {
+      status: "completed",
+      output: [{ type: "message", content: [{ text: "春风送暖。" }] }],
+    },
+  ]);
+  f.pilot.env.visualEnabled = () => false;
+  const bus = f.pilot.harness,
+    scope = "text:owner";
+  bus.beginGoal("prepare an outline", { scope });
+  bus.setGoalQuestion("Which audience?", { scope });
+  const before = bus.goalCurrent(scope);
+  bus.intent("帮我写一首诗", { scope });
+  await f.pilot.ask("帮我写一首诗");
+  const after = bus.goalCurrent(scope);
+  assert.notEqual(after.id, before.id);
+  assert.equal(after.objective, "帮我写一首诗");
+  assert.equal(bus.goal(before.id).status, "superseded");
+  assert(!JSON.stringify(f.requests[0]).includes("answeredQuestion"));
+  assert.deepEqual(f.errors, []);
+  f.pilot.close();
+});
+
+test("a conversational aside preserves the original text question paused at a newer revision", async () => {
+  const f = setup([
+    {
+      status: "completed",
+      output: [{ type: "message", content: [{ text: "今天是周六。" }] }],
+    },
+  ]);
+  f.pilot.env.visualEnabled = () => false;
+  const bus = f.pilot.harness,
+    scope = "text:owner";
+  bus.beginGoal("prepare an outline", { scope });
+  bus.setGoalQuestion("Which audience?", { scope });
+  const before = bus.goalCurrent(scope);
+  bus.intent("今天是什么日子", { scope });
+  await f.pilot.ask("今天是什么日子");
+  const after = bus.goalCurrent(scope);
+  assert.equal(after.id, before.id);
+  assert(after.revision > before.revision);
+  assert.equal(after.status, "paused");
+  assert.deepEqual(after.pendingQuestion, before.pendingQuestion);
+  assert.deepEqual(f.errors, []);
+  f.pilot.close();
+});
+
+test("text tasks support explicit stack, restore paused, and fresh continuation without reviving action queues", async () => {
+  const f = setup([
+    {
+      status: "completed",
+      output: [{ type: "message", content: [{ text: "诗写好了。" }] }],
+    },
+    {
+      status: "completed",
+      output: [{ type: "message", content: [{ text: "大纲整理好了。" }] }],
+    },
+  ]);
+  f.pilot.env.visualEnabled = () => false;
+  const bus = f.pilot.harness,
+    scope = "text:owner";
+  bus.beginGoal("prepare an outline", { scope });
+  const before = bus.goalCurrent(scope);
+  const text = "先做这个再回原任务，帮我写一首诗";
+  bus.intent(text, { scope });
+  await f.pilot.ask(text);
+  const restored = bus.goalCurrent(scope);
+  assert.equal(restored.id, before.id);
+  assert.equal(restored.status, "paused");
+  assert.equal(bus.goalStack(scope).length, 0);
+  assert.equal(f.requests.length, 1);
+  bus.intent("继续", { scope });
+  await f.pilot.ask("继续");
+  assert.equal(bus.goalCurrent(scope).id, before.id);
+  assert.equal(bus.goalCurrent(scope).status, "completed");
+  assert.deepEqual(f.ctx.events, []);
+  assert.deepEqual(f.errors, []);
+  f.pilot.close();
+});
+
+test("text correction refines its Goal, while pause/cancel need no model request and cannot affect the desktop scope", async () => {
+  const f = setup([
+    {
+      status: "completed",
+      output: [
+        { type: "message", content: [{ text: "已改成给学生看的版本。" }] },
+      ],
+    },
+  ]);
+  f.pilot.env.visualEnabled = () => false;
+  const bus = f.pilot.harness,
+    scope = "text:owner";
+  bus.beginGoal("desktop work");
+  const desktop = bus.goalCurrent();
+  bus.beginGoal("prepare an outline", { scope });
+  bus.pauseGoal("user", { scope });
+  const old = bus.goalCurrent(scope);
+  bus.intent("改成给学生看的版本", { scope });
+  await f.pilot.ask("改成给学生看的版本");
+  assert.equal(bus.goalCurrent(scope).id, old.id);
+  assert(bus.goalCurrent(scope).objective.includes("User update:"));
+  bus.beginGoal("write a story", { scope });
+  bus.intent("pause", { scope });
+  await f.pilot.ask("pause");
+  assert.equal(bus.goalCurrent(scope).status, "paused");
+  bus.intent("取消", { scope });
+  await f.pilot.ask("取消");
+  assert.equal(bus.goalCurrent(scope).status, "cancelled");
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(bus.goalCurrent(), desktop);
+  assert.deepEqual(f.errors, []);
+  f.pilot.close();
+});
+
+test("dangling clauses/fillers cannot consume a pending text question or start a model turn", async () => {
+  const f = setup([]);
+  f.pilot.env.visualEnabled = () => false;
+  const bus = f.pilot.harness,
+    scope = "text:owner";
+  bus.beginGoal("prepare an outline", { scope });
+  bus.setGoalQuestion("Which audience?", { scope });
+  const before = bus.goalCurrent(scope);
+  for (const text of ["然后我们", "把", "嗯", "我想"]) {
+    bus.intent(text, { scope });
+    await f.pilot.ask(text);
+  }
+  assert.deepEqual(bus.goalCurrent(scope), before);
+  assert.equal(f.requests.length, 0);
+  f.pilot.close();
+});
+
+test("a text clarification question pauses only its own goal and still finishes the spoken/text stream", async () => {
+  const f = setup([
+    {
+      status: "completed",
+      output: [{ type: "message", content: [{ text: "你希望给谁看？" }] }],
+    },
+  ]);
+  f.pilot.env.visualEnabled = () => false;
+  const finished = [];
+  f.pilot.c.finishText = (text, token) => {
+    assert(!token.signal.aborted);
+    finished.push(text);
+  };
+  await f.pilot.ask("帮我写一个提纲");
+  const goal = f.pilot.harness.goalCurrent("text:owner");
+  assert.equal(goal.status, "paused");
+  assert.equal(goal.pendingQuestion.text, "你希望给谁看？");
+  assert.deepEqual(finished, ["你希望给谁看？"]);
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.pilot.harness.work.active.size, 0);
+  f.pilot.close();
+});
+
+test("a guest's short text cannot consume an owner's pending question through the old run speaker", async () => {
+  const f = setup([]);
+  f.pilot.env.visualEnabled = () => false;
+  const bus = f.pilot.harness;
+  bus.beginGoal("owner outline", { scope: "text:owner" });
+  bus.setGoalQuestion("Which audience?", { scope: "text:owner" });
+  f.pilot.run = Object.assign(new AbortController(), {
+    speaker: { id: "owner", role: "owner" },
+  });
+  f.pilot.env.speaker = { id: "guest-2", role: "guest" };
+  const before = bus.goalCurrent("text:owner");
+  await f.pilot.ask("学生");
+  assert.deepEqual(bus.goalCurrent("text:owner"), before);
+  assert.equal(bus.goalCurrent("text:guest-2"), null);
+  assert.equal(f.requests.length, 0);
+  f.pilot.close();
+});

@@ -32,6 +32,7 @@ const { mergeFrames, captureTogether, abortable } = require("../visual-lanes");
 const { GoalState } = require("./goal-state");
 const {
   classifyInstruction,
+  textGoalOperation,
   questionClarification,
   incomplete,
   mergeGoal,
@@ -727,6 +728,12 @@ class Pilot {
       ...ctx,
       ...input,
       checkWork,
+      acquireInput: (signal) =>
+        this.harness.input.acquire({
+          signal,
+          check: checkWork,
+          source: "pilot",
+        }),
       ...(work?.token &&
         work.authority === "control" && {
           effects: {
@@ -1542,7 +1549,7 @@ class Pilot {
         const point = env.localPreselect(text);
         if (point) {
           record.preselect = point;
-          env.preSelect?.(point);
+          env.preSelect?.(point, signal);
         }
       } catch {}
     }
@@ -1646,7 +1653,7 @@ class Pilot {
         const point = plannedPoint(call);
         if (point) {
           record.preselect = point;
-          this.env.preSelect?.(point);
+          this.env.preSelect?.(point, signal);
           // Start multi-crop grounding now so the confirmed ask() reuses it
           // instead of paying another model round trip after the transcript
           // is final. Aborting the preview cancels this request too.
@@ -1935,12 +1942,20 @@ class Pilot {
     const c = this.c,
       env = this.env,
       cap = env.capture;
-    // Acknowledgements carry no new instruction, including during a live call.
-    if (interaction.filler(text)) return;
+    // A short answer to this speaker's pending text question is not a new
+    // desktop instruction, but must not be dropped as a filler/object fragment.
+    const textAnswer =
+      env.visualEnabled?.() === false &&
+      textGoalOperation(
+        this.harness.goalCurrent(`text:${this.speaker(env.speaker).id}`),
+        text,
+      ).operation === "answer";
+    // Acknowledgements outside an actual pending question carry no instruction.
+    if (interaction.filler(text) && !textAnswer) return;
     // A call must not answer an unfinished clause either. Do this before
     // changing scope or pausing another run; voice fragments are held by the
     // TurnGate, while typed fragments simply produce no reply.
-    if (incomplete(text)) {
+    if (incomplete(text) && !textAnswer) {
       if (!this.run) c.done("");
       return;
     }
@@ -2135,9 +2150,10 @@ class Pilot {
           dialogue.finish(turn, text, intro, "answered", {
             key: c.key,
             speaker: speaker.name || speaker.id,
+            speakerIdentity: speaker,
           });
         } else {
-          this.memory.add(text, intro, speaker);
+          this.memory.add(text, intro, speaker, { key: c.key });
         }
         this.active = null;
         this.run = null;
@@ -2636,9 +2652,8 @@ class Pilot {
         dispatched: !!task?.milestones.length,
         paused,
         uncertain: task?.uncertain,
-        ...(inCall && {
-          speaker: speaker.name || speaker.id,
-        }),
+        speaker: speaker.name || speaker.id,
+        speakerIdentity: speaker,
       });
       if (status === "answered")
         dialogue.schedule(this.wire, c.model, {
@@ -2757,7 +2772,13 @@ class Pilot {
       if (this.run === run && this.active === active) this.active = null;
       if (dialogue)
         remember(env.preview() && !question ? "preview" : "answered", answer);
-      else this.memory.add(request, answer, inCall ? speaker : null);
+      else
+        this.memory.add(request, answer, speaker, {
+          key: c.key,
+          goal: goalToken,
+          uncertain: task?.uncertain,
+          status: env.preview() && !question ? "preview" : "answered",
+        });
       const kind = question
         ? "answer"
         : interaction.replyKind(answer, { acted });
@@ -3040,13 +3061,32 @@ class Pilot {
         // "click to focus" that could toggle a video or open a link.
         if (
           !conversationOnly &&
+          !question &&
           taskState.takeFocusRestore?.() &&
           typeof env.focusApp === "function"
         ) {
+          const lease = await this.harness.input.acquire({
+            signal,
+            source: "focus",
+            check: () => {
+              run.work?.check();
+              if (
+                run.work?.authority !== "control" ||
+                env.controlAllowed?.() === false
+              )
+                throw Error("Desktop focus permission changed.");
+            },
+          });
           try {
-            await env.focusApp("");
+            lease.check();
+            await env.focusApp("", lease.signal);
+            lease.check();
             taskState.markFocusRestored?.();
-          } catch {}
+          } catch (error) {
+            if (lease.signal.aborted) throw error;
+          } finally {
+            lease.release();
+          }
         }
         // Stop a plan that keeps sending input without moving the screen.
         // Only rounds that actually dispatched an input count; passive

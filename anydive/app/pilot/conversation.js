@@ -29,6 +29,7 @@ const tidy = (s, n) => excerpt(safeText(s), n);
 // Provenance is reference data only. Restoring it never restores an active
 // goal, a speaker permission, an action queue or a captured screenshot.
 const { goalReference } = require("./goal-reference");
+const { speakerReference } = require("./memory-source");
 function options(config = {}) {
   config ??= {};
   return {
@@ -89,6 +90,9 @@ function compact(t) {
     id: t.id,
     status: t.status,
     ...(t.speaker && { speaker: t.speaker }),
+    ...(speakerReference(t.speakerIdentity) && {
+      speakerIdentity: speakerReference(t.speakerIdentity),
+    }),
     ...(goalReference(t.goal) && { goal: goalReference(t.goal) }),
     request: excerpt(t.request, 160),
     answer: excerpt(t.answer, 200),
@@ -111,6 +115,9 @@ function notes(raw, sources) {
       text: tidy(n.text, 130),
       status: source.status,
       ...(source.speaker && { speaker: source.speaker }),
+      ...(speakerReference(source.speakerIdentity) && {
+        speakerIdentity: speakerReference(source.speakerIdentity),
+      }),
       ...(goalReference(source.goal) && { goal: goalReference(source.goal) }),
       ...(source.uncertain && { uncertain: true }),
     };
@@ -275,6 +282,7 @@ class Conversation {
       screen,
       dispatched,
       speaker,
+      speakerIdentity,
       goal,
     } = {},
   ) {
@@ -300,6 +308,9 @@ class Conversation {
       answer: safeText(answer, key),
       status,
       ...(speaker && { speaker: tidy(speaker, 80) }),
+      ...(speakerReference(speakerIdentity, key) && {
+        speakerIdentity: speakerReference(speakerIdentity, key),
+      }),
       ...(goalReference(goal) && { goal: goalReference(goal) }),
       ...(uncertain && { uncertain: true }),
       ...(observations?.length && {
@@ -328,7 +339,7 @@ class Conversation {
     this.check();
     if (!this.turns.length) return;
     const previousTurns = select(this.turns, query);
-    const result = { previousTurns };
+    const result = { referenceOnly: true, previousTurns };
     // Prior turns and older notes change only when a turn completes. The
     // short-lived working context (receipt, references, last seen) is added
     // last so provider prompt caches can reuse the leading prefix across the
@@ -604,6 +615,9 @@ class Conversation {
           request: safeText(t.request),
           answer: safeText(t.answer),
           ...(t.speaker && { speaker: tidy(t.speaker, 80) }),
+          ...(speakerReference(t.speakerIdentity) && {
+            speakerIdentity: speakerReference(t.speakerIdentity),
+          }),
           ...(goalReference(t.goal) && { goal: goalReference(t.goal) }),
           ...(t.uncertain && { uncertain: true }),
           ...(Array.isArray(t.observations) && {

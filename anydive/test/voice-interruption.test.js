@@ -337,6 +337,9 @@ function desktop(
         cameraCaptureInstance = { fence() {}, setEnabled() {}, clear() {}, stop() {}, display: {bounds:{width:640,height:480}}, frame: async () => ({ images:["data:image/jpeg;base64,AA=="], meta:{frameTime:1} }) };
       },
       clearHint() { clearLocationHint(); },
+      inputLease(signal) { return harness.input.acquire({signal, source:"pilot"}); },
+      pointerMoves(record) { driver.move = (point) => record(point); },
+      preselect(point, signal) { return pilotEnvironment(() => {}).preSelect(point, signal); },
       installMarks(record) {
         overlay = { isDestroyed:()=>false, isVisible:()=>true, getBounds:()=>({x:0,y:0,width:1000,height:1000}), setBounds(bounds){record(["mark-bounds",bounds]);}, showInactive(){}, hide(){record(["mark-hidden"]);}, webContents:{send:(...v)=>record(["mark-ipc",...v])} };
       },
@@ -2565,4 +2568,23 @@ test("an owner's local drawing after a guest conversation uses this submitter, n
   const count = f.calls.filter((row) => row[0] === "ink").length;
   await f.harness.submit("清除画画", undefined, { id: "guest", role: "guest" });
   assert.equal(f.calls.filter((row) => row[0] === "ink").length, count);
+});
+
+test("native preselection keeps its marker but never displaces an active input lease", async (t) => {
+  const f = desktop(t),
+    moves = [],
+    marks = [];
+  f.harness.installMarks((value) => marks.push(value));
+  f.harness.pointerMoves((point) => moves.push(point));
+  const lease = await f.harness.inputLease();
+  f.harness.preselect({ x: 100, y: 100 });
+  assert.equal(moves.length, 0);
+  assert(marks.some((row) => row[0] === "mark-ipc"));
+  lease.release();
+  f.harness.preselect({ x: 200, y: 200 });
+  assert.equal(moves.length, 1);
+  const cancelled = new AbortController();
+  cancelled.abort();
+  f.harness.preselect({ x: 300, y: 300 }, cancelled.signal);
+  assert.equal(moves.length, 1);
 });

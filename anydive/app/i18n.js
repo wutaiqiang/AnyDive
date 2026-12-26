@@ -670,6 +670,13 @@ const simplifiedChinese = {
   "Screen capture runs during tasks. Keyboard and mouse actions run automatically. Sending and deleting can happen without a confirmation prompt. Press Esc to pause or open the command bar to add instructions.":
     "任务运行时会截屏并自动操作键鼠，发送和删除可能直接执行，无需确认。按 Esc 暂停，或打开指令栏补充要求。",
   "Paused · Add instructions or resume": "已暂停 · 输入补充指令或继续",
+  "Desktop input is still being released. Try again.":
+    "上一轮键鼠操作尚未清理完毕，请稍后重试。",
+  "Desktop input is busy. Pause it before enabling air control.":
+    "桌面操作正在进行，请先暂停，再启用隔空控制。",
+  "Could not confirm released keys/buttons. Release them manually and restart AnyDive before continuing.":
+    "无法确认按键或鼠标已释放。请手动松开按键、鼠标并重启 AnyDive 后再继续。",
+  "Desktop focus permission changed.": "桌面控制权限已改变，已停止切换焦点。",
   "Confirm deletion?": "确认删除？",
   Delete: "删除",
   "Preparing realtime voice…": "准备实时语音…",

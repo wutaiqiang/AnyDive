@@ -680,3 +680,52 @@ test("withdrawing game-screen consent during play cancels detection without gran
   assert.equal(f.mode.session.phase, "active");
   assert.notEqual(f.mode.reason, "game-over");
 });
+
+test("air-control preview does not acquire input, enabling cannot steal a Pilot lease", async (t) => {
+  const f = fixture(t);
+  const owner = await f.mode.input.acquire({ source: "pilot" });
+  f.frame();
+  f.frame();
+  f.frame();
+  assert.throws(() => f.mode.activate(), /input is busy/);
+  assert(!f.mode.playing);
+  assert.deepEqual(f.effects, []);
+  owner.release();
+  f.mode.activate();
+  f.frame();
+  f.frame();
+  f.frame();
+  assert(f.mode.session.held);
+  assert(f.mode.input.snapshot().active);
+  f.mode.preview();
+  assert(!f.mode.input.snapshot().active);
+  assert(f.effects.some(([name]) => name === "up"));
+});
+
+test("P0 bus cancellation releases the game's held mouse before another owner runs", async (t) => {
+  const f = fixture(t);
+  f.active();
+  assert(f.mode.session.held);
+  const next = assert.rejects(f.mode.input.acquire(), /cancelled/);
+  f.mode.input.cancel();
+  await next;
+  assert(!f.mode.session.held);
+  assert.equal(f.mode.session.phase, "paused");
+  assert(!f.mode.input.snapshot().active);
+  assert.equal(f.effects.at(-1)[0], "up");
+});
+
+test("a failed game mouse release blocks further native batches instead of dropping ownership", async (t) => {
+  const f = fixture(t);
+  f.active();
+  f.mode.driver.mouseButton = () => {
+    throw Error("native release failed");
+  };
+  f.mode.pause();
+  assert(f.mode.session.held);
+  assert(f.mode.input.snapshot().blocked);
+  assert.equal(f.mode.reason, "release-failed");
+  await assert.rejects(f.mode.input.acquire(), {
+    code: "INPUT_RELEASE_UNCONFIRMED",
+  });
+});

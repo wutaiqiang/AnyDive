@@ -192,3 +192,42 @@ test("documents have unique generated names and verified literal content", async
   if (process.platform !== "win32")
     assert.equal((await fs.stat(a)).mode & 0o077, 0);
 });
+
+test("Spotlight abort during an unfinished wait cannot type or confirm later", async () => {
+  const ctrl = new AbortController(),
+    pending = Promise.withResolvers(),
+    calls = [];
+  const run = spotlight("微信", {
+    signal: ctrl.signal,
+    driver: { press: (v) => calls.push(v), type: (v) => calls.push(v) },
+    frontmost: () => 1,
+    delay: () => pending.promise,
+  });
+  const stopped = assert.rejects(run, /abort/i);
+  ctrl.abort();
+  await stopped;
+  pending.resolve();
+  await Promise.resolve();
+  assert.deepEqual(calls, ["meta+space"]);
+});
+
+test("Spotlight checks cancellation after native selection before it types the query", async () => {
+  const ctrl = new AbortController(),
+    calls = [];
+  await assert.rejects(
+    spotlight("微信", {
+      signal: ctrl.signal,
+      probe: () => true,
+      delay: async () => {},
+      driver: {
+        press: (v) => {
+          calls.push(v);
+          if (v === "meta+a") ctrl.abort();
+        },
+        type: (v) => calls.push(v),
+      },
+    }),
+    /abort/i,
+  );
+  assert.deepEqual(calls, ["meta+space", "meta+a"]);
+});

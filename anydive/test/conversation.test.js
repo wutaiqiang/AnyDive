@@ -789,3 +789,43 @@ test(
     c.clear();
   },
 );
+
+test("encrypted history restores same-nickname speaker provenance only as reference, not a control token", async (t) => {
+  const args = disk(t);
+  const c = new Conversation(args);
+  const goal = {
+    scope: "text:visitor",
+    goalId: 5,
+    revision: 3,
+    authority: "control",
+  };
+  add(c, "日历", "参考", {
+    speaker: "Alex",
+    speakerIdentity: {
+      id: "visitor",
+      name: "Alex",
+      role: "guest",
+      control: true,
+    },
+    goal,
+  });
+  await c.writing;
+  const restored = new Conversation(args);
+  await restored.ready;
+  const ctx = restored.context();
+  assert(ctx.referenceOnly);
+  assert.deepEqual(ctx.previousTurns[0].speakerIdentity, {
+    id: "visitor",
+    name: "Alex",
+    role: "guest",
+  });
+  assert.deepEqual(ctx.previousTurns[0].goal, {
+    scope: "text:visitor",
+    goalId: 5,
+    revision: 3,
+  });
+  assert(!JSON.stringify(ctx).includes('"control":true'));
+  assert.equal(restored.paused, undefined);
+  c.clear();
+  restored.clear();
+});

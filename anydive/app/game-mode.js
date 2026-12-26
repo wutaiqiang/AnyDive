@@ -32,9 +32,11 @@ class GameMode {
     blockedPoint = () => false,
     report = () => {},
     captureGameFrame,
+    input = new (require("./harness/input-arbiter").InputArbiter)(),
   }) {
     Object.assign(this, {
       now,
+      input,
       driver,
       cursor,
       trusted,
@@ -256,12 +258,37 @@ class GameMode {
     this.gesture = null;
     this.lane.reset();
   }
+  acquireInput() {
+    const lease = this.input.tryAcquire({
+      source: "game",
+      check: () => {
+        if (this.closed) throw Error("Air control closed.");
+      },
+    });
+    if (!lease)
+      throw Error(
+        "Desktop input is busy. Pause it before enabling air control.",
+      );
+    this.inputLease = lease;
+    this.inputAbort = () => this.pause("input-cancelled");
+    lease.signal.addEventListener("abort", this.inputAbort, { once: true });
+    return lease;
+  }
+  releaseInput() {
+    const lease = this.inputLease;
+    this.inputLease = null;
+    lease?.signal.removeEventListener("abort", this.inputAbort);
+    this.inputAbort = null;
+    lease?.release({ clean: !this.session.held });
+  }
   pause(reason = "paused") {
     this.invalidate();
     try {
       this.session.pause(reason);
     } catch {
       reason = "release-failed";
+    } finally {
+      this.releaseInput();
     }
     this.reason = reason;
     this.report({ state: "paused", reason });
@@ -286,7 +313,10 @@ class GameMode {
     this.probeReject?.(Error("Air control closed."));
     try {
       this.session.close();
-    } catch {}
+    } catch {
+    } finally {
+      this.releaseInput();
+    }
     this.phase = "off";
     this.reason = reason;
     this.worker.terminate()?.catch?.(() => {});
@@ -370,7 +400,7 @@ class GameMode {
   }
   preview() {
     this.requireConsent();
-    this.invalidate();
+    this.pause("preview");
     this.session.preview();
     this.reason = "";
     this.publish();
@@ -428,7 +458,7 @@ class GameMode {
   }
   requireEditing() {
     if (this.closed) throw Error("Air control closed.");
-    if (this.playing)
+    if (this.playing || this.commandToken || this.arming || this.inputLease)
       throw Error(
         'Rules are locked · Say "pause and edit controls" to change them.',
       );
@@ -540,6 +570,7 @@ class GameMode {
       return true;
     };
     try {
+      this.acquireInput().check();
       this.focus(this.target.pid);
       const deadline = this.now() + 1200;
       while (
@@ -640,6 +671,7 @@ class GameMode {
       throw Error("Preview one open hand before enabling input.");
     if (s.rule.trigger !== "continuous" && !this.freshGesture())
       throw Error("Wait for a fresh VLM gesture result.");
+    const lease = this.acquireInput();
     // Explicit enabling also locks the reviewed rules. Keep current preview
     // evidence, but revoke old ASR/frame tickets before acquiring input.
     if (!this.playing) {
@@ -653,8 +685,14 @@ class GameMode {
       until: this.now() + 1200,
     };
     this.ticket = null;
-    this.focus(this.target.pid);
-    this.publish();
+    try {
+      lease.check();
+      this.focus(this.target.pid);
+      this.publish();
+    } catch (error) {
+      this.pause("input-failed");
+      throw error;
+    }
   }
   probe() {
     const id = ++this.serial;
@@ -685,6 +723,8 @@ class GameMode {
     // target on release, and never release buttons not held by this session.
     if (event.type === "up")
       return this.driver.mouseButton(this.cursor(), false);
+    if (!this.inputLease) throw Error("No game input lease.");
+    this.inputLease.check();
     const blocked = this.guard();
     if (blocked) throw Error(blocked);
     if (event.point && this.blockedPoint(event.point))
