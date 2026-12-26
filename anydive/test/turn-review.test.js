@@ -82,3 +82,63 @@ test("semantic route is text-only, bounded, schema checked and cancellable", asy
     { name: "AbortError" },
   );
 });
+
+test("missing referents are deferred to the visual planner, not asked by the text-only router", async () => {
+  // Replay the actual failure shape, including older providers without a
+  // missing-kind field. No regex or replacement of the original pronoun.
+  for (const missing of [undefined, "reference"]) {
+    const result = await review(
+      route,
+      "他引用最高的论文是哪一篇",
+      {},
+      {
+        request: async () =>
+          response(
+            JSON.stringify({
+              mode: "clarify",
+              question: "请问“他”指的是哪位学者？",
+              ...(missing && { missing }),
+            }),
+          ),
+      },
+    );
+    assert.deepEqual(result, { mode: "answer" });
+  }
+});
+
+test("authored content can still be clarified without inventing a previous drawing or recipient", async () => {
+  const result = await review(
+    route,
+    "帮我发一条消息",
+    {},
+    {
+      request: async () =>
+        response(
+          JSON.stringify({
+            mode: "clarify",
+            missing: "authored-content",
+            question: "要发送什么内容？",
+          }),
+        ),
+    },
+  );
+  assert.deepEqual(result, {
+    mode: "clarify",
+    question: { question: "要发送什么内容？", options: [] },
+  });
+  for (const value of [
+    { mode: "answer", missing: "reference", question: "" },
+    { mode: "clarify", missing: "permission", question: "允许吗？" },
+  ])
+    await assert.rejects(
+      review(
+        route,
+        "发送",
+        {},
+        {
+          request: async () => response(JSON.stringify(value)),
+        },
+      ),
+      /Invalid turn review/,
+    );
+});

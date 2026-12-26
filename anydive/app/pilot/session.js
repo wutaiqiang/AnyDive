@@ -2277,6 +2277,7 @@ class Pilot {
       !!previous?.question &&
       !previous.executed &&
       !resume &&
+      previous.text?.trim() !== text.trim() &&
       questionClarification(text);
     let question =
       conversationOnly ||
@@ -2366,13 +2367,29 @@ class Pilot {
       try {
         const reviewed = await env.reviewTurn(
           text,
-          {
-            goal: this.goal?.slice(0, 1200) || "",
+          require("./turn-context").turnContext({
+            goal: this.goal,
             status: goalStatus,
-            previousTurn: previous?.text?.slice(0, 1200) || "",
-            choices: this.taskMemory?.choices?.slice(-3) || [],
-            dispatched: this.taskMemory?.edits?.slice(-3) || [],
-          },
+            previousTurn: previous?.text,
+            conversation: dialogue
+              ? dialogue.context(text)
+              : this.memory.context(),
+            memory: this.taskMemory,
+            log: this.log,
+            clarification: this.clarification,
+            screenDigest: env.screenDigest?.(),
+            observations: env.observations?.(
+              ["screen", ...(inCall && env.camera?.() ? ["camera"] : [])],
+              speaker,
+            ),
+            sources: [
+              "screen",
+              ...(inCall && env.camera?.() ? ["camera"] : []),
+            ],
+            speaker,
+            scope: this.activeScope,
+            key: c.key,
+          }),
           signal,
         );
         signal.throwIfAborted();

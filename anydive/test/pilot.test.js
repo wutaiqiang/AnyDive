@@ -6640,6 +6640,138 @@ test("aborted semantic review cannot authorize a late action or revive speculati
   assert.equal(f.pilot.run, null);
 });
 
+for (const ambiguous of [false, true])
+  test(`scholar follow-up reaches full visual context${ambiguous ? " and a real ambiguity can still be clarified" : " despite the repeated paused request"}`, async (t) => {
+    const text = "他引用最高的论文是哪一篇";
+    const answer = ambiguous
+      ? "你指林明还是周青？"
+      : "引用最高的是《示例论文》。";
+    const f = setup([
+      {
+        status: "completed",
+        output: [{ type: "message", content: [{ text: answer }] }],
+      },
+    ]);
+    t.after(() => f.pilot.close());
+    const { Conversation } = require("../app/pilot/conversation");
+    const { review } = require("../app/turn-review");
+    const dialogue = new Conversation({ settings: { summarize: false } });
+    const traces = [];
+    f.pilot.env.trace = (row) => traces.push(row);
+    f.pilot.dialogue = f.pilot.memory = dialogue;
+    f.pilot.memorySession = dialogue.session;
+    const speaker = { id: "owner", role: "owner" };
+    for (const [request, reply] of [
+      ["搜索林明的谷歌学术", "有两个同名结果。"],
+      ["用 Lin Ming 搜索", "林明的个人主页已显示。"],
+      [
+        "第二个，示例大学的",
+        ambiguous ? "并排显示林明和周青的资料。" : "当前是林明，示例大学。",
+      ],
+    ])
+      dialogue.finish(dialogue.start(), request, reply, "answered", {
+        speakerIdentity: speaker,
+        goal: { scope: "desktop", goalId: 1, revision: 1 },
+      });
+    dialogue.finish(dialogue.start(), text, "", "paused", {
+      speakerIdentity: speaker,
+      goal: { scope: "desktop", goalId: 2, revision: 1 },
+    });
+    f.pilot.harness.beginGoal(text);
+    f.pilot.harness.pauseGoal();
+    const prior = f.pilot.harness.goalCurrent();
+    f.pilot.goal = text;
+    f.pilot.pending = true;
+    f.pilot.active = { text, question: true };
+    f.pilot.c.askUser = async () =>
+      assert.fail("Router must not ask before seeing the screen");
+    f.pilot.env.screenDigest = () => ({ summary: "林明的学者主页", frame: 19 });
+    f.pilot.env.observations = (sources, actor) => {
+      assert.deepEqual(sources, ["screen"]);
+      assert.equal(actor.role, "owner");
+      return [
+        {
+          source: "screen",
+          summary: "学者主页",
+          wallTime: Date.now(),
+          contextMatched: false,
+        },
+      ];
+    };
+    let body;
+    f.pilot.env.reviewTurn = (request, context, signal) =>
+      review(
+        {
+          host: "qwen",
+          base: "https://fixture.test/v1",
+          key: "fixture",
+          model: "fixture",
+        },
+        request,
+        context,
+        {
+          signal,
+          request: async (_, options) => {
+            body = JSON.parse(options.body);
+            // The original bad response is intentionally replayed, rather
+            // than assuming that an improved prompt always fixes the model.
+            return Response.json({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      mode: "clarify",
+                      question: "请问“他”指的是哪位学者？",
+                    }),
+                  },
+                },
+              ],
+            });
+          },
+        },
+      );
+    await f.pilot.ask(text);
+    assert.deepEqual(f.errors, []);
+    const posted = JSON.parse(body.messages[1].content);
+    assert.equal(posted.latestRequest, text);
+    assert.equal(posted.context.goal, text);
+    assert.equal(posted.context.previousTurn, text);
+    assert.equal(posted.context.conversation.previousTurns.length, 4);
+    assert.match(JSON.stringify(posted.context.conversation), /Lin Ming/);
+    assert.match(posted.context.screenDigest.summary, /林明/);
+    assert.equal(body.tools, undefined);
+    assert.equal(body.max_tokens, 220);
+    assert.equal(f.requests.length, 1);
+    const planner = checkpointContext(f.requests[0][1]);
+    assert.equal(planner.request, text);
+    assert.match(JSON.stringify(planner.conversation), /林明/);
+    assert.equal(
+      checkpointScreen(f.requests[0][1]),
+      "data:image/jpeg;base64,a",
+    );
+    assert.deepEqual(f.messages, [answer], JSON.stringify(traces));
+    assert.equal(f.bases[0].tool_choice, "none");
+    assert.deepEqual(f.ctx.events, []);
+    assert.equal(f.pilot.harness.goalCurrent().id, prior.id);
+    assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+  });
+
+test("reference fallback cannot resume a cancelled goal or dispatch a guessed click", async (t) => {
+  const f = setup([batch(1, "click 500,500")]);
+  t.after(() => f.pilot.close());
+  f.pilot.harness.beginGoal("打开旧学者的页面");
+  f.pilot.harness.cancelGoal("user");
+  const previous = f.pilot.harness.goalCurrent();
+  f.pilot.c.askUser = async () => assert.fail("No early question");
+  f.pilot.env.reviewTurn = async () => ({ mode: "answer" });
+  await f.pilot.ask("他引用最高的论文是哪一篇");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.ctx.events, []);
+  assert.equal(f.pilot.harness.goalCurrent().id, previous.id);
+  assert.equal(f.pilot.harness.goalCurrent().status, "cancelled");
+  assert.match(f.messages.at(-1), /No actions taken/);
+});
+
 function scrollSample(offset = 0) {
   return Uint8Array.from({ length: 5760 }, (_, i) => {
     const row = Math.floor(i / 96) + offset,
