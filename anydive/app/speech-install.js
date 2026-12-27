@@ -5,6 +5,8 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
+const { StringDecoder } = require("node:string_decoder");
+const PROGRESS_PREFIX = "ANYDIVE_INSTALL_PROGRESS ";
 const VERSION = "2026-12-27-v1";
 const PYTHON = "3.11.18";
 const UV = {
@@ -19,11 +21,15 @@ const UV = {
 };
 const SOURCES = {
   cosy: {
-    url: "https://api.github.com/repos/FunAudioLLM/CosyVoice/tarball/06becc8476ae40d1cb9afe8143e7311e650a301c",
+    url: "https://codeload.github.com/FunAudioLLM/CosyVoice/legacy.tar.gz/06becc8476ae40d1cb9afe8143e7311e650a301c",
+    fallback:
+      "https://api.github.com/repos/FunAudioLLM/CosyVoice/tarball/06becc8476ae40d1cb9afe8143e7311e650a301c",
     sha256: "502a44a2ce0bbd931d5d3867d15f76c14ce3c49046e1d1b3f807b275450f13cc",
   },
   matcha: {
-    url: "https://api.github.com/repos/shivammehta25/Matcha-TTS/tarball/dd9105b34bf2be2230f4aa1e4769fb586a3c824e",
+    url: "https://codeload.github.com/shivammehta25/Matcha-TTS/legacy.tar.gz/dd9105b34bf2be2230f4aa1e4769fb586a3c824e",
+    fallback:
+      "https://api.github.com/repos/shivammehta25/Matcha-TTS/tarball/dd9105b34bf2be2230f4aa1e4769fb586a3c824e",
     sha256: "46a6060479587a6060a292bf8d28406a02154fafdaf654ff27c92f6104f7245d",
   },
 };
@@ -64,33 +70,94 @@ async function digest(file) {
 async function download(
   source,
   file,
-  { signal, fetch = globalThis.fetch, progress = () => {} } = {},
+  {
+    signal,
+    fetch = globalThis.fetch,
+    progress = () => {},
+    onStatus = () => {},
+  } = {},
 ) {
   signal.throwIfAborted();
   try {
-    if ((await digest(file)) === source.sha256) return;
+    if ((await digest(file)) === source.sha256) {
+      const { size } = await fs.stat(file);
+      signal.throwIfAborted();
+      progress(size, size);
+      return;
+    }
   } catch {}
+  const errors = [];
+  for (const url of [source.url, source.fallback].filter(Boolean)) {
+    signal.throwIfAborted();
+    const attempt = AbortSignal.any([signal, AbortSignal.timeout(90000)]);
+    const host = new URL(url).hostname;
+    onStatus(
+      `${errors.length ? errors.at(-1) + "；改用备用官方来源 " : "连接官方来源 "}${host}…`,
+    );
+    progress(0, 0);
+    try {
+      return await transfer({ ...source, url }, file, {
+        signal: attempt,
+        fetch,
+        progress,
+      });
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!error.retryable && !attempt.aborted) throw error;
+      errors.push(
+        attempt.aborted ? `${host} 下载超时（90 秒）` : error.message,
+      );
+    }
+  }
+  throw Error(
+    errors.join("；") + "。可重试或检查网络能否访问上述 GitHub 官方域名。",
+  );
+}
+function retryable(message) {
+  return Object.assign(Error(message), { retryable: true });
+}
+function networkDetail(error) {
+  const code = error?.cause?.code || error?.code || "";
+  return /^[A-Z0-9_]{2,60}$/.test(code) ? `（${code}）` : "";
+}
+async function transfer(source, file, { signal, fetch, progress }) {
   let url = source.url,
     response;
   for (let n = 0; n < 6; n++) {
     if (!allowedURL(url)) throw Error("下载地址未通过官方来源检查。");
-    response = await fetch(url, {
-      signal,
-      redirect: "manual",
-      credentials: "omit",
-      headers: {
-        "User-Agent": "AnyDive-speech-installer",
-        Accept: "application/octet-stream",
-      },
-    });
+    try {
+      response = await fetch(url, {
+        signal,
+        redirect: "manual",
+        credentials: "omit",
+        headers: {
+          "User-Agent": "AnyDive-speech-installer",
+          Accept: "application/octet-stream",
+        },
+      });
+    } catch (error) {
+      signal.throwIfAborted();
+      throw retryable(
+        `${new URL(url).hostname} 连接失败${networkDetail(error)}`,
+      );
+    }
     if (![301, 302, 303, 307, 308].includes(response.status)) break;
     const next = response.headers.get("location");
     await response.body?.cancel();
     if (!next) throw Error("官方下载跳转无效。");
     url = new URL(next, url).href;
   }
-  if (!response?.ok || !response.body)
-    throw Error("官方下载失败，请检查网络后重试。");
+  if (!response?.ok || !response.body) {
+    const status = response?.status;
+    const limited =
+      status === 429 ||
+      (status === 403 && response.headers.get("x-ratelimit-remaining") === "0");
+    const after = response?.headers.get("retry-after");
+    await response?.body?.cancel();
+    throw retryable(
+      `${new URL(url).hostname} 返回 HTTP ${status || "未知"}${limited ? "（请求限流）" : ""}${/^\d{1,6}$/.test(after || "") ? `，请在 ${after} 秒后重试` : ""}`,
+    );
+  }
   const limit = 256 * 1024 * 1024;
   const total = Number(response.headers.get("content-length")) || 0;
   if (total > limit) {
@@ -119,6 +186,16 @@ async function download(
       throw Error("下载校验失败，未运行下载的程序；请重试。");
     await handle.close();
     await fs.rename(temp, file);
+    progress(count, total);
+  } catch (error) {
+    if (
+      error.name === "TypeError" ||
+      /^(ECONN|UND_ERR|ETIMEDOUT)/.test(error.code || error.cause?.code || "")
+    )
+      throw retryable(
+        `${new URL(url).hostname} 下载中断${networkDetail(error)}`,
+      );
+    throw error;
   } finally {
     await handle.close();
     await fs.rm(temp, { force: true });
@@ -133,6 +210,7 @@ function safeDetail(text) {
       /(token|password|authorization|api[_-]?key)\s*[:=]\s*\S+/gi,
       "$1=[已隐藏]",
     )
+    .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, " ")
     .split(/\r?\n/)
     .filter(Boolean)
     .slice(-4)
@@ -149,6 +227,8 @@ function command(
     spawn: launch = spawn,
     kill = (pid, sig) => process.kill(-pid, sig),
     timeoutMs = 20 * 60000,
+    onOutput = () => {},
+    onProgress = () => {},
   } = {},
 ) {
   signal.throwIfAborted();
@@ -165,11 +245,47 @@ function command(
       finished = false,
       killer,
       timedOut = false;
-    const collect = (data) => {
-      tail = (tail + data.toString()).slice(-4096);
+    // Keep stdout/stderr and split UTF-8 chunks separate. Only the helper's
+    // allowlisted protocol updates byte progress; log text cannot set state.
+    const line = (text, protocol) => {
+      if (protocol && text.startsWith(PROGRESS_PREFIX)) {
+        try {
+          const value = JSON.parse(text.slice(PROGRESS_PREFIX.length));
+          if (value && typeof value === "object") {
+            const progress = {};
+            for (const key of ["bytes", "total", "filesDone", "activeFiles"])
+              if (Number.isSafeInteger(value[key]) && value[key] >= 0)
+                progress[key] = value[key];
+            if (typeof value.file === "string")
+              progress.file = safeDetail(path.basename(value.file)).slice(
+                0,
+                140,
+              );
+            onProgress(progress);
+          }
+        } catch {}
+        return;
+      }
+      tail = (tail + text + "\n").slice(-4096);
+      const detail = safeDetail(text);
+      if (detail) onOutput(detail);
     };
-    child.stdout.on("data", collect);
-    child.stderr.on("data", collect);
+    const readers = [child.stdout, child.stderr].map((stream, index) => {
+      const decoder = new StringDecoder("utf8");
+      let pending = "";
+      const collect = (text) => {
+        pending += text;
+        const lines = pending.split(/[\r\n]/);
+        pending = lines.pop().slice(-8192);
+        for (const value of lines) line(value.slice(-8192), index === 0);
+      };
+      stream.on("data", (data) => collect(decoder.write(data)));
+      return () => {
+        collect(decoder.end());
+        if (pending) line(pending, index === 0);
+        pending = "";
+      };
+    });
     const stop = () => {
       const hard = signal.reason?.hard === true;
       try {
@@ -190,6 +306,7 @@ function command(
     const finish = (error) => {
       if (finished) return;
       finished = true;
+      for (const flush of readers) flush();
       clearTimeout(timer);
       // Keep escalation armed after cancellation: descendants can survive
       // even if their original parent has already exited.
@@ -222,11 +339,17 @@ class SpeechInstaller {
     this.download = options.download || download;
     this.space = options.space || fs.statfs;
     this.onState = options.onState || (() => {});
+    this.now = options.now || Date.now;
     this.revision = 0;
     this.state = { state: "idle", revision: 0 };
   }
   publish(values) {
-    this.state = { ...this.state, ...values, revision: ++this.revision };
+    this.state = {
+      ...this.state,
+      ...values,
+      updatedAt: this.now(),
+      revision: ++this.revision,
+    };
     try {
       this.onState(this.state);
     } catch {}
@@ -253,10 +376,27 @@ class SpeechInstaller {
       controller.signal,
       AbortSignal.timeout(45 * 60000),
     ]);
-    this.state = { state: "running", mode };
+    this.state = { state: "running", mode, startedAt: this.now() };
+    const phases = Object.keys(labels).filter(
+      (phase) => mode === "tts" || phase !== "source",
+    );
+    const emptyTransfer = {
+      bytes: 0,
+      total: 0,
+      file: "",
+      filesDone: 0,
+      activeFiles: 0,
+    };
     const step = (phase) => {
       signal.throwIfAborted();
-      this.publish({ phase, message: labels[phase], bytes: 0, total: 0 });
+      this.publish({
+        phase,
+        phaseIndex: phases.indexOf(phase) + 1,
+        phaseCount: phases.length,
+        message: labels[phase],
+        detail: "",
+        ...emptyTransfer,
+      });
     };
     const owned = path.join(this.root, `${mode}-${VERSION}-${this.arch}`);
     const model = path.join(owned, "model"),
@@ -333,13 +473,63 @@ class SpeechInstaller {
         MODELSCOPE_CACHE: path.join(runtime, "modelscope-cache"),
         HF_HOME: path.join(runtime, "huggingface-cache"),
       });
+      // Limit renderer traffic even when pip or concurrent model files are
+      // noisy. Flush the last receipt and fence callbacks to this operation.
+      const track = async (operation, initial) => {
+        this.publish({ ...emptyTransfer, detail: "", ...initial });
+        let active = true,
+          pending,
+          timer,
+          last = 0;
+        const flush = () => {
+          clearTimeout(timer);
+          timer = null;
+          if (
+            active &&
+            !signal.aborted &&
+            this.controller === controller &&
+            pending
+          ) {
+            this.publish(pending);
+            pending = null;
+            last = this.now();
+          }
+        };
+        const report = (value) => {
+          if (!active || signal.aborted || this.controller !== controller)
+            return;
+          pending = { ...pending, ...value };
+          if (this.now() - last >= 300) flush();
+          else timer ||= setTimeout(flush, 300);
+        };
+        try {
+          return await operation(report);
+        } finally {
+          flush();
+          active = false;
+          clearTimeout(timer);
+        }
+      };
       const run = (exe, args) =>
-        this.run(exe, args, { cwd: owned, env, signal });
+        track((report) =>
+          this.run(exe, args, {
+            cwd: owned,
+            env,
+            signal,
+            onOutput: (detail) => report({ detail: safeDetail(detail) }),
+            onProgress: (value) => report(value),
+          }),
+        );
       const get = (source, file) =>
-        this.download(source, file, {
-          signal,
-          progress: (bytes, total) => this.publish({ bytes, total }),
-        });
+        track(
+          (report) =>
+            this.download(source, file, {
+              signal,
+              progress: (bytes, total) => report({ bytes, total }),
+              onStatus: (detail) => report({ detail }),
+            }),
+          { file: path.basename(file) },
+        );
       step("runtime");
       const [triple, sha256] = UV[this.arch],
         archive = path.join(cache, `uv-${this.arch}.tar.gz`);
@@ -413,6 +603,7 @@ class SpeechInstaller {
         const requirements = (
           await fs.readFile(path.join(repo, "requirements.txt"), "utf8")
         )
+          .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, " ")
           .split(/\r?\n/)
           .filter((line) => !line.trim().startsWith("--"))
           .join("\n");

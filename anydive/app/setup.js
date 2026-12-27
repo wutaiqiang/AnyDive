@@ -746,13 +746,34 @@ function fillExperimentalSpeech() {
       .then(renderSpeechInstall)
       .catch(() => {});
 }
-let speechInstallRevision = 0;
+let speechInstallRevision = 0,
+  speechInstallTimer = null,
+  speechInstallValue = {};
+function updateSpeechInstallClock() {
+  const value = speechInstallValue;
+  const now = value.state === "running" ? Date.now() : value.updatedAt;
+  const seconds = Math.max(0, Math.floor((now - value.startedAt) / 1000));
+  const elapsed = Number.isFinite(seconds)
+    ? `已耗时 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
+    : "";
+  const quiet =
+    value.state === "running" && now - value.updatedAt > 30000
+      ? " · 暂无新输出，等待安装进程；可以取消后重试。"
+      : "";
+  $("experimentalInstallClock").textContent = elapsed + quiet;
+}
 function renderSpeechInstall(value = {}) {
   if (Number.isFinite(value.revision)) {
     if (value.revision < speechInstallRevision) return;
     speechInstallRevision = value.revision;
   } else if (value.state === "idle" && speechInstallRevision) return;
+  speechInstallValue = value;
   const busy = value.state === "running";
+  clearInterval(speechInstallTimer);
+  speechInstallTimer = busy
+    ? setInterval(updateSpeechInstallClock, 1000)
+    : null;
+  updateSpeechInstallClock();
   for (const id of [
     "experimentalAsrInstall",
     "experimentalTtsInstall",
@@ -761,12 +782,41 @@ function renderSpeechInstall(value = {}) {
   ])
     $(id).disabled = busy;
   $("experimentalInstallCancel").disabled = !busy;
-  const transfer = value.bytes
-    ? ` · ${Math.round(value.bytes / 1024 ** 2)} MiB${value.total ? " / " + Math.round(value.total / 1024 ** 2) + " MiB" : ""}`
-    : "";
+  const steps =
+    busy && value.phaseIndex && value.phaseCount
+      ? `${value.mode === "tts" ? "CosyVoice" : "FunASR"} · 第 ${value.phaseIndex}/${value.phaseCount} 步：`
+      : "";
   $("experimentalInstallResult").textContent =
-    (value.message || "首次安装需要联网下载；之后识别和朗读在本机运行。") +
-    transfer;
+    steps +
+    (value.message || "首次安装需要联网下载；之后识别和朗读在本机运行。");
+  $("experimentalInstallProgress").hidden =
+    !value.state || value.state === "idle";
+  const bar = $("experimentalInstallBar");
+  bar.hidden = !busy && value.state !== "ready";
+  const known =
+    Number.isFinite(value.total) &&
+    value.total > 0 &&
+    Number.isFinite(value.bytes);
+  if (value.state === "ready") bar.value = 1;
+  else if (known)
+    bar.value = Math.min(1, Math.max(0, value.bytes / value.total));
+  else bar.removeAttribute("value");
+  const mib = (bytes) => (bytes / 1024 ** 2).toFixed(1) + " MiB";
+  const transfer = known
+    ? `当前文件 ${Math.min(100, Math.floor((value.bytes / value.total) * 100))}% · ${mib(value.bytes)} / ${mib(value.total)}`
+    : value.bytes > 0
+      ? `当前文件已接收 ${mib(value.bytes)}（总大小未知）`
+      : busy
+        ? "处理中（此步骤暂无可用的百分比）"
+        : "";
+  const files =
+    value.phase === "model" && (value.filesDone || value.activeFiles)
+      ? ` · 已下载 ${value.filesDone || 0} 个文件，${value.activeFiles || 0} 个下载中`
+      : "";
+  $("experimentalInstallTransfer").textContent = busy ? transfer + files : "";
+  $("experimentalInstallFile").textContent =
+    busy && value.file ? `当前文件：${value.file}` : "";
+  $("experimentalInstallDetail").textContent = value.detail || "";
 }
 async function installExperimentalSpeech(mode) {
   for (const id of ["experimentalAsrInstall", "experimentalTtsInstall"])
@@ -786,7 +836,11 @@ async function installExperimentalSpeech(mode) {
       renderPilotModels();
     }
   } catch (error) {
-    renderSpeechInstall({ state: "failed", message: message(error) });
+    renderSpeechInstall({
+      ...speechInstallValue,
+      state: "failed",
+      message: message(error),
+    });
   } finally {
     for (const id of ["experimentalAsrInstall", "experimentalTtsInstall"])
       $(id).disabled = false;

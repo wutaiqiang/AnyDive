@@ -2402,3 +2402,24 @@ html.inCall
   > :is(#captions, #translation, #response, #clarify, #speechError, #trace) {
   order: 1;
 }
+
+/* Actual transfer bytes only; Python/dependency/loading work is indeterminate. */
+#experimentalInstallBar {
+  display: block;
+  width: 100%;
+  height: 8px;
+  accent-color: var(--accent, #53b99c);
+}
+#experimentalInstallProgress p {
+  margin: 6px 0;
+  overflow-wrap: anywhere;
+}
+#experimentalInstallDetail,
+#experimentalInstallResult {
+  white-space: pre-line;
+}
+#experimentalInstallDetail {
+  max-height: 7em;
+  overflow-y: auto;
+  opacity: 0.8;
+}

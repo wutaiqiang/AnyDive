@@ -986,6 +986,17 @@
                   </button>
                 </div>
                 <p id="experimentalInstallResult" role="status"></p>
+                <div id="experimentalInstallProgress" hidden>
+                  <progress
+                    id="experimentalInstallBar"
+                    max="1"
+                    aria-label="当前安装步骤进度"
+                  ></progress>
+                  <p id="experimentalInstallTransfer"></p>
+                  <p id="experimentalInstallFile"></p>
+                  <p id="experimentalInstallClock"></p>
+                  <p id="experimentalInstallDetail"></p>
+                </div>
                 <p>
                   CosyVoice 流式暂固定
                   1×；上方语速用于系统音色。正常完成后模型常驻；中途打断会重启推理进程，下一句可能需要重新加载。

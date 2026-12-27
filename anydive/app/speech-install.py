@@ -1,7 +1,69 @@
 """Explicit installer only. Inference never imports or launches this module."""
 import os
+import json
+import threading
+import time
+from contextlib import redirect_stdout
 import sys
 from pathlib import Path
+
+
+def download_model(repository, model):
+    from modelscope import snapshot_download
+    from modelscope.hub.callback import ProgressCallback
+
+    # The hub instantiates one callback per file, potentially on parallel
+    # threads. Show ONE active file's real bytes, never a made-up overall %.
+    output = sys.stdout
+    lock = threading.Lock()
+    active = {}
+    completed = 0
+    last_report = 0.0
+
+    def report(force=False, finished=None):
+        nonlocal last_report
+        now = time.monotonic()
+        if not force and now - last_report < 0.3:
+            return
+        last_report = now
+        current = max(active.values(), key=lambda row: row["total"], default=finished)
+        value = {"filesDone": completed, "activeFiles": len(active),
+                 "file": "", "bytes": 0, "total": 0}
+        if current:
+            value.update(current)
+        print("ANYDIVE_INSTALL_PROGRESS " + json.dumps(value, ensure_ascii=False),
+              file=output, flush=True)
+
+    class InstallProgress(ProgressCallback):
+        def __init__(self, filename, file_size):
+            super().__init__(filename, file_size)
+            with lock:
+                active[id(self)] = {"file": Path(filename).name[:140], "bytes": 0,
+                                    "total": max(0, int(file_size or 0))}
+                report(force=True)
+
+        def update(self, size):
+            with lock:
+                row = active.get(id(self))
+                if row is None:
+                    return
+                row["bytes"] += max(0, int(size))
+                if row["total"]:
+                    row["bytes"] = min(row["bytes"], row["total"])
+                report()
+
+        def end(self):
+            nonlocal completed
+            with lock:
+                row = active.pop(id(self), None)
+                if row is not None:
+                    completed += 1
+                    report(force=True, finished=row)
+
+    # Keep dependency prints off the structured progress pipe.
+    with redirect_stdout(sys.stderr):
+        snapshot_download(repository, revision="master", local_dir=str(model),
+                          progress_callbacks=[InstallProgress])
 
 
 def main():
@@ -13,10 +75,9 @@ def main():
         raise ValueError("Invalid install directory")
     model = root / "model"
     if phase == "download":
-        from modelscope import snapshot_download
         repository = ("iic/speech_paraformer-large_asr_nat-zh-cn-16k-common-vocab8404-online"
                       if mode == "asr" else "FunAudioLLM/Fun-CosyVoice3-0.5B-2512")
-        snapshot_download(repository, revision="master", local_dir=str(model))
+        download_model(repository, model)
         return
     os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", CUDA_VISIBLE_DEVICES="")
     import socket

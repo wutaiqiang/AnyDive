@@ -293,17 +293,99 @@ async function verify() {
     assert.equal(await run(`experimentalSettings().promptText`), "");
     assert.equal(await run(`experimentalSettings().voiceConsent`), false);
     await run(
-      `await handlers.ui('speechInstallProgress',{state:'running',revision:10,message:'下载模型'}); renderSpeechInstall({state:'idle',revision:0}); void 0;`,
+      `await handlers.ui('speechInstallProgress',{
+        state:'running', revision:10, mode:'tts', phase:'model', phaseIndex:6, phaseCount:7,
+        message:'从 ModelScope 下载模型', startedAt:Date.now()-65000, updatedAt:Date.now(),
+        bytes:8*1024**2, total:16*1024**2, file:'模型.pt', filesDone:2, activeFiles:1,
+        detail:'正在下载当前模型文件'
+      }); renderSpeechInstall({state:'idle',revision:0}); void 0;`,
     );
     assert.equal(await run(`$('experimentalInstallCancel').disabled`), false);
     assert.match(
       await run(`$('experimentalInstallResult').textContent`),
-      /下载模型/,
+      /CosyVoice.*第 6\/7 步.*下载模型/,
+    );
+    assert.equal(await run(`$('experimentalInstallBar').value`), 0.5);
+    assert.match(
+      await run(`$('experimentalInstallTransfer').textContent`),
+      /当前文件 50%.*8.0 MiB.*16.0 MiB.*2 个文件/,
+    );
+    assert.equal(
+      await run(`$('experimentalInstallFile').textContent`),
+      "当前文件：模型.pt",
+    );
+    assert.match(
+      await run(`$('experimentalInstallClock').textContent`),
+      /1 分 5 秒/,
+    );
+    assert.equal(await run(`$('experimentalInstallProgress').hidden`), false);
+    await run(
+      `$('experimentalSpeechFields').open=true; $('experimentalInstallResult').scrollIntoView({block:'center'}); await frame(); void 0;`,
+    );
+    if (process.env.ANYDIVE_INK_PREVIEW_DIR) {
+      fs.mkdirSync(process.env.ANYDIVE_INK_PREVIEW_DIR, { recursive: true });
+      const screenshot = await send(
+        "Page.captureScreenshot",
+        { format: "png" },
+        sessionId,
+      );
+      fs.writeFileSync(
+        path.join(
+          process.env.ANYDIVE_INK_PREVIEW_DIR,
+          "speech-install-progress.png",
+        ),
+        Buffer.from(screenshot.data, "base64"),
+      );
+    }
+    await run(`$('settings').hidden=true; $('settings').hidden=false; void 0;`);
+    assert.equal(
+      await run(`$('experimentalInstallBar').value`),
+      0.5,
+      "closing Settings must not reset progress",
     );
     await run(
-      `await handlers.ui('speechInstallProgress',{state:'cancelled',revision:11,message:'已取消'}); void 0;`,
+      `await handlers.ui('speechInstallProgress',{state:'running',revision:11,mode:'tts',phase:'verify',phaseIndex:7,phaseCount:7,message:'本地加载检查',startedAt:Date.now()-65000,updatedAt:Date.now()-35000}); renderSpeechInstall({state:'running',revision:10,message:'stale model download',total:100,bytes:50}); void 0;`,
+    );
+    assert.equal(
+      await run(`$('experimentalInstallBar').hasAttribute('value')`),
+      false,
+    );
+    assert.match(
+      await run(`$('experimentalInstallTransfer').textContent`),
+      /暂无可用的百分比/,
+    );
+    assert.match(
+      await run(`$('experimentalInstallClock').textContent`),
+      /暂无新输出/,
+    );
+    assert.equal(await run(`$('experimentalInstallFile').textContent`), "");
+    await run(
+      `await handlers.ui('speechInstallProgress',{state:'failed',revision:12,message:'codeload.github.com 返回 HTTP 403'}); void 0;`,
     );
     assert.equal(await run(`$('experimentalInstallCancel').disabled`), true);
+    assert.equal(await run(`$('experimentalInstallBar').hidden`), true);
+    assert.equal(await run(`speechInstallTimer`), null);
+    assert.match(
+      await run(`$('experimentalInstallResult').textContent`),
+      /HTTP 403/,
+    );
+    await run(
+      `await handlers.ui('speechInstallProgress',{state:'running',revision:13,message:'retry dependencies',phase:'dependencies'}); void 0;`,
+    );
+    assert.equal(
+      await run(`$('experimentalInstallBar').hasAttribute('value')`),
+      false,
+    );
+    await run(
+      `await handlers.ui('speechInstallProgress',{state:'cancelled',revision:14,message:'已取消'}); void 0;`,
+    );
+    assert.equal(await run(`$('experimentalInstallCancel').disabled`), true);
+    assert.equal(await run(`speechInstallTimer`), null);
+    await run(
+      `await handlers.ui('speechInstallProgress',{state:'ready',revision:15,message:'已安装并完成加载检查'}); void 0;`,
+    );
+    assert.equal(await run(`$('experimentalInstallBar').value`), 1);
+    assert.equal(await run(`$('experimentalInstallBar').hidden`), false);
     await run(
       `anydive.invoke=previousInvoke; $('settings').hidden=true; $('pilotModels').hidden=true; $('provider').value='api'; void 0;`,
     );

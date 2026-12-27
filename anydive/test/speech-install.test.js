@@ -327,3 +327,245 @@ test("installation IPC requires the trusted settings frame and native consent; s
   );
   assert.deepEqual(starts, ["asr"]);
 });
+
+test("progress has honest step counts, live dependency output, model bytes, and ignores late callbacks", async (t) => {
+  const late = [];
+  const f = await fixture(t, {
+    afterRun: async (_, args, options) => {
+      late.push(options);
+      if (args[0] === "pip")
+        options.onOutput("Installing torch\npassword=private");
+      if (args[1] === "download") {
+        options.onProgress({
+          bytes: 50,
+          total: 100,
+          file: "model.pt",
+          filesDone: 2,
+          activeFiles: 1,
+        });
+        options.onProgress({
+          bytes: 100,
+          total: 100,
+          file: "model.pt",
+          filesDone: 3,
+          activeFiles: 0,
+        });
+      }
+    },
+  });
+  await f.installer.start("asr");
+  assert(
+    f.states.every(
+      (row) => row.startedAt > 0 && row.updatedAt >= row.startedAt,
+    ),
+  );
+  assert(
+    f.states.some(
+      (row) =>
+        row.phase === "model" && row.phaseIndex === 5 && row.phaseCount === 6,
+    ),
+  );
+  assert(
+    f.states.some(
+      (row) =>
+        row.phase === "dependencies" && /Installing torch/.test(row.detail),
+    ),
+  );
+  assert(!f.states.some((row) => /private/.test(row.detail)));
+  assert(
+    f.states.some(
+      (row) =>
+        row.phase === "model" && row.bytes === 100 && row.filesDone === 3,
+    ),
+  );
+  assert(
+    f.states.some(
+      (row) => row.phase === "verify" && row.bytes === 0 && row.file === "",
+    ),
+  );
+  const revision = f.installer.state.revision;
+  for (const options of late) {
+    options.onOutput("late stale output");
+    options.onProgress({ bytes: 999, total: 999 });
+  }
+  assert.equal(f.installer.state.revision, revision);
+  await f.installer.start("tts");
+  assert(
+    f.states.some(
+      (row) =>
+        row.mode === "tts" &&
+        row.phase === "verify" &&
+        row.phaseIndex === 7 &&
+        row.phaseCount === 7,
+    ),
+  );
+});
+
+test("noisy dependency output is coalesced, flushed, and stops at cancellation", async (t) => {
+  let late;
+  const f = await fixture(t, {
+    afterRun: async (_, args, options) => {
+      if (args[0] !== "pip") return;
+      late = options.onOutput;
+      for (let i = 0; i < 2000; i++) options.onOutput(`dependency ${i}`);
+      f.installer.cancel();
+      options.onOutput("cancelled-output");
+    },
+  });
+  assert.equal(await f.installer.start("asr"), null);
+  const revision = f.installer.state.revision;
+  late("too late");
+  assert.equal(f.installer.state.revision, revision);
+  assert.equal(f.installer.state.state, "cancelled");
+  assert(f.states.filter((row) => /dependency/.test(row.detail)).length < 5);
+  assert(!f.states.some((row) => row.detail === "cancelled-output"));
+});
+
+test("command progress handles UTF-8 chunk boundaries, concurrent stderr, allowlists and final unterminated lines", async () => {
+  const child = new EventEmitter(),
+    progress = [],
+    output = [];
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  const pending = command("fixture", [], {
+    signal: new AbortController().signal,
+    spawn: () => child,
+    onProgress: (value) => progress.push(value),
+    onOutput: (value) => output.push(value),
+  });
+  const packet = Buffer.from(
+    'ANYDIVE_INSTALL_PROGRESS {"file":"/Users/private/模型.pt","bytes":50,"total":100,"state":"ready","settings":{"evil":true}}\n',
+  );
+  const split = packet.indexOf(Buffer.from("模型")) + 1;
+  child.stdout.write(packet.subarray(0, split));
+  child.stderr.write(
+    "installing dep password=private https://user:pass@host/path\r",
+  );
+  child.stdout.write(packet.subarray(split));
+  child.stdout.write(
+    'ANYDIVE_INSTALL_PROGRESS {"bytes":-1,"total":"999","activeFiles":1}\n',
+  );
+  child.stdout.write("ANYDIVE_INSTALL_PROGRESS broken-json\n");
+  child.stdout.write("load finished");
+  child.emit("close", 0);
+  await pending;
+  assert.deepEqual(progress, [
+    { file: "模型.pt", bytes: 50, total: 100 },
+    { activeFiles: 1 },
+  ]);
+  assert.equal(output.at(-1), "load finished");
+  assert.doesNotMatch(output.join("\n"), /private|user:pass|ANYDIVE/);
+});
+
+test("official source fallback is bounded and preserves checksum and real file progress", async (t) => {
+  const root = await directory(t),
+    file = path.join(root, "archive");
+  const contents = Buffer.from("official payload");
+  const source = {
+    url: "https://codeload.github.com/official/repo/legacy.tar.gz/commit",
+    fallback: "https://api.github.com/repos/official/repo/tarball/commit",
+    sha256: crypto.createHash("sha256").update(contents).digest("hex"),
+  };
+  const calls = [],
+    states = [];
+  const options = {
+    signal: new AbortController().signal,
+    fetch: async (url) => {
+      calls.push(url);
+      return calls.length === 1
+        ? new Response(null, { status: 502 })
+        : new Response(contents, {
+            headers: { "content-length": String(contents.length) },
+          });
+    },
+    progress: (...args) => states.push(args),
+  };
+  await download(source, file, options);
+  assert.deepEqual(calls, [source.url, source.fallback]);
+  assert.deepEqual(states.at(-1), [contents.length, contents.length]);
+  assert.deepEqual(await fs.readFile(file), contents);
+  await download(source, file, options);
+  assert.equal(calls.length, 2, "verified cache needs no download");
+  await fs.rm(file);
+  calls.length = 0;
+  await assert.rejects(
+    download(source, file, {
+      ...options,
+      fetch: async (url) => {
+        calls.push(url);
+        return new Response("corrupt archive");
+      },
+    }),
+    /校验/,
+  );
+  assert.equal(
+    calls.length,
+    1,
+    "checksum failure must not silently try other sources",
+  );
+});
+
+test("HTTP/rate-limit/network failures identify the host without exposing response bodies or credentials", async (t) => {
+  const root = await directory(t);
+  const source = {
+    url: "https://api.github.com/archive",
+    sha256: "0".repeat(64),
+  };
+  await assert.rejects(
+    download(source, path.join(root, "file"), {
+      signal: new AbortController().signal,
+      fetch: async () =>
+        new Response("sensitive body", {
+          status: 403,
+          headers: { "x-ratelimit-remaining": "0", "retry-after": "60" },
+        }),
+    }),
+    (error) => {
+      assert.match(error.message, /api.github.com.*HTTP 403.*限流.*60 秒/);
+      assert.doesNotMatch(error.message, /sensitive body/);
+      return true;
+    },
+  );
+  await assert.rejects(
+    download(source, path.join(root, "file"), {
+      signal: new AbortController().signal,
+      fetch: async () => {
+        throw new TypeError("https://user:secret@host", {
+          cause: { code: "ECONNRESET" },
+        });
+      },
+    }),
+    (error) => {
+      assert.match(error.message, /api.github.com.*ECONNRESET/);
+      assert.doesNotMatch(error.message, /secret/);
+      return true;
+    },
+  );
+});
+
+test("cancellation during source download neither falls back nor retains partial archives", async (t) => {
+  const root = await directory(t),
+    controller = new AbortController();
+  let calls = 0;
+  await assert.rejects(
+    download(
+      {
+        url: "https://codeload.github.com/archive",
+        fallback: "https://api.github.com/archive",
+        sha256: "0".repeat(64),
+      },
+      path.join(root, "archive"),
+      {
+        signal: controller.signal,
+        fetch: async () => {
+          calls++;
+          controller.abort();
+          throw controller.signal.reason;
+        },
+      },
+    ),
+    { name: "AbortError" },
+  );
+  assert.equal(calls, 1);
+  assert.deepEqual(await fs.readdir(root), []);
+});

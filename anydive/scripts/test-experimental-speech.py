@@ -121,12 +121,28 @@ class AutoModel:
         self.assertEqual((self.read()['id']), 2)
 
     def test_explicit_installer_download_then_offline_asr_load(self):
-        (self.root / 'modelscope.py').write_text('''
+        hub = self.root / 'modelscope' / 'hub'
+        hub.mkdir(parents=True)
+        (hub / '__init__.py').write_text('')
+        (hub / 'callback.py').write_text('''
+class ProgressCallback:
+ def __init__(self, filename, file_size):
+  self.filename, self.file_size = filename, file_size
+''')
+        (hub.parent / '__init__.py').write_text('''
 from pathlib import Path
-def snapshot_download(repository, revision, local_dir):
+from concurrent.futures import ThreadPoolExecutor
+def snapshot_download(repository, revision, local_dir, progress_callbacks):
  assert repository == 'iic/speech_paraformer-large_asr_nat-zh-cn-16k-common-vocab8404-online'
  assert revision == 'master'
  Path(local_dir, 'configuration.json').write_text('fixture')
+ def transfer(name):
+  progress = progress_callbacks[0](name, 100)
+  for _ in range(10): progress.update(10)
+  progress.end()
+ with ThreadPoolExecutor(max_workers=2) as pool:
+  list(pool.map(transfer, ['模型.pt', 'config.json']))
+ print('hub output belongs on stderr')
 ''')
         (self.root / 'funasr.py').write_text('''
 import socket
@@ -147,6 +163,14 @@ class AutoModel:
             result = subprocess.run([sys.executable, str(INSTALLER), phase, 'asr', str(self.root)],
                                     env=env, capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr.decode())
+            if phase == 'download':
+                rows = [json.loads(line.removeprefix('ANYDIVE_INSTALL_PROGRESS '))
+                        for line in result.stdout.decode().splitlines()]
+                self.assertEqual(rows[-1]['filesDone'], 2)
+                self.assertEqual(rows[-1]['activeFiles'], 0)
+                self.assertTrue(any(row['bytes'] == 100 for row in rows))
+                self.assertTrue(all(row['bytes'] <= row['total'] for row in rows))
+                self.assertIn('hub output', result.stderr.decode())
         self.assertTrue((self.root / 'model' / 'configuration.json').exists())
 
     def test_installer_tts_load_does_not_need_or_invent_voice_consent(self):
