@@ -83,6 +83,113 @@ class AutoModel:
         row = self.read()
         self.assertEqual((row['id'], row['generation'], row['text']), (2, 1, '好'))
 
+    def qwen_fake(self, blocking=False):
+        self.settings['asr'] = 'qwen3-asr'
+        # The MLX path must not import the old CPU Torch dependency at all.
+        (self.root / 'torch.py').write_text('raise ImportError("Torch must not be used by Qwen MLX")')
+        (self.root / 'mlx_qwen3_asr.py').write_text('''
+import socket, time
+from pathlib import Path
+from types import SimpleNamespace
+class Session:
+ def __init__(self, model):
+  self.root=Path(model).parent
+  self.count=0
+  s=socket.socket()
+  try:
+   s.connect_ex(('127.0.0.1',9))
+   raise AssertionError('Qwen inference was allowed online')
+  except OSError: pass
+  finally: s.close()
+ def init_streaming(self, **kw):
+  assert kw['language'] is None and kw['sample_rate']==16000
+  assert kw['chunk_size_sec']==0.8 and kw['max_context_sec']==15
+  assert kw['reuse_window_prefix'] and kw['max_new_tokens']==512
+  self.count+=1
+  return SimpleNamespace(text='', feeds=0, id=self.count)
+ def feed_audio(self, pcm, state):
+  assert len(pcm)==12800, len(pcm)
+  assert str(pcm.dtype)=='float32'
+  state.feeds+=1
+  state.text='写 anydad' if state.feeds==1 else '写 AnyDive'
+  if state.id==2 and (self.root/'block').exists():
+   (self.root/'decoding').touch()
+   deadline=time.monotonic()+4
+   while not (self.root/'release').exists() and time.monotonic()<deadline: time.sleep(0.01)
+ def finish_streaming(self, state):
+  state.text='写 AnyDive 在右边'
+''')
+        if blocking:
+            (self.root / 'block').touch()
+
+    def feed_qwen_chunk(self, id, generation=0, first=1):
+        pcm = base64.b64encode(bytes(960)).decode()
+        # Consume each credit like the actual Node adapter, no unlimited pipe.
+        for i in range(40):
+            self.send(dict(op='audio', id=id, generation=generation, sequence=first+i, pcm=pcm))
+            self.assertEqual(self.read()['type'], 'accepted')
+
+    def test_qwen_cumulative_revision_final_and_empty_turn_without_torch(self):
+        self.qwen_fake()
+        self.start('asr')
+        self.send(dict(op='begin', id=1, generation=0))
+        self.feed_qwen_chunk(1)
+        self.assertEqual(self.read()['text'], '写 anydad')
+        self.feed_qwen_chunk(1, first=41)
+        self.assertEqual(self.read()['text'], '写 AnyDive', 'revised text must replace, not append')
+        self.send(dict(op='end', id=1, generation=0))
+        self.assertEqual(self.read()['text'], '写 AnyDive 在右边')
+        self.send(dict(op='begin', id=2, generation=0))
+        self.send(dict(op='end', id=2, generation=0))
+        row = self.read()
+        self.assertEqual((row['type'], row['id'], row['text']), ('final', 2, ''))
+
+    def test_qwen_cancel_during_decode_drops_late_text_and_reuses_loaded_model(self):
+        import time
+        self.qwen_fake(blocking=True)
+        self.start('asr')
+        self.send(dict(op='begin', id=1, generation=0))
+        self.feed_qwen_chunk(1)
+        deadline = time.monotonic() + 3
+        while not (self.root / 'decoding').exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue((self.root / 'decoding').exists())
+        self.send(dict(op='cancel', generation=1))
+        self.send(dict(op='begin', id=2, generation=1))
+        self.send(dict(op='end', id=2, generation=1))
+        # Let the reader observe retirement before releasing the blocked model.
+        time.sleep(0.05)
+        (self.root / 'release').touch()
+        row = self.read()
+        self.assertEqual((row['type'], row['id'], row['generation'], row['text']), ('final', 2, 1, ''))
+        self.assertFalse(select.select([self.child.stdout], [], [], 0.05)[0])
+
+    def test_qwen_installer_checks_pinned_data_and_streaming_offline(self):
+        import hashlib
+        self.qwen_fake()
+        # Run the real helper with tiny injected fixture hashes, not checkpoints.
+        run = """
+import importlib.util, pathlib, sys
+spec=importlib.util.spec_from_file_location('installer',sys.argv[1]); module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+root=pathlib.Path(sys.argv[2])
+module.QWEN_FILES={'config.json': sys.argv[3]}
+sys.argv=[sys.argv[1], 'verify', 'qwen3-asr', str(root)]
+module.main()
+"""
+        config = self.root / 'model' / 'config.json'
+        config.write_bytes(b'fixture')
+        digest = hashlib.sha256(b'fixture').hexdigest()
+        env = {**os.environ, 'PYTHONPATH': str(self.root)}
+        result = subprocess.run([sys.executable, '-c', run, str(INSTALLER), str(self.root), digest],
+                                env=env, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        config.write_bytes(b'corrupt')
+        result = subprocess.run([sys.executable, '-c', run, str(INSTALLER), str(self.root), digest],
+                                env=env, capture_output=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('checksum failed', result.stderr.decode())
+        self.assertFalse(config.exists(), 'bad cache can be downloaded again on explicit retry')
+
     def test_tts_four_credits_cancel_and_next_reply(self):
         cli = self.root / 'cosyvoice' / 'cli'
         cli.mkdir(parents=True)

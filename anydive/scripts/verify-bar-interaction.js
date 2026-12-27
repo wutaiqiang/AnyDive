@@ -235,7 +235,7 @@ async function verify() {
         if(name==='previewVoice')return;
         if(name==='experimentalSpeechInstall') {
           if(value.action==='status')return {state:'idle',revision:0};
-          if(value.action==='install')return value.mode==='asr' ? {asrPython:'/managed/python',asrModel:'/managed/asr'} : {ttsPython:'/managed/tts-python',ttsModel:'/managed/tts',cosyRepo:'/managed/repo'};
+          if(value.action==='install')return value.mode==='asr' ? {asrPython:'/managed/python',asrModel:'/managed/asr'} : value.mode==='qwen3-asr' ? {asrPython:'/managed/qwen/python',asrModel:'/managed/qwen/model'} : {ttsPython:'/managed/tts-python',ttsModel:'/managed/tts',cosyRepo:'/managed/repo'};
           return;
         }
         if(name==='experimentalSpeechReference')return '/chosen/reference.wav';
@@ -296,6 +296,29 @@ async function verify() {
     await run(`await $('experimentalAsrInstall').onclick(); void 0;`);
     assert.equal(await run(`experimentalSettings().asrModel`), "/managed/asr");
     assert.equal(await run(`experimentalSettings().asr`), "funasr");
+    await run(`await $('experimentalQwenAsrInstall').onclick(); void 0;`);
+    assert.equal(await run(`experimentalSettings().asr`), "qwen3-asr");
+    assert.equal(
+      await run(`experimentalSettings().asrModel`),
+      "/managed/qwen/model",
+    );
+    assert.equal(
+      await run(`experimentalSettings().asrPython`),
+      "/managed/qwen/python",
+    );
+    assert.equal(
+      await run(`experimentalSettings().ttsModel`),
+      "",
+      "Qwen installation never changes TTS paths",
+    );
+    assert.match(await run(`$('voiceURL').textContent`), /Qwen3-ASR.*窗口增量/);
+    assert.equal(
+      await run(
+        `speechRequests.filter(r=>r[0]==='experimentalSpeechInstall' && r[1]?.action==='install').at(-1)[1].mode`,
+      ),
+      "qwen3-asr",
+    );
+
     await run(`await $('experimentalTtsInstall').onclick(); void 0;`);
     assert.equal(await run(`experimentalSettings().ttsModel`), "/managed/tts");
     assert.equal(await run(`experimentalSettings().tts`), "system");

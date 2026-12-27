@@ -5,6 +5,7 @@ const { PassThrough, Writable } = require("node:stream");
 const {
   Worker,
   FunASRSpeech,
+  LocalASRSpeech,
   CosyVoice,
   preferences,
   validate,
@@ -238,4 +239,39 @@ test("CosyVoice flows through Narrator sentence streaming without concurrent syn
   assert.equal(heard.length, 2);
   assert.equal(f.children.length, 1, "normal completion reuses the warm model");
   assert.equal(tts.worker.closed, false);
+});
+
+test("Qwen local ASR replaces revised partials, keeps the process warm and fences old turns", async (t) => {
+  const f = fixture();
+  const speech = new LocalASRSpeech({ asr: "qwen3-asr" }, f.options);
+  t.after(() => speech.close());
+  assert.equal(f.packets[0].settings.asr, "qwen3-asr");
+  f.emit({ type: "ready", sampleRate: 16000 });
+  assert.deepEqual(await speech.ready, {
+    onDevice: true,
+    locale: "auto",
+    source: "qwen3-asr",
+  });
+  const rows = [];
+  speech.onEvent = (row) => rows.push(row);
+  speech.begin(1);
+  for (const text of ["写 anydad", "写 AnyDive", "写 AnyDive 在右边"])
+    f.emit({ type: "partial", id: 1, generation: 0, text });
+  speech.cancel();
+  speech.begin(2);
+  f.emit({ type: "final", id: 1, generation: 0, text: "不能执行的旧指令" });
+  f.emit({ type: "final", id: 2, generation: 1, text: "你好 hello" });
+  assert.deepEqual(
+    rows.map((row) => row.text),
+    ["写 anydad", "写 AnyDive", "写 AnyDive 在右边", "你好 hello"],
+  );
+  assert.equal(
+    f.children.length,
+    1,
+    "retiring a turn does not cold-restart the model",
+  );
+  assert.throws(
+    () => new LocalASRSpeech({ asr: "apple" }, f.options),
+    /Choose existing local/,
+  );
 });

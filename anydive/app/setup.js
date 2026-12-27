@@ -544,7 +544,8 @@ $("checkPilotVoice").onclick = async () => {
   $("checkPilotVoice").disabled = true;
   try {
     const host =
-      prefs.platform === "darwin" && experimentalSettings().asr === "funasr"
+      prefs.platform === "darwin" &&
+      ["funasr", "qwen3-asr"].includes(experimentalSettings().asr)
         ? await anydive.invoke("experimentalSpeechProbe", {
             mode: "asr",
             settings: experimentalSettings(),
@@ -776,6 +777,7 @@ function renderSpeechInstall(value = {}) {
   updateSpeechInstallClock();
   for (const id of [
     "experimentalAsrInstall",
+    "experimentalQwenAsrInstall",
     "experimentalTtsInstall",
     "experimentalAsrCheck",
     "experimentalTtsCheck",
@@ -784,7 +786,7 @@ function renderSpeechInstall(value = {}) {
   $("experimentalInstallCancel").disabled = !busy;
   const steps =
     busy && value.phaseIndex && value.phaseCount
-      ? `${value.mode === "tts" ? "CosyVoice" : "FunASR"} · 第 ${value.phaseIndex}/${value.phaseCount} 步：`
+      ? `${value.mode === "tts" ? "CosyVoice" : value.mode === "qwen3-asr" ? "Qwen3-ASR" : "FunASR"} · 第 ${value.phaseIndex}/${value.phaseCount} 步：`
       : "";
   $("experimentalInstallResult").textContent =
     steps +
@@ -819,7 +821,11 @@ function renderSpeechInstall(value = {}) {
   $("experimentalInstallDetail").textContent = value.detail || "";
 }
 async function installExperimentalSpeech(mode) {
-  for (const id of ["experimentalAsrInstall", "experimentalTtsInstall"])
+  for (const id of [
+    "experimentalAsrInstall",
+    "experimentalQwenAsrInstall",
+    "experimentalTtsInstall",
+  ])
     $(id).disabled = true;
   try {
     const installed = await anydive.invoke("experimentalSpeechInstall", {
@@ -831,8 +837,9 @@ async function installExperimentalSpeech(mode) {
     // enable the microphone, or silently switch an existing TTS engine.
     for (const [key, value] of Object.entries(installed))
       if (experimentalFields[key]) $(experimentalFields[key]).value = value;
-    if (mode === "asr") {
-      $("experimentalAsr").value = "funasr";
+    if (mode !== "tts") {
+      $("experimentalAsr").value =
+        mode === "qwen3-asr" ? "qwen3-asr" : "funasr";
       renderPilotModels();
     }
   } catch (error) {
@@ -842,11 +849,17 @@ async function installExperimentalSpeech(mode) {
       message: message(error),
     });
   } finally {
-    for (const id of ["experimentalAsrInstall", "experimentalTtsInstall"])
+    for (const id of [
+      "experimentalAsrInstall",
+      "experimentalQwenAsrInstall",
+      "experimentalTtsInstall",
+    ])
       $(id).disabled = false;
   }
 }
 $("experimentalAsrInstall").onclick = () => installExperimentalSpeech("asr");
+$("experimentalQwenAsrInstall").onclick = () =>
+  installExperimentalSpeech("qwen3-asr");
 $("experimentalTtsInstall").onclick = () => installExperimentalSpeech("tts");
 $("experimentalInstallCancel").onclick = () =>
   void anydive
@@ -1059,10 +1072,17 @@ function renderPilotModels() {
       : customSpeech()
         ? "WebSocket · Realtime"
         : "api.openai.com";
-  if (prefs.platform === "darwin" && experimentalSettings().asr === "funasr") {
-    $("voiceURL").textContent = "FunASR · 本地流式 · 无语音 Key";
-    $("appleSpeechHint").textContent =
-      "已选择实验 FunASR 输入。语言由本地中英流式模型处理；下方实验区可检查安装。Apple 在线开关不影响 FunASR。";
+  if (
+    prefs.platform === "darwin" &&
+    ["funasr", "qwen3-asr"].includes(experimentalSettings().asr)
+  ) {
+    const qwen = experimentalSettings().asr === "qwen3-asr";
+    $("voiceURL").textContent = qwen
+      ? "Qwen3-ASR 0.6B · 本地窗口增量识别 · 无语音 Key"
+      : "FunASR · 本地流式 · 无语音 Key";
+    $("appleSpeechHint").textContent = qwen
+      ? "已选择实验 Qwen3-ASR。社区 MLX 运行时，Apple 芯片 / macOS 14+；中英混说由模型判断。不是原生音频全双工；速度和准确率需实测。Apple 在线开关不影响它。"
+      : "已选择实验 FunASR 输入。语言由本地中英流式模型处理；下方实验区可检查安装。Apple 在线开关不影响 FunASR。";
   }
   $("visionInfo").textContent = local
     ? zh

@@ -27,6 +27,7 @@ async function fixture(t, options = {}) {
   const installer = new SpeechInstaller(root, {
     platform: "darwin",
     arch: "arm64",
+    release: "23.0.0",
     space: async () => ({ bavail: 20 * 1024 ** 3, bsize: 1 }),
     onState: (s) => states.push({ ...s }),
     download: async (...args) => {
@@ -56,11 +57,23 @@ async function fixture(t, options = {}) {
           path.join(
             settings.cwd,
             "model",
-            args[2] === "asr" ? "configuration.json" : "cosyvoice3.yaml",
+            args[2] === "asr"
+              ? "configuration.json"
+              : args[2] === "qwen3-asr"
+                ? "config.json"
+                : "cosyvoice3.yaml",
           ),
           "fixture",
         );
       }
+      if (args[1] === "download" && args[2] === "qwen3-asr")
+        for (const name of [
+          "model.safetensors",
+          "vocab.json",
+          "merges.txt",
+          "tokenizer_config.json",
+        ])
+          await fs.writeFile(path.join(settings.cwd, "model", name), "fixture");
       if (options.afterRun) await options.afterRun(exe, args, settings);
     },
     ...options.overrides,
@@ -320,12 +333,30 @@ test("installation IPC requires the trusted settings frame and native consent; s
   assert.deepEqual(starts, ["asr"]);
   assert.equal(prompts[0].defaultId, 0);
   assert.match(prompts[0].detail, /GitHub、PyPI、ModelScope/);
+  response = 0;
+  await handler({ trusted: true }, { action: "install", mode: "qwen3-asr" });
+  assert.deepEqual(
+    starts,
+    ["asr"],
+    "declining Qwen cannot download or change settings",
+  );
+  assert.match(prompts.at(-1).detail, /社区 mlx-qwen3-asr.*macOS 14/);
+  assert.match(prompts.at(-1).detail, /8 GiB/);
+  response = 1;
+  await handler({ trusted: true }, { action: "install", mode: "qwen3-asr" });
+  assert.deepEqual(starts, ["asr", "qwen3-asr"]);
+  ctx.process.arch = "x64";
+  await assert.rejects(
+    handler({ trusted: true }, { action: "install", mode: "qwen3-asr" }),
+    /Apple 芯片/,
+  );
+  ctx.process.arch = "arm64";
   ctx.callMode = true;
   await assert.rejects(
     handler({ trusted: true }, { action: "install", mode: "tts" }),
     /先停止/,
   );
-  assert.deepEqual(starts, ["asr"]);
+  assert.deepEqual(starts, ["asr", "qwen3-asr"]);
 });
 
 test("progress has honest step counts, live dependency output, model bytes, and ignores late callbacks", async (t) => {
@@ -568,4 +599,80 @@ test("cancellation during source download neither falls back nor retains partial
   );
   assert.equal(calls, 1);
   assert.deepEqual(await fs.readdir(root), []);
+});
+
+test("Qwen installs independently with a pinned community runtime, no Torch and an offline streaming verifier", async (t) => {
+  const f = await fixture(t);
+  const funasr = await f.installer.start("asr");
+  const qwen = await f.installer.start("qwen3-asr");
+  assert.notEqual(funasr.asrModel, qwen.asrModel);
+  assert.equal(qwen.asr, undefined, "installation does not commit preferences");
+  assert(qwen.asrPython.includes("qwen3-asr-"));
+  const pip = f.calls.find((c) => c.args.includes("mlx==0.30.6"));
+  assert(pip);
+  assert(
+    pip.args.some((a) => a.endsWith("mlx_qwen3_asr-0.4.4-py3-none-any.whl")),
+  );
+  assert(!pip.args.some((a) => /torch|vllm|pyannote/.test(a)));
+  const wheel = f.downloads.find(([source]) =>
+    source.url.includes("pythonhosted.org"),
+  );
+  assert.equal(
+    wheel[0].sha256,
+    "37e7db641c93e7eff9880af856d7492800e5559006671b5fa837184166d35630",
+  );
+  assert.deepEqual(f.calls.at(-1).args.slice(1, 3), ["verify", "qwen3-asr"]);
+  assert.equal(f.installer.state.mode, "qwen3-asr");
+  const calls = f.calls.length;
+  assert.deepEqual(await f.installer.start("qwen3-asr"), qwen);
+  assert.equal(f.calls.length, calls);
+  assert.deepEqual(await f.installer.start("asr"), funasr);
+  await fs.unlink(path.join(qwen.asrModel, "model.safetensors"));
+  await f.installer.start("qwen3-asr");
+  assert(
+    f.calls.length > calls,
+    "missing weights cannot reuse a ready receipt",
+  );
+});
+
+test("Qwen refuses Intel/Rosetta, old macOS and non-Mac before installing anything", async (t) => {
+  for (const overrides of [
+    { arch: "x64" },
+    { release: "22.6.0" },
+    { platform: "linux" },
+  ]) {
+    const f = await fixture(t, { overrides });
+    await assert.rejects(f.installer.start("qwen3-asr"), /Apple|macOS/);
+    assert.equal(f.downloads.length, 0);
+    assert.equal(f.calls.length, 0);
+  }
+});
+
+test("failed Qwen verification preserves the working FunASR installation and cancellation never writes ready", async (t) => {
+  let fail = false;
+  const f = await fixture(t, {
+    afterRun: async (_, args) => {
+      if (fail && args[1] === "verify" && args[2] === "qwen3-asr")
+        throw Error("Metal streaming load failed");
+    },
+  });
+  const old = await f.installer.start("asr");
+  fail = true;
+  await assert.rejects(f.installer.start("qwen3-asr"), /Metal streaming/);
+  await assert.rejects(
+    fs.access(path.join(f.root, `qwen3-asr-${VERSION}-arm64`, "ready.json")),
+  );
+  assert.deepEqual(await f.installer.start("asr"), old);
+  fail = false;
+  const run = f.installer.run;
+  f.installer.run = async (...args) => {
+    await run(...args);
+    if (args[1][1] === "verify" && args[1][2] === "qwen3-asr")
+      f.installer.cancel();
+  };
+  assert.equal(await f.installer.start("qwen3-asr"), null);
+  await assert.rejects(
+    fs.access(path.join(f.root, `qwen3-asr-${VERSION}-arm64`, "ready.json")),
+  );
+  assert.deepEqual(await f.installer.start("asr"), old);
 });

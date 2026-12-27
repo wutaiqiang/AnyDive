@@ -63,9 +63,9 @@ function fixture(options = {}) {
       if (name === "./experimental-speech")
         return {
           preferences: require("../app/experimental-speech").preferences,
-          FunASRSpeech: class {
-            constructor() {
-              return recognizer("funasr");
+          LocalASRSpeech: class {
+            constructor(settings) {
+              return recognizer(settings.asr);
             }
           },
         };
@@ -272,6 +272,21 @@ test("explicit FunASR choice reaches independent system audio without adopting m
   f.ctx.ensureSystemAudio();
   await tick();
   assert.equal(f.speech[0].kind, "funasr");
+  assert.equal(f.ctx.audioCaptions.active, true);
+  f.speech[0].onEvent({
+    type: "partial",
+    id: 999,
+    text: "not an owner command",
+  });
+  assert(!f.events.some((e) => e.event === "voice-admission"));
+});
+
+test("explicit Qwen3-ASR choice reaches independent system audio without adopting microphone authority", async (t) => {
+  const f = fixture({ config: { experimentalSpeech: { asr: "qwen3-asr" } } });
+  t.after(() => f.ctx.stopSystemAudio());
+  f.ctx.ensureSystemAudio();
+  await tick();
+  assert.equal(f.speech[0].kind, "qwen3-asr");
   assert.equal(f.ctx.audioCaptions.active, true);
   f.speech[0].onEvent({
     type: "partial",

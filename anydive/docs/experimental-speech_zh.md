@@ -1,9 +1,10 @@
-# 可选实验语音：FunASR 输入 / CosyVoice 输出
+# 可选实验语音：Qwen3-ASR / FunASR 输入，系统 / CosyVoice 输出
 
 更新：2026-12-27。**默认仍为 Apple Speech + 系统音色**。按本轮试用要求新增独立的 `experimentalSpeech` 配置；不会复活旧 `localSpeech` / Kokoro / Melo 设置。
 
 ## 已接入与尚未验收
 
+- **Qwen3-ASR 0.6B** 新增 opt-in 本地路径：官方权重 + 社区 `mlx-qwen3-asr`，仅 Apple Silicon / macOS 14+。持续输入 PCM、每 0.8 秒窗口增量解码，15 秒有界窗口、文本尾部允许修订；结束会立即处理剩余音频，不凑齐下个窗口。不是官方 vLLM 服务或模型原生全双工，也不是端到端 0.8 秒延迟保证。
 - FunASR 使用本地 **Paraformer-zh-streaming**，CPU、600 ms 分块；不要填离线 Paraformer / SenseVoice checkpoint。首次启动验证并预热流式模型。
 - CosyVoice 使用本地仓库和 **Fun-CosyVoice3-0.5B-2512**，CPU、授权参考音色。文本由现有 Harness 按句段送入，引擎返回分块 PCM；不是整篇回复结束后才播，也**不声称这版已接模型原生的跨句文本生成器**。
 - CosyVoice 流式固定自然语速 **1×**；保留的语速设置仍供系统音色使用，不将上游不支持的流式变速当作已经生效。
@@ -16,17 +17,29 @@
 
 设置 → 连接 → 语言与朗读 → **实验本地语音**：
 
-1. 停止当前实时语音 / 通话，点 **一键安装 FunASR** 或 **一键安装 CosyVoice**。
+1. 停止当前实时语音 / 通话，点 **一键安装 Qwen3-ASR 0.6B**、**一键安装 FunASR** 或 **一键安装 CosyVoice**。
 2. 确认下载。程序在 AnyDive 私有数据目录自动准备独立 Python、依赖与权重，随后加载检查、填写路径。无需先装 Python、Git 或 Homebrew；不修改系统 Python / PATH，不请求管理员权限。
-3. FunASR 安装成功后已选中输入引擎，点设置的保存再试用；安装动作本身不会打开麦克风。
+3. Qwen3-ASR / FunASR 安装成功后在设置表单选中该输入引擎，点保存再试用；安装动作本身不会打开麦克风，也不会自动保存新设置。两个引擎安装在独立目录，不覆盖彼此；再次点对应安装按钮会复用完成的安装并恢复对应路径。切回 Apple 只需选择系统输入引擎并保存。
 4. CosyVoice 安装后，点 **选择参考音色 WAV…**，选自己或获授权的录音，填写录音逐字稿并确认使用权，再试听、选择 CosyVoice 并保存。不会自动使用陌生人的音色，也不会替换现有系统朗读；换参考录音会清掉旧逐字稿与授权勾选。
 
 安装界面显示当前步骤和下载字节数，支持取消与重试；已完整安装的环境复用，取消保留缓存。只有本地模型加载检查通过才写入完成记录，失败不更改原语音设置。取消/退出会终止安装进程组，不能留下后台安装任务。
 
-- FunASR 支持 macOS arm64 / x64 的实验安装；CosyVoice 一键入口暂限 **Apple 芯片原生 arm64 构建**。Intel / Rosetta 构建请保留系统朗读。
+- FunASR 支持 macOS arm64 / x64 的实验安装；Qwen3-ASR / CosyVoice 一键入口暂限 **Apple 芯片原生 arm64 构建**。Intel / Rosetta 构建不支持此 MLX 路线，请保留 Apple 输入 / 系统朗读。
 - 首次需要联网并下载较多文件；安装前分别检查至少 **8 GiB / 16 GiB** 空闲空间（预留缓存与展开空间，不是声称下载恰好这么大）。网络不通、某些依赖缺少编译工具时会报明具体步骤；不自动安装 Xcode，不隐藏失败。
-- 固定 uv 0.14.0 和 Python 3.11.18，uv 与两份源码包使用固定 SHA256 校验；CosyVoice / Matcha 使用固定 commit。Python 依赖从 PyPI，权重从对应 ModelScope 官方模型仓库下载；模型仓库 `master` 权重不是本地固定 hash 锁定，不声称供应链全部冻结。
+- 固定 uv 0.14.0 和 Python 3.11.18，uv 与两份源码包使用固定 SHA256 校验；CosyVoice / Matcha 使用固定 commit。Python 依赖从 PyPI，权重从对应 ModelScope 官方模型仓库下载；FunASR / CosyVoice 的模型仓库 `master` 权重不是本地固定 hash 锁定，不声称供应链全部冻结。Qwen3-ASR 使用下述固定权重版本和文件校验。
 - 这是实验安装通路。**安装流程主要由安装器模拟、真实 Python 辅助进程与 Chromium UI 测试覆盖；官方源码下载与 SHA256 已在本环境实测，尚未在 Mac 上完成真实依赖下载/模型安装。** 不把自动填路径当作真实模型速度/准确率验收。
+
+### Qwen3-ASR 本地试用边界
+
+- 路线：Qwen 官方 `Qwen/Qwen3-ASR-0.6B` 权重 → 社区 `mlx-qwen3-asr==0.4.4` → MLX / Metal → 现有 NativeDictation → 声纹准入 / Harness。不是新增云服务，安装后推理不需要 API Key。
+- 固定 ModelScope revision `3b885f72b1733a6a50dc17a597fb4135c3d656a0`，下载白名单中的 JSON、词表与 safetensors；逐文件 SHA256 验证，不执行模型仓库代码。运行时 wheel 也固定 SHA256；MLX 固定 `0.30.6`（有 macOS 14 的 arm64 wheel）。依赖树并非全部哈希锁定，不宣称供应链完全冻结。
+- 官方 safetensors 大约 **1.75 GiB**（不是 4-bit 权重）；安装前预留 **8 GiB 磁盘空间**。这不是运行内存保证；内存占用、麦克风 + 系统音双路的 Metal 争用和视频并行负载要在目标 Mac 测试。
+- 不安装 Torch / vLLM / pyannote 或额外麦克风服务。现有应用继续负责采音，输入保持 24 kHz PCM，再转换为模型要求的 16 kHz；每路单独模型进程、每句话重新建 streaming state，模型本身预热复用。
+- 窗口输出是**可修订的累计文本**，不能像 FunASR 片段一样重复拼接。worker 的输入有信用窗口/有界队列；取消时先退休 generation，正在计算的旧结果不能授权下一轮。既有 partial 只预理解、final 通过准入再执行的边界不变。
+- 自动语言识别允许中英混说；**不等于自动分离混音、识别主人身份或声纹更宽松**。访客聊天/主人操作授权依旧由 Harness 决定，不能因为模型识别到了文字就让访客控制电脑。
+- 一键安装会检查本地加载和同一增量 API，失败/取消不动原来的设置；只打开设置不下载、不启动模型。缺失依赖或模型时明确报错，不偷偷使用云端或退到其他引擎。
+- **本轮没有 Mac 真机完成下载、加载和实录对照**。Linux 下实际跑过 JSONL 子进程、PCM 重采样、修订/取消等协议测试，模型计算由 fixture 替代；这些不能证明准确率或跟嘴程度。优先用同一批“AnyDive / AnyDad”、中英混说、自然停顿、耳机/外放和桌面↔视频切换做对照。
+- TTS 不因选择 Qwen3-ASR 而改变；建议先保留你已选的系统音色。设置仅列实际能被第三方接口调用的音色，不承诺系统 Speak & Read 中所有 Siri 声音都可用。
 
 ### 安装进度与下载失败
 
@@ -101,7 +114,7 @@ PY
 
 ## 真机对照清单
 
-用同一设备/声纹/音量分别试：Apple、FunASR；系统 TTS、CosyVoice。
+用同一设备/声纹/音量分别试：Apple、Qwen3-ASR、FunASR；系统 TTS、CosyVoice。
 
 1. 中英混说、短句暂停、自然停顿后的完整指令；partial 只能预理解，不能抢先执行。
 2. 30 分钟桌面/通话切换；同时开系统音，检查两路 cache 不串、旧 generation 不回流。
@@ -113,3 +126,8 @@ PY
 - https://github.com/modelscope/FunASR/blob/main/README_zh.md
 - https://github.com/FunAudioLLM/CosyVoice
 - https://github.com/FunAudioLLM/CosyVoice/blob/main/example.py
+
+Qwen 参考：
+- https://github.com/QwenLM/Qwen3-ASR
+- https://github.com/moona3k/mlx-qwen3-asr
+- https://modelscope.cn/models/Qwen/Qwen3-ASR-0.6B

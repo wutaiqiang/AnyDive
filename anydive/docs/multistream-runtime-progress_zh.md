@@ -581,3 +581,15 @@ node scripts/diagnostics-latency.js /本地私有目录/diagnostics.jsonl
 - 当前代码 Node **2377 项，2375 通过、2 跳过、0 失败**；包括实际 main-process 的定位上下文、恢复/取消、来宾准入、截图租约与连续绘画回执。
 - 当前工作区的 Chromium 完整交互脚本通过：镜像与框同步、独立视频小窗、语音设置、图标恢复、绘画 ACK/取消、DOM 隐私过滤。不是旧 checkout 的运行结果。
 - 修改 JavaScript 的 Prettier 与 `git diff --check` 通过。未编译 Mac；真实噪声识别、混合中英文、新引擎推理速度和残留 UI 闪动仍须真机验收。
+
+## 2026-12-27：Qwen3-ASR 本地试用入口
+
+本轮只扩展“耳”的本地识别引擎，不声称此前记忆、镜像方向、真机音频故障已全部解决。
+
+- 新增 **Qwen3-ASR 0.6B 一键安装**（Apple Silicon / macOS 14+），固定官方权重 revision / 文件校验与社区 MLX runtime wheel；独立 Python 和目录、不覆写 FunASR、不新增云 Key、不自动切换 TTS。
+- 安装/进度/取消/失败保持原设置；完成加载及增量接口检查后才写 ready。只有用户保存才切换输入引擎。Intel/Rosetta/旧系统提前拒绝。
+- ASR 持续接收 PCM，窗口增量解码和有界上下文；修订的累计文本替换而非拼接。麦克风/系统音独立缓存、generation 退休、partial/final 权限边界、任务上下文仍走现有总线。
+- 已新增协议和安装回归，覆盖中英文字修订、模型计算中的取消、无音频空轮、引擎身份缓存隔离、固定下载校验、失败不覆盖原安装与 UI 显式确认。
+- **未完成 Mac 真机安装/推理或准确率、延迟 p50/p95 验收**；0.8 秒是分块参数，不是首字延迟承诺，也不是原生音频全双工。使用说明见 `experimental-speech_zh.md`。
+
+本轮验证：Node **2382 项，2380 通过、2 跳过、0 失败**；实际 Python 管道 / 重采样 / 假模型协议 **7 项通过**；当前 checkout 的完整 Chromium 交互测试通过，包含 Qwen 安装入口、路径回填、不自动保存 / 开麦、不更改 TTS。Prettier、Python 编译检查和 `git diff --check` 通过。没有执行 Mac 编译或在此 Linux 环境下载大模型权重。

@@ -1,4 +1,4 @@
-"""Opt-in, CPU-only local speech worker. JSONL over inherited pipes; no network.
+"""Opt-in local speech worker (CPU / Apple Metal). JSONL over inherited pipes; no network.
 
 Model installation is a separate, explicit user operation. This worker never
 writes recordings/transcripts or speaker embeddings to disk.
@@ -57,12 +57,17 @@ def run(mode):
         return
     try:
         import numpy as np
-        import torch
-        torch.set_num_threads(2)
-        if mode == "asr":
+        qwen = mode == "asr" and settings.get("asr") == "qwen3-asr"
+        if qwen:
+            from scipy.signal import resample_poly
+            from mlx_qwen3_asr import Session
+        else:
+            import torch
+            torch.set_num_threads(2)
+        if mode == "asr" and not qwen:
             from scipy.signal import resample_poly
             from funasr import AutoModel
-        else:
+        elif mode == "tts":
             repo = settings["cosyRepo"]
             if not os.path.isabs(repo) or not os.path.isdir(repo):
                 raise ValueError()
@@ -73,7 +78,20 @@ def run(mode):
         emit({"type": "error", "code": "dependency"})
         return
     try:
-        if mode == "asr":
+        if qwen:
+            # All Metal/model work stays on this thread; the reader only
+            # handles bounded PCM/retirement signals, never touches MLX.
+            model = Session(model=model_dir)
+            def new_stream():
+                return model.init_streaming(language=None, sample_rate=16000,
+                                            chunk_size_sec=0.8, max_context_sec=15.0,
+                                            max_new_tokens=512, reuse_window_prefix=True)
+            warm = new_stream()
+            model.feed_audio(np.zeros(12800, dtype=np.float32), warm)
+            model.finish_streaming(warm)
+            del warm
+            sample_rate = 16000
+        elif mode == "asr":
             model = AutoModel(model=model_dir, device="cpu", ncpu=2,
                               disable_update=True, disable_pbar=True,
                               local_files_only=True, trust_remote_code=False)
@@ -141,21 +159,37 @@ def run(mode):
         return not state["closed"] and state["active"] == key
 
     cache, buffered, transcript = {}, bytearray(), ""
+    streaming = None
+    fed_samples = 0
 
     def recognize(data, final, key):
-        nonlocal transcript
+        nonlocal transcript, fed_samples
         pcm = np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768.0
         # NativeDictation supplies 24 kHz PCM; the model requires 16 kHz.
         audio = resample_poly(pcm, 2, 3) if len(pcm) else np.zeros(320, np.float32)
-        result = model.generate(input=audio, cache=cache, is_final=final,
-                                chunk_size=[0, 10, 5], encoder_chunk_look_back=4,
-                                decoder_chunk_look_back=1)
+        if qwen:
+            if streaming is None:
+                raise ValueError("ASR utterance has not begun")
+            if len(pcm):
+                model.feed_audio(audio, streaming)
+                fed_samples += len(audio)
+            if not current(key):
+                return
+            if final and fed_samples:
+                model.finish_streaming(streaming)
+            # Qwen returns a revisable cumulative transcript, NOT a fragment.
+            # Replacing it is essential for corrections and prefix rollback.
+            fragment = streaming.text if fed_samples else ""
+        else:
+            result = model.generate(input=audio, cache=cache, is_final=final,
+                                    chunk_size=[0, 10, 5], encoder_chunk_look_back=4,
+                                    decoder_chunk_look_back=1)
+            fragment = result[0].get("text", "") if result else ""
         if not current(key):
             return
-        fragment = result[0].get("text", "") if result else ""
         if not isinstance(fragment, str):
             raise ValueError()
-        transcript = (transcript + fragment)[:8000]
+        transcript = (fragment if qwen else transcript + fragment)[:8000]
         emit({"type": "final" if final else "partial", "id": key[0],
               "generation": key[1], "text": transcript})
 
@@ -171,19 +205,23 @@ def run(mode):
             if mode == "asr":
                 if item["op"] == "begin":
                     cache, buffered, transcript = {}, bytearray(), ""
+                    streaming = new_stream() if qwen else None
+                    fed_samples = 0
                 elif item["op"] == "audio":
                     data = base64.b64decode(item["pcm"], validate=True)
                     if len(data) != 960:
                         raise ValueError()
                     buffered.extend(data)
                     emit({"type": "accepted", "id": key[0], "generation": key[1], "sequence": item["sequence"]})
-                    while len(buffered) >= 28800 and current(key):
-                        data = bytes(buffered[:28800])
-                        del buffered[:28800]
+                    chunk_bytes = 38400 if qwen else 28800
+                    while len(buffered) >= chunk_bytes and current(key):
+                        data = bytes(buffered[:chunk_bytes])
+                        del buffered[:chunk_bytes]
                         recognize(data, False, key)
                 elif item["op"] == "end":
                     recognize(bytes(buffered), True, key)
                     cache, buffered, transcript = {}, bytearray(), ""
+                    streaming, fed_samples = None, 0
             elif item["op"] == "speak":
                 text = item["text"]
                 if not isinstance(text, str) or len(text) > 12000:

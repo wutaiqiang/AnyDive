@@ -69,8 +69,8 @@ function configuredRecognizer(locale, online, translate) {
   const prefs = require("./experimental-speech").preferences(
     config.experimentalSpeech,
   );
-  return prefs.asr === "funasr"
-    ? new (require("./experimental-speech").FunASRSpeech)(prefs)
+  return prefs.asr !== "apple"
+    ? new (require("./experimental-speech").LocalASRSpeech)(prefs)
     : new (require("./mac-speech").MacSpeech)(locale, online, translate);
 }
 const fs = require("node:fs");
@@ -2670,9 +2670,9 @@ function clearSpeechWarm() {
 }
 function speechKey(locale, allowOnline, settings = config.experimentalSpeech) {
   const p = require("./experimental-speech").preferences(settings);
-  // Apple-only preferences cannot invalidate an offline FunASR worker.
+  // Apple-only preferences cannot invalidate an offline ASR worker.
   return JSON.stringify(
-    p.asr === "funasr"
+    p.asr !== "apple"
       ? [p.asr, p.asrPython, p.asrModel]
       : [p.asr, locale, allowOnline],
   );
@@ -2793,7 +2793,7 @@ function prewarmVoice() {
   try {
     const locale = config.appleLocale || "auto";
     const allowOnline = config.appleOnline === true;
-    if (config.experimentalSpeech?.asr === "funasr") {
+    if (["funasr", "qwen3-asr"].includes(config.experimentalSpeech?.asr)) {
       prewarmRecognizer(locale, false, tr);
       return;
     }
@@ -5707,13 +5707,16 @@ ipcMain.handle("experimentalSpeechInstall", async (event, value = {}) => {
     speechInstaller?.cancel();
     return;
   }
-  if (value.action !== "install" || !["asr", "tts"].includes(value.mode))
+  if (
+    value.action !== "install" ||
+    !["asr", "qwen3-asr", "tts"].includes(value.mode)
+  )
     throw Error("无效的安装请求。");
   if (speechInstallConfirm || speechInstaller?.controller)
     throw Error("已有语音安装任务，请等待或取消。");
-  if (value.mode === "tts" && process.arch !== "arm64")
+  if (["tts", "qwen3-asr"].includes(value.mode) && process.arch !== "arm64")
     throw Error(
-      "CosyVoice 一键安装目前仅支持 Apple 芯片；Intel Mac 请保留系统朗读。",
+      "Qwen3-ASR / CosyVoice 一键安装目前仅支持 Apple 芯片；Intel Mac 请保留系统语音。",
     );
   const idle = () => {
     if (busy || callMode || voice || narrator.speaking || experimentalProbe)
@@ -5728,8 +5731,12 @@ ipcMain.handle("experimentalSpeechInstall", async (event, value = {}) => {
       defaultId: 0,
       cancelId: 0,
       message:
-        value.mode === "asr" ? "一键安装 FunASR？" : "一键安装 CosyVoice？",
-      detail: `将从 GitHub、PyPI、ModelScope 下载独立 Python、依赖与模型。首次需要下载较多文件，建议至少留出 ${value.mode === "asr" ? 8 : 16} GiB 空间。\n不改系统 Python、不需要管理员权限、不录音或上传音频。不会自动打开麦克风或替换原生语音。\n若依赖需要本机编译工具或网络不可用，会明确报错；可以取消、重试或继续使用原生语音。`,
+        value.mode === "asr"
+          ? "一键安装 FunASR？"
+          : value.mode === "qwen3-asr"
+            ? "一键安装 Qwen3-ASR 0.6B？"
+            : "一键安装 CosyVoice？",
+      detail: `将从 GitHub、PyPI、ModelScope 下载独立 Python、依赖与模型。首次需要下载较多文件，建议至少留出 ${value.mode === "tts" ? 16 : 8} GiB 空间。\n不改系统 Python、不需要管理员权限、不录音或上传音频。不会自动打开麦克风或替换原生语音。${value.mode === "qwen3-asr" ? "\nQwen 官方权重约 1.75 GiB，使用社区 mlx-qwen3-asr 运行时，要求 Apple 芯片与 macOS 14 或更新版本。是窗口增量识别，延迟/混音识别需实测，不是原生全双工。" : ""}\n若依赖需要本机编译工具或网络不可用，会明确报错；可以取消、重试或继续使用原生语音。`,
     });
     if (answer.response !== 1) return null;
     idle();
@@ -5771,7 +5778,7 @@ ipcMain.handle("experimentalSpeechProbe", async (event, value = {}) => {
   const local = require("./experimental-speech");
   const engine =
     value.mode === "asr"
-      ? new local.FunASRSpeech(value.settings)
+      ? new local.LocalASRSpeech(value.settings)
       : new local.CosyVoice(value.settings);
   const probe = (experimentalProbe = {
     engine,
@@ -5780,7 +5787,7 @@ ipcMain.handle("experimentalSpeechProbe", async (event, value = {}) => {
   diagnose("local-speech", {
     state: "started",
     localSpeechMode: value.mode,
-    localSpeechEngine: value.mode === "asr" ? "funasr" : "cosyvoice",
+    localSpeechEngine: value.mode === "asr" ? engine.source : "cosyvoice",
   });
   try {
     await (value.mode === "asr" ? engine.ready : engine.prewarm());
@@ -5803,7 +5810,7 @@ ipcMain.handle("experimentalSpeechProbe", async (event, value = {}) => {
     diagnose("local-speech", {
       state: "ready",
       localSpeechMode: value.mode,
-      localSpeechEngine: value.mode === "asr" ? "funasr" : "cosyvoice",
+      localSpeechEngine: value.mode === "asr" ? engine.source : "cosyvoice",
     });
     probe.ready = true;
     return "本地引擎已加载；真机延迟与识别率仍需测试。";
@@ -5811,7 +5818,7 @@ ipcMain.handle("experimentalSpeechProbe", async (event, value = {}) => {
     diagnose("local-speech", {
       state: "failed",
       localSpeechMode: value.mode,
-      localSpeechEngine: value.mode === "asr" ? "funasr" : "cosyvoice",
+      localSpeechEngine: value.mode === "asr" ? engine.source : "cosyvoice",
       ...require("./diagnostics").errorFields(error),
     });
     throw error;
@@ -5822,7 +5829,7 @@ ipcMain.handle("experimentalSpeechProbe", async (event, value = {}) => {
       value.mode === "asr" &&
       !voice &&
       !dictation &&
-      speechKey("auto", false, { ...value.settings, asr: "funasr" }) ===
+      speechKey("auto", false, value.settings) ===
         speechKey(config.appleLocale || "auto", config.appleOnline === true)
     ) {
       clearSpeechWarm();
@@ -8727,7 +8734,7 @@ ipcMain.handle("save", (event, prefs) => {
     next.experimentalSpeech = require("./experimental-speech").preferences(
       prefs.experimentalSpeech ?? config.experimentalSpeech,
     );
-    if (next.experimentalSpeech.asr === "funasr")
+    if (next.experimentalSpeech.asr !== "apple")
       require("./experimental-speech").validate(next.experimentalSpeech, "asr");
     if (next.experimentalSpeech.tts === "cosyvoice")
       require("./experimental-speech").validate(next.experimentalSpeech, "tts");
@@ -9268,8 +9275,8 @@ async function startVoiceSession(_, automatic = false) {
   const apple =
     mac && cloud && source === "deepseekVoice" && config.appleSpeech === true;
   const voiceSource = apple
-    ? config.experimentalSpeech?.asr === "funasr"
-      ? "funasr"
+    ? ["funasr", "qwen3-asr"].includes(config.experimentalSpeech?.asr)
+      ? config.experimentalSpeech.asr
       : "macos"
     : "provider";
   diagnose("voice-start", {
@@ -9372,8 +9379,8 @@ async function startVoiceSession(_, automatic = false) {
       throw Error("Use a separate OpenAI key for Realtime.");
     const { Dictation } = require("./dictation");
     status(
-      voiceSource === "funasr"
-        ? "正在加载本地 FunASR…"
+      ["funasr", "qwen3-asr"].includes(voiceSource)
+        ? `正在加载本地 ${voiceSource === "qwen3-asr" ? "Qwen3-ASR" : "FunASR"}…`
         : tr(apple ? "Preparing Apple Speech…" : "Preparing realtime voice…"),
     );
     const rawVad = await acquireVad();

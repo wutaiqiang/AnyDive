@@ -977,15 +977,18 @@
                 </select></label
               >
               <details id="experimentalSpeechFields" hidden>
-                <summary>实验本地语音 · FunASR / CosyVoice</summary>
+                <summary>实验本地语音 · Qwen3-ASR / FunASR / CosyVoice</summary>
                 <p>
                   可分别切换输入和输出。点击一键安装并确认后，自动准备独立
                   Python、依赖与模型并填写路径；不需要敲命令。
-                  打开设置不会下载，不会上传音频。Mac CPU 延迟需实测。
+                  打开设置不会下载，不会上传音频。本地速度与准确率需实测。
                 </p>
                 <div class="row">
                   <button type="button" id="experimentalAsrInstall">
                     一键安装 FunASR
+                  </button>
+                  <button type="button" id="experimentalQwenAsrInstall">
+                    一键安装 Qwen3-ASR 0.6B
                   </button>
                   <button type="button" id="experimentalTtsInstall">
                     一键安装 CosyVoice
@@ -1007,6 +1010,15 @@
                   <p id="experimentalInstallDetail"></p>
                 </div>
                 <p>
+                  Qwen3-ASR 使用官方 0.6B 权重与社区 MLX 运行时，仅 Apple 芯片 /
+                  macOS 14+。 权重约 1.75 GiB，安装前预留 8 GiB；识别时不联网。
+                  持续接收音频，每 0.8
+                  秒窗口增量解码，尾部文字可能修订；这不是端到端延迟承诺。
+                  不自带主人认证或混音分离，继续沿用声纹门控。FunASR / Qwen3-ASR
+                  的环境独立；
+                  切换实验引擎时点对应安装按钮可复用已完成安装、恢复路径，保存才生效。
+                </p>
+                <p>
                   CosyVoice 流式暂固定
                   1×；上方语速用于系统音色。正常完成后模型常驻；中途打断会重启推理进程，下一句可能需要重新加载。
                 </p>
@@ -1016,6 +1028,9 @@
                     <option value="apple">系统 Apple Speech</option>
                     <option value="funasr">
                       FunASR · 流式 Paraformer（实验）
+                    </option>
+                    <option value="qwen3-asr">
+                      Qwen3-ASR 0.6B · MLX 窗口增量（实验）
                     </option>
                   </select></label
                 >

@@ -28,6 +28,15 @@ test("recognizer cache identity ignores irrelevant TTS/Apple flags for FunASR, b
   assert.equal(context.speechKey("zh-CN", false), first);
   context.config.experimentalSpeech.asrModel = "/local/b";
   assert.notEqual(context.speechKey("auto", false), first);
+  context.config.experimentalSpeech.asrModel = "/local/a";
+  context.config.experimentalSpeech.asr = "qwen3-asr";
+  const qwen = context.speechKey("auto", false);
+  assert.notEqual(
+    qwen,
+    first,
+    "different engine must not borrow a FunASR worker",
+  );
+  assert.equal(qwen, context.speechKey("en-US", true));
   context.config.experimentalSpeech.asr = "apple";
   assert.notEqual(
     context.speechKey("auto", true),

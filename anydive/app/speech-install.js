@@ -20,6 +20,10 @@ const UV = {
   ],
 };
 const SOURCES = {
+  qwen: {
+    url: "https://files.pythonhosted.org/packages/52/34/739a65c4ce4c5de51e53a943fe75d8702a6259286cedef8f8eb7356e42d4/mlx_qwen3_asr-0.4.4-py3-none-any.whl",
+    sha256: "37e7db641c93e7eff9880af856d7492800e5559006671b5fa837184166d35630",
+  },
   cosy: {
     url: "https://codeload.github.com/FunAudioLLM/CosyVoice/legacy.tar.gz/06becc8476ae40d1cb9afe8143e7311e650a301c",
     fallback:
@@ -49,6 +53,7 @@ function allowedURL(value) {
     !u.username &&
     !u.password &&
     [
+      "files.pythonhosted.org",
       "github.com",
       "api.github.com",
       "codeload.github.com",
@@ -335,6 +340,7 @@ class SpeechInstaller {
     this.root = root;
     this.platform = options.platform || process.platform;
     this.arch = options.arch || process.arch;
+    this.release = options.release || require("node:os").release();
     this.run = options.run || command;
     this.download = options.download || download;
     this.space = options.space || fs.statfs;
@@ -364,13 +370,16 @@ class SpeechInstaller {
   }
   async start(mode) {
     if (this.controller) throw Error("已有语音安装任务，请等待或取消。");
-    if (!["asr", "tts"].includes(mode)) throw Error("无效的语音安装类型。");
+    if (!["asr", "qwen3-asr", "tts"].includes(mode))
+      throw Error("无效的语音安装类型。");
     if (this.platform !== "darwin" || !UV[this.arch])
       throw Error("一键安装目前只支持 macOS。");
-    if (mode === "tts" && this.arch !== "arm64")
+    if (["tts", "qwen3-asr"].includes(mode) && this.arch !== "arm64")
       throw Error(
-        "CosyVoice 一键安装目前仅支持 Apple 芯片；Intel Mac 请保留系统朗读。",
+        "Qwen3-ASR / CosyVoice 一键安装目前仅支持 Apple 芯片；Intel Mac 请保留系统语音。",
       );
+    if (mode === "qwen3-asr" && Number.parseInt(this.release, 10) < 23)
+      throw Error("Qwen3-ASR 的 MLX 运行时需要 macOS 14 或更新版本。");
     const controller = (this.controller = new AbortController());
     const signal = AbortSignal.any([
       controller.signal,
@@ -403,7 +412,7 @@ class SpeechInstaller {
       repo = path.join(owned, "CosyVoice");
     const python = path.join(owned, "env", "bin", "python");
     const settings =
-      mode === "asr"
+      mode !== "tts"
         ? { asrPython: python, asrModel: model }
         : { ttsPython: python, ttsModel: model, cosyRepo: repo };
     const ready = path.join(owned, "ready.json");
@@ -422,10 +431,23 @@ class SpeechInstaller {
           await fs.access(
             path.join(
               model,
-              mode === "asr" ? "configuration.json" : "cosyvoice3.yaml",
+              mode === "asr"
+                ? "configuration.json"
+                : mode === "qwen3-asr"
+                  ? "config.json"
+                  : "cosyvoice3.yaml",
             ),
           );
           if (mode === "tts") await fs.access(path.join(repo, "cosyvoice"));
+          if (mode === "qwen3-asr") {
+            for (const name of [
+              "model.safetensors",
+              "vocab.json",
+              "merges.txt",
+              "tokenizer_config.json",
+            ])
+              await fs.access(path.join(model, name));
+          }
           signal.throwIfAborted();
           this.publish({
             state: "ready",
@@ -439,10 +461,10 @@ class SpeechInstaller {
       }
       await fs.rm(ready, { force: true });
       const disk = await this.space(this.root);
-      const reserve = (mode === "asr" ? 8 : 16) * 1024 ** 3;
+      const reserve = (mode === "tts" ? 16 : 8) * 1024 ** 3;
       if (Number(disk.bavail) * Number(disk.bsize) < reserve)
         throw Error(
-          `安装前请至少留出 ${mode === "asr" ? 8 : 16} GiB 可用空间（包含下载缓存）。`,
+          `安装前请至少留出 ${mode === "tts" ? 16 : 8} GiB 可用空间（包含下载缓存）。`,
         );
       const cache = path.join(this.root, "downloads"),
         runtime = path.join(this.root, "runtime");
@@ -587,7 +609,20 @@ class SpeechInstaller {
         "--index-url",
         "https://pypi.org/simple",
       ];
-      if (mode === "asr") {
+      if (mode === "qwen3-asr") {
+        const wheel = path.join(cache, "mlx_qwen3_asr-0.4.4-py3-none-any.whl");
+        await get(SOURCES.qwen, wheel);
+        await run(uv, [
+          ...pip,
+          wheel,
+          "mlx==0.30.6",
+          "numpy==1.26.4",
+          "scipy==1.14.1",
+          "modelscope==1.40.3",
+          "huggingface-hub==0.36.0",
+          "regex==2024.11.6",
+        ]);
+      } else if (mode === "asr") {
         const torch = this.arch === "arm64" ? "2.3.1" : "2.2.2";
         await run(uv, [
           ...pip,
@@ -635,7 +670,9 @@ class SpeechInstaller {
         message:
           mode === "asr"
             ? "FunASR 已安装并完成加载检查。保存设置后可试用。"
-            : "CosyVoice 已安装并完成加载检查。请选择参考音色后试听；不会自动切换朗读。",
+            : mode === "qwen3-asr"
+              ? "Qwen3-ASR 0.6B 已安装并通过离线加载 / 增量接口检查。保存设置后可试用；真机速度和准确率需对照测试。"
+              : "CosyVoice 已安装并完成加载检查。请选择参考音色后试听；不会自动切换朗读。",
         settings,
       });
       return settings;

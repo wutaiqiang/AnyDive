@@ -24,7 +24,7 @@ function preferences(value = {}) {
   const text = (key, limit = 2048) =>
     typeof value?.[key] === "string" ? value[key].trim().slice(0, limit) : "";
   return {
-    asr: value?.asr === "funasr" ? "funasr" : "apple",
+    asr: ["funasr", "qwen3-asr"].includes(value?.asr) ? value.asr : "apple",
     tts: value?.tts === "cosyvoice" ? "cosyvoice" : "system",
     asrPython: text("asrPython") || "python3",
     ttsPython: text("ttsPython") || "python3",
@@ -186,16 +186,17 @@ class Worker {
     child.once("exit", () => clearTimeout(kill));
   }
 }
-class FunASRSpeech {
+class LocalASRSpeech {
   constructor(settings, options) {
-    this.source = "funasr";
+    this.source = preferences(settings).asr;
+    if (!["funasr", "qwen3-asr"].includes(this.source)) throw failure("config");
     this.generation = 0;
     this.sequence = 0;
     this.pending = new Set();
     this.worker = new Worker(settings, "asr", options);
     this.ready = this.worker.ready.then(() => ({
       onDevice: true,
-      locale: "zh-CN",
+      locale: this.source === "qwen3-asr" ? "auto" : "zh-CN",
       source: this.source,
     }));
     this.ready.catch(() => {});
@@ -428,4 +429,18 @@ class CosyVoice {
     this.worker.close();
   }
 }
-module.exports = { preferences, validate, Worker, FunASRSpeech, CosyVoice };
+// Keep the original named adapter for embedders/tests without silently routing
+// an Apple preference into a local model.
+class FunASRSpeech extends LocalASRSpeech {
+  constructor(settings, options) {
+    super({ ...settings, asr: "funasr" }, options);
+  }
+}
+module.exports = {
+  preferences,
+  validate,
+  Worker,
+  LocalASRSpeech,
+  FunASRSpeech,
+  CosyVoice,
+};
