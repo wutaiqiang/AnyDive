@@ -60,6 +60,15 @@ function fixture(options = {}) {
     },
     require: (name) => {
       if (name === "./audio-captions") return { AudioCaptions };
+      if (name === "./experimental-speech")
+        return {
+          preferences: require("../app/experimental-speech").preferences,
+          FunASRSpeech: class {
+            constructor() {
+              return recognizer("funasr");
+            }
+          },
+        };
       if (name === "./silero")
         return {
           Silero: {
@@ -105,6 +114,13 @@ function fixture(options = {}) {
     return result;
   }
   vm.createContext(ctx);
+  vm.runInContext(
+    main.slice(
+      main.indexOf("function configuredRecognizer("),
+      main.indexOf('const fs = require("node:fs")'),
+    ),
+    ctx,
+  );
   vm.runInContext(
     main.slice(
       main.indexOf("function ensureSystemAudio()"),
@@ -248,4 +264,19 @@ test("an unplugged selected screen falls back to an available display without bo
   assert.deepEqual(f.starts, [123]);
   assert.equal(f.ctx.screenCaptureInstance.display.id, 999);
   f.ctx.stopSystemAudio();
+});
+
+test("explicit FunASR choice reaches independent system audio without adopting microphone authority", async (t) => {
+  const f = fixture({ config: { experimentalSpeech: { asr: "funasr" } } });
+  t.after(() => f.ctx.stopSystemAudio());
+  f.ctx.ensureSystemAudio();
+  await tick();
+  assert.equal(f.speech[0].kind, "funasr");
+  assert.equal(f.ctx.audioCaptions.active, true);
+  f.speech[0].onEvent({
+    type: "partial",
+    id: 999,
+    text: "not an owner command",
+  });
+  assert(!f.events.some((e) => e.event === "voice-admission"));
 });

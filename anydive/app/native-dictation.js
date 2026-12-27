@@ -110,13 +110,14 @@ class NativeDictation {
     if (this.closed) return;
     this.closed = true;
     this.generation++;
-    this.releaseSpeech();
+    this.releaseSpeech(this.failed === true);
     this.reset();
     return this.serial.then(() => this.vad.close()).catch(() => {});
   }
   fail(message, cause = {}) {
     if (this.closed) return;
     const snapshot = this.snapshot();
+    this.failed = true;
     this.close();
     this.cb.error(this.tr(message), { ...cause, ...snapshot });
   }

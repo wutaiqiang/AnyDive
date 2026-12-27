@@ -967,6 +967,104 @@
                   <option value="2">2×</option>
                 </select></label
               >
+              <details id="experimentalSpeechFields" hidden>
+                <summary>实验本地语音 · FunASR / CosyVoice</summary>
+                <p>
+                  可分别切换输入和输出。只加载你已安装的本地模型，不自动下载；失败会提示，不会暗中上传音频。Mac
+                  CPU 延迟需实测。
+                </p>
+                <p>
+                  CosyVoice 流式暂固定
+                  1×；上方语速用于系统音色。正常完成后模型常驻；中途打断会重启推理进程，下一句可能需要重新加载。
+                </p>
+                <label class="row"
+                  ><span>输入引擎</span
+                  ><select id="experimentalAsr">
+                    <option value="apple">系统 Apple Speech</option>
+                    <option value="funasr">
+                      FunASR · 流式 Paraformer（实验）
+                    </option>
+                  </select></label
+                >
+                <label class="pilotKey"
+                  ><span>ASR Python 可执行文件</span
+                  ><input
+                    id="experimentalAsrPython"
+                    placeholder="/Users/me/funasr-env/bin/python"
+                    autocomplete="off"
+                    spellcheck="false"
+                /></label>
+                <label class="pilotKey"
+                  ><span>流式 Paraformer 模型目录（绝对路径）</span
+                  ><input
+                    id="experimentalAsrModel"
+                    autocomplete="off"
+                    spellcheck="false"
+                /></label>
+                <label class="row"
+                  ><span>输出引擎</span
+                  ><select id="experimentalTts">
+                    <option value="system">系统音色</option>
+                    <option value="cosyvoice">CosyVoice 3（实验）</option>
+                  </select></label
+                >
+                <label class="pilotKey"
+                  ><span>TTS Python 可执行文件</span
+                  ><input
+                    id="experimentalTtsPython"
+                    placeholder="/Users/me/cosyvoice-env/bin/python"
+                    autocomplete="off"
+                    spellcheck="false"
+                /></label>
+                <label class="pilotKey"
+                  ><span>CosyVoice 仓库目录</span
+                  ><input
+                    id="experimentalCosyRepo"
+                    autocomplete="off"
+                    spellcheck="false"
+                /></label>
+                <label class="pilotKey"
+                  ><span>CosyVoice 模型目录</span
+                  ><input
+                    id="experimentalTtsModel"
+                    autocomplete="off"
+                    spellcheck="false"
+                /></label>
+                <label class="pilotKey"
+                  ><span>音色参考 WAV（绝对路径）</span
+                  ><input
+                    id="experimentalPromptWav"
+                    autocomplete="off"
+                    spellcheck="false"
+                /></label>
+                <label class="pilotKey"
+                  ><span>参考 WAV 中说出的原文</span
+                  ><input
+                    id="experimentalPromptText"
+                    maxlength="500"
+                    autocomplete="off"
+                /></label>
+                <label class="row"
+                  ><span>我有权使用这段参考音色；不冒充他人</span
+                  ><input id="experimentalVoiceConsent" type="checkbox"
+                /></label>
+                <div class="row">
+                  <button type="button" id="experimentalAsrCheck">
+                    检查 / 预热 ASR</button
+                  ><button type="button" id="experimentalTtsCheck">
+                    检查 / 试听 TTS</button
+                  ><button type="button" id="experimentalSpeechStop">
+                    停止测试</button
+                  ><button type="button" id="experimentalSpeechGuide">
+                    安装说明
+                  </button>
+                </div>
+                <p id="experimentalSpeechResult" role="status"></p>
+                <p>
+                  FunASR 不替代主人声纹门控，不保证分离混合人声。CosyVoice
+                  使用授权参考音色；保留系统音色作为可手动切回的选项。模型仅在选用、检查或试听时加载。
+                </p>
+              </details>
               <div id="systemVoiceRow" hidden>
                 <label class="row"
                   ><span id="systemVoiceLabel">System voice</span>

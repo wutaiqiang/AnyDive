@@ -7,6 +7,8 @@ const { safeCode, safeRequestId } = require("./model-error");
 // Historical diagnostic schemas remain readable after removing external engines.
 const speechErrorCodes = [
   "LOCAL_SPEECH_DEPENDENCY",
+  "LOCAL_SPEECH_CONFIG",
+  "LOCAL_SPEECH_INFERENCE",
   "LOCAL_SPEECH_MODEL",
   "LOCAL_SPEECH_VOICE",
   "LOCAL_SPEECH_START",
@@ -98,7 +100,14 @@ const enums = {
   ],
   localSpeechCode: speechErrorCodes,
   localSpeechMode: ["asr", "tts"],
-  localSpeechEngine: ["sherpa", "sensevoice", "kokoro", "melo"],
+  localSpeechEngine: [
+    "sherpa",
+    "sensevoice",
+    "kokoro",
+    "melo",
+    "funasr",
+    "cosyvoice",
+  ],
   spawnCode: spawnCodes,
   processSignal: [
     "SIGTERM",
@@ -121,7 +130,7 @@ const enums = {
   reasoningMode: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
   responseFormat: ["json_object", "json_schema", "text"],
   audioPhase: ["narration", "voice-selection", "synthesis", "playback"],
-  speechBackend: ["system-resident", "system-cli", "local"],
+  speechBackend: ["system-resident", "system-cli", "local", "cosyvoice"],
   audioReason: [
     "audio-connection",
     "audio-buffer",
@@ -191,6 +200,8 @@ const enums = {
     "macos",
     "openless",
     "sherpa",
+    "funasr",
+    "cosyvoice",
     "system-audio",
     "input-method",
     "provider",
@@ -353,6 +364,9 @@ const enums = {
     "stale-reply",
     "reply-conflict",
     "target-not-found",
+    "invalid-location-response",
+    "ambiguous-target",
+    "low-confidence",
     "opened",
     "still-list",
     "uncertain",

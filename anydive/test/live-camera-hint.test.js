@@ -215,3 +215,26 @@ test("a new marker within the same intent may replace its predecessor, but dupli
   assert.equal(f.svg.firstChild, node);
   assert.equal(f.images.length, 2);
 });
+
+test("small lettering retains more pixels without reducing the normalized search radius", () => {
+  const f = fixture();
+  f.overlay.show({ ...hint(10), box: [382, 520, 42, 92] });
+  assert(f.overlay.canvas.width > 160);
+  assert(f.overlay.canvas.width <= 320);
+  assert(f.overlay.canvas.height <= 320);
+  const w = 320,
+    h = 180,
+    pixels = new Uint8Array(w * h);
+  let seed = 51;
+  for (let i = 0; i < pixels.length; i++) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    pixels[i] = 20 + (seed % 180);
+  }
+  const shifted = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w - 36; x++)
+      shifted[y * w + x + 36] = pixels[y * w + x];
+  const match = follow(template(pixels, w, h, [382, 520, 42, 92]), shifted);
+  assert(match);
+  assert.equal(match.dx, 36);
+});

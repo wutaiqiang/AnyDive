@@ -253,11 +253,13 @@
 
 本节提交时持续视觉任务的下一步契约（后续有限实现见 §1.16）：显式观察目标与 scope/revision；帧身份与有效变化过滤；单飞/latest-only 合并；区分同一局重复帧与真正下一局；结果/副作用回执去重；owner 输入、停止、切模式撤销；旧结果不得播报或执行。不能靠持续重发同一截图来模拟流式交互。
 
-### 1.16 可试用本地语音与显式持续观察（本轮）
+### 1.16 可试用本地语音与显式持续观察（2026-12-25 历史记录）
+
+**当前状态（2026-12-27）**：本节记载的 sherpa/Kokoro 入口已按后续要求撤回，不能再按本节配置。现在默认 Apple Speech / 系统音色；本轮新增独立、默认关闭的 [FunASR / CosyVoice 试用入口](experimental-speech_zh.md)。下文旧引擎的 Linux 冒烟结果不适用于这两套新适配器，也不代表 Mac 真机验收。
 
 本轮从 `2831d3f` 继续开发。私有仓库最新记录仍运行 `750fe25`（北京时间 2026-12-25 15:17:16），没有新 Mac 真机验收结果；不将 Linux/Chromium 测试冒充旧 case 已真机修复。
 
-- **本地语音已接入**：可选 sherpa-onnx 2.0.4 / Paraformer bilingual INT8 与 Kokoro v1.1-zh INT8；ASR/TTS/任务后端独立，原有引擎保留，默认不变。设置提供路径、检查、加载音色、试听、安装命令，打开设置不下载。详见 [安装与试用](offline-speech-options_zh.md)。
+- **当时的本地语音接入（现已撤回）**：曾试用 sherpa-onnx 2.0.4 / Paraformer bilingual INT8 与 Kokoro v1.1-zh INT8；ASR/TTS/任务后端独立。现行配置见 [系统语音与旧配置迁移](offline-speech-options_zh.md)。
 - **仍复用统一语音边界**：本地 ASR 接 `NativeDictation` 的同一声纹/回声/final callbacks；TTS 分进程复用 `Narrator`/`SpeechTurn` 的顺序、duck 与取消。取消 TTS 不关 ASR，下一轮可重建；不自动转云端，不降低 owner 门槛。
 - **修复 final 后静音卡住**：`NativeDictation.flush()` 的 settle 扣掉已过去的端点时间，即使 PCM 完全停了也不会永远按旧 quiet 计数重排。
 - **持续相机观察已有限接通**：明确指令“持续观察：<目标>”创建独立 Goal；帧推动、单飞、静态帧限频、两次语义确认、事件去重、中性状态重置、owner/模式取消、3 分钟/90 请求预算。相机上传到所选 VLM；只看和回答，绝不因此控制桌面。

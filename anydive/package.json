@@ -24,6 +24,9 @@
   "build": {
     "appId": "app.anydive.desktop",
     "npmRebuild": false,
+    "asarUnpack": [
+      "app/speech-worker.py"
+    ],
     "mac": {
       "target": [
         "zip",

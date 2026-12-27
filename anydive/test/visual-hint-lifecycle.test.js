@@ -252,3 +252,68 @@ test("cancelled source clarification cannot consume the next turn or display a c
   assert.equal(f.requests.length, 0);
   assert.equal(f.packets.filter((p) => p.value).length, 0);
 });
+
+test("initial tracking loss reacquires one fresh frame under the same intent and receives a new marker id", async (t) => {
+  const f = fixture();
+  t.after(f.clear);
+  const sent = [];
+  f.ctx.cameraPip.hint = (value) => {
+    if (!value) return;
+    sent.push(value);
+    f.ctx.acceptLocationHintReceipt(
+      {},
+      {
+        ...value,
+        state: sent.length === 1 ? "retired" : "rendered",
+        reason: sent.length === 1 ? "tracking-lost" : undefined,
+      },
+    );
+  };
+  const pending = f.ctx.locateHint(f.request, f.options(f.token));
+  await tick();
+  [...f.timers].find((t) => t.ms === 650).fn();
+  const result = await pending;
+  assert.equal(result.shown, true);
+  assert.equal(f.requests.length, 2);
+  assert.notEqual(sent[0].markerId, sent[1].markerId);
+  assert.equal(sent[1].frameTime, 2);
+});
+test("persistent tracking loss stops after two reads and cannot report success", async (t) => {
+  const f = fixture();
+  t.after(f.clear);
+  f.ctx.cameraPip.hint = (value) => {
+    if (value)
+      f.ctx.acceptLocationHintReceipt(
+        {},
+        { ...value, state: "retired", reason: "low-texture" },
+      );
+  };
+  const pending = f.ctx.locateHint(f.request, f.options(f.token));
+  await tick();
+  [...f.timers].find((t) => t.ms === 650).fn();
+  await tick();
+  [...f.timers].find((t) => t.ms === 650).fn();
+  assert.equal((await pending).shown, false);
+  assert.equal(f.requests.length, 2);
+});
+test("late receipt from first attempt cannot bless the reacquired marker", async (t) => {
+  const f = fixture();
+  t.after(f.clear);
+  let first;
+  f.ctx.cameraPip.hint = (value) => {
+    if (!value) return;
+    if (!first) {
+      first = value;
+      f.ctx.acceptLocationHintReceipt(
+        {},
+        { ...value, state: "retired", reason: "tracking-lost" },
+      );
+    } else f.ctx.acceptLocationHintReceipt({}, { ...first, state: "rendered" });
+  };
+  const pending = f.ctx.locateHint(f.request, f.options(f.token));
+  await tick();
+  [...f.timers].find((t) => t.ms === 650).fn();
+  await tick();
+  [...f.timers].find((t) => t.ms === 650).fn();
+  assert.equal((await pending).shown, false);
+});

@@ -33,7 +33,7 @@ test("retired speech choices migrate without enabling input, output or cloud acc
       }
 });
 
-test("production ships no Python speech workers, models, IPC or installation controls", () => {
+test("retired engines stay removed; only explicitly selected FunASR/CosyVoice adapters ship", () => {
   const pkg = require("../package.json");
   assert.doesNotMatch(
     JSON.stringify(pkg.build.extraResources),
@@ -43,13 +43,26 @@ test("production ships no Python speech workers, models, IPC or installation con
     const source = fs.readFileSync(require.resolve("../app/" + file), "utf8");
     assert.doesNotMatch(
       source,
-      /LocalSpeech|localSpeechVoices|localSpeechStatus|localSpeechInstall|kokoro|MeloTTS|SenseVoice|Paraformer/,
+      /LocalSpeech|localSpeechVoices|localSpeechStatus|localSpeechInstall|kokoro|MeloTTS|SenseVoice/,
     );
   }
+  assert(pkg.build.asarUnpack.includes("app/speech-worker.py"));
   assert.equal(
     fs.existsSync(
       require("node:path").join(__dirname, "../app/local-speech-worker.py"),
     ),
     false,
   );
+});
+
+test("native preference migration preserves an explicit new experiment without restoring retired engines", () => {
+  const prefs = { asr: "funasr", tts: "cosyvoice", asrModel: "/local/asr" };
+  const next = nativeSpeechPreferences({
+    provider: "deepseek",
+    deepseekRealtime: true,
+    experimentalSpeech: prefs,
+    localSpeech: { asr: "sensevoice" },
+  });
+  assert.equal(next.experimentalSpeech, prefs);
+  assert.equal(next.localSpeech, undefined);
 });

@@ -153,3 +153,72 @@ test("cancelled old marker cannot launch a refinement read", async () => {
   );
   assert.equal(calls, 1);
 });
+
+test("recorded corner-shaped box gets one same-frame semantic repair, never an inferred conversion", async () => {
+  const posts = [],
+    receipts = [];
+  const image = "data:image/jpeg;base64,YQ==";
+  const result = await locateObject(route, image, "充电宝上的容量字样", {
+    latestRequest: "标记一下容量的位置",
+    report: (receipt) => receipts.push(receipt),
+    request: async (_, options) => {
+      const body = JSON.parse(options.body);
+      posts.push(body);
+      return response({
+        box:
+          posts.length === 1
+            ? [381, 580, 424, 642]
+            : { x: 381, y: 580, width: 43, height: 62 },
+      });
+    },
+  });
+  assert.equal(posts.length, 2);
+  assert.deepEqual(result.box, [381, 580, 43, 62]);
+  assert.equal(
+    posts[0].messages[1].content[1].image_url.url,
+    posts[1].messages[1].content[1].image_url.url,
+  );
+  assert.equal(
+    JSON.parse(posts[1].messages[1].content[0].text).formatRepair,
+    "invalid-box",
+  );
+  assert.equal(receipts.filter((r) => r.state === "retry").length, 1);
+});
+test("invalid named boxes and repeated invalid responses stop; genuine absence is never retried", async () => {
+  for (const bad of [
+    { box: [360, 548, 430, 590] },
+    { box: { x: 360, y: 548, right: 430, bottom: 590 } },
+    { found: false, ambiguous: true, confidence: 0, box: null },
+  ]) {
+    let calls = 0;
+    const result = await locateObject(
+      route,
+      "data:image/jpeg;base64,YQ==",
+      "充电宝",
+      {
+        request: async () => {
+          calls++;
+          return response(bad);
+        },
+      },
+    );
+    assert.equal(result, null);
+    assert.equal(calls, bad.found === false ? 1 : 2);
+  }
+});
+test("superseded malformed result cannot launch a format-repair request", async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  await assert.rejects(
+    locateObject(route, "data:image/jpeg;base64,YQ==", "充电宝", {
+      signal: controller.signal,
+      request: async () => {
+        calls++;
+        controller.abort();
+        return response({ box: [381, 580, 424, 642] });
+      },
+    }),
+    { name: "AbortError" },
+  );
+  assert.equal(calls, 1);
+});

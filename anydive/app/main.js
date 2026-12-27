@@ -48,6 +48,31 @@ const narrator = new (require("./narrator").Narrator)(
     : undefined,
 );
 narrator.voicePreference = () => config.speechVoice || "";
+let experimentalTTS = null;
+function experimentalOutput() {
+  const prefs = require("./experimental-speech").preferences(
+    config.experimentalSpeech,
+  );
+  if (prefs.tts !== "cosyvoice") return undefined;
+  const key = JSON.stringify(prefs);
+  if (experimentalTTS?.key !== key || experimentalTTS?.engine.worker.closed) {
+    experimentalTTS?.engine.close();
+    experimentalTTS = {
+      key,
+      engine: new (require("./experimental-speech").CosyVoice)(prefs),
+    };
+  }
+  return experimentalTTS.engine;
+}
+narrator.enginePreference = experimentalOutput;
+function configuredRecognizer(locale, online, translate) {
+  const prefs = require("./experimental-speech").preferences(
+    config.experimentalSpeech,
+  );
+  return prefs.asr === "funasr"
+    ? new (require("./experimental-speech").FunASRSpeech)(prefs)
+    : new (require("./mac-speech").MacSpeech)(locale, online, translate);
+}
 const fs = require("node:fs");
 const path = require("node:path");
 const { applyEnvironment, useExistingStorage } = require("./compatibility");
@@ -1317,6 +1342,18 @@ function acceptLocationHintReceipt(event, value) {
     markerId: job.markerId,
   });
   if (value.state === "rendered") job.receipt?.(true);
+  else if (
+    [
+      "tracking-lost",
+      "low-texture",
+      "frame-unavailable",
+      "reference-unavailable",
+      "invalid-box",
+    ].includes(value.reason)
+  )
+    job.failureReason = value.reason;
+  // Hidden duplicate renderers must not veto a successful visible PiP. Keep
+  // the short receipt window, but preserve the actual loss instead of timeout.
 }
 ipcMain.on("locationHintReceipt", acceptLocationHintReceipt);
 function locationHintToken(intent = harness.current, speaker) {
@@ -1480,12 +1517,18 @@ async function locateHint(
       frameTime = frame.meta.frameTime;
     }
     if (!current() || !image) return;
-    const located = await require("./locate-object").locateObject(
-      route,
-      image,
-      request.target,
-      {
+    let locateReason = "target-not-found";
+    const detect = () =>
+      require("./locate-object").locateObject(route, image, request.target, {
         signal,
+        report: (receipt) => {
+          if (receipt.reason) locateReason = receipt.reason;
+          diagnose("location-hint", {
+            ...receipt,
+            surface: source === "camera" ? "call" : "screen",
+            markerId: job.markerId,
+          });
+        },
         latestRequest,
         ...(source === "screen" && { refine: true, nativeImage }),
         // This fast marker path bypasses the planner checkpoint. Supply the
@@ -1496,8 +1539,8 @@ async function locateHint(
             (text) => require("./mac-speech").macSpeechRomanize(text),
           ),
         }),
-      },
-    );
+      });
+    let located = await detect();
     if (!current() || signal.aborted) return;
     if (source === "screen" && !sameDisplay()) {
       clearLocationHint();
@@ -1506,14 +1549,16 @@ async function locateHint(
     if (!located) {
       diagnose("location-hint", {
         state: "rejected",
-        reason: "target-not-found",
+        reason: locateReason,
         surface: source === "camera" ? "call" : "screen",
       });
       clearLocationHint();
       return result(
         false,
         source,
-        "I couldn't locate that confidently. No box was drawn.",
+        ["invalid-box", "invalid-location-response"].includes(locateReason)
+          ? "The location model returned invalid coordinates after one repair attempt. No box was drawn."
+          : "I couldn't locate that confidently. No box was drawn.",
       );
     }
     if (source === "screen") {
@@ -1544,50 +1589,107 @@ async function locateHint(
     const ttl =
       source === "camera" ? require("./visual-hint").CAMERA_TTL_MS : 3000;
     if (source === "camera") {
-      // The sampled image initializes a bounded local live-overlay tracker.
-      // It never replaces the video; loss/occlusion retires the hint early.
-      const hint = {
-        markerId: job.markerId,
-        revision: job.revision,
-        image,
-        width: bounds.width,
-        height: bounds.height,
-        box: located.box,
-        shape: request.shape || "circle",
-        frameTime,
-        ttl,
-      };
-      const rendered = new Promise((resolve) => {
-        job.receipt = resolve;
-        job.receiptTimer = setTimeout(() => resolve(false), 650);
-      });
-      ui("locationHint", hint);
-      cameraPip.hint(hint);
-      diagnose("location-hint", {
-        state: "dispatched",
-        surface: "call",
-        markerId: job.markerId,
-        markerBox: located.box,
-        displayBounds: bounds,
-        frameTime,
-      });
-      const visible = await rendered;
-      clearTimeout(job.receiptTimer);
-      job.receipt = null;
-      if (!current()) return;
-      if (!visible) {
+      // One fresh-frame reacquisition, under the SAME work deadline/intent.
+      // No stale frozen box, infinite tracking loop or new action permission.
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        job.failureReason = null;
+        const hint = {
+          markerId: job.markerId,
+          revision: job.revision,
+          image,
+          width: bounds.width,
+          height: bounds.height,
+          box: located.box,
+          shape: request.shape || "circle",
+          frameTime,
+          ttl,
+        };
+        let abortReceipt;
+        const rendered = new Promise((resolve) => {
+          job.receipt = resolve;
+          abortReceipt = () => resolve(false);
+          signal.addEventListener("abort", abortReceipt, { once: true });
+          job.receiptTimer = setTimeout(() => resolve(false), 650);
+        });
+        ui("locationHint", hint);
+        cameraPip.hint(hint);
         diagnose("location-hint", {
-          state: "failed",
-          reason: "render-timeout",
+          state: "dispatched",
           surface: "call",
           markerId: job.markerId,
+          markerBox: located.box,
+          displayBounds: bounds,
+          frameTime,
+          attempt,
         });
-        clearLocationHint();
-        return result(
-          false,
-          source,
-          "Located the object, but live tracking could not display the marker. Hold it steady and try again.",
-        );
+        const visible = await rendered;
+        clearTimeout(job.receiptTimer);
+        signal.removeEventListener("abort", abortReceipt);
+        job.receipt = null;
+        if (!current() || signal.aborted) return;
+        if (visible) break;
+        const reason = job.failureReason || "render-timeout";
+        diagnose("location-hint", {
+          state: "failed",
+          reason,
+          surface: "call",
+          markerId: job.markerId,
+          attempt,
+        });
+        if (
+          attempt === 2 ||
+          !["tracking-lost", "low-texture", "frame-unavailable"].includes(
+            reason,
+          )
+        ) {
+          clearLocationHint();
+          return result(
+            false,
+            source,
+            "Located the object, but live tracking could not display the marker. Hold it steady and try again.",
+          );
+        }
+        ui("locationHint", null);
+        cameraPip.hint(null);
+        job.markerId = ++locationMarkerSequence;
+        diagnose("location-hint", {
+          state: "retry",
+          reason,
+          surface: "call",
+          markerId: job.markerId,
+          attempt: 2,
+        });
+        const camera = cameraCapture();
+        camera.fence();
+        const fresh = await camera.frame(null, signal);
+        if (!current() || signal.aborted) return;
+        image = fresh.images[0];
+        bounds = { ...camera.display.bounds };
+        frameTime = fresh.meta.frameTime;
+        if (!image)
+          return result(
+            false,
+            source,
+            "No fresh camera frame was available. No box was drawn.",
+          );
+        located = await detect();
+        if (!current() || signal.aborted) return;
+        if (!located) {
+          diagnose("location-hint", {
+            state: "rejected",
+            reason: locateReason,
+            surface: "call",
+            markerId: job.markerId,
+            attempt: 2,
+          });
+          return result(
+            false,
+            source,
+            ["invalid-box", "invalid-location-response"].includes(locateReason)
+              ? "The location model returned invalid coordinates after one repair attempt. No box was drawn."
+              : "The target could not be confirmed in the fresh camera frame. No box was drawn.",
+          );
+        }
       }
     } else {
       const [x, y, w, h] = located.box;
@@ -2490,7 +2592,10 @@ function clearSpeechWarm() {
   pending.promise.then((speech) => speech?.close()).catch(() => {});
 }
 function speechKey(locale, allowOnline) {
-  return locale + "\0" + (allowOnline ? "1" : "0");
+  const p = require("./experimental-speech").preferences(
+    config.experimentalSpeech,
+  );
+  return JSON.stringify([locale, allowOnline, p.asr, p.asrPython, p.asrModel]);
 }
 function recycleSpeech(speech, key) {
   if (!speech || speech.closed) return;
@@ -2547,8 +2652,7 @@ async function acquireRecognizer(locale, allowOnline, translate) {
       return speechHandle(speech, key);
     }
   } else clearSpeechWarm();
-  const { MacSpeech } = require("./mac-speech");
-  const speech = new MacSpeech(locale, allowOnline, translate);
+  const speech = configuredRecognizer(locale, allowOnline, translate);
   await speech.ready;
   return speechHandle(speech, key);
 }
@@ -2557,8 +2661,7 @@ function prewarmRecognizer(locale, allowOnline, translate) {
   if (cachedSpeech?.key === key || speechWarm?.key === key) return;
   closeCachedSpeech();
   clearSpeechWarm();
-  const { MacSpeech } = require("./mac-speech");
-  const speech = new MacSpeech(locale, allowOnline, translate);
+  const speech = configuredRecognizer(locale, allowOnline, translate);
   const pending = {
     key,
     speech,
@@ -2605,6 +2708,10 @@ function prewarmVoice() {
   try {
     const locale = config.appleLocale || "auto";
     const allowOnline = config.appleOnline === true;
+    if (config.experimentalSpeech?.asr === "funasr") {
+      prewarmRecognizer(locale, false, tr);
+      return;
+    }
     const info = require("./mac-speech").macSpeechInfo(locale);
     if (
       info.authorization === 3 &&
@@ -2617,6 +2724,11 @@ function prewarmVoice() {
 }
 function disposeVoiceWarmup() {
   voiceDisposed = true;
+  experimentalProbe?.controller.abort();
+  experimentalProbe?.engine.close();
+  experimentalProbe = null;
+  experimentalTTS?.engine.close();
+  experimentalTTS = null;
   require("./mac-native-narration").closeSystemNarration();
   closeCachedSpeech();
   clearSpeechWarm();
@@ -4144,7 +4256,6 @@ function ensureSystemSpeech() {
   if (!mac || !systemAudio?.running) return;
   if (audioCaptions?.active || audioCaptions?.startingUp) return;
   const { AudioCaptions } = require("./audio-captions");
-  const { MacSpeech } = require("./mac-speech");
   const { Silero } = require("./silero");
   const instance = (audioCaptions = new AudioCaptions({
     translate: captions
@@ -4158,7 +4269,7 @@ function ensureSystemSpeech() {
     target: captionTargetName || languageName(captionLanguage(config, locale)),
     locale: config.appleLocale || "auto",
     allowOnline: config.appleOnline === true,
-    createSpeech: (value, online) => new MacSpeech(value, online, tr),
+    createSpeech: (value, online) => configuredRecognizer(value, online, tr),
     createVad: () => Silero.create(),
     onCaption: (value) => captionEmit(value),
     // Metadata only: passive media content never enters the owner command
@@ -4959,6 +5070,9 @@ function settings() {
     appleLocale: config.appleLocale || "auto",
     speechRate: require("./mac-narration").speechRate(config.speechRate ?? 1),
     speechVoice: config.speechVoice || "",
+    experimentalSpeech: require("./experimental-speech").preferences(
+      config.experimentalSpeech,
+    ),
     observationResolution: observationImage.resolution(
       config.observationResolution,
     ),
@@ -5454,6 +5568,81 @@ ipcMain.handle("systemVoices", async (event, value = {}) => {
   if (value.refresh === true) narrator.voicesAt = 0;
   return narrator.availableVoices();
 });
+ipcMain.handle("experimentalSpeechGuide", (event) => {
+  checkBarSender(event);
+  if (!mac) throw Error("Unavailable");
+  return openGuide("experimental-speech_zh.md");
+});
+let experimentalProbe = null;
+ipcMain.handle("experimentalSpeechProbe", async (event, value = {}) => {
+  checkBarSender(event);
+  if (!mac) throw Error("Unavailable");
+  if (value.stop === true) {
+    experimentalProbe?.controller.abort();
+    experimentalProbe?.engine.close();
+    experimentalProbe = null;
+    return;
+  }
+  if (!["asr", "tts"].includes(value.mode)) throw Error("Invalid speech mode.");
+  if (
+    experimentalProbe ||
+    busy ||
+    questions.pending ||
+    speechTurn.speaking ||
+    narrator.speaking
+  )
+    throw Error("Finish the current speech before testing an engine.");
+  const local = require("./experimental-speech");
+  const engine =
+    value.mode === "asr"
+      ? new local.FunASRSpeech(value.settings)
+      : new local.CosyVoice(value.settings);
+  const probe = (experimentalProbe = {
+    engine,
+    controller: new AbortController(),
+  });
+  diagnose("local-speech", {
+    state: "started",
+    localSpeechMode: value.mode,
+    localSpeechEngine: value.mode === "asr" ? "funasr" : "cosyvoice",
+  });
+  try {
+    await (value.mode === "asr" ? engine.ready : engine.prewarm());
+    probe.controller.signal.throwIfAborted();
+    if (value.mode === "tts" && value.preview === true) {
+      if (busy || questions.pending || speechTurn.speaking || narrator.speaking)
+        throw Error("Finish the current speech before testing an engine.");
+      const abort = () => narrator.stop();
+      probe.controller.signal.addEventListener("abort", abort, { once: true });
+      try {
+        await narrator.say(
+          "你好，我在这里。你可以慢慢说，我们一步一步来。",
+          config.speechRate ?? 1,
+          { engine, voice: engine.voice, language: "zh-CN" },
+        );
+      } finally {
+        probe.controller.signal.removeEventListener("abort", abort);
+      }
+    }
+    diagnose("local-speech", {
+      state: "ready",
+      localSpeechMode: value.mode,
+      localSpeechEngine: value.mode === "asr" ? "funasr" : "cosyvoice",
+    });
+    return "本地引擎已加载；真机延迟与识别率仍需测试。";
+  } catch (error) {
+    diagnose("local-speech", {
+      state: "failed",
+      localSpeechMode: value.mode,
+      localSpeechEngine: value.mode === "asr" ? "funasr" : "cosyvoice",
+      ...require("./diagnostics").errorFields(error),
+    });
+    throw error;
+  } finally {
+    engine.close();
+    if (experimentalProbe === probe) experimentalProbe = null;
+  }
+});
 let voicePreview = null;
 let voicePreviewController = null;
 ipcMain.handle("previewVoice", async (event, value = {}) => {
@@ -5505,6 +5694,7 @@ ipcMain.handle("previewVoice", async (event, value = {}) => {
       ),
       voice.locale,
       require("./mac-narration").voiceKey(voice),
+      null,
     );
     const run = (voicePreview = speechTurn.current);
     try {
@@ -8338,6 +8528,15 @@ ipcMain.handle("save", (event, prefs) => {
   );
   delete next.qwen;
   delete next.localSpeech;
+  if (mac) {
+    next.experimentalSpeech = require("./experimental-speech").preferences(
+      prefs.experimentalSpeech ?? config.experimentalSpeech,
+    );
+    if (next.experimentalSpeech.asr === "funasr")
+      require("./experimental-speech").validate(next.experimentalSpeech, "asr");
+    if (next.experimentalSpeech.tts === "cosyvoice")
+      require("./experimental-speech").validate(next.experimentalSpeech, "tts");
+  }
   next.appleSpeech = !!(
     mac &&
     next.provider === "deepseek" &&
@@ -8591,6 +8790,15 @@ ipcMain.handle("save", (event, prefs) => {
       voiceEnabled: voice,
       dictationActive: !!dictation,
     });
+  if (
+    JSON.stringify(config.experimentalSpeech) !==
+    JSON.stringify(next.experimentalSpeech)
+  ) {
+    closeCachedSpeech();
+    clearSpeechWarm();
+    experimentalTTS?.engine.close();
+    experimentalTTS = null;
+  }
   config = next;
   if (locale !== language(config.interfaceLanguage)) {
     locale = language(config.interfaceLanguage);
@@ -8821,7 +9029,11 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     );
   const apple =
     mac && cloud && source === "deepseekVoice" && config.appleSpeech === true;
-  const voiceSource = apple ? "macos" : "provider";
+  const voiceSource = apple
+    ? config.experimentalSpeech?.asr === "funasr"
+      ? "funasr"
+      : "macos"
+    : "provider";
   diagnose("voice-start", {
     stage: "voice",
     source: voiceSource,
@@ -9637,7 +9849,10 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           handle.speech,
           vad,
           callbacks,
-          { closeSpeech: () => handle.recycle() },
+          {
+            closeSpeech: (failed) =>
+              failed ? handle.close() : handle.recycle(),
+          },
         );
         recognizer = null;
       } catch (error) {

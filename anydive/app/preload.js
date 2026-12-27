@@ -106,6 +106,8 @@ contextBridge.exposeInMainWorld("anydive", {
               "voiceprintEnroll",
               "voiceprintReset",
               "systemVoices",
+              "experimentalSpeechProbe",
+              "experimentalSpeechGuide",
               "previewVoice",
             ]
           : []),

@@ -522,6 +522,12 @@ const simplifiedChinese = {
   "Location snapshot · Not live tracking": "定位采样画面 · 非实时跟踪",
   "I couldn't locate that confidently. No box was drawn.":
     "没有可靠定位到目标，未画框。请描述得更具体些。",
+  "The location model returned invalid coordinates after one repair attempt. No box was drawn.":
+    "定位模型返回的坐标格式有误，修正一次后仍未通过，未画框。",
+  "No fresh camera frame was available. No box was drawn.":
+    "未取得新的摄像头画面，未画框。",
+  "The target could not be confirmed in the fresh camera frame. No box was drawn.":
+    "重新取帧后仍无法确认目标，未画框。",
   "Location failed. No box was drawn.":
     "这次定位失败，未画框。请检查模型或画面权限后重试。",
   Collapse: "收起",

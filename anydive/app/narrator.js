@@ -38,7 +38,7 @@ function prepareSpeech(
     trace.report("synthesis", number === 1 ? "started" : "retry", {
       attempt: number,
       textLength: text.length,
-      source: engine ? "sherpa" : "macos",
+      source: engine ? engine.source || "sherpa" : "macos",
     });
     try {
       const synthesize =
@@ -53,7 +53,7 @@ function prepareSpeech(
       if (audio.chunks) {
         trace.report("synthesis", "ready", {
           attempt: number,
-          source: "macos",
+          source: engine?.source || "macos",
           sampleRate: audio.sampleRate,
           speechBackend: audio.backend,
           durationMs: Math.round(performance.now() - started),
@@ -69,7 +69,7 @@ function prepareSpeech(
               }
               trace.report("synthesis", "completed", {
                 attempt: number,
-                source: "macos",
+                source: engine?.source || "macos",
                 sampleRate: audio.sampleRate,
                 speechBackend: audio.backend,
                 audioDurationMs: Math.round(duration),
@@ -82,7 +82,7 @@ function prepareSpeech(
                 signal.aborted ? "cancelled" : "failed",
                 {
                   attempt: number,
-                  source: "macos",
+                  source: engine?.source || "macos",
                   ...errorDetails(error),
                 },
               );
@@ -93,7 +93,7 @@ function prepareSpeech(
       }
       trace.report("synthesis", "completed", {
         attempt: number,
-        source: engine ? "sherpa" : "macos",
+        source: engine ? engine.source || "sherpa" : "macos",
         sampleRate: audio.sampleRate,
         speechBackend: audio.backend || (engine ? "local" : "system-cli"),
         audioDurationMs: Math.round(
@@ -105,7 +105,7 @@ function prepareSpeech(
     } catch (error) {
       trace.report("synthesis", signal.aborted ? "cancelled" : "failed", {
         attempt: number,
-        source: engine ? "sherpa" : "macos",
+        source: engine ? engine.source || "sherpa" : "macos",
         ...errorDetails(error),
       });
       if (signal.aborted || number === 2) throw error;
@@ -358,7 +358,9 @@ class Narrator {
     }
   }
   async prewarm(language = "zh-CN", rate = 1) {
-    if (this.speaking || this.enginePreference?.()) return;
+    if (this.speaking) return;
+    const selected = this.enginePreference?.();
+    if (selected) return selected.prewarm?.();
     const engine = require("./mac-native-narration").systemNarration();
     if (!engine) return;
     const voice = await this.voiceFor(

@@ -543,22 +543,28 @@ $("checkPilotVoice").onclick = async () => {
   el.dataset.error = "";
   $("checkPilotVoice").disabled = true;
   try {
-    const host = await anydive.invoke("checkPilotVoice", {
-      host: $("voiceHost").value,
-      line: $("gatewayLine").value,
-      model: $("voiceChoice").value,
-      online: appleSpeech() && $("appleOnline").checked,
-      ...(customSpeech() ? customSpeechSelection() : {}),
-      key: appleSpeech()
-        ? ""
-        : $(
-            customSpeech()
-              ? "customPilotKey"
-              : gatewaySelected()
-                ? "gatewaySpeechKey"
-                : "deepseekSpeechKey",
-          ).value.trim(),
-    });
+    const host =
+      prefs.platform === "darwin" && experimentalSettings().asr === "funasr"
+        ? await anydive.invoke("experimentalSpeechProbe", {
+            mode: "asr",
+            settings: experimentalSettings(),
+          })
+        : await anydive.invoke("checkPilotVoice", {
+            host: $("voiceHost").value,
+            line: $("gatewayLine").value,
+            model: $("voiceChoice").value,
+            online: appleSpeech() && $("appleOnline").checked,
+            ...(customSpeech() ? customSpeechSelection() : {}),
+            key: appleSpeech()
+              ? ""
+              : $(
+                  customSpeech()
+                    ? "customPilotKey"
+                    : gatewaySelected()
+                      ? "gatewaySpeechKey"
+                      : "deepseekSpeechKey",
+                ).value.trim(),
+          });
     if (version === voiceVersion)
       el.textContent =
         (appleSpeech()
@@ -665,6 +671,7 @@ function initPilotModels() {
   $("appleOnline").checked = prefs.appleOnline === true;
   $("speechRate").value = String(prefs.speechRate || 1);
   $("rateLabel").textContent = zh ? "朗读速度" : "Reading speed";
+  fillExperimentalSpeech();
   void loadSystemVoices();
   $("voiceHost").value = !prefs.deepseekRealtime
     ? "off"
@@ -697,6 +704,72 @@ function restoreVisionBase() {
 }
 
 let systemVoicesGeneration = 0;
+const experimentalFields = {
+  asr: "experimentalAsr",
+  tts: "experimentalTts",
+  asrPython: "experimentalAsrPython",
+  ttsPython: "experimentalTtsPython",
+  asrModel: "experimentalAsrModel",
+  ttsModel: "experimentalTtsModel",
+  cosyRepo: "experimentalCosyRepo",
+  promptWav: "experimentalPromptWav",
+  promptText: "experimentalPromptText",
+};
+function experimentalSettings() {
+  return {
+    ...Object.fromEntries(
+      Object.entries(experimentalFields).map(([key, id]) => [
+        key,
+        $(id).value.trim(),
+      ]),
+    ),
+    voiceConsent: $("experimentalVoiceConsent").checked,
+  };
+}
+function fillExperimentalSpeech() {
+  $("experimentalSpeechFields").hidden = prefs.platform !== "darwin";
+  for (const [key, id] of Object.entries(experimentalFields))
+    $(id).value =
+      prefs.experimentalSpeech?.[key] ||
+      (key === "asr"
+        ? "apple"
+        : key === "tts"
+          ? "system"
+          : key.endsWith("Python")
+            ? "python3"
+            : "");
+  $("experimentalVoiceConsent").checked =
+    prefs.experimentalSpeech?.voiceConsent === true;
+}
+async function testExperimentalSpeech(mode) {
+  const result = $("experimentalSpeechResult");
+  result.textContent = "正在加载本地模型…首次加载可能较慢；不会录音或下载。";
+  for (const id of ["experimentalAsrCheck", "experimentalTtsCheck"])
+    $(id).disabled = true;
+  try {
+    result.textContent = await anydive.invoke("experimentalSpeechProbe", {
+      mode,
+      settings: experimentalSettings(),
+      preview: mode === "tts",
+    });
+  } catch (error) {
+    result.textContent = message(error);
+  } finally {
+    for (const id of ["experimentalAsrCheck", "experimentalTtsCheck"])
+      $(id).disabled = false;
+  }
+}
+$("experimentalAsrCheck").onclick = () => testExperimentalSpeech("asr");
+$("experimentalTtsCheck").onclick = () => testExperimentalSpeech("tts");
+$("experimentalSpeechStop").onclick = () =>
+  void anydive
+    .invoke("experimentalSpeechProbe", { stop: true })
+    .catch(() => {});
+$("experimentalSpeechGuide").onclick = () =>
+  void anydive.invoke("experimentalSpeechGuide").catch((error) => {
+    $("experimentalSpeechResult").textContent = message(error);
+  });
+$("experimentalAsr").onchange = () => renderPilotModels();
 async function loadSystemVoices(refresh = false) {
   const token = ++systemVoicesGeneration;
   $("systemVoiceRow").hidden = prefs.platform !== "darwin";
@@ -863,6 +936,11 @@ function renderPilotModels() {
       : customSpeech()
         ? "WebSocket · Realtime"
         : "api.openai.com";
+  if (prefs.platform === "darwin" && experimentalSettings().asr === "funasr") {
+    $("voiceURL").textContent = "FunASR · 本地流式 · 无语音 Key";
+    $("appleSpeechHint").textContent =
+      "已选择实验 FunASR 输入。语言由本地中英流式模型处理；下方实验区可检查安装。Apple 在线开关不影响 FunASR。";
+  }
   $("visionInfo").textContent = local
     ? zh
       ? "本机 Ollama"
@@ -2415,6 +2493,7 @@ async function save(listen) {
         appleLocale: appleSpeech() ? $("voiceChoice").value : prefs.appleLocale,
         speechRate: Number($("speechRate").value),
         speechVoice: $("speechVoice").value,
+        experimentalSpeech: experimentalSettings(),
         pilotKey: isOtherVision() ? $("pilotKey").value.trim() : "",
         customPilotVoice: customSpeech() ? customSpeechSelection() : null,
         customPilotKey: customSpeech() ? $("customPilotKey").value.trim() : "",

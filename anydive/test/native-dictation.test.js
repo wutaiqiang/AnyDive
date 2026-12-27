@@ -964,3 +964,19 @@ test("a final transcript settles when PCM has stopped instead of waiting forever
   assert.equal(f.finals.length, 1);
   assert.equal(f.finals[0].text, "打开浏览器");
 });
+
+test("failed recognizers are retired rather than returned to the warm cache", () => {
+  const released = [];
+  const speech = { close() {}, cancel() {} },
+    vad = { close() {} };
+  const d = new NativeDictation(
+    speech,
+    vad,
+    { error() {} },
+    { closeSpeech: (failed) => released.push(failed) },
+  );
+  d.fail("recognition fell behind");
+  assert.deepEqual(released, [true]);
+  d.close();
+  assert.equal(released.length, 1);
+});

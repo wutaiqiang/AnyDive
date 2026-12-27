@@ -73,18 +73,18 @@
       box[1] + box[3] <= 1000
     );
   }
-  function parse(message) {
+  function inspect(message) {
     if (
       message?.tool_calls?.length ||
       message?.function_call ||
       typeof message?.content !== "string"
     )
-      return null;
+      return { reason: "invalid-location-response" };
     let v;
     try {
       v = JSON.parse(message.content);
     } catch {
-      return null;
+      return { reason: "invalid-location-response" };
     }
     if (
       !v ||
@@ -93,20 +93,39 @@
         (k) =>
           !["found", "ambiguous", "confidence", "box", "label"].includes(k),
       ) ||
-      v.found !== true ||
-      v.ambiguous !== false ||
+      typeof v.found !== "boolean" ||
+      typeof v.ambiguous !== "boolean" ||
       !Number.isFinite(v.confidence) ||
-      v.confidence < 0.8 ||
+      v.confidence < 0 ||
       v.confidence > 1 ||
-      !validBox(v.box) ||
       (v.label !== undefined &&
         (typeof v.label !== "string" ||
           !v.label.trim() ||
           v.label.length > 160 ||
           /[\u0000-\u001f]/u.test(v.label)))
     )
-      return null;
-    return { box: [...v.box], ...(v.label && { label: v.label.trim() }) };
+      return { reason: "invalid-location-response" };
+    if (!v.found) return { reason: "target-not-found" };
+    if (v.ambiguous) return { reason: "ambiguous-target" };
+    if (v.confidence < 0.8) return { reason: "low-confidence" };
+    // Never infer xyxy from an invalid legacy xywh array, or clamp a box.
+    // Named dimensions remove that ambiguity on new requests.
+    let box = v.box;
+    if (box && !Array.isArray(box) && typeof box === "object") {
+      if (
+        Object.keys(box).length !== 4 ||
+        !["x", "y", "width", "height"].every((k) => Object.hasOwn(box, k))
+      )
+        return { reason: "invalid-box" };
+      box = [box.x, box.y, box.width, box.height];
+    }
+    if (!validBox(box)) return { reason: "invalid-box" };
+    return {
+      value: { box: [...box], ...(v.label && { label: v.label.trim() }) },
+    };
+  }
+  function parse(message) {
+    return inspect(message).value || null;
   }
   // Padding is display-only. Keep the unexpanded model box for fresh-frame
   // verification and never send this enclosure to an input executor.
@@ -154,6 +173,7 @@
   return {
     command,
     parse,
+    inspect,
     validBox,
     markerBox,
     createMarker,

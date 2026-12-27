@@ -1,0 +1,124 @@
+"""Protocol smoke tests with fake inference, real pipes/resampling/credits.
+No checkpoints, microphone, credentials, network or user recordings are used.
+"""
+import base64
+import json
+import os
+from pathlib import Path
+import select
+import subprocess
+import sys
+import tempfile
+import unittest
+
+WORKER = Path(__file__).resolve().parents[1] / 'app' / 'speech-worker.py'
+
+
+class WorkerTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.directory.name)
+        (self.root / 'torch.py').write_text('class Tensor: pass\ndef set_num_threads(n): assert n == 2\n')
+        (self.root / 'model').mkdir()
+        (self.root / 'voice.wav').write_bytes(b'fixture')
+        self.settings = dict(asrModel=str(self.root / 'model'), ttsModel=str(self.root / 'model'),
+                             cosyRepo=str(self.root), promptWav=str(self.root / 'voice.wav'),
+                             promptText='测试音色', voiceConsent=True)
+        self.child = None
+
+    def tearDown(self):
+        if self.child:
+            self.child.terminate()
+            self.child.communicate(timeout=3)
+        self.directory.cleanup()
+
+    def start(self, mode):
+        env = {**os.environ, 'PYTHONPATH': str(self.root)}
+        self.child = subprocess.Popen([sys.executable, '-u', str(WORKER), mode], stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, bufsize=0)
+        self.send(dict(op='init', settings=self.settings))
+        self.assertEqual(self.read()['type'], 'ready')
+
+    def send(self, value):
+        self.child.stdin.write((json.dumps(value) + '\n').encode())
+        self.child.stdin.flush()
+
+    def read(self, timeout=5):
+        if not select.select([self.child.stdout], [], [], timeout)[0]:
+            self.fail('worker response timed out')
+        return json.loads(self.child.stdout.readline())
+
+    def test_asr_pcm_partial_final_and_retired_generation(self):
+        (self.root / 'funasr.py').write_text('''
+import socket
+class AutoModel:
+ def __init__(self, **kw):
+  assert kw['device'] == 'cpu' and kw['disable_update']
+ def generate(self, input, cache, is_final, **kw):
+  assert len(input) in (320,9600)
+  print('library progress must stay off the protocol pipe')
+  s=socket.socket()
+  try:
+   s.connect(('127.0.0.1', 9))
+   raise AssertionError('network was permitted')
+  except OSError: pass
+  finally: s.close()
+  return [{'text':'好' if is_final else '你'}]
+''')
+        self.start('asr')
+        self.send(dict(op='begin', id=1, generation=0))
+        pcm = base64.b64encode(bytes(960)).decode()
+        for i in range(30):
+            self.send(dict(op='audio', id=1, generation=0, sequence=i + 1, pcm=pcm))
+        rows = [self.read() for _ in range(31)]
+        self.assertEqual(sum(r['type'] == 'accepted' for r in rows), 30)
+        self.assertEqual(rows[-1]['text'], '你')
+        self.send(dict(op='end', id=1, generation=0))
+        self.assertEqual(self.read()['text'], '你好')
+        self.send(dict(op='cancel', generation=1))
+        self.send(dict(op='audio', id=1, generation=0, sequence=31, pcm=pcm))
+        self.send(dict(op='begin', id=2, generation=1))
+        self.send(dict(op='end', id=2, generation=1))
+        row = self.read()
+        self.assertEqual((row['id'], row['generation'], row['text']), (2, 1, '好'))
+
+    def test_tts_four_credits_cancel_and_next_reply(self):
+        cli = self.root / 'cosyvoice' / 'cli'
+        cli.mkdir(parents=True)
+        for p in [cli.parent / '__init__.py', cli / '__init__.py']:
+            p.write_text('')
+        (cli / 'cosyvoice.py').write_text('''
+import numpy as np
+class Tensor:
+ def detach(self): return self
+ def cpu(self): return self
+ def numpy(self): return np.zeros(48000, dtype=np.float32)
+class AutoModel:
+ def __init__(self, **kw): self.sample_rate=24000
+ def add_zero_shot_spk(self,*args): return True
+ def inference_zero_shot(self,*args,**kwargs):
+  assert kwargs['stream'] is True
+  assert kwargs['speed'] == 1.0
+  yield {'tts_speech':Tensor()}
+''')
+        self.start('tts')
+        self.send(dict(op='speak', id=1, text='你好', rate=1.5))
+        rows = [self.read() for _ in range(4)]
+        self.assertEqual([r['sequence'] for r in rows], [1, 2, 3, 4])
+        self.assertFalse(select.select([self.child.stdout], [], [], 0.1)[0])
+        self.send(dict(op='credit', id=1))
+        self.assertEqual(self.read()['sequence'], 5)
+        self.send(dict(op='cancel', id=1))
+        self.send(dict(op='speak', id=2, text='新回复', rate=1))
+        row = self.read()
+        self.assertEqual((row['id'], row['sequence']), (2, 1))
+        self.assertEqual(len(base64.b64decode(row['pcm'])), 2400 * 4)
+        self.send(dict(op='cancel', id=1))  # Late retirement of the OLD iterator.
+        for _ in range(3):
+            self.assertEqual(self.read()['id'], 2)
+        self.send(dict(op='credit', id=2))
+        self.assertEqual((self.read()['id']), 2)
+
+
+if __name__ == '__main__':
+    unittest.main()

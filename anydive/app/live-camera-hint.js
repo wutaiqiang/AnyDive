@@ -31,7 +31,8 @@
   }
   function follow(ref, pixels, previous) {
     if (!ref || pixels.length !== ref.width * ref.height) return null;
-    const radius = previous ? 10 : 24,
+    const scale = ref.width / 160;
+    const radius = Math.ceil((previous ? 10 : 24) * scale),
       ox = previous?.dx || 0,
       oy = previous?.dy || 0;
     let best = null;
@@ -67,7 +68,7 @@
     if (
       candidates.some(
         (p) =>
-          Math.hypot(p.dx - best.dx, p.dy - best.dy) >= 5 &&
+          Math.hypot(p.dx - best.dx, p.dy - best.dy) >= 5 * scale &&
           p.score > best.score - 0.035,
       )
     )
@@ -181,10 +182,23 @@
       this.expiry = this.schedule(() => {
         if (generation === this.generation) this.clear("expired");
       }, this.marker.cameraTTL(value.ttl));
-      this.canvas.width = 160;
+      // Small lettering shrank to only 6–8 pixels at 160px. Preserve enough
+      // texture without turning every camera frame into an expensive scan.
+      const size = Math.min(
+        value.box[2],
+        (value.box[3] * value.height) / value.width,
+      );
+      this.canvas.width = Math.max(
+        160,
+        Math.min(
+          320,
+          Math.floor((320 * value.width) / value.height),
+          Math.ceil(12000 / size),
+        ),
+      );
       this.canvas.height = Math.max(
         1,
-        Math.round((160 * value.height) / value.width),
+        Math.round((this.canvas.width * value.height) / value.width),
       );
       if (this.canvas.height > 320) return this.clear("frame-size");
       const image = (this.loading = new this.Image());

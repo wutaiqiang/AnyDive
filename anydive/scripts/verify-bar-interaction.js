@@ -243,12 +243,28 @@ async function verify() {
       await run(`speechRequests.some(r=>r[0].startsWith('localSpeech'))`),
       false,
     );
+    assert.equal(await run(`$('experimentalSpeechFields').hidden`), false);
+    assert.equal(await run(`$('experimentalAsr').value`), "apple");
+    assert.equal(await run(`$('experimentalTts').value`), "system");
+    assert.equal(
+      await run(`speechRequests.some(r=>r[0]==='experimentalSpeechProbe')`),
+      false,
+      "opening Settings never starts/downloads a local model",
+    );
+    await run(
+      `$('experimentalAsr').value='funasr'; $('experimentalAsrPython').value='/local/python'; $('experimentalAsrModel').value='/local/streaming'; $('experimentalAsr').onchange(); void 0;`,
+    );
+    assert.match(await run(`$('voiceURL').textContent`), /FunASR/);
+    assert.equal(
+      await run(`experimentalSettings().asrModel`),
+      "/local/streaming",
+    );
     await run(
       `anydive.invoke=previousInvoke; $('settings').hidden=true; $('pilotModels').hidden=true; $('provider').value='api'; void 0;`,
     );
     assert.deepEqual(await run("errors"), []);
     console.log(
-      "native-only speech UI, legacy preferences, installed voices and preview: passed",
+      "native defaults, retired preferences, opt-in local engines and system preview: passed",
     );
   }
   if (process.env.ANYDIVE_SPEECH_ONLY === "1") {

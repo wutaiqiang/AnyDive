@@ -1,6 +1,6 @@
 # macOS 系统语音：当前设置与旧配置迁移
 
-更新：2026-12-27。按用户最新要求，macOS Pilot 只保留 **Apple Speech 输入 + 系统音色输出**。此前试用的 Paraformer / SenseVoice / Kokoro / MeloTTS 已撤回，安装入口、Python worker、资源和相关 IPC 不再随应用提供；这不是准确率提升的承诺。
+更新：2026-12-27。**默认使用 Apple Speech 输入 + 系统音色输出**。本轮按新的明确试用要求，可独立选择 [FunASR / CosyVoice 实验引擎](experimental-speech_zh.md)，不自动启用。此前 sherpa-onnx 的 Paraformer / SenseVoice 适配及 Kokoro / MeloTTS 已撤回，旧安装入口、旧 Python worker、资源和相关 IPC 不再随应用提供；新 FunASR 流式 Paraformer 使用独立配置。这不是准确率提升的承诺。
 
 ## 使用
 
