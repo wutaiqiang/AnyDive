@@ -314,6 +314,37 @@ test("eye-authorized correction and ambiguous scroll review reasons survive uplo
   assert.equal(rows[2].state, "prepared");
   assert.equal(rows[2].frame, 3);
 });
+test("unconfirmed navigation distinguishes failed review, actual clicks and replans after sanitizing", (t) => {
+  const d = fixture(t);
+  d.record("navigation-feedback", {
+    reason: "navigation-review-failed",
+    state: "failed",
+    stage: "model",
+    frame: 8,
+    attempt: 1,
+    reviewOutcome: "uncertain",
+    label: "PRIVATE_TARGET",
+  });
+  d.record("navigation-feedback", {
+    reason: "navigation-unconfirmed",
+    state: "paused",
+    attempt: 1,
+    replanCount: 3,
+    dispatchedFrame: 7,
+    observedFrame: 8,
+    reviewOutcome: "uncertain",
+    image: "PRIVATE_PIXELS",
+  });
+  const rows = JSON.parse(gunzipSync(sanitizeBundle(d.bundle()))).records;
+  assert.equal(rows[0].reason, "navigation-review-failed");
+  assert.equal(rows[1].reason, "navigation-unconfirmed");
+  assert.equal(rows[1].attempt, 1);
+  assert.equal(rows[1].replanCount, 3);
+  assert.equal(rows[1].dispatchedFrame, 7);
+  assert.equal(rows[1].observedFrame, 8);
+  assert.equal(rows[1].reviewOutcome, "uncertain");
+  assert.doesNotMatch(JSON.stringify(rows), /PRIVATE_/);
+});
 test("perception lineage and bounded notes survive export without route secrets or image bytes", (t) => {
   const d = fixture(t);
   d.record("sensor-input", {

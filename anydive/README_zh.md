@@ -192,6 +192,8 @@ macOS [隔空控制初版](docs/game-motion-mode_zh.md)：单手本地位置 + V
 
 [常用软件知识、快捷键与长程任务](docs/common-app-handoff_zh.md)：本地手册何时检索、跨 App 当前知识如何保留，以及“供给 → 选择 → 执行 → 新帧复核”的证据区别；包含带等待、澄清和迟到结果的组合回归与真机边界。
 
+[重复点击提示与 FlashCUA 复盘](docs/repeat-click-flashcua-review_zh.md)：区分定位失败、派发未验效和重复动作；修正已确认换页后的旧循环记录，并说明 FlashCUA 可借鉴的异步时序与官方 API 边界。
+
 [键盘闭环、标记精度与打断后朗读复盘](docs/keyboard-marker-speech-review_zh.md)：选中与删除的进度区分、安全 Tab 回退、滚轮/键盘共同验效、同音标题和细框、原创路径修复及有意义结果的朗读。
 
 [本地操作记忆、Goal 与悬浮输入复盘](docs/local-effect-orb-review_zh.md)：绘画完成回执接入共享记忆、短句纠正的上下文、focus 契约、1.5 倍悬浮球与球下文本输入，以及 Mos 滚动兼容性待验项。

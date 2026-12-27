@@ -337,6 +337,8 @@ const enums = {
     "OperationError",
   ],
   reason: [
+    "navigation-unconfirmed",
+    "navigation-review-failed",
     "viewport-reached",
     "viewport-not-reached",
     "viewport-uncertain",
@@ -931,6 +933,9 @@ function fields(value = {}, event = "") {
     if (typeof value[key] === "boolean") out[key] = value[key];
   for (const key of [
     "httpStatus",
+    "replanCount",
+    "dispatchedFrame",
+    "observedFrame",
     "tokenSpent",
     "tokenLimit",
     "tokenReserve",
@@ -1004,6 +1009,12 @@ function fields(value = {}, event = "") {
   ])
     if (Number.isSafeInteger(value[key]) && Math.abs(value[key]) <= 1e9)
       out[key] = value[key];
+  if (
+    ["pending", "opened", "still-list", "uncertain"].includes(
+      value.reviewOutcome,
+    )
+  )
+    out.reviewOutcome = value.reviewOutcome;
   const timing = numericFields(value.timing, timingKeys);
   const related = require("./interaction-trace").merge([
     value,

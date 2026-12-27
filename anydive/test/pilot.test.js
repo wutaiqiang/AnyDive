@@ -7852,6 +7852,87 @@ test("multi-step navigation gives each VERIFIED new destination its own bounded 
   f.pilot.close();
 });
 
+test("verified page transitions retire old repeat guards before a new target at the same coordinates", async (t) => {
+  const { batchGuard } = require("../app/pilot/loop-guard");
+  const { clickLoop } = require("../app/windows/click-loop");
+  const f = setup([
+    batch(1, "click 500,500"),
+    batch(2, "click 500,500"), // overlaps verification; must be replanned
+    batch(3, "click 500,500"),
+    batch(4, 'done "已打开指定邮件"'),
+  ]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.batchGuard = batchGuard;
+  f.pilot.env.sample = () => scrollSample();
+  f.pilot.env.clickLoop = () => clickLoop(f.pilot.env.sample);
+  let captures = 0;
+  f.pilot.env.capture.frame = async () => ({
+    meta: { frameTime: performance.now() },
+    images: [`similar-layout-${++captures}`],
+  });
+  f.pilot.env.ground = async () => ({
+    ...navProof,
+    label: f.ctx.events.some(([op]) => op === "click")
+      ? "Requested message"
+      : "Inbox",
+  });
+  f.pilot.env.verifyNavigation = async () => "opened";
+  await f.pilot.ask("打开收件箱，再打开指定邮件");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.requests.length, 4);
+  assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 2);
+  assert.equal(f.messages.at(-1), "已打开指定邮件");
+  assert.equal(
+    checkpointContext(f.requests[2][1]).verifiedNavigation.label,
+    "Inbox",
+  );
+});
+
+test("a navigation review failure pauses with one dispatched click rather than claiming repeated clicks", async (t) => {
+  const f = setup([
+    batch(1, "click 500,500"),
+    ...Array.from({ length: 3 }, (_, i) => batch(i + 2, 'done "已打开"')),
+  ]);
+  t.after(() => f.pilot.close());
+  const reports = [];
+  f.pilot.env.ground = async () => navProof;
+  f.pilot.env.verifyNavigation = async () => {
+    throw Error("private provider error");
+  };
+  let guardGenerations = 0,
+    clickGenerations = 0;
+  f.pilot.env.sample = () => scrollSample();
+  f.pilot.env.batchGuard = () => {
+    guardGenerations++;
+    return require("../app/pilot/loop-guard").batchGuard();
+  };
+  f.pilot.env.clickLoop = () => {
+    clickGenerations++;
+    return require("../app/windows/click-loop").clickLoop(f.pilot.env.sample);
+  };
+  f.pilot.env.diagnose = (event, data) => reports.push({ event, ...data });
+  await f.pilot.ask("打开这条新闻");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 1);
+  assert.match(f.messages.at(-1), /not confirmed open/);
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+  const failure = reports.find((r) => r.reason === "navigation-review-failed");
+  assert.equal(failure.reviewOutcome, "uncertain");
+  const paused = reports.find((r) => r.reason === "navigation-unconfirmed");
+  assert.equal(paused.attempt, 1);
+  assert.equal(paused.dispatchedFrame, 1);
+  assert.equal(paused.observedFrame, 4);
+  assert.equal(paused.replanCount, 3);
+  assert.equal(paused.reviewOutcome, "uncertain");
+  assert.equal(
+    guardGenerations,
+    1,
+    "uncertainty cannot retire the repeat guard",
+  );
+  assert.equal(clickGenerations, 1);
+  assert.doesNotMatch(JSON.stringify(reports), /private provider error/);
+});
+
 test("verified navigation discards a concurrently drafted scroll and exposes completed progress", async (t) => {
   const f = setup([
     batch(1, "click 500,500"),

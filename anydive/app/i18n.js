@@ -475,7 +475,7 @@ const simplifiedChinese = {
   "Paused · Could not verify page movement. Check the scrollable area or whether it is already at the edge.":
     "尚未确认页面移动，已暂停。请检查滚动区域或是否已到边缘。",
   "Paused · The requested page is not confirmed open. No further clicks were sent.":
-    "尚未确认打开目标页面，已停止重复点击。",
+    "尚未确认目标页面已打开，已暂停，未继续点击。",
   "Turn on Live screen to operate the desktop. No actions were sent.":
     "请打开实时看屏后再操作桌面。这次没有执行动作。",
   "It already happened · Do not repeat": "已经生效，不要重复",

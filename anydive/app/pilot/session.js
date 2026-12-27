@@ -2891,7 +2891,7 @@ class Pilot {
       base.max_output_tokens = 8192;
     const correctionLimit = env.correctionLimit ?? 1;
     let checkClicks = env.clickLoop?.();
-    const guard = env.batchGuard?.();
+    let guard = env.batchGuard?.();
     let output,
       region,
       guardedBatch,
@@ -2922,6 +2922,16 @@ class Pilot {
       navigationReplans = 0;
     const pauseNavigation = () => {
       cancelSpeech();
+      env.diagnose?.("navigation-feedback", {
+        stage: "action",
+        state: "paused",
+        reason: "navigation-unconfirmed",
+        reviewOutcome: navigationEffect?.outcome || "pending",
+        attempt: navigationAttempts,
+        replanCount: navigationReplans,
+        dispatchedFrame: navigationEffect?.dispatchedFrame,
+        observedFrame: navigationEffect?.observedFrame,
+      });
       this.pause();
       return c.done(
         tr(
@@ -4098,7 +4108,18 @@ class Pilot {
                   signal: combined,
                 }),
               )
-              .catch(() => "uncertain")
+              .catch(() => {
+                if (!combined.aborted)
+                  env.diagnose?.("navigation-feedback", {
+                    stage: "model",
+                    state: "failed",
+                    reason: "navigation-review-failed",
+                    frame: description.frame,
+                    attempt: navigationAttempts,
+                    reviewOutcome: "uncertain",
+                  });
+                return "uncertain";
+              })
               .then((outcome) => {
                 reviewCompleted = performance.now();
                 return outcome;
@@ -4713,6 +4734,14 @@ class Pilot {
                   "Independent eyes verified this destination. Do not reopen it or scroll merely to check it again. If the request was only to open/switch here, finish now; otherwise continue ONLY the remaining requested steps.",
               };
               navigationEffect = null;
+              // A fresh independent review has established a new page, not
+              // just changed pixels or a model's own success claim. Retire
+              // both old-page loop histories together; otherwise a new
+              // control in the same coordinates is treated as a repeated
+              // click from the previous page. Uncertain/still-list reviews
+              // keep their histories and bounded correction budget intact.
+              guard = env.batchGuard?.();
+              checkClicks = env.clickLoop?.();
               // Retry budgets belong to THIS navigation effect, not every
               // page in a multi-step goal. Only verified arrival resets them;
               // a pending/still-list observation or target switch cannot.
