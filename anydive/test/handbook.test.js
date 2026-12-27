@@ -1,6 +1,103 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { tipsFor, prompt, entries, sources } = require("../app/handbook");
+test("specific app-name spans do not confuse enterprise/personal chat or music/messaging", () => {
+  const ids = (text, options) =>
+    require("../app/handbook")
+      .selectEntries(text, options)
+      .apps.map((e) => e.id);
+  assert.deepEqual(ids("企业微信搜索联系人"), ["wecom"]);
+  assert.deepEqual(ids("Enterprise WeChat search contacts"), ["wecom"]);
+  assert.deepEqual(ids("QQ音乐播放歌曲"), ["music"]);
+  assert.deepEqual(ids("QQ 和 QQ音乐"), ["qq", "music"]);
+  assert.deepEqual(ids("微信转发到企业微信"), ["wechat", "wecom"]);
+  assert(
+    !tipsFor("企业微信找群聊").some((t) => /^WeChat group search/.test(t)),
+  );
+  assert(
+    !tipsFor("在企业微信搜索联系人", { app: "WeChat" }).some((t) =>
+      /^WeChat contact search/.test(t),
+    ),
+  );
+});
+test("specific domains win per host while multiple real cross-app endpoints remain retrievable", () => {
+  const select = (text, options) =>
+    require("../app/handbook")
+      .selectEntries(text, options)
+      .apps.map((e) => e.id);
+  assert.deepEqual(
+    select("搜索联系人", { webPage: { url: "https://work.weixin.qq.com/" } }),
+    ["wecom"],
+  );
+  const both = select(
+    "https://work.weixin.qq.com/ https://www.xiaohongshu.com/",
+  );
+  assert(both.includes("wecom") && both.includes("xhs"));
+  assert(!both.includes("wechat"));
+  assert.deepEqual(
+    select("看看", {
+      webPage: {
+        url: "https://work.weixin.qq.com.evil.invalid/",
+        title: "企业微信",
+      },
+    }),
+    [],
+  );
+});
+test("common-app additions remain bounded knowledge, not guessed bindings or new authority", () => {
+  for (const [text, app, id] of [
+    ["查找联系人", "企业微信", "WeCom"],
+    ["查找联系人", "QQ", "QQ messaging"],
+    ["暂停当前歌曲", "网易云音乐", "Music player"],
+    ["打开这个文件夹", "百度网盘", "Baidu Netdisk"],
+  ]) {
+    const tips = tipsFor(text, { app });
+    assert(
+      tips.some((t) => t.startsWith(id)),
+      app,
+    );
+    assert(tips.length <= 4 && tips.join("").length <= 1400);
+  }
+  const wecom = tipsFor("给企业微信联系人发链接").join("\n");
+  assert.match(wecom, /shortcut actually shown/);
+  assert.match(wecom, /send once only when authorized/);
+  assert.doesNotMatch(wecom, /cmd\+shift\+f|ctrl\+alt\+f/);
+});
+test("a long cross-app goal cannot crowd out the current foreground handbook", () => {
+  const request =
+    "先在 Safari 查找新闻，再去企业微信找联系人，然后去 QQ 查群聊，最后在 Mail 新建邮件草稿，再到 WPS 保存；不要发送";
+  for (const [app, label] of [
+    ["Safari", "Browser:"],
+    ["企业微信", "WeCom /"],
+    ["QQ", "QQ messaging"],
+    ["Mail", "Mail:"],
+    ["WPS Office", "Office/WPS:"],
+  ]) {
+    const tips = tipsFor(request, { app });
+    assert(
+      tips.some((tip) => tip.startsWith(label)),
+      `${app}: ${tips}`,
+    );
+    assert(tips.length <= 4 && tips.join("").length <= 1400);
+  }
+  for (const [suffix, barrier] of [
+    ["转账", /Payment\/order barrier/],
+    ["发错了撤回", /Recovery first/],
+  ])
+    assert.match(
+      tipsFor(`${request} ${suffix}`, { app: "QQ", limit: 1 })[0],
+      barrier,
+    );
+  assert.match(
+    tipsFor("看看当前软件", {
+      app: "QQ",
+      webPage: { url: "https://www.xiaohongshu.com/explore/old" },
+      limit: 1,
+    })[0],
+    /^QQ messaging/,
+    "A previous browser digest must not take the native app's slot",
+  );
+});
 test("answered WeChat choices never crowd out payment/recovery barriers", () => {
   for (const [text, expected] of [
     ["微信转账", /Payment\/order barrier/],

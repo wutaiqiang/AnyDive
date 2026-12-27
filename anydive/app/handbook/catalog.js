@@ -2,6 +2,54 @@
 // documentation intentionally rely on visible labels, not guessed hotkeys.
 const entries = [
   {
+    id: "wecom",
+    kind: "app",
+    match:
+      /企业\s*微信|\bwecom\b|\bwework\b|\benterprise\s+wechat\b|\bwechat\s+work\b/iu,
+    foreground: /^(?:企业微信|wecom|wework)$/iu,
+    domains: ["work.weixin.qq.com"],
+    sources: ["china-mac-chart", "wecom", "policy"],
+    tips: [
+      "WeCom / 企业微信 is NOT personal WeChat. Verify organization, internal colleague vs external contact/group and the CURRENT chat/search stage. Use visible global search or a shortcut actually shown in this app's menu; do not borrow personal WeChat or browser shortcuts. After an answered choice, select that result and verify the full chat title; never restart the search just because context changed.",
+      "Verify recipient and preserve existing drafts. Prepare exact text/link separately from sending; send once only when authorized, then inspect the outgoing bubble/error. A client/customer nickname is not identity proof. Do not change organization, add contacts, invite a group or widen document access merely to complete a search.",
+    ],
+  },
+  {
+    id: "qq",
+    kind: "app",
+    match: /\bqq\b|腾讯QQ/iu,
+    foreground: /^(?:qq|腾讯qq)$/iu,
+    domains: ["im.qq.com"],
+    sources: ["china-mac-chart", "qq", "policy"],
+    tips: [
+      "QQ messaging is not QQ Music or Tencent Meeting. Inspect the logged-in account and current search/chat stage. Use visible contacts/groups and global search; verify exact remark/name/QQ ID and full chat title before composing. Ask once for ambiguous results, then continue the confirmed choice rather than searching again. Do not guess version-specific search shortcuts or remembered row positions.",
+      "Preserve existing drafts; prepare and send separately. Verify recipient/content and explicit send authority, send once, then inspect the outgoing bubble or error before retrying. Emoji selection may send immediately. Do not start voice recording/calls, add contacts or send files just to test focus.",
+    ],
+  },
+  {
+    id: "music",
+    kind: "app",
+    match: /QQ\s*音乐|网易云音乐|\bqqmusic\b|\bnetease(?: cloud)? music\b/iu,
+    foreground:
+      /^(?:qq音乐|qqmusic|网易云音乐|neteasemusic|netease cloud music)$/iu,
+    domains: ["y.qq.com", "music.163.com"],
+    sources: ["china-mac-chart", "policy"],
+    tips: [
+      "Music player: verify song, artist/version and CURRENT play/pause indicator; playlist focus is not player focus. Use visible controls or this app's menu-confirmed shortcut, never universal Space/arrow assumptions. Distinguish player volume from system output. Inspect the result once; do not subscribe, purchase, download, like or change the queue unless requested.",
+    ],
+  },
+  {
+    id: "baidu-drive",
+    kind: "app",
+    match: /百度网盘|\bbaidu(?:netdisk| netdisk| drive)\b/iu,
+    foreground: /^(?:百度网盘|baidunetdisk|baidu netdisk)$/iu,
+    domains: ["pan.baidu.com"],
+    sources: ["china-mac-chart", "policy"],
+    tips: [
+      "Baidu Netdisk: verify account, current folder/path, exact filename and upload/download direction. Navigate existing folders or search once, then inspect results. Upload, download, overwrite and sharing are separate actions requiring the corresponding request; verify destination and conflict dialog without replacing files blindly. A queued transfer is not completed; inspect its actual status. Sharing must preserve the requested audience/expiry, never expose the whole folder to make one file reachable.",
+    ],
+  },
+  {
     id: "video-precision",
     kind: "workflow",
     priority: 610,
@@ -88,7 +136,7 @@ const entries = [
     ],
     sources: ["mail", "gmail", "policy"],
     tips: [
-      "Mail: verify account and exact To/Cc/Bcc addresses before composing. Confirm subject, body and intended attachments in the draft. A nickname match is not an address match; ask_user if ambiguous. Do not assume Gmail shortcuts are enabled.",
+      "Mail: verify account, exact To/Cc/Bcc, subject, body and attachments. Prefer supplied app-scoped hotkeys for draft/reply/attach, then inspect. Apple Mail/Outlook/webmail bindings differ; Gmail keys may be disabled. Nicknames are not addresses; ask_user if ambiguous.",
       "Draft and send are separate goals. Prepare a draft without sending when requested. Before an authorized send, check recipient/content/attachments; after sending, verify Sent or a delivery UI receipt. Do not resend because the first result is slow.",
       "If a draft is wrong, repair only the agent-created draft. Never delete an existing draft or older mail to undo a mistake. Sent mail is not reliably reversible: report the actual status and use Undo Send only if the current UI explicitly offers it; do not promise recall.",
     ],

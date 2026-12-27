@@ -2,6 +2,27 @@
 // Reachable home/help pages are NOT evidence for undocumented UI shortcuts.
 const checked = "2026-12-24";
 const sources = {
+  "china-mac-chart": {
+    title:
+      "China Mac App Store free chart (selection snapshot, not total downloads)",
+    url: "https://apps.apple.com/cn/mac/charts/36?chart=top-free",
+    status: "verified",
+    checked: "2026-12-28",
+    note: "Read the official chart to prioritize WeChat, QQ, WeCom, WPS, meetings, storage and music. Rankings are volatile; chart presence proves neither automation capability nor keyboard bindings.",
+  },
+  wecom: {
+    title: "WeCom help",
+    url: "https://work.weixin.qq.com/help",
+    status: "blocked-403",
+    checked: "2026-12-28",
+    note: "No undocumented shortcut imported; inspect current app menus.",
+  },
+  qq: {
+    title: "QQ for Mac",
+    url: "https://im.qq.com/macqq/",
+    status: "blocked-403",
+    checked: "2026-12-28",
+  },
   policy: {
     title: "AnyDive local execution/recovery policy",
     status: "local-policy",
@@ -46,9 +67,10 @@ const sources = {
   },
   mail: {
     title: "Mail keyboard shortcuts",
-    url: "https://support.apple.com/zh-cn/guide/mail/cpml1536/mac",
-    status: "reachable-index-only",
-    checked,
+    url: "https://support.apple.com/zh-cn/guide/mail/mlhlb94f262b/mac",
+    status: "verified",
+    checked: "2026-12-28",
+    note: "Command-N draft, Command-R reply, Shift-Command-A attach. Layout/language can change bindings; verify the current menu. No send/archive/delete shortcut added.",
   },
   "mail-search": {
     title: "Search for emails in Mail on Mac",

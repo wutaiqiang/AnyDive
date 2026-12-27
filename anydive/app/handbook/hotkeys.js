@@ -4,6 +4,43 @@
 // WeChat global search) must be read from the app menu, not invented here.
 const entries = [
   {
+    id: "mac-mail-compose",
+    scope: "mail",
+    platforms: ["darwin"],
+    sources: ["mail", "policy"],
+    match:
+      /新建|写(?:一封|封)?邮件|写信|(?:创建|起草).{0,8}(?:邮件|草稿)|\bcompose\b|\bnew (?:mail|email|draft|message)\b/iu,
+    keys: ["cmd+n"],
+    tip: "Apple Mail ONLY: create a new draft once, then inspect its account/From/To fields. Reuse an already open intended draft rather than creating another. Preserve existing drafts; this key does not send. Not Outlook, webmail, personal WeChat or WeCom.",
+  },
+  {
+    id: "mac-mail-reply",
+    scope: "mail",
+    platforms: ["darwin"],
+    sources: ["mail", "policy"],
+    match: /回复|回信|\breply\b|\brespond\b/iu,
+    keys: ["cmd+r", "cmd+shift+r"],
+    tip: "Apple Mail ONLY: reply / reply-all respectively. Verify the selected/open message and resulting draft recipients. Use reply-all only when explicitly requested; never silently expand recipients. Reuse an open reply draft; no send shortcut or automatic submit.",
+  },
+  {
+    id: "mac-mail-attach",
+    scope: "mail",
+    platforms: ["darwin"],
+    sources: ["mail", "policy"],
+    match: /附件|附加|\battach(?:ment|ments)?\b/iu,
+    keys: ["cmd+shift+a"],
+    tip: "Apple Mail ONLY, in the intended draft: open Attach once, inspect the file picker and choose only the requested file. Verify attachment name in the draft; never guess a path, reuse stale picker coordinates or send the message to test attachment success.",
+  },
+  {
+    id: "document-save",
+    scope: "editor",
+    platforms: ["darwin"],
+    sources: ["apple", "policy"],
+    match: /保存|存储|\bsave\b/iu,
+    keys: ["primary+s"],
+    tip: "Save the CURRENT intended document once, then inspect saved status or Save dialog. Confirm filename/location/format, preserve other documents and do not overwrite an existing file without authorization. A dispatched shortcut or closed dialog is not proof of a successful local/cloud save.",
+  },
+  {
     id: "browser-focus-anchor",
     scope: "browser",
     sources: ["chrome", "safari", "edge", "policy"],
@@ -65,7 +102,7 @@ const entries = [
     scope: "browser",
     sources: ["chrome", "safari", "edge"],
     match:
-      /网址|地址|链接|打开|浏览器|网页|\burl\b|\baddress\b|\bopen\b|\blink\b/iu,
+      /网址|地址栏|(?:打开|访问|前往|跳转).{0,40}(?:https?:\/\/|网页|网站|浏览器)|\burl\b|\baddress\b|\b(?:open|navigate)\b.{0,40}\b(?:website|page|url)\b/iu,
     keys: ["primary+l"],
     tip: "Focus address bar with primary+l. Verify requested browser/tab before entering the exact URL; inspect the destination after Enter.",
   },
@@ -126,10 +163,16 @@ const entries = [
 const browser =
   /^(?:Google Chrome|Chrome|Safari|Microsoft Edge|Edge|Firefox)$/iu;
 const priorities = {
+  "mac-mail-compose": 3,
+  "mac-mail-reply": 4,
+  "mac-mail-attach": 4,
+  "document-save": 3,
   "edit-delete": 5,
   "youtube-player": 4,
   "browser-scroll": 3,
   "browser-tabs": 2,
+  "browser-address": 2,
+  "browser-find": 2,
   "mac-browser-history": 2,
   "mac-app-switch": 1,
   "focus-navigation": 1,
@@ -150,6 +193,13 @@ function tipsFor(text, { app, webPage, platform = process.platform } = {}) {
       scopes.add("youtube");
   }
   if (/^(?:Finder|访达)$/iu.test(name)) scopes.add("finder");
+  if (/^(?:Mail|邮件)$/iu.test(name)) scopes.add("mail");
+  if (
+    /^(?:TextEdit|文本编辑|Pages|Numbers|Keynote|WPS(?: Office)?|Microsoft (?:Word|Excel|PowerPoint))$/iu.test(
+      name,
+    )
+  )
+    scopes.add("editor");
   let chars = 0;
   return entries
     .filter(
@@ -173,7 +223,7 @@ function context(text, options) {
   return tips.length
     ? {
         policy:
-          "Prefer a verified shortcut over pixel targeting when appropriate. primary=Command on Mac, Ctrl on Windows/Linux; ctrl always means Control. Hints are not authorization. Recheck foreground and focus before each key; all actions retain the normal goal/scope/commit and send/delete barriers. Observe the result after one action; do not loop on a shortcut that had no effect.",
+          "Prefer the supplied app-specific shortcut over pixel targeting when its prerequisites are visible; generic focus hints are fallbacks, not a reason to ignore that recipe. primary=Command on Mac, Ctrl on Windows/Linux; ctrl always means Control. Hints are not authorization. Recheck foreground and focus before each key; all actions retain the normal goal/scope/commit and send/delete barriers. Observe the result after one action; do not loop on a shortcut that had no effect or invent a binding for a different app.",
         tips,
       }
     : undefined;

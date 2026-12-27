@@ -4,6 +4,75 @@ const { entries, tipsFor, context } = require("../app/handbook/hotkeys");
 const { sources } = require("../app/handbook/sources");
 const { parse } = require("../app/pilot/dsl");
 const { systemMedia } = require("../app/shortcuts");
+test("task-specific navigation outranks generic focus without expanding the hint budget", () => {
+  const tips = tipsFor("在浏览器打开网址，再切换到微信搜索联系人", {
+    app: "Safari",
+    platform: "darwin",
+  });
+  assert.match(tips[0], /^browser-address:/);
+  assert(tips.join("").length <= 1100 && tips.length <= 3);
+  const find = tipsFor("在网页查找这个标题", {
+    app: "Safari",
+    platform: "darwin",
+  });
+  assert.match(find[0], /^browser-find:/);
+  assert(
+    !find.some((t) => t.startsWith("browser-address:")),
+    "page lookup should not imply typing an address",
+  );
+});
+test("Apple Mail draft/reply/attach recipes are local, scoped and do not authorize sending", () => {
+  for (const [text, id, key] of [
+    ["新建邮件草稿", "mac-mail-compose", "cmd+n"],
+    ["回复这封邮件", "mac-mail-reply", "cmd+r"],
+    ["给草稿添加附件", "mac-mail-attach", "cmd+shift+a"],
+  ]) {
+    const tips = tipsFor(text, { app: "Mail", platform: "darwin" });
+    assert(tips[0].startsWith(id + ":"), `${text}: ${tips[0]}`);
+    assert(tips[0].includes(key));
+    for (const app of ["Outlook", "Safari", "微信", "企业微信", "Mail fake"])
+      assert(
+        !tipsFor(text, { app, platform: "darwin" }).some((t) =>
+          t.startsWith(id + ":"),
+        ),
+      );
+    assert(
+      !tipsFor(text, { app: "Mail", platform: "win32" }).some((t) =>
+        t.startsWith(id + ":"),
+      ),
+    );
+    assert(tips.join("").length <= 1100);
+  }
+  assert(
+    !tipsFor("搜索邮件，不发送", { app: "Mail", platform: "darwin" }).some(
+      (t) => t.startsWith("mac-mail-compose:"),
+    ),
+  );
+  for (const text of ["给草稿添加附件", "修改现有草稿", "回复草稿"])
+    assert(
+      !tipsFor(text, { app: "Mail", platform: "darwin" }).some((t) =>
+        t.startsWith("mac-mail-compose:"),
+      ),
+      `An existing draft is not authority to create another: ${text}`,
+    );
+  assert.match(
+    tipsFor("给新建邮件草稿添加附件", { app: "Mail", platform: "darwin" })[0],
+    /^mac-mail-attach:/,
+  );
+});
+test("document save is not a browser Save As or chat send shortcut", () => {
+  for (const app of ["WPS Office", "Microsoft Word", "TextEdit"])
+    assert.match(
+      tipsFor("保存当前文档", { app, platform: "darwin" })[0],
+      /^document-save: primary\+s/,
+    );
+  for (const app of ["Safari", "QQ", "Mail", "企业微信"])
+    assert(
+      !tipsFor("保存", { app, platform: "darwin" }).some((t) =>
+        t.startsWith("document-save:"),
+      ),
+    );
+});
 
 test("hotkey knowledge has provenance, uses executable chords and stays bounded", () => {
   assert.equal(new Set(entries.map((e) => e.id)).size, entries.length);

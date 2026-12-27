@@ -29,6 +29,42 @@ function options(value) {
     : MAX_CHARS;
   return { ...config, limit, maxChars, platform: config.platform || "darwin" };
 }
+function explicitApps(entries, request) {
+  const hits = [];
+  for (const entry of entries) {
+    const pattern = new RegExp(
+      entry.match.source,
+      entry.match.flags.replace(/g/g, "") + "g",
+    );
+    let match,
+      count = 0;
+    while (count++ < 32 && (match = pattern.exec(request))) {
+      if (!match[0].length) break;
+      hits.push({
+        entry,
+        start: match.index,
+        end: match.index + match[0].length,
+      });
+    }
+  }
+  // Prefer the specific app name at each span, not a global exclusion. Thus
+  // 企业微信 does not imply 微信, while 微信 → 企业微信 still retrieves BOTH ends.
+  const result = new Map();
+  for (const hit of hits) {
+    if (
+      hits.some(
+        (other) =>
+          other.entry !== hit.entry &&
+          other.start <= hit.start &&
+          other.end >= hit.end &&
+          other.end - other.start > hit.end - hit.start,
+      )
+    )
+      continue;
+    if (!result.has(hit.entry.id)) result.set(hit.entry.id, hit.start);
+  }
+  return result;
+}
 function selectEntries(text, value) {
   const config = options(value);
   const raw = String(text || "").slice(0, 12000);
@@ -42,19 +78,67 @@ function selectEntries(text, value) {
   const allowed = entries.filter(
     (entry) => !entry.platforms || entry.platforms.includes(config.platform),
   );
+  const appEntries = allowed.filter((entry) => entry.kind === "app");
+  const explicit = explicitApps(appEntries, request);
+  const specificDomains = new Map(
+    hosts.map((host) => [
+      host,
+      Math.max(
+        0,
+        ...appEntries.flatMap((entry) =>
+          (entry.domains || [])
+            .filter((name) => onDomain(host, name))
+            .map((name) => name.length),
+        ),
+      ),
+    ]),
+  );
+  const activeHost = hostOf(config.url || config.webPage?.url);
+  const browserForeground = appEntries.some(
+    (entry) => entry.id === "browser" && entry.foreground?.test(app),
+  );
+  const activeWebsite =
+    (!app || browserForeground) && specificDomains.get(activeHost) > 0;
   const apps = allowed
     .filter((entry) => entry.kind === "app")
     .map((entry, index) => {
-      const explicit = entry.match.test(request);
+      const named = explicit.has(entry.id);
       const domain = entry.domains?.some((name) =>
-        hosts.some((host) => onDomain(host, name)),
+        hosts.some(
+          (host) =>
+            onDomain(host, name) && name.length === specificDomains.get(host),
+        ),
       );
       const foreground = entry.foreground?.test(app);
-      const score = explicit ? 100 : domain ? 90 : foreground ? 80 : 0;
+      const currentDomain =
+        activeWebsite &&
+        entry.domains?.some(
+          (name) =>
+            onDomain(activeHost, name) &&
+            name.length === specificDomains.get(activeHost),
+        );
+      // A long goal can name many future/past apps. The current app must not
+      // lose its bounded knowledge slot to their textual order after a switch.
+      // This changes retrieval priority only, never action authority.
+      // A website is the active surface inside a browser; its recipe and the
+      // handoff destination take precedence over generic browser knowledge.
+      // A leftover web digest never outranks a known native foreground app.
+      const currentApp =
+        foreground && !(entry.id === "browser" && activeWebsite);
+      const score =
+        currentApp || currentDomain
+          ? 120
+          : named
+            ? 100
+            : domain
+              ? 90
+              : foreground
+                ? 80
+                : 0;
       return {
         entry,
         score,
-        position: explicit ? request.search(entry.match) : index,
+        position: named ? explicit.get(entry.id) : index,
       };
     })
     .filter((row) => row.score)
@@ -69,8 +153,8 @@ function selectEntries(text, value) {
           apps.some(
             (app) =>
               app.id === entry.requiresApp &&
-              (app.match.test(request) ||
-                !apps.some((candidate) => candidate.match.test(request))),
+              (explicit.has(app.id) ||
+                !apps.some((candidate) => explicit.has(candidate.id))),
           )) &&
         apps.length >= (entry.minApps || 0),
     )

@@ -751,6 +751,242 @@ test("hotkeys are actually supplied to the planner and withheld in a chat-only c
   assert.equal(checkpointContext(call.requests[0][1]).hotkeys, undefined);
 });
 
+test("supplied shortcuts reach native input and the following frame, not just a handbook string", async () => {
+  for (const [app, request, shortcut, id] of [
+    ["Microsoft Edge", "打开网址前先选中地址栏", "cmd+l", "browser-address"],
+    ["Mail", "新建邮件草稿，先不要发送", "cmd+n", "mac-mail-compose"],
+    ["WPS Office", "保存当前文档", "cmd+s", "document-save"],
+  ]) {
+    const f = setup([
+      batch(1, `hotkey ${shortcut}`),
+      batch(2, 'done "已检查"'),
+    ]);
+    f.pilot.env.platform = "darwin";
+    f.pilot.env.app = () => app;
+    await f.pilot.ask(request);
+    assert.deepEqual(f.errors, []);
+    const first = checkpointContext(f.requests[0][1]);
+    assert(
+      first.hotkeys.tips.some((t) => t.startsWith(id + ":")),
+      app,
+    );
+    assert.deepEqual(
+      f.ctx.events.filter(([kind]) => kind === "key"),
+      [["key", shortcut.replace("cmd+", "meta+")]],
+      app,
+    );
+    assert.equal(f.ctx.events.filter(([kind]) => kind === "click").length, 0);
+    assert.equal(checkpointView(f.requests[1][1]).frame, 2);
+  }
+});
+
+test("enterprise chat retrieval reaches the real planner without personal-WeChat workflows", async () => {
+  const f = setup([batch(1, 'done "先确认组织和联系人"')]);
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.app = () => "企业微信";
+  await f.pilot.ask("在企业微信搜索联系人，先不要发送");
+  assert.deepEqual(f.errors, []);
+  const state = checkpointContext(f.requests[0][1]);
+  assert(state.handbook.some((t) => t.startsWith("WeCom /")));
+  assert(!state.handbook.some((t) => t.startsWith("WeChat:")));
+  assert(!state.hotkeys?.tips.some((t) => t.startsWith("browser")));
+});
+
+test("long cross-app rehearsal retains choices through log churn and refreshes knowledge before every shortcut", async (t) => {
+  const choice = assistantCall(
+    { question: "企业微信里哪位联系人？", options: ["联系人甲", "联系人乙"] },
+    "long-handoff-choice",
+  );
+  choice.output[0].name = "ask_user";
+  const commands = [
+    "hotkey cmd+f",
+    'type "合成新闻标题"',
+    "press esc",
+    'switch 企业微信\ntype "must-not-leak"',
+    "press tab\npress enter",
+    'type "联系人"',
+    choice,
+    // Simulated loading observations deliberately outlive the raw 12-frame
+    // log. They cannot erase the confirmed choice or authorize another search.
+    ...Array(14).fill("inspect"),
+    'switch QQ\ntype "must-not-leak"',
+    "press tab\npress enter",
+    'type "项目群"',
+    "switch Mail",
+    "hotkey cmd+n",
+    "hotkey cmd+shift+a",
+    "press esc",
+    "switch WPS Office",
+    "hotkey cmd+s",
+    'done "已查看各窗口，未发送"',
+  ];
+  const f = setup(
+    commands.map((command, i) =>
+      typeof command === "string" ? batch(i + 1, command) : command,
+    ),
+  );
+  t.after(() => f.pilot.close());
+  let app = "Safari",
+    captures = 0,
+    asked = 0;
+  const appTrace = [];
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.app = f.pilot.env.foregroundApp = () => app;
+  f.ctx.switchApp = async (name) => {
+    app = name;
+    appTrace.push(name);
+  };
+  f.pilot.env.capture.frame = async () => ({
+    meta: { app, frameTime: performance.now() },
+    // Different frames include unrelated animation/cursor noise; change
+    // alone is not asserted as semantic task success by these tests.
+    images: [`synthetic-${app}-${++captures}`],
+  });
+  f.pilot.c.askUser = async () => {
+    asked++;
+    return "联系人乙";
+  };
+  await f.pilot.ask(
+    "先在 Safari 查找新闻标题，到企业微信确认联系人，再到 QQ 查找群聊，在 Mail 新建邮件草稿并添加附件，最后去 WPS 保存文档；都不要发送。",
+  );
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.requests.length, commands.length);
+  assert.equal(asked, 1);
+  assert.deepEqual(appTrace, ["企业微信", "QQ", "Mail", "WPS Office"]);
+  assert.deepEqual(
+    f.ctx.events.filter(([kind]) => kind === "type"),
+    [
+      ["type", "合成新闻标题"],
+      ["type", "联系人"],
+      ["type", "项目群"],
+    ],
+  );
+  assert.deepEqual(
+    f.ctx.events.filter(([kind]) => kind === "key"),
+    [
+      ["key", "meta+f"],
+      ["key", "escape"],
+      ["key", "tab"],
+      ["key", "tab"],
+      ["key", "meta+n"],
+      ["key", "meta+shift+a"],
+      ["key", "escape"],
+      ["key", "meta+s"],
+    ],
+  );
+  const labels = {
+    Safari: "Browser:",
+    企业微信: "WeCom /",
+    QQ: "QQ messaging",
+    Mail: "Mail:",
+    "WPS Office": "Office/WPS:",
+  };
+  for (const [i, [, checkpoint]] of f.requests.entries()) {
+    const state = checkpointContext(checkpoint);
+    assert(
+      state.handbook.some((tip) => tip.startsWith(labels[state.app])),
+      `${i}: ${state.app}`,
+    );
+    assert(state.handbook.join("").length <= 1400);
+    assert((state.hotkeys?.tips || []).join("").length <= 1100);
+    if (state.app !== "Safari")
+      assert(!state.hotkeys?.tips.some((tip) => tip.startsWith("browser")));
+  }
+  const final = checkpointContext(f.requests.at(-1)[1]);
+  assert.equal(final.clarification.userAnswer, "联系人乙");
+  assert(final.cumulativeInputs.type.count >= 3);
+  assert(
+    !JSON.stringify(final.history).includes("合成新闻标题"),
+    "early action has left the raw log",
+  );
+});
+
+test(
+  "a late eye and plan after a long cross-app task cannot replay input or speech after owner pause",
+  { timeout: 8000 },
+  async (t) => {
+    const commands = [
+      "switch 企业微信",
+      'type "联系人"',
+      ...Array(14).fill("inspect"),
+      "switch Safari",
+      "click 500,500",
+      "scroll 600",
+    ];
+    const f = setup(commands.map((command, i) => batch(i + 1, command)));
+    const entered = Promise.withResolvers(),
+      eye = Promise.withResolvers(),
+      late = Promise.withResolvers();
+    t.after(() => {
+      f.pilot.close();
+      eye.resolve("opened");
+      late.resolve();
+    });
+    let app = "Safari",
+      frames = 0,
+      old;
+    const switched = [],
+      speech = [];
+    f.pilot.env.platform = "darwin";
+    f.pilot.env.app = f.pilot.env.foregroundApp = () => app;
+    f.ctx.switchApp = async (name) => {
+      app = name;
+      switched.push(name);
+    };
+    f.pilot.env.capture.frame = async () => ({
+      meta: { app, frameTime: performance.now() },
+      images: [`noisy-frame-${++frames}`],
+    });
+    f.pilot.env.ground = async () => navProof;
+    f.pilot.env.verifyNavigation = () => eye.promise;
+    f.pilot.c.streamReply = (text) => {
+      speech.push(text);
+      return true;
+    };
+    const send = f.pilot.wire.send;
+    f.pilot.wire.send = async (...args) => {
+      const result = await send(...args);
+      if (f.requests.length === commands.length) {
+        old = args;
+        args[6].feed(`id${commands.length}`, "scroll 600\n");
+        entered.resolve();
+        await late.promise; // Bad adapter deliberately ignores cancellation.
+        args[7]?.text?.("过期的成功播报");
+      }
+      return result;
+    };
+    const running = f.pilot.ask(
+      "先到企业微信查看联系人，再回 Safari 打开指定新闻，保留未发送的草稿",
+    );
+    await entered.promise;
+    f.pilot.pause();
+    await running;
+    assert(old[3].aborted);
+    assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+    const receipts = f.pilot.harness.effects
+      .context()
+      .filter((row) => row.state === "verified");
+    assert(receipts.length >= 2, "completed app switches remain evidenced");
+    const before = [...f.ctx.events];
+    eye.resolve("opened");
+    late.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(f.errors, []);
+    assert.deepEqual(f.ctx.events, before);
+    assert.deepEqual(switched, ["企业微信", "Safari"]);
+    assert.equal(f.ctx.events.filter(([kind]) => kind === "click").length, 1);
+    assert.equal(f.ctx.events.filter(([kind]) => kind === "scroll").length, 0);
+    assert.deepEqual(speech, []);
+    assert(
+      !f.requests.some(
+        ([, checkpoint]) =>
+          checkpointContext(checkpoint).verifiedNavigation?.outcome ===
+          "opened",
+      ),
+    );
+  },
+);
+
 test("WeChat and Mail navigation feedback reaches the actual next checkpoint, not just a handbook", async () => {
   for (const app of ["微信", "Mail"]) {
     const f = setup([
