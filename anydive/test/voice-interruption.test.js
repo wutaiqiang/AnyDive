@@ -49,6 +49,7 @@ function desktop(
       "./screen-ink-skill": {
         ...mainRequire("./screen-ink-skill"),
         plan: inkPlan,
+        planPrepared: inkPlan,
       },
     }),
     ...(gameSetup && {
@@ -313,6 +314,7 @@ function desktop(
       pendingQuestion() { return questions.pending; },
       inkState() { return screenInk?.strokes || []; },
       inkAdmission(scope = "desktop") { return screenInkToken(harness.intent("draw", {scope})); },
+      inkPlanEnv(token, text = "在屏幕上画一朵花") { return pilotEnvironment(() => {}).planScreenInk(text, new AbortController().signal, [], token); },
       inkCommit(token, text = "清除屏幕绘画") { return pilotEnvironment(() => {}).screenInk({action:"clear"}, new AbortController().signal, token, text); },
       switchInkSpeaker(role, scope) { live.pilot.env.speaker = {id:role, role}; return harness.intent("new input", {scope}); },
       moveInkDisplay() { displayRevision++; },
@@ -906,6 +908,29 @@ test("general drawing uses the configured semantic skill and clarifies before co
   assert.equal(calls[1].exchanges[0].answer, "在屏幕上写前程似锦");
   assert.equal(f.harness.inkState().length, 1);
   assert.equal(f.harness.state().busy, false);
+});
+
+test("semantic drawing adapter warms only the renderer and rejects a stale display before planning", async (t) => {
+  const prepared = Promise.resolve({});
+  let plans = 0;
+  const f = desktop(t, {
+    inkPlan: async () => {
+      plans++;
+      return { drawing: { action: "art", kind: "flower" }, prepared };
+    },
+  });
+  t.after(() => f.harness.close());
+  f.harness.inkRoute();
+  const token = f.harness.inkAdmission();
+  const result = await f.harness.inkPlanEnv(token);
+  assert.equal(result.prepared, prepared);
+  assert.equal(plans, 1);
+  assert.equal(f.inkPreparations(), 1);
+  assert.equal(f.harness.inkState().length, 0);
+  f.harness.moveInkDisplay();
+  assert.throws(() => f.harness.inkPlanEnv(token), { name: "AbortError" });
+  assert.equal(plans, 1);
+  assert.equal(f.inkPreparations(), 1);
 });
 
 test("a newer local clear fences a late semantic drawing and releases the busy state", async (t) => {

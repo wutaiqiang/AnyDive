@@ -430,6 +430,180 @@ function setup(outputs) {
     frames: () => frames,
   };
 }
+test("semantic overlay routing skips desktop capture, focus, click preflight and visual planning", async () => {
+  const f = setup([]);
+  f.pilot.env.platform = "darwin";
+  const input = "嗯我说的是在屏幕上画一个花朵，下面写 Welcome";
+  const ownerIntent = f.pilot.harness.intent(input, { scope: "desktop" });
+  const token = Object.freeze({
+    revision: ownerIntent.revision,
+    scope: "desktop",
+  });
+  f.pilot.env.screenInkToken = () => token;
+  f.pilot.env.reviewTurn = async (text) => {
+    assert.equal(text, input);
+    return { mode: "action", operation: "new", capability: "screen-ink" };
+  };
+  for (const method of [
+    "prepare",
+    "prepareTarget",
+    "verifyViewport",
+    "foregroundPage",
+    "activateTarget",
+  ])
+    f.pilot.env[method] = () => {
+      throw Error("unrelated desktop dependency: " + method);
+    };
+  let planned = 0,
+    applied = 0;
+  const drawing = {
+    action: "batch",
+    requests: [
+      { action: "art", kind: "flower" },
+      { action: "art", kind: "letters", text: "Welcome" },
+    ],
+  };
+  const prepared = Promise.resolve({});
+  f.pilot.env.planScreenInk = async (text, signal, exchanges, captured) => {
+    planned++;
+    assert.equal(text, input);
+    assert.equal(captured, token);
+    assert.deepEqual(exchanges, []);
+    assert(!signal.aborted);
+    assert.equal(f.pilot.run.work.authority, "observe");
+    // Global latest speaker/source must not relabel this owner's live work.
+    f.pilot.harness.intent("hello", { scope: "call:0:guest" });
+    return { drawing, prepared };
+  };
+  f.pilot.env.screenInk = async (
+    value,
+    signal,
+    captured,
+    text,
+    exchanges,
+    mayAsk,
+    receipt,
+  ) => {
+    applied++;
+    assert.equal(value, drawing);
+    assert.equal(captured, token);
+    assert.equal(receipt, prepared);
+    assert.equal(text, input);
+    return { applied: true, message: "Drawing…" };
+  };
+  await f.pilot.ask(input);
+  assert.deepEqual(f.errors, []);
+  assert.equal(planned, 1);
+  assert.equal(applied, 1);
+  assert.equal(f.frames(), 0);
+  assert.equal(f.requests.length, 0);
+  assert.deepEqual(f.ctx.events, []);
+  assert.deepEqual(f.messages, ["Drawing…"]);
+  assert.equal(f.pilot.harness.goalCurrent("desktop").status, "completed");
+  assert.equal(f.pilot.memory.turns.at(-1).request, input);
+  assert.equal(f.pilot.harness.work.active.size, 0);
+});
+
+test("drawing-only clarification carries the owner's choice, never an unbound short answer", async () => {
+  const f = setup([]);
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.reviewTurn = async () => ({
+    mode: "action",
+    capability: "screen-ink",
+  });
+  const question = {
+    question: "保留原后缀吗？",
+    options: ["保留后缀", "替换全部"],
+  };
+  const corrected = { action: "art", kind: "letters", text: "2028 New Year" };
+  const exchanges = [{ ...question, answer: "前者" }];
+  let rounds = 0;
+  f.pilot.c.askUser = async () => "前者";
+  f.pilot.env.planScreenInk = async (text, signal, answers) => {
+    if (++rounds === 1) return { question };
+    assert.deepEqual(answers, exchanges);
+    return { drawing: corrected };
+  };
+  f.pilot.env.screenInk = async (drawing, signal, token, text, answers) => {
+    assert.equal(drawing, corrected);
+    assert.deepEqual(answers, exchanges);
+    return { applied: true, message: "Drawing…" };
+  };
+  await f.pilot.ask("把刚才的年份改为2028");
+  assert.deepEqual(f.errors, []);
+  assert.equal(rounds, 2);
+  assert.equal(f.frames(), 0);
+  assert.deepEqual(f.messages, ["Drawing…"]);
+});
+
+test("late drawing-only plans are discarded when the owner's intent is superseded", async () => {
+  const f = setup([]);
+  f.pilot.env.platform = "darwin";
+  f.pilot.harness.intent("draw", { scope: "desktop" });
+  f.pilot.env.reviewTurn = async () => ({
+    mode: "action",
+    capability: "screen-ink",
+  });
+  f.pilot.env.planScreenInk = async () => {
+    f.pilot.harness.intent("不要画，先停", { scope: "desktop" });
+    return { drawing: { action: "art", kind: "tree" } };
+  };
+  f.pilot.env.screenInk = () => {
+    throw Error("obsolete drawing committed");
+  };
+  await f.pilot.ask("draw");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.frames(), 0);
+  assert.deepEqual(f.messages, []);
+  assert.equal(f.pilot.harness.work.active.size, 0);
+});
+
+test("mixed app work and guest conversation do not acquire the drawing-only scheduler", async () => {
+  for (const guest of [false, true]) {
+    const f = setup([batch(1, 'done "noted"')]);
+    f.pilot.env.platform = "darwin";
+    if (guest) {
+      f.pilot.env.call = () => true;
+      f.pilot.env.speaker = { id: "guest", role: "guest" };
+    }
+    f.pilot.env.reviewTurn = async () => ({ mode: "action" });
+    f.pilot.env.planScreenInk = () => {
+      throw Error("not a drawing-only owner turn");
+    };
+    f.pilot.env.screenInk = () => {
+      throw Error("must not draw");
+    };
+    await f.pilot.ask(guest ? "给我讲个故事" : "画一朵花再打开浏览器");
+    assert.deepEqual(f.errors, []);
+    if (!guest) {
+      assert.equal(f.frames(), 1);
+      assert.equal(f.requests.length, 1);
+    }
+  }
+});
+
+test("misrouted free ink annotation still redirects through the independent locator and receipt", async () => {
+  const f = setup([]);
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.reviewTurn = async () => ({
+    mode: "action",
+    capability: "screen-ink",
+  });
+  f.pilot.env.planScreenInk = async () => ({
+    drawing: { action: "art", kind: "flower" },
+  });
+  const target = { target: "蓝色按钮", source: "screen", shape: "circle" };
+  f.pilot.env.screenInk = async () => ({ applied: false, location: target });
+  f.pilot.env.locateHint = async (value) => {
+    assert.equal(value, target);
+    return { shown: false, message: "Not located" };
+  };
+  await f.pilot.ask("圈出蓝色按钮");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.frames(), 0);
+  assert.equal(f.pilot.harness.goalCurrent("desktop").status, "paused");
+  assert.deepEqual(f.messages, ["Not located"]);
+});
 test("Mac contact QA survives raw-log churn and reaches independent grounding without repeating search or send", async () => {
   const ask = assistantCall(
     { question: "哪个联系人？", options: ["联系人甲", "联系人乙"] },
@@ -4836,6 +5010,42 @@ test("planner checkpoints keep stable task fields ahead of per-frame fields", as
   );
 });
 
+test("changing drawing receipts or dialogue working context cannot break the task/handbook prefix", (t) => {
+  const f = setup([]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.app = () => "WeChat";
+  f.pilot.env.screenInk = async () => {};
+  let revision = 1;
+  f.pilot.env.screenInkState = () => ({ revision });
+  const conversation = {
+    referenceOnly: true,
+    previousTurns: [],
+    workingContext: { priorTurn: 1 },
+  };
+  const checkpoint = f.pilot.checkpointFor(
+    "在微信里搜索联系人",
+    false,
+    { role: "user", content: [] },
+    "在微信里搜索联系人",
+    { conversation },
+  );
+  const first = checkpoint()[0].content;
+  revision = 2;
+  conversation.workingContext.priorTurn = 2;
+  const second = checkpoint()[0].content;
+  assert.equal(
+    first.split(',"screenDrawingState":')[0],
+    second.split(',"screenDrawingState":')[0],
+  );
+  assert.ok(first.indexOf('"request"') < first.indexOf('"screenDrawingState"'));
+  assert.ok(
+    first.indexOf('"handbook"') < first.indexOf('"screenDrawingState"'),
+  );
+  assert.equal(JSON.parse(second).screenDrawingState.revision, 2);
+  assert.equal(JSON.parse(second).conversation.workingContext.priorTurn, 2);
+});
+
 test("prefill is single-flight and a cancelled noncooperative adapter cannot warm a new mode", async () => {
   const f = setup([]),
     started = Promise.withResolvers(),
@@ -8042,6 +8252,66 @@ for (const [target, source, text] of [
         : /Marked on screen/,
     );
   });
+
+test("an unsuccessful live marker stays resumable and an immediate identical request is not ignored", async (t) => {
+  for (const viaInk of [false, true]) {
+    await t.test(viaInk ? "drawing redirect" : "direct locator", async (t) => {
+      const request = {
+        target: "手持物体上的 Logo",
+        source: "camera",
+        shape: "circle",
+      };
+      const results = [1, 2].map((n) => {
+        const out = assistantCall(
+          viaInk ? { operation: "clear" } : request,
+          `marker-${n}`,
+        );
+        out.output[0].name = viaInk ? "screen_ink" : "visual_hint";
+        // A validated ink intent used only to exercise its marker redirect.
+        if (viaInk)
+          out.output[0].arguments = JSON.stringify({
+            requests: [
+              {
+                action: "clear",
+                kind: "",
+                text: "",
+                position: "",
+                strokes: [],
+              },
+            ],
+          });
+        return out;
+      });
+      const f = setup(results);
+      t.after(() => f.pilot.close());
+      f.pilot.env.call = () => true;
+      f.pilot.env.callAssist = () => false;
+      f.pilot.env.camera = () => true;
+      f.pilot.env.speaker = { id: "owner", role: "owner" };
+      let attempts = 0;
+      f.pilot.env.locateHint = () => ({
+        shown: ++attempts === 2,
+        source: "camera",
+      });
+      if (viaInk)
+        f.pilot.env.screenInk = () => ({ applied: false, location: request });
+      await f.pilot.ask("Logo在哪里");
+      assert.deepEqual(f.errors, []);
+      const scope = f.pilot.callScope("owner");
+      assert.equal(f.pilot.harness.goalCurrent(scope).status, "paused");
+      assert.equal(f.pilot.memory.turns.at(-1).status, "paused");
+      assert.equal(f.pilot.memory.turns.at(-1).uncertain, true);
+      await f.pilot.ask("Logo在哪里");
+      assert.deepEqual(f.errors, []);
+      assert.equal(attempts, 2);
+      assert.equal(f.requests.length, 2);
+      assert.equal(f.pilot.harness.goalCurrent(scope).status, "completed");
+      assert.deepEqual(f.ctx.events, []);
+      assert.match(f.messages[0], /couldn't locate/);
+      assert.match(f.messages[1], /short-lived marker/);
+    });
+  }
+});
 
 test("guest, stale goal, mixed and malformed marker tools cannot show or execute input", async (t) => {
   for (const scenario of [

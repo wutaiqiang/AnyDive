@@ -982,6 +982,8 @@ function fields(value = {}, event = "") {
   ]).relatedInteractionIds;
   if (related) out.relatedInteractionIds = [...related];
   if (timing) out.timing = timing;
+  if (event === "model-request" && value.usage)
+    out.usage = require("./model-usage").cleanUsage(value.usage);
   const pointer = require("./pilot/pointer-receipt").pointerReceipt(
     value.pointer,
   );

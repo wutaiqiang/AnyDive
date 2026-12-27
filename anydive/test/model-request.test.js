@@ -156,6 +156,67 @@ test("calls that do not request usage release a finished stream immediately", as
   assert.equal(cancelled, 1);
 });
 
+test("passive cache metrics do not wait for a stream tail or change the request", async (t) => {
+  const diagnostics = require("../app/runtime-diagnostics");
+  const events = [];
+  diagnostics.configure((event, value) => events.push({ event, ...value }));
+  t.after(() => diagnostics.configure());
+  let cancelled = 0;
+  let sent;
+  const result = await chatCompletions(route, {
+    messages: [{ role: "user", content: "hello" }],
+    request: async (_, init) => {
+      sent = JSON.parse(init.body);
+      return new Response(
+        new ReadableStream({
+          start(c) {
+            // Deliberately leave EOF open, as a compatible proxy sometimes does.
+            c.enqueue(
+              Buffer.from(
+                'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":400,"prompt_cache_hit_tokens":256,"completion_tokens":1}}\n\n',
+              ),
+            );
+          },
+          cancel() {
+            cancelled++;
+          },
+        }),
+        { headers: { "Content-Type": "text/event-stream" } },
+      );
+    },
+  });
+  assert.equal(sent.stream_options, undefined);
+  assert.equal(cancelled, 1);
+  assert.equal(result.usageMetrics.cached, 256);
+  const final = events.find(
+    (r) => r.event === "model-request" && r.state === "completed",
+  );
+  assert.equal(final.usage.cacheReported, true);
+  assert.equal(final.usage.cached, 256);
+  assert.ok(final.timing.queue >= 0);
+  assert.ok(final.timing.headers >= 0);
+  assert.ok(final.timing.firstToken <= final.timing.total);
+});
+
+test("non-stream JSON captures usage without requiring a callback; missing usage remains unknown", async () => {
+  for (const usage of [
+    undefined,
+    { prompt_tokens: 10, prompt_tokens_details: { cached_tokens: 0 } },
+  ]) {
+    const result = await chatCompletions(route, {
+      messages: [],
+      stream: false,
+      request: async () =>
+        Response.json({
+          choices: [{ finish_reason: "stop", message: { content: "ok" } }],
+          usage,
+        }),
+    });
+    assert.equal(result.usageMetrics.cacheReported, !!usage);
+    assert.equal(result.usageMetrics.cached, usage ? 0 : undefined);
+  }
+});
+
 test("startRequest combines caller cancellation and timeouts", async () => {
   const controller = new AbortController();
   let calls = 0;

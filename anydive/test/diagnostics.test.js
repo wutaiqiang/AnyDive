@@ -25,6 +25,34 @@ function fixture(t, options = {}) {
   });
 }
 const unpack = (d) => JSON.parse(gunzipSync(d.bundle()).toString());
+test("request cache/latency counters survive upload without raw provider fields", (t) => {
+  const d = fixture(t);
+  d.record("model-request", {
+    state: "completed",
+    timing: { queue: 12, headers: 300, firstToken: 400, total: 500 },
+    usage: {
+      input: 400,
+      output: 30,
+      cached: 128,
+      cacheReported: true,
+      credential: "SECRET",
+      prompt: "PRIVATE",
+    },
+  });
+  d.record("model-request", {
+    state: "completed",
+    usage: { cacheReported: false },
+  });
+  const rows = unpack(d).records.filter((r) => r.event === "model-request");
+  assert.deepEqual(rows[0].usage, {
+    input: 400,
+    output: 30,
+    cached: 128,
+    cacheReported: true,
+  });
+  assert.deepEqual(rows[1].usage, { cacheReported: false });
+  assert.equal(rows[0].timing.firstToken, 400);
+});
 test("duck evidence and task budgets survive the complete upload sanitization", (t) => {
   const d = fixture(t);
   d.record("duck", {

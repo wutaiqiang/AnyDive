@@ -35,6 +35,27 @@ function parse(message) {
     uncertainty: value.uncertainty.trim().slice(0, 300),
   };
 }
+function frameContext(frame, context) {
+  const { policy, source, history, goals, inputs, key, ...rest } = context;
+  // The context hash and partial ASR change often; putting them first breaks
+  // otherwise reusable text prefixes. Keep every freshness/source field,
+  // but append it after stable policy and reference-only historical context.
+  return {
+    policy,
+    source,
+    history,
+    goals,
+    inputs,
+    ...rest,
+    key,
+    frame: {
+      sequence: frame.sequence,
+      capturedAt: frame.at,
+      wallTime: frame.wallTime,
+      meta: frame.meta,
+    },
+  };
+}
 async function observe(route, frame, context, signal) {
   const { message } = await chatCompletions(route, {
     profile: "fast",
@@ -54,15 +75,7 @@ async function observe(route, frame, context, signal) {
         content: [
           {
             type: "text",
-            text: JSON.stringify({
-              ...context,
-              frame: {
-                sequence: frame.sequence,
-                capturedAt: frame.at,
-                wallTime: frame.wallTime,
-                meta: frame.meta,
-              },
-            }),
+            text: JSON.stringify(frameContext(frame, context)),
           },
           { type: "image_url", image_url: { url: frame.url } },
         ],
@@ -72,4 +85,4 @@ async function observe(route, frame, context, signal) {
   });
   return parse(message);
 }
-module.exports = { observe, parse, instructions };
+module.exports = { observe, parse, instructions, frameContext };

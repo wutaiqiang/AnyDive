@@ -384,6 +384,17 @@ function classifyInstruction({
   if (base.ignored) {
     if (cancelOnly.test(value)) return { ...base, operation: "cancel" };
     if (pauseOnly.test(value)) return { ...base, operation: "interrupt" };
+    // Repeating the FULL request after a failed/paused attempt asks us to
+    // resume it. A substring or ASR fragment is still not a new instruction.
+    // Never turn completed effects into automatic retries here.
+    if (
+      status === "paused" &&
+      goal &&
+      value === cleanUtterance(goal).toLowerCase() &&
+      !interaction.filler(text) &&
+      !incomplete(text)
+    )
+      return { ...base, operation: "continue", ignored: false };
     return { ...base, operation: "ignore" };
   }
   if (cancelOnly.test(value)) return { ...base, operation: "cancel" };

@@ -999,6 +999,7 @@ async function commitModelScreenInk(
   latestRequest,
   clarifications = [],
   mayAsk = true,
+  prepared,
 ) {
   signal?.throwIfAborted();
   if (!currentInkToken(token))
@@ -1008,7 +1009,7 @@ async function commitModelScreenInk(
     latestRequest,
     request,
     screenDrawingContext(token),
-    { signal, clarifications },
+    { signal, clarifications, prepared },
   );
   signal?.throwIfAborted();
   if (!currentInkToken(token))
@@ -1116,7 +1117,7 @@ async function runInkSkill(
     const exchanges = [];
     for (let i = 0; i < 3; i++) {
       if (!current()) return;
-      const result = await require("./screen-ink-skill").plan(
+      const result = await require("./screen-ink-skill").planPrepared(
         route,
         input,
         screenDrawingContext(job.token),
@@ -1145,7 +1146,11 @@ async function runInkSkill(
         input,
         result.drawing,
         screenDrawingContext(job.token),
-        { signal: job.controller.signal, clarifications: exchanges },
+        {
+          signal: job.controller.signal,
+          clarifications: exchanges,
+          prepared: result.prepared,
+        },
       );
       if (!current()) return;
       if (admission.location) {
@@ -7438,6 +7443,20 @@ function pilotEnvironment(prepare) {
     screenInkState: () => screenDrawingContext(),
     screenInkToken,
     screenInk: commitModelScreenInk,
+    planScreenInk: (text, signal, exchanges, token) => {
+      signal?.throwIfAborted();
+      if (!currentInkToken(token))
+        throw new DOMException("Drawing superseded", "AbortError");
+      // Warm only the click-through renderer while both semantic lanes run.
+      // This does not focus/capture the desktop or commit a stroke.
+      inkController().prepare();
+      return require("./screen-ink-skill").planPrepared(
+        captionRoute(),
+        text,
+        screenDrawingContext(token),
+        { signal, exchanges },
+      );
+    },
     locationHintToken,
     locateHint: (request, signal, token, latestRequest) =>
       locateHint(request, { signal, token, latestRequest, silent: true }),

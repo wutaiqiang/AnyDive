@@ -11,6 +11,7 @@ const observation = require("./runtime-diagnostics");
 const { responseErrorFields, safeRequestId } = require("./model-error");
 const { modelScheduler, modelPriority } = require("./harness/scheduler");
 const { abortable } = require("./visual-lanes");
+const { usageMetrics } = require("./model-usage");
 const requests = new WeakMap();
 const leases = new WeakMap();
 const failures = new WeakMap();
@@ -279,6 +280,10 @@ async function startRequest({
 
   const headersMs = performance.now() - started;
   if (trace) {
+    trace.timing = {
+      headers: Math.round(headersMs),
+      queue: Math.round(lease.queueMs),
+    };
     trace.base.httpStatus = response.status;
     const id = safeRequestId(
       response.headers?.get?.("x-request-id") ||
@@ -371,6 +376,11 @@ async function readChat({
           timing: { firstByte: Math.round(firstByteMs) },
         });
       },
+      // Passive accounting never waits for an optional usage-only SSE tail.
+      // Callers that reserve tokens can still explicitly opt into onUsage.
+      (value) => {
+        if (value) usage = value;
+      },
     ),
     signal,
   )
@@ -399,7 +409,9 @@ async function readChat({
   const total = performance.now() - started;
   requests.get(response)?.payload("completed", message);
   requests.get(response)?.report("completed", {
+    usage: usageMetrics(usage),
     timing: {
+      ...requests.get(response)?.timing,
       total: Math.round(total),
       ...(firstTokenMs !== undefined && {
         firstToken: Math.round(firstTokenMs),
@@ -412,6 +424,7 @@ async function readChat({
   return {
     message,
     usage,
+    usageMetrics: usageMetrics(usage),
     timing: {
       headersMs: Math.round(headers),
       bodyMs: Math.round(Math.max(0, total - headers)),

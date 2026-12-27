@@ -44,6 +44,8 @@
     if (["viewport-feedback", "navigation-feedback"].includes(e))
       return "verify";
     if (["action", "effect"].includes(e)) return "hand";
+    if (e === "location-hint") return "hand";
+    if (e === "ink") return record.stage === "intent" ? "bus" : "hand";
     if (e === "planner")
       return ["running", "executed"].includes(record.state) ? "hand" : "brain";
     if (e === "perception")
@@ -56,17 +58,24 @@
       const source = request.interactionSource;
       if (["system", "system-audio"].includes(source)) return "system";
       if (["task", "summary"].includes(request.requestProfile)) return "brain";
-      if (source === "screen") return "screen";
-      if (source === "camera") return "camera";
       const prompt = JSON.stringify(
         request.requestBody?.body?.messages?.[0]?.content || "",
       );
       if (
-        /arrival check|dispatched navigation|locate one click target|scroll|grounding/iu.test(
+        /Classify the FULL latest turn|Independently interpret the FULL latest owner request|Decide whether the latest owner message actually requests/u.test(
+          prompt,
+        )
+      )
+        return "bus";
+      if (/You are in the screen drawing skill/u.test(prompt)) return "brain";
+      if (
+        /arrival check|dispatched navigation|locate one click target|Locate exactly one requested visible object|scroll|grounding/iu.test(
           prompt,
         )
       )
         return "verify";
+      if (source === "screen") return "screen";
+      if (source === "camera") return "camera";
       return "unknown";
     }
     if (
@@ -149,6 +158,16 @@
         (unknown.length
           ? `本案例仍未归类的事件：${unknown.join("、")}。保留未知，不猜测其职责。`
           : "本案例没有剩余未归类事件。"),
+    });
+    const completedRequests = items
+      .map((item) => item.record)
+      .filter((r) => r.event === "model-request" && r.state === "completed");
+    const cache = completedRequests.filter(
+      (r) => r.usage?.cacheReported === true,
+    );
+    notes.push({
+      title: "缓存与延迟：未知不等于零命中",
+      text: `本片段 ${completedRequests.length} 条请求完成元数据，其中 ${cache.length} 条带供应商缓存计数。${cache.length ? `已报告命中 ${cache.reduce((n, r) => n + (r.usage.cached || 0), 0)} tokens。` : "旧日志未留缓存计数，无法据此比较 Qwen / DeepSeek 的缓存收益。"} 查看单条 model-request 的 queue / headers / firstToken / total；并行请求的耗时不可相加当作端到端延迟。预热完成、相同 prompt 或本地观测复用都不等于供应商 KV 命中。`,
     });
     return notes;
   }

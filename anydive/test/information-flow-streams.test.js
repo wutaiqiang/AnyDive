@@ -45,6 +45,49 @@ const row = (event, ms, fields = {}) => ({
   time: new Date(ms).toISOString(),
   ...fields,
 });
+test("explicit locator and semantic-router prompts identify lanes independently of image source", () => {
+  for (const [prompt, expected] of [
+    ["Locate exactly one requested visible object in the image", "verify"],
+    ["Classify the FULL latest turn. Return JSON", "bus"],
+    [
+      "Independently interpret the FULL latest owner request for the screen overlay",
+      "bus",
+    ],
+    [
+      "Decide whether the latest owner message actually requests the proposed SCREEN DRAWING effect",
+      "bus",
+    ],
+    ["You are in the screen drawing skill, not desktop control", "brain"],
+  ]) {
+    const request = row("model-payload", 0, {
+      interactionSource: "camera",
+      requestProfile: "fast",
+      requestBody: {
+        body: { messages: [{ role: "system", content: prompt }] },
+      },
+    });
+    assert.equal(lane(request), expected);
+    assert.equal(
+      lane(row("model-request", 1, { state: "completed" }), request),
+      expected,
+    );
+  }
+  assert.equal(lane(row("location-hint", 0, { state: "shown" })), "hand");
+  assert.equal(
+    lane(row("ink", 0, { state: "prepared", stage: "intent" })),
+    "bus",
+  );
+  assert.equal(
+    lane(row("ink", 0, { state: "started", stage: "renderer" })),
+    "hand",
+  );
+  assert.equal(
+    lane(
+      row("location-hint", 0, { state: "failed", reason: "render-timeout" }),
+    ),
+    "hand",
+  );
+});
 test("review distinguishes passive eyes, independent verifier, foreground brain and mouth", () => {
   assert.equal(
     lane(

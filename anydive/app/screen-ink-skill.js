@@ -142,4 +142,33 @@ function clarifications(exchanges) {
   });
 }
 
-module.exports = { candidate, plan, clarifications };
+async function planPrepared(route, input, context, options = {}) {
+  const controller = new AbortController();
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, controller.signal])
+    : controller.signal;
+  // Own this preparation alongside exactly one planner attempt. Neither lane
+  // may commit; main rechecks the captured owner/scope/display token and uses
+  // the latest overlay snapshot at review time. A question retires the proof.
+  const prepared = require("./screen-ink-admission")
+    .prepare(route, input, context, {
+      ...options,
+      signal,
+      clarifications: options.exchanges,
+    })
+    .catch((error) => {
+      if (options.signal?.aborted) throw error;
+      return null;
+    });
+  prepared.catch(() => {});
+  try {
+    const result = await plan(route, input, context, options);
+    if (result.question) controller.abort("clarification");
+    return { ...result, ...(result.drawing && { prepared }) };
+  } catch (error) {
+    controller.abort("planner-failed");
+    throw error;
+  }
+}
+
+module.exports = { candidate, plan, planPrepared, clarifications };

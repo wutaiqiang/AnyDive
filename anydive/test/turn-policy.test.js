@@ -52,6 +52,25 @@ test("short complete marker requests reach the model, without requiring verbose 
   for (const text of ["把笔", "把第一个回答", "然后我们", "请圈出", "标注"])
     assert.equal(incomplete(text), true, text);
 });
+test("only a complete restatement resumes a paused attempt; fragments and completed work do not replay", () => {
+  for (const goal of ["Logo在哪里", "点击新闻链接", "向下滚动一点"]) {
+    const base = { goal, text: goal, pending: true, status: "paused" };
+    assert.equal(classifyInstruction(base).operation, "continue");
+    assert.equal(
+      classifyInstruction({ ...base, status: "active" }).operation,
+      "ignore",
+    );
+    assert.equal(
+      classifyInstruction({ ...base, status: "completed", pending: false })
+        .operation,
+      "ignore",
+    );
+    assert.equal(
+      classifyInstruction({ ...base, text: goal.slice(0, 2) }).operation,
+      "ignore",
+    );
+  }
+});
 
 test("a half sentence during a task neither replaces the goal nor becomes an update", () => {
   const base = {

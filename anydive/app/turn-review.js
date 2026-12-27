@@ -19,6 +19,7 @@ async function review(route, text, context, { signal, request } = {}) {
         content: [
           'Classify the FULL latest turn. Return JSON: "mode":"action"|"answer"|"clarify", "question":"". For action add "operation":"new"|"modify"|"continue". Modify corrects an ACTIVE/PAUSED goal; continue explicitly resumes it; otherwise new. Never revive completed/cancelled work from history.',
           'Action means the owner asks YOU to operate, including polite/indirect corrections. Negation is not permission. "下滑啊你不是要下滑吗" is action; "怎么下滑页面" is a tutorial. Preserve a live objective when its recipient or search app is corrected. Answer covers explanations, feedback, praise and questions about prior results, not replaying those actions.',
+          'For an action whose ENTIRE requested effect is creating, editing, stopping or clearing the local screen drawing overlay, add "capability":"screen-ink". This is a scheduling hint, not permission or a drawing proposal. It includes natural phrasing, self-corrections and new original subjects, not only templates. Omit it for mixed app tasks, typing into an app, inspecting/locating/circling EXISTING screen/camera objects, praise, caption discussion or uncertain destination. Never use this capability to skip an unresolved desktop action. The separate drawing planner and semantic admission still decide exact content/placement.',
           'For action, optionally declare "completion":{"kind":"scroll","direction":"up"|"down","amount":"one"|"all"}. Use one ONLY when the entire latest requested outcome is a single viewport displacement/nudge; all for an explicit page/edge-sized movement. Omit completion for finding a named target, continuous reading/search, or compound goals with subsequent work. A correction/repetition starts a new displacement expectation, never inherits earlier movement. This is an expectation, not evidence: never emit done/status/success. The Harness verifies movement on fresh post-input frames and retires the plan when this expectation is satisfied.',
           'For a standalone request to pause/resume/play a video or music, declare "completion":{"kind":"media","state":"paused"|"playing"}. This describes the desired PLAYER state, never pausing the assistant or disabling speech. Omit for compound tasks, seeking or volume changes. "继续播放这个视频" asks for playing even if an older goal asked for pause; it does not resume that obsolete pause instruction.',
           require("./reply-delivery").readingPolicy +
@@ -60,10 +61,16 @@ async function review(route, text, context, { signal, request } = {}) {
           "intent",
           "replyMode",
           "completion",
+          "capability",
         ].includes(k),
     ) ||
     !["action", "answer", "clarify"].includes(result.mode) ||
     typeof result.question !== "string" ||
+    (result.capability != null &&
+      (result.mode !== "action" ||
+        result.capability !== "screen-ink" ||
+        result.completion != null ||
+        result.missing != null)) ||
     (result.completion != null &&
       (result.mode !== "action" ||
         !require("./pilot/completion-contract").validCompletion(
@@ -99,6 +106,7 @@ async function review(route, text, context, { signal, request } = {}) {
   if (result.question !== "") throw Error("Invalid turn review.");
   return {
     mode: result.mode,
+    ...(result.capability && { capability: result.capability }),
     ...(result.completion && { completion: result.completion }),
     ...(result.replyMode && { replyMode: result.replyMode }),
     ...(result.operation && { operation: result.operation }),

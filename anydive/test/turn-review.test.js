@@ -9,6 +9,54 @@ const route = {
 };
 const response = (content) =>
   Response.json({ choices: [{ message: { content } }] });
+test("drawing-only capability is a semantic scheduling hint, not a general action shortcut", async () => {
+  const result = await review(
+    route,
+    "嗯我说的是在屏幕上画一朵花，再写 Welcome",
+    {},
+    {
+      request: async (_, options) => {
+        const prompt = JSON.parse(options.body).messages[0].content;
+        assert.match(prompt, /ENTIRE requested effect/);
+        assert.match(prompt, /mixed app tasks/);
+        assert.match(prompt, /EXISTING screen\/camera objects/);
+        return response(
+          '{"mode":"action","operation":"new","question":"","capability":"screen-ink"}',
+        );
+      },
+    },
+  );
+  assert.deepEqual(result, {
+    mode: "action",
+    operation: "new",
+    capability: "screen-ink",
+  });
+  for (const patch of [
+    { mode: "answer" },
+    { capability: "desktop" },
+    { missing: "reference" },
+    { completion: { kind: "scroll", direction: "down", amount: "one" } },
+  ])
+    await assert.rejects(
+      review(
+        route,
+        "在网页上输入文字",
+        {},
+        {
+          request: async () =>
+            response(
+              JSON.stringify({
+                mode: "action",
+                question: "",
+                capability: "screen-ink",
+                ...patch,
+              }),
+            ),
+        },
+      ),
+      /Invalid turn review/,
+    );
+});
 test("review operation is scoped to action only and retains goal corrections", async () => {
   for (const operation of ["new", "modify", "continue"]) {
     assert.deepEqual(

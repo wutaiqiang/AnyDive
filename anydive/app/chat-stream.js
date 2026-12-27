@@ -117,6 +117,7 @@ async function readMessage(
   onToolDelta,
   normalizeChunk,
   onBytes,
+  observeUsage,
 ) {
   const type = response.headers?.get?.("content-type") ?? "";
   if (!/^\s*text\/event-stream\s*(?:;|$)/i.test(type)) {
@@ -149,6 +150,7 @@ async function readMessage(
       (message.tool_calls != null && !Array.isArray(message.tool_calls))
     )
       invalid();
+    observeUsage?.(result.usage);
     onUsage?.(result.usage);
     return message;
   }
@@ -167,7 +169,10 @@ async function readMessage(
       generation ??= chunk.id;
       if (typeof chunk.id !== "string" || generation !== chunk.id) invalid();
     }
-    if (chunk.usage) onUsage?.(chunk.usage);
+    if (chunk.usage) {
+      observeUsage?.(chunk.usage);
+      onUsage?.(chunk.usage);
+    }
     if (!chunk.choices.length) continue;
 
     const [choice] = chunk.choices;
