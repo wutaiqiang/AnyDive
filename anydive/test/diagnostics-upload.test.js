@@ -171,6 +171,66 @@ test("production and incomplete destinations cannot create upload storage or use
   );
 });
 
+test("local ASR stage records reach the existing consented PRIVATE repository upload, sanitized twice", async (t) => {
+  const f = fixture(t);
+  f.diagnostics.record("local-asr", {
+    source: "qwen3-asr",
+    interactionId: 71,
+    asr: {
+      workerId: 2,
+      generation: 1,
+      segmentId: 7,
+      lane: "microphone",
+      phase: "finish",
+      state: "started",
+      queueMs: 500,
+      endWaitMs: 8000,
+      pcm: "PRIVATE-PCM",
+      text: "PRIVATE-WORDS",
+      path: "/PRIVATE-PATH",
+    },
+  });
+  assert.equal(f.writes().length, 0);
+  await f.connect();
+  await f.uploader.flush();
+  assert.equal(f.writes().length, 1);
+  const report = JSON.parse(gunzipSync([...f.files.values()][0]));
+  const row = report.records.find((r) => r.event === "local-asr");
+  assert.equal(row.interactionId, 71);
+  assert.equal(row.asr.phase, "finish");
+  assert.equal(row.asr.endWaitMs, 8000);
+  assert.doesNotMatch(JSON.stringify(report), /PRIVATE-/);
+  assert(
+    f.calls.some(
+      (c) => c.method === "GET" && c.endpoint === "repos/example/private-logs",
+    ),
+  );
+});
+
+test("ASR metadata gets a bounded one-minute upload cadence only after consent", async (t) => {
+  const f = fixture(t);
+  f.uploader.changed("local-asr");
+  assert.equal(f.timers.size, 0);
+  await f.connect();
+  await f.uploader.flush();
+  f.timers.clear();
+  f.uploader.timer = undefined;
+  f.advance();
+  f.uploader.changed("local-asr");
+  assert([...f.timers].some((timer) => timer.ms === 60000));
+  const size = f.timers.size;
+  for (let i = 0; i < 100; i++) f.uploader.changed("local-asr");
+  assert.equal(
+    f.timers.size,
+    size,
+    "stage bursts do not create network jobs per chunk",
+  );
+  await f.uploader.pause(true);
+  f.timers.clear();
+  f.uploader.changed("local-asr");
+  assert.equal(f.timers.size, 0);
+});
+
 test("uploads require explicit connection, contain sanitized reports, and skip unchanged snapshots", async (t) => {
   const f = fixture(t);
   f.diagnostics.record("apple-error", {

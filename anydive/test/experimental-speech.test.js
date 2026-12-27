@@ -43,6 +43,183 @@ function fixture() {
     emit: (value) => children.at(-1).stdout.write(JSON.stringify(value) + "\n"),
   };
 }
+test("local ASR traces startup and inference separately without recording audio/text or granting authority", async (t) => {
+  const runtime = require("../app/runtime-diagnostics");
+  const rows = [];
+  runtime.configure((event, value) => rows.push({ event, ...value }));
+  t.after(() => runtime.configure());
+  const f = fixture();
+  const asr = new LocalASRSpeech(
+    { asr: "qwen3-asr" },
+    { ...f.options, lane: "system" },
+  );
+  t.after(() => asr.close());
+  assert.equal(f.packets[0].diagnostics, true);
+  f.emit({
+    type: "progress",
+    phase: "import",
+    state: "started",
+    text: "PRIVATE",
+    pcm: "PRIVATE",
+    path: "/PRIVATE",
+  });
+  f.emit({
+    type: "progress",
+    phase: "warmup",
+    state: "completed",
+    durationMs: 310,
+    chunkMs: 800,
+    backend: "mlx",
+    runtimeVersion: "0.4.4",
+  });
+  f.emit({ type: "ready", sampleRate: 16000 });
+  await asr.ready;
+  const captions = [];
+  asr.onEvent = (value) => captions.push(value);
+  asr.diagnosticContext("system", {
+    interactionId: 71,
+    interactionSource: "system",
+  });
+  asr.begin(7);
+  assert(asr.audio(7, Buffer.alloc(960)));
+  f.emit({
+    type: "progress",
+    phase: "feed",
+    state: "started",
+    id: 7,
+    generation: 0,
+    step: 1,
+    queueMs: 24,
+    queueDepth: 3,
+  });
+  asr.end(7);
+  f.emit({
+    type: "progress",
+    phase: "end-received",
+    state: "queued",
+    id: 7,
+    generation: 0,
+    queueDepth: 4,
+  });
+  const snapshot = asr.diagnosticSnapshot();
+  assert.equal(
+    snapshot.phase,
+    "feed",
+    "an end receipt must not hide a stuck feed",
+  );
+  assert.equal(snapshot.pendingAudioMs, 20);
+  assert.equal(snapshot.pendingPackets, 1);
+  assert.equal(snapshot.sentAudioMs, 20);
+  assert(snapshot.endWaitMs >= 0 && snapshot.progressAgeMs >= 0);
+  assert.deepEqual(
+    captions,
+    [],
+    "telemetry is not a caption, final or instruction",
+  );
+  f.emit({ type: "accepted", id: 7, generation: 0, sequence: 1 });
+  f.emit({
+    type: "progress",
+    phase: "finish",
+    state: "completed",
+    id: 7,
+    generation: 0,
+    durationMs: 921,
+    queueMs: 100,
+    maxQueueMs: 160,
+  });
+  f.emit({ type: "final", id: 7, generation: 0, text: "正常转写" });
+  assert.equal(captions.length, 1);
+  assert.equal(asr.diagnosticSnapshot().pendingPackets, 0);
+  const finish = rows.find((r) => r.asr.phase === "finish");
+  assert.equal(finish.event, "local-asr");
+  assert.equal(finish.source, "qwen3-asr");
+  assert.equal(finish.interactionId, 71);
+  assert.equal(finish.interactionSource, "system");
+  assert.equal(finish.asr.lane, "system");
+  assert.equal(finish.asr.segmentId, 7);
+  assert.equal(finish.asr.durationMs, 921);
+  assert.equal(finish.asr.chunkMs, 800);
+  assert.doesNotMatch(JSON.stringify(rows), /PRIVATE|正常转写/);
+});
+
+test("retired ASR progress cannot contaminate a new utterance; diagnostic failures cannot stop recognition", async (t) => {
+  const runtime = require("../app/runtime-diagnostics"),
+    rows = [];
+  runtime.configure((event, value) => rows.push(value));
+  t.after(() => runtime.configure());
+  const f = fixture(),
+    asr = new LocalASRSpeech({ asr: "qwen3-asr" }, f.options);
+  t.after(() => asr.close());
+  f.emit({ type: "ready", sampleRate: 16000 });
+  await asr.ready;
+  asr.begin(1);
+  f.emit({
+    type: "progress",
+    phase: "feed",
+    state: "started",
+    id: 1,
+    generation: 0,
+  });
+  asr.cancel();
+  asr.begin(2);
+  const count = rows.length;
+  f.emit({
+    type: "progress",
+    phase: "finish",
+    state: "completed",
+    id: 1,
+    generation: 0,
+    durationMs: 9999,
+  });
+  f.emit({ type: "progress", phase: "ready", state: "ready" });
+  assert.equal(rows.length, count);
+  assert.equal(asr.diagnosticSnapshot().phase, "begin");
+  assert.equal(asr.diagnosticSnapshot().generation, 1);
+  runtime.configure(() => {
+    throw Error("log storage failed");
+  });
+  f.emit({
+    type: "progress",
+    phase: "feed",
+    state: "started",
+    id: 2,
+    generation: 1,
+  });
+  const captions = [];
+  asr.onEvent = (value) => captions.push(value);
+  f.emit({ type: "final", id: 2, generation: 1, text: "新的完整指令" });
+  assert.equal(captions.length, 1);
+  assert.equal(asr.worker.closed, false);
+});
+
+test("worker exceptions keep their last inference stage, without leaking Python stderr", async (t) => {
+  const runtime = require("../app/runtime-diagnostics"),
+    rows = [];
+  runtime.configure((event, value) => rows.push(value));
+  t.after(() => runtime.configure());
+  const f = fixture(),
+    asr = new LocalASRSpeech({ asr: "qwen3-asr" }, f.options);
+  t.after(() => asr.close());
+  f.emit({ type: "ready", sampleRate: 16000 });
+  await asr.ready;
+  asr.begin(1);
+  f.emit({
+    type: "progress",
+    phase: "finish",
+    state: "started",
+    id: 1,
+    generation: 0,
+  });
+  f.children[0].stderr.write(
+    "PRIVATE STACK /Users/private/model PRIVATE WORDS",
+  );
+  f.emit({ type: "error", code: "inference" });
+  const failure = rows.find((r) => r.asr.phase === "error");
+  assert.equal(failure.localSpeechCode, "LOCAL_SPEECH_INFERENCE");
+  assert.equal(failure.asr.lastPhase, "finish");
+  assert.equal(failure.asr.state, "failed");
+  assert.doesNotMatch(JSON.stringify(rows), /PRIVATE/);
+});
 test("external engines stay opt-in, local paths required, no shell arguments accepted", () => {
   assert.equal(preferences().asr, "apple");
   assert.equal(preferences().tts, "system");
@@ -56,6 +233,11 @@ test("FunASR preserves bounded PCM credits, cumulative partials and generation f
   const f = fixture(),
     asr = new FunASRSpeech({}, f.options);
   t.after(() => asr.close());
+  assert.equal(
+    f.packets[0].diagnostics,
+    false,
+    "normal builds do not request worker telemetry",
+  );
   f.emit({ type: "ready", sampleRate: 16000 });
   assert.equal((await asr.ready).onDevice, true);
   const transcripts = [];

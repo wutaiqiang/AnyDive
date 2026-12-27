@@ -180,7 +180,9 @@ class DiagnosticUploader {
         "art",
       ].includes(event)
         ? 20000
-        : 5 * 60000,
+        : event === "local-asr"
+          ? 60000
+          : 5 * 60000,
     );
   }
   async verify(signal) {

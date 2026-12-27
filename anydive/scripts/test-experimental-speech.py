@@ -26,6 +26,7 @@ class WorkerTests(unittest.TestCase):
                              cosyRepo=str(self.root), promptWav=str(self.root / 'voice.wav'),
                              promptText='测试音色', voiceConsent=True)
         self.child = None
+        self.progress = []
 
     def tearDown(self):
         if self.child:
@@ -33,11 +34,11 @@ class WorkerTests(unittest.TestCase):
             self.child.communicate(timeout=3)
         self.directory.cleanup()
 
-    def start(self, mode):
+    def start(self, mode, diagnostics=False):
         env = {**os.environ, 'PYTHONPATH': str(self.root)}
         self.child = subprocess.Popen([sys.executable, '-u', str(WORKER), mode], stdin=subprocess.PIPE,
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, bufsize=0)
-        self.send(dict(op='init', settings=self.settings))
+        self.send(dict(op='init', settings=self.settings, diagnostics=diagnostics))
         self.assertEqual(self.read()['type'], 'ready')
 
     def send(self, value):
@@ -45,9 +46,29 @@ class WorkerTests(unittest.TestCase):
         self.child.stdin.flush()
 
     def read(self, timeout=5):
+        import time
+        deadline = time.monotonic() + timeout
+        while True:
+            row = self.read_raw(max(0, deadline - time.monotonic()))
+            if row['type'] != 'progress':
+                return row
+            self.progress.append(row)
+
+    def read_raw(self, timeout=5):
         if not select.select([self.child.stdout], [], [], timeout)[0]:
             self.fail('worker response timed out')
         return json.loads(self.child.stdout.readline())
+
+    def progress_until(self, phase, state):
+        import time
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            row = self.read_raw(max(0, deadline - time.monotonic()))
+            self.assertEqual(row['type'], 'progress')
+            self.progress.append(row)
+            if (row['phase'], row['state']) == (phase, state):
+                return row
+        self.fail('progress not received')
 
     def test_asr_pcm_partial_final_and_retired_generation(self):
         (self.root / 'funasr.py').write_text('''
@@ -163,6 +184,52 @@ class Session:
         row = self.read()
         self.assertEqual((row['type'], row['id'], row['generation'], row['text']), ('final', 2, 1, ''))
         self.assertFalse(select.select([self.child.stdout], [], [], 0.05)[0])
+
+    def test_asr_progress_arrives_before_blocked_model_and_measures_queue_separately(self):
+        import time
+        self.qwen_fake(blocking=True)
+        self.start('asr', diagnostics=True)
+        self.assertTrue(any(p['phase'] == 'import' and p['state'] == 'completed' for p in self.progress))
+        self.assertTrue(any(p['phase'] == 'load' and 'durationMs' in p for p in self.progress))
+        self.assertTrue(any(p['phase'] == 'warmup' and p.get('chunkMs') == 800 for p in self.progress))
+        self.send(dict(op='begin', id=1, generation=0))
+        self.feed_qwen_chunk(1)
+        start = self.progress_until('feed', 'started')
+        self.assertEqual((start['id'], start['generation'], start['inputAudioMs']), (1, 0, 800))
+        self.send(dict(op='end', id=1, generation=0))
+        received = self.progress_until('end-received', 'queued')
+        self.assertGreaterEqual(received['queueDepth'], 1)
+        # The separate reader reports the end even while model work is stuck.
+        time.sleep(0.06)
+        (self.root / 'release').touch()
+        self.assertEqual(self.read()['type'], 'partial')
+        self.assertEqual(self.read()['type'], 'final')
+        feed = next(p for p in self.progress if p['phase'] == 'feed' and p['state'] == 'completed')
+        finish = next(p for p in self.progress if p['phase'] == 'finish' and p['state'] == 'started')
+        self.assertGreaterEqual(feed['durationMs'], 50)
+        self.assertGreaterEqual(finish['queueMs'], 50)
+        self.assertEqual(finish['fedAudioMs'], 800)
+        self.assertTrue(any(p['phase'] == 'result' and p.get('final') for p in self.progress))
+        for row in self.progress:
+            self.assertFalse({'text', 'pcm', 'settings', 'path', 'message'} & row.keys())
+        self.assertNotIn(str(self.root), json.dumps(self.progress))
+
+    def test_retired_progress_does_not_report_old_inference_as_new_completion(self):
+        import time
+        self.qwen_fake(blocking=True)
+        self.start('asr', diagnostics=True)
+        self.send(dict(op='begin', id=1, generation=0))
+        self.feed_qwen_chunk(1)
+        self.progress_until('feed', 'started')
+        self.send(dict(op='cancel', generation=1))
+        self.send(dict(op='begin', id=2, generation=1))
+        self.send(dict(op='end', id=2, generation=1))
+        time.sleep(0.05)
+        (self.root / 'release').touch()
+        row = self.read()
+        self.assertEqual((row['type'], row['id'], row['generation']), ('final', 2, 1))
+        self.assertFalse(any(p.get('id') == 1 and p['state'] == 'completed' and
+                             p['phase'] in ('feed', 'finish', 'result') for p in self.progress))
 
     def test_qwen_installer_checks_pinned_data_and_streaming_offline(self):
         import hashlib

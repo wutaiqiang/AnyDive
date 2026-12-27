@@ -78,7 +78,12 @@ class NativeDictation {
     return this.mediaPlaying() ? 156 : 625;
   }
   snapshot() {
+    let asr;
+    try {
+      asr = this.speech.diagnosticSnapshot?.();
+    } catch {}
     return {
+      ...(asr && { asr }),
       speechPhase: this.active
         ? "recording"
         : this.parts.some((p) => !p.done)
@@ -332,6 +337,12 @@ class NativeDictation {
       // Older native adapters may not support them; audio must still start.
       try {
         this.speech.setContext?.(this.cb.context?.() || []);
+      } catch {}
+      try {
+        this.speech.diagnosticContext?.(
+          this.traceSource,
+          this.group?.interactionTrace,
+        );
       } catch {}
       this.speech.begin(part.id);
       part.started = true;

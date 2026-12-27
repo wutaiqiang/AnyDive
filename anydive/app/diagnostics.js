@@ -649,6 +649,7 @@ const events = new Set([
   "voice-check",
   "voice-ready",
   "local-speech",
+  "local-asr",
   "voice-audio",
   "voice-activity",
   "voice-stop",
@@ -775,6 +776,8 @@ const viewKeys = [
 // internal builds can replay a bad turn; both are redacted before they get here.
 function fields(value = {}, event = "") {
   const out = {};
+  const asr = require("./local-asr-diagnostics").cleanASR(value.asr);
+  if (asr) out.asr = asr;
   if (event === "case-recording") {
     out.captureObserved = value.captureObserved === true;
     for (const key of [
@@ -1444,7 +1447,9 @@ function cleanFrames(frames) {
 // allowlist on every upload; never upload an arbitrary file from userData.
 function sanitizeBundle(buffer) {
   const report = JSON.parse(
-    gunzipSync(buffer, { maxOutputLength: 4 * 1024 * 1024 }),
+    // Includes three additional bounded ASR metadata rotations. Keep a hard
+    // decompression limit; upload still enforces its compressed-byte budget.
+    gunzipSync(buffer, { maxOutputLength: 5 * 1024 * 1024 }),
   );
   if (report.schema !== 1 || report.build?.channel !== "internal")
     throw Error("Invalid diagnostic report.");
@@ -1484,6 +1489,11 @@ function createDiagnostics({
   // Large request snapshots cannot evict the voice/input/Goal timeline.
   const payloadFile = path.join(directory, "model-payloads.jsonl");
   const payloadFiles = [payloadFile + ".2", payloadFile + ".1", payloadFile];
+  // Stage receipts must not rotate away transcripts/Goals. Bound their own
+  // retention and re-allowlist them through the SAME private upload pipeline.
+  const asrBytes = Math.min(maxBytes, 128 * 1024);
+  const asrFile = path.join(directory, "local-asr.jsonl");
+  const asrFiles = [asrFile + ".2", asrFile + ".1", asrFile];
   const backgroundBytes = Math.min(maxBytes, 64 * 1024);
   const backgroundFile = path.join(directory, "perception-events.jsonl");
   const backgroundPayloadFile = path.join(
@@ -1542,21 +1552,32 @@ function createDiagnostics({
     if (!available || !events.has(event)) return;
     try {
       const background = backgroundRecord({ ...value, event });
-      const target = background
-        ? event === "model-payload"
-          ? backgroundPayloadFile
-          : backgroundFile
-        : event === "model-payload"
-          ? payloadFile
-          : file;
-      const rotation = background
-        ? event === "model-payload"
-          ? backgroundPayloadFiles
-          : backgroundFiles
-        : event === "model-payload"
-          ? payloadFiles
-          : files;
-      const limit = background ? backgroundBytes : maxBytes;
+      const target =
+        event === "local-asr"
+          ? asrFile
+          : background
+            ? event === "model-payload"
+              ? backgroundPayloadFile
+              : backgroundFile
+            : event === "model-payload"
+              ? payloadFile
+              : file;
+      const rotation =
+        event === "local-asr"
+          ? asrFiles
+          : background
+            ? event === "model-payload"
+              ? backgroundPayloadFiles
+              : backgroundFiles
+            : event === "model-payload"
+              ? payloadFiles
+              : files;
+      const limit =
+        event === "local-asr"
+          ? asrBytes
+          : background
+            ? backgroundBytes
+            : maxBytes;
       const line =
         JSON.stringify({
           time: new Date().toISOString(),
@@ -1578,7 +1599,7 @@ function createDiagnostics({
       fs.appendFileSync(target, line, { mode: 0o600 });
       fs.chmodSync(target, 0o600);
     } catch {
-      if (event !== "model-payload") available = false;
+      if (!["model-payload", "local-asr"].includes(event)) available = false;
     }
   }
   function frame(value) {
@@ -1613,16 +1634,17 @@ function createDiagnostics({
     for (const name of [
       ...files,
       ...payloadFiles,
+      ...asrFiles,
       ...backgroundFiles,
       ...backgroundPayloadFiles,
     ]) {
       if (!fs.existsSync(name)) continue;
       const stat = fs.lstatSync(name);
-      const limit = [...backgroundFiles, ...backgroundPayloadFiles].includes(
-        name,
-      )
-        ? backgroundBytes
-        : maxBytes;
+      const limit = asrFiles.includes(name)
+        ? asrBytes
+        : [...backgroundFiles, ...backgroundPayloadFiles].includes(name)
+          ? backgroundBytes
+          : maxBytes;
       if (!stat.isFile() || stat.size > limit) continue;
       for (const line of fs.readFileSync(name, "utf8").split("\n")) {
         try {

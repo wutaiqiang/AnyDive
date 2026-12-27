@@ -53,6 +53,34 @@ async function speak(f, text) {
   await new Promise((resolve) => setTimeout(resolve, 60));
 }
 
+test("passive ASR recovery reports its own queues/stage without translating discarded audio", async (t) => {
+  const receipts = [],
+    f = fixture({ onTranscript: (receipt) => receipts.push(receipt) });
+  t.after(() => f.audio.stop());
+  f.speech.diagnosticSnapshot = () => ({
+    phase: "feed",
+    state: "started",
+    lane: "system",
+    workerId: 3,
+    segmentId: 1,
+    progressAgeMs: 8500,
+    pendingAudioMs: 480,
+  });
+  await f.audio.start();
+  f.setProbability(0.9);
+  f.audio.push(new Int16Array(480 * 4));
+  await f.audio.dictation.serial;
+  f.audio.dictation.recover("Timed out", "recognition-timeout");
+  const receipt = receipts.find((r) => r.state === "retry");
+  assert.equal(receipt.reason, "recognition-timeout");
+  assert.equal(receipt.asr.lane, "system");
+  assert.equal(receipt.asr.phase, "feed");
+  assert.equal(receipt.asr.pendingAudioMs, 480);
+  assert.equal(receipt.queuedVadFrames, 0);
+  assert.equal(f.captions.length, 0);
+  assert.equal(f.audio.active, true);
+});
+
 test("system audio is transcribed and translated into a caption line", async () => {
   const f = fixture();
   await f.audio.start();

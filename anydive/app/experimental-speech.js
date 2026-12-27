@@ -5,6 +5,9 @@
 const path = require("node:path");
 const fs = require("node:fs");
 const { spawn } = require("node:child_process");
+const { cleanASR } = require("./local-asr-diagnostics");
+const runtime = require("./runtime-diagnostics");
+let localWorkerSequence = 0;
 const errors = {
   config:
     "Choose existing local Python, model and voice files. See the experimental speech guide.",
@@ -73,6 +76,7 @@ function validate(value, mode) {
 class Worker {
   constructor(settings, mode, options = {}) {
     this.mode = mode;
+    this.onProgress = options.onProgress;
     this.buffer = "";
     this.closed = false;
     this.ready = new Promise((resolve, reject) => {
@@ -115,7 +119,13 @@ class Worker {
       () => this.fail("timeout"),
       options.startTimeout ?? 90000,
     );
-    this.send({ op: "init", settings: p });
+    this.send({
+      op: "init",
+      settings: p,
+      ...(mode === "asr" && {
+        diagnostics: options.diagnostics === true || runtime.enabled(),
+      }),
+    });
   }
   send(value) {
     if (this.closed) throw failure("start");
@@ -137,7 +147,13 @@ class Worker {
       }
       if (!value || typeof value !== "object" || Array.isArray(value))
         return this.fail("protocol");
-      if (value.type === "ready" && !this.loaded) {
+      if (value.type === "progress" && this.mode === "asr") {
+        // Optional telemetry may arrive before ready. A broken logger must
+        // never close a recognizer or create a transcript/action.
+        try {
+          this.onProgress?.(value);
+        } catch {}
+      } else if (value.type === "ready" && !this.loaded) {
         if (![16000, 22050, 24000, 44100, 48000].includes(value.sampleRate))
           return this.fail("protocol");
         clearTimeout(this.timer);
@@ -187,13 +203,32 @@ class Worker {
   }
 }
 class LocalASRSpeech {
-  constructor(settings, options) {
+  constructor(settings, options = {}) {
     this.source = preferences(settings).asr;
     if (!["funasr", "qwen3-asr"].includes(this.source)) throw failure("config");
     this.generation = 0;
     this.sequence = 0;
-    this.pending = new Set();
-    this.worker = new Worker(settings, "asr", options);
+    this.workerId = ++localWorkerSequence;
+    this.lane = options.lane || "microphone";
+    this.trace = {};
+    this.metadata = {};
+    this.pending = new Map();
+    this.sentAudioMs = this.maxCreditWaitMs = 0;
+    this.noteProgress({ phase: "spawn", state: "started" });
+    this.worker = new Worker(settings, "asr", {
+      ...options,
+      onProgress: (value) => {
+        if (this.closed) return;
+        if (value.id !== undefined) {
+          if (value.generation !== this.generation || value.id !== this.id)
+            return;
+        } else if (this.worker?.loaded) return;
+        const progress = cleanASR(value);
+        if (!progress?.phase || !progress.state) return;
+        if (progress.phase === "end-received") this.report(progress);
+        else this.noteProgress(progress);
+      },
+    });
     this.ready = this.worker.ready.then(() => ({
       onDevice: true,
       locale: this.source === "qwen3-asr" ? "auto" : "zh-CN",
@@ -201,13 +236,19 @@ class LocalASRSpeech {
     }));
     this.ready.catch(() => {});
     this.worker.onError = (error) => {
+      this.report({ phase: "error", state: "failed" }, error.code);
       this.closed = true;
       this.onEvent?.({ type: "error", message: error.message });
     };
     this.worker.onEvent = (value) => {
       if (value.generation !== this.generation || value.id !== this.id) return;
       if (value.type === "accepted") {
+        const sent = this.pending.get(value.sequence);
         if (!this.pending.delete(value.sequence)) throw failure("protocol");
+        this.maxCreditWaitMs = Math.max(
+          this.maxCreditWaitMs,
+          performance.now() - sent,
+        );
         this.onWritable?.();
       } else if (
         ["partial", "final"].includes(value.type) &&
@@ -221,13 +262,17 @@ class LocalASRSpeech {
   begin(id) {
     this.id = id;
     this.pending.clear();
+    this.sentAudioMs = this.maxCreditWaitMs = 0;
+    this.endAt = null;
+    this.noteProgress({ phase: "begin", state: "queued" });
     this.worker.send({ op: "begin", id, generation: this.generation });
   }
   audio(id, bytes) {
     if (id !== this.id || this.pending.size >= 24) return false;
     if (bytes?.byteLength !== 960) throw failure("protocol");
     const sequence = ++this.sequence;
-    this.pending.add(sequence);
+    this.pending.set(sequence, performance.now());
+    this.sentAudioMs += 20;
     this.worker.send({
       op: "audio",
       id,
@@ -238,24 +283,90 @@ class LocalASRSpeech {
     return true;
   }
   end(id) {
+    this.endAt = performance.now();
+    this.report({ phase: "end-queued", state: "queued" });
     this.worker.send({ op: "end", id, generation: this.generation });
+  }
+  diagnosticContext(lane, trace) {
+    this.lane = lane === "system" ? "system" : "microphone";
+    this.trace = require("./interaction-trace").merge([trace || {}]);
+  }
+  noteProgress(value) {
+    const clean = cleanASR(value);
+    for (const key of [
+      "backend",
+      "runtimeVersion",
+      "pythonVersion",
+      "mlxVersion",
+      "chunkMs",
+      "contextMs",
+      "maxTokens",
+      "reusePrefix",
+    ])
+      if (clean?.[key] !== undefined) this.metadata[key] = clean[key];
+    this.progress = clean;
+    this.progressAt = performance.now();
+    this.report(clean);
+  }
+  diagnosticSnapshot() {
+    const now = performance.now();
+    return cleanASR({
+      ...this.metadata,
+      ...this.progress,
+      workerId: this.workerId,
+      lane: this.lane,
+      generation: this.generation,
+      segmentId: this.id ?? undefined,
+      progressAgeMs: now - this.progressAt,
+      pendingPackets: this.pending.size,
+      pendingAudioMs: this.pending.size * 20,
+      oldestPacketMs: this.pending.size
+        ? now - this.pending.values().next().value
+        : 0,
+      maxCreditWaitMs: this.maxCreditWaitMs,
+      sentAudioMs: this.sentAudioMs,
+      ...(this.endAt != null && { endWaitMs: now - this.endAt }),
+    });
+  }
+  report(value, code) {
+    runtime.record("local-asr", {
+      ...this.trace,
+      interactionSource: this.lane === "system" ? "system" : "voice",
+      source: this.source,
+      stage: "recognizer",
+      localSpeechCode: code,
+      asr: cleanASR({
+        ...this.diagnosticSnapshot(),
+        lastPhase: this.progress?.phase,
+        ...value,
+      }),
+    });
   }
   cancel() {
     if (this.closed) return;
+    this.report({ phase: "cancel", state: "cancelled" });
     this.generation++;
     this.pending.clear();
     this.id = null;
+    this.trace = {};
+    this.endAt = null;
+    this.sentAudioMs = this.maxCreditWaitMs = 0;
+    this.progress = { phase: "cancel", state: "cancelled" };
+    this.progressAt = performance.now();
     this.worker.send({ op: "cancel", generation: this.generation });
   }
   suspend() {
+    this.report({ phase: "suspend", state: "completed" });
     this.onEvent = this.onWritable = null;
     this.cancel();
   }
   resume() {
+    this.report({ phase: "resume", state: "ready" });
     return this.ready;
   }
   close() {
     if (this.closed) return;
+    this.report({ phase: "close", state: "completed" });
     this.closed = true;
     this.worker.close();
   }

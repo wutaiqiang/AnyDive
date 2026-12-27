@@ -26,6 +26,23 @@ def run(mode):
             output.write(json.dumps(value, ensure_ascii=True) + "\n")
             output.flush()
 
+    diagnostics = False
+    boot = time.monotonic()
+
+    def progress(phase, state="started", key=None, started=None, **metrics):
+        # One receipt per stage, not per 20 ms packet. No PCM/text/paths/stderr.
+        # Disabled entirely in normal builds; never run model work in a logger.
+        if mode != "asr" or not diagnostics:
+            return
+        now = time.monotonic()
+        value = {"type": "progress", "phase": phase, "state": state,
+                 "workerElapsedMs": round((now - boot) * 1000), **metrics}
+        if key is not None:
+            value.update(id=key[0], generation=key[1], segmentId=key[0])
+        if started is not None:
+            value["durationMs"] = round((now - started) * 1000)
+        emit(value)
+
     # Fail closed if a nested model dependency tries to download anything.
     import socket
     connect, connect_ex = socket.socket.connect, socket.socket.connect_ex
@@ -47,6 +64,7 @@ def run(mode):
         if len(raw) > MAX_LINE or init.get("op") != "init":
             raise ValueError()
         settings = init["settings"]
+        diagnostics = init.get("diagnostics") is True
         model_dir = settings["asrModel" if mode == "asr" else "ttsModel"]
         if not os.path.isabs(model_dir) or not os.path.isdir(model_dir):
             raise ValueError()
@@ -55,6 +73,8 @@ def run(mode):
     except Exception:
         emit({"type": "error", "code": "config"})
         return
+    phase_start = time.monotonic()
+    progress("import")
     try:
         import numpy as np
         qwen = mode == "asr" and settings.get("asr") == "qwen3-asr"
@@ -77,6 +97,10 @@ def run(mode):
     except Exception:
         emit({"type": "error", "code": "dependency"})
         return
+    progress("import", "completed", started=phase_start,
+             pythonVersion=".".join(str(n) for n in sys.version_info[:3]))
+    phase_start = time.monotonic()
+    progress("load", backend="mlx" if qwen else "torch-cpu")
     try:
         if qwen:
             # All Metal/model work stays on this thread; the reader only
@@ -86,6 +110,10 @@ def run(mode):
                 return model.init_streaming(language=None, sample_rate=16000,
                                             chunk_size_sec=0.8, max_context_sec=15.0,
                                             max_new_tokens=512, reuse_window_prefix=True)
+            progress("load", "completed", started=phase_start)
+            phase_start = time.monotonic()
+            progress("warmup", chunkMs=800, contextMs=15000, maxTokens=512,
+                     reusePrefix=True)
             warm = new_stream()
             model.feed_audio(np.zeros(12800, dtype=np.float32), warm)
             model.finish_streaming(warm)
@@ -95,6 +123,9 @@ def run(mode):
             model = AutoModel(model=model_dir, device="cpu", ncpu=2,
                               disable_update=True, disable_pbar=True,
                               local_files_only=True, trust_remote_code=False)
+            progress("load", "completed", started=phase_start)
+            phase_start = time.monotonic()
+            progress("warmup", chunkMs=600)
             # Validate/prewarm the actual streaming checkpoint before listening.
             model.generate(input=np.zeros(9600, dtype=np.float32), cache={},
                            is_final=True, chunk_size=[0, 10, 5],
@@ -110,6 +141,17 @@ def run(mode):
             sample_rate = int(model.sample_rate)
             if sample_rate not in (16000, 22050, 24000, 44100, 48000):
                 raise ValueError()
+        progress("warmup", "completed", started=phase_start)
+        versions = {}
+        if diagnostics and mode == "asr":
+            from importlib.metadata import version
+            for key, package in (("runtimeVersion", "mlx-qwen3-asr" if qwen else "funasr"),
+                                 ("mlxVersion", "mlx")):
+                try:
+                    versions[key] = version(package)
+                except Exception:
+                    pass
+        progress("ready", "ready", **versions)
         emit({"type": "ready", "sampleRate": sample_rate})
     except Exception:
         emit({"type": "error", "code": "model"})
@@ -128,6 +170,9 @@ def run(mode):
                 if len(raw) > MAX_LINE:
                     raise ValueError()
                 item = json.loads(raw)
+                # Receiver and model share this monotonic clock. Never subtract
+                # a Python timestamp from a Node/performance.now timestamp.
+                item["_receivedAt"] = time.monotonic()
                 op = item.get("op")
                 with condition:
                     if op in ("begin", "speak"):
@@ -144,6 +189,10 @@ def run(mode):
                         condition.notify_all()
                         continue
                     condition.notify_all()
+                if mode == "asr" and op == "end":
+                    progress("end-received", "queued",
+                             (item["id"], item.get("generation")),
+                             queueDepth=min(64, commands.qsize() + 1))
                 commands.put_nowait(item)
         except Exception:
             emit({"type": "error", "code": "protocol"})
@@ -161,9 +210,20 @@ def run(mode):
     cache, buffered, transcript = {}, bytearray(), ""
     streaming = None
     fed_samples = 0
+    step = 0
+    max_queue_ms = 0
+    queue_ms = 0
+
+    def inference_progress(phase, state="started", started=None, **extra):
+        progress(phase, state, key, started, step=step, queueMs=queue_ms,
+                 maxQueueMs=max_queue_ms, queueDepth=commands.qsize(),
+                 bufferedAudioMs=round(len(buffered) / 48),
+                 fedAudioMs=round(fed_samples / 16), **extra)
 
     def recognize(data, final, key):
-        nonlocal transcript, fed_samples
+        nonlocal transcript, fed_samples, step
+        step += 1
+        inference_start = time.monotonic()
         pcm = np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768.0
         # NativeDictation supplies 24 kHz PCM; the model requires 16 kHz.
         audio = resample_poly(pcm, 2, 3) if len(pcm) else np.zeros(320, np.float32)
@@ -171,25 +231,43 @@ def run(mode):
             if streaming is None:
                 raise ValueError("ASR utterance has not begun")
             if len(pcm):
+                started = time.monotonic()
+                inference_progress("feed", inputAudioMs=round(len(pcm) / 24), final=final)
                 model.feed_audio(audio, streaming)
                 fed_samples += len(audio)
+                if current(key):
+                    inference_progress("feed", "completed", started,
+                                       inputAudioMs=round(len(pcm) / 24), final=final)
             if not current(key):
                 return
             if final and fed_samples:
+                started = time.monotonic()
+                inference_progress("finish", final=True)
                 model.finish_streaming(streaming)
+                if current(key):
+                    inference_progress("finish", "completed", started, final=True)
             # Qwen returns a revisable cumulative transcript, NOT a fragment.
             # Replacing it is essential for corrections and prefix rollback.
             fragment = streaming.text if fed_samples else ""
         else:
+            started = time.monotonic()
+            inference_progress("finish" if final else "feed",
+                               inputAudioMs=round(len(pcm) / 24), final=final)
             result = model.generate(input=audio, cache=cache, is_final=final,
                                     chunk_size=[0, 10, 5], encoder_chunk_look_back=4,
                                     decoder_chunk_look_back=1)
+            fed_samples += len(audio) if len(pcm) else 0
+            if current(key):
+                inference_progress("finish" if final else "feed", "completed", started,
+                                   inputAudioMs=round(len(pcm) / 24), final=final)
             fragment = result[0].get("text", "") if result else ""
         if not current(key):
             return
         if not isinstance(fragment, str):
             raise ValueError()
         transcript = (fragment if qwen else transcript + fragment)[:8000]
+        inference_progress("result", "completed", inference_start,
+                           final=final, captionChars=len(transcript))
         emit({"type": "final" if final else "partial", "id": key[0],
               "generation": key[1], "text": transcript})
 
@@ -201,12 +279,19 @@ def run(mode):
         key = (item.get("id"), item.get("generation"))
         if not current(key):
             continue
+        queue_ms = round((time.monotonic() - item["_receivedAt"]) * 1000)
+        max_queue_ms = max(max_queue_ms, queue_ms)
         try:
             if mode == "asr":
                 if item["op"] == "begin":
                     cache, buffered, transcript = {}, bytearray(), ""
-                    streaming = new_stream() if qwen else None
                     fed_samples = 0
+                    step = 0
+                    max_queue_ms = queue_ms
+                    started = time.monotonic()
+                    inference_progress("begin")
+                    streaming = new_stream() if qwen else None
+                    inference_progress("begin", "completed", started)
                 elif item["op"] == "audio":
                     data = base64.b64decode(item["pcm"], validate=True)
                     if len(data) != 960:

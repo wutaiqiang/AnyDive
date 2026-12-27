@@ -65,12 +65,12 @@ function experimentalOutput() {
   return experimentalTTS.engine;
 }
 narrator.enginePreference = experimentalOutput;
-function configuredRecognizer(locale, online, translate) {
+function configuredRecognizer(locale, online, translate, lane = "microphone") {
   const prefs = require("./experimental-speech").preferences(
     config.experimentalSpeech,
   );
   return prefs.asr !== "apple"
-    ? new (require("./experimental-speech").LocalASRSpeech)(prefs)
+    ? new (require("./experimental-speech").LocalASRSpeech)(prefs, { lane })
     : new (require("./mac-speech").MacSpeech)(locale, online, translate);
 }
 const fs = require("node:fs");
@@ -212,6 +212,12 @@ let diagnosticUpload;
 const diagnose = (event, values) => {
   diagnostics?.record(event, {
     ...require("./interaction-trace").current(),
+    ...(event === "local-asr" && {
+      call: callMode,
+      camera: cameraOn,
+      assist: callAssist,
+      voiceEnabled: !!voice,
+    }),
     ...values,
   });
   diagnosticUpload?.changed(event);
@@ -4385,7 +4391,8 @@ function ensureSystemSpeech() {
     target: captionTargetName || languageName(captionLanguage(config, locale)),
     locale: config.appleLocale || "auto",
     allowOnline: config.appleOnline === true,
-    createSpeech: (value, online) => configuredRecognizer(value, online, tr),
+    createSpeech: (value, online) =>
+      configuredRecognizer(value, online, tr, "system"),
     createVad: () => Silero.create(),
     onCaption: (value) => captionEmit(value),
     // Metadata only: passive media content never enters the owner command
@@ -5800,7 +5807,7 @@ ipcMain.handle("experimentalSpeechProbe", async (event, value = {}) => {
   const local = require("./experimental-speech");
   const engine =
     value.mode === "asr"
-      ? new local.LocalASRSpeech(value.settings)
+      ? new local.LocalASRSpeech(value.settings, { lane: "test" })
       : new local.CosyVoice(value.settings);
   const probe = (experimentalProbe = {
     engine,
@@ -10070,6 +10077,7 @@ async function startVoiceSession(_, automatic = false) {
           queuedAudioMs: cause.queuedAudioMs,
           queuedVadFrames: cause.queuedVadFrames,
           queuedVadMs: cause.queuedVadMs,
+          asr: cause.asr,
           quietMs: cause.quietMs,
           count: cause.count,
         });

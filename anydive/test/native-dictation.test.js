@@ -99,6 +99,45 @@ test("speech metrics expose PCM queue delay without changing endpoint policy", a
   assert(f.finals[0].metrics.audioQueueMs >= 15);
 });
 
+test("timeout recovery preserves the local ASR stage and both queues before cancelling the generation", async (t) => {
+  const f = fixture(t),
+    receipts = [];
+  let context;
+  f.speech.diagnosticContext = (lane, trace) => {
+    context = { lane, trace };
+  };
+  f.speech.diagnosticSnapshot = () => ({
+    workerId: 2,
+    lane: "microphone",
+    phase: "feed",
+    state: "started",
+    generation: 0,
+    segmentId: 1,
+    progressAgeMs: 8200,
+    pendingPackets: 24,
+    pendingAudioMs: 480,
+    endWaitMs: 8100,
+  });
+  f.adapter.cb.recovered = (receipt) => receipts.push(receipt);
+  await f.feed(4, 0.9);
+  assert.equal(context.lane, "voice");
+  assert(context.trace.interactionId > 0);
+  f.adapter.recover("Timed out", "recognition-timeout");
+  assert.equal(receipts.length, 1);
+  assert.equal(receipts[0].asr.phase, "feed");
+  assert.equal(receipts[0].asr.endWaitMs, 8100);
+  assert.equal(receipts[0].asr.pendingAudioMs, 480);
+  assert.equal(receipts[0].queuedVadFrames, 0);
+  assert.equal(f.errors.length, 0);
+  const { fields } = require("../app/diagnostics");
+  const exported = fields(
+    fields(receipts[0], "voice-segment"),
+    "voice-segment",
+  );
+  assert.deepEqual(exported.asr, receipts[0].asr);
+  assert.equal(exported.reason, "recognition-timeout");
+});
+
 test("quiet speech starts at the shared threshold but protected playback keeps its higher gate", async (t) => {
   const f = fixture(t);
   await f.feed(8, 0.3);

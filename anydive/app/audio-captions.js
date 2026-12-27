@@ -255,8 +255,22 @@ class AudioCaptions {
           this.partialText = "";
           this.partialAt = -Infinity;
         },
-        error: (message) => {
+        recovered: (receipt) => {
+          this.reportTranscript({
+            partial: false,
+            chars: 0,
+            state: "retry",
+            ...receipt,
+          });
+        },
+        error: (message, receipt = {}) => {
           if (this.dictation !== dictation) return;
+          this.reportTranscript({
+            partial: false,
+            chars: 0,
+            state: "failed",
+            ...receipt,
+          });
           this.dictation = null;
           controller.abort();
           this.controller = null;

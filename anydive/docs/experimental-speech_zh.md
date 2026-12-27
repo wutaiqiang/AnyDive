@@ -114,6 +114,22 @@ PY
 - CosyVoice 真正的首声延迟包含模型加载、音色准备、生成和播放；“引擎已加载”不等于首声达标。系统音色更快时可独立切回，不用更换 ASR。
 - 手动关闭 ASR、TTS 是两条独立通路的设置；不影响文字输入输出与图像通路。设置只是记录本地路径，不会删除用户已有环境或权重。
 
+## 本地 ASR 分段诊断（内部测试版）
+
+更新到包含本次修改的构建后，Qwen3-ASR / FunASR 自动沿用现有的内部诊断与私有 GitHub 上传。**无需重装模型**。旧版本没有采集的 Python 内部耗时无法事后补回；需要更新后再复现。
+
+- 新增 `local-asr` 元数据事件：分别记录启动依赖导入、模型加载、预热、分块 `feed` 和尾音 `finish` 的开始/结束。即使推理卡住没有返回，超时/恢复记录也保留最后阶段和 `progressAgeMs`。
+- 每条记录通过 `session + workerId + lane + generation + segmentId` 区分进程、麦克风/系统音/设置测试、已退休语音段；`interactionId` 接回同一条语音、准入、任务日志。主进程同时标明是否通话、相机和协助开启。旧 generation 的迟到结果/进度不能写进新轮。
+- `queuedVadMs` 是前置检测积压；`queuedAudioMs` 是主进程尚未送给识别器的音频；`asr.pendingAudioMs` 是已送出但 Python 尚未确认接收的音频。**收到 `accepted` 只代表音频被取出，不代表识别完成。** `queueMs / maxQueueMs` 是 Python 收到命令到模型线程取出命令的排队耗时。
+- `feed/finish.durationMs` 是该次模型调用的墙钟耗时，不是 GPU kernel 时间；`endWaitMs` 是主进程发送结束到当前记录的等待时间，不应与排队/推理时间再次相加。`workerElapsedMs` 使用 Python 自己的单调时钟，只用于其内部时间线；不能直接与 Node 单调时钟相减。
+- 同步记录分块/上下文/token 上限配置、Python/MLX/runtime 版本、音频时长与文字字符数。**不额外记录 PCM、音频文件、逐包内容、转写正文、stderr、文件路径、Key 或声纹。** 原有授权诊断中的转写记录保持原政策，不在本次扩充其范围。
+- 本地元数据单独存放于 `local-asr.jsonl`，每份最多 128 KiB，最多三份轮转；不会挤掉原有前台指令/Goal 日志。只按阶段记录，不给每个 20 ms 音频包落盘。
+- 仍须原有“私有仓库上传”已授权、未暂停。ASR 元数据通常触发约一分钟一次的打包上传，沿用网络退避、上传频率和体积限制；不是逐条请求 GitHub，也不会传到公开代码仓库。普通非内部构建不请求这些 worker 元数据。
+
+排查时先找 `voice-segment(reason=recognition-timeout)` 的 `asr` 快照：停在 `feed started` 与 `finish started` 是不同问题；`end-received` 已有而 `finish` 没开始，结合 `queueMs` 判断排队。再沿同一 `interactionId` 看是否已经产生 final、是否被声纹准入/权限/任务调度挡住。不能把所有“没反应”都算作 ASR 慢。
+
+这次只增加可观测性，不调整 ASR 分块、超时、声纹阈值、任务策略或 TTS，也不声称真机延迟已降低。
+
 ## 真机对照清单
 
 用同一设备/声纹/音量分别试：Apple、Qwen3-ASR、FunASR；系统 TTS、CosyVoice。

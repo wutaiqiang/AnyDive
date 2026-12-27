@@ -25,6 +25,93 @@ function fixture(t, options = {}) {
   });
 }
 const unpack = (d) => JSON.parse(gunzipSync(d.bundle()).toString());
+test("local ASR phases and stalled-worker snapshots survive export without audio, paths or text", (t) => {
+  const d = fixture(t);
+  const asr = {
+    phase: "feed",
+    state: "started",
+    lane: "microphone",
+    workerId: 3,
+    generation: 2,
+    segmentId: 8,
+    queueMs: 33,
+    maxQueueMs: 85,
+    progressAgeMs: 8100,
+    pendingPackets: 24,
+    pendingAudioMs: 480,
+    oldestPacketMs: 7999,
+    endWaitMs: 8001,
+    fedAudioMs: 800,
+    runtimeVersion: "0.4.4",
+    mlxVersion: "0.30.6",
+    backend: "mlx",
+    captionChars: 0,
+    final: false,
+    reusePrefix: true,
+    pcm: "PRIVATE",
+    text: "PRIVATE",
+    path: "/PRIVATE",
+    message: "PRIVATE",
+    config: { key: "PRIVATE" },
+    unknown: 4,
+  };
+  d.record("local-asr", {
+    source: "qwen3-asr",
+    interactionId: 9,
+    asr,
+    text: "PRIVATE",
+  });
+  d.record("voice-segment", {
+    state: "retry",
+    reason: "recognition-timeout",
+    asr,
+  });
+  const report = JSON.parse(gunzipSync(sanitizeBundle(d.bundle())));
+  assert.equal(report.records[0].asr.progressAgeMs, 8100);
+  assert.equal(report.records[0].asr.pendingAudioMs, 480);
+  assert.equal(report.records[0].interactionId, 9);
+  assert.equal(report.records[1].reason, "recognition-timeout");
+  assert.equal(report.records[1].asr.phase, "feed");
+  assert.doesNotMatch(JSON.stringify(report), /PRIVATE|unknown/);
+  const { cleanASR } = require("../app/local-asr-diagnostics");
+  assert.deepEqual(
+    cleanASR({
+      phase: "PRIVATE",
+      durationMs: Infinity,
+      queueMs: -1,
+      runtimeVersion: "/PRIVATE",
+      text: "PRIVATE",
+    }),
+    undefined,
+  );
+});
+test("ASR telemetry has bounded separate rotation and cannot evict foreground transcripts", (t) => {
+  const d = fixture(t, { maxBytes: 4096 });
+  d.record("voice-transcript", { interactionId: 1, text: "保留这条指令" });
+  for (let i = 0; i < 160; i++)
+    d.record("local-asr", {
+      source: "qwen3-asr",
+      interactionId: 1,
+      asr: {
+        phase: "feed",
+        state: "completed",
+        workerId: 1,
+        step: i,
+        durationMs: 400,
+        lane: "microphone",
+      },
+    });
+  const rows = JSON.parse(gunzipSync(sanitizeBundle(d.bundle()))).records;
+  assert(rows.some((r) => r.text === "保留这条指令"));
+  assert(rows.some((r) => r.event === "local-asr" && r.asr.step === 159));
+  assert(rows.filter((r) => r.event === "local-asr").length < 160);
+  assert(fs.existsSync(path.join(d.directory, "local-asr.jsonl.2")));
+  assert(
+    fs
+      .readdirSync(d.directory)
+      .every((f) => fs.statSync(path.join(d.directory, f)).size <= 4096),
+  );
+});
 test("request cache/latency counters survive upload without raw provider fields", (t) => {
   const d = fixture(t);
   d.record("model-request", {
