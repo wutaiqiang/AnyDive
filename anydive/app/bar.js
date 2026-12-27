@@ -9,7 +9,7 @@ function applyLanguage(settings) {
   );
   if (settings.platform === "darwin") CommandToolbar.mount($("command"), tr);
   $("panelCollapse").title = tr(
-    "Minimize to AnyDive orb · Click the orb to expand",
+    "Minimize to AnyDive orb · Click to toggle voice, double-click to expand",
   );
   $("panelCollapse").querySelector("span").textContent = tr("Collapse");
   $("panelCollapse").setAttribute("aria-label", $("panelCollapse").title);
@@ -1102,13 +1102,16 @@ for (const [id, axes] of [
     end: persistPanelSize,
     reset: resetPanelSize,
   });
+let orbVoicePending = false,
+  orbActivation;
 function setImmersive(value, notify = true) {
   immersive = value === true && $("settings").hidden;
+  if (!immersive) orbActivation?.cancel();
   if (notify) anydive.send("immersive", immersive);
   document.documentElement.classList.toggle("immersive", immersive);
   $("immersiveOrb").hidden = !immersive;
-  $("orbCommand").hidden = !immersive;
   $("orbPrompt").value = input.value;
+  showOrbActivity();
   resizeBar();
 }
 function showOrbActivity() {
@@ -1117,7 +1120,20 @@ function showOrbActivity() {
   const orb = $("immersiveOrb");
   const working = busy === true && !waiting;
   orb.dataset.working = String(working);
+  orb.dataset.voice = String(voice === true);
+  orb.dataset.voicePending = String(orbVoicePending);
   orb.setAttribute("aria-busy", String(working));
+  orb.setAttribute("aria-pressed", String(voice === true));
+  orb.setAttribute("aria-disabled", String(orbVoicePending));
+  const fieldHidden = !immersive || voice === true;
+  if ($("orbCommand").hidden !== fieldHidden) {
+    $("orbCommand").hidden = fieldHidden;
+    // Hiding a focused composer must not leave a transparent native click
+    // target. Keep its draft; never focus it automatically when voice stops.
+    if (fieldHidden && document.activeElement === $("orbPrompt"))
+      $("orbPrompt").blur();
+    if (immersive) anydive.send("orbHitTest");
+  }
   const state = waiting
     ? tr("Waiting for reply")
     : working
@@ -1127,7 +1143,16 @@ function showOrbActivity() {
         : voice
           ? tr("Listening")
           : "";
-  orb.title = (state ? state + " · " : "") + tr("Expand AnyDive");
+  const action = tr(
+    orbVoicePending
+      ? "Switching voice input…"
+      : voice
+        ? "Live voice is on · Click to turn off"
+        : "Live voice is off · Click to turn on",
+  );
+  orb.title = [state, action, tr("Double-click or Shift+Enter to expand")]
+    .filter(Boolean)
+    .join(" · ");
   orb.setAttribute("aria-label", orb.title);
 }
 function showPanelPin() {
@@ -1173,14 +1198,55 @@ function showLocationHint(value) {
   );
   liveLocationHint.show(value);
 }
+async function toggleOrbVoice() {
+  if (!immersive || orbVoicePending) return;
+  orbVoicePending = true;
+  refresh();
+  try {
+    if (voice) {
+      stopVoiceCapture();
+      await anydive.invoke("voiceStop");
+    } else await beginVoice();
+  } catch (error) {
+    fail(error);
+  } finally {
+    orbVoicePending = false;
+    refresh();
+  }
+}
+function expandOrb() {
+  orbActivation?.cancel();
+  setImmersive(false);
+  input.focus();
+}
+orbActivation = OrbComposer.activation({
+  single: toggleOrbVoice,
+  double: expandOrb,
+  interval: () => prefs?.doubleClickMs ?? 500,
+  revision: () => `${version}:${voiceCaptureGeneration}:${voice}:${immersive}`,
+});
 WindowDrag.bind(
   $("immersiveOrb"),
-  (phase) => anydive.send("barDrag", phase),
-  () => {
-    setImmersive(false);
-    input.focus();
+  (phase) => {
+    if (phase === "start") orbActivation.cancel();
+    anydive.send("barDrag", phase);
   },
+  (event) => orbActivation.click(event),
 );
+$("immersiveOrb").ondblclick = (event) => {
+  event.preventDefault();
+  orbActivation.double();
+};
+$("immersiveOrb").oncontextmenu = (event) => {
+  event.preventDefault();
+  expandOrb();
+};
+$("immersiveOrb").onkeydown = (event) => {
+  if (event.key === "Enter" && event.shiftKey) {
+    event.preventDefault();
+    expandOrb();
+  }
+};
 // A visible action button, not a logo whose click also starts a window drag.
 // Keep it outside the scrolling toolbar so narrow/voice layouts cannot hide it.
 $("panelCollapse").onclick = () => setImmersive(true);

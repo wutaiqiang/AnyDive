@@ -2165,8 +2165,37 @@ html.immersive main > :not(#immersiveOrb):not(#orbCommand) {
   font-size: 13px;
   outline-offset: -2px;
 }
-/* Only the rim rotates; the logo remains readable and the hit target does
-   not grow. Hidden/idle orbs have no animation and no JS/frame timer. */
+/* Voice has a breathing inner rim. Task work keeps its independent rotating
+   outer rim, so listening alone never looks like model work. */
+html.immersive #immersiveOrb[data-voice="true"]::before {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  border-radius: 50%;
+  padding: 2px;
+  background: conic-gradient(#4b9cff, #b777f5, #ef79ab, #5ed9c6, #4b9cff);
+  mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+  animation: orbListening 2.4s ease-in-out infinite;
+}
+@keyframes orbListening {
+  0%,
+  100% {
+    opacity: 0.7;
+    filter: drop-shadow(0 0 2px #8f91f5);
+  }
+  50% {
+    opacity: 1;
+    filter: drop-shadow(0 0 4px #8f91f5);
+  }
+}
+#immersiveOrb[data-voice-pending="true"] {
+  cursor: progress;
+}
+/* Only the rim rotates; the logo and hit target never move. */
 html.immersive #immersiveOrb[data-working="true"]::after {
   content: "";
   position: absolute;
@@ -2198,6 +2227,7 @@ html.immersive #immersiveOrb[data-working="true"]::after {
   outline-offset: 2px;
 }
 @media (prefers-reduced-motion: reduce) {
+  html.immersive #immersiveOrb[data-voice="true"]::before,
   html.immersive #immersiveOrb[data-working="true"]::after {
     animation: none;
   }

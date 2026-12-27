@@ -5,7 +5,7 @@ const { BarPresentation } = require("../app/bar-presentation");
 const { BarBounds } = require("../app/bar-bounds");
 const { Visibility } = require("../app/visibility");
 const WindowDrag = require("../app/window-drag");
-function fixture() {
+function fixture(inputVisible = () => true) {
   let bounds = { x: 150, y: 40, width: 478, height: 600 },
     pointer = { x: 170, y: 50 },
     visible = true;
@@ -33,6 +33,7 @@ function fixture() {
     cursor: () => pointer,
     notify: (b) => calls.push(["immersive", b]),
     release: () => calls.push(["release"]),
+    inputVisible,
   });
   p.resize(600, false, "mac", 478);
   return {
@@ -106,6 +107,31 @@ test("transparent orb corners ignore clicks; expansion always restores mouse inp
     ["ignore", false],
   );
 });
+test("voice mode releases the hidden input hit region without moving the orb or stealing focus", () => {
+  let voice = false;
+  const f = fixture(() => !voice);
+  f.p.setImmersive(true);
+  const bounds = f.window.getBounds();
+  f.pointer({ x: bounds.x + 20, y: bounds.y + 90 });
+  f.p.hitTest();
+  assert.equal(f.calls.at(-1)[1], false, "text field initially accepts clicks");
+  voice = true;
+  f.p.hitTest();
+  assert.equal(
+    f.calls.at(-1)[1],
+    true,
+    "hidden text field passes clicks through",
+  );
+  assert.deepEqual(f.window.getBounds(), bounds);
+  f.pointer({ x: bounds.x + bounds.width / 2, y: bounds.y + 42 });
+  f.p.hitTest();
+  assert.equal(f.calls.at(-1)[1], false, "orb itself remains clickable");
+  voice = false;
+  f.pointer({ x: bounds.x + 20, y: bounds.y + 90 });
+  f.p.hitTest();
+  assert.equal(f.calls.at(-1)[1], false);
+  assert.deepEqual(f.window.getBounds(), bounds);
+});
 test("an orb overlapping the click target parks and restores only its small footprint", () => {
   const f = fixture();
   f.p.setImmersive(true);
@@ -118,7 +144,7 @@ test("an orb overlapping the click target parks and restores only its small foot
   assert.equal(f.window.getBounds().width, orb.width);
   assert.equal(f.p.immersive, true);
 });
-test("orb click expands, dragging does not, and keyboard activation still works", () => {
+test("orb click callback fires, dragging does not, and keyboard activation still works", () => {
   const element = { setPointerCapture() {} },
     sent = [];
   let clicks = 0;

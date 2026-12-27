@@ -14,6 +14,8 @@ test("1.5x orb and compact input share native hit regions; corners and gap remai
     assert(contains(width / 2 + 29, 42, width));
     assert(!contains(width / 2 + 31, 42, width));
     assert(contains(20, 90, width));
+    assert(!contains(20, 90, width, false), "hidden field is click-through");
+    assert(contains(width / 2, 42, width, false), "voice orb stays clickable");
     for (const p of [
       [0, 0],
       [5, 90],

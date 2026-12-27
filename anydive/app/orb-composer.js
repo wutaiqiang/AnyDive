@@ -13,11 +13,12 @@
     inputTop: 80,
     inputHeight: 32,
   });
-  function contains(x, y, width = geometry.width) {
+  function contains(x, y, width = geometry.width, inputVisible = true) {
     return (
       Math.hypot(x - width / 2, y - geometry.inset - geometry.diameter / 2) <=
         geometry.diameter / 2 ||
-      (x >= geometry.inset &&
+      (inputVisible &&
+        x >= geometry.inset &&
         x <= width - geometry.inset &&
         y >= geometry.inputTop &&
         y <= geometry.inputTop + geometry.inputHeight)
@@ -50,5 +51,38 @@
       if (!composing && submit(field.value)) field.value = expanded.value;
     });
   }
-  return { geometry, contains, bind };
+  function activation({
+    single,
+    double,
+    interval = () => 500,
+    revision = () => 0,
+  }) {
+    let timer;
+    const cancel = () => {
+      clearTimeout(timer);
+      timer = null;
+    };
+    return {
+      cancel,
+      click(event = {}) {
+        cancel();
+        if (event.detail === 0) return single(); // keyboard has no double-click ambiguity
+        if (event.detail > 1) return; // dblclick owns this sequence
+        const before = revision();
+        const wait = Number(interval());
+        timer = setTimeout(
+          () => {
+            timer = null;
+            if (revision() === before) single();
+          },
+          (Number.isFinite(wait) && wait > 0 && wait <= 5000 ? wait : 500) + 40,
+        );
+      },
+      double() {
+        cancel();
+        double();
+      },
+    };
+  }
+  return { geometry, contains, bind, activation };
 });

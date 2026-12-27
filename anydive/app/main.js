@@ -5042,6 +5042,9 @@ function settings() {
     onboarded:
       !!config.onboarded && supported(config.provider || availableKey(config)),
     platform: process.platform,
+    doubleClickMs: mac
+      ? require("./mac-click-interval").readDoubleClickMs()
+      : 500,
     hypr: !!driver.hypr,
     permissions: permissionState(),
     startupAccess,
@@ -10831,6 +10834,7 @@ else
           });
         },
         release: releasePresentationFocus,
+        inputVisible: () => !voice,
       });
     const park = visibility.park.bind(visibility);
     visibility.park = (point, options) => {

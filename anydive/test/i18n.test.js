@@ -18,6 +18,21 @@ test("voice environment guidance translates and distinguishes input from output 
   assert.match(chinese, /不保证声音完全分离/u);
 });
 
+test("orb labels explain voice state and retain a discoverable panel expansion action", () => {
+  assert.equal(
+    translate("zh-Hans", "Live voice is on · Click to turn off"),
+    "实时语音已开 · 单击关闭",
+  );
+  assert.equal(
+    translate("zh-Hans", "Live voice is off · Click to turn on"),
+    "实时语音已关 · 单击开启",
+  );
+  assert.match(
+    translate("zh-Hans", "Double-click or Shift+Enter to expand"),
+    /双击.*展开/u,
+  );
+});
+
 test("air control labels distinguish local tracking, opt-in VLM and explicit enabling", () => {
   assert.equal(translate("zh-Hans", "Air control"), "隔空控制");
   assert.match(

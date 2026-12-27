@@ -69,7 +69,7 @@ function fixture() {
   });
   const code = fs.readFileSync(require.resolve("../app/bar"), "utf8");
   const start = code.indexOf("let liveLocationHint;");
-  const end = code.indexOf("\nWindowDrag.bind(", start);
+  const end = code.indexOf("\nasync function toggleOrbVoice()", start);
   assert(start >= 0 && end > start);
   vm.runInContext(code.slice(start, end), context);
   const hint = (revision) => ({

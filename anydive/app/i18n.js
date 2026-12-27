@@ -552,6 +552,12 @@ const simplifiedChinese = {
   "Live screen": "实时看屏",
   "Voice input": "语音输入",
   "Expand AnyDive": "展开 AnyDive",
+  "Minimize to AnyDive orb · Click to toggle voice, double-click to expand":
+    "收起为悬浮图标 · 单击切换语音，双击展开",
+  "Live voice is on · Click to turn off": "实时语音已开 · 单击关闭",
+  "Live voice is off · Click to turn on": "实时语音已关 · 单击开启",
+  "Switching voice input…": "正在切换语音输入…",
+  "Double-click or Shift+Enter to expand": "双击或 Shift+Enter 展开",
   "AnyDive \u00b7 Type or speak, share the screen, and control spoken replies. Drag this logo to move the panel.":
     "AnyDive：输入文字或语音、实时看屏、开关朗读。拖动 Logo 可移动面板。",
   "Hide preview \u00b7 Camera stays on": "隐藏预览（相机继续工作）",

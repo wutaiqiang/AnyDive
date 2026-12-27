@@ -2,13 +2,22 @@
 // The main process owns the native footprint; hiding HTML alone is not enough.
 const { geometry: orb, contains } = require("./orb-composer");
 class BarPresentation {
-  constructor({ window, layout, area, cursor, notify, release = () => {} }) {
+  constructor({
+    window,
+    layout,
+    area,
+    cursor,
+    notify,
+    release = () => {},
+    inputVisible = () => true,
+  }) {
     this.window = window;
     this.layout = layout;
     this.area = area;
     this.cursor = cursor;
     this.notify = notify;
     this.release = release;
+    this.inputVisible = inputVisible;
     this.expanded = { height: 62, settings: false, mode: "mac" };
     this.immersive = false;
     this.pinned = false;
@@ -120,6 +129,7 @@ class BarPresentation {
       point.x - bounds.x,
       point.y - bounds.y,
       bounds.width,
+      this.inputVisible(),
     );
     this.window.setIgnoreMouseEvents(outside, { forward: true });
   }

@@ -4,7 +4,7 @@
   else root.WindowDrag = api;
 })(globalThis, function () {
   // Native app-region drag consumes click events. Use a captured pointer for
-  // the orb (click to expand) and the persistent settings grip instead.
+  // the orb's click action and the persistent settings grip instead.
   function bind(element, send, click, options = {}) {
     const ignore = options.ignore || null;
     let drag,
@@ -42,7 +42,7 @@
       element.onlostpointercapture =
         end;
     element.onclick = (event) => {
-      if (!suppressClick || event.detail === 0) click?.();
+      if (!suppressClick || event.detail === 0) click?.(event);
       suppressClick = false;
     };
   }
