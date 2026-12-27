@@ -11,7 +11,8 @@ class Visibility {
   holdSnapshot() {
     let hold = this.snapshotHold;
     if (!hold || hold.generation !== this.generation || !this.parked) {
-      if (!this.parked && !this.park(undefined, { snapshot: true })) return null;
+      if (!this.parked && !this.park(undefined, { snapshot: true }))
+        return null;
       hold = this.snapshotHold = { generation: this.generation, readers: 0 };
     }
     hold.readers++;
