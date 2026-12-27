@@ -161,6 +161,34 @@ test("configured model chooses arbitrary paths with no screenshot or desktop cap
   );
   assert(!JSON.stringify(body).includes("image_url"));
 });
+
+test("an unknown template repairs to original paths without replacing the requested subject", async () => {
+  const posts = [];
+  const result = await plan(route, "在屏幕上画一只凤凰", state, {
+    request: async (_, options) => {
+      const body = JSON.parse(options.body);
+      posts.push(body);
+      return call("screen_ink", {
+        requests: [
+          posts.length === 1
+            ? { action: "art", kind: "phoenix" }
+            : { action: "paths", label: "凤凰", strokes: paths },
+        ],
+      });
+    },
+  });
+  assert.equal(posts.length, 2);
+  assert.match(
+    posts[1].messages.at(-1).content,
+    /unlisted subject use action paths/,
+  );
+  assert.equal(result.drawing.label, "凤凰");
+  assert.equal(result.drawing.action, "paths");
+  assert.equal(
+    JSON.parse(posts[1].messages[1].content).request,
+    "在屏幕上画一只凤凰",
+  );
+});
 test("ambiguity is returned as a pending question, with full clarification available on the next call", async () => {
   const question = {
     question: "是写在当前屏幕上吗？",
@@ -482,5 +510,52 @@ test("drawing result boundaries unwrap truthful messages and never stringify arb
   );
   assert.throws(() =>
     intent({ requests: [{ action: "letters", kind: "tree" }] }),
+  );
+});
+
+test("two model drawing calls are validated and combined atomically instead of discarding the second object", async () => {
+  const drawing = await plan(route, "画一颗心和一棵树", state, {
+    request: async () =>
+      Response.json({
+        choices: [
+          {
+            message: {
+              tool_calls: ["heart", "tree"].map((kind, i) => ({
+                id: `ink-${i}`,
+                type: "function",
+                function: {
+                  name: "screen_ink",
+                  arguments: JSON.stringify({
+                    requests: [{ action: "art", kind }],
+                  }),
+                },
+              })),
+            },
+          },
+        ],
+      }),
+  });
+  assert.equal(drawing.drawing.action, "batch");
+  assert.deepEqual(
+    drawing.drawing.requests.map((r) => r.kind),
+    ["heart", "tree"],
+  );
+  assert.deepEqual(
+    intent({
+      requests: [
+        {
+          action: "art",
+          kind: "heart",
+          position: "right-of-object",
+          anchor: "1:0",
+        },
+      ],
+    }),
+    {
+      action: "art",
+      kind: "heart",
+      position: "right-of-object",
+      anchor: "1:0",
+    },
   );
 });

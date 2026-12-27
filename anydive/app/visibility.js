@@ -3,9 +3,28 @@ class Visibility {
     this.win = win;
     this.isFocused = isFocused;
     this.onChange = onChange;
+    this.generation = 0;
   }
   parkForInput() {
     return this.park(undefined, { input: true });
+  }
+  holdSnapshot() {
+    let hold = this.snapshotHold;
+    if (!hold || hold.generation !== this.generation || !this.parked) {
+      if (!this.parked && !this.park(undefined, { snapshot: true })) return null;
+      hold = this.snapshotHold = { generation: this.generation, readers: 0 };
+    }
+    hold.readers++;
+    let released = false;
+    return () => {
+      if (released) return false;
+      released = true;
+      if (--hold.readers) return false;
+      if (this.snapshotHold === hold) this.snapshotHold = null;
+      // A late capture must not reopen a manually hidden window or release a
+      // newer input/capture's avoidance. Only the last reader restores.
+      return hold.generation === this.generation && this.parked;
+    };
   }
   park(point, { input = false } = {}) {
     if (
@@ -25,12 +44,18 @@ class Visibility {
         return false;
     }
     this.parked = true;
+    this.generation++;
     this.win.hide();
     this.onChange?.("parked");
     return true;
   }
   restore() {
     if (!this.parked) return;
+    if (
+      this.snapshotHold?.generation === this.generation &&
+      this.snapshotHold.readers > 0
+    )
+      return;
     this.parked = false;
     if (!this.win.isDestroyed() && !this.win.isVisible()) {
       this.win.showInactive();

@@ -1,4 +1,5 @@
 // Original small line drawings. No downloaded assets or executable SVG.
+const { animal } = require("./ink-animal-templates");
 const line = (...p) =>
   p.reduce(
     (a, _, i) => (i % 2 ? a : [...a, [i ? "L" : "M", p[i], p[i + 1]]]),
@@ -187,7 +188,7 @@ function template(kind) {
       ["M", 310, 575],
       ["C", 350, 790, 650, 790, 690, 575],
     ]);
-  } else return null;
+  } else if (!animal(kind, { add, line, oval })) return null;
   return { width: 1000, height: 1000, strokes };
 }
 module.exports = { template };

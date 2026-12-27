@@ -54,6 +54,30 @@ const drawing = { action: "art", kind: "letters", text: "字幕测试" };
 const response = (content) =>
   Response.json({ choices: [{ message: { role: "assistant", content } }] });
 
+test("custom drawing admission carries the proposed subject, not just anonymous paths", async () => {
+  const result = await requested(
+    route,
+    "在屏幕上画一只凤凰",
+    {
+      action: "paths",
+      label: "凤凰",
+      strokes: [{}, {}],
+    },
+    {},
+    {
+      request: async (_, options) => {
+        const proposed = JSON.parse(
+          JSON.parse(options.body).messages[1].content,
+        ).proposed[0];
+        assert.equal(proposed.label, "凤凰");
+        assert.equal(proposed.strokeCount, 2);
+        return response('{"requested":true}');
+      },
+    },
+  );
+  assert.equal(result, true);
+});
+
 test("drawing planner and admission share spoken-repair semantics without deleting raw evidence", async () => {
   const text = "在圣诞树上面写一个，在圣诞树下面写一个 Merry Christmas";
   const proposed = {

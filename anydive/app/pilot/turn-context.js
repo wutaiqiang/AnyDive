@@ -36,6 +36,15 @@ function turnContext({
           .replace(/[\p{Cc}\p{Cf}]/gu, " ")
           .slice(0, n)
       : "";
+  const bounds = (b) =>
+    b &&
+    ["x", "y", "width", "height"].every(
+      (k) => Number.isFinite(b[k]) && Math.abs(b[k]) <= 32768,
+    )
+      ? Object.fromEntries(
+          ["x", "y", "width", "height"].map((k) => [k, Math.round(b[k])]),
+        )
+      : undefined;
   const attributed = (row) =>
     row &&
     (!row.goal?.scope || row.goal.scope === scope) &&
@@ -114,6 +123,7 @@ function turnContext({
             .map((p) => ({
               ...(/^\d+:\d+$/.test(p.id || "") && { id: p.id }),
               kind: text(p.kind, 32),
+              ...(p.label && { label: text(p.label, 80) }),
               text: text(p.text, 32),
               complete: p.complete === true,
               ...(p.bounds &&
@@ -131,10 +141,13 @@ function turnContext({
                 }),
             })),
           recent: list(screenDrawingState.recent)
-            .filter((p) => p.referenceOnly === true && p.kind === "letters")
+            .filter((p) => p.referenceOnly === true)
             .slice(-4)
             .map((p) => ({
+              kind: text(p.kind, 32),
+              ...(p.label && { label: text(p.label, 80) }),
               text: text(p.text, 32),
+              ...(bounds(p.bounds) && { bounds: bounds(p.bounds) }),
               visible: p.visible === true,
               referenceOnly: true,
             })),

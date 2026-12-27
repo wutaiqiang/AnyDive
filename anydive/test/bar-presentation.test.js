@@ -222,7 +222,7 @@ test("pin keeps the idle input panel expanded but never blocks action avoidance"
   assert.equal(f.p.autoImmerse(), true);
 });
 
-test("pinned text always yields during input and restores the user's chosen footprint", () => {
+test("pinned text keeps a click-through execution orb and restores the chosen idle footprint", () => {
   for (const collapsed of [false, true]) {
     const f = fixture();
     const v = new Visibility(f.window);
@@ -230,13 +230,18 @@ test("pinned text always yields during input and restores the user's chosen foot
     if (collapsed) f.p.setImmersive(true);
     const before = f.window.getBounds();
     assert.equal(f.p.prepareInput(v, { input: true }), true);
-    assert.equal(f.window.isVisible(), false);
-    assert.equal(f.p.immersive, collapsed);
+    assert.equal(f.window.isVisible(), true);
+    assert.equal(f.p.immersive, true);
+    assert.equal(f.window.getBounds().width, orb.width);
+    assert.deepEqual(f.calls.at(-1), ["ignore", true, { forward: true }]);
     assert.equal(
       f.p.prepareInput(v, { input: true }),
       false,
       "no mid-batch restore",
     );
+    f.p.completeInput(v);
+    assert.equal(f.p.immersive, true, "model wait retains the small entry");
+    f.p.finishInput();
     v.restore();
     assert.equal(f.window.isVisible(), true);
     assert.deepEqual(f.window.getBounds(), before);
@@ -252,7 +257,8 @@ test("passive observations do not hide; voice execution restores only the orb", 
   }
   f.p.setPinned(true);
   assert.equal(f.p.prepareInput(v, { voice: true }), true);
-  assert.equal(f.window.isVisible(), false);
+  assert.equal(f.window.isVisible(), true);
+  f.p.finishInput();
   v.restore();
   assert.equal(f.p.immersive, true);
   assert.equal(f.window.getBounds().width, orb.width);
@@ -263,8 +269,86 @@ test("camera layout survives input avoidance and focused text yields only for co
   const before = f.window.getBounds();
   assert.equal(v.park(), false, "observation does not hide a focused editor");
   assert.equal(f.p.prepareInput(v, { call: true }), true);
-  assert.equal(f.window.isVisible(), false);
+  assert.equal(f.window.isVisible(), true);
+  assert.equal(f.p.immersive, true);
+  f.p.finishInput();
   v.restore();
   assert.equal(f.p.immersive, false);
   assert.deepEqual(f.window.getBounds(), before);
+});
+
+test("input cleanup makes the orb interactive without expanding or stealing focus", () => {
+  const f = fixture(),
+    v = new Visibility(f.window);
+  f.p.setPinned(true);
+  f.p.prepareInput(v);
+  const b = f.window.getBounds();
+  f.pointer({ x: b.x + b.width / 2, y: b.y + 42 });
+  f.p.hitTest();
+  assert.equal(f.calls.at(-1)[1], true, "native input passes through logo");
+  f.p.completeInput(v, { releasePending: true });
+  assert.equal(
+    f.calls.at(-1)[1],
+    true,
+    "stuck native key does not activate UI",
+  );
+  f.p.completeInput(v);
+  assert.equal(
+    f.calls.at(-1)[1],
+    false,
+    "entry is clickable while model thinks",
+  );
+  assert.equal(f.p.immersive, true);
+  f.p.prepareInput(v);
+  assert.equal(f.calls.at(-1)[1], true, "next action yields again");
+  f.p.finishInput();
+  assert.equal(f.p.immersive, false);
+});
+
+test("input recovery revives only parked UI and an explicit collapse overrides pin restoration", () => {
+  const f = fixture(),
+    v = new Visibility(f.window);
+  f.p.setPinned(true);
+  v.park();
+  assert.equal(f.window.isVisible(), false);
+  f.p.prepareInput(v);
+  assert.equal(f.window.isVisible(), true);
+  assert.equal(v.parked, false);
+  f.p.completeInput(v);
+  f.p.setImmersive(true);
+  f.p.finishInput();
+  assert.equal(f.p.immersive, true, "manual collapse wins");
+  f.window.hide();
+  f.p.prepareInput(v);
+  f.p.completeInput(v);
+  f.p.finishInput();
+  assert.equal(f.window.isVisible(), false, "manual hide is never resurrected");
+});
+
+test("the execution orb waits for concurrent fallback screenshots before becoming visible", () => {
+  const f = fixture(),
+    v = new Visibility(f.window);
+  const first = v.holdSnapshot(),
+    second = v.holdSnapshot();
+  f.p.prepareInput(v);
+  assert.equal(f.window.isVisible(), false, "orb cannot contaminate snapshot");
+  assert.equal(first(), false);
+  f.p.completeInput(v);
+  assert.equal(f.window.isVisible(), false);
+  assert.equal(second(), true);
+  f.p.completeInput(v);
+  assert.equal(f.window.isVisible(), true);
+  assert.equal(f.p.immersive, true);
+});
+
+test("explicit expansion during native input cannot intercept its pointer and is kept after cleanup", () => {
+  const f = fixture(),
+    v = new Visibility(f.window);
+  f.p.prepareInput(v);
+  f.p.setImmersive(false);
+  assert.equal(f.calls.at(-1)[1], true);
+  f.p.completeInput(v);
+  assert.equal(f.calls.at(-1)[1], false);
+  f.p.finishInput();
+  assert.equal(f.p.immersive, false);
 });

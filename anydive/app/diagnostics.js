@@ -641,6 +641,7 @@ const events = new Set([
   "settings",
   "key-check",
   "voice-start",
+  "voice-startup",
   "voice-check",
   "voice-ready",
   "local-speech",

@@ -5,6 +5,11 @@ const {
   letteringRegion,
   inkBox,
   relativePositions,
+  drawingRegion,
+  batchRegions,
+  fitPaths,
+  occupied,
+  intersect,
 } = require("./ink-layout");
 
 // Display-only transactions, not desktop input. A renderer-ready ACK reveals
@@ -28,6 +33,18 @@ class ScreenInkWindow {
       captureVisible,
       now,
     });
+    this.waiters = new Map();
+    this.report = (result, token, detail) => {
+      if (detail === undefined) report(result, token);
+      else report(result, token, detail);
+      if (["drawn", "cleared", "stopped", "failed"].includes(result)) {
+        const waiter = this.waiters.get(token);
+        if (waiter) {
+          this.waiters.delete(token);
+          waiter({ result, detail });
+        }
+      }
+    };
     this.revision = 0;
     this.sequence = 0;
     this.groupSequence = 0;
@@ -73,7 +90,11 @@ class ScreenInkWindow {
       revision: this.revision,
       drawing: !!this.pendingGroup,
       coordinateSpace: "display-local-logical",
-      display: { width: display.bounds.width, height: display.bounds.height },
+      display: {
+        id: display.id,
+        width: display.bounds.width,
+        height: display.bounds.height,
+      },
       pieces: [...pieces.values()],
       ...(history && {
         recent: [...this.recentPieces.values()]
@@ -84,10 +105,12 @@ class ScreenInkWindow {
               this.now() - p.at >= 0 &&
               this.now() - p.at <= 120000,
           )
-          .slice(-4)
+          .slice(-12)
           .map((p) => ({
             kind: p.kind,
-            text: p.text,
+            ...(p.text && { text: p.text }),
+            ...(p.label && { label: p.label }),
+            bounds: p.bounds,
             completedAt: p.at,
             visible: pieces.has(p.id),
             referenceOnly: true,
@@ -117,6 +140,27 @@ class ScreenInkWindow {
     } catch {
       /* Cold fallback on demand. */
     }
+  }
+  applyAndWait(request, token, signal) {
+    signal?.throwIfAborted();
+    return new Promise((resolve, reject) => {
+      const abort = () => {
+        this.waiters.delete(token);
+        reject(signal.reason);
+      };
+      this.waiters.set(token, (receipt) => {
+        signal?.removeEventListener("abort", abort);
+        resolve(receipt);
+      });
+      signal?.addEventListener("abort", abort, { once: true });
+      try {
+        this.apply(request, token);
+      } catch (error) {
+        this.waiters.delete(token);
+        signal?.removeEventListener("abort", abort);
+        reject(error);
+      }
+    });
   }
   apply(request, token) {
     if (
@@ -176,6 +220,7 @@ class ScreenInkWindow {
       const pieceId = `${group}:${index}`;
       metadata.set(pieceId, {
         ...(item.kind === "letters" && { text: item.text }),
+        ...(item.label && { label: item.label.slice(0, 80) }),
       });
       return strokes.map((s) => ({ ...s, pieceId }));
     };
@@ -202,7 +247,19 @@ class ScreenInkWindow {
         )
       )
         throw Error("Unsupported screen annotation.");
-      for (const [index, item] of request.requests.entries()) {
+      const reserved = batchRegions(
+        request.requests,
+        bounds,
+        base,
+        safeArea(display),
+      );
+      for (const [index, original] of request.requests.entries()) {
+        const item = original.anchor?.startsWith("request:")
+          ? {
+              ...original,
+              anchor: `${group}:${Number(original.anchor.slice(8))}`,
+            }
+          : original;
         const reserveCaption =
           item.kind === "tree" &&
           !item.position &&
@@ -215,7 +272,13 @@ class ScreenInkWindow {
             );
         const strokes =
           item.action === "paths"
-            ? item.strokes
+            ? this.pathStrokes(
+                item,
+                bounds,
+                [...base, ...additions],
+                safeArea(display),
+                reserved.get(index),
+              )
             : item.action === "art"
               ? this.artStrokes(
                   item,
@@ -223,6 +286,7 @@ class ScreenInkWindow {
                   [...base, ...additions],
                   safeArea(display),
                   reserveCaption,
+                  reserved.get(index),
                 )
               : [stroke(item, this.sequence + additions.length + 1, bounds)];
         additions.push(...markPiece(strokes, item, index));
@@ -234,7 +298,10 @@ class ScreenInkWindow {
         request.strokes.length > 256
       )
         throw Error("Unsupported screen annotation.");
-      additions = markPiece(request.strokes, request);
+      additions = markPiece(
+        this.pathStrokes(request, bounds, base, safeArea(display)),
+        request,
+      );
     }
     // Validate before copying nested arrays or changing the existing scene.
     additions = additions.map((s, i) => ({
@@ -269,6 +336,7 @@ class ScreenInkWindow {
       for (const s of this.strokes)
         if (!live.has(s.pieceId)) this.recentPieces.delete(s.pieceId);
     }
+    if (this.pendingGroup) this.report("failed", this.token);
     this.displayKey = key;
     this.bounds = bounds;
     this.groupSequence = group;
@@ -342,12 +410,15 @@ class ScreenInkWindow {
     base,
     area = safeArea({ bounds }),
     reserveCaption = false,
+    reserved,
   ) {
-    let region;
+    let region = reserved;
     const visible = base.filter((s) => !this.expiries.get(s.group)?.fading);
     if (request.kind === "letters") {
       region = letteringRegion(request, bounds, visible, area);
-    } else if (reserveCaption) {
+    } else if (reserved) {
+      // A batch reserves space for every object before producing any strokes.
+    } else if (reserveCaption && !visible.length) {
       region = {
         x: area.x + area.width * 0.1,
         y: area.y,
@@ -360,33 +431,37 @@ class ScreenInkWindow {
         ),
       };
     } else if (
-      request.position &&
-      !(request.kind === "tree" && request.position === "center")
+      relativePositions.includes(request.position) ||
+      visible.length ||
+      (request.position &&
+        !(request.kind === "tree" && request.position === "center"))
     ) {
-      const { positions } = require("./screen-ink");
-      const point = positions[request.position];
-      if (!point) throw Error("Unsupported screen annotation.");
-      const width = bounds.width * 0.44,
-        height = bounds.height * 0.32;
-      region = {
-        x: (bounds.width * point[0]) / 1000 - width / 2,
-        y: (bounds.height * point[1]) / 1000 - height / 2,
-        width,
-        height,
-      };
+      region = drawingRegion(request, bounds, visible, area);
     }
     return artwork({ ...request, region }, bounds);
+  }
+  pathStrokes(request, bounds, base, area, reserved) {
+    const visible = base.filter((s) => !this.expiries.get(s.group)?.fading);
+    const box = inkBox(request.strokes, bounds);
+    const collides =
+      box && occupied(visible, bounds).some((b) => intersect(b, box));
+    const region =
+      reserved ||
+      ((request.position || collides) &&
+        drawingRegion(request, bounds, visible, area));
+    return region ? fitPaths(request.strokes, bounds, region) : request.strokes;
   }
   fail(window = this.window) {
     if (window !== this.window) return;
     const token = this.token;
+    const pending = !!this.pendingGroup;
     // Do not send cleanup IPC into a dead/hung renderer. A later request
     // creates a fresh window instead of timing out against the same one.
     this.window = null;
     this.ready = false;
     this.clear();
     if (window && !window.isDestroyed()) window.destroy();
-    if (token !== undefined) this.report("failed", token);
+    if (token !== undefined && !pending) this.report("failed", token);
     this.event("failed");
   }
   deadline(ms) {
@@ -463,34 +538,31 @@ class ScreenInkWindow {
     this.completed = this.revision;
     this.pendingGroup = null;
     this.play = [];
-    // Animation expiry is not conversation expiry. Keep a tiny, display- and
-    // scope-bound reference to ACKed lettering, never an erasable expired id.
+    // The scene and the completion receipt share ids, labels and measured
+    // bounds. Historical geometry survives fade, but is never a live anchor.
+    const completedPieces = this.snapshot().pieces.filter((p) =>
+      this.strokes.some((s) => s.group === group && s.pieceId === p.id),
+    );
     if (this.token?.owner)
-      for (const s of this.strokes) {
-        const text = this.pieceMetadata.get(s.pieceId)?.text;
-        if (s.group !== group || s.artKind !== "letters" || !text) continue;
-        this.recentPieces.set(s.pieceId, {
-          id: s.pieceId,
-          kind: "letters",
-          text,
+      for (const piece of completedPieces)
+        this.recentPieces.set(piece.id, {
+          ...piece,
           at: this.now(),
           display: this.displayKey,
           scope: this.token.scope || "desktop",
         });
-      }
-    while (this.recentPieces.size > 4)
+    while (this.recentPieces.size > 12)
       this.recentPieces.delete(this.recentPieces.keys().next().value);
-    const completedPieces = new Map();
-    for (const s of this.strokes) {
-      if (s.group !== group) continue;
-      completedPieces.set(s.pieceId || s.id, {
-        kind: s.artKind || s.shape || "paths",
-        ...(this.pieceMetadata.get(s.pieceId)?.text && {
-          text: this.pieceMetadata.get(s.pieceId).text,
-        }),
-      });
-    }
-    this.report("drawn", this.token, { pieces: [...completedPieces.values()] });
+    this.report("drawn", this.token, {
+      pieces: completedPieces,
+      coordinateSpace: "display-local-logical",
+      display: {
+        id: this.display().id,
+        width: this.bounds.width,
+        height: this.bounds.height,
+      },
+      revision: this.revision,
+    });
     this.event("completed");
     for (const anchor of [group, ...(this.relatedGroups || [])].filter(
       Boolean,
@@ -592,6 +664,7 @@ class ScreenInkWindow {
   }
   cancelPending() {
     if (!this.pendingGroup) return false;
+    this.report("failed", this.token);
     this.strokes = this.strokes.filter((s) => s.group !== this.pendingGroup);
     this.pendingGroup = null;
     this.play = [];
@@ -609,6 +682,7 @@ class ScreenInkWindow {
     return true;
   }
   clear() {
+    if (this.pendingGroup) this.report("failed", this.token);
     clearTimeout(this.timer);
     this.revision++;
     this.strokes = [];

@@ -18,6 +18,10 @@ anydive.on("cameraPipFrame", (value) => {
     !/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(value.image)
   )
     return;
+  document.documentElement.classList.toggle(
+    "mirrored",
+    value.mirrored === true,
+  );
   if (value.epoch !== epoch) liveHint.clear();
   epoch = value.epoch;
   sequence = value.sequence;

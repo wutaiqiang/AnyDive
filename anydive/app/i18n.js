@@ -2189,6 +2189,15 @@ Object.assign(simplifiedChinese, {
   "One finger · VLM": "一根手指 · VLM",
   "Thumbs up · VLM": "竖拇指 · VLM",
   "Confirm the key from the game's controls": "请按游戏当前键位确认按键",
+  "Group chat on · Only the owner can control the computer":
+    "多人聊天已开启 · 仅主人能控制电脑",
+  "Owner-only chat · Click to allow guests to chat":
+    "仅主人聊天 · 点击允许来宾聊天",
+  "Mirror preview": "镜像预览",
+  "Mirror preview on · Click for camera orientation":
+    "镜像预览已开启 · 点击恢复摄像头原始方向",
+  "Camera orientation · Click for mirrored preview":
+    "摄像头原始方向 · 点击开启镜像预览",
   "Match mirrored preview": "与镜像预览方向一致",
   "Allow camera frames to my configured VLM for gesture recognition":
     "允许将相机帧发送到我配置的 VLM 识别手势",

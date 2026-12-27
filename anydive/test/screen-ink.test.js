@@ -30,6 +30,24 @@ test("screen annotation parsing is explicit; unknown targets never become guesse
   ])
     assert.equal(command(input), null, input);
 });
+// Older lifecycle cases assert the compact part; dedicated scene tests below
+// assert the new measured provenance separately.
+function reportSummary(reports) {
+  return reports.map((r) =>
+    r.length < 3
+      ? r
+      : [
+          r[0],
+          r[1],
+          {
+            pieces: r[2].pieces.map(({ kind, text }) => ({
+              kind,
+              ...(text && { text }),
+            })),
+          },
+        ],
+  );
+}
 function fixture(options = {}) {
   let display = { id: 1, bounds, scaleFactor: 2 };
   const created = [],
@@ -114,9 +132,12 @@ test("completed lettering remains reference-only after fade, while clears and sc
   f.ack(w);
   assert.deepEqual(f.ink.snapshot({ history: true }).recent, []);
   f.finish(w);
-  assert.deepEqual(f.reports.at(-1)[2].pieces, [
-    { kind: "letters", text: "2027年新年快乐" },
-  ]);
+  const receipt = f.reports.at(-1)[2];
+  assert.equal(receipt.pieces[0].text, "2027年新年快乐");
+  assert.equal(receipt.pieces[0].id, "1:0");
+  assert.equal(receipt.pieces[0].complete, true);
+  assert.deepEqual(receipt.pieces[0].bounds, f.ink.snapshot().pieces[0].bounds);
+  assert.equal(receipt.coordinateSpace, "display-local-logical");
   t.mock.timers.tick(10000);
   t.mock.timers.tick(500);
   now += 10500;
@@ -126,6 +147,7 @@ test("completed lettering remains reference-only after fade, while clears and sc
     {
       kind: "letters",
       text: "2027年新年快乐",
+      bounds: receipt.pieces[0].bounds,
       completedAt: 1000,
       visible: false,
       referenceOnly: true,
@@ -160,9 +182,9 @@ test("annotations show only after a current renderer ACK and clear fences stale 
   w.webContents.emit("did-finish-load");
   assert.equal(f.ack(w), true);
   assert.equal(w.visible, true);
-  assert.deepEqual(f.reports, [["drawing", 1]]);
+  assert.deepEqual(reportSummary(f.reports), [["drawing", 1]]);
   assert.equal(f.finish(w), true);
-  assert.deepEqual(f.reports, [
+  assert.deepEqual(reportSummary(f.reports), [
     ["drawing", 1],
     ["drawn", 1, { pieces: [{ kind: "circle" }] }],
   ]);
@@ -182,7 +204,7 @@ test("undoing the last stroke cannot time out later or redisplay a stale frame",
   f.finish(w);
   f.ink.apply({ action: "undo" }, 2);
   t.mock.timers.tick(4000);
-  assert.deepEqual(f.reports, [
+  assert.deepEqual(reportSummary(f.reports), [
     ["drawing", 1],
     ["drawn", 1, { pieces: [{ kind: "circle" }] }],
     ["cleared", 2],
@@ -196,7 +218,7 @@ test("renderer failure disposes the broken window; the next request gets a fresh
   const first = f.created[0];
   first.webContents.emit("render-process-gone");
   assert.equal(first.isDestroyed(), true);
-  assert.deepEqual(f.reports, [["failed", 1]]);
+  assert.deepEqual(reportSummary(f.reports), [["failed", 1]]);
   f.ink.apply(command("画横线"), 2);
   const second = f.created[1];
   second.webContents.emit("did-finish-load");
@@ -403,6 +425,55 @@ test("all built-in sketches and the full upper/lower alphabet are bounded numeri
       }
     }
   }
+});
+
+test("animal templates are available to the model tool and preserve independent scene pieces", (t) => {
+  const { intent, tool } = require("../app/screen-ink-tool");
+  const f = fixture();
+  t.after(() => f.ink.close());
+  const kinds = [
+    "bird",
+    "rabbit",
+    "dog",
+    "turtle",
+    "duck",
+    "whale",
+    "elephant",
+    "tiger",
+    "lion",
+    "owl",
+  ];
+  for (const kind of kinds) {
+    assert(
+      tool.parameters.properties.requests.items.properties.kind.enum.includes(
+        kind,
+      ),
+    );
+    assert.equal(intent({ requests: [{ action: "art", kind }] }).kind, kind);
+  }
+  f.ink.apply(
+    intent({
+      requests: [
+        { action: "art", kind: "bird", label: "鸟" },
+        {
+          action: "art",
+          kind: "rabbit",
+          label: "兔子",
+          position: "right-of-object",
+          anchor: "request:0",
+        },
+      ],
+    }),
+    91,
+  );
+  assert.deepEqual(
+    [...new Set(f.ink.strokes.map((s) => s.artKind))],
+    ["bird", "rabbit"],
+  );
+  assert.equal(new Set(f.ink.strokes.map((s) => s.pieceId)).size, 2);
+  assert(
+    validScene({ ...bounds, revision: f.ink.revision, strokes: f.ink.strokes }),
+  );
 });
 test("completed tree can be cleared by name without erasing supplemental letters or accepting a stale ACK", () => {
   const f = fixture();
@@ -621,7 +692,7 @@ test("ready ACK is not completion; wrong, duplicate and stale finish ACKs cannot
   w.webContents.emit("did-finish-load");
   assert.equal(f.finish(w), false);
   assert.equal(f.ack(w), true);
-  assert.deepEqual(f.reports, [["drawing", 7]]);
+  assert.deepEqual(reportSummary(f.reports), [["drawing", 7]]);
   assert.equal(
     f.ink.finish(
       { sender: {}, senderFrame: w.webContents.mainFrame },
@@ -776,7 +847,7 @@ test("window creation and play IPC failures are bounded and the next request rec
   next.webContents.emit("did-finish-load");
   assert.equal(f.ack(next), true);
   assert.equal(f.finish(next), true);
-  assert.deepEqual(f.reports, [
+  assert.deepEqual(reportSummary(f.reports), [
     ["failed", 1],
     ["failed", 2],
     ["drawing", 3],
@@ -797,7 +868,7 @@ test("cancel before first readiness ACK suppresses both late readiness and compl
   assert.equal(f.finish(w, old), false);
   t.mock.timers.tick(40000);
   assert.equal(w.visible, false);
-  assert.deepEqual(f.reports, []);
+  assert.deepEqual(reportSummary(f.reports), [["failed", 1]]);
   f.ink.close();
 });
 
@@ -963,7 +1034,7 @@ test("a warm ink window stays invisible and does not advance a goal or replay em
     revision: 0,
     drawing: false,
     coordinateSpace: "display-local-logical",
-    display: { width: 1200, height: 800 },
+    display: { id: 1, width: 1200, height: 800 },
     pieces: [],
   });
   f.ink.apply(command("画圣诞树"), 1);
@@ -1207,5 +1278,209 @@ test("shared ink occupancy positions lettering below a completed arbitrary path 
   assert.throws(() => f.ink.apply(letters, 3), /no longer visible/);
   assert.equal(f.ink.revision, revision);
   assert.equal(f.ink.strokes.length, 0);
+  f.ink.close();
+});
+
+test("two objects are one non-overlapping scene; next right-of-object request uses the exact receipt and preserves prior ink", () => {
+  const f = fixture();
+  const token = { owner: true, scope: "desktop" };
+  f.ink.apply(
+    {
+      action: "batch",
+      requests: [
+        { action: "art", kind: "heart" },
+        { action: "art", kind: "tree" },
+      ],
+    },
+    token,
+  );
+  const w = f.created[0];
+  w.webContents.emit("did-finish-load");
+  f.ack(w);
+  f.finish(w);
+  const { intersect } = require("../app/ink-layout");
+  const pieces = f.ink.snapshot({ history: true }).pieces;
+  assert.equal(pieces.length, 2);
+  assert.equal(intersect(pieces[0].bounds, pieces[1].bounds), null);
+  const old = structuredClone(f.ink.strokes);
+  f.ink.apply(
+    {
+      action: "art",
+      kind: "heart",
+      position: "below-object",
+      anchor: pieces[0].id,
+    },
+    token,
+  );
+  f.ack(w);
+  f.finish(w);
+  assert.deepEqual(f.ink.strokes.slice(0, old.length), old);
+  const next = f.ink.snapshot().pieces.at(-1);
+  assert(next.bounds.y >= pieces[0].bounds.y + pieces[0].bounds.height - 1);
+  const before = f.ink.revision;
+  assert.throws(
+    () =>
+      f.ink.apply(
+        {
+          action: "art",
+          kind: "heart",
+          position: "right-of-object",
+          anchor: "99:0",
+        },
+        token,
+      ),
+    /no longer visible/,
+  );
+  assert.equal(f.ink.revision, before);
+  f.ink.close();
+});
+
+test("custom object name and measured bounds survive fade as history, not a usable anchor", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture({ lifetime: () => 1000 });
+  f.ink.apply(
+    {
+      action: "paths",
+      label: "狮子",
+      strokes: [
+        {
+          shape: "path",
+          color: "red",
+          width: 5,
+          durationMs: 120,
+          path: [
+            ["M", 100, 100],
+            ["L", 400, 400],
+          ],
+        },
+      ],
+    },
+    { owner: true, scope: "desktop" },
+  );
+  const w = f.created[0];
+  w.webContents.emit("did-finish-load");
+  f.ack(w);
+  f.finish(w);
+  const receipt = f.reports.at(-1)[2];
+  assert.equal(receipt.pieces[0].label, "狮子");
+  t.mock.timers.tick(1600);
+  t.mock.timers.tick(500);
+  const state = f.ink.snapshot({ history: true });
+  assert.equal(state.pieces.length, 0);
+  assert.equal(state.recent[0].label, "狮子");
+  assert.deepEqual(state.recent[0].bounds, receipt.pieces[0].bounds);
+  assert.equal(state.recent[0].visible, false);
+  assert.equal(state.recent[0].id, undefined);
+  assert.equal(
+    f.ink.snapshot({ history: true, scope: "call" }).recent.length,
+    0,
+  );
+  f.ink.close();
+});
+
+test("draw receipt waits for renderer completion, cancellation fences old receipt, and invalid batch changes nothing", async () => {
+  const f = fixture();
+  const token = { owner: true };
+  const abort = new AbortController();
+  let completed = false;
+  const result = f.ink
+    .applyAndWait({ action: "art", kind: "heart" }, token, abort.signal)
+    .then((r) => {
+      completed = true;
+      return r;
+    });
+  const w = f.created[0];
+  w.webContents.emit("did-finish-load");
+  f.ack(w);
+  await Promise.resolve();
+  assert.equal(completed, false);
+  f.finish(w);
+  assert.equal((await result).result, "drawn");
+  const before = structuredClone(f.ink.strokes);
+  await assert.rejects(
+    f.ink.applyAndWait(
+      {
+        action: "batch",
+        requests: [
+          { action: "art", kind: "tree" },
+          { action: "art", kind: "invalid" },
+        ],
+      },
+      {},
+      abort.signal,
+    ),
+  );
+  assert.deepEqual(f.ink.strokes, before);
+  const another = new AbortController();
+  const stale = f.ink.applyAndWait(
+    { action: "art", kind: "letters", text: "AB" },
+    {},
+    another.signal,
+  );
+  another.abort();
+  await assert.rejects(stale, { name: "AbortError" });
+  assert.equal(f.ink.waiters.size, 0);
+  f.ink.close();
+});
+
+test("one utterance draws a rabbit then another object on its right without inventing a live anchor", () => {
+  const { intent } = require("../app/screen-ink-tool");
+  const f = fixture();
+  const request = intent({
+    requests: [
+      {
+        action: "paths",
+        label: "兔子",
+        strokes: [
+          {
+            color: "red",
+            width: 5,
+            durationMs: 180,
+            path: [
+              { op: "M", points: [150, 150] },
+              { op: "L", points: [450, 450] },
+            ],
+          },
+        ],
+      },
+      {
+        action: "art",
+        kind: "heart",
+        position: "right-of-object",
+        anchor: "request:0",
+      },
+    ],
+  });
+  f.ink.apply(request, { owner: true, scope: "desktop" });
+  const pieces = f.ink.snapshot().pieces;
+  assert.equal(pieces.length, 2);
+  assert(pieces[1].bounds.x >= pieces[0].bounds.x + pieces[0].bounds.width - 1);
+  assert.throws(() =>
+    intent({
+      requests: [
+        {
+          action: "art",
+          kind: "heart",
+          position: "right-of-object",
+          anchor: "request:1",
+        },
+        {
+          action: "paths",
+          label: "兔子",
+          strokes: [
+            {
+              color: "red",
+              width: 5,
+              durationMs: 180,
+              path: [
+                { op: "M", points: [150, 150] },
+                { op: "L", points: [450, 450] },
+              ],
+            },
+          ],
+        },
+      ],
+    }),
+  );
   f.ink.close();
 });

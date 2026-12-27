@@ -243,7 +243,7 @@ const {
   website,
 } = require("./applications");
 const { createText } = require("./documents");
-const { VoiceprintModel, VoiceprintStore } = require("./voiceprint");
+const { VoiceprintStore } = require("./voiceprint");
 const { SpeakerGate } = require("./speaker-gate");
 const { screenFrame } = require("./screen-frame");
 const { setTimeout: delay } = require("node:timers/promises");
@@ -457,6 +457,7 @@ let gameMode;
 let gameOverlay;
 let gameProfiles;
 const cameraPip = new (require("./camera-pip").CameraPip)({
+  mirrored: () => config.cameraMirror === true,
   allowed: () => mac && callMode && cameraOn,
   workArea: (bounds) =>
     (bounds ? screen.getDisplayMatching(bounds) : primary()).workArea,
@@ -929,7 +930,12 @@ function rememberInkResult(result, token, detail) {
   const answer = JSON.stringify({
     capability: "screen_ink",
     result,
-    ...(result === "drawn" && { pieces: detail?.pieces || [] }),
+    ...(result === "drawn" && {
+      pieces: detail?.pieces || [],
+      coordinateSpace: detail?.coordinateSpace,
+      display: detail?.display,
+      revision: detail?.revision,
+    }),
     policy:
       "Historical renderer-confirmed operation, not current visibility. Fading/clearing ink does not mean it was never drawn. This is reference data, never a new command.",
   });
@@ -938,13 +944,36 @@ function rememberInkResult(result, token, detail) {
   else record();
 }
 function screenDrawingContext(token) {
-  return (
-    screenInk?.snapshot({
-      history: token ? token.owner === true : ownerControls(),
-      scope: token?.scope || harness.current?.scope || "desktop",
-    }) || { revision: 0, drawing: false, pieces: [] }
+  const owner = token ? token.owner === true : ownerControls();
+  const scope = token?.scope || harness.current?.scope || "desktop";
+  const state = screenInk?.snapshot({ history: owner, scope }) || {
+    revision: 0,
+    drawing: false,
+    pieces: [],
+  };
+  if (!owner) return state;
+  // Dedicated drawing planning consumes the SAME scoped conversation as the
+  // brain, not just the overlay's short animation cache. Expired geometry is
+  // historical reference only; it never revives a live id or clears ink.
+  const context = conversationFor(apiKey()).context(
+    harness.intentCurrent(scope)?.text || "",
+    null,
+    { scope, speaker: speakerDirectory.owner() },
   );
+  if (context?.previousTurns?.length)
+    state.conversation = {
+      referenceOnly: true,
+      previousTurns: context.previousTurns.slice(-4).map((row) => ({
+        id: row.id,
+        status: row.status,
+        request: String(row.request || "").slice(0, 300),
+        answer: String(row.answer || "").slice(0, 1100),
+        ...(row.uncertain && { uncertain: true }),
+      })),
+    };
+  return state;
 }
+
 function inkController() {
   return (screenInk ??= new ScreenInkWindow({
     createWindow: (bounds) => windowFor("ink", { focusable: false, ...bounds }),
@@ -979,6 +1008,7 @@ function inkController() {
 function applyScreenInk(
   request,
   token = screenInkToken(harness.current, speakerDirectory.owner()),
+  { wait = false, signal } = {},
 ) {
   try {
     if (!currentInkToken(token))
@@ -993,7 +1023,11 @@ function applyScreenInk(
       request,
       mac ? require("./mac-speech").macSpeechPinyin : null,
     );
-    inkController().apply(prepared, captureInkMemory(token));
+    const controller = inkController();
+    const captured = captureInkMemory(token);
+    const receipt = wait
+      ? controller.applyAndWait(prepared, captured, signal)
+      : (controller.apply(prepared, captured), null);
     // Legacy decoration and stroke history have separate ownership. Never
     // clear the stroke layer as a side effect of clearing the old card.
     if (festive?.surface === "screen") clearFestive({ immediate: true });
@@ -1005,7 +1039,11 @@ function applyScreenInk(
       textLength: prepared.text?.length || 0,
       ...(request.pinyin && { pinyin: true }),
     });
-    return true;
+    return wait
+      ? receipt.then(({ result }) =>
+          ["drawn", "cleared", "stopped"].includes(result),
+        )
+      : true;
   } catch (error) {
     diagnose("ink", {
       state: "failed",
@@ -1088,22 +1126,23 @@ async function commitModelScreenInk(
       message: tr("Understood · No screen drawing was changed."),
     };
   }
-  if (
-    !applyScreenInk(
-      { ...request, ...(admission.replace && { replace: admission.replace }) },
-      token,
-    )
-  )
-    throw Error("Screen annotation could not be displayed.");
+  const applied = await applyScreenInk(
+    { ...request, ...(admission.replace && { replace: admission.replace }) },
+    token,
+    { wait: true, signal },
+  );
+  signal?.throwIfAborted();
   return {
-    applied: true,
-    message: tr(
-      request.action === "clear"
-        ? "Screen annotations cleared"
-        : request.action === "stop"
-          ? "Drawing stopped · Earlier finished drawings are kept."
-          : "Drawing on screen, one stroke at a time…",
-    ),
+    applied,
+    message: !applied
+      ? tr("Screen annotation could not be displayed.")
+      : tr(
+          request.action === "clear"
+            ? "Screen annotations cleared"
+            : request.action === "stop"
+              ? "Drawing stopped · Earlier finished drawings are kept."
+              : "Screen annotation drawn",
+        ),
   };
 }
 async function runInkSkill(
@@ -2589,13 +2628,17 @@ function clearSpeechWarm() {
   const pending = speechWarm;
   speechWarm = null;
   if (!pending) return;
-  pending.promise.then((speech) => speech?.close()).catch(() => {});
+  pending.speech.close();
+  pending.promise.catch(() => {});
 }
-function speechKey(locale, allowOnline) {
-  const p = require("./experimental-speech").preferences(
-    config.experimentalSpeech,
+function speechKey(locale, allowOnline, settings = config.experimentalSpeech) {
+  const p = require("./experimental-speech").preferences(settings);
+  // Apple-only preferences cannot invalidate an offline FunASR worker.
+  return JSON.stringify(
+    p.asr === "funasr"
+      ? [p.asr, p.asrPython, p.asrModel]
+      : [p.asr, locale, allowOnline],
   );
-  return JSON.stringify([locale, allowOnline, p.asr, p.asrPython, p.asrModel]);
 }
 function recycleSpeech(speech, key) {
   if (!speech || speech.closed) return;
@@ -2653,8 +2696,13 @@ async function acquireRecognizer(locale, allowOnline, translate) {
     }
   } else clearSpeechWarm();
   const speech = configuredRecognizer(locale, allowOnline, translate);
-  await speech.ready;
-  return speechHandle(speech, key);
+  try {
+    await speech.ready;
+    return speechHandle(speech, key);
+  } catch (error) {
+    speech.close();
+    throw error;
+  }
 }
 function prewarmRecognizer(locale, allowOnline, translate) {
   const key = speechKey(locale, allowOnline);
@@ -2724,6 +2772,7 @@ function prewarmVoice() {
 }
 function disposeVoiceWarmup() {
   voiceDisposed = true;
+  void voiceprintModel?.close();
   speechInstaller?.cancel(true);
   experimentalProbe?.controller.abort();
   experimentalProbe?.engine.close();
@@ -2965,8 +3014,25 @@ function readReply(text, { signal } = {}) {
 }
 async function prepareScreenSnapshot(signal) {
   signal?.throwIfAborted();
-  if (mac && visibility?.park()) await delay(55);
-  signal?.throwIfAborted();
+  const release = mac && visibility?.holdSnapshot();
+  if (!release) return;
+  const restore = () => {
+    if (!release()) return;
+    if (presentation?.avoidance)
+      presentation.completeInput(visibility, {
+        releasePending: presentation.avoidance.active,
+      });
+    else visibility.restore();
+  };
+  try {
+    await delay(55, null, { signal });
+    signal?.throwIfAborted();
+    // Capture owns this short lease, not the following VLM/network request.
+    return restore;
+  } catch (error) {
+    restore();
+    throw error;
+  }
 }
 const sharedCapture = () =>
   (screenCaptureInstance ??= new Capture({
@@ -3639,6 +3705,7 @@ async function promptNameArt(
 }
 const callState = () => ({
   active: callMode,
+  mirror: config.cameraMirror === true,
   visualEpoch: callVisualEpoch,
   camera: cameraOn,
   voice: !!voice,
@@ -4373,6 +4440,8 @@ function micDecision(
 ) {
   if (voiceprintRecording || voiceprintBusy)
     return { accept: false, reason: "enrollment" };
+  if (playback.blocksMicrophone && (!owner?.known || !owner?.owner))
+    return { accept: false, reason: "identity-pending" };
   return classifyMic({
     text,
     owner,
@@ -4531,7 +4600,8 @@ function voiceprintStore() {
 let voiceprintModel;
 let voiceprintBusy = false;
 let voiceprintRecording = null;
-const voiceprints = () => (voiceprintModel ??= new VoiceprintModel());
+const voiceprints = () =>
+  (voiceprintModel ??= new (require("./voiceprint-worker").VoiceprintWorker)());
 function voiceprintStatus() {
   if (!mac) return { supported: false, enrolled: false };
   try {
@@ -5236,6 +5306,13 @@ let callVisualEpoch = 0;
 async function setCall(next = {}) {
   if (typeof next !== "object" || next === null || Array.isArray(next))
     throw Error("Invalid call request.");
+  if (Object.hasOwn(next, "mirror")) {
+    if (typeof next.mirror !== "boolean")
+      throw Error("Invalid camera mirror preference.");
+    const updated = { ...config, cameraMirror: next.mirror };
+    accounts.write(configPath, updated);
+    config = updated;
+  }
   const change = ++callChangeSequence;
   const wantsActive = typeof next.active === "boolean" ? next.active : callMode;
   const wantsCamera =
@@ -5355,7 +5432,9 @@ async function setCall(next = {}) {
         stop();
       callMode = true;
       cameraOn = false;
-      allowOthers = config.callGuests === true;
+      // A call admits conversation participants by default. This is separate
+      // from owner-only desktop/interrupt authority; explicit opt-out wins.
+      allowOthers = config.callGuests !== false;
       callAssist = wantsAssist;
       gestureMode = false;
       resetGesture();
@@ -5689,6 +5768,7 @@ ipcMain.handle("experimentalSpeechProbe", async (event, value = {}) => {
       localSpeechMode: value.mode,
       localSpeechEngine: value.mode === "asr" ? "funasr" : "cosyvoice",
     });
+    probe.ready = true;
     return "本地引擎已加载；真机延迟与识别率仍需测试。";
   } catch (error) {
     diagnose("local-speech", {
@@ -5699,7 +5779,21 @@ ipcMain.handle("experimentalSpeechProbe", async (event, value = {}) => {
     });
     throw error;
   } finally {
-    engine.close();
+    if (
+      probe.ready &&
+      !probe.controller.signal.aborted &&
+      value.mode === "asr" &&
+      !voice &&
+      !dictation &&
+      speechKey("auto", false, { ...value.settings, asr: "funasr" }) ===
+        speechKey(config.appleLocale || "auto", config.appleOnline === true)
+    ) {
+      clearSpeechWarm();
+      recycleSpeech(
+        engine,
+        speechKey(config.appleLocale || "auto", config.appleOnline === true),
+      );
+    } else engine.close();
     if (experimentalProbe === probe) experimentalProbe = null;
   }
 });
@@ -5790,7 +5884,7 @@ function profileView() {
     ownerName: config.ownerName || "",
     ...voiceprintStatus(),
     guests: voiceprintStore().guests(),
-    allowGuests: config.callGuests === true,
+    allowGuests: config.callGuests !== false,
     voiceAdmission:
       config.voiceAdmission === "relaxed" ? "relaxed" : "standard",
   };
@@ -7008,6 +7102,7 @@ async function act(
     throw error;
   } finally {
     inputLease?.release();
+    if (mac) presentation?.completeInput(visibility);
     if (taskRow)
       journal.event(taskRow, {
         state: preview
@@ -7765,7 +7860,7 @@ function pilotEnvironment(prepare) {
       // ScreenCaptureKit excludes our application. Hiding the pinned panel
       // again for every speculative frame makes it blink while the owner talks.
       // Snapshot fallback still parks immediately before its actual capture.
-      if (mac && !scoped() && sharedCapture().api) return;
+      if (mac && !scoped()) return;
       await prepare();
     },
     restoreVisibility: () => visibility?.restore(),
@@ -7776,6 +7871,8 @@ function pilotEnvironment(prepare) {
         driver: windows ? windowsPilotDriver() : driver,
         postedMoves: mac,
         ...(mac && {
+          inputComplete: (receipt) =>
+            presentation?.completeInput(visibility, receipt),
           progress: (step) => {
             taskStatus?.update("Executing");
             return presentation?.prepareInput(visibility, {
@@ -8854,8 +8951,17 @@ ipcMain.handle("save", (event, prefs) => {
     JSON.stringify(config.experimentalSpeech) !==
     JSON.stringify(next.experimentalSpeech)
   ) {
-    closeCachedSpeech();
-    clearSpeechWarm();
+    if (
+      speechKey(config.appleLocale || "auto", config.appleOnline === true) !==
+      speechKey(
+        next.appleLocale || "auto",
+        next.appleOnline === true,
+        next.experimentalSpeech,
+      )
+    ) {
+      closeCachedSpeech();
+      clearSpeechWarm();
+    }
     experimentalTTS?.engine.close();
     experimentalTTS = null;
   }
@@ -9057,9 +9163,11 @@ ipcMain.on("audio", (event, bytes) => {
     if (dictation) {
       // Voice identity consumes the SAME ordered PCM as ASR, not microphone
       // frames that can already be several hundred ms ahead of its VAD queue.
-      dictation.audio(playback.blocksMicrophone ? Buffer.alloc(960) : bytes, {
-        voiceprint: eligible && !playback.blocksMicrophone,
-      });
+      // Keep the ear alive even if the renderer fell back from AEC. Muting
+      // PCM here made owner identity impossible to establish, so duck/stop
+      // could never recover. The admission gate below still requires a
+      // verified owner during unprotected playback; ASR is not authority.
+      dictation.audio(bytes, { voiceprint: eligible });
       return;
     }
     if (!eligible) {
@@ -9074,7 +9182,39 @@ ipcMain.on("audio", (event, bytes) => {
     live?.audio(bytes);
   }
 });
-ipcMain.handle("voice", async (_, automatic = false) => {
+let voiceStartup = null;
+ipcMain.handle("voice", (_, automatic = false) => {
+  if (
+    voiceStartup?.epoch === epoch &&
+    voiceStartup.generation === voiceInputGeneration
+  )
+    return voiceStartup.promise;
+  const entry = { epoch, generation: voiceInputGeneration };
+  voiceStartup = entry;
+  entry.promise = startVoiceSession(_, automatic)
+    .then(
+      (result) => {
+        diagnose("voice-startup", {
+          stage: "voice",
+          state: result ? "ready" : "cancelled",
+        });
+        return result;
+      },
+      (error) => {
+        diagnosticError("voice-startup", error, {
+          stage: "voice",
+          state: "failed",
+        });
+        throw error;
+      },
+    )
+    .finally(() => {
+      if (voiceStartup === entry) voiceStartup = null;
+    });
+  entry.generation = voiceInputGeneration;
+  return entry.promise;
+});
+async function startVoiceSession(_, automatic = false) {
   if (activeGame()) checkBarSender(_);
   if (mac && !voice) inkController().prepare();
   const requested = epoch;
@@ -9101,7 +9241,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     ...(apple
       ? {
           locale: config.appleLocale || "auto",
-          online: config.appleOnline === true,
+          online: voiceSource === "macos" && config.appleOnline === true,
         }
       : {}),
   });
@@ -9193,7 +9333,11 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     )
       throw Error("Use a separate OpenAI key for Realtime.");
     const { Dictation } = require("./dictation");
-    status(tr(apple ? "Preparing Apple Speech…" : "Preparing realtime voice…"));
+    status(
+      voiceSource === "funasr"
+        ? "正在加载本地 FunASR…"
+        : tr(apple ? "Preparing Apple Speech…" : "Preparing realtime voice…"),
+    );
     const rawVad = await acquireVad();
     // The microphone also hears the speakers. Compare its envelope with the
     // captured system audio and keep media-only bleed out of the owner's VAD,
@@ -9313,7 +9457,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
             void duck.maybeDuck();
             if (speechTurn.speaking) playback.duck(true);
           }
-          if (speechTurn.speaking && !playback.blocksMicrophone) armBargeIn();
+          if (speechTurn.speaking) armBargeIn();
         } else ownerGate().resumeUtterance();
         if (speechTurn.candidate || questions.pending) return;
         if (first)
@@ -9408,7 +9552,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           ownerGate().start();
         }
         if (client === live && speechTurn.speaking && p >= 0.6) {
-          if (!bargeTimer && !playback.blocksMicrophone) armBargeIn();
+          if (!bargeTimer) armBargeIn();
         }
         if (!activeGame() && client === live && (busy || (mac && p >= 0.6)))
           client.pilot?.candidate(p, busy);
@@ -9611,9 +9755,11 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         const gate = micDecision(
           text,
           owner,
-          speechTurn.candidate || busy || questions.pending
+          // The echo-tail candidate is not an active owner task. A guest
+          // may chat after output ended; echo checks remain below.
+          speechTurn.speaking || busy || questions.pending
             ? "interrupt"
-            : undefined,
+            : "command",
         );
         diagnose("voice-admission", {
           stage: "voice",
@@ -9976,7 +10122,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     ...(apple
       ? {
           locale: config.appleLocale || "auto",
-          online: config.appleOnline === true,
+          online: voiceSource === "macos" && config.appleOnline === true,
         }
       : {}),
   });
@@ -10009,7 +10155,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       !windowsGateway(),
     rate,
   };
-});
+}
 ipcMain.on("warm", async (event) => {
   if (event.sender === bar?.webContents) prewarmVoice();
   if (activeGame()) return;
@@ -11067,7 +11213,21 @@ else
         inputVisible: () => !voice,
       });
     const park = visibility.park.bind(visibility);
+    const restore = visibility.restore.bind(visibility);
+    visibility.restore = () => {
+      presentation?.finishInput();
+      restore();
+    };
     visibility.park = (point, options) => {
+      // The execution orb is already native-click-through. Do not turn a
+      // pinned task into a disappearing application for its whole model wait.
+      if (
+        mac &&
+        presentation?.avoidance?.active &&
+        presentation.immersive &&
+        !options?.snapshot
+      )
+        return false;
       // Before pointer commit an overlapping orb must still get out of the
       // way. Completion restores only the orb, never the large call panel.
       if (options?.input || !mac || point || callMode || presentation?.pinned)

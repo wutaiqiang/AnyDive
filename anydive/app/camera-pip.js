@@ -38,6 +38,7 @@ class CameraPip {
     changed = () => {},
     clock = () => performance.now(),
     captureVisible = () => false,
+    mirrored = () => false,
   }) {
     Object.assign(this, {
       createWindow,
@@ -46,6 +47,7 @@ class CameraPip {
       changed,
       clock,
       captureVisible,
+      mirrored,
     });
     this.epoch = 0;
   }
@@ -129,6 +131,7 @@ class CameraPip {
       epoch: this.epoch,
       sequence: value.sequence,
       image: value.image,
+      mirrored: this.mirrored(),
     };
     this.flush();
     return true;

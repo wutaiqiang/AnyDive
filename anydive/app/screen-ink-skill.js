@@ -69,7 +69,12 @@ async function plan(
     });
     signal?.throwIfAborted();
     const calls = message?.tool_calls;
-    if (calls?.length === 1) {
+    if (
+      calls?.length >= 1 &&
+      calls.length <= 4 &&
+      (calls.length === 1 ||
+        calls.every((c) => c.function?.name === ink.tool.name))
+    ) {
       const call = calls[0];
       if (!call.id || typeof call.function?.arguments !== "string")
         throw Error("Invalid drawing tool response.");
@@ -78,7 +83,15 @@ async function plan(
       try {
         const value = JSON.parse(call.function.arguments);
         if (call.function.name === ink.tool.name)
-          return { drawing: ink.intent(value) };
+          return {
+            drawing: ink.mergeIntents(
+              calls.map((c) => {
+                if (!c.id || typeof c.function?.arguments !== "string")
+                  throw Error("Invalid drawing tool response.");
+                return ink.intent(JSON.parse(c.function.arguments));
+              }),
+            ),
+          };
         return { question: questions.validate(value) };
       } catch (error) {
         if (attempt) throw error;
@@ -91,14 +104,14 @@ async function plan(
             content: message.content || null,
             tool_calls: calls,
           },
-          {
+          ...calls.map((c) => ({
             role: "tool",
-            tool_call_id: call.id,
+            tool_call_id: c.id,
             content:
               "No drawing was executed. Correct the tool arguments and return one complete tool call, no prose. " +
               (error.recovery ||
-                "Follow the supplied schema exactly, including path point counts and empty kind/text/position for paths."),
-          },
+                "Follow the supplied schema exactly, including path point counts and empty kind/text for paths. Position is empty or a relative placement with an exact anchor; preserve the subject label."),
+          })),
         );
         continue;
       }

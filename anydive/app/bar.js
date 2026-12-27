@@ -186,6 +186,7 @@ const video = document.createElement("video");
 video.muted = true;
 const cameraCanvas = document.createElement("canvas");
 const pipCanvas = document.createElement("canvas");
+let cameraMirrored = false;
 let cameraPip = { open: false, epoch: 0 },
   pipSequence = 0,
   cameraEpoch = 0;
@@ -507,6 +508,13 @@ function showCall() {
             ? "Group call"
             : "Conversation",
       );
+  $("callStage").classList.toggle("mirrored", cameraMirrored);
+  $("callMirror").setAttribute("aria-pressed", String(cameraMirrored));
+  $("callMirror").title = tr(
+    cameraMirrored
+      ? "Mirror preview on · Click for camera orientation"
+      : "Camera orientation · Click for mirrored preview",
+  );
   $("callStage").classList.toggle("live", callOn && cameraOn && !!cameraStream);
   $("callStage").classList.toggle("voice", callOn && voice);
   $("callStage").classList.toggle("hasArt", callOn && !!callArt);
@@ -542,7 +550,11 @@ function showCall() {
   voiceButton.setAttribute("aria-label", voiceButton.title);
   const othersButton = $("callOthers");
   othersButton.setAttribute("aria-pressed", String(callOthers));
-  othersButton.title = tr(callOthers ? "Only my voice" : "Allow other voices");
+  othersButton.title = tr(
+    callOthers
+      ? "Group chat on · Only the owner can control the computer"
+      : "Owner-only chat · Click to allow guests to chat",
+  );
   othersButton.setAttribute("aria-label", othersButton.title);
   const assistButton = $("callAssist");
   const assistLabel = assistButton.querySelector("span");
@@ -900,6 +912,7 @@ async function startCameraStream() {
   return cameraOpening;
 }
 async function applyCall(state) {
+  cameraMirrored = state?.mirror === true;
   const active = state?.active === true;
   const camera = active && state?.camera === true;
   callOn = active;
@@ -1010,6 +1023,17 @@ $("callAssist").onclick = async () => {
     button.disabled = false;
     showCall();
     refresh();
+  }
+};
+$("callMirror").onclick = async () => {
+  const button = $("callMirror");
+  button.disabled = true;
+  try {
+    await applyCall(await anydive.invoke("call", { mirror: !cameraMirrored }));
+  } catch (error) {
+    fail(error);
+  } finally {
+    button.disabled = false;
   }
 };
 $("callVoice").onclick = async () => {
@@ -1443,7 +1467,34 @@ function stopVoiceCapture() {
   showCall();
   refresh();
 }
-async function startVoice(automatic) {
+let voiceStartPending = null;
+function startVoice(automatic) {
+  if (
+    voiceStartPending?.version === version &&
+    voiceStartPending.generation === voiceCaptureGeneration
+  )
+    return voiceStartPending.promise;
+  if (voice && stream) return Promise.resolve();
+  const entry = { version, generation: voiceCaptureGeneration };
+  voiceStartPending = entry;
+  entry.promise = captureVoice(automatic)
+    .catch(async (error) => {
+      if (
+        entry.version !== version ||
+        entry.generation !== voiceCaptureGeneration
+      )
+        return;
+      stopVoiceCapture();
+      await anydive.invoke("voiceStop");
+      throw error;
+    })
+    .finally(() => {
+      if (voiceStartPending === entry) voiceStartPending = null;
+    });
+  entry.generation = voiceCaptureGeneration;
+  return entry.promise;
+}
+async function captureVoice(automatic) {
   const v = version;
   const generation = ++voiceCaptureGeneration;
   const current = () => v === version && generation === voiceCaptureGeneration;
@@ -1515,8 +1566,6 @@ async function beginVoice(automatic = false) {
     await startVoice(automatic);
   } catch (e) {
     if (requested !== version) return;
-    stopVoiceCapture();
-    await anydive.invoke("voiceStop");
     setTimeout(() => fail(e), 60);
   }
 }

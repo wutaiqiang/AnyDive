@@ -64,7 +64,13 @@ async function execute(steps, ctx, signal, receipt) {
       receipt,
     );
   } finally {
-    lease?.release({ clean: receipt.releasePending !== true });
+    try {
+      lease?.release({ clean: receipt.releasePending !== true });
+    } finally {
+      // Presentation recovery must run on success, failure and cancellation,
+      // but only AFTER keys/buttons and the input lease have been released.
+      ctx.inputComplete?.(receipt);
+    }
   }
 }
 async function executeOwned(steps, ctx, signal, receipt) {

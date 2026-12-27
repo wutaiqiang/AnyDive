@@ -259,9 +259,11 @@ function decision(r) {
         continue;
       }
       if (o.name === "screen_ink") {
-        if (inkResult)
-          throw new DesktopFormatError("Expected one drawing transaction.");
-        inkResult = require("../screen-ink-tool").intent(args);
+        const inkTool = require("../screen-ink-tool");
+        const nextInk = inkTool.intent(args);
+        inkResult = inkResult
+          ? inkTool.mergeIntents([inkResult, nextInk])
+          : nextInk;
         continue;
       }
       if (o.name === "assistant") {
@@ -305,9 +307,11 @@ function decision(r) {
             throw new DesktopFormatError("Expected one visual marker.");
           locationResult = require("../visual-hint-tool").intent(embedded.args);
         } else if (embedded?.name === "screen_ink") {
-          if (inkResult)
-            throw new DesktopFormatError("Expected one drawing transaction.");
-          inkResult = require("../screen-ink-tool").intent(embedded.args);
+          const inkTool = require("../screen-ink-tool");
+          const nextInk = inkTool.intent(embedded.args);
+          inkResult = inkResult
+            ? inkTool.mergeIntents([inkResult, nextInk])
+            : nextInk;
         } else if (embedded?.name === "assistant") {
           if (controlResult)
             throw new DesktopFormatError("Invalid assistant control.");
@@ -3385,9 +3389,13 @@ class Pilot {
         ...(streamed && { streamed: true, replyToken: speechToken }),
       });
     };
-    const finishMarker = async (result) => {
-      const message = require("../visual-hint-tool").resultMessage(result, tr);
-      if (result?.shown) return finish(message);
+    const finishDisplay = async (result, capability = "visual-marker") => {
+      const marker = capability === "visual-marker";
+      const message = marker
+        ? require("../visual-hint-tool").resultMessage(result, tr)
+        : require("../screen-ink-tool").resultMessage(result, tr);
+      if (marker ? result?.shown : result?.applied !== false)
+        return finish(message);
       combined.throwIfAborted();
       work.check();
       cancelSpeech();
@@ -3398,7 +3406,7 @@ class Pilot {
       work.signal.removeEventListener("abort", invalidateWork);
       work.close();
       if (goalToken && (conversationOnly || !question)) {
-        const paused = this.harness.pauseGoal("visual-marker-unconfirmed", {
+        const paused = this.harness.pauseGoal(capability + "-unconfirmed", {
           ...goalToken,
           intent: inkIntent,
         });
@@ -3480,11 +3488,9 @@ class Pilot {
             );
             combined.throwIfAborted();
             work.check();
-            return await finishMarker(located);
+            return await finishDisplay(located);
           }
-          return await finish(
-            require("../screen-ink-tool").resultMessage(applied, tr),
-          );
+          return await finishDisplay(applied, "screen-ink");
         }
         return await finish(tr("Understood · No screen drawing was changed."));
       }
@@ -4799,7 +4805,7 @@ class Pilot {
             work.check();
             trace(result?.shown ? "executed" : "rejected");
             this.wire.previous = null;
-            return await finishMarker(result);
+            return await finishDisplay(result);
           }
           if (ink) {
             if (
@@ -4841,13 +4847,11 @@ class Pilot {
               work.check();
               trace(located?.shown ? "executed" : "rejected");
               this.wire.previous = null;
-              return await finishMarker(located);
+              return await finishDisplay(located);
             }
             trace(result?.applied === false ? "rejected" : "executed");
             this.wire.previous = null;
-            return await finish(
-              require("../screen-ink-tool").resultMessage(result, tr),
-            );
+            return await finishDisplay(result, "screen-ink");
           }
           if (control) {
             cancelSpeech();

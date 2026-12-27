@@ -31,16 +31,49 @@ class BarPresentation {
     return !this.pinned && this.setImmersive(true);
   }
   prepareInput(visibility, { call = false, voice = false, input = true } = {}) {
-    // Execution avoidance is temporary; pin is an idle presentation preference,
-    // never permission for our window to cover a target or consume keyboard input.
-    // Camera layout stays user-controlled. Voice defaults to an orb; pinned text
-    // retains its chosen expanded/collapsed state for inactive restoration.
-    if (!input) return false;
-    if (!call) {
-      if (voice) this.setImmersive(true);
-      else this.autoImmerse();
+    if (!input || this.window.isDestroyed()) return false;
+    // Pin remembers the IDLE footprint, not permission to cover a click target.
+    // Keep an orb visible during execution instead of hiding our only entry
+    // until a possibly slow model turn completes. Native input passes through
+    // the entire orb; after native cleanup it becomes interactive again.
+    if (this.expanded.settings) return visibility?.parkForInput() || false;
+    this.avoidance ??= {
+      resume: call || (!voice && this.pinned) ? this.immersive : true,
+      active: false,
+    };
+    const changed = !this.avoidance.active || !this.immersive;
+    this.avoidance.active = true;
+    this.setImmersive(true, true);
+    this.release();
+    this.hitTest();
+    this.showParked(visibility);
+    return changed;
+  }
+  showParked(visibility) {
+    // Never reopen a manually hidden/closed window. Only undo our temporary
+    // avoidance; showing inactive must not steal focus from the target app.
+    if (
+      visibility?.parked &&
+      !visibility.snapshotHold?.readers &&
+      !this.window.isDestroyed()
+    ) {
+      visibility.parked = false;
+      if (!this.window.isVisible()) this.window.showInactive();
     }
-    return visibility?.parkForInput() || false;
+  }
+  completeInput(visibility, { releasePending = false } = {}) {
+    if (!this.avoidance || this.window.isDestroyed()) return;
+    this.avoidance.active = releasePending;
+    this.showParked(visibility);
+    this.hitTest();
+  }
+  finishInput() {
+    const previous = this.avoidance;
+    this.avoidance = null;
+    if (!previous || this.window.isDestroyed()) return;
+    this.setImmersive(previous.resume, true);
+    if (this.immersive) this.hitTest();
+    else this.window.setIgnoreMouseEvents(false);
   }
   resize(height, settings, mode, callWidth, width) {
     if (this.window.isDestroyed()) return;
@@ -66,7 +99,9 @@ class BarPresentation {
     if (Object.keys(next).some((key) => next[key] !== current[key]))
       this.window.setBounds(next);
   }
-  setImmersive(value) {
+  setImmersive(value, temporary = false) {
+    // An explicit expand/collapse wins over the earlier automatic preference.
+    if (this.avoidance && !temporary) this.avoidance.resume = value;
     if (
       this.window.isDestroyed() ||
       (value && this.expanded.settings) ||
@@ -78,8 +113,8 @@ class BarPresentation {
     this.window.setIgnoreMouseEvents(false);
     this.place();
     this.notify(value);
+    this.hitTest();
     if (value) {
-      this.hitTest();
       this.release();
     }
     return true;
@@ -121,7 +156,15 @@ class BarPresentation {
     }
   }
   hitTest() {
-    if (!this.immersive || this.drag || this.window.isDestroyed()) return;
+    if (this.drag || this.window.isDestroyed()) return;
+    if (this.avoidance?.active) {
+      this.window.setIgnoreMouseEvents(true, { forward: true });
+      return;
+    }
+    if (!this.immersive) {
+      this.window.setIgnoreMouseEvents(false);
+      return;
+    }
     const bounds = this.window.getBounds(),
       point = this.cursor();
     // Transparent corners forward mouse movement, but never consume clicks.

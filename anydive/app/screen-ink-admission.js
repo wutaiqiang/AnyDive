@@ -138,6 +138,8 @@ async function review(
     kind: r.kind,
     text: r.text,
     shape: r.shape,
+    label: r.label,
+    ...(r.action === "paths" && { strokeCount: r.strokes?.length }),
     position: r.position,
     anchor: r.anchor,
   });

@@ -59,3 +59,28 @@ test("fallback parks before snapshot and cancellation prevents late capture", as
   });
   assert.deepEqual(g.calls, []);
 });
+
+test("snapshot visibility lease ends before model work on success, failure, abort and display change", async () => {
+  for (const outcome of ["success", "failure", "abort", "display"]) {
+    const f = fixture(false),
+      controller = new AbortController();
+    f.capture.beforeSnapshot = async () => {
+      f.calls.push("park");
+      if (outcome === "abort") controller.abort();
+      if (outcome === "display") f.capture.stop();
+      return () => f.calls.push("restore");
+    };
+    if (outcome === "failure")
+      f.capture.capturer.getSources = async () => {
+        f.calls.push("snapshot");
+        throw Error("capture unavailable");
+      };
+    const task = f.capture.image(null, controller.signal);
+    if (outcome === "success") await task;
+    else await assert.rejects(task);
+    assert.equal(f.calls.at(-1), "restore");
+    assert.equal(f.calls.filter((v) => v === "restore").length, 1);
+    if (["abort", "display"].includes(outcome))
+      assert.deepEqual(f.calls, ["park", "restore"]);
+  }
+});

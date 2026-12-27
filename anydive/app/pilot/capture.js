@@ -115,28 +115,32 @@ class Capture {
     const d = this.display,
       generation = this.generation;
     this.checkDisplay(d, generation);
-    await this.beforeSnapshot?.(signal);
-    signal.throwIfAborted();
-    this.checkDisplay(d, generation);
-    const scale = high
-      ? d.scaleFactor
-      : Math.min(
-          d.scaleFactor,
-          1440 / Math.max(d.bounds.width, d.bounds.height),
-        );
-    const sources = await this.capturer.getSources({
-      types: ["screen"],
-      thumbnailSize: {
-        width: Math.round(d.bounds.width * scale),
-        height: Math.round(d.bounds.height * scale),
-      },
-    });
-    signal.throwIfAborted();
-    this.checkDisplay(d, generation);
-    const image = primarySource(sources, d)?.thumbnail;
-    if (!image || image.isEmpty())
-      throw Error("Could not capture the main display.");
-    return image;
+    const restore = await this.beforeSnapshot?.(signal);
+    try {
+      signal.throwIfAborted();
+      this.checkDisplay(d, generation);
+      const scale = high
+        ? d.scaleFactor
+        : Math.min(
+            d.scaleFactor,
+            1440 / Math.max(d.bounds.width, d.bounds.height),
+          );
+      const sources = await this.capturer.getSources({
+        types: ["screen"],
+        thumbnailSize: {
+          width: Math.round(d.bounds.width * scale),
+          height: Math.round(d.bounds.height * scale),
+        },
+      });
+      signal.throwIfAborted();
+      this.checkDisplay(d, generation);
+      const image = primarySource(sources, d)?.thumbnail;
+      if (!image || image.isEmpty())
+        throw Error("Could not capture the main display.");
+      return image;
+    } finally {
+      if (typeof restore === "function") restore();
+    }
   }
   // Encode the overview and optional detail from one snapshot. Only pass
   // uncompressed overview pixels to the local visual analyzer.

@@ -7,6 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { BarBounds } = require("../app/bar-bounds");
+const { geometry: orbGeometry } = require("../app/orb-composer");
 
 const executable = process.env.ANYDIVE_LAYOUT_BROWSER;
 if (!executable) throw Error("Set ANYDIVE_LAYOUT_BROWSER to a local Chromium.");
@@ -197,6 +198,26 @@ async function verify() {
   }
   await checkCall(
     "full renderer: one text composer, one toolbar, preserved camera",
+  );
+  const orientation = await run(`(() => {
+    const before = cameraStream;
+    const markerWasHidden=$('callLocation').hidden; $('callLocation').hidden=false;
+    $('callLocationImage').removeAttribute('hidden');
+    cameraMirrored=false; showCall();
+    const normal=[getComputedStyle($('cameraVideo')).transform,getComputedStyle($('callLocationImage')).transform];
+    cameraMirrored=true; showCall();
+    const mirror=[getComputedStyle($('cameraVideo')).transform,getComputedStyle($('callLocationImage')).transform];
+    cameraMirrored=false; showCall(); $('callLocation').hidden=markerWasHidden;
+    return {normal,mirror,preserved:cameraStream===before};
+  })()`);
+  assert.deepEqual(orientation.normal, ["none", "none"]);
+  assert.deepEqual(orientation.mirror, [
+    "matrix(-1, 0, 0, 1, 0, 0)",
+    "matrix(-1, 0, 0, 1, 0, 0)",
+  ]);
+  assert(orientation.preserved);
+  console.log(
+    "camera orientation: preview and marker transform together without restarting stream",
   );
   async function verifyNativeSpeech() {
     await viewport(478, 670);
@@ -493,7 +514,7 @@ async function verify() {
     await run(
       `orbVoiceMeter.disconnect(); tone.stop(); await toneContext.close(); busy=false; voice=true; refresh(); void 0;`,
     );
-    await viewport(64, 64);
+    await viewport(orbGeometry.width, orbGeometry.height);
     console.log(
       "orb piano keys follow real audio, retract at silence, keep the logo stable and preserve the independent work spinner: passed",
     );
@@ -564,7 +585,7 @@ async function verify() {
     await run(`getComputedStyle($('panelCollapse')).display`),
     "flex",
   );
-  assert.match(await run(`$('panelCollapse').title`), /最小化.*悬浮球/);
+  assert.match(await run(`$('panelCollapse').title`), /收起.*悬浮图标/);
   assert.equal(
     await run(`$('panelCollapse').querySelector('span').textContent`),
     "收起",
@@ -574,11 +595,11 @@ async function verify() {
   );
   assert.equal(
     await run(
-      `!$('anydiveTooltip').hidden && $('anydiveTooltip').textContent.includes('最小化')`,
+      `!$('anydiveTooltip').hidden && $('anydiveTooltip').textContent.includes('收起')`,
     ),
     true,
   );
-  async function pointerClick(id) {
+  async function pointerClick(id, count = 1) {
     const point = await run(`(() => {
       const r=$('${id}').getBoundingClientRect();
       return {x:r.x+r.width/2, y:r.y+r.height/2,
@@ -587,20 +608,22 @@ async function verify() {
     assert.equal(point.hit, true, id + " must be visible and hit-testable");
     const { x, y } = point;
     await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
-    await cdp("Input.dispatchMouseEvent", {
-      type: "mousePressed",
-      x,
-      y,
-      button: "left",
-      clickCount: 1,
-    });
-    await cdp("Input.dispatchMouseEvent", {
-      type: "mouseReleased",
-      x,
-      y,
-      button: "left",
-      clickCount: 1,
-    });
+    for (let clickCount = 1; clickCount <= count; clickCount++) {
+      await cdp("Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        x,
+        y,
+        button: "left",
+        clickCount,
+      });
+      await cdp("Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        x,
+        y,
+        button: "left",
+        clickCount,
+      });
+    }
     await run("frame()");
   }
   // Verify real computed styles in both themes: manual collapse is a toolbar
@@ -728,7 +751,7 @@ async function verify() {
       ),
       false,
     );
-    await pointerClick("immersiveOrb");
+    await pointerClick("immersiveOrb", 2);
     assert.equal(await run(`immersive`), false);
   }
   await viewport(478, 670);
@@ -758,7 +781,7 @@ async function verify() {
       true,
       key + " activates the minimize button",
     );
-    await pointerClick("immersiveOrb");
+    await pointerClick("immersiveOrb", 2);
     assert.equal(await run(`immersive`), false);
   }
   await run(`callOn=true; showCall(); await frame(); void 0;`);
@@ -819,15 +842,41 @@ async function verify() {
   console.log(
     "screen sharing has visible on/off state and live, keyboard-accessible renderer tooltips: passed",
   );
+  // The camera marker is now a live tracker, not a mirrored snapshot. Give
+  // both reference and real captureStream frames deterministic texture.
+  await run(`
+    const texture=canvas.getContext('2d'); let seed=17;
+    for(let y=0;y<180;y+=4) for(let x=0;x<320;x+=4) {
+      seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+      const c=40+(seed%180); texture.fillStyle='rgb('+c+','+c+','+c+')';
+      texture.fillRect(x,y,4,4);
+    }
+    camera.getVideoTracks()[0].requestFrame?.();
+    await new Promise(r=>setTimeout(r,1100));
+    cameraMirrored=true; showCall(); void 0;
+  `);
+  async function waitMarker(selector) {
+    return run(`await (async () => {
+      for(let i=0;i<40;i++) {
+        if($('callLocationImage').querySelector('${selector}')) return true;
+        await new Promise(r=>setTimeout(r,25));
+      }
+      return false;
+    })()`);
+  }
   await run(
-    `handlers.ui('locationHint', {revision:1, image:canvas.toDataURL('image/png'), width:320, height:180, box:[100,200,300,400], ttl:5000}); void 0;`,
+    `handlers.ui('locationHint', {revision:1, markerId:1, image:canvas.toDataURL('image/png'), width:320, height:180, box:[100,200,300,400], ttl:5000}); void 0;`,
   );
-  assert.equal(await run(`$('callLocation').hidden`), false);
+  assert.equal(
+    await waitMarker("ellipse"),
+    true,
+    "live camera renders tracked circle",
+  );
   assert.deepEqual(
     await run(
       `['cx','cy','rx','ry'].map(k=>Math.round(Number($('callLocationImage').querySelector('ellipse').getAttribute(k))))`,
     ),
-    [80, 72, 56, 44],
+    [80, 72, 60, 48],
   );
   assert.equal(
     await run(`getComputedStyle($('callLocation')).pointerEvents`),
@@ -838,48 +887,51 @@ async function verify() {
     "matrix(-1, 0, 0, 1, 0, 0)",
   );
   assert.equal(
-    await run(`$('callLocationLabel').textContent.includes('非实时跟踪')`),
+    await run(`$('callLocationLabel').textContent.includes('标记')`),
     true,
   );
   assert.equal(
     await run(
-      `getComputedStyle($('callLocationImage').querySelector('ellipse')).animationName`,
+      `requests.some(r=>r[0]==='locationHintReceipt'&&r[1]?.state==='rendered'&&r[1]?.markerId===1)`,
     ),
-    "locationTrace",
+    true,
   );
   await run(
-    `handlers.ui('locationHint', {revision:2, image:canvas.toDataURL('image/png'), width:320, height:180, box:[100,200,300,400], shape:'box'}); void 0;`,
+    `handlers.ui('locationHint', {revision:2, markerId:2, image:canvas.toDataURL('image/png'), width:320, height:180, box:[100,200,300,400], shape:'box'}); void 0;`,
   );
+  assert.equal(await waitMarker("rect"), true);
   assert.deepEqual(
     await run(
       `['x','y','width','height'].map(k=>Math.round(Number($('callLocationImage').querySelector('rect').getAttribute(k))))`,
     ),
-    [24, 28, 112, 88],
+    [20, 24, 120, 96],
   );
   await run(
-    `handlers.ui('locationHint', {revision:1, image:canvas.toDataURL('image/png'), width:320, height:180, box:[100,200,300,400]}); void 0;`,
+    `handlers.ui('locationHint', {revision:1, markerId:1, image:canvas.toDataURL('image/png'), width:320, height:180, box:[100,200,300,400]}); void 0;`,
   );
   assert.equal(
     await run(`!!$('callLocationImage').querySelector('rect')`),
     true,
   );
-  // Even a legacy five-second payload is clamped by the renderer. Capture
-  // and voice stay live while the labelled location snapshot expires.
   await run(
-    `handlers.ui('locationHint', {revision:3, image:canvas.toDataURL('image/png'), width:320, height:180, box:[100,200,300,400], ttl:5000}); await new Promise(r=>setTimeout(r,2700)); void 0;`,
+    `handlers.ui('locationHint', {revision:3, markerId:3, image:canvas.toDataURL('image/png'), width:320, height:180, box:[100,200,300,400], ttl:5000}); await new Promise(r=>setTimeout(r,2700)); void 0;`,
   );
-  assert.equal(await run(`$('callLocation').hidden`), true);
+  assert.equal(
+    await run(`$('callLocationImage').hasAttribute('hidden')`),
+    true,
+  );
+  assert.equal(await run(`$('callLocationImage').childElementCount`), 0);
   assert.equal(
     await run(
       `voice && cameraStream===camera && camera.getVideoTracks()[0].readyState==='live'`,
     ),
     true,
   );
-  await run(`handlers.ui('locationHint', null); void 0;`);
-  assert.equal(await run(`$('callLocationImage').childElementCount`), 0);
-  assert.equal(await run(`camera.getVideoTracks()[0].readyState`), "live");
+  await run(
+    `handlers.ui('locationHint', null); cameraMirrored=false; showCall(); void 0;`,
+  );
   console.log(
-    "camera location is a labelled, mirrored, click-through snapshot; clearing keeps capture live: passed",
+    "live camera tracking, mirror alignment, render receipts, stale marker fencing and bounded expiry: passed",
   );
   await run(
     `await openSettings(prefs); tabs('Connection'); $('keychainDetails').open=true; await frame(); void 0;`,
@@ -1089,17 +1141,17 @@ async function verify() {
     `await $('pinPanel').onclick(); $('callCollapse').onclick(); void 0;`,
   );
   assert.equal(await run("immersive"), true);
-  await viewport(64, 64);
+  await viewport(orbGeometry.width, orbGeometry.height);
   const orb = await run(`await frame(); (() => {
     const r = $('immersiveOrb').getBoundingClientRect();
     return { x:r.x, y:r.y, width:r.width, height:r.height, cameraLive: camera.getVideoTracks()[0].readyState === 'live',
       visible: [...panel.children].filter(e => e.getClientRects().length && getComputedStyle(e).display !== 'none').map(e => e.id) };
   })()`);
   assert.deepEqual(orb, {
-    x: 12,
-    y: 12,
-    width: 40,
-    height: 40,
+    x: (orbGeometry.width - orbGeometry.diameter) / 2,
+    y: orbGeometry.inset,
+    width: orbGeometry.diameter,
+    height: orbGeometry.diameter,
     cameraLive: true,
     visible: ["immersiveOrb"],
   });
@@ -1209,20 +1261,7 @@ async function verify() {
   console.log(
     "orb rim follows task work, stops for questions/completion, supports reduced motion and never moves the logo: passed",
   );
-  await cdp("Input.dispatchMouseEvent", {
-    type: "mousePressed",
-    button: "left",
-    clickCount: 1,
-    x: 32,
-    y: 32,
-  });
-  await cdp("Input.dispatchMouseEvent", {
-    type: "mouseReleased",
-    button: "left",
-    clickCount: 1,
-    x: 32,
-    y: 32,
-  });
+  await pointerClick("immersiveOrb", 2);
   await viewport(478, 670);
   assert.equal(await run("immersive"), false);
   await checkCall(
@@ -1763,12 +1802,17 @@ async function verify() {
   await pipRun(
     `const sent=[],handlers={};const anydive={on:(n,f)=>handlers[n]=f,send:(...v)=>sent.push(v),invoke:async(...v)=>sent.push(v)}; void 0;`,
   );
-  await pipRun(fs.readFileSync(path.join(root, "visual-hint.js"), "utf8"));
+  const pipSource = fs.readFileSync(path.join(root, "camera-pip.html"), "utf8");
+  for (const match of pipSource.matchAll(/<script src="([^"]+)"><\/script>/gu))
+    await pipRun(fs.readFileSync(path.join(root, match[1]), "utf8"));
   await pipRun(
-    fs.readFileSync(path.join(root, "camera-pip-renderer.js"), "utf8"),
-  );
-  await pipRun(
-    `const canvas=document.createElement('canvas');canvas.width=320;canvas.height=180;const jpeg=canvas.toDataURL('image/jpeg');handlers.cameraPipFrame({epoch:2,sequence:1,image:jpeg});await new Promise(r=>setTimeout(r,70));void 0;`,
+    `const canvas=document.createElement('canvas');canvas.width=320;canvas.height=180;
+    const texture=canvas.getContext('2d');let seed=17;
+    for(let y=0;y<180;y+=4)for(let x=0;x<320;x+=4){
+      seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+      const c=40+(seed%180);texture.fillStyle='rgb('+c+','+c+','+c+')';texture.fillRect(x,y,4,4);
+    }
+    const jpeg=canvas.toDataURL('image/jpeg');handlers.cameraPipFrame({epoch:2,sequence:1,image:jpeg});await new Promise(r=>setTimeout(r,70));void 0;`,
   );
   assert.deepEqual(await pipRun(`sent`), [
     ["cameraPipAck", { epoch: 2, sequence: 1 }],
@@ -1778,7 +1822,8 @@ async function verify() {
   );
   assert.equal(await pipRun(`sent.length`), 2);
   await pipRun(
-    `handlers.cameraPipHint({revision:1,image:jpeg,width:320,height:180,box:[100,200,300,400],shape:'box'});void 0;`,
+    `handlers.cameraPipHint({revision:1,markerId:1,image:jpeg,width:320,height:180,box:[100,200,300,400],shape:'box'});
+    for(let i=0;i<40&&!document.querySelector('#hint rect');i++)await new Promise(r=>setTimeout(r,25));void 0;`,
   );
   assert.equal(
     await pipRun(
@@ -1800,7 +1845,7 @@ async function verify() {
     { action: "close" },
   ]);
   console.log(
-    "standalone PiP renderer: JPEG/identical-frame ACKs, epoch rejection, bounded location snapshot TTL and close-only action: passed",
+    "standalone PiP renderer: JPEG/identical-frame ACKs, epoch rejection, live marker TTL and close-only action: passed",
   );
   // Run the exact production DOM collector against a real renderer, using
   // a lexical test URL instead of a network request or a signed-in profile.

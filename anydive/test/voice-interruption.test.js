@@ -15,6 +15,7 @@ function desktop(
     marker,
     gameSetup = false,
     appleReadiness,
+    recognizerReady,
     romanize,
     capture,
     matchingDisplay,
@@ -27,6 +28,7 @@ function desktop(
 ) {
   let quitCount = 0;
   let inkPreparations = 0;
+  let recognizerCount = 0;
   const handlers = new Map();
   const ipcMain = new EventEmitter();
   ipcMain.handle = (name, handler) => handlers.set(name, handler);
@@ -36,6 +38,7 @@ function desktop(
   const mainPath = require.resolve("../app/main");
   const mainRequire = createRequire(mainPath);
   const stubs = {
+    "./pilot/accounts": { ...mainRequire("./pilot/accounts"), write() {} },
     "./screen-ink-admission": {
       review: async (...args) => ({ requested: await inkRequested(...args) }),
     },
@@ -152,6 +155,17 @@ function desktop(
             })),
           };
         }
+        async applyAndWait(request) {
+          this.apply(request);
+          return {
+            result:
+              request.action === "clear"
+                ? "cleared"
+                : request.action === "stop"
+                  ? "stopped"
+                  : "drawn",
+          };
+        }
         apply(request) {
           calls.push(["ink", request]);
           if (request.action === "clear")
@@ -195,7 +209,8 @@ function desktop(
     "./mac-speech": {
       MacSpeech: class {
         constructor() {
-          this.ready = Promise.resolve({ onDevice: true });
+          recognizerCount++;
+          this.ready = recognizerReady || Promise.resolve({ onDevice: true });
         }
         begin() {}
         audio() {
@@ -417,6 +432,8 @@ function desktop(
       },
       play(audio) { return playback.play(audio, new AbortController().signal); },
       playbackState: () => ({ ducked: playback.ducked, id: playback.pending?.id }),
+      playbackReceipt(value) { playback.receive(value); },
+      micAllowed(owner) { return micDecision("停止", owner, "interrupt"); },
       setOwner(value, final = value) {
         ownerGateInstance = {
           threshold: 0.34,
@@ -577,6 +594,7 @@ function desktop(
   return {
     quitCount: () => quitCount,
     inkPreparations: () => inkPreparations,
+    recognizerCount: () => recognizerCount,
     handlers,
     ipcMain,
     calls,
@@ -765,7 +783,12 @@ test("call-entry short speech rejection is visible and cannot gain control or st
   const f = desktop(t);
   await f.voice();
   const session = f.harness.dictation();
-  await f.harness.changeCall({ active: true, camera: true, assist: false });
+  await f.harness.changeCall({
+    active: true,
+    camera: true,
+    assist: false,
+    others: false,
+  });
   f.harness.setOwner({
     known: true,
     owner: false,
@@ -3439,4 +3462,124 @@ test("text-only reading and English translation reach reply speech; mute remains
   await tick();
   assert.deepEqual(spoken, [article, translation]);
   assert.equal(f.harness.state().speakReplies, false);
+});
+
+test("all main-process voice entrances share one cold recognizer start and terminal receipt", async (t) => {
+  const ready = Promise.withResolvers();
+  const f = desktop(t, { recognizerReady: ready.promise });
+  const rows = [];
+  f.harness.recordDiagnostics(rows);
+  const a = f.voice(),
+    b = f.voice();
+  await tick();
+  assert.equal(f.recognizerCount(), 1);
+  ready.resolve({ onDevice: true });
+  assert.deepEqual(await a, await b);
+  assert.equal(
+    rows.filter((r) => r.event === "voice-startup" && r.state === "ready")
+      .length,
+    1,
+  );
+});
+
+test("unprotected playback retains raw microphone evidence but cannot admit unknown or guest voices", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const playing = f.harness.play({
+    samples: new Float32Array(2400),
+    sampleRate: 24000,
+  });
+  const id = f.harness.playbackState().id;
+  f.harness.playbackReceipt({ id, state: "playing", echoControlled: false });
+  const pcm = [];
+  f.harness.dictation().cb.pcm = (samples) => pcm.push(samples[0]);
+  const bytes = Buffer.alloc(960);
+  bytes.writeInt16LE(1000);
+  f.ipcMain.emit("audio", null, bytes);
+  await f.harness.dictation().serial;
+  assert(
+    pcm[0] !== 0,
+    "a fallback renderer must not erase the owner's voice evidence",
+  );
+  assert.equal(
+    f.harness.micAllowed({ known: false, owner: true }).accept,
+    false,
+  );
+  assert.equal(
+    f.harness.micAllowed({ known: true, owner: false }).accept,
+    false,
+  );
+  assert.equal(
+    f.harness.micAllowed({ known: true, owner: true, score: 0.8 }).accept,
+    true,
+  );
+  f.harness.playbackReceipt({ id, state: "ended" });
+  await playing;
+});
+
+test("mirror preference changes display only without restarting a live microphone or camera scope", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  await f.handlers.get("call")(f.harness.sender(), {
+    active: true,
+    camera: true,
+  });
+  const mic = f.harness.dictation(),
+    before = f.harness.callSnapshot();
+  const state = await f.handlers.get("call")(f.harness.sender(), {
+    mirror: true,
+  });
+  assert.equal(state.mirror, true);
+  assert.equal(f.harness.dictation(), mic);
+  assert.equal(state.visualEpoch, before.visualEpoch);
+  assert.equal(state.voice, true);
+});
+
+test("friends may greet in a call without an owner voice match; allowing chat does not allow guest control or interruption", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  const state = await f.handlers.get("call")(f.harness.sender(), {
+    active: true,
+    camera: true,
+  });
+  assert.equal(state.others, true);
+  const guest = {
+    known: true,
+    owner: false,
+    score: 0.1,
+    reason: "guest",
+    speakerId: "guest-1",
+    speakerName: "小王",
+    seconds: 1.5,
+  };
+  f.harness.setOwner(guest);
+  const cb = f.harness.callbacks();
+  cb.begin({ first: true });
+  await cb.final("你好，我是小王", {});
+  assert(
+    f.calls.some(
+      (row) =>
+        Array.isArray(row) && row[0] === "ask" && row[1] === "你好，我是小王",
+    ),
+  );
+  assert.equal(f.fake.pilot.env.speaker.role, "guest");
+  const asks = f.calls.filter(
+    (row) => Array.isArray(row) && row[0] === "ask",
+  ).length;
+  f.harness.setSpeaking(true);
+  cb.begin({ first: true });
+  await cb.final("停一下", {});
+  assert.equal(f.harness.speaking(), true);
+  assert.equal(
+    f.calls.filter((row) => Array.isArray(row) && row[0] === "ask").length,
+    asks,
+  );
+  f.harness.setSpeaking(false);
+  await f.handlers.get("call")(f.harness.sender(), { others: false });
+  cb.begin({ first: true });
+  await cb.final("你好", {});
+  assert.equal(
+    f.calls.filter((row) => Array.isArray(row) && row[0] === "ask").length,
+    asks,
+  );
 });

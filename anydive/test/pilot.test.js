@@ -3279,6 +3279,42 @@ test("Windows hides the bar and verifies alignment before Smart pointer dispatch
   }
 });
 
+test("input presentation cleanup follows native release even after a failed or cancelled batch", async () => {
+  for (const outcome of ["success", "failure", "cancel"]) {
+    const ctx = env(),
+      controller = new AbortController();
+    const receipt = { completed: 0 };
+    ctx.acquireInput = async () => ({
+      signal: controller.signal,
+      check() {},
+      release() {
+        ctx.events.push(["lease-release"]);
+      },
+    });
+    ctx.inputComplete = (value) => {
+      assert.equal(value, receipt);
+      ctx.events.push(["entry-visible"]);
+    };
+    ctx.driver.press = () => {
+      if (outcome === "failure") throw Error("native failure");
+      if (outcome === "cancel") controller.abort();
+    };
+    const task = run(
+      "keydown shift\npress a\nkeyup shift",
+      ctx,
+      controller,
+      receipt,
+    );
+    if (outcome === "success") await task;
+    else await assert.rejects(task);
+    assert.deepEqual(ctx.events.slice(-3), [
+      ["shift", false],
+      ["lease-release"],
+      ["entry-visible"],
+    ]);
+  }
+});
+
 test("Autonomous Pilot replans from a fresh display without replaying or falsely confirming the first key", async () => {
   const f = setup([
     batch(1, "press tab\npress enter"),
@@ -5362,8 +5398,8 @@ test("owner gets current overlay state for follow-up lettering, while guests do 
   assert.match(owner, /screenDrawingState/);
   // Tool policy lives once in the role's system prompt, not in every frame's
   // changing user context. Dynamic overlay state still accompanies the turn.
-  assert.doesNotMatch(owner, /ONLY letters/);
-  assert.match(f.pilot.baseFor(true).instructions, /ONLY letters/);
+  assert.doesNotMatch(owner, /ONLY the new item/);
+  assert.match(f.pilot.baseFor(true).instructions, /ONLY the new item/);
   assert.match(owner, /complete/);
   const guest = JSON.stringify(read({ id: "guest", role: "guest" }));
   assert.doesNotMatch(guest, /screenDrawingState/);

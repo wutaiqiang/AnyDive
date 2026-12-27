@@ -34,7 +34,12 @@ test("local drawing referents survive in the semantic lane without carrying expi
     screenDrawingState: state,
   });
   assert.deepEqual(context.screenDrawingState.recent, [
-    { text: "2027年新年快乐", visible: false, referenceOnly: true },
+    {
+      kind: "letters",
+      text: "2027年新年快乐",
+      visible: false,
+      referenceOnly: true,
+    },
   ]);
   assert(!JSON.stringify(context).includes("expired"));
   assert.equal(

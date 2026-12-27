@@ -85,7 +85,7 @@ test("voice tolerance persists only through trusted settings, without granting g
   });
   assert.equal(result.voiceAdmission, "relaxed");
   assert.equal(f.writes[0].voiceAdmission, "relaxed");
-  assert.equal(result.allowGuests, false);
+  assert.equal(result.allowGuests, true, "calls admit chat guests by default");
   assert.deepEqual(f.resets, ["relaxed"]);
   assert(f.context.callMode);
   assert.throws(

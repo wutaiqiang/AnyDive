@@ -72,6 +72,32 @@ test("a stale local focus flag cannot leave the bar over a Windows click target"
   assert.equal(visible, true);
 });
 
+test("concurrent snapshot leases restore only after the last reader and never release a newer park", () => {
+  const win = fakeWindow(),
+    visibility = new Visibility(win);
+  const first = visibility.holdSnapshot(),
+    second = visibility.holdSnapshot();
+  assert.equal(win.isVisible(), false);
+  visibility.restore();
+  assert.equal(
+    win.isVisible(),
+    false,
+    "task finish cannot release capture readers",
+  );
+  assert.equal(first(), false);
+  assert.equal(first(), false, "a lease releases once");
+  assert.equal(second(), true);
+  visibility.restore();
+  assert.equal(win.isVisible(), true);
+  const stale = visibility.holdSnapshot();
+  visibility.parked = false;
+  win.showInactive();
+  visibility.parkForInput();
+  assert.equal(stale(), false);
+  assert.equal(win.isVisible(), false);
+  visibility.restore();
+});
+
 test("watchActiveWindow polls unfocused live windows and stops safely on destroy or stop()", async () => {
   const win = fakeWindow();
   let reads = 0;
