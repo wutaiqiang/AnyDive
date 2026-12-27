@@ -544,6 +544,7 @@ class TaskState {
       !["press", "hotkey"].includes(step?.action) ||
       (!this.scrollIntent() &&
         !this.scrollFeedback.misses &&
+        !this.scrollFeedback.uncertain &&
         !(
           ["pageup", "pagedown"].includes(step.text) &&
           capabilities(this.app).browser === true

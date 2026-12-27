@@ -721,7 +721,13 @@ class Pilot {
     }
     if (operation === "continue") {
       if (current)
-        result = harness.resumeGoal({ source, intent, scope, speakerId });
+        result = harness.resumeGoal({
+          source,
+          intent,
+          scope,
+          speakerId,
+          instruction: interaction.resume(text.trim()) ? undefined : text,
+        });
       else if (objective)
         result = harness.beginGoal(objective, {
           source,
@@ -1360,6 +1366,10 @@ class Pilot {
                   status: harnessGoal.status,
                   revision: harnessGoal.revision,
                   objective: excerpt(harnessGoal.objective, 800),
+                  latestInstruction: excerpt(
+                    harnessGoal.latestInstruction || harnessGoal.objective,
+                    1200,
+                  ),
                   original: excerpt(harnessGoal.original, 400),
                   ...(harnessGoal.updates?.length && {
                     updates: harnessGoal.updates.slice(-3),
@@ -1426,6 +1436,12 @@ class Pilot {
           },
         }),
         request: question ? text : goal,
+        ...(!question && {
+          latestInstruction:
+            text && !interaction.resume(text.trim())
+              ? excerpt(text, 4000)
+              : harnessGoal?.latestInstruction || goal,
+        }),
         ...(require("../system-clock").startupSystemTime() && {
           startupSystemTime: require("../system-clock").startupSystemTime(),
         }),
@@ -1584,6 +1600,7 @@ class Pilot {
       text,
       question,
       goal,
+      operation: planned.operation,
       needsExtra:
         callAssist || (conversationOnly && interaction.screenContext(text)),
       speaker: speaker.id,
@@ -1778,7 +1795,17 @@ class Pilot {
             let groundError = null;
             const taskContext = require("./grounding-context").groundingContext(
               {
-                goal: this.harness.goalCurrent(this.activeScope),
+                // Hypothetical semantic state only. Preview cannot mutate or
+                // acquire a Goal; takePreview still checks speaker/scope/frame.
+                goal: {
+                  objective: record.goal || text,
+                  latestInstruction:
+                    record.operation === "continue" &&
+                    interaction.resume(text.trim())
+                      ? this.harness.goalCurrent(this.activeScope)
+                          ?.latestInstruction || record.goal
+                      : text,
+                },
                 memory: this.taskMemory,
                 log: this.log,
                 clarification: this.clarification,
@@ -2823,7 +2850,7 @@ class Pilot {
       plannerRounds = 0,
       corrections = 0,
       answerRetries = 0;
-    const tokenBudgetError = () => {
+    const tokenBudgetError = (times, receipt) => {
       env.diagnose?.("task", {
         stage: "model",
         state: "paused",
@@ -2831,6 +2858,8 @@ class Pilot {
         tokenSpent: spent,
         tokenLimit: settings.tokens,
         plannerRounds,
+        tokenReserve: times?.tokenReserve,
+        completedCount: receipt?.completed,
       });
       return Error(tr("Task token budget reached."));
     };
@@ -2856,7 +2885,18 @@ class Pilot {
     let taskActions = 0;
     let noProgress = 0;
     let roundInput = false;
-    const taskState = new TaskState(this.goal, { app: env.app?.() ?? null });
+    const currentRequest = question
+      ? prompt
+      : this.harness.goalCurrent(this.activeScope)?.latestInstruction ||
+        this.goal ||
+        text;
+    const taskState = new TaskState(currentRequest, {
+      app: env.app?.() ?? null,
+    });
+    let progressKind = null,
+      progressUncertain = 0,
+      progressPending = false;
+    let verifiedViewport = null;
     void this.harness
       ?.publish?.(
         "task.intent",
@@ -2888,7 +2928,13 @@ class Pilot {
       textFinished = false,
       heldSpeech = false;
     const speakPartial = (partial) => {
-      if (combined.aborted || this.run !== run || navigationEffect) return;
+      if (
+        combined.aborted ||
+        this.run !== run ||
+        navigationEffect ||
+        progressPending
+      )
+        return;
       // Do not announce a result while finish() would require foreground
       // proof or reconciliation. Other conversation streams remain live.
       if (
@@ -3067,6 +3113,19 @@ class Pilot {
           currentGoal?.revision !== goalToken.revision)
       )
         return;
+      if (
+        !question &&
+        ["seek", "unknown"].includes(progressKind) &&
+        !verifiedViewport
+      ) {
+        cancelSpeech();
+        this.pause();
+        return c.done(
+          tr(
+            "Paused · Could not verify the requested target. No further scrolling was sent.",
+          ),
+        );
+      }
       const unresolved =
         goalToken &&
         this.harness.effects.unresolved(goalToken.scope, goalToken.goalId);
@@ -3101,7 +3160,8 @@ class Pilot {
       if (
         !conversationOnly &&
         !question &&
-        taskState.needsScrollVerification()
+        taskState.needsScrollVerification() &&
+        !verifiedViewport
       ) {
         cancelSpeech();
         this.pause();
@@ -3493,6 +3553,7 @@ class Pilot {
             scrollResult: taskState.scrollFeedback.result,
             scrollInput: taskState.scrollFeedback.lastInput,
             count: taskState.scrollFeedback.misses,
+            uncertainCount: taskState.scrollFeedback.uncertain,
             durationMs: Math.round(taskState.scrollFeedback.elapsedMs || 0),
             observations: taskState.scrollFeedback.observations,
           });
@@ -3562,6 +3623,7 @@ class Pilot {
             reason: "independent-scroll-review",
             durationMs: Math.round(performance.now() - reviewStarted),
             count: taskState.scrollFeedback.misses,
+            uncertainCount: taskState.scrollFeedback.uncertain,
           });
           if (verifiedScroll) {
             // Re-capture before finishing or planning. A page/source change
@@ -3584,7 +3646,12 @@ class Pilot {
           });
           this.log = this.log.slice(-12);
         }
-        if (taskState.scrollFeedback.misses >= 2) {
+        if (
+          taskState.scrollFeedback.misses +
+            taskState.scrollFeedback.uncertain >=
+            2 &&
+          progressKind !== "seek"
+        ) {
           cancelSpeech();
           this.pause();
           return c.done(
@@ -3807,13 +3874,19 @@ class Pilot {
               : undefined,
           },
         );
+        // Budget admission and transport use the SAME immutable frame/goal
+        // projection. Sampling resident eyes again here could mix two epochs.
+        let preparedCheckpoint;
         const checkpoint = () => {
-          if (dialogue)
-            audit?.memory?.("context", {
-              references: remembered?.workingContext?.references?.length ?? 0,
-              notes: remembered?.earlierNotes?.length ?? 0,
-            });
-          return context();
+          if (!preparedCheckpoint) {
+            if (dialogue)
+              audit?.memory?.("context", {
+                references: remembered?.workingContext?.references?.length ?? 0,
+                notes: remembered?.earlierNotes?.length ?? 0,
+              });
+            preparedCheckpoint = context();
+          }
+          return preparedCheckpoint;
         };
         if (i % 12 === 0) {
           this.wire.previous = null;
@@ -3829,6 +3902,14 @@ class Pilot {
           revision,
           taskState,
         );
+        // Reserve a conservative local request allowance before any early
+        // prefix. Close to the limit, prepare/display only until usage settles.
+        // Estimates are not billing guarantees; overruns retain real receipts.
+        times.tokenReserve = require("./request-budget").reserve(
+          base,
+          checkpoint(),
+        );
+        stream.budgetPending = spent + times.tokenReserve >= settings.tokens;
         // Observe and plan concurrently. Neither provisional speech nor a
         // streamed prefix may escape before this independent outcome check.
         const reviewStarted = performance.now();
@@ -3837,7 +3918,7 @@ class Pilot {
           ? Promise.resolve()
               .then(() =>
                 env.verifyNavigation({
-                  text: this.goal || text,
+                  text: currentRequest,
                   label: navigationEffect.label,
                   image: frame.images[0],
                   signal: combined,
@@ -3849,7 +3930,45 @@ class Pilot {
                 return outcome;
               })
           : null;
-        if (navigationReview) stream.blocked = true;
+        const viewportSignal = AbortSignal.any([
+          combined,
+          AbortSignal.timeout(1800),
+        ]);
+        const viewportReview =
+          !question &&
+          !conversationOnly &&
+          !navigationEffect &&
+          !env.preview() &&
+          work.authority === "control" &&
+          env.verifyViewport &&
+          progressKind !== "other" &&
+          taskState.intent.kind === "general"
+            ? abortable(
+                Promise.resolve().then(() =>
+                  env.verifyViewport({
+                    request: currentRequest,
+                    goal: this.goal,
+                    choices: require("./grounding-context").groundingContext({
+                      memory: this.taskMemory,
+                      log: this.log,
+                      clarification: this.clarification,
+                    }).choices,
+                    image: frame.images[0],
+                    signal: viewportSignal,
+                  }),
+                ),
+                viewportSignal,
+              ).catch(() => ({
+                // An unavailable reviewer cannot classify an arbitrary task
+                // as a seek, nor certify completion. Retry on the next frame.
+                kind: progressKind || "unknown",
+                outcome: "uncertain",
+                evidence: "",
+                unavailable: true,
+              }))
+            : null;
+        progressPending = !!viewportReview;
+        if (navigationReview || viewportReview) stream.blocked = true;
         if (task) {
           activeBatch = { stream, view };
           // Persist a possible in-flight prefix even if the app exits before EOF.
@@ -3865,6 +3984,7 @@ class Pilot {
           !conversationOnly &&
           !preview &&
           !navigationEffect &&
+          progressKind !== "seek" &&
           taskState.intent.kind === "general" &&
           !env.preview() &&
           work.authority === "control" &&
@@ -3882,6 +4002,12 @@ class Pilot {
                 signal: stream.signal,
               })
             : null;
+        // Keep navigation preheating for unclassified/ordinary tasks. Once
+        // the eye identifies a viewport seek, retire that unrelated locator;
+        // later scroll frames do not fan out into navigation crops again.
+        viewportReview?.then((outcome) => {
+          if (outcome.kind === "seek") targetPreflight?.close();
+        });
         let actionStart, calledAt, returnedAt;
         const fallback = retryInkling;
         retryInkling = false;
@@ -4022,7 +4148,24 @@ class Pilot {
           textFinished = false;
           speechTried = speechStarted = false;
           if (preview) {
-            r = await preview.response;
+            const reviewed = await reviewedPlan(
+              preview.response,
+              navigationReview || viewportReview,
+              {
+                signal: combined,
+                decisive: (outcome) =>
+                  navigationReview
+                    ? outcome === "opened" || navigationAttempts >= 2
+                    : outcome?.kind === "seek" && outcome.outcome === "reached",
+              },
+            );
+            plannerPreempted = reviewed.preempted;
+            if (plannerPreempted) {
+              preview.controller.abort();
+              draft.abort();
+              await stream.cancel();
+              cancelSpeech();
+            } else r = reviewed.result;
             times.network = preview.network || 0;
             times.firstToken = preview.firstToken;
             times.speculate = preview.speculative;
@@ -4073,17 +4216,24 @@ class Pilot {
                 question ? undefined : stream,
                 ...(Object.keys(hooks).length ? [hooks] : []),
               );
-              const result = await reviewedPlan(planned, navigationReview, {
-                signal: combined,
-                planSignal,
-                decisive: (outcome) =>
-                  outcome === "opened" || navigationAttempts >= 2,
-              });
+              const result = await reviewedPlan(
+                planned,
+                navigationReview || viewportReview,
+                {
+                  signal: combined,
+                  planSignal,
+                  decisive: (outcome) =>
+                    navigationReview
+                      ? outcome === "opened" || navigationAttempts >= 2
+                      : outcome?.kind === "seek" &&
+                        outcome.outcome === "reached",
+                },
+              );
               plannerPreempted = result.preempted;
               if (plannerPreempted) {
                 draft.abort(
                   new DOMException(
-                    "Navigation observation superseded this draft.",
+                    "Visual observation superseded this draft.",
                     "AbortError",
                   ),
                 );
@@ -4104,6 +4254,163 @@ class Pilot {
           }
           targetPreflight?.close();
           combined.throwIfAborted();
+          if (!plannerPreempted) {
+            times.tokens = r.usage?.total_tokens || 0;
+            spent += times.tokens;
+            times.budgetAccounted = true;
+            plannerRounds++;
+          }
+          if (viewportReview) {
+            const outcome = await viewportReview;
+            combined.throwIfAborted();
+            work.check();
+            if (this.run !== run) return;
+            progressKind = outcome.kind;
+            const discardViewportDraft = async () => {
+              draft.abort(
+                new DOMException(
+                  "Viewport evidence retired this draft.",
+                  "AbortError",
+                ),
+              );
+              await stream.cancel();
+              cancelSpeech();
+            };
+            const reportViewport = (state, reason) =>
+              env.diagnose?.("viewport-feedback", {
+                stage: "action",
+                state,
+                reason,
+                frame: description.frame,
+                plannerPreempted,
+                durationMs: Math.round(performance.now() - reviewStarted),
+              });
+            if (revision !== env.displayRevision?.()) {
+              await discardViewportDraft();
+              reportViewport("unverified", "viewport-context-changed");
+              this.wire.previous = null;
+              output = undefined;
+              cap.fence();
+              if (++progressUncertain >= 2) {
+                cancelSpeech();
+                this.pause();
+                return c.done(
+                  tr(
+                    "Paused · The target view changed during verification. No further input was sent.",
+                  ),
+                );
+              }
+              continue;
+            }
+            if (outcome.kind === "seek") {
+              // Validate source/page/pixels AGAIN after a slow VLM result.
+              // The model cannot confer currentness by echoing a frame id.
+              if (outcome.outcome === "reached") {
+                await discardViewportDraft();
+                try {
+                  await require("./scroll-context").checkScrollContext(
+                    times.scrollContext,
+                    {
+                      signal: combined,
+                      foreground: env.foregroundIdentity,
+                      page: () => env.foregroundPage?.(combined),
+                      sample:
+                        env.sample && times.scrollContext.sample
+                          ? async () => {
+                              cap.fence();
+                              const fresh = await cap.frame(null, combined);
+                              return env.sample(fresh.images?.[0]);
+                            }
+                          : undefined,
+                    },
+                  );
+                  if (revision !== env.displayRevision?.())
+                    throw new Reobserve(
+                      "Display changed during viewport verification.",
+                    );
+                } catch (error) {
+                  combined.throwIfAborted();
+                  work.check();
+                  if (!(error instanceof Reobserve)) throw error;
+                  reportViewport("unverified", "viewport-context-changed");
+                  cancelSpeech();
+                  this.wire.previous = null;
+                  output = undefined;
+                  cap.fence();
+                  if (++progressUncertain >= 2) {
+                    this.pause();
+                    return c.done(
+                      tr(
+                        "Paused · The target view changed during verification. No further input was sent.",
+                      ),
+                    );
+                  }
+                  continue;
+                }
+                work.check();
+                cancelSpeech();
+                verifiedViewport = {
+                  frame: description.frame,
+                  outcome: "reached",
+                  evidence: outcome.evidence,
+                };
+                reportViewport("completed", "viewport-reached");
+                this.log.push({ observation: verifiedViewport });
+                this.log = this.log.slice(-12);
+                return await finish(
+                  tr(
+                    "The requested target is visible. No further scrolling was sent.",
+                  ),
+                );
+              }
+              if (outcome.outcome === "uncertain") {
+                await discardViewportDraft();
+                reportViewport(
+                  "unverified",
+                  outcome.unavailable
+                    ? "viewport-unavailable"
+                    : "viewport-uncertain",
+                );
+                cancelSpeech();
+                this.wire.previous = null;
+                output = undefined;
+                cap.fence();
+                if (++progressUncertain >= 2) {
+                  this.pause();
+                  return c.done(
+                    tr(
+                      "Paused · Could not verify the requested target. No further scrolling was sent.",
+                    ),
+                  );
+                }
+                continue;
+              }
+              progressUncertain = 0;
+              if (
+                taskState.scrollFeedback.misses +
+                  taskState.scrollFeedback.uncertain >=
+                2
+              ) {
+                reportViewport("unverified", "viewport-not-reached");
+                cancelSpeech();
+                this.pause();
+                return c.done(
+                  tr(
+                    "Paused · Could not verify page movement. Check the scrollable area or whether it is already at the edge.",
+                  ),
+                );
+              }
+            }
+            reportViewport(
+              "unverified",
+              outcome.unavailable
+                ? "viewport-unavailable"
+                : outcome.kind === "seek"
+                  ? "viewport-not-reached"
+                  : "viewport-not-applicable",
+            );
+            progressPending = false;
+          }
           if (!plannerPreempted)
             ({ call, answer, control, ink, location } = decision(r));
           if (navigationReview) {
@@ -4184,6 +4491,19 @@ class Pilot {
               }
             }
           }
+          // Apply the same barrier to desktop, ink and assistant tools.
+          // Answers may still close an exhausted turn without sending input.
+          if (
+            spent >= settings.tokens &&
+            (ink ||
+              location ||
+              control ||
+              (call &&
+                !call.question &&
+                !/^done(?:\s|$)/u.test(call.input?.trim() || "")))
+          )
+            throw tokenBudgetError(times, stream.receipt);
+          stream.budgetPending = false;
           if (call && !call.question) times.commandAt ??= performance.now();
           if (
             question &&
@@ -4379,7 +4699,8 @@ class Pilot {
         } catch (error) {
           await stream.cancel();
           cancelSpeech();
-          spent += times.inklingUsage?.total_tokens ?? 0;
+          if (!times.budgetAccounted)
+            spent += times.inklingUsage?.total_tokens ?? 0;
           if (task && stream.started && this.run === run) {
             credit(stream.receipt);
             task.complete(stream.receipt, stream.earlySteps, view);
@@ -4518,8 +4839,6 @@ class Pilot {
               times.output * 10) /
             1000000;
         }
-        spent += times.tokens;
-        plannerRounds++;
         const record = () => {
           times.total = performance.now() - begin;
           times.task = performance.now() - started;
@@ -4609,6 +4928,10 @@ class Pilot {
             };
           this.log.push(answer);
           this.log = this.log.slice(-12);
+          // A scoped answer changes the semantic target, not just narration.
+          // Reclassify with that answer rather than caching an earlier "other".
+          progressKind = null;
+          progressUncertain = 0;
           acted = false;
           if (!question) await env.prepare();
           combined.throwIfAborted();

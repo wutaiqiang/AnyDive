@@ -7437,6 +7437,8 @@ function pilotEnvironment(prepare) {
       }),
     verifyNavigation: (context) =>
       require("./pilot/navigation-review").review(captionRoute(), context),
+    verifyViewport: (context) =>
+      require("./pilot/viewport-review").review(captionRoute(), context),
     verifyScroll: (context) =>
       require("./pilot/scroll-review").review(captionRoute(), context),
     async assistantControl(control, signal) {

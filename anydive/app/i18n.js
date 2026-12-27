@@ -803,6 +803,12 @@ const simplifiedChinese = {
   "Paused · Resume or add instructions": "已暂停 · 可以继续或补充指令",
   "Task cancelled": "任务已取消",
   "No task is paused.": "当前没有暂停的任务",
+  "The requested target is visible. No further scrolling was sent.":
+    "已找到目标，已停止继续滚动。",
+  "Paused · Could not verify the requested target. No further scrolling was sent.":
+    "已暂停 · 暂时无法确认目标位置，未继续滚动。",
+  "Paused · The target view changed during verification. No further input was sent.":
+    "已暂停 · 校验时页面发生变化，未继续操作。",
   "Task token budget reached.": "已达到本次任务的 Token 预算。",
   "Heard speech, but the owner voice was not verified. Say a longer phrase or check the voiceprint in Settings.":
     "已听到语音，但未确认主人声纹。请多说几个字，或在设置中检查声纹。",

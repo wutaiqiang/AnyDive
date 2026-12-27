@@ -37,6 +37,12 @@ function groundingContext({ goal, memory, log = [], clarification } = {}) {
     // Epoch/scope authority stays in the caller's work lease. Only semantic
     // data belongs in this cache key: admitting an unchanged speculative turn
     // changes the Goal id but need not throw away its independent visual vote.
+    ...(goal && {
+      objective: String(goal.objective || "").slice(0, 800),
+      latestInstruction: String(
+        goal.latestInstruction || goal.objective || "",
+      ).slice(0, 1200),
+    }),
     choices: [...unique.values()].slice(-3),
     dispatched: actions,
     policy:

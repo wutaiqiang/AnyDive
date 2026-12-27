@@ -105,6 +105,7 @@ class ScrollFeedback {
     this.clock = clock;
     this.settleMs = settleMs;
     this.misses = 0;
+    this.uncertain = 0;
   }
   observe(sample, context) {
     const current = surface(context);
@@ -116,6 +117,7 @@ class ScrollFeedback {
       // carry its failure budget or successful displacement onto a new page.
       this.result = "context-changed";
       this.misses = 0;
+      this.uncertain = 0;
       this.pending = null;
       this.lastAttempt = null;
     }
@@ -140,7 +142,9 @@ class ScrollFeedback {
       // bounded window. No new input or planner round consumes this budget.
       if (result === "moved" || this.elapsedMs >= this.settleMs) {
         this.result = result;
-        this.misses = result === "moved" ? 0 : this.misses + 1;
+        if (result === "moved") this.misses = this.uncertain = 0;
+        else if (result === "unchanged") this.misses++;
+        else this.uncertain++;
         this.pending = null;
         this.lastAttempt = pending;
       }
@@ -168,7 +172,11 @@ class ScrollFeedback {
   }
   reviewCandidate() {
     const attempt = this.lastAttempt;
-    if (this.result !== "unknown" || !attempt?.image || attempt.reviewed)
+    if (
+      !["unknown", "unchanged"].includes(this.result) ||
+      !attempt?.image ||
+      attempt.reviewed
+    )
       return null;
     attempt.reviewed = true;
     return attempt;
@@ -176,13 +184,26 @@ class ScrollFeedback {
   reviewed(attempt, outcome) {
     if (
       attempt !== this.lastAttempt ||
-      this.result !== "unknown" ||
-      outcome !== "moved"
+      !["unknown", "unchanged"].includes(this.result) ||
+      !["moved", "unchanged", "uncertain"].includes(outcome)
     )
       return false;
-    this.result = "moved";
-    this.misses = 0;
-    return true;
+    if (outcome === "moved") {
+      this.result = "moved";
+      this.misses = this.uncertain = 0;
+      return true;
+    }
+    // A timeout/ambiguous scene is not proof that the wheel failed.
+    if (this.result === "unchanged" && outcome === "uncertain") {
+      this.misses = Math.max(0, this.misses - 1);
+      this.uncertain++;
+      this.result = "unknown";
+    } else if (this.result === "unknown" && outcome === "unchanged") {
+      this.uncertain = Math.max(0, this.uncertain - 1);
+      this.misses++;
+      this.result = "unchanged";
+    }
+    return false;
   }
   nextObservationDelay() {
     return this.pending
@@ -199,13 +220,18 @@ class ScrollFeedback {
         reason:
           "The earlier scroll was dispatched but not observed. Inspect a fresh frame before any further scroll; dispatch is not page movement.",
       };
-    if (this.misses >= 2)
+    if (this.misses + this.uncertain >= 2)
       return {
         code: "scroll-no-progress",
         reason:
           "Two scroll attempts have no verified page movement. Do not vary the delta or move the pointer and retry again. Ask which scrollable pane the user means; do not claim success.",
       };
-    if (next && this.misses && this.lastInput === "wheel" && !next.keyboard)
+    if (
+      next &&
+      (this.misses || this.uncertain) &&
+      this.lastInput === "wheel" &&
+      !next.keyboard
+    )
       return {
         code: "scroll-change-method",
         reason:

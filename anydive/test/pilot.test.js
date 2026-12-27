@@ -7115,6 +7115,15 @@ test("eyes prepare before the brain finishes, reuse the exact navigation target,
   t.after(() => f.pilot.close());
   const prepared = Promise.withResolvers();
   const reports = [];
+  let viewportChecks = 0;
+  f.pilot.env.verifyViewport = async () => {
+    viewportChecks++;
+    return {
+      kind: "other",
+      outcome: "uncertain",
+      evidence: "打开新闻不是滚动寻找",
+    };
+  };
   f.pilot.env.diagnose = (event, row) => reports.push({ event, ...row });
   f.pilot.env.prepareTarget = async ({ goal, image }) => {
     assert.equal(goal, "点开这个新闻");
@@ -7144,6 +7153,11 @@ test("eyes prepare before the brain finishes, reuse the exact navigation target,
   assert.deepEqual(f.errors, []);
   assert.equal(lateGround, 0, "ready precheck removes a serial grounding call");
   assert.equal(reviewed, 1, "precheck never substitutes for postcheck");
+  assert.equal(
+    viewportChecks,
+    1,
+    "classification never disables ordinary target preheating",
+  );
   assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 1);
   assert.equal(f.messages.at(-1), "已打开");
   assert(
@@ -8314,4 +8328,458 @@ test("focus preparation cannot bypass guest or preview authority", async () => {
     await f.pilot.ask("点击这条新闻");
     assert.deepEqual(f.ctx.events, [], mode);
   }
+});
+
+test("continued owner instruction survives the ledger and reaches both brain and task-focused eyes", async (t) => {
+  const f = setup([batch(1, "scroll 350")]);
+  t.after(() => f.pilot.close());
+  f.pilot.goal = "打开当前论文";
+  f.pilot.pending = true;
+  f.pilot.seedGoal("desktop", f.pilot.goal, { status: "paused" });
+  f.pilot.env.reviewTurn = async () => ({
+    mode: "action",
+    operation: "continue",
+  });
+  f.pilot.env.verifyViewport = async (input) => {
+    assert.equal(input.request, "滑到论文的实验部分");
+    assert.equal(input.goal, "打开当前论文");
+    return {
+      kind: "seek",
+      outcome: "reached",
+      evidence: "正文标题 5.1 Experimental Setup 位于视口中央",
+    };
+  };
+  await f.pilot.ask("滑到论文的实验部分");
+  assert.deepEqual(f.errors, []);
+  assert.equal(
+    f.pilot.harness.goalCurrent().latestInstruction,
+    "滑到论文的实验部分",
+  );
+  assert.equal(
+    checkpointContext(f.requests[0][1]).latestInstruction,
+    "滑到论文的实验部分",
+  );
+  assert.equal(f.ctx.events.filter(([op]) => op === "scroll").length, 0);
+  assert.match(f.messages.at(-1), /target is visible/);
+});
+
+test("paper trace: post-scroll arrival preempts a slow draft and no second scroll or provisional speech escapes", async (t) => {
+  const f = setup([batch(1, "scroll 350"), batch(2, "scroll 350")]);
+  t.after(() => f.pilot.close());
+  let sent = false,
+    reviews = 0;
+  const scroll = f.ctx.driver.scroll;
+  f.ctx.driver.scroll = (...args) => {
+    sent = true;
+    scroll(...args);
+  };
+  f.pilot.env.capture.frame = async () => ({
+    meta: { frameTime: performance.now() },
+    images: [sent ? "experiment-body" : "previous-section"],
+  });
+  f.pilot.env.sample = () => scrollSample(sent ? 5 : 0);
+  const entered = Promise.withResolvers(),
+    late = Promise.withResolvers(),
+    eye = Promise.withResolvers();
+  f.pilot.env.verifyViewport = async () =>
+    ++reviews === 1
+      ? { kind: "seek", outcome: "not-reached", evidence: "当前是方法章节" }
+      : eye.promise;
+  const send = f.pilot.wire.send;
+  let obsoleteSignal;
+  f.pilot.wire.send = async (...args) => {
+    const result = await send(...args);
+    if (f.requests.length === 2) {
+      obsoleteSignal = args[3];
+      args[6].feed("id2", "scroll 350\n");
+      args[7]?.text?.("继续往下滚动，尚未到达。");
+      entered.resolve();
+      await late.promise;
+    }
+    return result;
+  };
+  const spoken = [];
+  f.pilot.c.streamReply = (text) => {
+    spoken.push(text);
+    return true;
+  };
+  const running = f.pilot.ask("滑到论文的实验部分");
+  await entered.promise;
+  eye.resolve({
+    kind: "seek",
+    outcome: "reached",
+    evidence: "正文标题 Experimental Setup 可见",
+  });
+  await running;
+  assert(obsoleteSignal.aborted);
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.ctx.events.filter(([op]) => op === "scroll").length, 1);
+  assert.equal(f.requests.length, 2);
+  assert.equal(reviews, 2);
+  assert.equal(f.pilot.pending, false);
+  assert.match(f.messages.at(-1), /target is visible/);
+  late.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.ctx.events.filter(([op]) => op === "scroll").length, 1);
+  assert.deepEqual(spoken, []);
+});
+
+test("uncertain viewport reviews have a bounded passive retry and cannot certify a planner's done", async (t) => {
+  for (const outcome of ["uncertain", "not-reached"]) {
+    const f = setup([batch(1, 'done "已到达"'), batch(2, "scroll 350")]);
+    t.after(() => f.pilot.close());
+    let checks = 0;
+    f.pilot.env.verifyViewport = async () => {
+      checks++;
+      return { kind: "seek", outcome, evidence: "目录/标题不可辨认" };
+    };
+    await f.pilot.ask("滑到论文的实验部分");
+    assert.deepEqual(f.errors, []);
+    assert.equal(f.ctx.events.length, 0);
+    assert.match(f.messages.at(-1), /Could not verify/);
+    assert.equal(checks, outcome === "uncertain" ? 2 : 1);
+    assert.equal(f.pilot.pending, true);
+  }
+});
+
+test("owner cancellation beats late viewport evidence and a noncooperative plan", async (t) => {
+  const f = setup([batch(1, "scroll 350")]);
+  t.after(() => f.pilot.close());
+  const eye = Promise.withResolvers(),
+    entered = Promise.withResolvers(),
+    late = Promise.withResolvers();
+  f.pilot.env.verifyViewport = () => eye.promise;
+  const send = f.pilot.wire.send;
+  f.pilot.wire.send = async (...args) => {
+    const result = await send(...args);
+    entered.resolve();
+    await late.promise;
+    return result;
+  };
+  const running = f.pilot.ask("滑到论文的实验部分");
+  await entered.promise;
+  f.pilot.pause();
+  await running;
+  eye.resolve({ kind: "seek", outcome: "reached", evidence: "旧画面" });
+  late.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.ctx.events.length, 0);
+  assert(!f.messages.some((m) => /target is visible/.test(m)));
+});
+
+test("usage settlement precedes streamed scroll dispatch, including a full prefix already received", async (t) => {
+  for (const tokens of [10, 4]) {
+    const result = batch(1, "scroll 350\ninspect");
+    result.usage = { total_tokens: tokens };
+    const f = setup([result, batch(2, 'done "已滚动"')]);
+    t.after(() => f.pilot.close());
+    f.pilot.settings.tokens = 10;
+    const send = f.pilot.wire.send;
+    f.pilot.wire.send = async (...args) => {
+      const r = await send(...args);
+      if (f.requests.length === 1) {
+        args[6].feed("id1", "scroll 350\n");
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(
+          f.ctx.events.length,
+          0,
+          "unknown usage cannot authorize early input",
+        );
+      }
+      return r;
+    };
+    await f.pilot.ask("查看论文");
+    assert.equal(
+      f.ctx.events.filter(([op]) => op === "scroll").length,
+      tokens === 10 ? 0 : 1,
+    );
+    assert.deepEqual(
+      f.errors,
+      tokens === 10 ? ["Task token budget reached."] : [],
+    );
+  }
+});
+
+test("late viewport arrival cannot survive a page, foreground, display or widespread pixel change", async (t) => {
+  for (const change of [
+    "page",
+    "foreground",
+    "display",
+    "pixels",
+    "display-during-sample",
+  ]) {
+    const f = setup([batch(1, "scroll 350"), batch(2, "scroll 350")]);
+    t.after(() => f.pilot.close());
+    let epoch = 0,
+      display = 0,
+      checking = false;
+    const reports = [];
+    f.pilot.env.diagnose = (event, value) => reports.push({ event, ...value });
+    f.pilot.env.foregroundIdentity = () => ({
+      pid: change === "foreground" ? 10 + epoch : 10,
+      bundle: "browser",
+    });
+    f.pilot.env.foregroundPage = async () => ({
+      url: `https://example.test/${change === "page" ? epoch : 0}`,
+      pid: 10,
+      bundle: "browser",
+    });
+    f.pilot.env.displayRevision = () => display;
+    f.pilot.env.capture.frame = async () => {
+      checking = false;
+      return {
+        meta: { frameTime: performance.now() },
+        images: [String(epoch)],
+      };
+    };
+    f.pilot.env.sample = () => {
+      if (change === "display-during-sample" && !checking) display++;
+      checking = true;
+      return new Uint8Array(5760).fill(change === "pixels" ? epoch * 80 : 0);
+    };
+    f.pilot.env.verifyViewport = async () => {
+      epoch++;
+      if (change === "display") display++;
+      return { kind: "seek", outcome: "reached", evidence: "旧实验章节标题" };
+    };
+    await f.pilot.ask("滑到论文的实验部分");
+    assert.deepEqual(f.errors, [], change);
+    assert.equal(f.ctx.events.length, 0, change);
+    assert(f.pilot.pending, change);
+    assert(!f.messages.some((m) => /target is visible/.test(m)), change);
+    assert(
+      !reports.some(
+        (r) => r.event === "viewport-feedback" && r.state === "completed",
+      ),
+      change,
+    );
+    assert(
+      reports.some((r) => r.reason === "viewport-context-changed"),
+      change,
+    );
+  }
+});
+
+test("a newer Goal revision aborts both the eye and brain and retires late arrival", async (t) => {
+  const f = setup([batch(1, "scroll 350")]);
+  t.after(() => f.pilot.close());
+  const ready = Promise.withResolvers(),
+    eye = Promise.withResolvers(),
+    late = Promise.withResolvers();
+  let eyeSignal;
+  f.pilot.env.verifyViewport = (input) => {
+    eyeSignal = input.signal;
+    ready.resolve();
+    return eye.promise;
+  };
+  f.pilot.wire.send = () => late.promise;
+  const running = f.pilot.ask("滑到论文的实验部分");
+  await ready.promise;
+  f.pilot.harness.resumeGoal({ instruction: "不要滚动，改为查看参考文献" });
+  await running;
+  assert(eyeSignal.aborted);
+  eye.resolve({ kind: "seek", outcome: "reached", evidence: "旧实验标题" });
+  late.resolve(batch(1, "scroll 350"));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.ctx.events.length, 0);
+  assert(!f.messages.some((m) => /target is visible/.test(m)));
+  assert.equal(
+    f.pilot.harness.goalCurrent().latestInstruction,
+    "不要滚动，改为查看参考文献",
+  );
+});
+
+test("guest, read-only question and preview never start the action-authorizing viewport path", async (t) => {
+  for (const mode of ["guest", "question", "preview"]) {
+    const f = setup([batch(1, 'done "ok"')]);
+    t.after(() => f.pilot.close());
+    let reviews = 0;
+    f.pilot.env.verifyViewport = () => {
+      reviews++;
+      throw Error("must not run");
+    };
+    if (mode === "guest") {
+      f.pilot.env.call = () => true;
+      f.pilot.env.callAssist = () => true;
+      f.pilot.env.speaker = { id: "visitor", role: "guest" };
+    } else if (mode === "preview") f.pilot.env.preview = () => true;
+    await f.pilot.ask(
+      mode === "question" ? "屏幕上是什么内容？" : "找到这篇文章的实验部分",
+    );
+    assert.equal(reviews, 0, mode);
+    assert.equal(f.ctx.events.length, 0, mode);
+  }
+});
+
+test("the scoped clarification reaches the eye; independent arrival wins even over a malformed fast draft", async (t) => {
+  const ask = assistantCall(
+    { question: "哪个章节？", options: ["实验部分", "参考文献"] },
+    "section-choice",
+  );
+  ask.output[0].name = "ask_user";
+  const f = setup([ask, { output: [] }]);
+  t.after(() => f.pilot.close());
+  f.pilot.c.askUser = async () => "实验部分";
+  let checks = 0;
+  f.pilot.env.verifyViewport = async (input) => {
+    if (++checks === 1)
+      return { kind: "other", outcome: "uncertain", evidence: "目标待确认" };
+    assert.equal(input.choices.at(-1).answer, "实验部分");
+    return { kind: "seek", outcome: "reached", evidence: "正文实验部分" };
+  };
+  await f.pilot.ask("找到刚才说的章节");
+  assert.equal(checks, 2);
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.ctx.events.length, 0);
+  assert.match(f.messages.at(-1), /target is visible/);
+});
+
+test("a failed viewport lane does not invent a seek or certify a planner's done", async (t) => {
+  const f = setup([batch(1, 'done "完成了"')]);
+  t.after(() => f.pilot.close());
+  const reports = [];
+  f.pilot.env.diagnose = (event, value) => reports.push({ event, ...value });
+  f.pilot.env.verifyViewport = async () => {
+    throw Error("route unavailable");
+  };
+  await f.pilot.ask("滑到论文的实验部分");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.ctx.events.length, 0);
+  assert.match(f.messages.at(-1), /Could not verify/);
+  assert(reports.some((r) => r.reason === "viewport-unavailable"));
+});
+
+test("ample reservation preserves early input; unexpected provider overrun records the committed prefix without replay", async (t) => {
+  for (const overrun of [false, true]) {
+    const result = batch(1, "move 400,500\ninspect");
+    result.usage = { total_tokens: overrun ? 300000 : 100 };
+    const f = setup([result, batch(2, 'done "ok"')]);
+    t.after(() => f.pilot.close());
+    f.pilot.settings.tokens = 250000;
+    let earlyMoves = 0;
+    const trace = [],
+      reports = [];
+    f.pilot.env.trace = (row) => trace.push(row);
+    f.pilot.env.diagnose = (event, row) => reports.push({ event, ...row });
+    const send = f.pilot.wire.send;
+    f.pilot.wire.send = async (...args) => {
+      const r = await send(...args);
+      if (f.requests.length === 1) {
+        args[6].feed("id1", "move 400,500\n");
+        await args[6].queue;
+        earlyMoves = f.ctx.events.filter(([op]) => op === "move").length;
+        assert(earlyMoves > 0, "input starts before EOF with ample allowance");
+        assert.equal(args[6].receipt.completed, 1);
+      }
+      return r;
+    };
+    await f.pilot.ask("移动鼠标，然后查看页面");
+    assert.deepEqual(f.errors, []);
+    assert.equal(
+      f.ctx.events.filter(([op]) => op === "move").length,
+      earlyMoves,
+    );
+    if (overrun) {
+      assert.equal(f.requests.length, 1);
+      assert.match(f.messages.at(-1), /Actions completed/);
+      assert(
+        trace.some((row) => row.state === "interrupted" && row.completed === 1),
+      );
+      assert(!trace.some((row) => row.state === "rejected"));
+      assert(
+        reports.some(
+          (row) =>
+            row.reason === "task-token-budget" &&
+            row.completedCount === 1 &&
+            row.tokenReserve > 0,
+        ),
+      );
+    }
+  }
+});
+
+test("ink, location and assistant effects obey the same usage settlement barrier", async (t) => {
+  for (const tool of ["screen_ink", "visual_hint", "assistant"]) {
+    const result = assistantCall(
+      tool === "screen_ink"
+        ? { requests: [{ action: "art", kind: "tree" }] }
+        : tool === "visual_hint"
+          ? { target: "标题", source: "screen", shape: "circle" }
+          : { action: "reply_voice", enabled: false, target: "" },
+    );
+    result.output[0].name = tool;
+    result.usage = { total_tokens: 10 };
+    const f = setup([result]);
+    t.after(() => f.pilot.close());
+    f.pilot.settings.tokens = 10;
+    let effects = 0;
+    f.pilot.env.screenInk =
+      f.pilot.env.visualHint =
+      f.pilot.env.assistant =
+        () => {
+          effects++;
+        };
+    await f.pilot.ask("在屏幕上标记目标");
+    assert.equal(effects, 0, tool);
+    assert.equal(f.ctx.events.length, 0, tool);
+    assert.deepEqual(f.errors, ["Task token budget reached."], tool);
+  }
+});
+
+test(
+  "fresh arrival preempts an unfinished speculative plan, not only a newly started one",
+  { timeout: 3000 },
+  async (t) => {
+    const f = setup([]);
+    t.after(() => f.pilot.close());
+    const entered = Promise.withResolvers(),
+      late = Promise.withResolvers();
+    f.pilot.wire.send = () => {
+      entered.resolve();
+      return late.promise;
+    };
+    const preview = f.pilot.speculate("滑到论文的实验部分", {
+      start: 1,
+      end: 2,
+      partial: true,
+    });
+    await entered.promise;
+    f.pilot.env.verifyViewport = async () => ({
+      kind: "seek",
+      outcome: "reached",
+      evidence: "正文实验章节",
+    });
+    await f.pilot.ask("滑到论文的实验部分");
+    assert(preview.controller.signal.aborted);
+    assert.deepEqual(f.errors, []);
+    assert.match(f.messages.at(-1), /target is visible/);
+    late.resolve(batch(1, "scroll 350"));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(f.ctx.events.length, 0);
+  },
+);
+
+test("pure resume preserves the latest directive, not the literal word continue", async (t) => {
+  const f = setup([batch(1, 'done "到达"')]);
+  t.after(() => f.pilot.close());
+  f.pilot.goal = "打开当前论文";
+  f.pilot.pending = true;
+  f.pilot.seedGoal("desktop", f.pilot.goal, { status: "paused" });
+  f.pilot.harness.resumeGoal({ instruction: "滑到论文的实验部分" });
+  f.pilot.harness.pauseGoal();
+  f.pilot.env.verifyViewport = async ({ request }) => {
+    assert.equal(request, "滑到论文的实验部分");
+    return { kind: "seek", outcome: "reached", evidence: "正文实验章节" };
+  };
+  await f.pilot.ask("继续");
+  assert.deepEqual(f.errors, []);
+  assert.equal(
+    f.pilot.harness.goalCurrent().latestInstruction,
+    "滑到论文的实验部分",
+  );
+  assert.equal(
+    checkpointContext(f.requests[0][1]).latestInstruction,
+    "滑到论文的实验部分",
+  );
+  assert.match(f.messages.at(-1), /target is visible/);
 });

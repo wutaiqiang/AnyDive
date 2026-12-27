@@ -139,6 +139,7 @@ class PerceptionContext {
         revision: goal.revision,
         status: goal.status,
         objective: text(goal.objective, 600),
+        latestInstruction: text(goal.latestInstruction || goal.objective, 600),
         constraints: (goal.constraints || [])
           .slice(-3)
           .map((v) => text(v, 200)),

@@ -35,6 +35,7 @@ class CommandStream {
     const { pilot, signal } = this;
     if (
       signal.aborted ||
+      this.budgetPending ||
       this.blocked ||
       pilot.env.holdingForCommand?.() ||
       pilot.env.preview() ||

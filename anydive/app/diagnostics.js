@@ -286,6 +286,12 @@ const enums = {
     "OperationError",
   ],
   reason: [
+    "viewport-reached",
+    "viewport-not-reached",
+    "viewport-uncertain",
+    "viewport-unavailable",
+    "viewport-context-changed",
+    "viewport-not-applicable",
     "render-timeout",
     "renderer-not-visible",
     "reference-unavailable",
@@ -564,6 +570,7 @@ const enums = {
   ],
 };
 const events = new Set([
+  "viewport-feedback",
   "perception",
   "sensor-input",
   "voice-partial",
@@ -866,6 +873,7 @@ function fields(value = {}, event = "") {
     "httpStatus",
     "tokenSpent",
     "tokenLimit",
+    "tokenReserve",
     "plannerRounds",
     "volumeBefore",
     "volumeAfter",
@@ -882,6 +890,7 @@ function fields(value = {}, event = "") {
     "vadFrames",
     "quietMs",
     "completedCount",
+    "uncertainCount",
     "speedPercent",
     "translateMs",
     "firstTokenMs",

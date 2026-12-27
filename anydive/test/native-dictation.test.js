@@ -177,52 +177,64 @@ test("empty finalized segments have a separate receipt and never submit micropho
   assert.equal(f.finals.length, 1);
 });
 
-test("continuous playback cannot keep seven retracted Apple segments stuck in one utterance", async (t) => {
-  const f = fixture(t, 230);
-  const empty = [],
-    receipts = [];
-  f.adapter.cb.settleMs = () => 420;
-  f.adapter.cb.turnSettleMs = () => 850;
-  f.adapter.cb.mediaPlaying = () => true;
-  f.adapter.cb.empty = (metrics) => empty.push(metrics);
-  f.adapter.cb.segment = (receipt) => receipts.push(receipt);
-  for (let i = 0; i < 7; i++) {
-    await f.feed(8, 0.9); // media never supplies a quiet endpoint
-    const id = f.adapter.parts[0].id;
-    f.emit("partial", "暂停这个视频", id);
-    f.speech.onEvent({
-      type: "final",
-      id,
-      text: "",
-      details: [
-        {
-          domain: "kAFAssistantErrorDomain",
-          code: 1110,
-          message: "private audio",
-        },
-      ],
-    });
-    assert.equal(f.adapter.pending, false);
-    assert.equal(empty.length, i + 1);
-    assert.equal(empty.at(-1).segments, 1);
-  }
-  assert.equal(f.begins.filter((b) => b.first).length, 7);
-  assert.equal(f.finals.length, 0, "never execute retracted partials");
-  const { fields } = require("../app/diagnostics");
-  const safe = fields(fields(receipts[0], "voice-segment"), "voice-segment");
-  assert.equal(safe.reason, "no-transcript");
-  assert.equal(safe.previousChars, 6);
-  assert.equal(safe.hasCaption, false);
-  assert.deepEqual(safe.details, [
-    { domain: "kAFAssistantErrorDomain", code: 1110 },
-  ]);
-  assert.doesNotMatch(JSON.stringify(safe), /private audio|暂停/);
-  await f.feed(4, 0.9);
-  await f.feed(30, 0);
-  f.emit("final", "暂停这个视频");
-  await new Promise((resolve) => setTimeout(resolve, 260));
-  assert.equal(f.finals.length, 1, "next real utterance remains live");
-});
+test(
+  "continuous playback cannot keep seven retracted Apple segments stuck in one utterance",
+  { timeout: 3000 },
+  async (t) => {
+    const f = fixture(t, 230);
+    const empty = [],
+      receipts = [];
+    f.adapter.cb.settleMs = () => 420;
+    f.adapter.cb.turnSettleMs = () => 850;
+    f.adapter.cb.mediaPlaying = () => true;
+    f.adapter.cb.empty = (metrics) => empty.push(metrics);
+    f.adapter.cb.segment = (receipt) => receipts.push(receipt);
+    for (let i = 0; i < 7; i++) {
+      await f.feed(8, 0.9); // media never supplies a quiet endpoint
+      const id = f.adapter.parts[0].id;
+      f.emit("partial", "暂停这个视频", id);
+      f.speech.onEvent({
+        type: "final",
+        id,
+        text: "",
+        details: [
+          {
+            domain: "kAFAssistantErrorDomain",
+            code: 1110,
+            message: "private audio",
+          },
+        ],
+      });
+      assert.equal(f.adapter.pending, false);
+      assert.equal(empty.length, i + 1);
+      assert.equal(empty.at(-1).segments, 1);
+    }
+    assert.equal(f.begins.filter((b) => b.first).length, 7);
+    assert.equal(f.finals.length, 0, "never execute retracted partials");
+    const { fields } = require("../app/diagnostics");
+    const safe = fields(fields(receipts[0], "voice-segment"), "voice-segment");
+    assert.equal(safe.reason, "no-transcript");
+    assert.equal(safe.previousChars, 6);
+    assert.equal(safe.hasCaption, false);
+    assert.deepEqual(safe.details, [
+      { domain: "kAFAssistantErrorDomain", code: 1110 },
+    ]);
+    assert.doesNotMatch(JSON.stringify(safe), /private audio|暂停/);
+    const nextFinal = Promise.withResolvers();
+    const recordFinal = f.adapter.cb.final;
+    f.adapter.cb.final = (...args) => {
+      recordFinal(...args);
+      nextFinal.resolve();
+    };
+    await f.feed(4, 0.9);
+    await f.feed(30, 0);
+    f.emit("final", "暂停这个视频");
+    // Observe the lifecycle receipt, not a 30 ms margin over the merge timer.
+    // Under suite load an early timer tick can legitimately reschedule once.
+    await nextFinal.promise;
+    assert.equal(f.finals.length, 1, "next real utterance remains live");
+  },
+);
 
 test("an empty trailing segment does not erase prior final words or bypass their pause window", async (t) => {
   const f = fixture(t, 500);

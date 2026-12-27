@@ -180,3 +180,33 @@ test("only bounded, same-scope, non-uncertain dialogue is offered as observer hi
   );
   assert.equal(result.previousTurns[0].commands, undefined);
 });
+
+test("latest admitted continuation survives ASR expiry without replacing the broader goal or another scope", () => {
+  let now = 0;
+  const bus = new HarnessBus({ clock: () => now });
+  const ctx = new PerceptionContext({ harness: bus, clock: () => now });
+  const goal = bus.beginGoal("打开当前论文，不下载文件");
+  bus.beginGoal("与来宾聊天", { scope: "call:guest" });
+  bus.resumeGoal({ instruction: "滑到论文的实验部分" });
+  ctx.record({
+    admitted: true,
+    channel: "microphone",
+    phase: "final",
+    value: "滑到论文的实验部分",
+    sources: ["screen"],
+    scope: "desktop",
+  });
+  now = 21000;
+  bus.pauseGoal();
+  bus.resumeGoal();
+  const current = bus.goalCurrent();
+  const snapshot = ctx.snapshot("screen", {
+    scopes: ["desktop"],
+    goals: [current],
+  });
+  assert.equal(current.id, goal.id);
+  assert.equal(current.objective, "打开当前论文，不下载文件");
+  assert.equal(snapshot.inputs.length, 0);
+  assert.equal(snapshot.goals[0].latestInstruction, "滑到论文的实验部分");
+  assert.equal(bus.goalCurrent("call:guest").latestInstruction, "与来宾聊天");
+});

@@ -179,7 +179,9 @@ test("one failed dispatch counts once after settlement, not once per capture; st
   assert.equal(guard.observe(sample(10), { frameTime: 1999 }), "pending");
   now = 2480;
   assert.equal(guard.observe(sample(10), { frameTime: 1999 }), "unknown");
-  assert.equal(guard.misses, 2);
+  assert.equal(guard.misses, 1);
+  assert.equal(guard.uncertain, 1);
+  assert.equal(guard.violation().code, "scroll-no-progress");
   assert.equal(guard.observations, 0);
 });
 
@@ -254,7 +256,8 @@ test("independent scroll review is once per ambiguous dispatch and cannot repair
   assert.equal(proof.dy, 450);
   assert.equal(guard.reviewCandidate(), null);
   assert.equal(guard.reviewed(proof, "uncertain"), false);
-  assert.equal(guard.misses, 1);
+  assert.equal(guard.misses, 0);
+  assert.equal(guard.uncertain, 1);
   assert.equal(guard.reviewed(proof, "moved"), true);
   assert.equal(guard.misses, 0);
   guard.observe(sample(), {
@@ -282,5 +285,49 @@ test("empty clipped tiles are not zero-error motion evidence", () => {
   assert.notEqual(
     evidence(before, after, { x: 500, y: 800, dy: 300 }),
     "moved",
+  );
+});
+
+test("static-looking frames also get semantic review; uncertainty is bounded but not counted as confirmed failure", () => {
+  let now = 0;
+  const feedback = new ScrollFeedback({ clock: () => now, settleMs: 10 });
+  feedback.observe(sample(), { image: "before", frameTime: now });
+  feedback.sent({ dy: 350 }, { x: 500, y: 500 });
+  now = 20;
+  feedback.observe(sample(), { image: "after", frameTime: now });
+  assert.equal(feedback.result, "unchanged");
+  const attempt = feedback.reviewCandidate();
+  assert(attempt);
+  assert.equal(feedback.reviewed(attempt, "uncertain"), false);
+  assert.equal(feedback.result, "unknown");
+  assert.equal(feedback.misses, 0);
+  assert.equal(feedback.uncertain, 1);
+  feedback.sent({ dy: 350, keyboard: true }, { x: 500, y: 500 });
+  now = 40;
+  feedback.observe(sample(), { image: "after2", frameTime: now });
+  feedback.reviewed(feedback.reviewCandidate(), "uncertain");
+  assert.equal(feedback.misses, 0);
+  assert.equal(feedback.uncertain, 2);
+  assert.equal(feedback.violation({ dy: 350 }).code, "scroll-no-progress");
+});
+
+test("unknown wheel feedback also fences a keyboard fallback in a general seek task", () => {
+  const { TaskState } = require("../app/pilot/task-state");
+  let now = 0;
+  const state = new TaskState("滑到论文的实验部分", { clock: () => now });
+  state.observe({ sample: sample() });
+  state.scrollSent({ action: "scroll", dy: 350 }, { x: 500, y: 600 });
+  now = 480;
+  state.observe({ sample: new Uint8Array(5760) });
+  assert.equal(state.scrollFeedback.result, "unknown");
+  assert.equal(state.scrollFeedback.uncertain, 1);
+  assert.equal(state.scrollViolation({ action: "press", text: "down" }), null);
+  state.scrollSent({ action: "press", text: "down" }, { x: 500, y: 600 });
+  assert.equal(state.scrollFeedback.pending.dy, 50);
+  now = 1000;
+  state.observe({ sample: new Uint8Array(5760) });
+  assert.equal(
+    state.scrollViolation({ action: "press", text: "down" }).code,
+    "scroll-no-progress",
   );
 });

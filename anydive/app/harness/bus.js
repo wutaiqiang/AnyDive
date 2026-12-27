@@ -45,6 +45,7 @@ function goalSummary(goal) {
     revision: goal.revision,
     status: goal.status,
     objective: goal.objective,
+    latestInstruction: goal.latestInstruction || goal.objective,
     original: goal.original,
     source: goal.source,
     parent: goal.parent,
@@ -195,6 +196,7 @@ class HarnessBus {
       revision: 1,
       status: "active",
       objective: text,
+      latestInstruction: text,
       original: text,
       source,
       parent,
@@ -582,6 +584,7 @@ class HarnessBus {
       goal.updates.push({ revision: goal.revision + 1, text: update });
     goal.revision += 1;
     goal.objective = clean(objective || goal.objective, 12000);
+    if (update) goal.latestInstruction = update;
     goal.status = "active";
     goal.pausedAt = 0;
     goal.pendingQuestion = null;
@@ -649,6 +652,7 @@ class HarnessBus {
     return goalSummary(goal);
   }
   resumeGoal({
+    instruction,
     source = "user",
     intent = this.current,
     scope = DEFAULT_SCOPE,
@@ -663,6 +667,9 @@ class HarnessBus {
     goal.revision += 1;
     goal.updatedAt = this.clock();
     goal.lastIntentId = intent?.id ?? this.current?.id ?? null;
+    // A continuation keeps progress, not an obsolete instruction. This is
+    // durable task state; transient ASR context may expire independently.
+    if (clean(instruction)) goal.latestInstruction = clean(instruction, 4000);
     goal.controller.abort("resumed");
     goal.controller = new AbortController();
     if (intent?.scope === goal.scope) intent.goalId = goal.id;

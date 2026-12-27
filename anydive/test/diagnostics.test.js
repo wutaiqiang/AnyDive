@@ -1184,3 +1184,33 @@ test("main-process monotonic timestamps survive export and cannot be injected by
   assert.deepEqual(report.records[1].relatedInteractionIds, [9]);
   assert.doesNotMatch(JSON.stringify(report), /PRIVATE/);
 });
+
+test("viewport freshness outcomes and reservation receipts survive upload without raw visual evidence", (t) => {
+  const d = fixture(t);
+  d.record("viewport-feedback", {
+    state: "unverified",
+    stage: "action",
+    reason: "viewport-context-changed",
+    frame: 401,
+    durationMs: 31,
+    plannerPreempted: true,
+    evidence: "PRIVATE screen text",
+  });
+  d.record("task", {
+    state: "paused",
+    reason: "task-token-budget",
+    tokenSpent: 300000,
+    tokenLimit: 250000,
+    tokenReserve: 24000,
+    completedCount: 1,
+    plannerRounds: 2,
+  });
+  const rows = JSON.parse(gunzipSync(sanitizeBundle(d.bundle()))).records;
+  assert.equal(rows[0].event, "viewport-feedback");
+  assert.equal(rows[0].reason, "viewport-context-changed");
+  assert.equal(rows[0].state, "unverified");
+  assert.equal(rows[0].plannerPreempted, true);
+  assert.equal(rows[1].tokenReserve, 24000);
+  assert.equal(rows[1].completedCount, 1);
+  assert.doesNotMatch(JSON.stringify(rows), /PRIVATE/);
+});
