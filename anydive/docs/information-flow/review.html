@@ -7,6 +7,7 @@
     <title>AnyDive · 真实日志复盘</title>
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="./review.css" />
+    <script defer src="./review-streams.js"></script>
     <script defer src="./review.js"></script>
   </head>
   <body>
@@ -29,6 +30,23 @@
         <h2 id="case-title"></h2>
         <p id="case-summary"></p>
         <div id="findings"></div>
+        <h3>真实事件游标 · 多流状态</h3>
+        <p class="notice">
+          拖动查看当时各路的最后回执；这是历史记录，不是当前客户端监控。没有记录不等于功能没运行，时间重叠不等于结果被采用。
+        </p>
+        <div class="toolbar">
+          <button id="event-prev" type="button">上一事件</button>
+          <button id="event-next" type="button">下一事件</button>
+          <button id="event-last" type="button">查看最终状态</button>
+          <label
+            >时间轴
+            <input id="event-cursor" type="range" min="0" max="0" value="0"
+          /></label>
+        </div>
+        <p id="event-position" role="status"></p>
+        <div id="stream-states"></div>
+        <h3>哪些流真正生效</h3>
+        <div id="stream-effects"></div>
         <h3>模型请求轨道 <small>每条均独立 POST，可点开原文</small></h3>
         <div id="tracks"></div>
         <div class="toolbar">

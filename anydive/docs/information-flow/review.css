@@ -240,3 +240,38 @@ figcaption {
     grid-template-columns: 100px minmax(0, 1fr);
   }
 }
+#stream-states,
+#stream-effects {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
+  gap: 10px;
+  margin: 14px 0;
+}
+#stream-states section,
+#stream-effects section {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid #354c70;
+  border-radius: 10px;
+  background: #121f33;
+}
+#stream-states h4,
+#stream-effects h4 {
+  margin: 0 0 8px;
+}
+#stream-states p,
+#stream-effects p {
+  overflow-wrap: anywhere;
+}
+#stream-states small {
+  color: #a2b4ce;
+}
+#stream-states pre {
+  max-height: 230px;
+}
+#stream-effects button {
+  margin: 4px;
+}
+#event-cursor {
+  width: min(440px, 50vw);
+}

@@ -30,9 +30,98 @@
   }
   let data,
     active,
-    index = 0;
+    index = 0,
+    streamRows = [],
+    cursor = 0;
+  function renderStreams() {
+    const item = streamRows[cursor];
+    $("event-cursor").value = String(cursor);
+    $("event-prev").disabled = cursor <= 0;
+    $("event-next").disabled = cursor >= streamRows.length - 1;
+    $("event-position").textContent = item
+      ? `${cursor + 1}/${streamRows.length} · ${time(item.record.time)} · #${item.record.recordSequence ?? "?"} · ${item.record.event}`
+      : "该片段没有留存事件。";
+    $("stream-states").replaceChildren();
+    for (const state of AnyDiveReviewStreams.snapshot(streamRows, cursor)) {
+      const card = el("section", undefined, $("stream-states"));
+      card.dataset.lane = state.id;
+      el("h4", state.title, card);
+      const r = state.latest?.record;
+      if (!r) {
+        el("p", "截至游标无留存回执", card);
+        continue;
+      }
+      el(
+        "p",
+        `${r.event} · ${r.audioPhase || ""} · ${r.state || r.operation || r.effectState || "已记录"}`,
+        card,
+      );
+      el("small", `${time(r.time)} · #${r.recordSequence ?? "?"}`, card);
+      if (r.reason) el("p", `原因：${r.reason}`, card);
+      if (r.text || r.commands)
+        el("p", (r.text || r.commands).slice(0, 180), card);
+      if (r.score !== undefined)
+        el(
+          "p",
+          `声纹 ${r.score} / 门槛 ${r.admissionThreshold ?? "未记录"}`,
+          card,
+        );
+      if (state.pending.length)
+        el(
+          "p",
+          `截至游标 ${state.pending.length} 个 POST 未见结束（可能缺回执）`,
+          card,
+        );
+      const pairIndex = active.requests.findIndex(
+        (p) =>
+          p.request.traceId === r.traceId && p.request.session === r.session,
+      );
+      if (pairIndex >= 0) {
+        const b = el("button", `查看请求 #${r.traceId}`, card);
+        b.onclick = () => {
+          index = pairIndex;
+          renderRequest();
+        };
+      }
+      detail(card, "这条状态的原始证据", r);
+    }
+  }
+  function jumpEvidence(ref) {
+    const position = streamRows.findIndex(({ record: r }) =>
+      ref.recordSequence !== undefined
+        ? r.recordSequence === ref.recordSequence
+        : r.traceId === ref.traceId &&
+          r.event === "model-payload" &&
+          r.state === "request",
+    );
+    if (position >= 0) {
+      cursor = position;
+      renderStreams();
+    }
+    if (ref.traceId !== undefined) {
+      const next = active.requests.findIndex(
+        (p) => p.request.traceId === ref.traceId,
+      );
+      if (next >= 0) {
+        index = next;
+        renderRequest();
+      }
+    }
+  }
   function renderRequest() {
     const pair = active.requests[index];
+    if (!pair) {
+      $("request-title").textContent = "没有留存该话语触发的模型请求";
+      $("request-meta").textContent =
+        "此例查看下方准入 / ASR 回执；不补造模型输入输出。";
+      $("warnings").textContent = "已有后台观测不能冒充这句话到达了大脑。";
+      $("input").replaceChildren();
+      $("output").replaceChildren();
+      $("raw").textContent = "";
+      $("prev").disabled = $("next").disabled = $("requests").disabled = true;
+      return;
+    }
+    $("requests").disabled = false;
     const r = pair.request;
     const responses = pair.responses;
     const body = r.requestBody?.body || {};
@@ -59,6 +148,13 @@
       ),
     );
     detail($("input"), "路由与参数", params);
+    if (r.requestBody?.contextSummary)
+      detail(
+        $("input"),
+        "Harness 上下文摘要 / 观测来源（诊断旁证，不是补造的消息）",
+        r.requestBody.contextSummary,
+        true,
+      );
     const messages = body.messages || body.input || [];
     if (Array.isArray(messages))
       messages.forEach((message, i) => {
@@ -143,6 +239,30 @@
       .forEach((b, i) => b.setAttribute("aria-current", String(i === n)));
     $("case-title").textContent = active.title;
     $("case-summary").textContent = active.summary;
+    streamRows = AnyDiveReviewStreams.rows(active);
+    cursor = Math.max(0, streamRows.length - 1);
+    $("event-cursor").max = String(cursor);
+    renderStreams();
+    $("stream-effects").replaceChildren();
+    for (const note of active.streams || []) {
+      const card = el("section", undefined, $("stream-effects"));
+      el("h4", note.title, card);
+      el("p", note.conclusion, card);
+      for (const ref of note.evidence || []) {
+        const b = el(
+          "button",
+          ref.label || `#${ref.recordSequence ?? ref.traceId}`,
+          card,
+        );
+        b.onclick = () => jumpEvidence(ref);
+      }
+    }
+    if (!active.streams?.length)
+      el(
+        "p",
+        "本案例尚无逐路采用关系注解；上方仅显示真实事件状态。",
+        $("stream-effects"),
+      );
     $("findings").replaceChildren();
     for (const [key, title] of [
       ["facts", "已证实"],
@@ -235,6 +355,25 @@
     renderRequest();
   };
   $("event-filter").oninput = renderEvents;
+  $("event-cursor").oninput = () => {
+    cursor = Math.max(
+      0,
+      Math.min(streamRows.length - 1, Number($("event-cursor").value)),
+    );
+    renderStreams();
+  };
+  $("event-prev").onclick = () => {
+    cursor = Math.max(0, cursor - 1);
+    renderStreams();
+  };
+  $("event-next").onclick = () => {
+    cursor = Math.min(streamRows.length - 1, cursor + 1);
+    renderStreams();
+  };
+  $("event-last").onclick = () => {
+    cursor = Math.max(0, streamRows.length - 1);
+    renderStreams();
+  };
   fetch("./data.json", {
     cache: "no-store",
     credentials: "omit",

@@ -72,6 +72,17 @@ class ReviewTests(unittest.TestCase):
         Path(m["reports"][0]["path"]).write_text(json.dumps({"records": [self.rows[0]]}))
         self.assertEqual(builder.build(m)["cases"][0]["requests"][0]["responses"], [])
 
+    def test_event_only_case_never_invents_model_requests(self):
+        m = self.fixture()
+        m["cases"][0].update(traceIds=[], eventOnly=True,
+                             streams=[{"title": "gate", "conclusion": "synthetic annotation"}])
+        c = builder.build(m)["cases"][0]
+        self.assertEqual(c["requests"], [])
+        self.assertEqual(len(c["events"]), 1)
+        self.assertEqual(c["streams"][0]["title"], "gate")
+        m["cases"][0]["eventOnly"] = False
+        with self.assertRaises(ValueError): builder.build(m)
+
     def test_missing_or_conflicting_request_fails(self):
         m = self.fixture()
         m["cases"][0]["traceIds"] = [2]
@@ -119,7 +130,7 @@ class ReviewTests(unittest.TestCase):
                 self.assertEqual(get("/r/wrong/data.json")[0], 404)
                 self.assertEqual(get("/r/" + srv.review_token + "/")[0], 404)
                 self.assertEqual(get(short_url + "%2e%2e/data.json")[0], 404)
-                for name in ["", "review.js", "review.css", "data.json"]:
+                for name in ["", "review.js", "review-streams.js", "review.css", "data.json"]:
                     status, headers, body = get(url + name)
                     self.assertEqual(status, 200)
                     self.assertEqual(headers["Cache-Control"], "no-store")

@@ -25,6 +25,7 @@ REVIEW_FILES = {
     "": ("review.html", "text/html; charset=utf-8"),
     "review.css": ("review.css", "text/css; charset=utf-8"),
     "review.js": ("review.js", "text/javascript; charset=utf-8"),
+    "review-streams.js": ("review-streams.js", "text/javascript; charset=utf-8"),
 }
 
 

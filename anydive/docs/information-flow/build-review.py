@@ -61,6 +61,7 @@ def build(manifest):
     for spec in manifest["cases"]:
         case = {k: spec[k] for k in ["id", "title", "summary", "facts", "hypotheses", "gaps"]}
         case["focusTrace"] = spec.get("focusTrace")
+        case["streams"] = spec.get("streams", [])
         case["requests"] = []
         for trace in spec["traceIds"]:
             p = pairs.get((spec["session"], trace), {})
@@ -69,8 +70,11 @@ def build(manifest):
             case["requests"].append({"request": p["requests"][0],
                                      "responses": sorted(p["responses"], key=lambda r: r["time"]),
                                      "sources": p["sources"]})
-        if not case["requests"]:
-            raise ValueError("Every case must have retained requests")
+        # A rejected microphone turn may never reach the model. Keep it as an
+        # explicitly event-only case rather than inventing a POST for it.
+        if not case["requests"] and not spec.get("eventOnly"):
+            raise ValueError("A request-free case must explicitly declare eventOnly")
+        case["eventOnly"] = spec.get("eventOnly", False)
         case["requests"].sort(key=lambda p: (p["request"]["time"], p["request"].get("recordSequence", 0)))
         case["events"] = [e for e in records.values()
                           if e["record"].get("event") != "model-payload"
@@ -78,6 +82,8 @@ def build(manifest):
                           and (e["record"].get("interactionId") in spec.get("interactionIds", [])
                                or e["record"].get("recordSequence") in spec.get("recordSequences", []))]
         case["events"].sort(key=lambda e: (e["record"]["time"], e["record"].get("recordSequence", 0)))
+        if not case["requests"] and not case["events"]:
+            raise ValueError("An event-only case must retain actual records")
         case["frames"] = [e for e in frames.values()
                           if e["frame"].get("session") == spec["session"]
                           and e["frame"].get("frame") in spec.get("frameIds", [])]

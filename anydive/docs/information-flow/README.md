@@ -53,6 +53,13 @@ node scripts/verify-information-flow.js
 ## 私有真实日志复盘（与合成 Case 分开）
 
 `review.html / review.js / review.css` 是通用只读查看器，**不含真实测试数据**。
+`review-streams.js` 从留存事件生成历史游标，区分麦克风、系统音、桌面眼、相机眼、
+定位/复核、前台规划、动作、合成/播放与总线。游标只读取截至该时刻的回执；
+没有记录显示未知，不能据此宣称停止运行。独立请求的开始/结束保留 session + traceId，
+时间重叠不是因果关系。manifest 可另外提供 `streams` 人工分析及明确 traceId /
+recordSequence 证据按钮；分析与原始 POST 副本分开展示。
+声纹拒绝、空 ASR 等未到达大脑的案例可显式设 `eventOnly: true`，必须有真实事件，
+不为了展示页面而补造模型输入。上下文摘要和图片/文本截断标记原样保留。
 默认不启用，公共解释页没有私有数据入口。可选挂载须同时提供仓库外、权限
 `0600` 的 JSON 数据和高熵访问密钥文件：
 
