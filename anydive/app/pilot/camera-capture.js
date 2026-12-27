@@ -2,14 +2,20 @@
 // JPEG data URLs here; only the newest frame stays in memory so it is never
 // written to disk. Internal debug builds may save a bounded thumbnail through
 // the diagnostics allowlist so a failed call turn can be replayed.
+const { cameraOrientation } = require("../camera-orientation");
 const MAX_DATA_URL = 8 * 1024 * 1024;
 const FRESH_MS = 5000;
 const jpeg = (buffer) => "data:image/jpeg;base64," + buffer.toString("base64");
 
 class CameraCapture {
-  constructor({ nativeImage, now = () => performance.now() } = {}) {
+  constructor({
+    nativeImage,
+    now = () => performance.now(),
+    mirrored = () => false,
+  } = {}) {
     this.nativeImage = nativeImage;
     this.now = now;
+    this.mirrored = mirrored;
     this.index = 1;
     this.sequence = 0;
     this.generation = 0;
@@ -22,6 +28,18 @@ class CameraCapture {
       bounds: { x: 0, y: 0, width: 1280, height: 720 },
       scaleFactor: 1,
     };
+  }
+  orientation() {
+    return cameraOrientation(this.mirrored());
+  }
+  refreshOrientation() {
+    // A preview toggle changes interpretation, not pixels or capture freshness.
+    if (this.latest)
+      this.latest.meta = {
+        ...this.latest.meta,
+        cameraOrientation: this.orientation(),
+      };
+    return this.latest;
   }
   displays() {
     return [this.display];
@@ -81,6 +99,7 @@ class CameraCapture {
       width,
       height,
       image,
+      meta: { source: "camera", cameraOrientation: this.orientation() },
     };
     this.display.bounds = { x: 0, y: 0, width, height };
     const waiters = [...this.waiters];
@@ -154,6 +173,7 @@ class CameraCapture {
         capturedAt: latest.at,
         encode: 0,
         source: "camera",
+        cameraOrientation: this.orientation(),
       };
     }
     const source = latest.image;
@@ -178,6 +198,7 @@ class CameraCapture {
       capturedAt: latest.at,
       encode: elapsed,
       source: "camera",
+      cameraOrientation: this.orientation(),
     };
   }
   async frame(region, signal) {
@@ -224,6 +245,7 @@ class CameraCapture {
         cursor: null,
         source: "camera",
         camera: true,
+        cameraOrientation: full.cameraOrientation,
         ...(region?.w && { crop: [region.x, region.y, region.w, region.h] }),
       },
       metrics: {

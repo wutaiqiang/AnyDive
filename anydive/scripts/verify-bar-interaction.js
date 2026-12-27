@@ -219,6 +219,38 @@ async function verify() {
   console.log(
     "camera orientation: preview and marker transform together without restarting stream",
   );
+  const rawPixels = await run(`await (async () => {
+    const paint=canvas.getContext('2d');
+    paint.fillStyle='rgb(230,20,20)'; paint.fillRect(0,0,160,180);
+    paint.fillStyle='rgb(20,20,230)'; paint.fillRect(160,0,160,180);
+    camera.getVideoTracks()[0].requestFrame?.();
+    await new Promise(r=>setTimeout(r,250));
+    const sample=async () => {
+      const url=await cameraSampler.encode();
+      const im=new Image(); await new Promise((resolve,reject)=>{ im.onload=resolve; im.onerror=reject; im.src=url; });
+      const c=document.createElement('canvas'); c.width=im.width; c.height=im.height;
+      const ctx=c.getContext('2d'); ctx.drawImage(im,0,0);
+      return [Array.from(ctx.getImageData(Math.floor(im.width/4),Math.floor(im.height/2),1,1).data), Array.from(ctx.getImageData(Math.floor(im.width*3/4),Math.floor(im.height/2),1,1).data)];
+    };
+    cameraMirrored=false; showCall(); const normal=await sample();
+    cameraMirrored=true; showCall(); const mirrored=await sample();
+    cameraMirrored=false; showCall();
+    return {normal,mirrored};
+  })()`);
+  for (const pair of [rawPixels.normal, rawPixels.mirrored]) {
+    assert(
+      pair[0][0] > pair[0][2] + 100,
+      "raw model image keeps red on the left",
+    );
+    assert(
+      pair[1][2] > pair[1][0] + 100,
+      "raw model image keeps blue on the right",
+    );
+  }
+  assert.deepEqual(rawPixels.normal, rawPixels.mirrored);
+  console.log(
+    "asymmetric live camera pixels are identical for the model with preview mirror on/off: passed",
+  );
   async function verifyNativeSpeech() {
     await viewport(478, 670);
     await run(`
@@ -918,6 +950,35 @@ async function verify() {
       `requests.some(r=>r[0]==='locationHintReceipt'&&r[1]?.state==='rendered'&&r[1]?.markerId===1)`,
     ),
     true,
+  );
+  const geometry = await run(`(() => {
+    const svg=$('callLocationImage'), mark=svg.querySelector('ellipse');
+    const center=() => {
+      const p=svg.createSVGPoint(); p.x=Number(mark.getAttribute('cx')); p.y=Number(mark.getAttribute('cy'));
+      const shown=p.matrixTransform(svg.getScreenCTM()), bounds=svg.getBoundingClientRect();
+      return {x:shown.x,y:shown.y,center:(bounds.left+bounds.right)/2};
+    };
+    const attributes=[mark.getAttribute('cx'),mark.getAttribute('cy')];
+    cameraMirrored=false; showCall(); const normal=center();
+    cameraMirrored=true; showCall(); const mirrored=center();
+    return {normal,mirrored,attributes,after:[mark.getAttribute('cx'),mark.getAttribute('cy')]};
+  })()`);
+  assert.deepEqual(
+    geometry.after,
+    geometry.attributes,
+    "stored marker coordinates never flip",
+  );
+  assert(
+    Math.abs(
+      geometry.normal.x -
+        geometry.normal.center +
+        (geometry.mirrored.x - geometry.mirrored.center),
+    ) < 1,
+    "displayed camera marker flips exactly once",
+  );
+  assert(
+    Math.abs(geometry.normal.y - geometry.mirrored.y) < 1,
+    "camera marker vertical direction is unchanged",
   );
   await run(
     `handlers.ui('locationHint', {revision:2, markerId:2, image:canvas.toDataURL('image/png'), width:320, height:180, box:[100,200,300,400], shape:'box'}); void 0;`,

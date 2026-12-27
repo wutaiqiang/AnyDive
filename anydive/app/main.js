@@ -1392,8 +1392,10 @@ function acceptLocationHintReceipt(event, value) {
     surface: "call",
     markerId: job.markerId,
   });
-  if (value.state === "rendered") job.receipt?.(true);
-  else if (
+  if (value.state === "rendered") {
+    job.presented = true;
+    job.receipt?.(true);
+  } else if (
     [
       "tracking-lost",
       "low-texture",
@@ -1509,6 +1511,7 @@ async function locateHint(
       }
     }
     source ||= callMode && cameraOn && !callAssist ? "camera" : "screen";
+    job.source = source;
     const route = captionRoute();
     if (!route) throw Error("Choose a vision model before locating an object.");
     job.work = harness.beginWork({
@@ -1544,7 +1547,7 @@ async function locateHint(
           return capture.frame(null, current);
         },
       );
-    let image, bounds, frameTime;
+    let image, bounds, frameTime, frameMeta;
     if (source === "camera") {
       if (!callMode || !cameraOn)
         throw Error("Turn on the camera before locating a video object.");
@@ -1554,6 +1557,7 @@ async function locateHint(
       image = frame.images[0];
       bounds = { ...camera.display.bounds };
       frameTime = frame.meta.frameTime;
+      frameMeta = frame.meta;
     } else {
       if (mac && permissionState().screen !== "ready")
         throw Error("Allow screen recording for AnyDive in System Settings.");
@@ -1594,6 +1598,8 @@ async function locateHint(
           });
         },
         latestRequest,
+        source,
+        cameraOrientation: frameMeta?.cameraOrientation,
         context: markerMemory.context(),
         ...(source === "screen" && { refine: true, nativeImage }),
         // This fast marker path bypasses the planner checkpoint. Supply the
@@ -1731,6 +1737,7 @@ async function locateHint(
         image = fresh.images[0];
         bounds = { ...camera.display.bounds };
         frameTime = fresh.meta.frameTime;
+        frameMeta = fresh.meta;
         if (!image)
           return result(
             false,
@@ -3078,7 +3085,10 @@ const sharedCapture = () =>
     beforeSnapshot: prepareScreenSnapshot,
   }));
 const cameraCapture = () =>
-  (cameraCaptureInstance ??= new CameraCapture({ nativeImage }));
+  (cameraCaptureInstance ??= new CameraCapture({
+    nativeImage,
+    mirrored: () => config.cameraMirror === true,
+  }));
 const visualLanes = new VisualLanes({
   sources: {
     screen: () => (scoped() ? new WindowCapture(scope) : sharedCapture()),
@@ -3135,6 +3145,7 @@ const perception =
         visualRoute(),
         observationImage.resolution(config.observationResolution),
         source === "screen" ? desktopCaptureKey() : harness.work.sources.call,
+        ...(source === "camera" ? [config.cameraMirror === true] : []),
       ]),
     context: (source) => {
       const pilot = live?.pilot;
@@ -5346,9 +5357,20 @@ async function setCall(next = {}) {
   if (Object.hasOwn(next, "mirror")) {
     if (typeof next.mirror !== "boolean")
       throw Error("Invalid camera mirror preference.");
+    const changed = (config.cameraMirror === true) !== next.mirror;
     const updated = { ...config, cameraMirror: next.mirror };
     accounts.write(configPath, updated);
     config = updated;
+    if (changed) {
+      // Retire read-only evidence with the old left/right interpretation,
+      // without restarting the camera, microphone, TTS or the active Goal.
+      const frame = cameraCaptureInstance?.refreshOrientation();
+      perception.reset("camera");
+      if (frame) perception.offer("camera", frame);
+      sceneWatch.pause();
+      if (locationHint?.source === "camera" && !locationHint.presented)
+        clearLocationHint();
+    }
   }
   const change = ++callChangeSequence;
   const wantsActive = typeof next.active === "boolean" ? next.active : callMode;

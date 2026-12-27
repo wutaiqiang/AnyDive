@@ -1216,6 +1216,9 @@ class Pilot {
             c.preferences) +
           "\n" +
           phoneticInstructions +
+          (this.env.call?.() && this.env.camera?.()
+            ? "\n" + require("../camera-orientation").instructions
+            : "") +
           (allowInk
             ? "\n" + require("../screen-ink-tool").plannerInstructions
             : "") +

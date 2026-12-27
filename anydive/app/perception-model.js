@@ -69,7 +69,14 @@ async function observe(route, frame, context, signal) {
     // Do not require response_format: some otherwise compatible VLM routes
     // reject it. Validate the bounded JSON locally instead.
     messages: [
-      { role: "system", content: instructions },
+      {
+        role: "system",
+        content:
+          instructions +
+          (context.source === "camera"
+            ? "\n" + require("./camera-orientation").instructions
+            : ""),
+      },
       {
         role: "user",
         content: [

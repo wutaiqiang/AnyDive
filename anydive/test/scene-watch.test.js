@@ -599,3 +599,49 @@ test("camera detections and spoken results retain their observation goal trace a
     ),
   );
 });
+
+test("continuous camera model receives the same viewpoint contract; queued frames freeze metadata", async (t) => {
+  const {
+    cameraOrientation,
+    instructions,
+  } = require("../app/camera-orientation");
+  const bodies = [];
+  t.mock.method(global, "fetch", async (_, options) => {
+    bodies.push(JSON.parse(options.body));
+    return Response.json({
+      choices: [
+        {
+          message: {
+            content: JSON.stringify({ phase: "waiting", key: "", message: "" }),
+          },
+        },
+      ],
+    });
+  });
+  const watch = new SceneWatch({ clock: () => 100, intervalMs: 0 });
+  t.after(() => watch.stop());
+  watch.start("持续观察画面左边的笔", {});
+  const frame = {
+    url: "data:image/jpeg;base64,YQ==",
+    sequence: 1,
+    at: 100,
+    meta: { cameraOrientation: cameraOrientation(true) },
+  };
+  const route = {
+    host: "ollama",
+    base: "http://localhost:11434/v1",
+    model: "fixture",
+  };
+  await watch.offer(frame, route);
+  assert(bodies[0].messages[0].content.includes(instructions));
+  assert.equal(
+    JSON.parse(bodies[0].messages[1].content[0].text).cameraOrientation
+      .previewMirrored,
+    true,
+  );
+  assert.equal(bodies[0].tools, undefined);
+  watch.job = new AbortController();
+  watch.queue({ ...frame, sequence: 2 }, route, watch.goal);
+  frame.meta.cameraOrientation.previewMirrored = false;
+  assert.equal(watch.queued.frame.meta.cameraOrientation.previewMirrored, true);
+});

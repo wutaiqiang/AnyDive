@@ -383,6 +383,10 @@ test("perception uses one short role request with contextual evidence, never pla
       at: 100,
       sequence: 2,
       wallTime: 1000,
+      meta: {
+        cameraOrientation:
+          require("../app/camera-orientation").cameraOrientation(true),
+      },
     },
     {
       source: "camera",
@@ -398,10 +402,14 @@ test("perception uses one short role request with contextual evidence, never pla
   assert.equal(body.tools, undefined);
   assert.equal(body.response_format, undefined);
   assert.equal(body.max_tokens, 1024);
-  assert.equal(body.messages[0].content, instructions);
+  assert.equal(
+    body.messages[0].content,
+    instructions + "\n" + require("../app/camera-orientation").instructions,
+  );
   assert.ok(instructions.length < 1400);
   const input = JSON.parse(body.messages[1].content[0].text);
   assert.equal(input.source, "camera");
+  assert.equal(input.frame.meta.cameraOrientation.previewMirrored, true);
   assert.equal(input.inputs[0].phase, "partial");
   assert.equal(body.messages[1].content.length, 2);
 });

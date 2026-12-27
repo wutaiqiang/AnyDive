@@ -39,7 +39,13 @@ function setupCall({ camera = true, output } = {}) {
       frames++;
       return camera
         ? {
-            meta: { source: "camera", camera: true, frameTime: 100 },
+            meta: {
+              source: "camera",
+              camera: true,
+              frameTime: 100,
+              cameraOrientation:
+                require("../app/camera-orientation").cameraOrientation(true),
+            },
             images: ["data:image/jpeg;base64,cat"],
             metrics: { source: "camera" },
           }
@@ -99,7 +105,9 @@ test("call mode answers from the camera frame without desktop tools", async () =
     base.instructions,
     cameraAnswerOnly +
       "\n\n" +
-      require("../app/asr-phonetics").phoneticInstructions,
+      require("../app/asr-phonetics").phoneticInstructions +
+      "\n" +
+      require("../app/camera-orientation").instructions,
   );
   assert.deepEqual(f.replies, [
     { text: "这是一只橘猫。", details: { kind: "answer", question: true } },
@@ -114,6 +122,7 @@ test("call mode answers from the camera frame without desktop tools", async () =
   assert.equal(description.call, true);
   assert.equal(description.camera, true);
   assert.equal(description.source, "camera");
+  assert.equal(description.cameraOrientation.previewMirrored, true);
   const images = checkpoint[1].content.filter(
     (part) => part.type === "input_image",
   );

@@ -1,7 +1,11 @@
 const { hash } = require("./perception-context");
 const sources = ["screen", "camera"];
 const frameHash = (url, meta = {}) =>
-  hash(url + JSON.stringify(meta.cursor || null));
+  hash(
+    url +
+      JSON.stringify(meta.cursor || null) +
+      (meta.cameraOrientation ? JSON.stringify(meta.cameraOrientation) : ""),
+  );
 
 // Bind background understanding to the images ACTUALLY attached to this
 // checkpoint. This is deterministic selection, not semantic retrieval. Skip
@@ -42,6 +46,10 @@ function attachedFrames(message) {
       const at = laneMeta.capturedAt ?? laneMeta.frameTime;
       attached.set(source, {
         source,
+        ...(source === "camera" &&
+          laneMeta.cameraOrientation && {
+            cameraOrientation: laneMeta.cameraOrientation,
+          }),
         imageIndex: index,
         frameHash: frameHash(url, laneMeta),
         ...(Number.isFinite(at) && at >= 0 && { capturedAt: at }),
@@ -74,6 +82,10 @@ function bindObservations(message, selected, observations = []) {
       row.capturedAt <= image.capturedAt
     );
     const contextMatched = row?.contextMatched === true;
+    const orientationMatched =
+      source !== "camera" ||
+      JSON.stringify(image?.cameraOrientation || null) ===
+        JSON.stringify(row?.cameraOrientation || null);
     if (image && row)
       bound.push({
         ...row,
@@ -84,6 +96,13 @@ function bindObservations(message, selected, observations = []) {
           facts: [],
           uncertainty:
             "This observation is not bound to the attached image. Only its earlier scene description is retained; inspect the attached image for the current request.",
+        }),
+        ...(!orientationMatched && {
+          summary: "",
+          sceneFacts: [],
+          facts: [],
+          uncertainty:
+            "Camera viewpoint changed or is unknown. Re-read the attached frame with its current cameraOrientation; earlier directional descriptions are withheld.",
         }),
       });
     visualEvidence.push({

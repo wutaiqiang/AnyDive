@@ -222,3 +222,39 @@ test("superseded malformed result cannot launch a format-repair request", async 
   );
   assert.equal(calls, 1);
 });
+
+test("camera localization interprets user viewpoint but returns untouched raw-frame boxes; desktop stays unmirrored", async () => {
+  const {
+    cameraOrientation,
+    instructions,
+  } = require("../app/camera-orientation");
+  for (const source of ["camera", "screen"]) {
+    let body;
+    const image = "data:image/jpeg;base64,YQ==";
+    const result = await locateObject(route, image, "左边的笔", {
+      source,
+      cameraOrientation: cameraOrientation(true),
+      latestRequest: "圈出画面左边的笔",
+      request: async (_, options) => {
+        body = JSON.parse(options.body);
+        return response({ box: [700, 100, 100, 200] });
+      },
+    });
+    assert.deepEqual(
+      result.box,
+      [700, 100, 100, 200],
+      "no coordinate flip in model/locator layer",
+    );
+    assert.equal(body.messages[1].content[1].image_url.url, image);
+    const sent = JSON.parse(body.messages[1].content[0].text);
+    assert.equal(sent.source, source);
+    assert.equal(
+      body.messages[0].content.includes(instructions),
+      source === "camera",
+    );
+    assert.equal(
+      sent.cameraOrientation?.previewMirrored,
+      source === "camera" ? true : undefined,
+    );
+  }
+});

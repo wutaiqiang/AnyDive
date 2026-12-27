@@ -195,3 +195,39 @@ test("actual request diagnostics preserve fractional timestamps and match IDs, n
   ]);
   assert.deepEqual(clean[0].visualEvidence, [{ source: "screen" }]);
 });
+
+test("camera viewpoint changes invalidate directional observations even when pixels are identical, without changing desktop hashes", () => {
+  const { cameraOrientation } = require("../app/camera-orientation");
+  const view = (mirror) => ({
+    images: ["same-pixels"],
+    meta: {
+      source: "camera",
+      lane: "camera",
+      frameTime: 100,
+      cameraOrientation: cameraOrientation(mirror),
+    },
+  });
+  const old = view(false),
+    current = view(true);
+  const observation = {
+    ...row(old, "camera"),
+    cameraOrientation: old.meta.cameraOrientation,
+    sceneFacts: ["pen on the left"],
+    summary: "pen on the left",
+  };
+  const bound = bindObservations(message(current), ["camera"], [observation]);
+  assert.equal(bound.visualEvidence[0].background, "reference");
+  assert.deepEqual(bound.observations[0].sceneFacts, []);
+  assert.equal(bound.observations[0].summary, "");
+  assert.deepEqual(bound.observations[0].facts, []);
+  assert.match(bound.observations[0].uncertainty, /viewpoint changed/);
+  assert.equal(
+    bindObservations(message(old), ["camera"], [observation]).visualEvidence[0]
+      .background,
+    "matched",
+  );
+  assert.equal(
+    frameHash("screen", {}),
+    frameHash("screen", { frameTime: 900, displayId: 2 }),
+  );
+});

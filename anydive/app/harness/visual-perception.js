@@ -269,6 +269,10 @@ class VisualPerception {
         sourceKey: frame.sourceKey,
         frame: frame.sequence,
         frameHash: frame.hash,
+        ...(lane.source === "camera" &&
+          frame.meta.cameraOrientation && {
+            cameraOrientation: structuredClone(frame.meta.cameraOrientation),
+          }),
         contextKey: context.key,
         contextMatched,
         capturedAt: frame.at,
