@@ -446,6 +446,12 @@
     cursor = Math.max(0, streamRows.length - 1);
     $("event-cursor").max = String(cursor);
     renderStreams();
+    $("lane-notes").replaceChildren();
+    for (const note of AnyDiveReviewStreams.evidenceNotes(active)) {
+      const card = el("section", undefined, $("lane-notes"));
+      el("h4", note.title, card);
+      el("p", note.text, card);
+    }
     $("stream-effects").replaceChildren();
     for (const note of active.streams || []) {
       const card = el("section", undefined, $("stream-effects"));

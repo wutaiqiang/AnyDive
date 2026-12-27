@@ -6,27 +6,37 @@
   const lanes = [
     ["ear", "耳 · 麦克风 / 声纹"],
     ["system", "耳 · 系统声音"],
-    ["screen", "眼 · 桌面常驻观测"],
+    ["screen", "眼 · 桌面观测 / 网页预读"],
     ["camera", "眼 · 摄像头观测"],
     ["verify", "眼 · 定位 / 动作复核"],
-    ["brain", "脑 · 前台规划"],
+    ["brain", "脑 · 规划 / 记忆整理"],
     ["hand", "手 · 动作 / 效果回执"],
     ["mouth", "嘴 · 合成 / 播放"],
     ["bus", "总线 · Goal / 准入 / 调度"],
-    ["unknown", "其他 · 未分类辅路"],
+    ["unknown", "未归类记录 · 证据不足"],
   ];
   function lane(record, request = record) {
     const e = record.event || "";
+    const system =
+      record.channel === "system" ||
+      [record.interactionSource, record.source].some((source) =>
+        ["system", "system-audio"].includes(source),
+      );
     if (e === "local-speech")
       return record.localSpeechMode === "tts"
         ? "mouth"
         : record.localSpeechMode === "asr"
-          ? "ear"
+          ? system
+            ? "system"
+            : "ear"
           : "unknown";
     if (["narration", "voice-playback"].includes(e)) return "mouth";
     if (e === "system-audio") return "system";
+    if (e === "caption" && system) return "system";
     if (e === "duck") return "bus";
-    if (e.startsWith("voice-")) return "ear";
+    if (e === "voiceprint") return "ear";
+    if (e.startsWith("voice-")) return system ? "system" : "ear";
+    if (e === "web") return "screen";
     if (e === "sensor-input")
       return record.channel === "system" ? "system" : "ear";
     if (["viewport-feedback", "navigation-feedback"].includes(e))
@@ -42,9 +52,10 @@
         : "screen";
     if (["model-payload", "model-request"].includes(e)) {
       const source = request.interactionSource;
+      if (["system", "system-audio"].includes(source)) return "system";
+      if (["task", "summary"].includes(request.requestProfile)) return "brain";
       if (source === "screen") return "screen";
       if (source === "camera") return "camera";
-      if (request.requestProfile === "task") return "brain";
       const prompt = JSON.stringify(
         request.requestBody?.body?.messages?.[0]?.content || "",
       );
@@ -70,6 +81,74 @@
     )
       return "bus";
     return "unknown";
+  }
+  function evidenceNotes(caseData) {
+    const items = rows(caseData);
+    const audio = items.filter((item) => item.record.event === "system-audio");
+    const started = audio.filter(
+      ({ record: r }) => r.stage === "recognizer" && r.state === "started",
+    ).length;
+    const empty = audio.filter(
+      ({ record: r }) => r.state === "skipped" && r.reason === "no-transcript",
+    );
+    const completed = audio.filter(
+      ({ record: r }) => r.state === "completed" && r.captionChars > 0,
+    ).length;
+    const durations = empty
+      .map(({ record: r }) => r.durationMs)
+      .filter(Number.isFinite)
+      .sort((a, b) => a - b);
+    const notes = [
+      {
+        title: "系统声音不是第二个主人麦克风",
+        text: audio.length
+          ? `本案例留存 ${started} 次系统音分段开始、${empty.length} 个空段、${completed} 个非空完成回执${durations.length ? `；空段耗时中位数 ${durations[Math.floor(durations.length / 2)]} ms` : ""}。分段开始不等于引擎重启，非空结果不等于识别准确。系统声音用于媒体回声比对；只有显式开启字幕翻译时才进入对应翻译链路，不授权电脑操作。`
+          : "本片段没有留存 system-audio 事件，不能据此判断系统音通路已关闭。被动系统音识别不一定产生模型 POST，也不会因此获得主人指令权限。",
+      },
+    ];
+    const observers = (caseData.requests || []).filter(
+      (pair) =>
+        /Observe the single labeled visual source/.test(
+          JSON.stringify(
+            pair.request.requestBody?.body?.messages?.[0]?.content || "",
+          ),
+        ) && pair.request.interactionSource === "screen",
+    );
+    const groups = new Map();
+    for (const { request } of observers) {
+      const content = request.requestBody?.body?.messages?.[1]?.content;
+      for (const part of Array.isArray(content) ? content : []) {
+        if (part.type !== "text") continue;
+        try {
+          const context = JSON.parse(part.text);
+          if (typeof context.key !== "string") continue;
+          const key = JSON.stringify([request.session, context.key]);
+          groups.set(key, (groups.get(key) || 0) + 1);
+        } catch {}
+      }
+    }
+    notes.push({
+      title: "桌面眼：哪些才算重复",
+      text: observers.length
+        ? `本案例收录 ${observers.length} 次桌面后台观察 POST；同一上下文最多出现 ${Math.max(0, ...groups.values())} 次。相同上下文可能对应不同画面，不能直接算成重复请求。应分别检查图像变化、Goal / 指令变化、证据过期与前台是否采用；网页预读与后台 VLM 观察也不是同一个任务。`
+        : "本片段没有收录可确认的桌面后台观察 POST；仅有采样/工作事件不等于发生了模型请求。",
+    });
+    const unknown = [
+      ...new Set(
+        items
+          .filter((item) => item.lane === "unknown")
+          .map((item) => item.record.event),
+      ),
+    ];
+    notes.push({
+      title: "未归类记录不是一条实际执行管线",
+      text:
+        "声纹归入麦克风，网页预读归入桌面眼，summary 请求归入记忆整理。" +
+        (unknown.length
+          ? `本案例仍未归类的事件：${unknown.join("、")}。保留未知，不猜测其职责。`
+          : "本案例没有剩余未归类事件。"),
+    });
+    return notes;
   }
   function rows(caseData) {
     const items = [],
@@ -249,6 +328,7 @@
     lane,
     rows,
     snapshot,
+    evidenceNotes,
     requestIntervals,
     concurrencyPeak,
     replayDelay,

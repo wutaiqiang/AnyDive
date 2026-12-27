@@ -9,6 +9,7 @@ const {
   replayDelay,
   visibleResponses,
   motion,
+  evidenceNotes,
 } = require("../docs/information-flow/review-streams");
 
 test("replay uses recorded order, bounded idle compression and no future response bodies", () => {
@@ -131,6 +132,126 @@ test("no-model cases preserve rejection evidence and an empty brain lane", () =>
     "voiceprint",
   );
   assert.equal(states.find((s) => s.id === "brain").latest, undefined);
+});
+
+test("voiceprint, webpage prewarm and memory requests have explicit owners", () => {
+  assert.equal(lane(row("voiceprint", 0, { state: "valid" })), "ear");
+  assert.equal(lane(row("web", 0, { state: "ready" })), "screen");
+  assert.equal(
+    lane(row("model-request", 0, { requestProfile: "summary" })),
+    "brain",
+  );
+  assert.equal(
+    lane(
+      row("model-payload", 0, {
+        requestProfile: "task",
+        interactionSource: "camera",
+      }),
+    ),
+    "brain",
+  );
+  assert.equal(lane(row("never-recorded-role", 0)), "unknown");
+});
+
+test("system speech, translation and ASR events do not masquerade as microphone commands", () => {
+  for (const record of [
+    row("caption", 0, { source: "system-audio" }),
+    row("voice-segment", 0, { interactionSource: "system" }),
+    row("local-speech", 0, {
+      localSpeechMode: "asr",
+      interactionSource: "system",
+    }),
+    row("model-request", 0, {
+      requestProfile: "fast",
+      interactionSource: "system",
+    }),
+  ])
+    assert.equal(lane(record), "system");
+  assert.equal(
+    lane(
+      row("local-speech", 0, {
+        localSpeechMode: "tts",
+        interactionSource: "system",
+      }),
+    ),
+    "mouth",
+  );
+});
+
+test("audio audit distinguishes segment starts, capture starts and empty final receipts", () => {
+  const note = evidenceNotes({
+    events: [
+      {
+        record: row("system-audio", 0, {
+          stage: "system-audio",
+          state: "started",
+        }),
+      },
+      {
+        record: row("system-audio", 1, {
+          stage: "recognizer",
+          state: "started",
+        }),
+      },
+      {
+        record: row("system-audio", 2, {
+          state: "waiting",
+          reason: "no-transcript",
+        }),
+      },
+      {
+        record: row("system-audio", 3, {
+          state: "skipped",
+          reason: "no-transcript",
+          durationMs: 90,
+        }),
+      },
+      {
+        record: row("system-audio", 4, { state: "completed", captionChars: 8 }),
+      },
+    ],
+  })[0];
+  assert.match(note.text, /1 次系统音分段开始、1 个空段、1 个非空完成回执/);
+  assert.match(note.text, /中位数 90 ms/);
+  assert.match(note.text, /不等于引擎重启/);
+  assert.match(evidenceNotes({ events: [] })[0].text, /不能据此判断.*已关闭/);
+});
+
+test("same observation context is reported as repetition candidate, not identical screenshots", () => {
+  const requests = [1, 2].map((id) => ({
+    request: row("model-payload", id, {
+      traceId: id,
+      state: "request",
+      interactionSource: "screen",
+      requestBody: {
+        body: {
+          messages: [
+            {
+              role: "system",
+              content: "Observe the single labeled visual source.",
+            },
+            {
+              role: "user",
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    key: "same-context",
+                    frame: { sequence: id },
+                  }),
+                },
+              ],
+            },
+          ],
+        },
+      },
+    }),
+    responses: [],
+  }));
+  const note = evidenceNotes({ requests })[1];
+  assert.match(note.text, /2 次桌面后台观察 POST/);
+  assert.match(note.text, /同一上下文最多出现 2 次/);
+  assert.match(note.text, /不能直接算成重复请求/);
 });
 
 const pair = (traceId, start, end, fields = {}, state = "completed") => ({

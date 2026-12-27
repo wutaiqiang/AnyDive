@@ -241,6 +241,7 @@ figcaption {
   }
 }
 #stream-states,
+#lane-notes,
 #stream-effects {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
@@ -248,6 +249,7 @@ figcaption {
   margin: 14px 0;
 }
 #stream-states section,
+#lane-notes section,
 #stream-effects section {
   min-width: 0;
   padding: 12px;
@@ -256,10 +258,12 @@ figcaption {
   background: #121f33;
 }
 #stream-states h4,
+#lane-notes h4,
 #stream-effects h4 {
   margin: 0 0 8px;
 }
 #stream-states p,
+#lane-notes p,
 #stream-effects p {
   overflow-wrap: anywhere;
 }
