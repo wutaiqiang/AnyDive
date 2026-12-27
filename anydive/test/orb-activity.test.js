@@ -24,6 +24,7 @@ function fixture() {
       ({ immersiveOrb: orb, orbCommand: command, orbPrompt: field })[id],
     immersive: true,
     orbVoicePending: false,
+    orbVoiceMeter: { setActive() {} },
     document: { activeElement: null },
     anydive: { send: (...args) => sent.push(args) },
     busy: false,
@@ -130,22 +131,31 @@ test("voice switching has a distinct accessible pending state, not a fake model 
   assert.match(orb.title, /Live voice is on/u);
 });
 
-test("voice and work rims are independent, click-through and respect reduced motion", () => {
+test("measured voice keys and the work rim are independent and click-through", () => {
   const css = fs.readFileSync(require.resolve("../app/style.css"), "utf8");
-  const voice =
-    /html\.immersive #immersiveOrb\[data-voice="true"\]::before \{([^}]+)\}/u.exec(
-      css,
-    )[1];
+  const voice = /#orbVoiceMeter \{([^}]+)\}/u.exec(css)[1];
   const work =
     /html\.immersive #immersiveOrb\[data-working="true"\]::after \{([^}]+)\}/u.exec(
       css,
     )[1];
   assert.match(voice, /pointer-events: none/u);
   assert.match(work, /pointer-events: none/u);
-  assert.match(voice, /animation: orbListening/u);
+  assert.doesNotMatch(css, /orbListening/u, "no fake breathing timer");
+  assert.match(css, /#orbVoiceMeter line \{[^}]*stroke-linecap: round/u);
   assert.match(work, /animation: orbWorking/u);
   assert.match(
     css,
-    /@media \(prefers-reduced-motion: reduce\) \{\s*html\.immersive #immersiveOrb\[data-voice="true"\]::before,\s*html\.immersive #immersiveOrb\[data-working="true"\]::after \{\s*animation: none/u,
+    /@media \(prefers-reduced-motion: reduce\) \{\s*html\.immersive #immersiveOrb\[data-working="true"\]::after \{\s*animation: none/u,
   );
+});
+test("only a visible listening orb samples the audio decoration", () => {
+  const f = fixture();
+  const active = [];
+  f.ctx.orbVoiceMeter.setActive = (value) => active.push(value);
+  f.render({ immersive: true, voice: true });
+  f.render({ immersive: false });
+  f.render({ immersive: true, voice: false });
+  f.ctx.document.hidden = true;
+  f.render({ voice: true });
+  assert.deepEqual(active, [true, false, false, false]);
 });

@@ -1104,6 +1104,11 @@ for (const [id, axes] of [
   });
 let orbVoicePending = false,
   orbActivation;
+const orbVoiceMeter = OrbVoiceMeter.create($("orbVoiceMeter"));
+document.addEventListener("visibilitychange", () =>
+  orbVoiceMeter.setActive(immersive && voice && !document.hidden),
+);
+window.addEventListener("pagehide", () => orbVoiceMeter.disconnect());
 function setImmersive(value, notify = true) {
   immersive = value === true && $("settings").hidden;
   if (!immersive) orbActivation?.cancel();
@@ -1122,6 +1127,7 @@ function showOrbActivity() {
   orb.dataset.working = String(working);
   orb.dataset.voice = String(voice === true);
   orb.dataset.voicePending = String(orbVoicePending);
+  orbVoiceMeter.setActive(immersive && voice === true && !document.hidden);
   orb.setAttribute("aria-busy", String(working));
   orb.setAttribute("aria-pressed", String(voice === true));
   orb.setAttribute("aria-disabled", String(orbVoicePending));
@@ -1405,6 +1411,7 @@ function caption(data) {
   panel.scrollTop = panel.scrollHeight;
 }
 function reset() {
+  orbVoiceMeter.disconnect();
   voicePlayback.close();
   narrating = false;
   $("speechError").hidden = true;
@@ -1423,6 +1430,7 @@ function reset() {
 }
 let voiceCaptureGeneration = 0;
 function stopVoiceCapture() {
+  orbVoiceMeter.disconnect();
   voiceCaptureGeneration++;
   const microphone = stream;
   stream = null;
@@ -1464,10 +1472,9 @@ async function startVoice(automatic) {
   processor.port.onmessage = (e) => {
     if (voice && current()) anydive.send("audio", e.data);
   };
-  context
-    .createMediaStreamSource(stream)
-    .connect(processor)
-    .connect(context.destination);
+  const source = context.createMediaStreamSource(stream);
+  source.connect(processor).connect(context.destination);
+  orbVoiceMeter.attach(context, source);
   await context.resume();
   if (current() && session.capture) await capture();
 }
@@ -1797,6 +1804,7 @@ anydive.on("ui", async (name, data) => {
   }
 });
 window.addEventListener("beforeunload", () => {
+  orbVoiceMeter.destroy();
   clearInterval(cameraTimer);
   cameraStream?.getTracks().forEach((track) => track.stop());
 });

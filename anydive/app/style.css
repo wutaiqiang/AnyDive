@@ -2165,32 +2165,24 @@ html.immersive main > :not(#immersiveOrb):not(#orbCommand) {
   font-size: 13px;
   outline-offset: -2px;
 }
-/* Voice has a breathing inner rim. Task work keeps its independent rotating
-   outer rim, so listening alone never looks like model work. */
-html.immersive #immersiveOrb[data-voice="true"]::before {
-  content: "";
+/* Only measured microphone bands move. Silence leaves short piano-key ticks;
+   the independent task rim below is still the only continuously rotating UI. */
+#orbVoiceMeter {
+  display: none;
   position: absolute;
-  inset: 1px;
-  border-radius: 50%;
-  padding: 2px;
-  background: conic-gradient(#4b9cff, #b777f5, #ef79ab, #5ed9c6, #4b9cff);
-  mask:
-    linear-gradient(#fff 0 0) content-box,
-    linear-gradient(#fff 0 0);
-  mask-composite: exclude;
+  inset: -8px;
+  width: calc(100% + 16px);
+  height: calc(100% + 16px);
+  overflow: visible;
   pointer-events: none;
-  animation: orbListening 2.4s ease-in-out infinite;
+  filter: drop-shadow(0 0 1.5px #7ca8ff80);
 }
-@keyframes orbListening {
-  0%,
-  100% {
-    opacity: 0.7;
-    filter: drop-shadow(0 0 2px #8f91f5);
-  }
-  50% {
-    opacity: 1;
-    filter: drop-shadow(0 0 4px #8f91f5);
-  }
+html.immersive #immersiveOrb[data-voice="true"] #orbVoiceMeter {
+  display: block;
+}
+#orbVoiceMeter line {
+  stroke-width: 1.9;
+  stroke-linecap: round;
 }
 #immersiveOrb[data-voice-pending="true"] {
   cursor: progress;
@@ -2227,7 +2219,6 @@ html.immersive #immersiveOrb[data-working="true"]::after {
   outline-offset: 2px;
 }
 @media (prefers-reduced-motion: reduce) {
-  html.immersive #immersiveOrb[data-voice="true"]::before,
   html.immersive #immersiveOrb[data-working="true"]::after {
     animation: none;
   }

@@ -20,6 +20,7 @@ const child = spawn(
     "--no-sandbox",
     "--disable-gpu",
     "--disable-background-networking",
+    "--autoplay-policy=no-user-gesture-required",
     "--no-first-run",
     "--remote-debugging-pipe",
     "--user-data-dir=" + directory,
@@ -197,6 +198,109 @@ async function verify() {
   await checkCall(
     "full renderer: one text composer, one toolbar, preserved camera",
   );
+  if (process.env.ANYDIVE_ORB_ONLY === "1") {
+    await run(
+      `callOn=false; voice=true; setImmersive(true,false); refresh(); void 0;`,
+    );
+    // Real Web Audio, but no microphone, speakers or permissions: a synthetic
+    // oscillator feeds the same optional analyzer tap used by the renderer.
+    await viewport(208, 124);
+    await run(`
+    voice=true; busy=false; refresh();
+    const toneContext=new AudioContext({sampleRate:24000});
+    const tone=toneContext.createOscillator(); tone.frequency.value=550;
+    const gain=toneContext.createGain(); gain.gain.value=0;
+    tone.connect(gain); orbVoiceMeter.attach(toneContext,gain); tone.start();
+    await toneContext.resume();
+    const keyLengths=()=>[...$('orbVoiceMeter').children].map(k=>Number(k.getAttribute('y1'))-Number(k.getAttribute('y2')));
+    const logoBox=()=>{const b=$('immersiveOrb').querySelector('img').getBoundingClientRect();return [b.x,b.y,b.width,b.height];};
+    const quietBox=logoBox();
+    await new Promise(r=>setTimeout(r,150)); void 0;
+  `);
+    assert.equal(await run(`$('orbVoiceMeter').children.length`), 32);
+    assert.equal(
+      await run(`getComputedStyle($('orbVoiceMeter')).pointerEvents`),
+      "none",
+    );
+    assert(await run(`keyLengths().every(n=>Math.abs(n-1.4)<0.01)`));
+    await run(
+      `gain.gain.value=0.1; await new Promise(r=>setTimeout(r,350)); void 0;`,
+    );
+    assert(
+      await run(`Math.max(...keyLengths())>3`),
+      "actual input energy extends the keys",
+    );
+    assert(
+      await run(`keyLengths().some(n=>n<2)`),
+      "frequency bands do not all pulse identically",
+    );
+    assert.equal(
+      await run(`$('immersiveOrb').dataset.working`),
+      "false",
+      "sound is not model work",
+    );
+    assert(
+      await run(`JSON.stringify(logoBox())===JSON.stringify(quietBox)`),
+      "only keys move, never the logo or hit target",
+    );
+    for (const scheme of ["light", "dark"]) {
+      await cdp("Emulation.setEmulatedMedia", {
+        features: [{ name: "prefers-color-scheme", value: scheme }],
+      });
+      if (process.env.ANYDIVE_INK_PREVIEW_DIR) {
+        fs.mkdirSync(process.env.ANYDIVE_INK_PREVIEW_DIR, { recursive: true });
+        const shot = await cdp("Page.captureScreenshot", { format: "png" });
+        fs.writeFileSync(
+          path.join(
+            process.env.ANYDIVE_INK_PREVIEW_DIR,
+            `orb-voice-${scheme}.png`,
+          ),
+          Buffer.from(shot.data, "base64"),
+        );
+      }
+    }
+    await run(`await handlers.ui('busy',true); await frame(); void 0;`);
+    assert.equal(
+      await run(`getComputedStyle($('immersiveOrb'),'::after').animationName`),
+      "orbWorking",
+    );
+    assert(
+      await run(`Math.max(...keyLengths())>3`),
+      "microphone and model-work indicators can coexist",
+    );
+    await cdp("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+    });
+    await run(`await frame(); void 0;`);
+    assert(await run(`keyLengths().every(n=>Math.abs(n-1.4)<0.01)`));
+    await cdp("Emulation.setEmulatedMedia", { features: [] });
+    await run(
+      `gain.gain.value=0; await new Promise(r=>setTimeout(r,1100)); void 0;`,
+    );
+    assert(
+      await run(`keyLengths().every(n=>Math.abs(n-1.4)<0.01)`),
+      "silence retracts, not an endless dance",
+    );
+    await run(`voice=false; refresh(); await frame(); void 0;`);
+    assert.equal(
+      await run(`getComputedStyle($('orbVoiceMeter')).display`),
+      "none",
+    );
+    assert.equal(
+      await run(`getComputedStyle($('immersiveOrb'),'::after').animationName`),
+      "orbWorking",
+    );
+    await run(
+      `orbVoiceMeter.disconnect(); tone.stop(); await toneContext.close(); busy=false; voice=true; refresh(); void 0;`,
+    );
+    await viewport(64, 64);
+    console.log(
+      "orb piano keys follow real audio, retract at silence, keep the logo stable and preserve the independent work spinner: passed",
+    );
+
+    assert.deepEqual(await run("errors"), []);
+    return;
+  }
   await run(
     `requests.length=0; handlers.ui('cameraPip',{open:true,epoch:7,passThrough:false}); await new Promise(r=>setTimeout(r,350)); void 0;`,
   );
