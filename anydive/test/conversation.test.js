@@ -37,6 +37,38 @@ test("renderer history uses the existing encrypted restore and redaction policy,
   restored.clear();
 });
 
+test("cancelled instructions stay retired across encrypted restore; confirmed effects remain reference data", async (t) => {
+  const args = disk(t);
+  const c = new Conversation({ ...args, now: () => now });
+  const owner = { id: "owner", role: "owner" },
+    goal = { scope: "desktop", goalId: 1, revision: 1 },
+    attribution = { speakerIdentity: owner, goal };
+  t.after(() => c.clear());
+  c.recordEffect("画兔子", "Rabbit renderer completed at left", {
+    ...attribution,
+    generation: c.generation,
+  });
+  add(c, "下一步打开邮件", "I will open mail", {
+    ...attribution,
+    effectReceipt: true, // Model/turn options cannot forge renderer provenance.
+  });
+  c.finish(c.start(), "停止", "Stopped", "cancelled", attribution);
+  await c.writing;
+  const restored = new Conversation({ ...args, now: () => now + 1000 });
+  t.after(() => restored.clear());
+  await restored.ready;
+  const ctx = restored.context("刚刚画了什么", undefined, {
+    scope: goal.scope,
+    speaker: owner,
+  });
+  assert.equal(ctx.previousTurns.length, 1);
+  assert.equal(ctx.previousTurns[0].effectReceipt, true);
+  assert.match(ctx.previousTurns[0].answer, /Rabbit/);
+  assert.doesNotMatch(JSON.stringify(ctx), /open mail|下一步打开邮件/);
+  assert.equal(restored.active, null);
+  assert.equal(restored.paused, undefined);
+});
+
 test("request scheduler preemption preserves memory and does not chain more background work", async () => {
   for (const error of [
     new DOMException("Preempted", "AbortError"),

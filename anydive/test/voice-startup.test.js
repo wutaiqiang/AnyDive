@@ -79,3 +79,84 @@ test("renderer voice entrance is single-flight; cancelled older startup cannot c
   pending[1].resolve();
   await newer;
 });
+
+test("a fallback snapshot never changes voice/text presentation preference; actual hiding is a short lease", () => {
+  const { Visibility } = require("../app/visibility");
+  const code = source.slice(
+    source.indexOf("    const park = visibility.park.bind"),
+    source.indexOf(
+      '    bar.on("blur",',
+      source.indexOf("    const park = visibility.park.bind"),
+    ),
+  );
+  for (const voice of [true, false]) {
+    for (const immersive of [true, false]) {
+      let visible = true,
+        hides = 0,
+        shows = 0,
+        auto = 0;
+      const win = {
+        isDestroyed: () => false,
+        isVisible: () => visible,
+        isFocused: () => false,
+        hide: () => {
+          visible = false;
+          hides++;
+        },
+        showInactive: () => {
+          visible = true;
+          shows++;
+        },
+      };
+      const changes = [],
+        visibility = new Visibility(
+          win,
+          () => false,
+          (...args) => changes.push(args),
+        );
+      const presentation = {
+        immersive,
+        pinned: false,
+        finishInput() {},
+        autoImmerse() {
+          auto++;
+          this.immersive = true;
+          return true;
+        },
+      };
+      vm.runInNewContext(code, {
+        visibility,
+        presentation,
+        mac: true,
+        voice,
+        callMode: false,
+        showingSettings: false,
+        questions: {},
+        bar: win,
+        barFocused: () => false,
+      });
+      const first = visibility.holdSnapshot(),
+        second = visibility.holdSnapshot();
+      assert.equal(visible, false);
+      assert.equal(auto, 0);
+      assert.equal(presentation.immersive, immersive);
+      assert.equal(first(), false);
+      visibility.restore();
+      assert.equal(visible, false);
+      assert.equal(second(), true);
+      visibility.restore();
+      assert.equal(visible, true);
+      assert.equal(hides, 1);
+      assert.equal(shows, 1);
+      assert.equal(changes[0][1].reason, "snapshot");
+    }
+  }
+});
+
+test("a presentation callback that only collapses cannot masquerade as a hidden screenshot lease", () => {
+  const { Visibility } = require("../app/visibility");
+  const v = new Visibility({});
+  v.park = () => true;
+  assert.equal(v.holdSnapshot(), null);
+  assert.equal(v.snapshotHold, undefined);
+});

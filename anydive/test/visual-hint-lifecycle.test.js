@@ -4,6 +4,7 @@ const vm = require("node:vm");
 const fs = require("node:fs");
 const { setImmediate: tick } = require("node:timers/promises");
 const { HarnessBus } = require("../app/harness/bus");
+const { Conversation } = require("../app/pilot/conversation");
 const source = fs.readFileSync(require.resolve("../app/main"), "utf8");
 const start = source.indexOf("let locationHint = null;");
 const end = source.indexOf('ipcMain.on("inkRendered"', start);
@@ -17,6 +18,7 @@ function fixture(detect = async () => ({ box: [200, 100, 300, 250] })) {
     requests = [];
   const scope = "call:1:owner";
   const admitted = harness.intent("把我的头发圈一下", { scope });
+  const conversation = new Conversation();
   let frames = 0;
   const ctx = {
     harness,
@@ -31,12 +33,15 @@ function fixture(detect = async () => ({ box: [200, 100, 300, 250] })) {
     ipcMain: { on() {} },
     bar: null,
     ownerControls: () => true,
+    apiKey: () => "fixture",
+    conversationFor: () => conversation,
+    speakerDirectory: { owner: () => ({ id: "owner", role: "owner" }) },
     visualRoute: () => "route-a",
     captionRoute: () => ({ model: "fixture" }),
     tr: (s) => s,
     diagnose() {},
     status: assert.fail,
-    mark() {},
+    mark: () => true,
     ui: (kind, value) => packets.push({ kind, value }),
     cameraPip: {
       owns: () => true,
@@ -62,6 +67,9 @@ function fixture(detect = async () => ({ box: [200, 100, 300, 250] })) {
     clearTimeout: (timer) => timers.delete(timer),
     require: (name) => {
       if (name === "./visual-hint") return require("../app/visual-hint");
+      if (name === "./visual-reference")
+        return require("../app/visual-reference");
+      if (name === "./visual-lanes") return require("../app/visual-lanes");
       if (name === "./locate-object")
         return {
           locateObject: (...args) => {
@@ -77,6 +85,7 @@ function fixture(detect = async () => ({ box: [200, 100, 300, 250] })) {
   vm.runInNewContext(source.slice(start, end), ctx);
   return {
     ctx,
+    conversation,
     harness,
     scope,
     packets,
@@ -93,6 +102,51 @@ function fixture(detect = async () => ({ box: [200, 100, 300, 250] })) {
     clear: () => ctx.clearLocationHint(),
   };
 }
+
+test("first marker waits for restored reference memory, but cancellation never waits for decryption", async (t) => {
+  for (const cancel of [false, true]) {
+    const f = fixture();
+    t.after(f.clear);
+    t.after(() => f.conversation.clear());
+    const ready = Promise.withResolvers();
+    f.conversation.ready = ready.promise;
+    const controller = new AbortController();
+    const task = f.ctx.locateHint(f.request, {
+      ...f.options(f.token),
+      signal: controller.signal,
+    });
+    await tick();
+    assert.equal(f.requests.length, 0);
+    if (cancel) {
+      let settled = false;
+      void task.then(() => {
+        settled = true;
+      });
+      controller.abort();
+      await tick();
+      assert.equal(settled, true, "cancel must not wait for memory restore");
+      assert.equal(await task, undefined);
+    }
+    f.conversation.finish(
+      f.conversation.start(),
+      "我的头发是什么颜色",
+      "头发是黑色",
+      "answered",
+      {
+        speakerIdentity: { id: "owner", role: "owner" },
+        goal: { scope: f.scope, goalId: 1, revision: 1 },
+      },
+    );
+    ready.resolve();
+    if (!cancel) {
+      assert.equal((await task).shown, true);
+      assert.match(JSON.stringify(f.requests[0][3].context), /头发是黑色/);
+    } else {
+      await tick();
+      assert.equal(f.requests.length, 0);
+    }
+  }
+});
 
 test("real Harness binds camera marker to one frame/source and expires after 2.5 seconds", async (t) => {
   const f = fixture();

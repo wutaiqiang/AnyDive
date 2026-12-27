@@ -34,6 +34,7 @@ class ScreenInkWindow {
       now,
     });
     this.waiters = new Map();
+    this.queue = [];
     this.report = (result, token, detail) => {
       if (detail === undefined) report(result, token);
       else report(result, token, detail);
@@ -141,7 +142,7 @@ class ScreenInkWindow {
       /* Cold fallback on demand. */
     }
   }
-  applyAndWait(request, token, signal) {
+  applyAndWait(request, token, signal, valid) {
     signal?.throwIfAborted();
     return new Promise((resolve, reject) => {
       const abort = () => {
@@ -154,7 +155,7 @@ class ScreenInkWindow {
       });
       signal?.addEventListener("abort", abort, { once: true });
       try {
-        this.apply(request, token);
+        this.apply(request, token, { signal, valid });
       } catch (error) {
         this.waiters.delete(token);
         signal?.removeEventListener("abort", abort);
@@ -162,7 +163,13 @@ class ScreenInkWindow {
       }
     });
   }
-  apply(request, token) {
+  apply(
+    request,
+    token,
+    { signal, valid = () => true, fromQueue = false } = {},
+  ) {
+    signal?.throwIfAborted();
+    if (!valid()) throw new DOMException("Drawing superseded", "AbortError");
     if (
       !["draw", "art", "batch", "paths", "clear", "undo", "stop"].includes(
         request?.action,
@@ -192,6 +199,14 @@ class ScreenInkWindow {
       display.scaleFactor,
     ]);
     const bounds = { ...display.bounds };
+    // Committed animations survive additive turns. Only explicit edits or a
+    // source/display change supersede them; a queued request owns no pixels.
+    const deferred =
+      !!this.pendingGroup &&
+      !request.replace &&
+      ["draw", "art", "batch", "paths"].includes(request.action) &&
+      key === this.displayKey &&
+      token?.scope === this.token?.scope;
     const replacement = request.replace;
     if (
       replacement &&
@@ -208,9 +223,9 @@ class ScreenInkWindow {
       );
     let base = this.displayKey === key ? this.strokes : [];
     const interrupted = !!this.pendingGroup;
-    // A new request supersedes the unfinished drawing as ONE transaction.
-    // Previously finished drawings remain. Never fast-forward old strokes.
-    if (this.pendingGroup)
+    // Only explicit cancellation/replacement or a changed display/scope can
+    // supersede an unfinished transaction. Never fast-forward its old strokes.
+    if (this.pendingGroup && !deferred)
       base = base.filter((s) => s.group !== this.pendingGroup);
     if (replacement) base = base.filter((s) => s.pieceId !== replacement.id);
     let additions = [],
@@ -327,6 +342,28 @@ class ScreenInkWindow {
       })
     )
       throw Error("Screen annotation limit reached. Clear some marks first.");
+    if (deferred) {
+      this.pruneQueue();
+      if (this.queue.length >= 4)
+        throw Error(
+          "Screen drawing queue is full. Wait or stop drawing first.",
+        );
+      const row = {
+        request: structuredClone(request),
+        token,
+        signal,
+        valid,
+        key,
+      };
+      row.abort = () => this.dropQueued(row);
+      this.queue.push(row);
+      signal?.addEventListener("abort", row.abort, { once: true });
+      this.event("queued", request.action);
+      return;
+    }
+    // Validation precedes cancellation: a malformed replacement must not
+    // erase accepted drawings or their admitted queue.
+    if (!fromQueue) this.cancelQueue();
     if (this.displayKey !== key && this.window && !this.window.isDestroyed())
       this.window.hide();
     if (this.displayKey !== key) this.recentPieces.clear();
@@ -582,6 +619,7 @@ class ScreenInkWindow {
       entry.timer.unref?.();
     }
     this.relatedGroups = [];
+    this.drainQueue();
     this.flushExpiries();
     return true;
   }
@@ -610,6 +648,42 @@ class ScreenInkWindow {
         clearTimeout(e.fadeTimer);
         this.expiries.delete(group);
       }
+  }
+  dropQueued(row) {
+    const index = this.queue.indexOf(row);
+    if (index < 0) return;
+    this.queue.splice(index, 1);
+    row.signal?.removeEventListener("abort", row.abort);
+    this.report("failed", row.token);
+  }
+  cancelQueue() {
+    for (const row of [...this.queue]) this.dropQueued(row);
+  }
+  pruneQueue() {
+    for (const row of [...this.queue])
+      if (row.signal?.aborted || !row.valid()) this.dropQueued(row);
+  }
+  drainQueue() {
+    this.pruneQueue();
+    while (!this.pendingGroup && this.queue.length) {
+      const row = this.queue.shift();
+      row.signal?.removeEventListener("abort", row.abort);
+      const display = this.display();
+      const key = JSON.stringify([
+        display.id,
+        display.bounds,
+        display.scaleFactor,
+      ]);
+      if (key !== row.key || row.signal?.aborted || !row.valid()) {
+        this.report("failed", row.token);
+        continue;
+      }
+      try {
+        this.apply(row.request, row.token, { ...row, fromQueue: true });
+      } catch {
+        this.report("failed", row.token);
+      }
+    }
   }
   removeGroups(groups, options) {
     if (!groups.size) return;
@@ -663,6 +737,7 @@ class ScreenInkWindow {
     }
   }
   cancelPending() {
+    this.cancelQueue();
     if (!this.pendingGroup) return false;
     this.report("failed", this.token);
     this.strokes = this.strokes.filter((s) => s.group !== this.pendingGroup);
@@ -682,6 +757,7 @@ class ScreenInkWindow {
     return true;
   }
   clear() {
+    this.cancelQueue();
     if (this.pendingGroup) this.report("failed", this.token);
     clearTimeout(this.timer);
     this.revision++;

@@ -1025,9 +1025,10 @@ function applyScreenInk(
     );
     const controller = inkController();
     const captured = captureInkMemory(token);
+    const valid = () => currentInkToken(token);
     const receipt = wait
-      ? controller.applyAndWait(prepared, captured, signal)
-      : (controller.apply(prepared, captured), null);
+      ? controller.applyAndWait(prepared, captured, signal, valid)
+      : (controller.apply(prepared, captured, { signal, valid }), null);
     // Legacy decoration and stroke history have separate ownership. Never
     // clear the stroke layer as a side effect of clearing the old card.
     if (festive?.surface === "screen") clearFestive({ immediate: true });
@@ -1065,6 +1066,11 @@ async function commitModelScreenInk(
   prepared,
 ) {
   signal?.throwIfAborted();
+  if (!currentInkToken(token))
+    throw new DOMException("Drawing superseded", "AbortError");
+  const memory = conversationFor(apiKey());
+  if (memory.ready)
+    await require("./visual-lanes").abortable(memory.ready, signal);
   if (!currentInkToken(token))
     throw new DOMException("Drawing superseded", "AbortError");
   const admission = await require("./screen-ink-admission").review(
@@ -1178,6 +1184,12 @@ async function runInkSkill(
   status("正在构思屏幕绘画…");
   inkController().prepare();
   try {
+    const memory = conversationFor(apiKey());
+    if (memory.ready)
+      await require("./visual-lanes").abortable(
+        memory.ready,
+        job.controller.signal,
+      );
     const exchanges = [];
     for (let i = 0; i < 3; i++) {
       if (!current()) return;
@@ -1430,6 +1442,16 @@ async function locateHint(
     throw new DOMException("Visual marker superseded.", "AbortError");
   clearLocationHint();
   const intent = harness.intentCurrent(token.scope);
+  const markerMemory = require("./visual-reference").captureVisualReference(
+    conversationFor(apiKey()),
+    {
+      request: latestRequest || intent?.text || request.target,
+      scope: token.scope,
+      speaker: speakerDirectory.owner(),
+      goal: harness.goalToken(token.scope),
+      key: apiKey(),
+    },
+  );
   const result = (shown, source, message) => {
     const value = { shown, source, message: tr(message) };
     if (!silent) status(value.message);
@@ -1503,6 +1525,9 @@ async function locateHint(
       ),
     });
     const signal = job.work.signal;
+    if (markerMemory.ready)
+      await require("./visual-lanes").abortable(markerMemory.ready, signal);
+    signal.throwIfAborted();
     const grabScreen = () =>
       captureBroker.frame(
         {
@@ -1569,6 +1594,7 @@ async function locateHint(
           });
         },
         latestRequest,
+        context: markerMemory.context(),
         ...(source === "screen" && { refine: true, nativeImage }),
         // This fast marker path bypasses the planner checkpoint. Supply the
         // same pronunciation aid here rather than doing literal-only lookup.
@@ -1732,12 +1758,23 @@ async function locateHint(
       }
     } else {
       const [x, y, w, h] = located.box;
-      mark(
-        { action: request.shape || "circle", x, y, w, h, location: true },
-        bounds,
-        ttl,
-      );
+      if (
+        !mark(
+          { action: request.shape || "circle", x, y, w, h, location: true },
+          bounds,
+          ttl,
+        )
+      )
+        return result(false, source, "Location failed. No box was drawn.");
     }
+    markerMemory.record({
+      source,
+      target: request.target,
+      label: located.label,
+      box: located.box,
+      frameTime,
+      state: source === "camera" ? "rendered" : "dispatched",
+    });
     if (source !== "camera")
       diagnose("location-hint", {
         state: "shown",
@@ -6658,13 +6695,13 @@ function mark(
   bounds = scope?.target?.bounds || primary().bounds,
   ttl = 3000,
 ) {
-  if (!overlay || overlay.isDestroyed()) return;
+  if (!overlay || overlay.isDestroyed()) return false;
   if (s.action === "clear") {
     clearTimeout(clearMarks);
     overlayMarks = false;
     overlay.webContents.send("clear");
     if (!captionOverlayVisible && !overlayArtActive()) overlay.hide();
-    return;
+    return true;
   }
   overlayMarks = true;
   if (
@@ -6687,6 +6724,7 @@ function mark(
       if (!captionOverlayVisible && !overlayArtActive()) overlay.hide();
     }
   }, ttl);
+  return true;
 }
 function spotlightFrontmost() {
   try {
@@ -10506,10 +10544,39 @@ async function submitTurn(input, voiceMetrics, speaker) {
     if (busy) finish("");
     cancelReplyStream();
     speechTurn.stop();
+    // A shortcut is still a real scoped task. Do not leave an unrelated old
+    // Goal as the antecedent for the next spoken correction.
+    harness.replaceGoal(input, {
+      source: "visual-marker",
+      scope: intent.scope,
+      intent,
+      speakerId: who.id,
+    });
+    const goalToken = harness.goalToken(intent.scope);
     void locateHint(locating, {
       token: locationHintToken(intent, who),
       latestRequest: input,
-    });
+    })
+      .then((result) => {
+        if (!harness.isCurrent(intent.revision, intent.scope)) return;
+        if (result?.shown)
+          harness.completeGoal("Visual marker dispatched.", {
+            ...goalToken,
+            intent,
+          });
+        else if (result)
+          harness.pauseGoal("Visual marker unconfirmed.", {
+            ...goalToken,
+            intent,
+          });
+      })
+      .catch((error) => {
+        if (error.name !== "AbortError")
+          diagnose("location-hint", {
+            state: "failed",
+            ...require("./diagnostics").errorFields(error),
+          });
+      });
     return;
   }
   const spoken = !guest && speechCommand(input);
@@ -11188,8 +11255,8 @@ else
         event.preventDefault();
         bar.webContents[action]();
       });
-    visibility = new Visibility(bar, barFocused, (state) =>
-      diagnose("ui", { state, stage: "main" }),
+    visibility = new Visibility(bar, barFocused, (state, detail) =>
+      diagnose("ui", { state, stage: "main", ...detail }),
     );
     if (mac)
       presentation = new BarPresentation({
@@ -11230,7 +11297,14 @@ else
         return false;
       // Before pointer commit an overlapping orb must still get out of the
       // way. Completion restores only the orb, never the large call panel.
-      if (options?.input || !mac || point || callMode || presentation?.pinned)
+      if (
+        options?.snapshot ||
+        options?.input ||
+        !mac ||
+        point ||
+        callMode ||
+        presentation?.pinned
+      )
         return park(point, options);
       // Text-only questions still restore their readable answer panel. Only
       // actual desktop execution (progress/act), voice or a call stays an orb.

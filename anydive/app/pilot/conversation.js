@@ -89,6 +89,7 @@ function compact(t) {
   return {
     id: t.id,
     status: t.status,
+    ...(t.effectReceipt === true && { effectReceipt: true }),
     ...(t.speaker && { speaker: t.speaker }),
     ...(speakerReference(t.speakerIdentity) && {
       speakerIdentity: speakerReference(t.speakerIdentity),
@@ -335,7 +336,7 @@ class Conversation {
       request,
       answer,
       "answered",
-      options,
+      { ...options, effectReceipt: true },
     );
     this.check();
     this.save();
@@ -346,13 +347,26 @@ class Conversation {
     request,
     answer,
     status,
-    { key, observations, uncertain, speaker, speakerIdentity, goal } = {},
+    {
+      key,
+      observations,
+      uncertain,
+      speaker,
+      speakerIdentity,
+      goal,
+      effectReceipt,
+    } = {},
   ) {
     this.turns.push({
       ...turn,
       request: safeText(request, key),
       answer: safeText(answer, key),
       status,
+      ...(effectReceipt === true &&
+        status === "answered" &&
+        !uncertain && {
+          effectReceipt: true,
+        }),
       ...(speaker && { speaker: tidy(speaker, 80) }),
       ...(speakerReference(speakerIdentity, key) && {
         speakerIdentity: speakerReference(speakerIdentity, key),
@@ -388,7 +402,8 @@ class Conversation {
       ? turns.findLast((row) => row.status === "cancelled")?.id
       : undefined;
     const eligible = (row) =>
-      matches(row) && (boundary == null || row.id > boundary);
+      matches(row) &&
+      (boundary == null || row.id > boundary || row.effectReceipt === true);
     turns = turns.filter(eligible);
     // The planner may also need guest/call dialogue as attributed reference
     // data (e.g. a guest's name), but it must not evict its own recent context.
@@ -697,6 +712,11 @@ class Conversation {
           id: t.id,
           time: t.time,
           status: t.status,
+          ...(t.effectReceipt === true &&
+            t.status === "answered" &&
+            !t.uncertain && {
+              effectReceipt: true,
+            }),
           request: safeText(t.request),
           answer: safeText(t.answer),
           ...(t.speaker && { speaker: tidy(t.speaker, 80) }),

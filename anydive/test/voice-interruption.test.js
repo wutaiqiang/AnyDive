@@ -390,6 +390,12 @@ function desktop(
         callMode = true; cameraOn = true; callAssist = assist; sessionKey = "fixture-only";
         cameraCaptureInstance = { fence() {}, setEnabled() {}, clear() {}, stop() {}, display: {bounds:{width:640,height:480}}, frame: async () => ({ images:["data:image/jpeg;base64,AA=="], meta:{frameTime:1} }) };
       },
+      localMarkerSetup() {
+        callMode = false; cameraOn = false; callAssist = false; sessionKey = "fixture-only";
+      },
+      markerConversation() {
+        return conversationFor(apiKey()).context("", null, {scope:"desktop", speaker:speakerDirectory.owner()});
+      },
       async modelMarker(request, text) {
         // Simulate an explicit semantic model tool call, not a regex router.
         // The separate Pilot tests exercise parsing and tool admission.
@@ -3582,4 +3588,75 @@ test("friends may greet in a call without an owner voice match; allowing chat do
     f.calls.filter((row) => Array.isArray(row) && row[0] === "ask").length,
     asks,
   );
+});
+
+test("a friend need not enroll a voiceprint to greet during an idle call; unknown identity remains guest", async (t) => {
+  for (const verdict of [
+    { known: false, owner: true, reason: "short", score: 0 },
+    { known: true, owner: false, reason: "mismatch", score: 0.1 },
+  ]) {
+    const f = desktop(t);
+    await f.voice();
+    await f.handlers.get("call")(f.harness.sender(), {
+      active: true,
+      camera: true,
+    });
+    f.harness.setOwner(verdict);
+    const cb = f.harness.callbacks();
+    cb.begin({ first: true });
+    await cb.final("你好，我是来做客的小王", {});
+    assert(f.calls.some((row) => row?.[0] === "ask"));
+    assert.equal(f.fake.pilot.env.speaker.role, "guest");
+    assert.notEqual(f.fake.pilot.env.speaker.id, "owner");
+    assert(!f.calls.some((row) => row === "interrupt"));
+  }
+});
+
+test("a local marker round-trip remembers the measured target for the next short instruction, not just the planner route", async (t) => {
+  const display = {
+    id: 1,
+    bounds: { x: 0, y: 0, width: 1000, height: 1000 },
+    scaleFactor: 1,
+  };
+  const captured = hintCapture(display),
+    contexts = [];
+  const f = desktop(t, {
+    capture: captured.Capture,
+    locate: async (_route, _image, _target, options) => {
+      contexts.push(options.context);
+      return { label: "国际新闻标题", box: [180, 250, 240, 100] };
+    },
+  });
+  f.harness.localMarkerSetup();
+  f.harness.installMarks((row) => f.calls.push(row));
+  await f.harness.submit("圈出国际新闻");
+  await tick();
+  const remembered = f.harness.markerConversation();
+  assert.match(JSON.stringify(remembered), /国际新闻标题/);
+  assert.equal(remembered.previousTurns[0].effectReceipt, true);
+  await f.harness.submit("圈出刚刚那条新闻");
+  await tick();
+  assert.equal(contexts.length, 2);
+  assert.match(JSON.stringify(contexts[1]), /国际新闻标题/);
+  assert(
+    !f.calls.some((c) => c[0] === "ask"),
+    "shortcut did not need another planner request",
+  );
+});
+
+test("missing desktop overlay cannot produce a successful marker receipt", async (t) => {
+  const display = {
+    id: 1,
+    bounds: { x: 0, y: 0, width: 1000, height: 1000 },
+    scaleFactor: 1,
+  };
+  const captured = hintCapture(display);
+  const f = desktop(t, {
+    capture: captured.Capture,
+    locate: async () => ({ label: "新闻", box: [180, 250, 240, 100] }),
+  });
+  f.harness.localMarkerSetup();
+  await f.harness.submit("圈出新闻");
+  await tick();
+  assert(!f.harness.markerConversation());
 });

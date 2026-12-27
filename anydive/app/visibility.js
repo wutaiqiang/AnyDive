@@ -11,7 +11,10 @@ class Visibility {
   holdSnapshot() {
     let hold = this.snapshotHold;
     if (!hold || hold.generation !== this.generation || !this.parked) {
-      if (!this.parked && !this.park(undefined, { snapshot: true }))
+      if (
+        !this.parked &&
+        (!this.park(undefined, { snapshot: true }) || !this.parked)
+      )
         return null;
       hold = this.snapshotHold = { generation: this.generation, readers: 0 };
     }
@@ -27,7 +30,7 @@ class Visibility {
       return hold.generation === this.generation && this.parked;
     };
   }
-  park(point, { input = false } = {}) {
+  park(point, { input = false, snapshot = false } = {}) {
     if (
       this.win.isDestroyed() ||
       !this.win.isVisible() ||
@@ -47,7 +50,9 @@ class Visibility {
     this.parked = true;
     this.generation++;
     this.win.hide();
-    this.onChange?.("parked");
+    this.onChange?.("parked", {
+      reason: snapshot ? "snapshot" : input ? "input" : "automatic",
+    });
     return true;
   }
   restore() {

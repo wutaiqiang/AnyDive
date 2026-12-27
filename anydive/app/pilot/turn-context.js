@@ -52,9 +52,12 @@ function turnContext({
       (row.speakerIdentity.id === speaker?.id &&
         row.speakerIdentity.role === speaker?.role));
   let rows = list(conversation?.previousTurns).filter(attributed);
-  // Cancelled work is a boundary, not a dormant instruction to revive.
-  rows = rows.slice(
-    rows.findLastIndex((row) => row.status === "cancelled") + 1,
+  // Cancellation retires old instructions, not already recorded effects.
+  // Only receipts written by the harness survive; model answers/notes never
+  // acquire this provenance merely by claiming that something was done.
+  const boundary = rows.findLastIndex((row) => row.status === "cancelled");
+  rows = rows.filter(
+    (row, index) => index > boundary || row.effectReceipt === true,
   );
   rows = rows
     .filter((row) =>
@@ -65,6 +68,7 @@ function turnContext({
     ...(Number.isSafeInteger(row.id) && { id: row.id }),
     ...(Number.isFinite(row.time) && { time: row.time }),
     status: row.status,
+    ...(row.effectReceipt === true && { effectReceipt: true }),
     ...(row.speaker && { speaker: text(row.speaker, 80) }),
     ...(speakerReference(row.speakerIdentity, key) && {
       speakerIdentity: speakerReference(row.speakerIdentity, key),

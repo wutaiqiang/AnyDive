@@ -707,7 +707,7 @@ test("ready ACK is not completion; wrong, duplicate and stale finish ACKs cannot
   assert.equal(f.finish(w, old), false);
   f.ink.close();
 });
-test("superseding a drawing drops the unfinished group but retains completed earlier drawings", () => {
+test("additive instructions queue behind unfinished ink; stop cancels only unfinished work", () => {
   const f = fixture();
   f.ink.apply(command("画圆"), 1);
   const w = f.created[0];
@@ -721,14 +721,102 @@ test("superseding a drawing drops the unfinished group but retains completed ear
   f.ink.apply({ action: "art", kind: "letters", text: "ABC" }, 3);
   assert.equal(f.ink.strokes[0].id, kept);
   assert.equal(new Set(f.ink.strokes.map((s) => s.group)).size, 2);
-  assert.equal(f.finish(w, old), false);
+  assert.equal(f.ink.queue.length, 1);
+  assert.equal(f.ink.revision, old);
+  assert.equal(f.finish(w, old), true);
+  assert.equal(f.ink.queue.length, 0);
+  assert(f.ink.strokes.some((s) => s.artKind === "tree"));
+  assert(f.ink.strokes.some((s) => s.artKind === "letters"));
   f.ink.apply({ action: "stop" }, 4);
-  assert.deepEqual(
-    f.ink.strokes.map((s) => s.id),
-    [kept],
-  );
+  assert.equal(f.ink.strokes[0].id, kept);
+  assert(f.ink.strokes.some((s) => s.artKind === "tree"));
+  assert(!f.ink.strokes.some((s) => s.artKind === "letters"));
   assert.equal(f.ink.pendingGroup, null);
   f.ink.close();
+});
+
+test("rapid relative follow-up waits for the anchor ACK and records each object exactly once", async (t) => {
+  const f = fixture();
+  t.after(() => f.ink.close());
+  const first = { owner: true, scope: "desktop", revision: 1 };
+  const next = { owner: true, scope: "desktop", revision: 2 };
+  f.ink.apply({ action: "art", kind: "rabbit", position: "left" }, first);
+  const w = f.created[0];
+  w.webContents.emit("did-finish-load");
+  f.ack(w);
+  const anchor = f.ink.snapshot().pieces[0];
+  const before = structuredClone(f.ink.strokes);
+  const request = {
+    action: "art",
+    kind: "tiger",
+    position: "right-of-object",
+    anchor: anchor.id,
+  };
+  const waiting = f.ink.applyAndWait(request, next);
+  request.kind = "owl"; // Caller mutation cannot change admitted queued input.
+  assert.deepEqual(f.ink.strokes, before);
+  assert.equal(f.ink.queue.length, 1);
+  assert.equal(f.reports.filter(([s]) => s === "drawn").length, 0);
+  f.finish(w);
+  assert.equal(f.ink.queue.length, 0);
+  assert.deepEqual(f.ink.strokes.slice(0, before.length), before);
+  f.ack(w);
+  f.finish(w);
+  assert.equal((await waiting).result, "drawn");
+  assert.deepEqual(
+    f.reports.filter(([s]) => s === "drawn").map(([, token]) => token),
+    [first, next],
+  );
+  const pieces = f.ink.snapshot().pieces;
+  assert.deepEqual(
+    pieces.map((p) => p.kind),
+    ["rabbit", "tiger"],
+  );
+  assert(pieces[1].bounds.x > pieces[0].bounds.x + pieces[0].bounds.width);
+});
+
+test("queued drawing is cancellable before commit; a new intent/display/clear cannot resurrect it", async (t) => {
+  for (const mode of [
+    "abort",
+    "intent",
+    "display",
+    "clear",
+    "renderer-failure",
+  ]) {
+    const f = fixture();
+    t.after(() => f.ink.close());
+    const first = { owner: true, scope: "desktop" },
+      next = { owner: true, scope: "desktop" };
+    f.ink.apply({ action: "art", kind: "tree" }, first);
+    const w = f.created[0];
+    w.webContents.emit("did-finish-load");
+    f.ack(w);
+    let current = true;
+    const controller = new AbortController();
+    const waiting = f.ink.applyAndWait(
+      { action: "art", kind: "letters", text: "ABC" },
+      next,
+      controller.signal,
+      () => current,
+    );
+    if (mode === "abort") {
+      const rejected = assert.rejects(waiting, { name: "AbortError" });
+      controller.abort();
+      await rejected;
+    } else {
+      if (mode === "intent") current = false;
+      if (mode === "display") f.display({ id: 2, bounds, scaleFactor: 2 });
+      if (mode === "clear") f.ink.clear();
+      if (mode === "renderer-failure")
+        w.webContents.emit("render-process-gone");
+      else if (mode !== "clear") f.finish(w);
+      assert.equal((await waiting).result, "failed");
+    }
+    if (mode === "abort") f.finish(w);
+    assert.equal(f.ink.queue.length, 0);
+    assert(!f.ink.strokes.some((s) => s.artKind === "letters"));
+    assert(!f.reports.some(([s, token]) => s === "drawn" && token === next));
+  }
 });
 test("undo removes a whole completed illustration and stop does not fast-forward it", () => {
   const f = fixture();
