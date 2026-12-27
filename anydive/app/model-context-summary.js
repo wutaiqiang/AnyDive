@@ -15,6 +15,8 @@ const outcomes = new Set(["pending", "opened", "still-list", "uncertain"]);
 const list = (value) => (Array.isArray(value) ? value : []);
 const number = (value) =>
   Number.isSafeInteger(value) && value >= 0 && value <= 1e14;
+const timestamp = (value) =>
+  Number.isFinite(value) && value >= 0 && value <= 1e14;
 
 function cleanSummaries(value) {
   return list(value)
@@ -63,10 +65,48 @@ function cleanSummaries(value) {
           source: r.source,
           ...Object.fromEntries(
             ["frame", "capturedAt", "analyzedAt"]
-              .filter((key) => number(r[key]))
+              .filter((key) => (key === "frame" ? number : timestamp)(r[key]))
               .map((key) => [key, r[key]]),
           ),
           contextMatched: r.contextMatched === true,
+          ...(typeof r.imageMatched === "boolean" && {
+            imageMatched: r.imageMatched,
+          }),
+        }));
+      out.visualEvidence = list(row.visualEvidence)
+        .slice(0, 8)
+        .filter((r) => r && ["screen", "camera"].includes(r.source))
+        .slice(0, 2)
+        .map((r) => ({
+          source: r.source,
+          ...Object.fromEntries(
+            ["attached", "imageMatched", "contextMatched"]
+              .filter((key) => typeof r[key] === "boolean")
+              .map((key) => [key, r[key]]),
+          ),
+          ...Object.fromEntries(
+            ["imageIndex", "captureSequence", "observationFrame"]
+              .filter((key) => number(r[key]))
+              .map((key) => [key, r[key]]),
+          ),
+          ...Object.fromEntries(
+            ["capturedAt", "observationCapturedAt"]
+              .filter((key) => timestamp(r[key]))
+              .map((key) => [key, r[key]]),
+          ),
+          ...(typeof r.frameHash === "string" &&
+            /^[a-f0-9]{24}$/u.test(r.frameHash) && {
+              frameHash: r.frameHash,
+            }),
+          ...([
+            "matched",
+            "scene-only",
+            "reference",
+            "unavailable",
+            "no-image",
+          ].includes(r.background) && {
+            background: r.background,
+          }),
         }));
       if (outcomes.has(row.navigation?.outcome))
         out.navigation = {
@@ -180,6 +220,7 @@ function requestSummaries(body) {
               ),
           },
           observations: context.observations,
+          visualEvidence: context.visualEvidence,
           navigation: context.navigationFeedback,
           keyboardNavigation: context.keyboardNavigation,
         });

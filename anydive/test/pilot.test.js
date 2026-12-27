@@ -7712,6 +7712,93 @@ test("new planner query retains frame-bound scene labels without inheriting old 
   );
   assert.equal(f.ctx.events.length, 0);
 });
+test("actual planner checkpoints never wait for background eyes or mistake their old page for the attached image", async (t) => {
+  const { VisualPerception } = require("../app/harness/visual-perception");
+  for (const mode of [
+    "ready",
+    "slow",
+    "changed",
+    "expired",
+    "source-reset",
+    "new-goal",
+  ]) {
+    await t.test(mode, async (t) => {
+      const f = setup([batch(1, 'done "已查看当前图片"')]);
+      let now = 100,
+        key = "display-1",
+        contextKey = "goal-1",
+        captures = 0;
+      const pending = Promise.withResolvers();
+      const perception = new VisualPerception({
+        clock: () => now,
+        sourceKey: () => key,
+        context: () => ({ key: contextKey, inputs: [], goals: [] }),
+        route: () => ({ model: "fixture" }),
+        detect: () =>
+          mode === "slow"
+            ? pending.promise
+            : {
+                summary: "home page",
+                sceneFacts: ["Brazil headline"],
+                facts: ["target on home page"],
+                uncertainty: "",
+              },
+      });
+      t.after(() => {
+        perception.reset();
+        f.pilot.close();
+        pending.resolve();
+      });
+      perception.offer("screen", { url: "home", sequence: 1, at: 100 });
+      await new Promise(setImmediate);
+      if (mode === "source-reset") key = "display-2";
+      if (mode === "new-goal") contextKey = "goal-2";
+      now = mode === "expired" ? 6000 : 200;
+      const current = mode === "changed" ? "article" : "home";
+      f.pilot.env.capture.frame = async () => {
+        captures++;
+        return { images: [current], meta: { lane: "screen", frameTime: now } };
+      };
+      f.pilot.env.observations = (sources) => perception.read(sources);
+      await f.pilot.ask("查看当前网页的新闻");
+      assert.deepEqual(f.errors, []);
+      assert.equal(
+        captures,
+        1,
+        "foreground capture is independent of observer availability",
+      );
+      assert.equal(checkpointScreen(f.requests[0][1]), current);
+      const context = checkpointContext(f.requests[0][1]);
+      const evidence = context.visualEvidence[0];
+      assert.equal(evidence.attached, true);
+      assert.equal(evidence.capturedAt, now);
+      assert.equal(
+        evidence.background,
+        mode === "ready"
+          ? "matched"
+          : mode === "changed"
+            ? "reference"
+            : mode === "new-goal"
+              ? "scene-only"
+              : "unavailable",
+      );
+      if (mode !== "ready")
+        assert.deepEqual(
+          context.observations.flatMap((row) => row.facts),
+          [],
+        );
+      if (mode === "slow")
+        assert(
+          perception.lane("screen").job,
+          "planner finished while the observer is still waiting",
+        );
+      assert.match(
+        context.observationPolicy,
+        /inspect it directly without waiting/,
+      );
+    });
+  }
+});
 test("same-browser page replacement after planning prevents wheel and keyboard commits", async (t) => {
   for (const command of ["scroll 380", "press pagedown"]) {
     const f = setup([batch(1, command), batch(2, 'done "页面已切换，未滚动"')]);

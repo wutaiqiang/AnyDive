@@ -62,6 +62,10 @@ function mergeFrames(primary, extra, { maxSkewMs = 1500 } = {}) {
       ...primary.meta,
       lane: first,
       sources: [...new Set([...(primary.meta?.sources || [first]), second])],
+      imageSources: [
+        ...(primary.meta?.imageSources || primary.images.map(() => first)),
+        ...(extra.meta?.imageSources || extra.images.map(() => second)),
+      ],
       imageOrder: [...labels(primary, first), ...labels(extra, second)],
       ...(skew === undefined ? {} : { pairSkewMs: skew }),
       lanes: {

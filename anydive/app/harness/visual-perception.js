@@ -1,5 +1,5 @@
 const { abortable } = require("../visual-lanes");
-const { hash } = require("./perception-context");
+const { frameHash } = require("./visual-evidence");
 const trace = require("../interaction-trace");
 const changedContext =
   "Context changed: only the earlier frame-level summary and sceneFacts remain. Query-specific facts are withheld. Re-evaluate the latest request against the current image.";
@@ -128,7 +128,7 @@ class VisualPerception {
       wallTime: this.wall() - Math.max(0, this.clock() - frame.at),
       meta: structuredClone(frame.meta || {}),
       sourceKey: key,
-      hash: hash(frame.url + JSON.stringify(frame.meta?.cursor || null)),
+      hash: frameHash(frame.url, frame.meta),
     };
     if (!this.valid(source, sample)) return false;
     lane.latest = lane.pending = sample;
