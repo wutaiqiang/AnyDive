@@ -176,6 +176,8 @@ macOS [隔空控制初版](docs/game-motion-mode_zh.md)：单手本地位置 + V
 
 后续实测请使用 [Mac 真机验收模板](docs/mac-acceptance_zh.md)，当前 p50/p95 均未测。中英混读和用户自行安装的语音组件见 [可选离线 ASR/TTS 方案](docs/offline-speech-options_zh.md)；本地 Paraformer / Kokoro 已可选接入；不自动安装或更换默认引擎。刚才的反馈与私有真机 case 逐项核对见 [本轮复盘](docs/case-review-2026-12-25_zh.md)。
 
+[实时语音对比与后台眼配置](docs/realtime-comparison_zh.md)：新增 SenseVoice 整段识别、MeloTTS INT8 朗读，与 Apple / Paraformer / Kokoro 分开选择；自动观察分辨率按逻辑屏幕尺寸等比缩放，只降低后台预检，不改点击或录像。真实日志复盘页支持逐事件动画回放。
+
 使用 Qwen 官方北京 API，见 [Qwen 模型选择与本机密钥](docs/qwen-official_zh.md)：选择 `qwen3.8-flash`，Key 在设置中加密保存并按接口隔离；无需下载模型，不会自动切换现有 DeepSeek 配置。
 
 项目只保留一套桌面端。Freefall 的 Swift 客户端、Python 服务、MCP 服务及独立后台操控模式未合入。移除了上游安装器、自动更新和宣传素材。Windows 的窗口选择、输入检查、构建步骤和测试范围见 [Windows 客户端](docs/windows_zh.md)。

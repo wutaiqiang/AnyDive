@@ -32,8 +32,76 @@
     active,
     index = 0,
     streamRows = [],
-    cursor = 0;
+    cursor = 0,
+    playing = false,
+    replayTimer = null;
+  function stopReplay() {
+    playing = false;
+    clearTimeout(replayTimer);
+    replayTimer = null;
+    $("event-play").textContent = "播放真实信息流";
+    $("event-play").setAttribute("aria-pressed", "false");
+  }
+  function followCursor() {
+    const r = streamRows[cursor]?.record;
+    const next = active.requests.findIndex(
+      (p) =>
+        p.request.session === r?.session && p.request.traceId === r?.traceId,
+    );
+    if (next >= 0) index = next;
+    renderStreams();
+    renderRequest();
+  }
+  function scheduleReplay() {
+    const delay = AnyDiveReviewStreams.replayDelay(
+      streamRows,
+      cursor,
+      Number($("event-speed").value),
+    );
+    if (!playing || delay === null) return stopReplay();
+    replayTimer = setTimeout(() => {
+      if (!playing) return;
+      cursor++;
+      followCursor();
+      scheduleReplay();
+    }, delay);
+  }
+  function renderMotion() {
+    $("replay-board").replaceChildren();
+    const current = streamRows[cursor];
+    const motion = AnyDiveReviewStreams.motion(current);
+    for (const state of AnyDiveReviewStreams.snapshot(streamRows, cursor)) {
+      const row = el("section", undefined, $("replay-board"));
+      row.className = "replay-lane";
+      row.dataset.lane = state.id;
+      row.dataset.active = String(state.id === current?.lane);
+      el("span", state.title, row);
+      const rail = el("div", undefined, row);
+      rail.className = "replay-rail";
+      el("span", "输入 / 请求", rail);
+      el("span", "独立处理", rail);
+      el("span", "留存回执", rail);
+      if (state.id === current?.lane) {
+        const packet = el("span", "●", rail);
+        packet.className = "replay-packet " + motion.phase;
+        packet.setAttribute("aria-hidden", "true");
+      }
+      el(
+        "small",
+        state.pending.length
+          ? `${state.pending.length} 个 POST 未见结束`
+          : state.latest
+            ? "有历史记录"
+            : "无留存证据",
+        row,
+      );
+    }
+    $("replay-current").textContent = current
+      ? `${time(current.record.time)} · ${motion.label} · 仅说明该路事件；是否被下一路采用，请看下方证据注解。`
+      : "没有可回放的事件。";
+  }
   function renderStreams() {
+    renderMotion();
     const item = streamRows[cursor];
     $("event-cursor").value = String(cursor);
     $("event-prev").disabled = cursor <= 0;
@@ -53,7 +121,7 @@
       }
       el(
         "p",
-        `${r.event} · ${r.audioPhase || ""} · ${r.state || r.operation || r.effectState || "已记录"}`,
+        `${r.event} · ${r.localSpeechEngine || r.audioPhase || ""} · ${r.state || r.operation || r.effectState || "已记录"}`,
         card,
       );
       el("small", `${time(r.time)} · #${r.recordSequence ?? "?"}`, card);
@@ -87,6 +155,7 @@
     }
   }
   function jumpEvidence(ref) {
+    stopReplay();
     const position = streamRows.findIndex(({ record: r }) =>
       ref.recordSequence !== undefined
         ? r.recordSequence === ref.recordSequence
@@ -109,6 +178,7 @@
     }
   }
   function renderRequest() {
+    $("request-explainer").replaceChildren();
     const pair = active.requests[index];
     if (!pair) {
       $("request-title").textContent = "没有留存该话语触发的模型请求";
@@ -122,9 +192,66 @@
       return;
     }
     $("requests").disabled = false;
+    $("requests").value = String(index);
+    $("prev").disabled = index === 0;
+    $("next").disabled = index === active.requests.length - 1;
     const r = pair.request;
-    const responses = pair.responses;
+    const responses = AnyDiveReviewStreams.visibleResponses(
+      pair,
+      streamRows,
+      cursor,
+    );
     const body = r.requestBody?.body || {};
+    const future = Date.parse(r.time) > (streamRows[cursor]?.at ?? Infinity);
+    if (future) {
+      $("request-title").textContent = `trace ${r.traceId} · 在当前游标之后`;
+      $("request-meta").textContent = "尚未到达该请求，不提前展示未来内容。";
+      $("input").replaceChildren();
+      $("output").replaceChildren();
+      $("raw").textContent = "";
+      $("warnings").textContent = "向后推进时间轴可查看。";
+      return;
+    }
+    if (
+      /Observe the single labeled visual source/.test(
+        JSON.stringify(body.messages?.[0]?.content || ""),
+      )
+    ) {
+      const note = $("request-explainer");
+      el("h3", "这是后台眼的观察请求，不是执行指令", note);
+      el(
+        "p",
+        `输出上限 ${body.max_tokens ?? body.max_completion_tokens ?? "未留存"} token，限制返回 JSON，不限制这段输入。summary / sceneFacts 是当前画面事实；facts 是结合问题的观察；uncertainty 是看不清的部分。`,
+        note,
+      );
+      for (const part of Array.isArray(body.messages?.[1]?.content)
+        ? body.messages[1].content
+        : []) {
+        if (part.type !== "text") continue;
+        let context;
+        try {
+          context = JSON.parse(part.text);
+        } catch {
+          continue;
+        }
+        el(
+          "p",
+          `来源：${context.source || "未知"}；frame ${context.frame?.sequence ?? "未知"}；${context.goals?.length || 0} 个附带 Goal（不代表从未有过任务）。`,
+          note,
+        );
+        for (const input of context.inputs || [])
+          el(
+            "p",
+            `${input.phase === "partial" ? "暂定 partial，不授权执行" : "已准入输入"} · ${input.channel || "未知通道"} · ${input.text || ""}`,
+            note,
+          );
+        el(
+          "p",
+          "history 只用于理解指代；里面的旧回答不证明当前动作成功。图片、历史及系统声音不是新的用户授权。",
+          note,
+        );
+      }
+    }
     $("request-title").textContent =
       `trace ${r.traceId} · ${r.requestProfile || "unknown"} · ${r.modelName || body.model || "unknown"}`;
     $("request-meta").textContent =
@@ -135,7 +262,7 @@
         : "请求为脱敏诊断副本，非完整网络报文。",
       r.imageCount ? `${r.imageCount} 张请求图片的原始内容已省略。` : "",
       responses.length !== 1
-        ? `保留 ${responses.length} 条结束记录；未补造缺失响应。`
+        ? `截至游标保留 ${responses.length} 条结束记录；未补造缺失响应。`
         : "",
       "耗时是 request → 结束记录的间隔，不是首字延迟。",
     ]
@@ -177,7 +304,7 @@
       body.tools || [],
     );
     $("output").replaceChildren();
-    if (!responses.length) el("p", "该快照未留存结束记录。", $("output"));
+    if (!responses.length) el("p", "截至当前游标未见结束记录。", $("output"));
     responses.forEach((response) => {
       const ms = Date.parse(response.time) - Date.parse(r.time);
       el(
@@ -206,7 +333,7 @@
         );
       }
     });
-    $("raw").textContent = json(pair);
+    $("raw").textContent = json({ request: r, responses });
     $("requests").value = String(index);
     $("prev").disabled = index === 0;
     $("next").disabled = index === active.requests.length - 1;
@@ -229,6 +356,7 @@
       el("p", "未留存 / 无匹配记录。", $("events"));
   }
   function renderCase(n) {
+    stopReplay();
     active = data.cases[n];
     index = Math.max(
       0,
@@ -356,24 +484,45 @@
   };
   $("event-filter").oninput = renderEvents;
   $("event-cursor").oninput = () => {
+    stopReplay();
     cursor = Math.max(
       0,
       Math.min(streamRows.length - 1, Number($("event-cursor").value)),
     );
-    renderStreams();
+    followCursor();
   };
   $("event-prev").onclick = () => {
+    stopReplay();
     cursor = Math.max(0, cursor - 1);
-    renderStreams();
+    followCursor();
   };
   $("event-next").onclick = () => {
+    stopReplay();
     cursor = Math.min(streamRows.length - 1, cursor + 1);
-    renderStreams();
+    followCursor();
   };
   $("event-last").onclick = () => {
+    stopReplay();
     cursor = Math.max(0, streamRows.length - 1);
-    renderStreams();
+    followCursor();
   };
+  $("event-play").onclick = () => {
+    if (playing) return stopReplay();
+    if (!streamRows.length) return;
+    if (cursor >= streamRows.length - 1) cursor = 0;
+    playing = true;
+    $("event-play").textContent = "暂停回放";
+    $("event-play").setAttribute("aria-pressed", "true");
+    followCursor();
+    scheduleReplay();
+  };
+  $("event-speed").onchange = () => {
+    clearTimeout(replayTimer);
+    if (playing) scheduleReplay();
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) stopReplay();
+  });
   fetch("./data.json", {
     cache: "no-store",
     credentials: "omit",

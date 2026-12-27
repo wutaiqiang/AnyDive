@@ -1106,6 +1106,13 @@ const simplifiedChinese = {
   "Off · planner only": "关闭 · 只用规划坐标",
   "Coarse to fine zooms around the planner's point with one extra request. Multi-route sends several crops in parallel and fuses the votes. Every mode falls back to the planner's coordinate.":
     "粗到细会以规划坐标为圆心再放大请求一次。多路并发会并行切分多张截图并融合投票。所有模式失败时都回退到规划坐标。",
+  "Background eye resolution": "后台观察分辨率",
+  "Light · 640 px": "轻量 · 640 像素",
+  "Auto · Fit screen · Default": "自动 · 适配屏幕 · 默认",
+  "Balanced · 960 px": "均衡 · 960 像素",
+  "Detailed · up to 1440 px": "清晰 · 最高 1440 像素",
+  "Auto scales to the screen size with a pixel budget. Only background screen and camera observations are reduced. Smaller images may miss fine text. Click targeting, detail crops, camera preview and recordings keep their original quality. Applies immediately; does not change sampling frequency.":
+    "自动档结合屏幕尺寸与像素预算等比缩放，仅降低后台桌面与摄像头预检图片。低分辨率可能漏掉小字；点击定位、局部放大、摄像头预览和录屏保持原清晰度。立即生效，不改变采样频率。",
   "Planning acceleration": "规划加速",
   "Both · Default": "两者都开 · 默认",
   "Partial speculate": "稳定部分提前规划",

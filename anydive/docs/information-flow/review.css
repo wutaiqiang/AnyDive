@@ -275,3 +275,76 @@ figcaption {
 #event-cursor {
   width: min(440px, 50vw);
 }
+#replay-board {
+  display: grid;
+  gap: 6px;
+  margin: 16px 0;
+}
+.replay-lane {
+  display: grid;
+  grid-template-columns: minmax(100px, 190px) minmax(100px, 1fr) minmax(
+      80px,
+      150px
+    );
+  gap: 10px;
+  align-items: center;
+  padding: 9px;
+  border: 1px solid #354c70;
+  border-radius: 8px;
+}
+.replay-lane[data-active="true"] {
+  border-color: #59d4ef;
+  background: #18384b;
+}
+.replay-rail {
+  display: flex;
+  justify-content: space-between;
+  position: relative;
+  padding-bottom: 14px;
+  font-size: 11px;
+  color: #a2b4ce;
+  border-bottom: 1px solid #52708e;
+}
+.replay-packet {
+  position: absolute;
+  bottom: -7px;
+  color: #59d4ef;
+  font-size: 18px;
+  animation: packet-flow 0.7s ease-out both;
+}
+.replay-packet.request {
+  --packet-start: 0%;
+  --packet-end: 48%;
+}
+.replay-packet.receipt {
+  --packet-start: 48%;
+  --packet-end: 97%;
+}
+#request-explainer {
+  background: #142a3d;
+  border-radius: 10px;
+  padding: 0 14px;
+  overflow-wrap: anywhere;
+}
+@keyframes packet-flow {
+  from {
+    left: var(--packet-start);
+  }
+  to {
+    left: var(--packet-end);
+  }
+}
+@media (max-width: 620px) {
+  .replay-lane {
+    grid-template-columns: 100px minmax(0, 1fr);
+  }
+  .replay-lane > small {
+    grid-column: 1 / -1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .replay-packet {
+    animation: none;
+    left: var(--packet-end);
+  }
+}

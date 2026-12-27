@@ -65,14 +65,49 @@ const cloudAvailable = () =>
   (selected() === "custom" &&
     !!realtimeCredential(prefs?.platform, customRoot, prefs?.credentials.api));
 const localAsr = () => macPilot() && $("voiceHost").value === "local";
+let localSpeechDraft = { asrModels: {}, ttsModels: {}, voices: {} };
 const localSpeechSelection = () => ({
-  asr: localAsr() ? "sherpa" : "existing",
+  asr: localAsr() ? $("localAsrEngine").value || "sherpa" : "existing",
   tts: $("ttsEngine").value,
   python: $("localSpeechPython").value.trim(),
   asrModel: $("localAsrModel").value.trim(),
   ttsModel: $("localTtsModel").value.trim(),
-  voice: $("localTtsVoice").value || "zf_001",
+  voice:
+    $("localTtsVoice").value ||
+    ($("ttsEngine").value === "melo" ? "zf_melo" : "zf_001"),
+  asrModels: {
+    ...localSpeechDraft.asrModels,
+    [$("localAsrEngine").value || "sherpa"]: $("localAsrModel").value.trim(),
+  },
+  ttsModels: {
+    ...localSpeechDraft.ttsModels,
+    [$("ttsEngine").value]: $("localTtsModel").value.trim(),
+  },
+  voices: {
+    ...localSpeechDraft.voices,
+    [$("ttsEngine").value]: $("localTtsVoice").value,
+  },
 });
+function switchLocalSpeechModel(kind) {
+  const asr = kind === "asr";
+  const engine = asr ? $("localAsrEngine").value : $("ttsEngine").value;
+  const previous = localSpeechDraft[kind];
+  const paths = localSpeechDraft[kind + "Models"];
+  const field = $(asr ? "localAsrModel" : "localTtsModel");
+  if (previous) paths[previous] = field.value.trim();
+  if (!asr && previous)
+    localSpeechDraft.voices[previous] = $("localTtsVoice").value;
+  localSpeechDraft[kind] = engine;
+  field.value = paths[engine] || "";
+  if (!asr) {
+    const voice =
+      localSpeechDraft.voices[engine] ||
+      (engine === "melo" ? "zf_melo" : "zf_001");
+    $("localTtsVoice").replaceChildren(new Option(voice, voice));
+  }
+  $("localSpeechCommand").hidden = true;
+  $("localSpeechCommand").value = "";
+}
 const appleSpeech = () => pilotProfile() && $("voiceHost").value === "apple";
 const realtimeSpeech = () =>
   pilotProfile()
@@ -594,7 +629,14 @@ function fillVoice() {
   const menu = $("voiceChoice");
   menu.disabled = !realtimeSpeech() || customSpeech();
   if (localAsr()) {
-    menu.replaceChildren(new Option("Paraformer · 中英双语", "paraformer"));
+    menu.replaceChildren(
+      new Option(
+        $("localAsrEngine").value === "sensevoice"
+          ? "SenseVoice · 整段识别"
+          : "Paraformer · 中英双语",
+        $("localAsrEngine").value || "sherpa",
+      ),
+    );
     menu.disabled = true;
     return;
   }
@@ -675,11 +717,20 @@ function initPilotModels() {
     ? "Apple 语音"
     : "Apple Speech";
   $("voiceHost").querySelector('[value="local"]').textContent = zh
-    ? "本地 Paraformer · 中英双语"
-    : "Local Paraformer · Chinese + English";
+    ? "本地语音 · 可选模型"
+    : "Local speech · Choose a model";
   $("voiceHost").querySelector('[value="local"]').hidden =
     prefs.platform !== "darwin";
   $("ttsEngine").value = prefs.localSpeech?.tts || "system";
+  $("localAsrEngine").value =
+    prefs.localSpeech?.asr === "sensevoice" ? "sensevoice" : "sherpa";
+  localSpeechDraft = {
+    asr: $("localAsrEngine").value,
+    tts: $("ttsEngine").value,
+    asrModels: { ...prefs.localSpeech?.asrModels },
+    ttsModels: { ...prefs.localSpeech?.ttsModels },
+    voices: { ...prefs.localSpeech?.voices },
+  };
   $("localSpeechPython").value = prefs.localSpeech?.python || "";
   $("localAsrModel").value = prefs.localSpeech?.asrModel || "";
   $("localTtsModel").value = prefs.localSpeech?.ttsModel || "";
@@ -691,7 +742,7 @@ function initPilotModels() {
   void loadSystemVoices();
   $("voiceHost").value = !prefs.deepseekRealtime
     ? "off"
-    : prefs.localSpeech?.asr === "sherpa"
+    : ["sherpa", "sensevoice"].includes(prefs.localSpeech?.asr)
       ? "local"
       : prefs.appleSpeech
         ? "apple"
@@ -725,7 +776,8 @@ let systemVoicesGeneration = 0;
 async function loadSystemVoices(refresh = false) {
   const token = ++systemVoicesGeneration;
   $("systemVoiceRow").hidden =
-    prefs.platform !== "darwin" || $("ttsEngine").value === "kokoro";
+    prefs.platform !== "darwin" ||
+    ["kokoro", "melo"].includes($("ttsEngine").value);
   if (prefs.platform !== "darwin") return;
   const zh = uiLanguage.startsWith("zh");
   const select = $("speechVoice");
@@ -780,7 +832,7 @@ async function loadSystemVoices(refresh = false) {
 }
 function renderLocalSpeech() {
   const zh = pilotZh();
-  const localTts = $("ttsEngine").value === "kokoro";
+  const localTts = ["kokoro", "melo"].includes($("ttsEngine").value);
   $("localSpeechFields").hidden = !macPilot() || (!localAsr() && !localTts);
   $("localTtsSettings").hidden = !macPilot();
   $("localTtsVoiceRow").hidden = !localTts;
@@ -788,12 +840,19 @@ function renderLocalSpeech() {
   $("localSpeechHint").textContent = zh
     ? "可选、需自行安装；打开设置不会下载。ASR/TTS 在本机运行，不上传音频；文字和截图仍按任务后端设置发送。不自动回退云端。"
     : "Optional installation. Opening Settings never downloads. Speech runs locally; task text/images still use your task backend. No cloud audio fallback.";
-  $("localAsrPathLabel").textContent = zh
-    ? "Paraformer 模型文件夹"
-    : "Paraformer model folder";
-  $("localTtsPathLabel").textContent = zh
-    ? "Kokoro 模型文件夹"
-    : "Kokoro model folder";
+  const asrName =
+    $("localAsrEngine").value === "sensevoice" ? "SenseVoice" : "Paraformer";
+  const ttsName = $("ttsEngine").value === "melo" ? "MeloTTS" : "Kokoro";
+  $("localAsrPathLabel").textContent =
+    asrName + (zh ? " 模型文件夹" : " model folder");
+  $("localTtsPathLabel").textContent =
+    ttsName + (zh ? " 模型文件夹" : " model folder");
+  $("localAsrEngineLabel").textContent = zh
+    ? "本地识别引擎"
+    : "Local ASR engine";
+  $("localAsrEngineHint").textContent = zh
+    ? "Paraformer 提供流式中间结果；SenseVoice 在停顿分段后识别，没有逐字预选。两者共用声纹与打断边界，不同时识别同一个麦克风；不是人声分离。"
+    : "Paraformer supplies partial results. SenseVoice decodes at the segment boundary, without partial preselection. Both reuse speaker admission and interruption; they do not separate overlapping speakers.";
   $("ttsEngineLabel").textContent = zh ? "朗读引擎" : "Speech output engine";
   $("ttsEngine").options[0].textContent = zh
     ? "macOS 系统音色"
@@ -801,6 +860,9 @@ function renderLocalSpeech() {
   $("ttsEngine").options[1].textContent = zh
     ? "本地 Kokoro · 中英双语"
     : "Local Kokoro · Chinese + English";
+  $("ttsEngine").options[2].textContent = zh
+    ? "本地 MeloTTS · 中英双语"
+    : "Local MeloTTS · Chinese + English";
   $("localTtsVoiceLabel").textContent = zh ? "本地音色" : "Local voice";
   $("localTtsHint").textContent = zh
     ? "先加载音色，再试听选择。首用需加载模型，之后也需本机合成，长句可能慢于系统朗读；优先低延迟可选 macOS 系统音色。"
@@ -874,10 +936,22 @@ $("localSpeechFallback").onclick = () => {
     ? "已选择 Apple 语音和 macOS 系统朗读，请保存后重新开启语音输入。"
     : "Apple Speech and macOS system voices selected. Save, then restart voice input.";
 };
-$("ttsEngine").onchange = renderLocalSpeech;
+$("ttsEngine").onchange = () => {
+  switchLocalSpeechModel("tts");
+  renderLocalSpeech();
+};
+$("localAsrEngine").onchange = () => {
+  switchLocalSpeechModel("asr");
+  clearPilotCheck();
+  fillVoice();
+  renderLocalSpeech();
+};
 $("localSpeechInstall").onclick = async () => {
   try {
-    $("localSpeechCommand").value = await anydive.invoke("localSpeechInstall");
+    $("localSpeechCommand").value = await anydive.invoke(
+      "localSpeechInstall",
+      localSpeechSelection(),
+    );
     $("localSpeechCommand").hidden = false;
     $("localSpeechResult").textContent = pilotZh()
       ? "在终端执行上面命令（需 Python 3.10–3.13），显式下载运行时和模型。离线安装见文档；完成后检查可用性。"
@@ -2249,6 +2323,10 @@ async function openSettings(
   $("pointerMode").value = prefs.pointerMode;
   $("groundRoutesRow").hidden = prefs.platform !== "darwin";
   $("groundRoutes").value = prefs.groundRoutes || "refine";
+  $("observationResolutionRow").hidden = prefs.platform !== "darwin";
+  $("observationResolution").value = String(
+    prefs.observationResolution || "auto",
+  );
   $("voicePlanRow").hidden = prefs.platform !== "darwin";
   $("voicePlanMode").value = prefs.voicePlanMode || "both";
   $("browserDomRow").hidden = prefs.platform !== "darwin";
@@ -2701,6 +2779,21 @@ $("groundRoutes").onchange = async () => {
   } catch (e) {
     select.value = prefs.groundRoutes || "refine";
     warning(message(e));
+  } finally {
+    select.disabled = false;
+  }
+};
+$("observationResolution").onchange = async () => {
+  const select = $("observationResolution");
+  select.disabled = true;
+  try {
+    prefs.observationResolution = await anydive.invoke(
+      "observationResolution",
+      select.value === "auto" ? "auto" : Number(select.value),
+    );
+  } catch (error) {
+    select.value = String(prefs.observationResolution || "auto");
+    warning(message(error));
   } finally {
     select.disabled = false;
   }

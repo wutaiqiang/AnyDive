@@ -846,7 +846,7 @@
                     <option value="off">Off</option>
                     <option value="official">OpenAI</option>
                     <option value="apple">Apple Speech</option>
-                    <option value="local">本地 Paraformer · 中英双语</option>
+                    <option value="local">本地语音 · 可选模型</option>
                     <option value="compatible">Custom URL</option>
                     <option value="gateway">OhMyGPT</option>
                   </select></label
@@ -903,6 +903,16 @@
               </div>
               <div id="localSpeechFields" hidden>
                 <p id="localSpeechHint"></p>
+                <label class="row" for="localAsrEngine">
+                  <span id="localAsrEngineLabel">本地识别引擎</span>
+                  <select id="localAsrEngine">
+                    <option value="sherpa">Paraformer · 流式中间结果</option>
+                    <option value="sensevoice">
+                      SenseVoice · 整段识别对比
+                    </option>
+                  </select>
+                </label>
+                <p id="localAsrEngineHint"></p>
                 <p role="status" id="localSpeechStatus"></p>
                 <label class="pilotKey"
                   ><span>Python · sherpa-onnx 2.0.4</span
@@ -1008,6 +1018,7 @@
                   ><select id="ttsEngine">
                     <option value="system">macOS 系统音色</option>
                     <option value="kokoro">本地 Kokoro · 中英双语</option>
+                    <option value="melo">本地 MeloTTS · 中英双语</option>
                   </select></label
                 >
                 <div id="localTtsVoiceRow" hidden>
@@ -1351,6 +1362,27 @@
               Coarse to fine zooms around the planner's point with one extra
               request. Multi-route sends several crops in parallel and fuses the
               votes. Every mode falls back to the planner's coordinate.
+            </p>
+          </div>
+          <div id="observationResolutionRow" hidden>
+            <label class="row" for="observationResolution">
+              Background eye resolution
+              <select
+                id="observationResolution"
+                aria-describedby="observationResolutionHint"
+              >
+                <option value="auto">Auto · Fit screen · Default</option>
+                <option value="640">Light · 640 px</option>
+                <option value="960">Balanced · 960 px</option>
+                <option value="1440">Detailed · up to 1440 px</option>
+              </select>
+            </label>
+            <p id="observationResolutionHint">
+              Auto scales to the screen size with a pixel budget. Only
+              background screen and camera observations are reduced. Smaller
+              images may miss fine text. Click targeting, detail crops, camera
+              preview and recordings keep their original quality. Applies
+              immediately; does not change sampling frequency.
             </p>
           </div>
           <div id="voicePlanRow" hidden>

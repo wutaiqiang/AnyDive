@@ -52,6 +52,8 @@ const {
   LocalSpeech,
   localSpeechPreferences,
   localSpeechInstallation,
+  isLocalAsr,
+  isLocalTts,
 } = require("./local-speech");
 const localSpeech = new LocalSpeech(() => config.localSpeech, {
   report: (value, error) =>
@@ -71,7 +73,7 @@ function localNarration(preferences) {
   };
 }
 narrator.enginePreference = () =>
-  mac && config.localSpeech?.tts === "kokoro"
+  mac && isLocalTts(config.localSpeech)
     ? localNarration(config.localSpeech)
     : null;
 const fs = require("node:fs");
@@ -2585,14 +2587,13 @@ function prewarmOutput() {
   if (now - outputWarmAt < 10000) return;
   outputWarmAt = now;
   // Output readiness must not depend on microphone/ASR being enabled.
-  const warm =
-    config.localSpeech?.tts === "kokoro"
-      ? localSpeech.tts(config.localSpeech)
-      : narrator.prewarm(
-          config.appleLocale ||
-            (config.interfaceLanguage === "zh-Hans" ? "zh-CN" : "en-US"),
-          config.speechRate ?? 1,
-        );
+  const warm = isLocalTts(config.localSpeech)
+    ? localSpeech.tts(config.localSpeech)
+    : narrator.prewarm(
+        config.appleLocale ||
+          (config.interfaceLanguage === "zh-Hans" ? "zh-CN" : "en-US"),
+        config.speechRate ?? 1,
+      );
   void warm.catch(() => {});
 }
 function prewarmVoice() {
@@ -2890,9 +2891,21 @@ harness.on("perception.input", ({ payload }) =>
   }),
 );
 let perceptionScreenSequence = 0;
+const observationImage = require("./observation-image");
 const perception =
   new (require("./harness/visual-perception").VisualPerception)({
     harness,
+    detect: observationImage.detector({
+      nativeImage,
+      maxEdge: () => observationImage.resolution(config.observationResolution),
+      observe: require("./perception-model").observe,
+      report: (row) =>
+        diagnose("perception", {
+          ...row,
+          stage: "model",
+          state: "prepared",
+        }),
+    }),
     // Resident semantic observation is not video playback or an on-demand
     // target capture. Pace it independently; neither ASR nor gestures wait.
     sourceIntervalMs: { camera: 1500 },
@@ -2910,6 +2923,7 @@ const perception =
       JSON.stringify([
         harness.work.sources[source],
         visualRoute(),
+        observationImage.resolution(config.observationResolution),
         source === "screen" ? desktopCaptureKey() : harness.work.sources.call,
       ]),
     context: (source) => {
@@ -4151,7 +4165,7 @@ function ensureSystemSpeech() {
     locale: config.appleLocale || "auto",
     allowOnline: config.appleOnline === true,
     createSpeech: (value, online) =>
-      config.localSpeech?.asr === "sherpa"
+      isLocalAsr(config.localSpeech)
         ? localSpeech.recognizer()
         : new MacSpeech(value, online, tr),
     createVad: () => Silero.create(),
@@ -4186,7 +4200,7 @@ function ensureSystemSpeech() {
       if (audioCaptions === instance && instance.active) {
         diagnose("system-audio", {
           stage: "recognizer",
-          source: config.localSpeech?.asr === "sherpa" ? "sherpa" : "macos",
+          source: isLocalAsr(config.localSpeech) ? "sherpa" : "macos",
           state: "ready",
         });
       }
@@ -4473,7 +4487,7 @@ const keys = visionKeys(safeStorage);
 const windowsGateway = () =>
   windows && provider() === "custom" && !officialOpenAI();
 function speechSource(prefs) {
-  if (mac && prefs.localSpeech?.asr === "sherpa") return "localSpeech";
+  if (mac && isLocalAsr(prefs.localSpeech)) return "localSpeech";
   if (supportsPilot && prefs.provider === "deepseek") return "deepseekVoice";
   return prefs.provider === "custom"
     ? realtimeCredential(
@@ -4485,12 +4499,15 @@ function speechSource(prefs) {
 }
 function configuredSpeech(prefs) {
   const voice = voicePreferences(prefs);
-  if (mac && prefs.localSpeech?.asr === "sherpa") {
+  if (mac && isLocalAsr(prefs.localSpeech)) {
     voice.realtimeSpeech =
       prefs.provider === "deepseek"
         ? prefs.deepseekRealtime === true
         : prefs.realtimeSpeech === true;
-    voice.speechModel = "Local Paraformer";
+    voice.speechModel =
+      prefs.localSpeech.asr === "sensevoice"
+        ? "Local SenseVoice · final segments"
+        : "Local Paraformer";
     return voice;
   }
   if (supportsPilot && prefs.provider === "deepseek") {
@@ -4817,6 +4834,18 @@ ipcMain.handle("browserDom", (event, enabled) => {
   live?.pilot?.invalidateVisualContext?.();
   return enabled;
 });
+ipcMain.handle("observationResolution", (event, value) => {
+  checkBarSender(event);
+  if (!mac || !observationImage.RESOLUTIONS.includes(value))
+    throw Error("Unsupported observation resolution.");
+  const next = { ...config, observationResolution: value };
+  fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
+  config = next;
+  // Invalidate only low-priority observations. Do not restart the mic, TTS,
+  // camera transport, foreground task or recording to change a thumbnail.
+  perception.reset();
+  return value;
+});
 const previewing = () => !windows && config.dryRun !== false;
 ipcMain.handle("interfaceLanguage", (_, value) => {
   if (value !== "en" && value !== "zh-Hans")
@@ -4952,6 +4981,9 @@ function settings() {
     speechRate: require("./mac-narration").speechRate(config.speechRate ?? 1),
     speechVoice: config.speechVoice || "",
     localSpeech: localSpeechPreferences(config.localSpeech),
+    observationResolution: observationImage.resolution(
+      config.observationResolution,
+    ),
     earlyVoice: mac && config.earlyVoice !== false,
     version: app.getVersion(),
     selectedWindow: scope?.target?.name || "",
@@ -5456,13 +5488,28 @@ ipcMain.handle("localSpeechStatus", (event, prefs) => {
   if (!mac) throw Error("Unavailable");
   return localSpeechInstallation(prefs);
 });
-ipcMain.handle("localSpeechInstall", (event) => {
+ipcMain.handle("localSpeechInstall", (event, value = {}) => {
   checkBarSender(event);
   if (!mac) throw Error("Unavailable");
   const script = app.isPackaged
     ? path.join(process.resourcesPath, "local-speech", "install.py")
     : path.join(__dirname, "..", "scripts", "install-local-speech.py");
-  return "python3 '" + script.replaceAll("'", "'\"'\"'") + "' --install";
+  const prefs = localSpeechPreferences(value);
+  const asr =
+    prefs.asr === "sherpa"
+      ? "paraformer"
+      : prefs.asr === "sensevoice"
+        ? "sensevoice"
+        : "none";
+  const tts = isLocalTts(prefs) ? prefs.tts : "none";
+  return (
+    "python3 '" +
+    script.replaceAll("'", "'\"'\"'") +
+    "' --install --asr " +
+    asr +
+    " --tts " +
+    tts
+  );
 });
 let voicePreview = null;
 let voicePreviewController = null;
@@ -5483,10 +5530,9 @@ ipcMain.handle("previewVoice", async (event, value = {}) => {
   const requested = epoch;
   const revision = harness.revision();
   try {
-    const engine =
-      value.localSpeech?.tts === "kokoro"
-        ? localNarration(value.localSpeech)
-        : null;
+    const engine = isLocalTts(value.localSpeech)
+      ? localNarration(value.localSpeech)
+      : null;
     const voices = engine
       ? await engine.voices(controller.signal)
       : await narrator.availableVoices(controller.signal);
@@ -5935,7 +5981,7 @@ function stop(message = "", settings = false) {
     diagnose("voice-stop", {
       stage: "voice",
       source:
-        mac && config.localSpeech?.asr === "sherpa"
+        mac && isLocalAsr(config.localSpeech)
           ? "sherpa"
           : mac && config.appleSpeech
             ? "macos"
@@ -8245,7 +8291,9 @@ if (supportsPilot) {
       const recognizer = localSpeech.recognizer(d.localSpeech);
       try {
         await recognizer.ready;
-        return "Paraformer · 本地中英双语";
+        return d.localSpeech?.asr === "sensevoice"
+          ? "SenseVoice · 本地整段识别"
+          : "Paraformer · 本地中英双语";
       } finally {
         recognizer.close();
       }
@@ -8366,7 +8414,7 @@ ipcMain.handle("save", (event, prefs) => {
   next.appleSpeech = !!(
     mac &&
     next.provider === "deepseek" &&
-    next.localSpeech?.asr !== "sherpa" &&
+    !isLocalAsr(next.localSpeech) &&
     prefs.appleSpeech &&
     prefs.realtimeSpeech &&
     !prefs.remove
@@ -8392,7 +8440,7 @@ ipcMain.handle("save", (event, prefs) => {
     );
   }
   const useDeepSeekVoice =
-    next.localSpeech?.asr !== "sherpa" &&
+    !isLocalAsr(next.localSpeech) &&
     !next.appleSpeech &&
     supportsPilot &&
     next.provider === "deepseek" &&

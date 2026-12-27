@@ -4,6 +4,8 @@ const path = require("node:path");
 const os = require("node:os");
 const { EventEmitter } = require("node:events");
 const ROOT = path.join(os.homedir(), ".anydive", "speech");
+const isLocalAsr = (prefs) => ["sherpa", "sensevoice"].includes(prefs?.asr);
+const isLocalTts = (prefs) => ["kokoro", "melo"].includes(prefs?.tts);
 const speechErrorCodes = [
   "LOCAL_SPEECH_DEPENDENCY",
   "LOCAL_SPEECH_MODEL",
@@ -44,27 +46,56 @@ function localSpeechPreferences(value = {}) {
       throw Error("Local speech paths must be absolute.");
     return path.normalize(expanded);
   };
+  const asr = isLocalAsr(value) ? value.asr : "existing";
+  const tts = isLocalTts(value) ? value.tts : "system";
+  const models = (saved, defaults) =>
+    Object.fromEntries(
+      Object.entries(defaults).map(([engine, name]) => [
+        engine,
+        location(saved?.[engine], path.join(ROOT, "models", name)),
+      ]),
+    );
+  const asrModels = models(value.asrModels, {
+    sherpa: "sherpa-onnx-streaming-paraformer-bilingual-zh-en",
+    sensevoice: "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17",
+  });
+  const ttsModels = models(value.ttsModels, {
+    kokoro: "kokoro-int8-multi-lang-v1_1",
+    melo: "vits-melo-tts-zh_en",
+  });
+  const voices = Object.fromEntries(
+    ["kokoro", "melo"].map((engine) => [
+      engine,
+      typeof value.voices?.[engine] === "string" &&
+      /^[a-z]{2}_[a-z0-9_]{1,40}$/u.test(value.voices[engine])
+        ? value.voices[engine]
+        : engine === "melo"
+          ? "zf_melo"
+          : "zf_001",
+    ]),
+  );
+  const asrModel = location(value.asrModel, asrModels[asr] || asrModels.sherpa);
+  const ttsModel = location(value.ttsModel, ttsModels[tts] || ttsModels.kokoro);
+  const voice =
+    typeof value.voice === "string" &&
+    /^[a-z]{2}_[a-z0-9_]{1,40}$/u.test(value.voice)
+      ? value.voice
+      : voices[tts] || voices.kokoro;
+  if (isLocalAsr({ asr })) asrModels[asr] = asrModel;
+  if (isLocalTts({ tts })) {
+    ttsModels[tts] = ttsModel;
+    voices[tts] = voice;
+  }
   return {
-    asr: value.asr === "sherpa" ? "sherpa" : "existing",
-    tts: value.tts === "kokoro" ? "kokoro" : "system",
+    asr,
+    tts,
     python: location(value.python, path.join(ROOT, "venv", "bin", "python3")),
-    asrModel: location(
-      value.asrModel,
-      path.join(
-        ROOT,
-        "models",
-        "sherpa-onnx-streaming-paraformer-bilingual-zh-en",
-      ),
-    ),
-    ttsModel: location(
-      value.ttsModel,
-      path.join(ROOT, "models", "kokoro-int8-multi-lang-v1_1"),
-    ),
-    voice:
-      typeof value.voice === "string" &&
-      /^[a-z]{2}_[a-z0-9_]{1,40}$/u.test(value.voice)
-        ? value.voice
-        : "zf_001",
+    asrModel,
+    ttsModel,
+    voice,
+    asrModels,
+    ttsModels,
+    voices,
   };
 }
 function failure(code) {
@@ -145,7 +176,9 @@ function localSpeechInstallation(value, fs = require("node:fs")) {
             "decoder.int8.onnx",
             "tokens.txt",
           ])
-        : null,
+        : prefs.asr === "sensevoice"
+          ? check(prefs.asrModel, ["model.int8.onnx", "tokens.txt"])
+          : null,
     tts:
       prefs.tts === "kokoro"
         ? check(
@@ -162,7 +195,21 @@ function localSpeechInstallation(value, fs = require("node:fs")) {
             ],
             ["dict", "espeak-ng-data"],
           )
-        : null,
+        : prefs.tts === "melo"
+          ? check(
+              prefs.ttsModel,
+              [
+                "model.int8.onnx",
+                "tokens.txt",
+                "lexicon.txt",
+                "date.fst",
+                "number.fst",
+                "phone.fst",
+                "new_heteronym.fst",
+              ],
+              ["dict"],
+            )
+          : null,
   };
 }
 class SpeechWorker extends EventEmitter {
@@ -177,7 +224,16 @@ class SpeechWorker extends EventEmitter {
   ) {
     super();
     this.mode = mode;
-    this.report = report;
+    this.engine =
+      mode === "asr"
+        ? prefs.asr === "sensevoice"
+          ? "sensevoice"
+          : "sherpa"
+        : prefs.tts === "melo"
+          ? "melo"
+          : "kokoro";
+    this.report = (row, error) =>
+      report({ ...row, localSpeechEngine: this.engine }, error);
     this.ready = new Promise((resolve, reject) => {
       this.resolve = resolve;
       this.reject = reject;
@@ -255,6 +311,7 @@ class SpeechWorker extends EventEmitter {
     this.child.stdout.on("data", (data) => this.receive(data));
     this.send({
       type: "init",
+      engine: this.engine,
       model: mode === "asr" ? prefs.asrModel : prefs.ttsModel,
     });
   }
@@ -375,7 +432,11 @@ class LocalSpeech {
   async tts(prefs = this.preferences(), signal) {
     signal?.throwIfAborted();
     const normalized = localSpeechPreferences(prefs);
-    const key = JSON.stringify([normalized.python, normalized.ttsModel]);
+    const key = JSON.stringify([
+      normalized.python,
+      normalized.tts,
+      normalized.ttsModel,
+    ]);
     if (!this.worker || this.worker.closed || this.key !== key) {
       this.worker?.close();
       this.key = key;
@@ -544,6 +605,8 @@ async function waitForSpeech(pending, signal) {
   }
 }
 module.exports = {
+  isLocalAsr,
+  isLocalTts,
   localSpeechPreferences,
   localSpeechInstallation,
   speechErrorCodes,

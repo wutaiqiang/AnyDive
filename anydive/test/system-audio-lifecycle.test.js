@@ -26,6 +26,7 @@ function fixture(options = {}) {
     captionGate: null,
     locale: "zh-CN",
     config: {},
+    isLocalAsr: require("../app/local-speech").isLocalAsr,
     screen: {
       getAllDisplays: () => [{ id: 123 }],
       getDisplayNearestPoint: () => ({ id: 123 }),
@@ -58,7 +59,7 @@ function fixture(options = {}) {
         return { restarts: 0 };
       }
     },
-    localSpeech: { recognizer: () => recognizer("sherpa") },
+    localSpeech: { recognizer: () => recognizer(ctx.config.localSpeech.asr) },
     require: (name) => {
       if (name === "./audio-captions") return { AudioCaptions };
       if (name === "./silero")
@@ -134,12 +135,14 @@ test("system ASR starts without a screenshot lane in desktop, call and camera+sc
 });
 
 test("explicit local ASR also applies to the independent system-audio recognizer", async () => {
-  const f = fixture({ config: { localSpeech: { asr: "sherpa" } } });
-  f.ctx.ensureSystemAudio();
-  await tick();
-  assert.equal(f.speech.length, 1);
-  assert.equal(f.speech[0].kind, "sherpa");
-  f.ctx.stopSystemAudio();
+  for (const asr of ["sherpa", "sensevoice"]) {
+    const f = fixture({ config: { localSpeech: { asr } } });
+    f.ctx.ensureSystemAudio();
+    await tick();
+    assert.equal(f.speech.length, 1);
+    assert.equal(f.speech[0].kind, asr);
+    f.ctx.stopSystemAudio();
+  }
 });
 
 test("production system-ASR diagnostics do not promote empty callbacks to streaming", async (t) => {

@@ -13,7 +13,7 @@ function fixture() {
         hidden: false,
         textContent: "",
         dataset: {},
-        options: [{}, {}],
+        options: [{}, {}, {}],
         addEventListener() {},
       });
     return elements.get(id);
@@ -44,7 +44,7 @@ function fixture() {
   vm.runInContext(
     source.slice(
       source.indexOf("function renderLocalSpeech()"),
-      source.indexOf('$("ttsEngine").onchange = renderLocalSpeech;'),
+      source.indexOf('$("ttsEngine").onchange ='),
     ),
     context,
   );
@@ -113,4 +113,59 @@ test("installation failures are marked and the next check clears the stale error
   pending[1].resolve({ python: "ready" });
   await next;
   assert.equal($("localSpeechStatus").dataset.error, "");
+});
+
+test("switching comparison engines preserves per-engine model paths and voices", () => {
+  const source = fs.readFileSync(require.resolve("../app/setup.js"), "utf8");
+  const fields = new Map();
+  const $ = (id) => {
+    if (!fields.has(id))
+      fields.set(id, {
+        value: "",
+        hidden: false,
+        replaceChildren(option) {
+          this.value = option.value;
+        },
+      });
+    return fields.get(id);
+  };
+  const draft = {
+    asr: "sherpa",
+    tts: "kokoro",
+    asrModels: { sensevoice: "/sensevoice" },
+    ttsModels: { melo: "/melo" },
+    voices: { melo: "zf_melo" },
+  };
+  const ctx = vm.createContext({
+    $,
+    localSpeechDraft: draft,
+    Option: class {
+      constructor(_label, value) {
+        this.value = value;
+      }
+    },
+  });
+  vm.runInContext(
+    source.slice(
+      source.indexOf("function switchLocalSpeechModel("),
+      source.indexOf("const appleSpeech ="),
+    ),
+    ctx,
+  );
+  $("localAsrModel").value = "/paraformer";
+  $("localAsrEngine").value = "sensevoice";
+  ctx.switchLocalSpeechModel("asr");
+  assert.equal($("localAsrModel").value, "/sensevoice");
+  assert.equal(draft.asrModels.sherpa, "/paraformer");
+  $("localTtsModel").value = "/kokoro";
+  $("localTtsVoice").value = "zf_017";
+  $("ttsEngine").value = "melo";
+  ctx.switchLocalSpeechModel("tts");
+  assert.equal($("localTtsModel").value, "/melo");
+  assert.equal($("localTtsVoice").value, "zf_melo");
+  $("ttsEngine").value = "kokoro";
+  ctx.switchLocalSpeechModel("tts");
+  assert.equal($("localTtsModel").value, "/kokoro");
+  assert.equal($("localTtsVoice").value, "zf_017");
+  assert.equal($("localSpeechCommand").hidden, true);
 });

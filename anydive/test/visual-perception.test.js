@@ -397,11 +397,46 @@ test("perception uses one short role request with contextual evidence, never pla
   const body = requests[0];
   assert.equal(body.tools, undefined);
   assert.equal(body.response_format, undefined);
-  assert.equal(body.max_tokens, 512);
+  assert.equal(body.max_tokens, 1024);
   assert.equal(body.messages[0].content, instructions);
   assert.ok(instructions.length < 1400);
   const input = JSON.parse(body.messages[1].content[0].text);
   assert.equal(input.source, "camera");
   assert.equal(input.inputs[0].phase, "partial");
   assert.equal(body.messages[1].content.length, 2);
+});
+
+test("observer output cap uses the route's token field and never accepts a truncated JSON as evidence", async (t) => {
+  const requests = [];
+  let truncated = false;
+  t.mock.method(global, "fetch", async (_url, options) => {
+    requests.push(JSON.parse(options.body));
+    return Response.json({
+      choices: [
+        {
+          finish_reason: truncated ? "length" : "stop",
+          message: { role: "assistant", content: JSON.stringify(scene()) },
+        },
+      ],
+    });
+  });
+  const { observe } = require("../app/perception-model");
+  const frame = { sequence: 1, at: 100, url: "data:image/jpeg;base64,AA==" };
+  const context = { source: "screen", inputs: [], goals: [] };
+  const route = {
+    host: "ollama",
+    base: "http://localhost:11434/v1",
+    model: "gpt-5",
+  };
+  await observe(route, frame, context);
+  assert.equal(requests[0].max_completion_tokens, 1024);
+  assert.equal(requests[0].max_tokens, undefined);
+  truncated = true;
+  await assert.rejects(observe(route, frame, context), /invalid response/);
+  assert.equal(
+    require("../app/model-request").completionOptions(route, "fast")
+      .max_completion_tokens,
+    512,
+    "the shared auxiliary cap was not enlarged",
+  );
 });

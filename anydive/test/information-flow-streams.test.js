@@ -4,7 +4,37 @@ const {
   lane,
   rows,
   snapshot,
+  replayDelay,
+  visibleResponses,
+  motion,
 } = require("../docs/information-flow/review-streams");
+
+test("replay uses recorded order, bounded idle compression and no future response bodies", () => {
+  const request = row("model-payload", 100, {
+    traceId: 1,
+    state: "request",
+    recordSequence: 1,
+  });
+  const response = row("model-payload", 12000, {
+    traceId: 1,
+    state: "completed",
+    recordSequence: 3,
+  });
+  const intermediate = row("voice-partial", 12000, { recordSequence: 2 });
+  const pair = { request, responses: [response] };
+  const timeline = rows({
+    requests: [pair],
+    events: [{ record: intermediate }],
+  });
+  assert.equal(replayDelay(timeline, 0, 1), 2000);
+  assert.equal(replayDelay(timeline, 1, 8), 80);
+  assert.equal(replayDelay(timeline, 2), null);
+  assert.deepEqual(visibleResponses(pair, timeline, 0), []);
+  assert.deepEqual(visibleResponses(pair, timeline, 1), []);
+  assert.deepEqual(visibleResponses(pair, timeline, 2), [response]);
+  assert.equal(motion(timeline[0]).phase, "request");
+  assert.equal(motion(timeline[2]).phase, "receipt");
+});
 
 const row = (event, ms, fields = {}) => ({
   event,

@@ -62,6 +62,7 @@ const enums = {
   ],
   localSpeechCode: speechErrorCodes,
   localSpeechMode: ["asr", "tts"],
+  localSpeechEngine: ["sherpa", "sensevoice", "kokoro", "melo"],
   spawnCode: spawnCodes,
   processSignal: [
     "SIGTERM",

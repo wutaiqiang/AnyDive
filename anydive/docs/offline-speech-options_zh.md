@@ -1,16 +1,16 @@
 # 可选本地 ASR / TTS：安装与试用
 
-更新：2026-12-25。**已经接入可选引擎，不改变默认设置，不新增云供应商或 Key。**
+更新：2026-12-27。**已经接入可选引擎，不改变默认设置，不新增云供应商或 Key。**
 
-- ASR：sherpa-onnx **2.0.4** + 中英流式 Paraformer **INT8**。
-- TTS：同一运行时 + Kokoro **v1.1-zh 多语 INT8**，可加载音色列表、试听、选择语速。
+- ASR：sherpa-onnx **2.0.4** + 流式 Paraformer **INT8**，另可选 SenseVoice **INT8** 整段识别用于对比。
+- TTS：同一运行时 + Kokoro **v1.1-zh 多语 INT8** / MeloTTS **中英 INT8**，可加载音色、试听、选择语速。详见 [方案对比](realtime-comparison_zh.md)。
 - DeepSeek / Qwen 仍是任务文字/视觉后端，不用为了本地语音换任务模型。
 - 仍叫 **Harness 近似全双工**。这不是持续音频直进直出同一个模型。
 
 ## 1. 最快试用
 
 1. Mac 准备 **Python 3.10–3.13**。不需要 sudo，不在 AnyDive 里填写新语音 Key。
-2. 设置 → 语音输入 → **本地 Paraformer · 中英双语**。
+2. 设置 → 语音输入 → **本地语音 · 可选模型**，再选 Paraformer 或 SenseVoice。
 3. 展开“语音与朗读”，朗读引擎选择 **本地 Kokoro · 中英双语**。两项可以单独选择，Apple ASR + Kokoro 或 Paraformer + 系统音色也可。
 4. 点击 **安装方法**，复制显示的命令，在终端运行。该按钮只展示命令；**不会执行、不会下载**。
 5. 安装完成，点击 ASR 的“检查可用性”；再点 TTS 的“加载音色”、选择音色并“试听”。喜欢哪个就保存哪个，不根据名字保证“温柔”。
@@ -65,7 +65,7 @@ python3 scripts/install-local-speech.py --install --offline /absolute/path/bundl
 - 系统音也可使用选中的 Paraformer（否则沿用 Apple），但与主人麦克风分开 recognizer/进程，不串 utterance、声纹或工具权限；同时监听会多占一份 ASR 模型内存，需在 Mac 测 CPU/RAM。系统音跨包拼帧/截图解耦见交付对照 §1.17。
 - 现有采集链路为 24 kHz PCM16，ASR 内部重采样；VAD/声纹/回声、自然停顿、scope 与最终准入复用 `NativeDictation`。partial 可更新字幕/预选，不能直接执行动作。
 - Paraformer 的尾部需要补零上下文；补的是音频数据，不是 `sleep` 等一秒。最终返回仍走同一 final 屏障。
-- TTS 复用 `Narrator → SpeechTurn → NarrationPlayback`。主人开口可 duck；新完整指令到达后撤销旧回复。取消本地合成会终止 **TTS worker，不关闭 ASR**，下轮重建 TTS worker。重建会有冷启动开销。
+- TTS 复用 `Narrator → SpeechTurn → NarrationPlayback`。主人开口可 duck；新完整指令到达后撤销旧回复。取消本地合成会丢弃旧 PCM，给短段最多 1.5 秒排空时间；超时才终止 **TTS worker，不关闭 ASR**。重建会有冷启动开销。
 - 本地音色来自固定 v1.1 模型的真实索引，不混用 v1.0 的名字/编号。系统音色偏好和本地偏好分别保存。
 - 缺依赖、缺模型、超时、进程退出、非法 PCM 都失败关闭，不更换任务供应商，不隐式回退云语音。
 - 本地语音不表示整个 AnyDive 离线：转写文字/任务截图仍按 DeepSeek/Qwen 配置发给任务后端；持续观察相机也会发给配置的 VLM。
@@ -79,7 +79,7 @@ python3 scripts/install-local-speech.py --install --offline /absolute/path/bundl
 
 Mac 的原生采集、播放器、沙盒/签名环境与冷热延迟 **仍未验收**。不声称中英实体错误率、外放识别、温柔程度或 150–250 ms 打断已达标。验收记录见 [本轮 case 核对](case-review-2026-12-25_zh.md)，真机沿用 [Mac 验收模板](mac-acceptance_zh.md)。
 
-建议比较 Apple 与本地 Paraformer，同一组中英文混合短句至少重复 20 次，记录 App 名/数字/收件人、首字幕、final、误打断、CPU/RAM；试听短句、长句、减号、缩写，以及“停当前 → 下一轮继续说”。SenseVoiceSmall、whisper.cpp 可继续作为独立 A/B 候选，本轮没有新增串行双 ASR 仲裁。
+建议比较 Apple 与本地 Paraformer，同一组中英文混合短句至少重复 20 次，记录 App 名/数字/收件人、首字幕、final、误打断、CPU/RAM；试听短句、长句、减号、缩写，以及“停当前 → 下一轮继续说”。SenseVoice 已作为独立整段识别方案接入；whisper.cpp 仍是候选。本轮没有新增串行双 ASR 仲裁或人声分离。
 
 ## 官方资料
 

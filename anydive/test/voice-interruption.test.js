@@ -587,7 +587,12 @@ function desktop(
       provider: "deepseek",
       deepseekRealtime: true,
       appleSpeech: !localEngine,
-      localSpeech: localEngine ? { asr: "sherpa", tts: "kokoro" } : undefined,
+      localSpeech: localEngine
+        ? {
+            asr: typeof localEngine === "string" ? localEngine : "sherpa",
+            tts: "kokoro",
+          }
+        : undefined,
       autoVisionProvider: "DeepSeek",
       pilotVision: { host: "direct", model: "deepseek-flash" },
       dryRun: false,
@@ -2503,6 +2508,25 @@ test("local ASR starts on the shared admitted dictation route without a speech k
   await f.handlers.get("voice")();
   assert.ok(f.calls.includes("local-recognizer"));
   assert.equal(f.harness.dictation().constructor.name, "NativeDictation");
+  assert.equal(typeof f.harness.callbacks().final, "function");
+});
+
+test("SenseVoice shares the realtime dictation subscription across screen-to-camera handoff", async (t) => {
+  const f = desktop(t, { localEngine: "sensevoice" });
+  assert.equal(
+    await f.handlers.get("checkPilotVoice")(f.harness.sender(), {
+      host: "local",
+      localSpeech: { asr: "sensevoice" },
+    }),
+    "SenseVoice · 本地整段识别",
+  );
+  await f.handlers.get("voice")();
+  f.harness.setScreenEnabled(true);
+  const recognizer = f.harness.dictation();
+  await f.harness.changeCall({ active: true, camera: true });
+  assert.equal(f.harness.dictation(), recognizer);
+  assert.equal(f.harness.state().voice, true);
+  assert.equal(f.harness.callSnapshot().camera, true);
   assert.equal(typeof f.harness.callbacks().final, "function");
 });
 

@@ -116,6 +116,7 @@ contextBridge.exposeInMainWorld("anydive", {
         "groundRoutes",
         "voicePlanMode",
         "browserDom",
+        "observationResolution",
         "interfaceLanguage",
         "routerModels",
         "gatewayModels",

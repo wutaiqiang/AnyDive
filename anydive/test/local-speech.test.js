@@ -80,6 +80,44 @@ test("local preferences are independent, explicit and contain no provider or key
     /Invalid/,
   );
 });
+
+test("comparison engines keep separate model paths/voices and identify their worker", async (t) => {
+  const prefs = localSpeechPreferences({
+    asr: "sensevoice",
+    tts: "melo",
+    asrModels: { sherpa: "/custom/paraformer" },
+    ttsModels: { kokoro: "/custom/kokoro" },
+    voices: { kokoro: "zf_017" },
+  });
+  assert.match(prefs.asrModel, /sense-voice/);
+  assert.match(prefs.ttsModel, /vits-melo/);
+  assert.equal(prefs.voice, "zf_melo");
+  assert.equal(prefs.asrModels.sherpa, "/custom/paraformer");
+  assert.equal(prefs.ttsModels.kokoro, "/custom/kokoro");
+  assert.equal(prefs.voices.kokoro, "zf_017");
+  const f = fixture();
+  const recognizer = new LocalRecognizer(prefs, f);
+  t.after(() => recognizer.close());
+  await recognizer.ready;
+  assert.equal(f.children[0].writes[0].engine, "sensevoice");
+  const speech = new LocalSpeech(() => prefs, f);
+  t.after(() => speech.close());
+  await speech.voices(prefs);
+  assert.equal(f.children[1].writes[0].engine, "melo");
+});
+
+test("changing a local TTS engine replaces its worker even if a folder is reused", async (t) => {
+  const f = fixture();
+  const prefs = { tts: "kokoro", ttsModel: "/same/folder" };
+  const speech = new LocalSpeech(() => prefs, f);
+  t.after(() => speech.close());
+  await speech.voices(prefs);
+  prefs.tts = "melo";
+  await speech.voices(prefs);
+  assert.equal(f.children.length, 2);
+  assert.equal(f.children[0].killed, true);
+  assert.equal(f.children[1].writes[0].engine, "melo");
+});
 test("stdio ASR sends 24k PCM unchanged, publishes snapshots, ignores cancelled utterances and handles backpressure without duplication", async (t) => {
   const f = fixture();
   const asr = new LocalRecognizer({}, f);

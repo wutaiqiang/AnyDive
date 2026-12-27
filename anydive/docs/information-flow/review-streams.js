@@ -17,6 +17,12 @@
   ];
   function lane(record, request = record) {
     const e = record.event || "";
+    if (e === "local-speech")
+      return record.localSpeechMode === "tts"
+        ? "mouth"
+        : record.localSpeechMode === "asr"
+          ? "ear"
+          : "unknown";
     if (["narration", "voice-playback"].includes(e)) return "mouth";
     if (e === "system-audio") return "system";
     if (e === "duck") return "bus";
@@ -29,7 +35,9 @@
     if (e === "planner")
       return ["running", "executed"].includes(record.state) ? "hand" : "brain";
     if (e === "perception")
-      return record.source === "camera" || record.interactionSource === "camera"
+      return record.source === "camera" ||
+        record.laneSource === "camera" ||
+        record.interactionSource === "camera"
         ? "camera"
         : "screen";
     if (["model-payload", "model-request"].includes(e)) {
@@ -113,5 +121,41 @@
       pending: [...pending.values()].filter((item) => item.lane === id),
     }));
   }
-  return { lanes, lane, rows, snapshot };
+  function replayDelay(items, position, speed = 4) {
+    const current = items[position],
+      next = items[position + 1];
+    if (!current || !next) return null;
+    const rate = [1, 4, 8].includes(speed) ? speed : 4;
+    return Math.max(80, Math.min(2000, (next.at - current.at) / rate));
+  }
+  function visibleResponses(pair, items, position) {
+    const at = items[position]?.at;
+    if (!Number.isFinite(at)) return [];
+    const sequence = items[position].record.recordSequence;
+    return pair.responses.filter((r) => {
+      const time = Date.parse(r.time);
+      return (
+        time < at ||
+        (time === at &&
+          (!Number.isFinite(sequence) ||
+            !Number.isFinite(r.recordSequence) ||
+            r.recordSequence <= sequence))
+      );
+    });
+  }
+  function motion(item) {
+    const r = item?.record || {};
+    if (r.event === "model-payload")
+      return r.state === "request"
+        ? { phase: "request", label: `独立 POST #${r.traceId}` }
+        : {
+            phase: "receipt",
+            label: `POST #${r.traceId} · ${r.state || "回执"}`,
+          };
+    return {
+      phase: "receipt",
+      label: `${r.event || "未知"} · ${r.state || r.effectState || r.operation || "已记录"}`,
+    };
+  }
+  return { lanes, lane, rows, snapshot, replayDelay, visibleResponses, motion };
 });

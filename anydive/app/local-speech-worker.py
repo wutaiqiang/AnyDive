@@ -54,7 +54,15 @@ def main():
             raise ValueError("init")
         root = Path(init["model"])
         mode = sys.argv[1]
-        if mode == "asr":
+        engine = init.get("engine", "sherpa" if mode == "asr" else "kokoro")
+        if mode == "asr" and engine == "sensevoice":
+            recognizer = sherpa.OfflineRecognizer.from_sense_voice(
+                model=required(root, "model.int8.onnx"),
+                tokens=required(root, "tokens.txt"), num_threads=2,
+                language="auto", use_itn=True, provider="cpu",
+            )
+            emit(type="ready", engine="sensevoice", sampleRate=24000, streaming=False)
+        elif mode == "asr" and engine == "sherpa":
             recognizer = sherpa.OnlineRecognizer.from_paraformer(
                 tokens=required(root, "tokens.txt"),
                 encoder=required(root, "encoder.int8.onnx"),
@@ -62,8 +70,28 @@ def main():
                 sample_rate=16000, feature_dim=80, num_threads=2,
                 enable_endpoint_detection=False,
             )
-            emit(type="ready", engine="paraformer", sampleRate=24000)
-        elif mode == "tts":
+            emit(type="ready", engine="paraformer", sampleRate=24000, streaming=True)
+        elif mode == "tts" and engine == "melo":
+            config = sherpa.OfflineTtsConfig(
+                model=sherpa.OfflineTtsModelConfig(
+                    vits=sherpa.OfflineTtsVitsModelConfig(
+                        model=required(root, "model.int8.onnx"),
+                        tokens=required(root, "tokens.txt"),
+                        lexicon=required(root, "lexicon.txt"),
+                        dict_dir=str(root / "dict"),
+                    ), num_threads=2, provider="cpu",
+                ),
+                rule_fsts=",".join(required(root, f) for f in ("date.fst", "number.fst", "phone.fst", "new_heteronym.fst")),
+                max_num_sentences=1,
+            )
+            if not config.validate():
+                raise ValueError("model")
+            tts = sherpa.OfflineTts(config)
+            if tts.num_speakers != 1:
+                raise ValueError("model")
+            voices = ["zf_melo"]
+            emit(type="ready", engine="melo", voices=[{"name": "zf_melo", "locale": "zh-CN"}])
+        elif mode == "tts" and engine == "kokoro":
             config = sherpa.OfflineTtsConfig(
                 model=sherpa.OfflineTtsModelConfig(
                     kokoro=sherpa.OfflineTtsKokoroModelConfig(
@@ -95,6 +123,7 @@ def main():
         emit(type="error", code="LOCAL_SPEECH_MODEL")
         return
     stream, active, previous = None, None, ""
+    segments, sample_count = [], 0
     try:
         while True:
             value = read()
@@ -104,11 +133,36 @@ def main():
             if mode == "asr":
                 if kind == "cancel":
                     stream, active, previous = None, None, ""
+                    segments, sample_count = [], 0
                     continue
                 if kind == "begin" and isinstance(ident, int):
                     stream, active, previous = recognizer.create_stream(), ident, ""
+                    segments, sample_count = [], 0
                     continue
                 if ident != active or stream is None:
+                    continue
+                if engine == "sensevoice":
+                    # This model is OFFLINE, even though microphone capture,
+                    # VAD, speaker admission and cancellation stay real-time.
+                    # Decode once at the existing final boundary, never rerun
+                    # an ever-growing prefix behind live ASR/voiceprint work.
+                    if kind == "audio":
+                        pcm = base64.b64decode(value["pcm"], validate=True)
+                        if len(pcm) != 960 or sample_count + 480 > 24000 * 30:
+                            raise ValueError("pcm")
+                        segments.append(np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768)
+                        sample_count += 480
+                    elif kind == "end":
+                        text = ""
+                        if sample_count:
+                            stream.accept_waveform(24000, np.concatenate(segments))
+                            recognizer.decode_stream(stream)
+                            text = stream.result.text
+                        emit(type="final", id=active, text=text)
+                        stream, active, previous = None, None, ""
+                        segments, sample_count = [], 0
+                    else:
+                        raise ValueError("packet")
                     continue
                 if kind == "audio":
                     pcm = base64.b64decode(value["pcm"], validate=True)
