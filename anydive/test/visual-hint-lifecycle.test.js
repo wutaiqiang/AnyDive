@@ -70,6 +70,7 @@ function fixture(detect = async () => ({ box: [200, 100, 300, 250] })) {
       if (name === "./visual-reference")
         return require("../app/visual-reference");
       if (name === "./visual-lanes") return require("../app/visual-lanes");
+      if (name === "./asr-phonetics") return require("../app/asr-phonetics");
       if (name === "./locate-object")
         return {
           locateObject: (...args) => {

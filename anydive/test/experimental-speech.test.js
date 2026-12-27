@@ -130,6 +130,13 @@ test("local ASR traces startup and inference separately without recording audio/
   f.emit({ type: "final", id: 7, generation: 0, text: "正常转写" });
   assert.equal(captions.length, 1);
   assert.equal(asr.diagnosticSnapshot().pendingPackets, 0);
+  const finalWait = asr.diagnosticSnapshot().endWaitMs;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(
+    asr.diagnosticSnapshot().endWaitMs,
+    finalWait,
+    "idle time after a final must not look like a recognizer still waiting",
+  );
   const finish = rows.find((r) => r.asr.phase === "finish");
   assert.equal(finish.event, "local-asr");
   assert.equal(finish.source, "qwen3-asr");
@@ -140,6 +147,9 @@ test("local ASR traces startup and inference separately without recording audio/
   assert.equal(finish.asr.durationMs, 921);
   assert.equal(finish.asr.chunkMs, 800);
   assert.doesNotMatch(JSON.stringify(rows), /PRIVATE|正常转写/);
+  asr.begin(8);
+  assert.equal(asr.diagnosticSnapshot().endWaitMs, undefined);
+  assert.equal(asr.finalAt, null);
 });
 
 test("retired ASR progress cannot contaminate a new utterance; diagnostic failures cannot stop recognition", async (t) => {

@@ -199,6 +199,45 @@ async function verify() {
   await checkCall(
     "full renderer: one text composer, one toolbar, preserved camera",
   );
+  const micLayout = await run(`await (async () => {
+    // Let the actual entrance animation finish before measuring geometry.
+    await new Promise(r => setTimeout(r, 260));
+    voice=false; status(''); refresh(); await frame();
+    const rect=()=>{ const r=$('callStage').getBoundingClientRect(); return [r.x,r.y,r.width,r.height]; };
+    const baseline=rect();
+    status('正在准备 Apple Speech…'); await frame();
+    const legacy=rect(), legacyResponseVisible=!$('response').hidden;
+    status(''); refresh(); await frame();
+    const runs=[];
+    for(const answer of ['', '上一轮的回答应该保留']) {
+      status(answer); voice=false; refresh(); await frame();
+      const before=rect(), samples=[];
+      await handlers.ui('voiceStartup','正在准备 Apple Speech…'); await frame(); samples.push(rect());
+      const preparing=$('callVoice').getAttribute('aria-busy');
+      voice=true;
+      await applyCall({active:true,camera:true,assist:true,mirror:cameraMirrored,visualEpoch:cameraEpoch});
+      await handlers.ui('voiceStartup',''); await frame(); samples.push(rect());
+      runs.push({before,samples,preparing,ready:$('callVoice').getAttribute('aria-busy'),
+        answer:$('answer').textContent,expected:answer,live:cameraStream===camera && camera.getVideoTracks()[0].readyState==='live',
+        visible:!$('callPanel').hidden && !$('callStage').hidden});
+    }
+    status(''); refresh();
+    return {baseline,legacy,legacyResponseVisible,runs};
+  })()`);
+  assert(
+    micLayout.legacyResponseVisible,
+    "legacy mic preparation appeared as a reply row",
+  );
+  for (const row of micLayout.runs) {
+    assert(row.live && row.visible);
+    assert.equal(row.preparing, "true");
+    assert.equal(row.ready, "false");
+    assert.equal(row.answer, row.expected);
+    for (const sample of row.samples) assert.deepEqual(sample, row.before);
+  }
+  console.log(
+    "call mic readiness stays in its badge, never displaces video or erases reply: passed",
+  );
   const orientation = await run(`(() => {
     const before = cameraStream;
     const markerWasHidden=$('callLocation').hidden; $('callLocation').hidden=false;
@@ -266,11 +305,9 @@ async function verify() {
         if(name==='systemVoices')return [{name:'Tingting',locale:'zh-CN'}, {name:'Samantha',locale:'en-US'}];
         if(name==='previewVoice')return;
         if(name==='experimentalSpeechInstall') {
-          if(value.action==='status')return {state:'idle',revision:0};
-          if(value.action==='install')return value.mode==='asr' ? {asrPython:'/managed/python',asrModel:'/managed/asr'} : value.mode==='qwen3-asr' ? {asrPython:'/managed/qwen/python',asrModel:'/managed/qwen/model'} : {ttsPython:'/managed/tts-python',ttsModel:'/managed/tts',cosyRepo:'/managed/repo'};
-          return;
+          if(value.action==='uninstall')return {removed:5,remaining:0};
+          throw Error('Retired installation request');
         }
-        if(name==='experimentalSpeechReference')return '/chosen/reference.wav';
         return previousInvoke(name,value);
       };
       $('settings').hidden=false; $('connectionPage').hidden=false;
@@ -303,171 +340,44 @@ async function verify() {
       false,
     );
     assert.equal(await run(`$('experimentalSpeechFields').hidden`), false);
-    assert.equal(await run(`$('experimentalAsr').value`), "apple");
-    assert.equal(await run(`$('experimentalTts').value`), "system");
+    assert.deepEqual(await run(`experimentalSettings()`), {
+      asr: "apple",
+      tts: "system",
+    });
     assert.equal(
-      await run(`speechRequests.some(r=>r[0]==='experimentalSpeechProbe')`),
+      await run(
+        `!!$('experimentalAsrInstall') || !!$('experimentalQwenAsrInstall') || !!$('experimentalTtsInstall')`,
+      ),
       false,
-      "opening Settings never starts/downloads a local model",
     );
     assert.equal(
       await run(
-        `speechRequests.some(r=>r[0]==='experimentalSpeechInstall' && r[1]?.action==='install')`,
+        `speechRequests.some(r=>r[0].startsWith('experimentalSpeech'))`,
       ),
       false,
-      "opening Settings only reads installation status",
+      "opening Settings neither loads a model nor deletes any files",
     );
-    await run(
-      `$('experimentalAsr').value='funasr'; $('experimentalAsrPython').value='/local/python'; $('experimentalAsrModel').value='/local/streaming'; $('experimentalAsr').onchange(); void 0;`,
+    await run(`await $('experimentalSpeechUninstall').onclick(); void 0;`);
+    assert.match(
+      await run(`$('experimentalCleanupResult').textContent`),
+      /已清理 5 项/,
     );
-    assert.match(await run(`$('voiceURL').textContent`), /FunASR/);
-    assert.equal(
-      await run(`experimentalSettings().asrModel`),
-      "/local/streaming",
-    );
-    await run(`await $('experimentalAsrInstall').onclick(); void 0;`);
-    assert.equal(await run(`experimentalSettings().asrModel`), "/managed/asr");
-    assert.equal(await run(`experimentalSettings().asr`), "funasr");
-    await run(`await $('experimentalQwenAsrInstall').onclick(); void 0;`);
-    assert.equal(await run(`experimentalSettings().asr`), "qwen3-asr");
-    assert.equal(
-      await run(`experimentalSettings().asrModel`),
-      "/managed/qwen/model",
-    );
-    assert.equal(
-      await run(`experimentalSettings().asrPython`),
-      "/managed/qwen/python",
-    );
-    assert.equal(
-      await run(`experimentalSettings().ttsModel`),
-      "",
-      "Qwen installation never changes TTS paths",
-    );
-    assert.match(await run(`$('voiceURL').textContent`), /Qwen3-ASR.*窗口增量/);
     assert.equal(
       await run(
-        `speechRequests.filter(r=>r[0]==='experimentalSpeechInstall' && r[1]?.action==='install').at(-1)[1].mode`,
+        `speechRequests.filter(r=>r[0]==='experimentalSpeechInstall').length`,
       ),
-      "qwen3-asr",
+      1,
     );
-
-    await run(`await $('experimentalTtsInstall').onclick(); void 0;`);
-    assert.equal(await run(`experimentalSettings().ttsModel`), "/managed/tts");
-    assert.equal(await run(`experimentalSettings().tts`), "system");
-    assert.equal(await run(`experimentalSettings().voiceConsent`), false);
     assert.equal(
       await run(`speechRequests.some(r=>['voice','save'].includes(r[0]))`),
       false,
     );
     await run(
-      `$('experimentalVoiceConsent').checked=true; $('experimentalPromptText').value='old recording'; await $('experimentalReferenceChoose').onclick(); void 0;`,
-    );
-    assert.equal(
-      await run(`experimentalSettings().promptWav`),
-      "/chosen/reference.wav",
-    );
-    assert.equal(await run(`experimentalSettings().promptText`), "");
-    assert.equal(await run(`experimentalSettings().voiceConsent`), false);
-    await run(
-      `await handlers.ui('speechInstallProgress',{
-        state:'running', revision:10, mode:'tts', phase:'model', phaseIndex:6, phaseCount:7,
-        message:'从 ModelScope 下载模型', startedAt:Date.now()-65000, updatedAt:Date.now(),
-        bytes:8*1024**2, total:16*1024**2, file:'模型.pt', filesDone:2, activeFiles:1,
-        detail:'正在下载当前模型文件'
-      }); renderSpeechInstall({state:'idle',revision:0}); void 0;`,
-    );
-    assert.equal(await run(`$('experimentalInstallCancel').disabled`), false);
-    assert.match(
-      await run(`$('experimentalInstallResult').textContent`),
-      /CosyVoice.*第 6\/7 步.*下载模型/,
-    );
-    assert.equal(await run(`$('experimentalInstallBar').value`), 0.5);
-    assert.match(
-      await run(`$('experimentalInstallTransfer').textContent`),
-      /当前文件 50%.*8.0 MiB.*16.0 MiB.*2 个文件/,
-    );
-    assert.equal(
-      await run(`$('experimentalInstallFile').textContent`),
-      "当前文件：模型.pt",
-    );
-    assert.match(
-      await run(`$('experimentalInstallClock').textContent`),
-      /1 分 5 秒/,
-    );
-    assert.equal(await run(`$('experimentalInstallProgress').hidden`), false);
-    await run(
-      `$('experimentalSpeechFields').open=true; $('experimentalInstallResult').scrollIntoView({block:'center'}); await frame(); void 0;`,
-    );
-    if (process.env.ANYDIVE_INK_PREVIEW_DIR) {
-      fs.mkdirSync(process.env.ANYDIVE_INK_PREVIEW_DIR, { recursive: true });
-      const screenshot = await send(
-        "Page.captureScreenshot",
-        { format: "png" },
-        sessionId,
-      );
-      fs.writeFileSync(
-        path.join(
-          process.env.ANYDIVE_INK_PREVIEW_DIR,
-          "speech-install-progress.png",
-        ),
-        Buffer.from(screenshot.data, "base64"),
-      );
-    }
-    await run(`$('settings').hidden=true; $('settings').hidden=false; void 0;`);
-    assert.equal(
-      await run(`$('experimentalInstallBar').value`),
-      0.5,
-      "closing Settings must not reset progress",
-    );
-    await run(
-      `await handlers.ui('speechInstallProgress',{state:'running',revision:11,mode:'tts',phase:'verify',phaseIndex:7,phaseCount:7,message:'本地加载检查',startedAt:Date.now()-65000,updatedAt:Date.now()-35000}); renderSpeechInstall({state:'running',revision:10,message:'stale model download',total:100,bytes:50}); void 0;`,
-    );
-    assert.equal(
-      await run(`$('experimentalInstallBar').hasAttribute('value')`),
-      false,
-    );
-    assert.match(
-      await run(`$('experimentalInstallTransfer').textContent`),
-      /暂无可用的百分比/,
-    );
-    assert.match(
-      await run(`$('experimentalInstallClock').textContent`),
-      /暂无新输出/,
-    );
-    assert.equal(await run(`$('experimentalInstallFile').textContent`), "");
-    await run(
-      `await handlers.ui('speechInstallProgress',{state:'failed',revision:12,message:'codeload.github.com 返回 HTTP 403'}); void 0;`,
-    );
-    assert.equal(await run(`$('experimentalInstallCancel').disabled`), true);
-    assert.equal(await run(`$('experimentalInstallBar').hidden`), true);
-    assert.equal(await run(`speechInstallTimer`), null);
-    assert.match(
-      await run(`$('experimentalInstallResult').textContent`),
-      /HTTP 403/,
-    );
-    await run(
-      `await handlers.ui('speechInstallProgress',{state:'running',revision:13,message:'retry dependencies',phase:'dependencies'}); void 0;`,
-    );
-    assert.equal(
-      await run(`$('experimentalInstallBar').hasAttribute('value')`),
-      false,
-    );
-    await run(
-      `await handlers.ui('speechInstallProgress',{state:'cancelled',revision:14,message:'已取消'}); void 0;`,
-    );
-    assert.equal(await run(`$('experimentalInstallCancel').disabled`), true);
-    assert.equal(await run(`speechInstallTimer`), null);
-    await run(
-      `await handlers.ui('speechInstallProgress',{state:'ready',revision:15,message:'已安装并完成加载检查'}); void 0;`,
-    );
-    assert.equal(await run(`$('experimentalInstallBar').value`), 1);
-    assert.equal(await run(`$('experimentalInstallBar').hidden`), false);
-    await run(
       `anydive.invoke=previousInvoke; $('settings').hidden=true; $('pilotModels').hidden=true; $('provider').value='api'; void 0;`,
     );
     assert.deepEqual(await run("errors"), []);
     console.log(
-      "native defaults, retired preferences, opt-in local engines and system preview: passed",
+      "native defaults, retired engines, explicit managed cleanup and system preview: passed",
     );
   }
   if (process.env.ANYDIVE_SPEECH_ONLY === "1") {
@@ -800,11 +710,14 @@ async function verify() {
       ),
       [["immersive", true]],
     );
-    assert.equal(
+    // The read-only camera lane remains live during collapse. Its periodic
+    // frame IPC is not a control side effect of clicking this button.
+    assert.deepEqual(
       await run(
-        `requests.slice(collapseRequestStart).some(r=>r[0]==='barDrag'||r[0]==='command'||r[0]==='invoke')`,
+        `requests.slice(collapseRequestStart).filter(r=>r[0]==='barDrag'||r[0]==='command'||(r[0]==='invoke'&&r[1]!=='cameraFrame'))`,
       ),
-      false,
+      [],
+      "collapse must not drag, submit or invoke another operation",
     );
     await pointerClick("immersiveOrb", 2);
     assert.equal(await run(`immersive`), false);
@@ -1140,6 +1053,31 @@ async function verify() {
     voiceprintTarget = {role:'guest', id:'profile-test'};
     voiceprintCapture = {remaining:3000}; renderVoiceprint(); void 0;
   `);
+  assert.deepEqual(
+    await run(`({
+    disabled:$('voiceprintLanguage').disabled,
+    english:$('voiceprintReadEn').classList.contains('reading'),
+    chinese:$('voiceprintReadZh').classList.contains('reading'),
+    cancel:!$('voiceprintCancel').hidden,
+    duration:voiceprintPlan('mixed').duration,
+    prompt:$('voiceprintReadEn').textContent,
+  })`),
+    {
+      disabled: true,
+      english: true,
+      chinese: false,
+      cancel: true,
+      duration: 12000,
+      prompt:
+        "Hello, this is my voice. Please open the page and read the news.",
+    },
+  );
+  await run(`voiceprintCapture.remaining=10000; renderVoiceprint(); void 0;`);
+  assert.equal(
+    await run(`$('voiceprintReadZh').classList.contains('reading')`),
+    true,
+  );
+  await run(`voiceprintCapture.remaining=3000; renderVoiceprint(); void 0;`);
   assert.equal(await run(`$('voiceprintStatus').textContent`), "声纹已录入");
   assert.match(
     await run(
@@ -1149,6 +1087,19 @@ async function verify() {
   );
   await run(
     `voiceprintCapture = null; voiceprintTarget = null; renderVoiceprint(); $('guestAdd').open = true; void 0;`,
+  );
+  for (const lang of ["zh", "en", "mixed"]) {
+    await run(
+      `$('voiceprintLanguage').value=${JSON.stringify(lang)}; $('voiceprintLanguage').onchange(); void 0;`,
+    );
+    assert.deepEqual(
+      await run(`({zh:!$('voiceprintReadZh').hidden,en:!$('voiceprintReadEn').hidden,
+      disabled:$('voiceprintLanguage').disabled,cancel:!$('voiceprintCancel').hidden})`),
+      { zh: lang !== "en", en: lang !== "zh", disabled: false, cancel: false },
+    );
+  }
+  console.log(
+    "owner/consented guest enrollment share bilingual reference phrases with timed highlighting: passed",
   );
   await viewport(350, 450);
   for (const id of [

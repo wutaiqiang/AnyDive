@@ -255,7 +255,7 @@
 
 ### 1.16 可试用本地语音与显式持续观察（2026-12-25 历史记录）
 
-**当前状态（2026-12-27）**：本节记载的 sherpa/Kokoro 入口已按后续要求撤回，不能再按本节配置。现在默认 Apple Speech / 系统音色；本轮新增独立、默认关闭的 [FunASR / CosyVoice 试用入口](experimental-speech_zh.md)。下文旧引擎的 Linux 冒烟结果不适用于这两套新适配器，也不代表 Mac 真机验收。
+**当前状态（2026-12-28）**：本节记载的 sherpa/Kokoro，以及后续试用的 Qwen3-ASR / FunASR / CosyVoice 入口均已按要求撤回，不能再按本节配置。Mac 原生语音使用 Apple Speech / 系统音色；[实验模型清理说明](experimental-speech_zh.md)提供显式确认的安全卸载入口，不自动删除外部环境。下文旧引擎的 Linux 冒烟结果仅为历史记录，不代表当前入口或 Mac 真机验收。
 
 本轮从 `2831d3f` 继续开发。私有仓库最新记录仍运行 `750fe25`（北京时间 2026-12-25 15:17:16），没有新 Mac 真机验收结果；不将 Linux/Chromium 测试冒充旧 case 已真机修复。
 

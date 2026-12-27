@@ -543,29 +543,22 @@ $("checkPilotVoice").onclick = async () => {
   el.dataset.error = "";
   $("checkPilotVoice").disabled = true;
   try {
-    const host =
-      prefs.platform === "darwin" &&
-      ["funasr", "qwen3-asr"].includes(experimentalSettings().asr)
-        ? await anydive.invoke("experimentalSpeechProbe", {
-            mode: "asr",
-            settings: experimentalSettings(),
-          })
-        : await anydive.invoke("checkPilotVoice", {
-            host: $("voiceHost").value,
-            line: $("gatewayLine").value,
-            model: $("voiceChoice").value,
-            online: appleSpeech() && $("appleOnline").checked,
-            ...(customSpeech() ? customSpeechSelection() : {}),
-            key: appleSpeech()
-              ? ""
-              : $(
-                  customSpeech()
-                    ? "customPilotKey"
-                    : gatewaySelected()
-                      ? "gatewaySpeechKey"
-                      : "deepseekSpeechKey",
-                ).value.trim(),
-          });
+    const host = await anydive.invoke("checkPilotVoice", {
+      host: $("voiceHost").value,
+      line: $("gatewayLine").value,
+      model: $("voiceChoice").value,
+      online: appleSpeech() && $("appleOnline").checked,
+      ...(customSpeech() ? customSpeechSelection() : {}),
+      key: appleSpeech()
+        ? ""
+        : $(
+            customSpeech()
+              ? "customPilotKey"
+              : gatewaySelected()
+                ? "gatewaySpeechKey"
+                : "deepseekSpeechKey",
+          ).value.trim(),
+    });
     if (version === voiceVersion)
       el.textContent =
         (appleSpeech()
@@ -705,207 +698,31 @@ function restoreVisionBase() {
 }
 
 let systemVoicesGeneration = 0;
-const experimentalFields = {
-  asr: "experimentalAsr",
-  tts: "experimentalTts",
-  asrPython: "experimentalAsrPython",
-  ttsPython: "experimentalTtsPython",
-  asrModel: "experimentalAsrModel",
-  ttsModel: "experimentalTtsModel",
-  cosyRepo: "experimentalCosyRepo",
-  promptWav: "experimentalPromptWav",
-  promptText: "experimentalPromptText",
-};
 function experimentalSettings() {
-  return {
-    ...Object.fromEntries(
-      Object.entries(experimentalFields).map(([key, id]) => [
-        key,
-        $(id).value.trim(),
-      ]),
-    ),
-    voiceConsent: $("experimentalVoiceConsent").checked,
-  };
+  return { asr: "apple", tts: "system" };
 }
 function fillExperimentalSpeech() {
   $("experimentalSpeechFields").hidden = prefs.platform !== "darwin";
-  for (const [key, id] of Object.entries(experimentalFields))
-    $(id).value =
-      prefs.experimentalSpeech?.[key] ||
-      (key === "asr"
-        ? "apple"
-        : key === "tts"
-          ? "system"
-          : key.endsWith("Python")
-            ? "python3"
-            : "");
-  $("experimentalVoiceConsent").checked =
-    prefs.experimentalSpeech?.voiceConsent === true;
-  if (prefs.platform === "darwin")
-    void anydive
-      .invoke("experimentalSpeechInstall", { action: "status" })
-      .then(renderSpeechInstall)
-      .catch(() => {});
 }
-let speechInstallRevision = 0,
-  speechInstallTimer = null,
-  speechInstallValue = {};
-function updateSpeechInstallClock() {
-  const value = speechInstallValue;
-  const now = value.state === "running" ? Date.now() : value.updatedAt;
-  const seconds = Math.max(0, Math.floor((now - value.startedAt) / 1000));
-  const elapsed = Number.isFinite(seconds)
-    ? `已耗时 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
-    : "";
-  const quiet =
-    value.state === "running" && now - value.updatedAt > 30000
-      ? " · 暂无新输出，等待安装进程；可以取消后重试。"
-      : "";
-  $("experimentalInstallClock").textContent = elapsed + quiet;
-}
-function renderSpeechInstall(value = {}) {
-  if (Number.isFinite(value.revision)) {
-    if (value.revision < speechInstallRevision) return;
-    speechInstallRevision = value.revision;
-  } else if (value.state === "idle" && speechInstallRevision) return;
-  speechInstallValue = value;
-  const busy = value.state === "running";
-  clearInterval(speechInstallTimer);
-  speechInstallTimer = busy
-    ? setInterval(updateSpeechInstallClock, 1000)
-    : null;
-  updateSpeechInstallClock();
-  for (const id of [
-    "experimentalAsrInstall",
-    "experimentalQwenAsrInstall",
-    "experimentalTtsInstall",
-    "experimentalAsrCheck",
-    "experimentalTtsCheck",
-  ])
-    $(id).disabled = busy;
-  $("experimentalInstallCancel").disabled = !busy;
-  const steps =
-    busy && value.phaseIndex && value.phaseCount
-      ? `${value.mode === "tts" ? "CosyVoice" : value.mode === "qwen3-asr" ? "Qwen3-ASR" : "FunASR"} · 第 ${value.phaseIndex}/${value.phaseCount} 步：`
-      : "";
-  $("experimentalInstallResult").textContent =
-    steps +
-    (value.message || "首次安装需要联网下载；之后识别和朗读在本机运行。");
-  $("experimentalInstallProgress").hidden =
-    !value.state || value.state === "idle";
-  const bar = $("experimentalInstallBar");
-  bar.hidden = !busy && value.state !== "ready";
-  const known =
-    Number.isFinite(value.total) &&
-    value.total > 0 &&
-    Number.isFinite(value.bytes);
-  if (value.state === "ready") bar.value = 1;
-  else if (known)
-    bar.value = Math.min(1, Math.max(0, value.bytes / value.total));
-  else bar.removeAttribute("value");
-  const mib = (bytes) => (bytes / 1024 ** 2).toFixed(1) + " MiB";
-  const transfer = known
-    ? `当前文件 ${Math.min(100, Math.floor((value.bytes / value.total) * 100))}% · ${mib(value.bytes)} / ${mib(value.total)}`
-    : value.bytes > 0
-      ? `当前文件已接收 ${mib(value.bytes)}（总大小未知）`
-      : busy
-        ? "处理中（此步骤暂无可用的百分比）"
-        : "";
-  const files =
-    value.phase === "model" && (value.filesDone || value.activeFiles)
-      ? ` · 已下载 ${value.filesDone || 0} 个文件，${value.activeFiles || 0} 个下载中`
-      : "";
-  $("experimentalInstallTransfer").textContent = busy ? transfer + files : "";
-  $("experimentalInstallFile").textContent =
-    busy && value.file ? `当前文件：${value.file}` : "";
-  $("experimentalInstallDetail").textContent = value.detail || "";
-}
-async function installExperimentalSpeech(mode) {
-  for (const id of [
-    "experimentalAsrInstall",
-    "experimentalQwenAsrInstall",
-    "experimentalTtsInstall",
-  ])
-    $(id).disabled = true;
+function renderSpeechInstall() {} // ignore receipts from a retired installation UI
+$("experimentalSpeechUninstall").onclick = async () => {
+  const button = $("experimentalSpeechUninstall"),
+    result = $("experimentalCleanupResult");
+  button.disabled = true;
+  result.textContent = "等待确认；确认后开始清理…";
   try {
-    const installed = await anydive.invoke("experimentalSpeechInstall", {
-      action: "install",
-      mode,
+    const value = await anydive.invoke("experimentalSpeechInstall", {
+      action: "uninstall",
     });
-    if (!installed) return;
-    // Fill only installer-owned paths. Never overwrite reference consent,
-    // enable the microphone, or silently switch an existing TTS engine.
-    for (const [key, value] of Object.entries(installed))
-      if (experimentalFields[key]) $(experimentalFields[key]).value = value;
-    if (mode !== "tts") {
-      $("experimentalAsr").value =
-        mode === "qwen3-asr" ? "qwen3-asr" : "funasr";
-      renderPilotModels();
-    }
-  } catch (error) {
-    renderSpeechInstall({
-      ...speechInstallValue,
-      state: "failed",
-      message: message(error),
-    });
-  } finally {
-    for (const id of [
-      "experimentalAsrInstall",
-      "experimentalQwenAsrInstall",
-      "experimentalTtsInstall",
-    ])
-      $(id).disabled = false;
-  }
-}
-$("experimentalAsrInstall").onclick = () => installExperimentalSpeech("asr");
-$("experimentalQwenAsrInstall").onclick = () =>
-  installExperimentalSpeech("qwen3-asr");
-$("experimentalTtsInstall").onclick = () => installExperimentalSpeech("tts");
-$("experimentalInstallCancel").onclick = () =>
-  void anydive
-    .invoke("experimentalSpeechInstall", { action: "cancel" })
-    .catch(() => {});
-$("experimentalReferenceChoose").onclick = async () => {
-  try {
-    const selected = await anydive.invoke("experimentalSpeechReference");
-    if (selected && selected !== $("experimentalPromptWav").value) {
-      $("experimentalPromptWav").value = selected;
-      $("experimentalPromptText").value = "";
-      $("experimentalVoiceConsent").checked = false;
-    }
-  } catch (error) {
-    $("experimentalSpeechResult").textContent = message(error);
-  }
-};
-async function testExperimentalSpeech(mode) {
-  const result = $("experimentalSpeechResult");
-  result.textContent = "正在加载本地模型…首次加载可能较慢；不会录音或下载。";
-  for (const id of ["experimentalAsrCheck", "experimentalTtsCheck"])
-    $(id).disabled = true;
-  try {
-    result.textContent = await anydive.invoke("experimentalSpeechProbe", {
-      mode,
-      settings: experimentalSettings(),
-      preview: mode === "tts",
-    });
+    result.textContent = value
+      ? `已清理 ${value.removed} 项实验语音目录。系统语音不受影响。${value.remaining ? " 未识别的目录已保留。" : ""} 自行安装的目录未删除。`
+      : "已取消，未删除文件。";
   } catch (error) {
     result.textContent = message(error);
   } finally {
-    for (const id of ["experimentalAsrCheck", "experimentalTtsCheck"])
-      $(id).disabled = false;
+    button.disabled = false;
   }
-}
-$("experimentalAsrCheck").onclick = () => testExperimentalSpeech("asr");
-$("experimentalTtsCheck").onclick = () => testExperimentalSpeech("tts");
-$("experimentalSpeechStop").onclick = () =>
-  void anydive
-    .invoke("experimentalSpeechProbe", { stop: true })
-    .catch(() => {});
-$("experimentalSpeechGuide").onclick = () =>
-  void anydive.invoke("experimentalSpeechGuide").catch((error) => {
-    $("experimentalSpeechResult").textContent = message(error);
-  });
-$("experimentalAsr").onchange = () => renderPilotModels();
+};
 async function loadSystemVoices(refresh = false) {
   const token = ++systemVoicesGeneration;
   $("systemVoiceRow").hidden = prefs.platform !== "darwin";
@@ -1072,18 +889,6 @@ function renderPilotModels() {
       : customSpeech()
         ? "WebSocket · Realtime"
         : "api.openai.com";
-  if (
-    prefs.platform === "darwin" &&
-    ["funasr", "qwen3-asr"].includes(experimentalSettings().asr)
-  ) {
-    const qwen = experimentalSettings().asr === "qwen3-asr";
-    $("voiceURL").textContent = qwen
-      ? "Qwen3-ASR 0.6B · 本地窗口增量识别 · 无语音 Key"
-      : "FunASR · 本地流式 · 无语音 Key";
-    $("appleSpeechHint").textContent = qwen
-      ? "已选择实验 Qwen3-ASR。社区 MLX 运行时，Apple 芯片 / macOS 14+；中英混说由模型判断。不是原生音频全双工；速度和准确率需实测。Apple 在线开关不影响它。"
-      : "已选择实验 FunASR 输入。语言由本地中英流式模型处理；下方实验区可检查安装。Apple 在线开关不影响 FunASR。";
-  }
   $("visionInfo").textContent = local
     ? zh
       ? "本机 Ollama"
@@ -1741,6 +1546,30 @@ async function refreshPermissions() {
   }
   refreshVoiceprint();
 }
+function voiceprintPlan(language) {
+  const mixed = !["zh", "en"].includes(language);
+  return {
+    duration: mixed ? 12000 : 8000,
+    steps: [
+      ...(mixed || language === "zh"
+        ? [
+            {
+              id: "voiceprintReadZh",
+              text: "你好，我正在录入自己的声音。请帮我打开网页，读一下这条新闻。",
+            },
+          ]
+        : []),
+      ...(mixed || language === "en"
+        ? [
+            {
+              id: "voiceprintReadEn",
+              text: "Hello, this is my voice. Please open the page and read the news.",
+            },
+          ]
+        : []),
+    ],
+  };
+}
 function renderVoiceprint() {
   const recording = voiceprintCapture;
   const busy = checking || !!recording || voiceprintSaving || voiceprintOpening;
@@ -1754,6 +1583,24 @@ function renderVoiceprint() {
         ? tr("Recording…")
         : "";
   const guest = voiceprintTarget?.role === "guest";
+  const plan = recording?.plan || voiceprintPlan($("voiceprintLanguage").value);
+  const step = recording
+    ? Math.min(
+        plan.steps.length - 1,
+        Math.floor(
+          (plan.duration - recording.remaining) /
+            (plan.duration / plan.steps.length),
+        ),
+      )
+    : -1;
+  for (const id of ["voiceprintReadZh", "voiceprintReadEn"]) {
+    const index = plan.steps.findIndex((row) => row.id === id);
+    $(id).hidden = index < 0;
+    $(id).textContent = index < 0 ? "" : plan.steps[index].text;
+    $(id).classList.toggle("reading", step === index && index >= 0);
+  }
+  $("voiceprintLanguage").disabled = busy;
+  $("voiceprintCancel").hidden = !(recording || voiceprintOpening);
   $("guestEnroll").disabled = busy;
   $("guestVoiceprintStatus").textContent =
     guest && !voiceprintTarget.id ? status : "";
@@ -1980,6 +1827,9 @@ async function enrollVoiceprint(profile = {}) {
     recordingGeneration = ++voiceprintGeneration;
   voiceprintOpening = true;
   voiceprintTarget = profile;
+  const plan = voiceprintPlan($("voiceprintLanguage").value);
+  $("voiceprintGuide").open = true;
+  $("voiceprintGuide").scrollIntoView({ block: "nearest" });
   renderVoiceprint();
   let token;
   try {
@@ -2030,11 +1880,14 @@ async function enrollVoiceprint(profile = {}) {
   voiceprintOpening = false;
   const rate = context.sampleRate;
   const chunks = [];
-  const duration = 5000;
+  const duration = plan.duration;
   let timer = null,
     countdown = null,
-    resolve = null;
+    resolve = null,
+    cleaned = false;
   const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
     clearTimeout(timer);
     clearInterval(countdown);
     processor.port.onmessage = null;
@@ -2045,6 +1898,7 @@ async function enrollVoiceprint(profile = {}) {
     context.close().catch(() => {});
   };
   const capture = {
+    plan,
     remaining: duration,
     stop() {
       cleanup();
@@ -2217,6 +2071,11 @@ $("desktopPerm").onclick = () => checkAccess(["desktop"]);
 $("refreshAccess").onclick = () => checkAccess([]);
 $("voiceprintEnroll").onclick = () => enrollVoiceprint();
 $("voiceprintReset").onclick = () => resetVoiceprint();
+$("voiceprintLanguage").onchange = renderVoiceprint;
+$("voiceprintCancel").onclick = () => {
+  stopVoiceprintCapture();
+  renderVoiceprint();
+};
 $("checkAll").onclick = () =>
   checkAccess(
     prefs.platform === "win32"

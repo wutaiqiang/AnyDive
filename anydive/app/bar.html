@@ -977,146 +977,17 @@
                 </select></label
               >
               <details id="experimentalSpeechFields" hidden>
-                <summary>实验本地语音 · Qwen3-ASR / FunASR / CosyVoice</summary>
+                <summary>清理已停用的实验语音</summary>
                 <p>
-                  可分别切换输入和输出。点击一键安装并确认后，自动准备独立
-                  Python、依赖与模型并填写路径；不需要敲命令。
-                  打开设置不会下载，不会上传音频。本地速度与准确率需实测。
+                  已恢复系统 Apple Speech
+                  和系统朗读。Qwen3-ASR、FunASR、CosyVoice
+                  不再启动；确认后可删除由 AnyDive 下载的模型、Python
+                  和缓存。声纹、昵称、Key、录屏及你自己安装的目录不会被删除。
                 </p>
-                <div class="row">
-                  <button type="button" id="experimentalAsrInstall">
-                    一键安装 FunASR
-                  </button>
-                  <button type="button" id="experimentalQwenAsrInstall">
-                    一键安装 Qwen3-ASR 0.6B
-                  </button>
-                  <button type="button" id="experimentalTtsInstall">
-                    一键安装 CosyVoice
-                  </button>
-                  <button type="button" id="experimentalInstallCancel" disabled>
-                    取消安装
-                  </button>
-                </div>
-                <p id="experimentalInstallResult" role="status"></p>
-                <div id="experimentalInstallProgress" hidden>
-                  <progress
-                    id="experimentalInstallBar"
-                    max="1"
-                    aria-label="当前安装步骤进度"
-                  ></progress>
-                  <p id="experimentalInstallTransfer"></p>
-                  <p id="experimentalInstallFile"></p>
-                  <p id="experimentalInstallClock"></p>
-                  <p id="experimentalInstallDetail"></p>
-                </div>
-                <p>
-                  Qwen3-ASR 使用官方 0.6B 权重与社区 MLX 运行时，仅 Apple 芯片 /
-                  macOS 14+。 权重约 1.75 GiB，安装前预留 8 GiB；识别时不联网。
-                  持续接收音频，每 0.8
-                  秒窗口增量解码，尾部文字可能修订；这不是端到端延迟承诺。
-                  不自带主人认证或混音分离，继续沿用声纹门控。FunASR / Qwen3-ASR
-                  的环境独立；
-                  切换实验引擎时点对应安装按钮可复用已完成安装、恢复路径，保存才生效。
-                </p>
-                <p>
-                  CosyVoice 流式暂固定
-                  1×；上方语速用于系统音色。正常完成后模型常驻；中途打断会重启推理进程，下一句可能需要重新加载。
-                </p>
-                <label class="row"
-                  ><span>输入引擎</span
-                  ><select id="experimentalAsr">
-                    <option value="apple">系统 Apple Speech</option>
-                    <option value="funasr">
-                      FunASR · 流式 Paraformer（实验）
-                    </option>
-                    <option value="qwen3-asr">
-                      Qwen3-ASR 0.6B · MLX 窗口增量（实验）
-                    </option>
-                  </select></label
-                >
-                <label class="row"
-                  ><span>输出引擎</span
-                  ><select id="experimentalTts">
-                    <option value="system">系统音色</option>
-                    <option value="cosyvoice">CosyVoice 3（实验）</option>
-                  </select></label
-                >
-                <details>
-                  <summary>高级路径（安装后自动填写）</summary>
-                  <label class="pilotKey"
-                    ><span>ASR Python 可执行文件</span
-                    ><input
-                      id="experimentalAsrPython"
-                      autocomplete="off"
-                      spellcheck="false"
-                  /></label>
-                  <label class="pilotKey"
-                    ><span>流式 Paraformer 模型目录</span
-                    ><input
-                      id="experimentalAsrModel"
-                      autocomplete="off"
-                      spellcheck="false"
-                  /></label>
-                  <label class="pilotKey"
-                    ><span>TTS Python 可执行文件</span
-                    ><input
-                      id="experimentalTtsPython"
-                      placeholder="/Users/me/cosyvoice-env/bin/python"
-                      autocomplete="off"
-                      spellcheck="false"
-                  /></label>
-                  <label class="pilotKey"
-                    ><span>CosyVoice 仓库目录</span
-                    ><input
-                      id="experimentalCosyRepo"
-                      autocomplete="off"
-                      spellcheck="false"
-                  /></label>
-                  <label class="pilotKey"
-                    ><span>CosyVoice 模型目录</span
-                    ><input
-                      id="experimentalTtsModel"
-                      autocomplete="off"
-                      spellcheck="false"
-                  /></label>
-                </details>
-                <button type="button" id="experimentalReferenceChoose">
-                  选择参考音色 WAV…
+                <button type="button" id="experimentalSpeechUninstall">
+                  卸载实验语音并释放空间
                 </button>
-                <label class="pilotKey"
-                  ><span>音色参考 WAV（绝对路径）</span
-                  ><input
-                    id="experimentalPromptWav"
-                    autocomplete="off"
-                    spellcheck="false"
-                /></label>
-                <label class="pilotKey"
-                  ><span>参考 WAV 中说出的原文</span
-                  ><input
-                    id="experimentalPromptText"
-                    maxlength="500"
-                    autocomplete="off"
-                /></label>
-                <label class="row"
-                  ><span>我有权使用这段参考音色；不冒充他人</span
-                  ><input id="experimentalVoiceConsent" type="checkbox"
-                /></label>
-                <div class="row">
-                  <button type="button" id="experimentalAsrCheck">
-                    检查 / 预热 ASR</button
-                  ><button type="button" id="experimentalTtsCheck">
-                    检查 / 试听 TTS</button
-                  ><button type="button" id="experimentalSpeechStop">
-                    停止测试</button
-                  ><button type="button" id="experimentalSpeechGuide">
-                    安装说明
-                  </button>
-                </div>
-                <p id="experimentalSpeechResult" role="status"></p>
-                <p>
-                  FunASR 不替代主人声纹门控，不保证分离混合人声。CosyVoice
-                  使用授权参考音色；保留系统音色作为可手动切回的选项。安装会做加载检查，但不会自动开启麦克风或朗读。
-                </p>
+                <p id="experimentalCleanupResult" role="status"></p>
               </details>
               <div id="systemVoiceRow" hidden>
                 <label class="row"
@@ -1287,6 +1158,30 @@
             <button type="button" id="cameraPerm"></button>
           </div>
           <section id="speakerProfiles" hidden>
+            <details id="voiceprintGuide" open>
+              <summary>Voiceprint reading guide</summary>
+              <label for="voiceprintLanguage">Recording language</label>
+              <select
+                id="voiceprintLanguage"
+                aria-describedby="voiceprintGuideHint"
+              >
+                <option value="mixed">中文 + English · 12 s</option>
+                <option value="zh">中文 · 8 s</option>
+                <option value="en">English · 8 s</option>
+              </select>
+              <p id="voiceprintGuideHint" class="hint">
+                Use your usual microphone in a quiet room. Read naturally; these
+                are examples, not passwords. In bilingual mode, read Chinese
+                first, then English when highlighted. Transcription and speaker
+                identity are separate; enrollment does not guarantee a match in
+                every language.
+              </p>
+              <p id="voiceprintReadZh" lang="zh-CN"></p>
+              <p id="voiceprintReadEn" lang="en"></p>
+              <button type="button" id="voiceprintCancel" hidden>
+                Cancel recording
+              </button>
+            </details>
             <fieldset id="ownerProfile" class="speakerGroup">
               <legend>Owner</legend>
               <label for="ownerNickname">Owner nickname</label>
@@ -1305,7 +1200,7 @@
                   <button
                     type="button"
                     id="voiceprintEnroll"
-                    aria-describedby="voiceEnvironmentHint"
+                    aria-describedby="voiceprintGuideHint voiceEnvironmentHint"
                   ></button>
                   <button type="button" id="voiceprintReset" hidden>
                     Remove voiceprint
@@ -1359,7 +1254,11 @@
                     type="checkbox"
                     id="guestConsent"
                 /></label>
-                <button type="button" id="guestEnroll">
+                <button
+                  type="button"
+                  id="guestEnroll"
+                  aria-describedby="voiceprintGuideHint"
+                >
                   Record guest voiceprint
                 </button>
                 <p id="guestVoiceprintStatus" role="status"></p>

@@ -6,7 +6,39 @@ const { createRequire } = require("node:module");
 const main = require.resolve("../app/main");
 const source = fs.readFileSync(main, "utf8");
 
-test("recognizer cache identity ignores irrelevant TTS/Apple flags for FunASR, but changes with ASR model", () => {
+test("only a healthy idle VAD can return to the warm cache; failures and in-flight scores retire it", async () => {
+  const code = source.slice(
+    source.indexOf("function vadLease("),
+    source.indexOf("async function warmVad("),
+  );
+  for (const mode of ["healthy", "timeout", "inflight", "failed", "closed"]) {
+    let closed = 0,
+      resets = 0;
+    const ctx = vm.createContext({ cachedVad: null, voiceDisposed: false });
+    vm.runInContext(code, ctx);
+    const vad = {
+      reset: () => resets++,
+      close: async () => closed++,
+      pending: new Map(mode === "inflight" ? [[1, {}]] : []),
+      failed: mode === "failed",
+      closed: mode === "closed",
+    };
+    const lease = ctx.vadLease(vad, true);
+    await lease.close(mode === "timeout");
+    await lease.close();
+    if (mode === "healthy") {
+      assert.equal(ctx.cachedVad, vad);
+      assert.equal(closed, 0);
+      assert.equal(resets, 1);
+    } else {
+      assert.equal(ctx.cachedVad, null);
+      assert.equal(closed, 1);
+      assert.equal(resets, 0);
+    }
+  }
+});
+
+test("native recognizer cache follows locale/online consent, never retired engine paths", () => {
   const code = source.slice(
     source.indexOf("function speechKey("),
     source.indexOf("function recycleSpeech("),
@@ -23,20 +55,20 @@ test("recognizer cache identity ignores irrelevant TTS/Apple flags for FunASR, b
   });
   vm.runInContext(code, context);
   const first = context.speechKey("auto", false);
-  assert.equal(context.speechKey("en-US", true), first);
+  assert.notEqual(context.speechKey("en-US", true), first);
   context.config.experimentalSpeech.tts = "cosyvoice";
-  assert.equal(context.speechKey("zh-CN", false), first);
+  assert.notEqual(context.speechKey("zh-CN", false), first);
   context.config.experimentalSpeech.asrModel = "/local/b";
-  assert.notEqual(context.speechKey("auto", false), first);
+  assert.equal(context.speechKey("auto", false), first);
   context.config.experimentalSpeech.asrModel = "/local/a";
   context.config.experimentalSpeech.asr = "qwen3-asr";
   const qwen = context.speechKey("auto", false);
-  assert.notEqual(
+  assert.equal(
     qwen,
     first,
-    "different engine must not borrow a FunASR worker",
+    "retired engine settings cannot alter the native worker",
   );
-  assert.equal(qwen, context.speechKey("en-US", true));
+  assert.notEqual(qwen, context.speechKey("en-US", true));
   context.config.experimentalSpeech.asr = "apple";
   assert.notEqual(
     context.speechKey("auto", true),

@@ -470,7 +470,7 @@ test("invalid audio stops; transient queue backlog discards its generation witho
   const g = fixture(t);
   const recoveries = [];
   g.adapter.cb.recovered = (receipt) => recoveries.push(receipt);
-  for (let i = 0; i < 26; i++) g.adapter.audio(Buffer.alloc(960));
+  for (let i = 0; i < 101; i++) g.adapter.audio(Buffer.alloc(960));
   assert.deepEqual(g.errors, []);
   assert.equal(recoveries[0].reason, "audio-backlog");
   assert(!g.adapter.closed);
@@ -503,6 +503,54 @@ test("native PCM pumping yields between bursts and bounds stalled-engine backlog
   assert.equal(f.finals[0].text, "重新说的指令");
 });
 
+test("fresh IPC bursts drain without resetting speech just because they contain over 500 ms of audio", async (t) => {
+  const f = fixture(t),
+    recoveries = [];
+  f.adapter.cb.recovered = (r) => recoveries.push(r);
+  await f.feed(3, 0.9);
+  const id = f.adapter.parts[0].id;
+  f.emit("partial", "这是我的左手");
+  const blocked = Promise.withResolvers();
+  f.vad.score = () => blocked.promise;
+  for (let i = 0; i < 60; i++) f.adapter.audio(Buffer.alloc(960));
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(f.adapter.depth, 60);
+  assert.equal(f.adapter.snapshot().queuedVadMs, 1200);
+  assert(f.adapter.snapshot().queuedVadAgeMs < 500);
+  blocked.resolve(0);
+  await f.adapter.serial;
+  f.emit("final", "这是我的左手还是右手？", id);
+  assert.equal(f.finals[0].text, "这是我的左手还是右手？");
+  assert.deepEqual(recoveries, []);
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.adapter.vadQueue.size, 0);
+});
+
+test("a genuinely slow VAD is retired by measured wait even if no more PCM arrives", async (t) => {
+  const f = fixture(t),
+    recovery = [];
+  f.adapter.cb.recovered = (r) => recovery.push(r);
+  const blocked = Promise.withResolvers();
+  f.vad.score = () => blocked.promise;
+  f.adapter.audio(Buffer.alloc(960));
+  await new Promise((r) => setTimeout(r, 550));
+  assert.equal(recovery.length, 1);
+  assert.equal(recovery[0].backlogSource, "vad");
+  assert.equal(recovery[0].queuedVadFrames, 1);
+  assert(recovery[0].queuedVadAgeMs >= 500);
+  assert(recovery[0].vadScoreAgeMs >= 490);
+  const { fields } = require("../app/diagnostics");
+  const safe = fields(fields(recovery[0], "voice-segment"), "voice-segment");
+  assert.equal(safe.queuedVadAgeMs, recovery[0].queuedVadAgeMs);
+  assert.equal(safe.vadScoreAgeMs, recovery[0].vadScoreAgeMs);
+  blocked.resolve(0.9);
+  await f.adapter.serial;
+  assert.equal(f.adapter.depth, 0);
+  assert.equal(f.adapter.audioRetirement, null);
+  assert.equal(f.finals.length, 0);
+  assert(!f.adapter.closed);
+});
+
 test("one delayed VAD batch cannot exhaust the recovery budget with successive camera/IPC audio bursts", async (t) => {
   const f = fixture(t);
   const recovery = [];
@@ -515,7 +563,7 @@ test("one delayed VAD batch cannot exhaust the recovery budget with successive c
   f.vad.score = () => blocked.promise;
   let resets = 0;
   f.vad.reset = () => resets++;
-  for (let i = 0; i < 25; i++) f.adapter.audio(Buffer.alloc(960));
+  for (let i = 0; i < 100; i++) f.adapter.audio(Buffer.alloc(960));
   // Make the first score actually start; the rest are queued behind it.
   await Promise.resolve();
   f.adapter.audio(Buffer.alloc(960));
@@ -523,9 +571,9 @@ test("one delayed VAD batch cannot exhaust the recovery budget with successive c
   for (let i = 0; i < 100; i++) f.adapter.audio(Buffer.alloc(960));
   assert.equal(recovery.length, 1, "one incident, not one failure per packet");
   assert.equal(recovery[0].backlogSource, "vad");
-  assert.equal(recovery[0].queuedVadFrames, 25);
-  assert.equal(recovery[0].queuedVadMs, 500);
-  assert.equal(f.adapter.depth, 25, "retiring queue stays bounded");
+  assert.equal(recovery[0].queuedVadFrames, 100);
+  assert.equal(recovery[0].queuedVadMs, 2000);
+  assert.equal(f.adapter.depth, 100, "retiring queue stays bounded");
   assert.equal(f.adapter.generation, generation);
   assert.deepEqual(f.errors, []);
   assert.equal(f.sent.filter(([kind]) => kind === "cancel").length, 1);
@@ -549,7 +597,7 @@ test("a retired VAD rejection cannot kill the next generation, and a stuck retir
   const f = fixture(t);
   const blocked = Promise.withResolvers();
   f.vad.score = () => blocked.promise;
-  for (let i = 0; i < 25; i++) f.adapter.audio(Buffer.alloc(960));
+  for (let i = 0; i < 100; i++) f.adapter.audio(Buffer.alloc(960));
   await Promise.resolve();
   f.adapter.audio(Buffer.alloc(960));
   blocked.reject(Error("retired score"));
@@ -561,7 +609,7 @@ test("a retired VAD rejection cannot kill the next generation, and a stuck retir
   const stalled = fixture(t);
   const hung = Promise.withResolvers();
   stalled.vad.score = () => hung.promise;
-  for (let i = 0; i < 25; i++) stalled.adapter.audio(Buffer.alloc(960));
+  for (let i = 0; i < 100; i++) stalled.adapter.audio(Buffer.alloc(960));
   await Promise.resolve();
   stalled.adapter.audio(Buffer.alloc(960));
   for (let i = 0; i < 100; i++) stalled.adapter.audio(Buffer.alloc(960));

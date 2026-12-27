@@ -48,30 +48,10 @@ const narrator = new (require("./narrator").Narrator)(
     : undefined,
 );
 narrator.voicePreference = () => config.speechVoice || "";
-let experimentalTTS = null;
-function experimentalOutput() {
-  const prefs = require("./experimental-speech").preferences(
-    config.experimentalSpeech,
-  );
-  if (prefs.tts !== "cosyvoice") return undefined;
-  const key = JSON.stringify(prefs);
-  if (experimentalTTS?.key !== key || experimentalTTS?.engine.worker.closed) {
-    experimentalTTS?.engine.close();
-    experimentalTTS = {
-      key,
-      engine: new (require("./experimental-speech").CosyVoice)(prefs),
-    };
-  }
-  return experimentalTTS.engine;
-}
-narrator.enginePreference = experimentalOutput;
-function configuredRecognizer(locale, online, translate, lane = "microphone") {
-  const prefs = require("./experimental-speech").preferences(
-    config.experimentalSpeech,
-  );
-  return prefs.asr !== "apple"
-    ? new (require("./experimental-speech").LocalASRSpeech)(prefs, { lane })
-    : new (require("./mac-speech").MacSpeech)(locale, online, translate);
+// Experimental speech engines are retired. Keep native ASR/TTS independent
+// of their old paths; cleanup is an explicit, settings-only operation.
+function configuredRecognizer(locale, online, translate) {
+  return new (require("./mac-speech").MacSpeech)(locale, online, translate);
 }
 const fs = require("node:fs");
 const path = require("node:path");
@@ -1604,6 +1584,7 @@ async function locateHint(
           });
         },
         latestRequest,
+        inputSource: require("./asr-phonetics").inputSource(intent?.source),
         source,
         cameraOrientation: frameMeta?.cameraOrientation,
         context: markerMemory.context(),
@@ -2626,9 +2607,15 @@ function vadLease(vad, reusable) {
   return {
     score: (bytes) => vad.score(bytes),
     reset: () => vad.reset?.(),
-    close: async () => {
+    close: async (failed = false) => {
       if (closed) return;
       closed = true;
+      // A timed-out/in-flight detector is not a warm idle lease. Reusing it
+      // could put the next microphone behind the same blocked worker.
+      if (failed || vad.failed || vad.closed || vad.pending?.size) {
+        await vad.close();
+        return;
+      }
       vad.reset?.();
       if (reusable && !voiceDisposed && !cachedVad) cachedVad = vad;
       else await vad.close();
@@ -2681,14 +2668,8 @@ function clearSpeechWarm() {
   pending.speech.close();
   pending.promise.catch(() => {});
 }
-function speechKey(locale, allowOnline, settings = config.experimentalSpeech) {
-  const p = require("./experimental-speech").preferences(settings);
-  // Apple-only preferences cannot invalidate an offline ASR worker.
-  return JSON.stringify(
-    p.asr !== "apple"
-      ? [p.asr, p.asrPython, p.asrModel]
-      : [p.asr, locale, allowOnline],
-  );
+function speechKey(locale, allowOnline) {
+  return JSON.stringify(["apple", locale, allowOnline]);
 }
 function recycleSpeech(speech, key) {
   if (!speech || speech.closed) return;
@@ -2806,10 +2787,6 @@ function prewarmVoice() {
   try {
     const locale = config.appleLocale || "auto";
     const allowOnline = config.appleOnline === true;
-    if (["funasr", "qwen3-asr"].includes(config.experimentalSpeech?.asr)) {
-      prewarmRecognizer(locale, false, tr);
-      return;
-    }
     const info = require("./mac-speech").macSpeechInfo(locale);
     if (
       info.authorization === 3 &&
@@ -2823,12 +2800,6 @@ function prewarmVoice() {
 function disposeVoiceWarmup() {
   voiceDisposed = true;
   void voiceprintModel?.close();
-  speechInstaller?.cancel(true);
-  experimentalProbe?.controller.abort();
-  experimentalProbe?.engine.close();
-  experimentalProbe = null;
-  experimentalTTS?.engine.close();
-  experimentalTTS = null;
   require("./mac-native-narration").closeSystemNarration();
   closeCachedSpeech();
   clearSpeechWarm();
@@ -5196,9 +5167,7 @@ function settings() {
     appleLocale: config.appleLocale || "auto",
     speechRate: require("./mac-narration").speechRate(config.speechRate ?? 1),
     speechVoice: config.speechVoice || "",
-    experimentalSpeech: require("./experimental-speech").preferences(
-      config.experimentalSpeech,
-    ),
+    experimentalSpeech: { asr: "apple", tts: "system" },
     observationResolution: observationImage.resolution(
       config.observationResolution,
     ),
@@ -5719,157 +5688,47 @@ ipcMain.handle("experimentalSpeechGuide", (event) => {
   if (!mac) throw Error("Unavailable");
   return openGuide("experimental-speech_zh.md");
 });
-let speechInstaller = null,
-  speechInstallConfirm = false;
-function speechInstallation() {
-  return (speechInstaller ||= new (require("./speech-install").SpeechInstaller)(
-    path.join(app.getPath("userData"), "speech-experiments"),
-    { onState: (value) => ui("speechInstallProgress", value) },
-  ));
-}
+let speechInstallConfirm = false;
 ipcMain.handle("experimentalSpeechInstall", async (event, value = {}) => {
   checkBarSender(event);
   if (!mac) throw Error("Unavailable");
-  if (value.action === "status")
-    return speechInstaller?.state || { state: "idle" };
-  if (value.action === "cancel") {
-    speechInstaller?.cancel();
-    return;
-  }
-  if (
-    value.action !== "install" ||
-    !["asr", "qwen3-asr", "tts"].includes(value.mode)
-  )
-    throw Error("无效的安装请求。");
-  if (speechInstallConfirm || speechInstaller?.controller)
-    throw Error("已有语音安装任务，请等待或取消。");
-  if (["tts", "qwen3-asr"].includes(value.mode) && process.arch !== "arm64")
-    throw Error(
-      "Qwen3-ASR / CosyVoice 一键安装目前仅支持 Apple 芯片；Intel Mac 请保留系统语音。",
-    );
+  if (value.action === "status") return { state: "retired" };
+  if (value.action !== "uninstall")
+    throw Error("实验语音已停用，请使用系统 Apple Speech 和系统朗读。");
+  if (speechInstallConfirm) throw Error("正在清理实验语音，请稍候。");
   const idle = () => {
-    if (busy || callMode || voice || narrator.speaking || experimentalProbe)
-      throw Error("请先停止实时语音、通话和当前任务，再安装本地模型。");
+    if (busy || callMode || voice || narrator.speaking)
+      throw Error("请先结束通话、实时语音和当前任务，再清理实验语音。");
   };
   idle();
   speechInstallConfirm = true;
   try {
     const answer = await dialog.showMessageBox(bar, {
-      type: "question",
-      buttons: ["取消", "下载并安装"],
+      type: "warning",
+      buttons: ["取消", "卸载实验语音"],
       defaultId: 0,
       cancelId: 0,
-      message:
-        value.mode === "asr"
-          ? "一键安装 FunASR？"
-          : value.mode === "qwen3-asr"
-            ? "一键安装 Qwen3-ASR 0.6B？"
-            : "一键安装 CosyVoice？",
-      detail: `将从 GitHub、PyPI、ModelScope 下载独立 Python、依赖与模型。首次需要下载较多文件，安装器要求至少 ${value.mode === "tts" ? 16 : 8} GiB 可用磁盘空间（包括依赖和临时缓存，不是内存要求）。\n不改系统 Python、不需要管理员权限、不录音或上传音频。不会自动打开麦克风或替换原生语音。${value.mode === "qwen3-asr" ? "\nQwen 官方权重约 1.75 GiB，使用社区 mlx-qwen3-asr 运行时，要求 Apple 芯片与 macOS 14 或更新版本。是窗口增量识别，延迟/混音识别需实测，不是原生全双工。" : ""}\n若依赖需要本机编译工具或网络不可用，会明确报错；可以取消、重试或继续使用原生语音。`,
+      message: "卸载 AnyDive 下载的 Qwen3-ASR、FunASR 和 CosyVoice？",
+      detail:
+        "删除 AnyDive 管理的模型、独立 Python、依赖与下载缓存，以释放磁盘空间。系统识别和系统朗读继续保留。不会删除声纹、昵称、API Key、录屏、参考音色 WAV 或你自行安装到其他位置的文件。此操作不能撤销，需重新下载才能恢复。",
     });
     if (answer.response !== 1) return null;
     idle();
-    return await speechInstallation().start(value.mode);
+    clearSpeechWarm();
+    closeCachedSpeech();
+    return await require("./speech-cleanup").uninstallManagedSpeech(
+      app.getPath("userData"),
+    );
   } finally {
     speechInstallConfirm = false;
   }
 });
-ipcMain.handle("experimentalSpeechReference", async (event) => {
-  checkBarSender(event);
-  if (!mac) throw Error("Unavailable");
-  const result = await dialog.showOpenDialog(bar, {
-    title: "选择自己录制或已获授权的参考音色",
-    properties: ["openFile"],
-    filters: [{ name: "WAV 音频", extensions: ["wav"] }],
+// Old renderer IPC cannot resurrect a removed installer/model or select a WAV.
+for (const name of ["experimentalSpeechReference", "experimentalSpeechProbe"])
+  ipcMain.handle(name, (event) => {
+    checkBarSender(event);
+    throw Error("实验语音已停用，请使用系统 Apple Speech 和系统朗读。");
   });
-  return result.canceled ? "" : result.filePaths[0] || "";
-});
-let experimentalProbe = null;
-ipcMain.handle("experimentalSpeechProbe", async (event, value = {}) => {
-  checkBarSender(event);
-  if (!mac) throw Error("Unavailable");
-  if (value.stop === true) {
-    experimentalProbe?.controller.abort();
-    experimentalProbe?.engine.close();
-    experimentalProbe = null;
-    return;
-  }
-  if (!["asr", "tts"].includes(value.mode)) throw Error("Invalid speech mode.");
-  if (speechInstaller?.controller) throw Error("请先等待本地模型安装完成。");
-  if (
-    experimentalProbe ||
-    busy ||
-    questions.pending ||
-    speechTurn.speaking ||
-    narrator.speaking
-  )
-    throw Error("Finish the current speech before testing an engine.");
-  const local = require("./experimental-speech");
-  const engine =
-    value.mode === "asr"
-      ? new local.LocalASRSpeech(value.settings, { lane: "test" })
-      : new local.CosyVoice(value.settings);
-  const probe = (experimentalProbe = {
-    engine,
-    controller: new AbortController(),
-  });
-  diagnose("local-speech", {
-    state: "started",
-    localSpeechMode: value.mode,
-    localSpeechEngine: value.mode === "asr" ? engine.source : "cosyvoice",
-  });
-  try {
-    await (value.mode === "asr" ? engine.ready : engine.prewarm());
-    probe.controller.signal.throwIfAborted();
-    if (value.mode === "tts" && value.preview === true) {
-      if (busy || questions.pending || speechTurn.speaking || narrator.speaking)
-        throw Error("Finish the current speech before testing an engine.");
-      const abort = () => narrator.stop();
-      probe.controller.signal.addEventListener("abort", abort, { once: true });
-      try {
-        await narrator.say(
-          "你好，我在这里。你可以慢慢说，我们一步一步来。",
-          config.speechRate ?? 1,
-          { engine, voice: engine.voice, language: "zh-CN" },
-        );
-      } finally {
-        probe.controller.signal.removeEventListener("abort", abort);
-      }
-    }
-    diagnose("local-speech", {
-      state: "ready",
-      localSpeechMode: value.mode,
-      localSpeechEngine: value.mode === "asr" ? engine.source : "cosyvoice",
-    });
-    probe.ready = true;
-    return "本地引擎已加载；真机延迟与识别率仍需测试。";
-  } catch (error) {
-    diagnose("local-speech", {
-      state: "failed",
-      localSpeechMode: value.mode,
-      localSpeechEngine: value.mode === "asr" ? engine.source : "cosyvoice",
-      ...require("./diagnostics").errorFields(error),
-    });
-    throw error;
-  } finally {
-    if (
-      probe.ready &&
-      !probe.controller.signal.aborted &&
-      value.mode === "asr" &&
-      !voice &&
-      !dictation &&
-      speechKey("auto", false, value.settings) ===
-        speechKey(config.appleLocale || "auto", config.appleOnline === true)
-    ) {
-      clearSpeechWarm();
-      recycleSpeech(
-        engine,
-        speechKey(config.appleLocale || "auto", config.appleOnline === true),
-      );
-    } else engine.close();
-    if (experimentalProbe === probe) experimentalProbe = null;
-  }
-});
 let voicePreview = null;
 let voicePreviewController = null;
 ipcMain.handle("previewVoice", async (event, value = {}) => {
@@ -8760,13 +8619,7 @@ ipcMain.handle("save", (event, prefs) => {
   delete next.qwen;
   delete next.localSpeech;
   if (mac) {
-    next.experimentalSpeech = require("./experimental-speech").preferences(
-      prefs.experimentalSpeech ?? config.experimentalSpeech,
-    );
-    if (next.experimentalSpeech.asr !== "apple")
-      require("./experimental-speech").validate(next.experimentalSpeech, "asr");
-    if (next.experimentalSpeech.tts === "cosyvoice")
-      require("./experimental-speech").validate(next.experimentalSpeech, "tts");
+    next.experimentalSpeech = { asr: "apple", tts: "system" };
   }
   next.appleSpeech = !!(
     mac &&
@@ -9022,22 +8875,11 @@ ipcMain.handle("save", (event, prefs) => {
       dictationActive: !!dictation,
     });
   if (
-    JSON.stringify(config.experimentalSpeech) !==
-    JSON.stringify(next.experimentalSpeech)
+    speechKey(config.appleLocale || "auto", config.appleOnline === true) !==
+    speechKey(next.appleLocale || "auto", next.appleOnline === true)
   ) {
-    if (
-      speechKey(config.appleLocale || "auto", config.appleOnline === true) !==
-      speechKey(
-        next.appleLocale || "auto",
-        next.appleOnline === true,
-        next.experimentalSpeech,
-      )
-    ) {
-      closeCachedSpeech();
-      clearSpeechWarm();
-    }
-    experimentalTTS?.engine.close();
-    experimentalTTS = null;
+    closeCachedSpeech();
+    clearSpeechWarm();
   }
   config = next;
   if (locale !== language(config.interfaceLanguage)) {
@@ -9283,7 +9125,10 @@ ipcMain.handle("voice", (_, automatic = false) => {
       },
     )
     .finally(() => {
-      if (voiceStartup === entry) voiceStartup = null;
+      if (voiceStartup === entry) {
+        voiceStartup = null;
+        ui("voiceStartup", "");
+      }
     });
   entry.generation = voiceInputGeneration;
   return entry.promise;
@@ -9303,11 +9148,7 @@ async function startVoiceSession(_, automatic = false) {
     );
   const apple =
     mac && cloud && source === "deepseekVoice" && config.appleSpeech === true;
-  const voiceSource = apple
-    ? ["funasr", "qwen3-asr"].includes(config.experimentalSpeech?.asr)
-      ? config.experimentalSpeech.asr
-      : "macos"
-    : "provider";
+  const voiceSource = apple ? "macos" : "provider";
   diagnose("voice-start", {
     stage: "voice",
     source: voiceSource,
@@ -9407,11 +9248,13 @@ async function startVoiceSession(_, automatic = false) {
     )
       throw Error("Use a separate OpenAI key for Realtime.");
     const { Dictation } = require("./dictation");
-    status(
-      ["funasr", "qwen3-asr"].includes(voiceSource)
-        ? `正在加载本地 ${voiceSource === "qwen3-asr" ? "Qwen3-ASR" : "FunASR"}…`
-        : tr(apple ? "Preparing Apple Speech…" : "Preparing realtime voice…"),
+    const preparing = tr(
+      apple ? "Preparing Apple Speech…" : "Preparing realtime voice…",
     );
+    // Microphone readiness is not a reply. Keep transient loading/listening
+    // messages out of the transcript layout and preserve the previous answer.
+    if (callMode) ui("voiceStartup", preparing);
+    else status(preparing);
     const rawVad = await acquireVad();
     // The microphone also hears the speakers. Compare its envelope with the
     // captured system audio and keep media-only bleed out of the owner's VAD,
@@ -9436,7 +9279,7 @@ async function startVoiceSession(_, automatic = false) {
         );
       },
       reset: () => rawVad.reset?.(),
-      close: () => rawVad.close(),
+      close: (failed) => rawVad.close(failed),
     };
     if (!currentRequest() || client !== live || voice) {
       await vad.close();
@@ -10077,6 +9920,10 @@ async function startVoiceSession(_, automatic = false) {
           queuedAudioMs: cause.queuedAudioMs,
           queuedVadFrames: cause.queuedVadFrames,
           queuedVadMs: cause.queuedVadMs,
+          queuedVadAgeMs: cause.queuedVadAgeMs,
+          vadScoreMs: cause.vadScoreMs,
+          maxVadScoreMs: cause.maxVadScoreMs,
+          vadScoreAgeMs: cause.vadScoreAgeMs,
           asr: cause.asr,
           quietMs: cause.quietMs,
           count: cause.count,
@@ -10209,7 +10056,8 @@ async function startVoiceSession(_, automatic = false) {
   ui("busy", false);
   tray?.setToolTip(listeningTip());
   watchEscape();
-  status(tr("Listening…"));
+  if (callMode) ui("voiceStartup", "");
+  else status(tr("Listening…"));
   // Hands-free listening should not leave the controller bar on top of the
   // screen (or inside captured frames). The menu bar shows the state.
   if (

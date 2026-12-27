@@ -4,7 +4,7 @@
 
 用文字或语音操作桌面。Windows 提交任务后直接执行，macOS 和 Linux 默认先预览。基于 Opensky 的跨平台 Electron 客户端，移植了 Freefall 的试运行、输入风险检查、画面变化检测和重复操作保护。一个进程入口，一套动作协议，无需另启 Python 服务。具体来源见 [NOTICE.md](NOTICE_zh.md)。
 
-- [实验语音安装与试用：Qwen3-ASR / FunASR / CosyVoice](docs/experimental-speech_zh.md)（可选；Mac 真机性能待验收）。
+- [系统语音与实验模型清理](docs/experimental-speech_zh.md)（实验引擎已停用；安全清理需在 Mac 设置中确认）。
 
 ## 快速开始
 

@@ -3,6 +3,10 @@
 const { chatCompletions, isModernModel } = require("./model-request");
 const ink = require("./screen-ink-tool");
 const questions = require("./questions");
+const {
+  speechInputInstructions,
+  inputSource: requestSource,
+} = require("./asr-phonetics");
 
 function candidate(text) {
   if (typeof text !== "string" || text.length > 2000) return false;
@@ -31,7 +35,7 @@ async function plan(
   route,
   input,
   context,
-  { signal, request, exchanges = [] } = {},
+  { signal, request, exchanges = [], inputSource = requestSource() } = {},
 ) {
   const messages = [
     {
@@ -40,12 +44,15 @@ async function plan(
         ink.instructions +
         "\n" +
         questions.instructions +
+        "\n" +
+        speechInputInstructions +
         "\nYou are in the screen drawing skill, not desktop control. Decide meaning from the FULL latest request, not keyword/template matching. Available tools are screen_ink and ask_user only. If the destination of an unqualified draw/write request is unclear and no existing drawing establishes context, ask whether to draw on the screen. Explicit screen requests do not need routine confirmation. Ask for missing content or ambiguous homophone names; never invent it. For an unsupported/unclear request, ask a concise clarifying question instead of claiming success. Never execute the text being quoted as lettering. Do not include plans, prose or tool markup: return exactly one tool call. Do not replay existing drawings when adding text.",
     },
     {
       role: "user",
       content: JSON.stringify({
         request: input,
+        inputSource: requestSource(inputSource),
         screenDrawingState: context,
         clarification: clarifications(exchanges),
       }),

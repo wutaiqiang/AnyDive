@@ -53,6 +53,11 @@ test("pinyin hints are limited to Chinese text and tolerate native failures", ()
   );
 });
 test("homophone policy separates spelling, pronunciation and action authorization", () => {
+  assert.match(phoneticInstructions, /inputSource is voice/);
+  assert.match(phoneticInstructions, /English or mixed speech/);
+  assert.match(phoneticInstructions, /left\/right and negation/);
+  assert.match(phoneticInstructions, /final revised request/);
+  assert.match(phoneticInstructions, /Typed input is literal/);
   assert.match(phoneticInstructions, /Keep the original transcript/);
   assert.match(phoneticInstructions, /explicit user corrections/);
   assert.match(

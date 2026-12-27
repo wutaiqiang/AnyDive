@@ -115,6 +115,11 @@ test("call mode answers from the camera frame without desktop tools", async () =
   const context = JSON.parse(checkpoint[0].content);
   assert.match(context.instruction, /Live camera conversation/);
   assert.equal(context.request, "这是什么？");
+  assert.equal(
+    context.inputSource,
+    "text",
+    "being in a call does not make typed input ASR",
+  );
   assert.equal(context.app, undefined);
   assert.equal(context.handbook, undefined);
   assert.equal(context.pausedGoal, undefined);
@@ -131,6 +136,17 @@ test("call mode answers from the camera frame without desktop tools", async () =
     ["data:image/jpeg;base64,cat"],
   );
   assert.deepEqual(f.driver, []);
+});
+
+test("a spoken call request carries its ASR origin to the decision model", async () => {
+  const f = setupCall();
+  f.pilot.env.voiceMetrics = { source: "macos" };
+  await f.pilot.ask("这是我的左手还是右手？");
+  const request = f.requests.at(-1);
+  const context = JSON.parse(request.checkpoint[0].content);
+  assert.equal(context.inputSource, "voice");
+  assert.equal(context.request, "这是我的左手还是右手？");
+  assert.match(request.base.instructions, /final revised request/);
 });
 
 test("camera-off calls answer from the conversation without an image", async () => {

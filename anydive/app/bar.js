@@ -332,6 +332,7 @@ function questionCard(data) {
   refresh();
 }
 let listeningMessage = false;
+let voiceStartupLabel = "";
 function syncResponse() {
   $("response").hidden =
     !$("answer").textContent ||
@@ -499,15 +500,16 @@ function showCall() {
   if (badge)
     badge.textContent =
       "Andy · " +
-      tr(
-        callAssist
-          ? callOthers
-            ? "Group assist"
-            : "Call assist"
-          : callOthers
-            ? "Group call"
-            : "Conversation",
-      );
+      (voiceStartupLabel ||
+        tr(
+          callAssist
+            ? callOthers
+              ? "Group assist"
+              : "Call assist"
+            : callOthers
+              ? "Group call"
+              : "Conversation",
+        ));
   $("callStage").classList.toggle("mirrored", cameraMirrored);
   $("callMirror").setAttribute("aria-pressed", String(cameraMirrored));
   $("callMirror").title = tr(
@@ -546,7 +548,9 @@ function showCall() {
   const voiceButton = $("callVoice");
   voiceButton.querySelector("span").textContent = tr("Voice input");
   voiceButton.setAttribute("aria-pressed", String(voice));
-  voiceButton.title = tr(voice ? "Turn voice off" : "Turn voice on");
+  voiceButton.title =
+    voiceStartupLabel || tr(voice ? "Turn voice off" : "Turn voice on");
+  voiceButton.setAttribute("aria-busy", String(!!voiceStartupLabel));
   voiceButton.setAttribute("aria-label", voiceButton.title);
   const othersButton = $("callOthers");
   othersButton.setAttribute("aria-pressed", String(callOthers));
@@ -1820,6 +1824,10 @@ anydive.on("ui", async (name, data) => {
       break;
     case "status":
       status(data);
+      break;
+    case "voiceStartup":
+      voiceStartupLabel = typeof data === "string" ? data : "";
+      showCall();
       break;
     case "resumable":
       windowsBar.setResumable(data);

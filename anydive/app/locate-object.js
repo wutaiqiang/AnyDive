@@ -1,6 +1,9 @@
 const { chatCompletions } = require("./model-request");
 const { inspect } = require("./visual-hint");
-const { phoneticInstructions } = require("./asr-phonetics");
+const {
+  phoneticInstructions,
+  inputSource: requestSource,
+} = require("./asr-phonetics");
 const { squareCrop, cropPoint } = require("./pilot/grounding-crop");
 
 // Display-only precision lane. The crop and overview come from the SAME
@@ -83,6 +86,7 @@ async function locateObject(
     source = "screen",
     cameraOrientation,
     speechPhonetics,
+    inputSource = requestSource(),
     refine = false,
     nativeImage,
     report = () => {},
@@ -123,6 +127,7 @@ async function locateObject(
               type: "text",
               text: JSON.stringify({
                 target,
+                inputSource: requestSource(inputSource),
                 source,
                 ...(source === "camera" && {
                   cameraOrientation:

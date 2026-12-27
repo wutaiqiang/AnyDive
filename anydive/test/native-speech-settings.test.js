@@ -33,7 +33,7 @@ test("retired speech choices migrate without enabling input, output or cloud acc
       }
 });
 
-test("retired engines stay removed; only explicitly selected FunASR/CosyVoice adapters ship", () => {
+test("retired engines have no active settings or runtime constructors", () => {
   const pkg = require("../package.json");
   assert.doesNotMatch(
     JSON.stringify(pkg.build.extraResources),
@@ -47,6 +47,14 @@ test("retired engines stay removed; only explicitly selected FunASR/CosyVoice ad
     );
   }
   assert(pkg.build.asarUnpack.includes("app/speech-worker.py"));
+  const main = fs.readFileSync(require.resolve("../app/main"), "utf8");
+  assert.doesNotMatch(
+    main,
+    /new .*LocalASRSpeech|new .*CosyVoice|speechInstallation\(\)\.start/,
+  );
+  const html = fs.readFileSync(require.resolve("../app/bar.html"), "utf8");
+  assert.doesNotMatch(html, /id="experimental(?:Asr|Tts|QwenAsr)Install"/);
+  assert.match(html, /id="experimentalSpeechUninstall"/);
   assert.equal(
     fs.existsSync(
       require("node:path").join(__dirname, "../app/local-speech-worker.py"),
@@ -55,7 +63,7 @@ test("retired engines stay removed; only explicitly selected FunASR/CosyVoice ad
   );
 });
 
-test("native preference migration preserves an explicit new experiment without restoring retired engines", () => {
+test("native preference migration retires experiments without retaining paths or deleting external files", () => {
   const prefs = { asr: "funasr", tts: "cosyvoice", asrModel: "/local/asr" };
   const next = nativeSpeechPreferences({
     provider: "deepseek",
@@ -63,6 +71,7 @@ test("native preference migration preserves an explicit new experiment without r
     experimentalSpeech: prefs,
     localSpeech: { asr: "sensevoice" },
   });
-  assert.equal(next.experimentalSpeech, prefs);
+  assert.deepEqual(next.experimentalSpeech, { asr: "apple", tts: "system" });
+  assert.equal(prefs.asrModel, "/local/asr");
   assert.equal(next.localSpeech, undefined);
 });

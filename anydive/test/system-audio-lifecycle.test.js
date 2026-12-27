@@ -266,12 +266,12 @@ test("an unplugged selected screen falls back to an available display without bo
   f.ctx.stopSystemAudio();
 });
 
-test("explicit FunASR choice reaches independent system audio without adopting microphone authority", async (t) => {
+test("retired FunASR settings use native system audio without adopting microphone authority", async (t) => {
   const f = fixture({ config: { experimentalSpeech: { asr: "funasr" } } });
   t.after(() => f.ctx.stopSystemAudio());
   f.ctx.ensureSystemAudio();
   await tick();
-  assert.equal(f.speech[0].kind, "funasr");
+  assert.equal(f.speech[0].kind, "macos");
   assert.equal(f.ctx.audioCaptions.active, true);
   f.speech[0].onEvent({
     type: "partial",
@@ -281,12 +281,12 @@ test("explicit FunASR choice reaches independent system audio without adopting m
   assert(!f.events.some((e) => e.event === "voice-admission"));
 });
 
-test("explicit Qwen3-ASR choice reaches independent system audio without adopting microphone authority", async (t) => {
+test("retired Qwen3-ASR settings use native system audio without adopting microphone authority", async (t) => {
   const f = fixture({ config: { experimentalSpeech: { asr: "qwen3-asr" } } });
   t.after(() => f.ctx.stopSystemAudio());
   f.ctx.ensureSystemAudio();
   await tick();
-  assert.equal(f.speech[0].kind, "qwen3-asr");
+  assert.equal(f.speech[0].kind, "macos");
   assert.equal(f.ctx.audioCaptions.active, true);
   f.speech[0].onEvent({
     type: "partial",

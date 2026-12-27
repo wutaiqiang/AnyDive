@@ -279,13 +279,12 @@ test("installer status omits credential URLs and private filesystem paths", () =
   assert.doesNotMatch(value, /secret|someone|\/Users\/private/);
 });
 
-test("installation IPC requires the trusted settings frame and native consent; status/decline never construct an installer", async () => {
+test("retired speech IPC only permits trusted, idle, confirmed managed cleanup", async () => {
   const vm = require("node:vm");
   const source = await fs.readFile(require.resolve("../app/main"), "utf8");
   const handlers = {},
-    starts = [],
-    prompts = [],
-    created = [];
+    deleted = [],
+    prompts = [];
   let response = 0;
   const ctx = {
     mac: true,
@@ -293,14 +292,12 @@ test("installation IPC requires the trusted settings frame and native consent; s
     callMode: false,
     voice: false,
     narrator: { speaking: false },
-    experimentalProbe: null,
     bar: {},
-    path,
-    process: { arch: "arm64" },
     app: { getPath: () => "/private-app" },
-    ui: () => {},
-    checkBarSender: (event) => {
-      if (!event.trusted) throw Error("Untrusted");
+    clearSpeechWarm() {},
+    closeCachedSpeech() {},
+    checkBarSender: (e) => {
+      if (!e.trusted) throw Error("Untrusted");
     },
     ipcMain: { handle: (name, fn) => (handlers[name] = fn) },
     dialog: {
@@ -309,73 +306,56 @@ test("installation IPC requires the trusted settings frame and native consent; s
         return { response };
       },
     },
-    require: () => ({
-      SpeechInstaller: class {
-        constructor(...args) {
-          created.push(args);
-          this.state = { state: "idle" };
-        }
-        start(mode) {
-          starts.push(mode);
-          return { asrModel: "/managed/model" };
-        }
-        cancel() {}
-      },
-    }),
+    require: (name) => {
+      assert.equal(name, "./speech-cleanup");
+      return {
+        uninstallManagedSpeech: async (path) => {
+          deleted.push(path);
+          return { removed: 5, remaining: 0 };
+        },
+      };
+    },
   };
   vm.createContext(ctx);
   vm.runInContext(
     source.slice(
-      source.indexOf("let speechInstaller ="),
-      source.indexOf("let experimentalProbe ="),
+      source.indexOf("let speechInstallConfirm ="),
+      source.indexOf("let voicePreview ="),
     ),
     ctx,
   );
   const handler = handlers.experimentalSpeechInstall;
   assert.equal(
     (await handler({ trusted: true }, { action: "status" })).state,
-    "idle",
+    "retired",
   );
-  assert.equal(created.length, 0);
-  await assert.rejects(
-    handler({}, { action: "install", mode: "asr" }),
-    /Untrusted/,
-  );
+  for (const mode of ["asr", "qwen3-asr", "tts"])
+    await assert.rejects(
+      handler({ trusted: true }, { action: "install", mode }),
+      /已停用/,
+    );
+  await assert.rejects(handler({}, { action: "uninstall" }), /Untrusted/);
   assert.equal(prompts.length, 0);
+  assert.equal(await handler({ trusted: true }, { action: "uninstall" }), null);
+  assert.equal(deleted.length, 0);
+  response = 1;
   assert.equal(
-    await handler({ trusted: true }, { action: "install", mode: "asr" }),
-    null,
+    (await handler({ trusted: true }, { action: "uninstall" })).removed,
+    5,
   );
-  assert.equal(created.length, 0);
-  response = 1;
-  await handler({ trusted: true }, { action: "install", mode: "asr" });
-  assert.deepEqual(starts, ["asr"]);
+  assert.deepEqual(deleted, ["/private-app"]);
   assert.equal(prompts[0].defaultId, 0);
-  assert.match(prompts[0].detail, /GitHub、PyPI、ModelScope/);
-  response = 0;
-  await handler({ trusted: true }, { action: "install", mode: "qwen3-asr" });
-  assert.deepEqual(
-    starts,
-    ["asr"],
-    "declining Qwen cannot download or change settings",
-  );
-  assert.match(prompts.at(-1).detail, /社区 mlx-qwen3-asr.*macOS 14/);
-  assert.match(prompts.at(-1).detail, /8 GiB/);
-  response = 1;
-  await handler({ trusted: true }, { action: "install", mode: "qwen3-asr" });
-  assert.deepEqual(starts, ["asr", "qwen3-asr"]);
-  ctx.process.arch = "x64";
-  await assert.rejects(
-    handler({ trusted: true }, { action: "install", mode: "qwen3-asr" }),
-    /Apple 芯片/,
-  );
-  ctx.process.arch = "arm64";
+  assert.match(prompts[0].detail, /不会删除声纹/);
   ctx.callMode = true;
   await assert.rejects(
-    handler({ trusted: true }, { action: "install", mode: "tts" }),
-    /先停止/,
+    handler({ trusted: true }, { action: "uninstall" }),
+    /先结束/,
   );
-  assert.deepEqual(starts, ["asr", "qwen3-asr"]);
+  assert.equal(deleted.length, 1);
+  assert.throws(
+    () => handlers.experimentalSpeechProbe({ trusted: true }, { mode: "asr" }),
+    /已停用/,
+  );
 });
 
 test("progress has honest step counts, live dependency output, model bytes, and ignores late callbacks", async (t) => {

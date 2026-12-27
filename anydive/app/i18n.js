@@ -1574,6 +1574,11 @@ const simplifiedChinese = {
   "Recognize only your voice when deciding whether to interrupt. Enrolled audio stays on this computer.":
     "判断是否打断时只识别你的声音。已录入的音频仅保存在本机。",
   "Record voiceprint": "录入声纹",
+  "Voiceprint reading guide": "声纹录入参考句",
+  "Recording language": "录入语言",
+  "Cancel recording": "取消录入",
+  "Use your usual microphone in a quiet room. Read naturally; these are examples, not passwords. In bilingual mode, read Chinese first, then English when highlighted. Transcription and speaker identity are separate; enrollment does not guarantee a match in every language.":
+    "请在安静环境使用平常的麦克风，自然朗读；参考句不是口令。中英模式先读中文，高亮切换后再读英文。语音转写和身份判断是两回事，录入不保证每种语言都能准确匹配；若仍被误认，可重新录入。",
   "Re-record voiceprint": "重新录入声纹",
   "Recording…": "录音中…",
   "Recording voiceprint… {seconds}s": "正在录入声纹… {seconds} 秒",

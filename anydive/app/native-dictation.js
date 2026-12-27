@@ -6,6 +6,10 @@ const {
   sameSpeech,
 } = require("./partial-speech");
 const { speechThreshold, SILENCE_THRESHOLD } = require("./speech-threshold");
+// Audio IPC can deliver several hundred ms together after a busy renderer.
+// Buffered *audio duration* is not how long the detector has been blocked.
+const VAD_DEADLINE_MS = 500;
+const MAX_VAD_FRAMES = 100; // hard 2 s memory bound, never an unbounded catch-up
 class NativeDictation {
   constructor(speech, vad, callbacks, handlers = {}) {
     this.speech = speech;
@@ -20,6 +24,8 @@ class NativeDictation {
     this.traceSource = handlers.traceSource === "system" ? "system" : "voice";
     this.sequence = this.generation = this.depth = 0;
     this.audioFrames = this.vadFrames = 0;
+    this.vadQueue = new Map();
+    this.vadScoreMs = this.maxVadScoreMs = 0;
     this.serial = Promise.resolve();
     this.reset();
     speech.onEvent = (event) => this.receive(event);
@@ -95,6 +101,18 @@ class NativeDictation {
       vadFrames: this.vadFrames,
       queuedVadFrames: this.depth,
       queuedVadMs: this.depth * 20,
+      queuedVadAgeMs: this.vadQueue.size
+        ? Math.max(
+            0,
+            Math.round(performance.now() - this.vadQueue.values().next().value),
+          )
+        : 0,
+      vadScoreMs: Math.round(this.vadScoreMs),
+      maxVadScoreMs: Math.round(this.maxVadScoreMs),
+      vadScoreAgeMs:
+        this.vadStartedAt == null
+          ? 0
+          : Math.max(0, Math.round(performance.now() - this.vadStartedAt)),
       quietMs: this.quiet * 32,
       count: this.parts.length,
       completedCount: this.parts.filter((p) => p.done).length,
@@ -116,6 +134,7 @@ class NativeDictation {
   close() {
     if (this.closed) return;
     this.closed = true;
+    clearTimeout(this.vadDeadline);
     this.generation++;
     clearTimeout(this.audioRetirement?.timer);
     this.audioRetirement = null;
@@ -124,7 +143,7 @@ class NativeDictation {
     // Terminate a stuck detector too: waiting for its score before closing
     // would leave the worker alive forever after a recovery deadline.
     return Promise.resolve()
-      .then(() => this.vad.close())
+      .then(() => this.vad.close(this.failed === true))
       .catch(() => {});
   }
   fail(message, cause = {}) {
@@ -136,6 +155,8 @@ class NativeDictation {
   }
   recover(message, reason, details = {}) {
     if (this.closed || this.audioRetirement) return;
+    clearTimeout(this.vadDeadline);
+    this.vadDeadline = null;
     const now = performance.now();
     this.recoveries = (this.recoveries || []).filter((at) => now - at < 30000);
     if (this.recoveries.length >= 2)
@@ -187,6 +208,32 @@ class NativeDictation {
     }
     this.cb.recovered?.({ reason, ...snapshot });
   }
+  watchVadQueue() {
+    if (
+      this.closed ||
+      this.audioRetirement ||
+      this.vadDeadline ||
+      !this.vadQueue.size
+    )
+      return;
+    const oldest = this.vadQueue.values().next().value;
+    this.vadDeadline = setTimeout(
+      () => {
+        this.vadDeadline = null;
+        if (this.closed || this.audioRetirement || !this.vadQueue.size) return;
+        const age = performance.now() - this.vadQueue.values().next().value;
+        if (age >= VAD_DEADLINE_MS)
+          this.recover(
+            "Audio processing fell behind. Microphone stopped.",
+            "audio-backlog",
+            { backlogSource: "vad" },
+          );
+        else this.watchVadQueue();
+      },
+      Math.max(1, VAD_DEADLINE_MS - (performance.now() - oldest)),
+    );
+    this.vadDeadline.unref?.();
+  }
   audio(data, { voiceprint = true } = {}) {
     if (this.closed) return;
     if (data?.byteLength !== 960)
@@ -195,7 +242,7 @@ class NativeDictation {
         backlogSource: "input",
       });
     if (this.audioRetirement) return;
-    if (this.depth >= 25)
+    if (this.depth >= MAX_VAD_FRAMES)
       return this.recover(
         "Audio processing fell behind. Microphone stopped.",
         "audio-backlog",
@@ -204,11 +251,30 @@ class NativeDictation {
     const chunk = Buffer.from(data);
     const queuedAt = performance.now();
     const generation = this.generation;
+    const ticket = {};
+    this.vadQueue.set(ticket, queuedAt);
     this.depth++;
+    this.watchVadQueue();
     this.serial = this.serial
       .then(async () => {
         if (this.closed || generation !== this.generation) return;
-        const probability = await this.vad.score(chunk);
+        if (performance.now() - queuedAt >= VAD_DEADLINE_MS) {
+          this.recover(
+            "Audio processing fell behind. Microphone stopped.",
+            "audio-backlog",
+            { backlogSource: "vad" },
+          );
+          return;
+        }
+        this.vadStartedAt = performance.now();
+        let probability;
+        try {
+          probability = await this.vad.score(chunk);
+        } finally {
+          this.vadScoreMs = performance.now() - this.vadStartedAt;
+          this.maxVadScoreMs = Math.max(this.maxVadScoreMs, this.vadScoreMs);
+          this.vadStartedAt = null;
+        }
         if (!this.closed && generation === this.generation) {
           this.process(chunk, probability, voiceprint);
           if (this.group)
@@ -224,6 +290,11 @@ class NativeDictation {
       })
       .finally(() => {
         this.depth--;
+        this.vadQueue.delete(ticket);
+        if (!this.vadQueue.size) {
+          clearTimeout(this.vadDeadline);
+          this.vadDeadline = null;
+        }
       });
   }
   process(chunk, probability, voiceprint = true) {

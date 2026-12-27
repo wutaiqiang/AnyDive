@@ -1901,6 +1901,18 @@ details[open] .historyMeta b:after {
 #speakerProfiles .hint {
   font-size: 12px;
 }
+#voiceprintGuide {
+  margin-bottom: 12px;
+}
+#voiceprintGuide > p[lang] {
+  padding: 6px 8px;
+  border-inline-start: 3px solid transparent;
+  font-size: 13px;
+}
+#voiceprintGuide > p.reading {
+  border-color: var(--accent, #53b99c);
+  background: #53b99c18;
+}
 
 html.inCall
   #command

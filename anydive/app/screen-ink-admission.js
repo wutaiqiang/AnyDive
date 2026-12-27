@@ -1,10 +1,15 @@
 const { chatCompletions, isModernModel } = require("./model-request");
+const {
+  speechInputInstructions,
+  inputSource: requestSource,
+} = require("./asr-phonetics");
 const preparations = new WeakMap();
-const binding = (text, state, clarifications) =>
+const binding = (text, state, clarifications, source) =>
   JSON.stringify([
     text,
     state,
     require("./screen-ink-skill").clarifications(clarifications),
+    requestSource(source),
   ]);
 
 // Independent request interpretation can run beside planning. It never sees
@@ -15,11 +20,11 @@ async function prepare(
   route,
   text,
   state,
-  { signal, request, clarifications = [] } = {},
+  { signal, request, clarifications = [], inputSource = requestSource() } = {},
 ) {
   if (!route || typeof text !== "string" || !text.trim() || text.length > 4000)
     return null;
-  const key = binding(text, state, clarifications);
+  const key = binding(text, state, clarifications, inputSource);
   signal?.throwIfAborted();
   const ink = require("./screen-ink-tool");
   const { message } = await chatCompletions(route, {
@@ -32,6 +37,8 @@ async function prepare(
       {
         role: "system",
         content:
+          speechInputInstructions +
+          " " +
           ink.correctionInstructions +
           " " +
           ink.compactInstructions +
@@ -43,6 +50,7 @@ async function prepare(
         role: "user",
         content: JSON.stringify({
           latestRequest: text.slice(0, 4000),
+          inputSource: requestSource(inputSource),
           existing: state,
           clarifications:
             require("./screen-ink-skill").clarifications(clarifications),
@@ -99,7 +107,13 @@ async function review(
   text,
   drawing,
   state,
-  { signal, request, clarifications = [], prepared } = {},
+  {
+    signal,
+    request,
+    clarifications = [],
+    prepared,
+    inputSource = requestSource(),
+  } = {},
 ) {
   if (!route || typeof text !== "string" || !text.trim())
     return { requested: false };
@@ -112,7 +126,7 @@ async function review(
     signal?.throwIfAborted();
     const prior = receipt && preparations.get(receipt);
     if (prior) preparations.delete(receipt);
-    if (prior?.key === binding(text, state, clarifications)) {
+    if (prior?.key === binding(text, state, clarifications, inputSource)) {
       if (!prior.drawing) return { requested: false };
       if (JSON.stringify(prior.drawing) === JSON.stringify(drawing)) {
         require("./runtime-diagnostics").record("ink", {
@@ -153,6 +167,8 @@ async function review(
       {
         role: "system",
         content:
+          speechInputInstructions +
+          " " +
           require("./screen-ink-tool").correctionInstructions +
           " Respect explicit relative placement: 'below the lion' requires below-object and an exact current piece id, not an absolute screen corner. Proposed position/anchor are part of the requested effect; never approve overlap or silently relocate it. " +
           ' Locating/circling/boxing an EXISTING news headline, link, control or camera object is NOT free drawing. For such a current request return {"requested":false,"location":{"target":"semantic object description from the request","source":"screen|camera|auto","shape":"circle|box"}} instead. Never approve proposed paths/coordinates around an existing object; the independent visual_hint lane must locate it. This redirect authorizes display only, never clicks or arbitrary drawing. Do not redirect praise, complaints, capability questions, an absent instruction, or creation of a new drawing (e.g. draw a lion). ' +
@@ -164,6 +180,7 @@ async function review(
         role: "user",
         content: JSON.stringify({
           latestRequest: text.slice(0, 4000),
+          inputSource: requestSource(inputSource),
           clarifications:
             require("./screen-ink-skill").clarifications(clarifications),
           proposed: (drawing.action === "batch"

@@ -254,9 +254,10 @@ class LocalASRSpeech {
         ["partial", "final"].includes(value.type) &&
         typeof value.text === "string" &&
         value.text.length <= 8000
-      )
+      ) {
+        if (value.type === "final") this.finalAt = performance.now();
         this.onEvent?.({ type: value.type, id: value.id, text: value.text });
-      else throw failure("protocol");
+      } else throw failure("protocol");
     };
   }
   begin(id) {
@@ -264,6 +265,7 @@ class LocalASRSpeech {
     this.pending.clear();
     this.sentAudioMs = this.maxCreditWaitMs = 0;
     this.endAt = null;
+    this.finalAt = null;
     this.noteProgress({ phase: "begin", state: "queued" });
     this.worker.send({ op: "begin", id, generation: this.generation });
   }
@@ -325,7 +327,9 @@ class LocalASRSpeech {
         : 0,
       maxCreditWaitMs: this.maxCreditWaitMs,
       sentAudioMs: this.sentAudioMs,
-      ...(this.endAt != null && { endWaitMs: now - this.endAt }),
+      ...(this.endAt != null && {
+        endWaitMs: (this.finalAt ?? now) - this.endAt,
+      }),
     });
   }
   report(value, code) {
@@ -350,6 +354,7 @@ class LocalASRSpeech {
     this.id = null;
     this.trace = {};
     this.endAt = null;
+    this.finalAt = null;
     this.sentAudioMs = this.maxCreditWaitMs = 0;
     this.progress = { phase: "cancel", state: "cancelled" };
     this.progressAt = performance.now();
