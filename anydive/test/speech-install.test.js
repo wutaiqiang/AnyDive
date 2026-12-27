@@ -157,6 +157,25 @@ test("insufficient disk and unsupported platforms fail before downloads", async 
   assert.equal(f.downloads.length, 0);
   await assert.rejects(f.installer.start("../../oops"));
 });
+
+test("CosyVoice disk refusal reports measured free space and shortage, not a RAM/model-size requirement", async (t) => {
+  const f = await fixture(t, {
+    overrides: { space: async () => ({ bavail: 10.25 * 1024 ** 3, bsize: 1 }) },
+  });
+  await assert.rejects(f.installer.start("tts"), (error) => {
+    assert.match(error.message, /当前可用 10.3 GiB/);
+    assert.match(error.message, /本安装器预留 16 GiB/);
+    assert.match(error.message, /还需腾出 5.8 GiB/);
+    assert.match(error.message, /不是内存要求/);
+    return true;
+  });
+  assert.equal(f.downloads.length, 0);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.installer.state.settings, undefined);
+  f.installer.space = async () => ({ bavail: NaN, bsize: 1 });
+  await assert.rejects(f.installer.start("tts"), /无法确认/);
+  assert.equal(f.downloads.length, 0);
+});
 test("one in-flight install and cancellation are fenced; a late successful verifier cannot write ready", async (t) => {
   const f = await fixture(t);
   const original = f.installer.download;

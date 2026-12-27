@@ -464,6 +464,114 @@ test("native PCM pumping yields between bursts and bounds stalled-engine backlog
   assert.equal(f.finals[0].text, "重新说的指令");
 });
 
+test("one delayed VAD batch cannot exhaust the recovery budget with successive camera/IPC audio bursts", async (t) => {
+  const f = fixture(t);
+  const recovery = [];
+  f.adapter.cb.recovered = (row) => recovery.push(row);
+  await f.feed(3, 0.9);
+  const oldId = f.adapter.parts[0].id;
+  f.emit("partial", "未说完的命令", oldId);
+  const blocked = Promise.withResolvers();
+  const score = f.vad.score;
+  f.vad.score = () => blocked.promise;
+  let resets = 0;
+  f.vad.reset = () => resets++;
+  for (let i = 0; i < 25; i++) f.adapter.audio(Buffer.alloc(960));
+  // Make the first score actually start; the rest are queued behind it.
+  await Promise.resolve();
+  f.adapter.audio(Buffer.alloc(960));
+  const generation = f.adapter.generation;
+  for (let i = 0; i < 100; i++) f.adapter.audio(Buffer.alloc(960));
+  assert.equal(recovery.length, 1, "one incident, not one failure per packet");
+  assert.equal(recovery[0].backlogSource, "vad");
+  assert.equal(recovery[0].queuedVadFrames, 25);
+  assert.equal(recovery[0].queuedVadMs, 500);
+  assert.equal(f.adapter.depth, 25, "retiring queue stays bounded");
+  assert.equal(f.adapter.generation, generation);
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.sent.filter(([kind]) => kind === "cancel").length, 1);
+  f.emit("final", "不要执行这条旧指令", oldId);
+  assert.deepEqual(f.finals, []);
+  blocked.resolve(0.9);
+  await f.adapter.serial;
+  assert.equal(f.adapter.depth, 0);
+  assert.equal(resets, 1);
+  assert.equal(f.adapter.audioRetirement, null);
+  assert(!f.adapter.closed);
+  f.vad.score = score;
+  await f.feed(20, 0);
+  await f.feed(4, 0.9);
+  await f.feed(18, 0);
+  f.emit("final", "请执行这条新的完整指令");
+  assert.equal(f.finals.at(-1).text, "请执行这条新的完整指令");
+});
+
+test("a retired VAD rejection cannot kill the next generation, and a stuck retirement has a real deadline", async (t) => {
+  const f = fixture(t);
+  const blocked = Promise.withResolvers();
+  f.vad.score = () => blocked.promise;
+  for (let i = 0; i < 25; i++) f.adapter.audio(Buffer.alloc(960));
+  await Promise.resolve();
+  f.adapter.audio(Buffer.alloc(960));
+  blocked.reject(Error("retired score"));
+  await f.adapter.serial;
+  assert.deepEqual(f.errors, []);
+  assert(!f.adapter.closed);
+
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const stalled = fixture(t);
+  const hung = Promise.withResolvers();
+  stalled.vad.score = () => hung.promise;
+  for (let i = 0; i < 25; i++) stalled.adapter.audio(Buffer.alloc(960));
+  await Promise.resolve();
+  stalled.adapter.audio(Buffer.alloc(960));
+  for (let i = 0; i < 100; i++) stalled.adapter.audio(Buffer.alloc(960));
+  assert.deepEqual(stalled.errors, []);
+  t.mock.timers.tick(3001);
+  assert(
+    stalled.adapter.closed,
+    "a permanently broken VAD must not masquerade as live capture",
+  );
+  assert.match(stalled.errors[0], /did not recover/);
+  await Promise.resolve();
+  assert.equal(
+    stalled.disposed(),
+    1,
+    "shutdown does not wait for a stuck score",
+  );
+  hung.resolve(0);
+  await stalled.adapter.serial;
+  assert.equal(stalled.errors.length, 1);
+});
+
+test("backlog diagnostics distinguish VAD congestion from recognizer PCM, without including user audio", async (t) => {
+  const f = fixture(t);
+  const recovery = [];
+  f.adapter.cb.recovered = (row) => recovery.push(row);
+  await f.feed(3, 0.9);
+  f.adapter.parts[0].pcm = Array.from({ length: 251 }, () => Buffer.alloc(960));
+  f.adapter.pump();
+  const { fields } = require("../app/diagnostics");
+  const safe = fields(
+    fields(
+      {
+        ...recovery[0],
+        audio: "private",
+        text: "private",
+        backlogSource: "recognizer",
+      },
+      "voice-segment",
+    ),
+    "voice-segment",
+  );
+  assert.equal(safe.backlogSource, "recognizer");
+  assert.equal(safe.queuedVadFrames, 0);
+  assert.equal(safe.queuedVadMs, 0);
+  assert.equal(safe.queuedAudioMs, 5020);
+  assert(!JSON.stringify(safe).includes("private"));
+  assert.equal(fields({ backlogSource: "private" }).backlogSource, undefined);
+});
+
 test("repeated recognizer recovery is bounded and becomes an explicit error", (t) => {
   const f = fixture(t);
   for (let i = 0; i < 3; i++)

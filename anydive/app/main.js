@@ -5758,7 +5758,7 @@ ipcMain.handle("experimentalSpeechInstall", async (event, value = {}) => {
           : value.mode === "qwen3-asr"
             ? "一键安装 Qwen3-ASR 0.6B？"
             : "一键安装 CosyVoice？",
-      detail: `将从 GitHub、PyPI、ModelScope 下载独立 Python、依赖与模型。首次需要下载较多文件，建议至少留出 ${value.mode === "tts" ? 16 : 8} GiB 空间。\n不改系统 Python、不需要管理员权限、不录音或上传音频。不会自动打开麦克风或替换原生语音。${value.mode === "qwen3-asr" ? "\nQwen 官方权重约 1.75 GiB，使用社区 mlx-qwen3-asr 运行时，要求 Apple 芯片与 macOS 14 或更新版本。是窗口增量识别，延迟/混音识别需实测，不是原生全双工。" : ""}\n若依赖需要本机编译工具或网络不可用，会明确报错；可以取消、重试或继续使用原生语音。`,
+      detail: `将从 GitHub、PyPI、ModelScope 下载独立 Python、依赖与模型。首次需要下载较多文件，安装器要求至少 ${value.mode === "tts" ? 16 : 8} GiB 可用磁盘空间（包括依赖和临时缓存，不是内存要求）。\n不改系统 Python、不需要管理员权限、不录音或上传音频。不会自动打开麦克风或替换原生语音。${value.mode === "qwen3-asr" ? "\nQwen 官方权重约 1.75 GiB，使用社区 mlx-qwen3-asr 运行时，要求 Apple 芯片与 macOS 14 或更新版本。是窗口增量识别，延迟/混音识别需实测，不是原生全双工。" : ""}\n若依赖需要本机编译工具或网络不可用，会明确报错；可以取消、重试或继续使用原生语音。`,
     });
     if (answer.response !== 1) return null;
     idle();
@@ -10066,6 +10066,10 @@ async function startVoiceSession(_, automatic = false) {
           speechPhase: cause.speechPhase,
           audioFrames: cause.audioFrames,
           vadFrames: cause.vadFrames,
+          backlogSource: cause.backlogSource,
+          queuedAudioMs: cause.queuedAudioMs,
+          queuedVadFrames: cause.queuedVadFrames,
+          queuedVadMs: cause.queuedVadMs,
           quietMs: cause.quietMs,
           count: cause.count,
         });

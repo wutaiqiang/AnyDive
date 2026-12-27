@@ -755,6 +755,8 @@ const simplifiedChinese = {
   "Audio processing fell behind. Microphone stopped.":
     "语音处理跟不上，已停止收音。",
   "Local speech detection failed.": "本地语音检测失败。",
+  "Local speech detection did not recover. Please restart voice input.":
+    "本地语音检测持续无响应，请重新开启语音输入。",
   History: "控制记录",
   "Spoken replies": "语音回复",
   "Spoken replies on · Click to mute": "语音回复已开启 · 点击静音",

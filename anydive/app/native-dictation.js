@@ -88,6 +88,8 @@ class NativeDictation {
             : "idle",
       audioFrames: this.audioFrames,
       vadFrames: this.vadFrames,
+      queuedVadFrames: this.depth,
+      queuedVadMs: this.depth * 20,
       quietMs: this.quiet * 32,
       count: this.parts.length,
       completedCount: this.parts.filter((p) => p.done).length,
@@ -110,9 +112,15 @@ class NativeDictation {
     if (this.closed) return;
     this.closed = true;
     this.generation++;
+    clearTimeout(this.audioRetirement?.timer);
+    this.audioRetirement = null;
     this.releaseSpeech(this.failed === true);
     this.reset();
-    return this.serial.then(() => this.vad.close()).catch(() => {});
+    // Terminate a stuck detector too: waiting for its score before closing
+    // would leave the worker alive forever after a recovery deadline.
+    return Promise.resolve()
+      .then(() => this.vad.close())
+      .catch(() => {});
   }
   fail(message, cause = {}) {
     if (this.closed) return;
@@ -121,14 +129,16 @@ class NativeDictation {
     this.close();
     this.cb.error(this.tr(message), { ...cause, ...snapshot });
   }
-  recover(message, reason) {
-    if (this.closed) return;
+  recover(message, reason, details = {}) {
+    if (this.closed || this.audioRetirement) return;
     const now = performance.now();
     this.recoveries = (this.recoveries || []).filter((at) => now - at < 30000);
-    if (this.recoveries.length >= 2) return this.fail(message, { reason });
+    if (this.recoveries.length >= 2)
+      return this.fail(message, { reason, ...details });
     this.recoveries.push(now);
     const snapshot = {
       ...this.snapshot(),
+      ...details,
       interactionTrace: this.group?.interactionTrace,
     };
     this.cb.abortSpeculate?.();
@@ -138,7 +148,37 @@ class NativeDictation {
     try {
       this.invalidate(false);
     } catch {
-      return this.fail(message, { reason });
+      return this.fail(message, { reason, ...details });
+    }
+    if (details.backlogSource === "vad") {
+      // One VAD stall/IPC burst is ONE incident. invalidate() retires its
+      // generation, but its serial score and queued continuations still own
+      // depth until they drain. Do not count each arriving PCM packet as a new
+      // failure (or accept a truncated tail as a fresh command).
+      const retirement = (this.audioRetirement = {});
+      retirement.timer = setTimeout(() => {
+        if (this.audioRetirement !== retirement || this.closed) return;
+        this.fail(
+          "Local speech detection did not recover. Please restart voice input.",
+          {
+            reason: "vad-timeout",
+            backlogSource: "vad",
+          },
+        );
+      }, 3000);
+      retirement.timer.unref?.();
+      void this.serial
+        .then(() => {
+          if (this.audioRetirement !== retirement || this.closed) return;
+          clearTimeout(retirement.timer);
+          this.audioRetirement = null;
+          // Reset recurrent VAD state AFTER its outstanding score, without
+          // reloading the warm ASR model or touching camera/TTS/active Goals.
+          this.vad.reset?.();
+        })
+        .catch((error) => {
+          if (!this.closed) this.fail(error.message);
+        });
     }
     this.cb.recovered?.({ reason, ...snapshot });
   }
@@ -147,11 +187,14 @@ class NativeDictation {
     if (data?.byteLength !== 960)
       return this.fail("Audio processing fell behind. Microphone stopped.", {
         reason: "audio-backlog",
+        backlogSource: "input",
       });
+    if (this.audioRetirement) return;
     if (this.depth >= 25)
       return this.recover(
         "Audio processing fell behind. Microphone stopped.",
         "audio-backlog",
+        { backlogSource: "vad" },
       );
     const chunk = Buffer.from(data);
     const queuedAt = performance.now();
@@ -170,9 +213,10 @@ class NativeDictation {
             );
         }
       })
-      .catch((error) =>
-        this.fail(error.message || "Local speech detection failed."),
-      )
+      .catch((error) => {
+        if (!this.closed && generation === this.generation)
+          this.fail(error.message || "Local speech detection failed.");
+      })
       .finally(() => {
         this.depth--;
       });
@@ -274,6 +318,7 @@ class NativeDictation {
       return this.recover(
         "Audio processing fell behind. Microphone stopped.",
         "audio-backlog",
+        { backlogSource: "recognizer" },
       );
     const part = this.parts.find((p) => !p.done);
     if (!part) {

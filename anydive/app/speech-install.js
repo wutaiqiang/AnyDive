@@ -462,9 +462,14 @@ class SpeechInstaller {
       await fs.rm(ready, { force: true });
       const disk = await this.space(this.root);
       const reserve = (mode === "tts" ? 16 : 8) * 1024 ** 3;
-      if (Number(disk.bavail) * Number(disk.bsize) < reserve)
+      const available = Number(disk.bavail) * Number(disk.bsize);
+      if (!Number.isFinite(available) || available < 0)
         throw Error(
-          `安装前请至少留出 ${mode === "tts" ? 16 : 8} GiB 可用空间（包含下载缓存）。`,
+          "无法确认安装磁盘的可用空间，请稍后重试；未开始下载，原语音设置不变。",
+        );
+      if (available < reserve)
+        throw Error(
+          `安装磁盘当前可用 ${(available / 1024 ** 3).toFixed(1)} GiB；本安装器预留 ${reserve / 1024 ** 3} GiB，至少还需腾出 ${(Math.ceil(((reserve - available) / 1024 ** 3) * 10) / 10).toFixed(1)} GiB。这是模型、依赖和临时缓存的磁盘预算，不是内存要求，也不是模型本身的大小。未开始下载；可以继续使用系统朗读。`,
         );
       const cache = path.join(this.root, "downloads"),
         runtime = path.join(this.root, "runtime");
