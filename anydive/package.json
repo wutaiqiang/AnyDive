@@ -25,7 +25,8 @@
     "appId": "app.anydive.desktop",
     "npmRebuild": false,
     "asarUnpack": [
-      "app/speech-worker.py"
+      "app/speech-worker.py",
+      "app/speech-install.py"
     ],
     "mac": {
       "target": [

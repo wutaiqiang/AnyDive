@@ -212,6 +212,12 @@ async function verify() {
         speechRequests.push([name,value]);
         if(name==='systemVoices')return [{name:'Tingting',locale:'zh-CN'}, {name:'Samantha',locale:'en-US'}];
         if(name==='previewVoice')return;
+        if(name==='experimentalSpeechInstall') {
+          if(value.action==='status')return {state:'idle',revision:0};
+          if(value.action==='install')return value.mode==='asr' ? {asrPython:'/managed/python',asrModel:'/managed/asr'} : {ttsPython:'/managed/tts-python',ttsModel:'/managed/tts',cosyRepo:'/managed/repo'};
+          return;
+        }
+        if(name==='experimentalSpeechReference')return '/chosen/reference.wav';
         return previousInvoke(name,value);
       };
       $('settings').hidden=false; $('connectionPage').hidden=false;
@@ -251,6 +257,13 @@ async function verify() {
       false,
       "opening Settings never starts/downloads a local model",
     );
+    assert.equal(
+      await run(
+        `speechRequests.some(r=>r[0]==='experimentalSpeechInstall' && r[1]?.action==='install')`,
+      ),
+      false,
+      "opening Settings only reads installation status",
+    );
     await run(
       `$('experimentalAsr').value='funasr'; $('experimentalAsrPython').value='/local/python'; $('experimentalAsrModel').value='/local/streaming'; $('experimentalAsr').onchange(); void 0;`,
     );
@@ -259,6 +272,38 @@ async function verify() {
       await run(`experimentalSettings().asrModel`),
       "/local/streaming",
     );
+    await run(`await $('experimentalAsrInstall').onclick(); void 0;`);
+    assert.equal(await run(`experimentalSettings().asrModel`), "/managed/asr");
+    assert.equal(await run(`experimentalSettings().asr`), "funasr");
+    await run(`await $('experimentalTtsInstall').onclick(); void 0;`);
+    assert.equal(await run(`experimentalSettings().ttsModel`), "/managed/tts");
+    assert.equal(await run(`experimentalSettings().tts`), "system");
+    assert.equal(await run(`experimentalSettings().voiceConsent`), false);
+    assert.equal(
+      await run(`speechRequests.some(r=>['voice','save'].includes(r[0]))`),
+      false,
+    );
+    await run(
+      `$('experimentalVoiceConsent').checked=true; $('experimentalPromptText').value='old recording'; await $('experimentalReferenceChoose').onclick(); void 0;`,
+    );
+    assert.equal(
+      await run(`experimentalSettings().promptWav`),
+      "/chosen/reference.wav",
+    );
+    assert.equal(await run(`experimentalSettings().promptText`), "");
+    assert.equal(await run(`experimentalSettings().voiceConsent`), false);
+    await run(
+      `await handlers.ui('speechInstallProgress',{state:'running',revision:10,message:'下载模型'}); renderSpeechInstall({state:'idle',revision:0}); void 0;`,
+    );
+    assert.equal(await run(`$('experimentalInstallCancel').disabled`), false);
+    assert.match(
+      await run(`$('experimentalInstallResult').textContent`),
+      /下载模型/,
+    );
+    await run(
+      `await handlers.ui('speechInstallProgress',{state:'cancelled',revision:11,message:'已取消'}); void 0;`,
+    );
+    assert.equal(await run(`$('experimentalInstallCancel').disabled`), true);
     await run(
       `anydive.invoke=previousInvoke; $('settings').hidden=true; $('pilotModels').hidden=true; $('provider').value='api'; void 0;`,
     );

@@ -970,9 +970,22 @@
               <details id="experimentalSpeechFields" hidden>
                 <summary>实验本地语音 · FunASR / CosyVoice</summary>
                 <p>
-                  可分别切换输入和输出。只加载你已安装的本地模型，不自动下载；失败会提示，不会暗中上传音频。Mac
-                  CPU 延迟需实测。
+                  可分别切换输入和输出。点击一键安装并确认后，自动准备独立
+                  Python、依赖与模型并填写路径；不需要敲命令。
+                  打开设置不会下载，不会上传音频。Mac CPU 延迟需实测。
                 </p>
+                <div class="row">
+                  <button type="button" id="experimentalAsrInstall">
+                    一键安装 FunASR
+                  </button>
+                  <button type="button" id="experimentalTtsInstall">
+                    一键安装 CosyVoice
+                  </button>
+                  <button type="button" id="experimentalInstallCancel" disabled>
+                    取消安装
+                  </button>
+                </div>
+                <p id="experimentalInstallResult" role="status"></p>
                 <p>
                   CosyVoice 流式暂固定
                   1×；上方语速用于系统音色。正常完成后模型常驻；中途打断会重启推理进程，下一句可能需要重新加载。
@@ -986,21 +999,6 @@
                     </option>
                   </select></label
                 >
-                <label class="pilotKey"
-                  ><span>ASR Python 可执行文件</span
-                  ><input
-                    id="experimentalAsrPython"
-                    placeholder="/Users/me/funasr-env/bin/python"
-                    autocomplete="off"
-                    spellcheck="false"
-                /></label>
-                <label class="pilotKey"
-                  ><span>流式 Paraformer 模型目录（绝对路径）</span
-                  ><input
-                    id="experimentalAsrModel"
-                    autocomplete="off"
-                    spellcheck="false"
-                /></label>
                 <label class="row"
                   ><span>输出引擎</span
                   ><select id="experimentalTts">
@@ -1008,28 +1006,48 @@
                     <option value="cosyvoice">CosyVoice 3（实验）</option>
                   </select></label
                 >
-                <label class="pilotKey"
-                  ><span>TTS Python 可执行文件</span
-                  ><input
-                    id="experimentalTtsPython"
-                    placeholder="/Users/me/cosyvoice-env/bin/python"
-                    autocomplete="off"
-                    spellcheck="false"
-                /></label>
-                <label class="pilotKey"
-                  ><span>CosyVoice 仓库目录</span
-                  ><input
-                    id="experimentalCosyRepo"
-                    autocomplete="off"
-                    spellcheck="false"
-                /></label>
-                <label class="pilotKey"
-                  ><span>CosyVoice 模型目录</span
-                  ><input
-                    id="experimentalTtsModel"
-                    autocomplete="off"
-                    spellcheck="false"
-                /></label>
+                <details>
+                  <summary>高级路径（安装后自动填写）</summary>
+                  <label class="pilotKey"
+                    ><span>ASR Python 可执行文件</span
+                    ><input
+                      id="experimentalAsrPython"
+                      autocomplete="off"
+                      spellcheck="false"
+                  /></label>
+                  <label class="pilotKey"
+                    ><span>流式 Paraformer 模型目录</span
+                    ><input
+                      id="experimentalAsrModel"
+                      autocomplete="off"
+                      spellcheck="false"
+                  /></label>
+                  <label class="pilotKey"
+                    ><span>TTS Python 可执行文件</span
+                    ><input
+                      id="experimentalTtsPython"
+                      placeholder="/Users/me/cosyvoice-env/bin/python"
+                      autocomplete="off"
+                      spellcheck="false"
+                  /></label>
+                  <label class="pilotKey"
+                    ><span>CosyVoice 仓库目录</span
+                    ><input
+                      id="experimentalCosyRepo"
+                      autocomplete="off"
+                      spellcheck="false"
+                  /></label>
+                  <label class="pilotKey"
+                    ><span>CosyVoice 模型目录</span
+                    ><input
+                      id="experimentalTtsModel"
+                      autocomplete="off"
+                      spellcheck="false"
+                  /></label>
+                </details>
+                <button type="button" id="experimentalReferenceChoose">
+                  选择参考音色 WAV…
+                </button>
                 <label class="pilotKey"
                   ><span>音色参考 WAV（绝对路径）</span
                   ><input
@@ -1062,7 +1080,7 @@
                 <p id="experimentalSpeechResult" role="status"></p>
                 <p>
                   FunASR 不替代主人声纹门控，不保证分离混合人声。CosyVoice
-                  使用授权参考音色；保留系统音色作为可手动切回的选项。模型仅在选用、检查或试听时加载。
+                  使用授权参考音色；保留系统音色作为可手动切回的选项。安装会做加载检查，但不会自动开启麦克风或朗读。
                 </p>
               </details>
               <div id="systemVoiceRow" hidden>

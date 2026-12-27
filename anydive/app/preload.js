@@ -108,6 +108,8 @@ contextBridge.exposeInMainWorld("anydive", {
               "systemVoices",
               "experimentalSpeechProbe",
               "experimentalSpeechGuide",
+              "experimentalSpeechInstall",
+              "experimentalSpeechReference",
               "previewVoice",
             ]
           : []),

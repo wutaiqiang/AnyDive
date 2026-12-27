@@ -740,7 +740,76 @@ function fillExperimentalSpeech() {
             : "");
   $("experimentalVoiceConsent").checked =
     prefs.experimentalSpeech?.voiceConsent === true;
+  if (prefs.platform === "darwin")
+    void anydive
+      .invoke("experimentalSpeechInstall", { action: "status" })
+      .then(renderSpeechInstall)
+      .catch(() => {});
 }
+let speechInstallRevision = 0;
+function renderSpeechInstall(value = {}) {
+  if (Number.isFinite(value.revision)) {
+    if (value.revision < speechInstallRevision) return;
+    speechInstallRevision = value.revision;
+  } else if (value.state === "idle" && speechInstallRevision) return;
+  const busy = value.state === "running";
+  for (const id of [
+    "experimentalAsrInstall",
+    "experimentalTtsInstall",
+    "experimentalAsrCheck",
+    "experimentalTtsCheck",
+  ])
+    $(id).disabled = busy;
+  $("experimentalInstallCancel").disabled = !busy;
+  const transfer = value.bytes
+    ? ` · ${Math.round(value.bytes / 1024 ** 2)} MiB${value.total ? " / " + Math.round(value.total / 1024 ** 2) + " MiB" : ""}`
+    : "";
+  $("experimentalInstallResult").textContent =
+    (value.message || "首次安装需要联网下载；之后识别和朗读在本机运行。") +
+    transfer;
+}
+async function installExperimentalSpeech(mode) {
+  for (const id of ["experimentalAsrInstall", "experimentalTtsInstall"])
+    $(id).disabled = true;
+  try {
+    const installed = await anydive.invoke("experimentalSpeechInstall", {
+      action: "install",
+      mode,
+    });
+    if (!installed) return;
+    // Fill only installer-owned paths. Never overwrite reference consent,
+    // enable the microphone, or silently switch an existing TTS engine.
+    for (const [key, value] of Object.entries(installed))
+      if (experimentalFields[key]) $(experimentalFields[key]).value = value;
+    if (mode === "asr") {
+      $("experimentalAsr").value = "funasr";
+      renderPilotModels();
+    }
+  } catch (error) {
+    renderSpeechInstall({ state: "failed", message: message(error) });
+  } finally {
+    for (const id of ["experimentalAsrInstall", "experimentalTtsInstall"])
+      $(id).disabled = false;
+  }
+}
+$("experimentalAsrInstall").onclick = () => installExperimentalSpeech("asr");
+$("experimentalTtsInstall").onclick = () => installExperimentalSpeech("tts");
+$("experimentalInstallCancel").onclick = () =>
+  void anydive
+    .invoke("experimentalSpeechInstall", { action: "cancel" })
+    .catch(() => {});
+$("experimentalReferenceChoose").onclick = async () => {
+  try {
+    const selected = await anydive.invoke("experimentalSpeechReference");
+    if (selected && selected !== $("experimentalPromptWav").value) {
+      $("experimentalPromptWav").value = selected;
+      $("experimentalPromptText").value = "";
+      $("experimentalVoiceConsent").checked = false;
+    }
+  } catch (error) {
+    $("experimentalSpeechResult").textContent = message(error);
+  }
+};
 async function testExperimentalSpeech(mode) {
   const result = $("experimentalSpeechResult");
   result.textContent = "正在加载本地模型…首次加载可能较慢；不会录音或下载。";

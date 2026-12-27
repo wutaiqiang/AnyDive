@@ -12,6 +12,7 @@ import tempfile
 import unittest
 
 WORKER = Path(__file__).resolve().parents[1] / 'app' / 'speech-worker.py'
+INSTALLER = WORKER.with_name('speech-install.py')
 
 
 class WorkerTests(unittest.TestCase):
@@ -118,6 +119,50 @@ class AutoModel:
             self.assertEqual(self.read()['id'], 2)
         self.send(dict(op='credit', id=2))
         self.assertEqual((self.read()['id']), 2)
+
+    def test_explicit_installer_download_then_offline_asr_load(self):
+        (self.root / 'modelscope.py').write_text('''
+from pathlib import Path
+def snapshot_download(repository, revision, local_dir):
+ assert repository == 'iic/speech_paraformer-large_asr_nat-zh-cn-16k-common-vocab8404-online'
+ assert revision == 'master'
+ Path(local_dir, 'configuration.json').write_text('fixture')
+''')
+        (self.root / 'funasr.py').write_text('''
+import socket
+class AutoModel:
+ def __init__(self, **kw):
+  assert kw['device']=='cpu' and kw['trust_remote_code'] is False
+  s=socket.socket()
+  try:
+   s.connect_ex(('127.0.0.1',9))
+   raise AssertionError('verification tried to connect')
+  except OSError: pass
+  finally: s.close()
+ def generate(self, **kw):
+  assert kw['is_final'] and len(kw['input'])==9600
+''')
+        env = {**os.environ, 'PYTHONPATH': str(self.root)}
+        for phase in ('download', 'verify'):
+            result = subprocess.run([sys.executable, str(INSTALLER), phase, 'asr', str(self.root)],
+                                    env=env, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertTrue((self.root / 'model' / 'configuration.json').exists())
+
+    def test_installer_tts_load_does_not_need_or_invent_voice_consent(self):
+        cli = self.root / 'CosyVoice' / 'cosyvoice' / 'cli'
+        cli.mkdir(parents=True)
+        for p in [cli.parent / '__init__.py', cli / '__init__.py']:
+            p.write_text('')
+        (cli / 'cosyvoice.py').write_text('''
+class AutoModel:
+ def __init__(self, **kw):
+  assert kw['load_trt'] is False and kw['load_vllm'] is False and kw['fp16'] is False
+''')
+        result = subprocess.run([sys.executable, str(INSTALLER), 'verify', 'tts', str(self.root)],
+                                env={**os.environ, 'PYTHONPATH': str(self.root)},
+                                capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
 
 
 if __name__ == '__main__':

@@ -1,5 +1,6 @@
-// Opt-in local engines. No installer, download, shell, credentials or network
-// listener. Each ASR lane owns a separate process/cache; only PCM/text crosses
+// Opt-in local engines. Inference does not install/download or open a shell,
+// credentials or network listener. Explicit installation is a separate module.
+// Each ASR lane owns a separate process/cache; only PCM/text crosses
 // the pipe. Speaker admission and task authority stay in the existing Harness.
 const path = require("node:path");
 const fs = require("node:fs");

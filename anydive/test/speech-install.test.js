@@ -1,0 +1,329 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const os = require("node:os");
+const path = require("node:path");
+const crypto = require("node:crypto");
+const { EventEmitter } = require("node:events");
+const { PassThrough } = require("node:stream");
+const {
+  SpeechInstaller,
+  download,
+  command,
+  allowedURL,
+  safeDetail,
+  VERSION,
+} = require("../app/speech-install");
+async function directory(t) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "speech install "));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+async function fixture(t, options = {}) {
+  const root = await directory(t),
+    calls = [],
+    states = [],
+    downloads = [];
+  const installer = new SpeechInstaller(root, {
+    platform: "darwin",
+    arch: "arm64",
+    space: async () => ({ bavail: 20 * 1024 ** 3, bsize: 1 }),
+    onState: (s) => states.push({ ...s }),
+    download: async (...args) => {
+      downloads.push(args);
+      await fs.writeFile(args[1], "fixture");
+    },
+    run: async (exe, args, settings) => {
+      settings.signal.throwIfAborted();
+      calls.push({ exe, args, settings });
+      if (exe === "/usr/bin/tar") {
+        const target = args.at(-1);
+        if (target.includes("uv-arm64"))
+          await fs.writeFile(path.join(target, "uv"), "fixture");
+        if (target.endsWith("CosyVoice")) {
+          await fs.mkdir(path.join(target, "cosyvoice"), { recursive: true });
+          await fs.writeFile(
+            path.join(target, "requirements.txt"),
+            "--extra-index-url https://unsafe-index.example/\nnumpy==1.26.4\n",
+          );
+        }
+      } else if (args[0] === "venv") {
+        await fs.mkdir(path.join(args.at(-1), "bin"), { recursive: true });
+        await fs.writeFile(path.join(args.at(-1), "bin", "python"), "fixture");
+      } else if (args[1] === "download") {
+        await fs.mkdir(path.join(settings.cwd, "model"), { recursive: true });
+        await fs.writeFile(
+          path.join(
+            settings.cwd,
+            "model",
+            args[2] === "asr" ? "configuration.json" : "cosyvoice3.yaml",
+          ),
+          "fixture",
+        );
+      }
+      if (options.afterRun) await options.afterRun(exe, args, settings);
+    },
+    ...options.overrides,
+  });
+  return { root, installer, calls, states, downloads };
+}
+test("explicit ASR installation owns its runtime and paths, verifies before ready, and reuses a completed install", async (t) => {
+  const f = await fixture(t);
+  assert.equal(f.calls.length, 0, "constructing/status does not install");
+  const settings = await f.installer.start("asr");
+  assert(settings.asrPython.startsWith(f.root));
+  assert(settings.asrModel.startsWith(f.root));
+  assert.equal(
+    settings.asr,
+    undefined,
+    "installer does not change runtime config",
+  );
+  assert.equal(f.installer.state.state, "ready");
+  assert.equal(f.calls.at(-1).args[1], "verify");
+  assert(f.calls.some((c) => c.args.includes("--managed-python")));
+  assert(
+    f.calls.every((c) =>
+      c.settings.env.UV_PYTHON_INSTALL_DIR.startsWith(f.root),
+    ),
+  );
+  assert(
+    f.calls.every((c) => c.settings.env.UV_PYTHON_BIN_DIR.startsWith(f.root)),
+  );
+  const oldCalls = f.calls.length,
+    oldDownloads = f.downloads.length;
+  assert.deepEqual(await f.installer.start("asr"), settings);
+  assert.equal(f.calls.length, oldCalls);
+  assert.equal(f.downloads.length, oldDownloads);
+});
+test("CosyVoice uses pinned sources and CPU requirements without CUDA indexes or automatic voice consent", async (t) => {
+  const f = await fixture(t);
+  const result = await f.installer.start("tts");
+  assert.equal(f.downloads.length, 3);
+  for (const [source] of f.downloads)
+    assert.match(source.sha256, /^[a-f0-9]{64}$/);
+  assert.equal(result.tts, undefined);
+  assert.equal(result.voiceConsent, undefined);
+  assert.equal(result.promptWav, undefined);
+  const install = f.calls.find((c) => c.args[0] === "pip");
+  const requirements = await fs.readFile(install.args.at(-1), "utf8");
+  assert.doesNotMatch(requirements, /extra-index|unsafe-index/);
+  assert.match(requirements, /numpy==1.26.4/);
+  assert(install.args.includes("https://pypi.org/simple"));
+});
+test("failure cannot bless an incomplete environment; retry keeps partial files without deleting user data", async (t) => {
+  let fail = true;
+  const f = await fixture(t, {
+    afterRun: async (_, args) => {
+      if (args[1] === "verify" && fail) throw Error("load failed");
+    },
+  });
+  await fs.writeFile(path.join(f.root, "user-owned-note"), "keep");
+  await assert.rejects(f.installer.start("asr"), /load failed/);
+  const receipt = path.join(f.root, `asr-${VERSION}-arm64`, "ready.json");
+  await assert.rejects(fs.access(receipt));
+  assert.equal(f.installer.state.state, "failed");
+  fail = false;
+  await f.installer.start("asr");
+  await fs.access(receipt);
+  assert.equal(
+    await fs.readFile(path.join(f.root, "user-owned-note"), "utf8"),
+    "keep",
+  );
+});
+test("insufficient disk and unsupported platforms fail before downloads", async (t) => {
+  for (const overrides of [
+    { space: async () => ({ bavail: 1, bsize: 1 }) },
+    { platform: "linux" },
+  ]) {
+    const f = await fixture(t, { overrides });
+    await assert.rejects(f.installer.start("asr"));
+    assert.equal(f.downloads.length, 0);
+  }
+  const f = await fixture(t, { overrides: { arch: "x64" } });
+  await assert.rejects(f.installer.start("tts"), /Apple 芯片/);
+  assert.equal(f.downloads.length, 0);
+  await assert.rejects(f.installer.start("../../oops"));
+});
+test("one in-flight install and cancellation are fenced; a late successful verifier cannot write ready", async (t) => {
+  const f = await fixture(t);
+  const original = f.installer.download;
+  let entered;
+  const started = new Promise((r) => (entered = r));
+  f.installer.download = async (_, __, { signal }) => {
+    entered();
+    await new Promise((_, reject) =>
+      signal.addEventListener("abort", () => reject(signal.reason), {
+        once: true,
+      }),
+    );
+  };
+  const pending = f.installer.start("asr");
+  await started;
+  await assert.rejects(f.installer.start("tts"), /已有/);
+  f.installer.cancel();
+  assert.equal(await pending, null);
+  assert.equal(f.installer.state.state, "cancelled");
+  f.installer.download = original;
+  const run = f.installer.run;
+  f.installer.run = async (...args) => {
+    await run(...args);
+    if (args[1][1] === "verify") f.installer.cancel();
+  };
+  assert.equal(await f.installer.start("asr"), null);
+  await assert.rejects(
+    fs.access(path.join(f.root, `asr-${VERSION}-arm64`, "ready.json")),
+  );
+});
+test("downloads check fixed SHA256, enforce HTTPS destinations, cache only complete archives, and delete partial failures", async (t) => {
+  const root = await directory(t),
+    file = path.join(root, "archive");
+  const contents = Buffer.from("official fixture");
+  const source = {
+    url: "https://github.com/a/b/archive.tar.gz",
+    sha256: crypto.createHash("sha256").update(contents).digest("hex"),
+  };
+  let count = 0;
+  const options = {
+    signal: new AbortController().signal,
+    fetch: async () => {
+      count++;
+      return new Response(contents);
+    },
+  };
+  await download(source, file, options);
+  assert.deepEqual(await fs.readFile(file), contents);
+  await download(source, file, options);
+  assert.equal(count, 1);
+  await assert.rejects(
+    download({ ...source, sha256: "0".repeat(64) }, file, options),
+    /校验/,
+  );
+  await assert.rejects(fs.access(file + ".part"));
+  assert.equal(allowedURL("http://github.com/x"), false);
+  assert.equal(allowedURL("https://github.com.evil.test/x"), false);
+  assert.equal(allowedURL("https://user:pass@github.com/x"), false);
+  await fs.rm(file);
+  await assert.rejects(
+    download(source, file, {
+      ...options,
+      fetch: async () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: "https://unknown.example/payload" },
+        }),
+    }),
+    /来源检查/,
+  );
+});
+test("installer process has no shell and cancellation terminates its process group", async () => {
+  const child = new EventEmitter(),
+    launches = [],
+    signals = [];
+  child.pid = 4321;
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  const c = new AbortController();
+  const pending = command("/local path/uv", ["venv", "/local path/env"], {
+    signal: c.signal,
+    spawn: (...args) => {
+      launches.push(args);
+      return child;
+    },
+    kill: (pid, signal) => {
+      signals.push([pid, signal]);
+      queueMicrotask(() => child.emit("close", null));
+    },
+  });
+  c.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.equal(launches[0][2].shell, false);
+  assert.equal(launches[0][2].detached, true);
+  assert.deepEqual(signals[0], [4321, "SIGTERM"]);
+});
+test("installer status omits credential URLs and private filesystem paths", () => {
+  const value = safeDetail(
+    "password=secret\nhttps://someone:secret@host/\n/Users/private/Library/Application Support/model",
+  );
+  assert.doesNotMatch(value, /secret|someone|\/Users\/private/);
+});
+
+test("installation IPC requires the trusted settings frame and native consent; status/decline never construct an installer", async () => {
+  const vm = require("node:vm");
+  const source = await fs.readFile(require.resolve("../app/main"), "utf8");
+  const handlers = {},
+    starts = [],
+    prompts = [],
+    created = [];
+  let response = 0;
+  const ctx = {
+    mac: true,
+    busy: false,
+    callMode: false,
+    voice: false,
+    narrator: { speaking: false },
+    experimentalProbe: null,
+    bar: {},
+    path,
+    process: { arch: "arm64" },
+    app: { getPath: () => "/private-app" },
+    ui: () => {},
+    checkBarSender: (event) => {
+      if (!event.trusted) throw Error("Untrusted");
+    },
+    ipcMain: { handle: (name, fn) => (handlers[name] = fn) },
+    dialog: {
+      showMessageBox: async (_, prompt) => {
+        prompts.push(prompt);
+        return { response };
+      },
+    },
+    require: () => ({
+      SpeechInstaller: class {
+        constructor(...args) {
+          created.push(args);
+          this.state = { state: "idle" };
+        }
+        start(mode) {
+          starts.push(mode);
+          return { asrModel: "/managed/model" };
+        }
+        cancel() {}
+      },
+    }),
+  };
+  vm.createContext(ctx);
+  vm.runInContext(
+    source.slice(
+      source.indexOf("let speechInstaller ="),
+      source.indexOf("let experimentalProbe ="),
+    ),
+    ctx,
+  );
+  const handler = handlers.experimentalSpeechInstall;
+  assert.equal(
+    (await handler({ trusted: true }, { action: "status" })).state,
+    "idle",
+  );
+  assert.equal(created.length, 0);
+  await assert.rejects(
+    handler({}, { action: "install", mode: "asr" }),
+    /Untrusted/,
+  );
+  assert.equal(prompts.length, 0);
+  assert.equal(
+    await handler({ trusted: true }, { action: "install", mode: "asr" }),
+    null,
+  );
+  assert.equal(created.length, 0);
+  response = 1;
+  await handler({ trusted: true }, { action: "install", mode: "asr" });
+  assert.deepEqual(starts, ["asr"]);
+  assert.equal(prompts[0].defaultId, 0);
+  assert.match(prompts[0].detail, /GitHub、PyPI、ModelScope/);
+  ctx.callMode = true;
+  await assert.rejects(
+    handler({ trusted: true }, { action: "install", mode: "tts" }),
+    /先停止/,
+  );
+  assert.deepEqual(starts, ["asr"]);
+});

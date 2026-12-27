@@ -1602,6 +1602,10 @@ async function media(kind, arg) {
   return kind === "crop" ? c.toDataURL() : c.toDataURL("image/jpeg", 0.78);
 }
 anydive.on("ui", async (name, data) => {
+  if (name === "speechInstallProgress") {
+    renderSpeechInstall(data);
+    return;
+  }
   switch (name) {
     case "effectRecovery":
       $("effectRecoveryList").replaceChildren();

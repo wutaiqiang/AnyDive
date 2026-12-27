@@ -2724,6 +2724,7 @@ function prewarmVoice() {
 }
 function disposeVoiceWarmup() {
   voiceDisposed = true;
+  speechInstaller?.cancel(true);
   experimentalProbe?.controller.abort();
   experimentalProbe?.engine.close();
   experimentalProbe = null;
@@ -5573,6 +5574,64 @@ ipcMain.handle("experimentalSpeechGuide", (event) => {
   if (!mac) throw Error("Unavailable");
   return openGuide("experimental-speech_zh.md");
 });
+let speechInstaller = null,
+  speechInstallConfirm = false;
+function speechInstallation() {
+  return (speechInstaller ||= new (require("./speech-install").SpeechInstaller)(
+    path.join(app.getPath("userData"), "speech-experiments"),
+    { onState: (value) => ui("speechInstallProgress", value) },
+  ));
+}
+ipcMain.handle("experimentalSpeechInstall", async (event, value = {}) => {
+  checkBarSender(event);
+  if (!mac) throw Error("Unavailable");
+  if (value.action === "status")
+    return speechInstaller?.state || { state: "idle" };
+  if (value.action === "cancel") {
+    speechInstaller?.cancel();
+    return;
+  }
+  if (value.action !== "install" || !["asr", "tts"].includes(value.mode))
+    throw Error("无效的安装请求。");
+  if (speechInstallConfirm || speechInstaller?.controller)
+    throw Error("已有语音安装任务，请等待或取消。");
+  if (value.mode === "tts" && process.arch !== "arm64")
+    throw Error(
+      "CosyVoice 一键安装目前仅支持 Apple 芯片；Intel Mac 请保留系统朗读。",
+    );
+  const idle = () => {
+    if (busy || callMode || voice || narrator.speaking || experimentalProbe)
+      throw Error("请先停止实时语音、通话和当前任务，再安装本地模型。");
+  };
+  idle();
+  speechInstallConfirm = true;
+  try {
+    const answer = await dialog.showMessageBox(bar, {
+      type: "question",
+      buttons: ["取消", "下载并安装"],
+      defaultId: 0,
+      cancelId: 0,
+      message:
+        value.mode === "asr" ? "一键安装 FunASR？" : "一键安装 CosyVoice？",
+      detail: `将从 GitHub、PyPI、ModelScope 下载独立 Python、依赖与模型。首次需要下载较多文件，建议至少留出 ${value.mode === "asr" ? 8 : 16} GiB 空间。\n不改系统 Python、不需要管理员权限、不录音或上传音频。不会自动打开麦克风或替换原生语音。\n若依赖需要本机编译工具或网络不可用，会明确报错；可以取消、重试或继续使用原生语音。`,
+    });
+    if (answer.response !== 1) return null;
+    idle();
+    return await speechInstallation().start(value.mode);
+  } finally {
+    speechInstallConfirm = false;
+  }
+});
+ipcMain.handle("experimentalSpeechReference", async (event) => {
+  checkBarSender(event);
+  if (!mac) throw Error("Unavailable");
+  const result = await dialog.showOpenDialog(bar, {
+    title: "选择自己录制或已获授权的参考音色",
+    properties: ["openFile"],
+    filters: [{ name: "WAV 音频", extensions: ["wav"] }],
+  });
+  return result.canceled ? "" : result.filePaths[0] || "";
+});
 let experimentalProbe = null;
 ipcMain.handle("experimentalSpeechProbe", async (event, value = {}) => {
   checkBarSender(event);
@@ -5584,6 +5643,7 @@ ipcMain.handle("experimentalSpeechProbe", async (event, value = {}) => {
     return;
   }
   if (!["asr", "tts"].includes(value.mode)) throw Error("Invalid speech mode.");
+  if (speechInstaller?.controller) throw Error("请先等待本地模型安装完成。");
   if (
     experimentalProbe ||
     busy ||
