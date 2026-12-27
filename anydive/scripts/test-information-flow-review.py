@@ -130,7 +130,7 @@ class ReviewTests(unittest.TestCase):
                 self.assertEqual(get("/r/wrong/data.json")[0], 404)
                 self.assertEqual(get("/r/" + srv.review_token + "/")[0], 404)
                 self.assertEqual(get(short_url + "%2e%2e/data.json")[0], 404)
-                for name in ["", "review.js", "review-streams.js", "review.css", "data.json"]:
+                for name in ["", "review.js", "review-streams.js", "review-video.js", "review.css", "data.json"]:
                     status, headers, body = get(url + name)
                     self.assertEqual(status, 200)
                     self.assertEqual(headers["Cache-Control"], "no-store")

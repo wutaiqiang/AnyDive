@@ -36,6 +36,26 @@
     cursor = 0,
     playing = false,
     replayTimer = null;
+  let exporting = null,
+    exportUrl = null;
+  function exportControls(locked) {
+    document
+      .querySelectorAll(
+        "#cases button, #case .toolbar button, #case .toolbar input, #case .toolbar select",
+      )
+      .forEach((node) => {
+        if (node.id === "export-cancel") return;
+        if (locked) {
+          node.dataset.exportDisabled = String(node.disabled);
+          node.disabled = true;
+        } else {
+          node.disabled = node.dataset.exportDisabled === "true";
+          delete node.dataset.exportDisabled;
+        }
+      });
+    $("export-cancel").hidden = !locked;
+    $("export-progress").hidden = !locked;
+  }
   function stopReplay() {
     playing = false;
     clearTimeout(replayTimer);
@@ -567,6 +587,57 @@
     cursor = peak.position;
     followCursor();
   };
+  $("event-export").onclick = async () => {
+    if (exporting || !active) return;
+    stopReplay();
+    exporting = new AbortController();
+    exportControls(true);
+    if (exportUrl) URL.revokeObjectURL(exportUrl);
+    exportUrl = null;
+    $("export-save").hidden = true;
+    $("export-save").removeAttribute("href");
+    $("export-progress").value = 0;
+    $("export-preview").replaceChildren();
+    $("export-preview").hidden = false;
+    const canvas = el("canvas", undefined, $("export-preview"));
+    canvas.setAttribute("aria-label", "正在导出的视频画面");
+    $("export-status").textContent = "正在本地生成视频，请保持此页前台…";
+    try {
+      const result = await AnyDiveReviewVideo.record(active, {
+        canvas,
+        speed: Number($("event-speed").value),
+        signal: exporting.signal,
+        onProgress: ({ elapsed, duration }) => {
+          $("export-progress").value = elapsed / duration;
+          $("export-status").textContent =
+            `正在导出 ${Math.floor((100 * elapsed) / duration)}% · 约 ${Math.ceil((duration - elapsed) / 1000)} 秒剩余，请保持此页前台。`;
+        },
+      });
+      exportUrl = URL.createObjectURL(result.blob);
+      const save = $("export-save");
+      save.href = exportUrl;
+      save.download = result.filename;
+      save.hidden = false;
+      save.click();
+      $("export-status").textContent =
+        `已生成 ${result.extension.toUpperCase()} · ${(result.duration / 1000).toFixed(1)} 秒 · ${(result.blob.size / 1024 / 1024).toFixed(1)} MB。已发起下载；若未弹出，请点“保存刚生成的视频”。`;
+    } catch (error) {
+      $("export-status").textContent = error?.message || "视频导出失败。";
+      $("export-preview").replaceChildren();
+      $("export-preview").hidden = true;
+    } finally {
+      exporting = null;
+      exportControls(false);
+    }
+  };
+  $("export-cancel").onclick = () =>
+    exporting?.abort(
+      new DOMException("已取消视频导出，未生成文件。", "AbortError"),
+    );
+  window.addEventListener("pagehide", () => {
+    exporting?.abort(new DOMException("页面已关闭。", "AbortError"));
+    if (exportUrl) URL.revokeObjectURL(exportUrl);
+  });
   $("event-play").onclick = () => {
     if (playing) return stopReplay();
     if (!streamRows.length) return;

@@ -8,6 +8,7 @@
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="./review.css" />
     <script defer src="./review-streams.js"></script>
+    <script defer src="./review-video.js"></script>
     <script defer src="./review.js"></script>
   </head>
   <body>
@@ -37,6 +38,8 @@
         <div class="toolbar">
           <button id="event-play" type="button">播放真实信息流</button>
           <button id="event-concurrent" type="button">跳到并发片段</button>
+          <button id="event-export" type="button">导出本案例视频</button>
+          <button id="export-cancel" type="button" hidden>取消导出</button>
           <label
             >速度
             <select id="event-speed">
@@ -54,6 +57,15 @@
           /></label>
         </div>
         <p id="event-position" role="status"></p>
+        <p class="notice">
+          视频在本浏览器生成，不上传；导出完整案例，使用所选倍速，需保持页面前台。
+          1920×1080 静音动画（不是原始录屏）；优先 MP4，不支持时使用 WebM。
+          包含私有日志摘要，请勿公开转发。
+        </p>
+        <progress id="export-progress" max="1" value="0" hidden></progress>
+        <p id="export-status" role="status"></p>
+        <a id="export-save" hidden>保存刚生成的视频</a>
+        <div id="export-preview" hidden></div>
         <p id="replay-note" class="notice">
           动画按留存事件时间推进；长空档压缩为最多 2
           秒。蓝色请求标识持续到各自结束，多路可同时亮起；虚线标识表示结束未知，不算并发证据。

@@ -5,7 +5,8 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
-const { spawn } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
+const video = require("../docs/information-flow/review-video");
 const {
   rows,
   snapshot,
@@ -79,10 +80,13 @@ const fail = (error) => {
 child.stderr.on("data", () => {});
 child.once("error", fail);
 child.once("exit", (code) => fail(Error(`Chromium exited: ${code}`)));
-const deadline = setTimeout(() => {
-  fail(Error("Private review verification timed out"));
-  child.kill("SIGKILL");
-}, 65000);
+const deadline = setTimeout(
+  () => {
+    fail(Error("Private review verification timed out"));
+    child.kill("SIGKILL");
+  },
+  process.env.ANYDIVE_REVIEW_EXPORT ? 150000 : 65000,
+);
 
 async function verify() {
   const { targetId } = await send("Target.createTarget", {
@@ -321,9 +325,110 @@ async function verify() {
     ),
     0,
   );
+  if (process.env.ANYDIVE_REVIEW_EXPORT === "1") {
+    const candidates = expected.cases
+      .map((item, index) => {
+        const timeline = rows(item);
+        const peak = concurrencyPeak(timeline);
+        return {
+          index,
+          peak,
+          duration: timeline.length
+            ? video.plan(timeline, 8).duration
+            : Infinity,
+        };
+      })
+      .filter((item) => item.peak?.requests.length > 1)
+      .sort((a, b) => a.duration - b.duration);
+    assert.ok(
+      candidates.length,
+      "video smoke test needs a real concurrent case",
+    );
+    const chosen = candidates[0];
+    await send("Browser.setDownloadBehavior", {
+      behavior: "allow",
+      downloadPath: directory,
+    });
+    await cdp("Page.bringToFront");
+    await run(
+      `document.querySelectorAll('#cases button')[${chosen.index}].click(); document.getElementById('event-speed').value='8';
+      window.reviewVideoTracks=[];
+      const originalCapture=HTMLCanvasElement.prototype.captureStream;
+      HTMLCanvasElement.prototype.captureStream=function(...args){const stream=originalCapture.apply(this,args);window.reviewVideoTracks.push(...stream.getTracks());return stream;};`,
+    );
+    const waitFor = async (condition) => {
+      for (let i = 0; i < 900; i++) {
+        if (await run(condition)) return;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      throw Error("Video browser check timed out");
+    };
+    await run("document.getElementById('event-export').click()");
+    assert.equal(
+      await run("document.getElementById('event-export').disabled"),
+      true,
+    );
+    await run("document.getElementById('export-cancel').click()");
+    await waitFor("!document.getElementById('event-export').disabled");
+    assert.equal(
+      await run(
+        "document.getElementById('export-save').hidden && window.reviewVideoTracks.length > 0 && window.reviewVideoTracks.every(t=>t.readyState==='ended')",
+      ),
+      true,
+      "cancel must release capture tracks without making a download",
+    );
+    await run("document.getElementById('event-export').click()");
+    await waitFor("!document.getElementById('event-export').disabled");
+    assert.equal(
+      await run("document.getElementById('export-save').hidden"),
+      false,
+      "a successful recording exposes a local save link",
+    );
+    assert.equal(
+      await run("window.reviewVideoTracks.every(t=>t.readyState==='ended')"),
+      true,
+      "successful export releases every track",
+    );
+    const filename = await run(
+      "document.getElementById('export-save').download",
+    );
+    assert.ok(/^[\w.-]+\.(mp4|webm)$/.test(filename));
+    const output = path.join(directory, filename);
+    for (let i = 0; i < 100 && !fs.existsSync(output); i++)
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.ok(fs.statSync(output).size > 1000, "actual video file downloaded");
+    const probe = spawnSync(
+      process.env.ANYDIVE_FFPROBE || "ffprobe",
+      [
+        "-v",
+        "error",
+        "-show_entries",
+        "stream=codec_type,codec_name,width,height:format=duration",
+        "-of",
+        "json",
+        output,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(probe.status, 0, "ffprobe can read the actual container");
+    const media = JSON.parse(probe.stdout);
+    assert.equal(
+      media.streams.length,
+      1,
+      "canvas video has no fabricated audio track",
+    );
+    assert.equal(media.streams[0].codec_type, "video");
+    assert.equal(media.streams[0].width, 1920);
+    assert.equal(media.streams[0].height, 1080);
+    console.log(`PASS video: ${JSON.stringify(media)}`);
+  }
   assert.equal(errors.length, 0, "no browser/network errors");
   for (const request of requests) {
     if (request.startsWith("data:")) continue;
+    if (request.startsWith("blob:")) {
+      assert.equal(new URL(request).origin, new URL(url).origin);
+      continue;
+    }
     const actual = new URL(request),
       allowed = new URL(url);
     assert.equal(actual.origin, allowed.origin, "no external network");
@@ -336,6 +441,7 @@ async function verify() {
         "",
         "review.js",
         "review-streams.js",
+        "review-video.js",
         "review.css",
         "data.json",
       ].includes(actual.pathname.split("/").pop()),

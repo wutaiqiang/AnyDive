@@ -275,6 +275,22 @@ figcaption {
 #event-cursor {
   width: min(440px, 50vw);
 }
+#export-preview canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 10px;
+  margin: 12px 0;
+}
+#export-progress {
+  width: min(440px, 100%);
+}
+#export-save {
+  color: #65dfef;
+}
+[hidden] {
+  display: none !important;
+}
 #replay-board {
   display: grid;
   gap: 6px;
