@@ -1208,7 +1208,11 @@
               <div id="voiceprintRow" class="profileVoiceprint" hidden>
                 <p id="voiceprintStatus" role="status"></p>
                 <div class="permissionActions">
-                  <button type="button" id="voiceprintEnroll"></button>
+                  <button
+                    type="button"
+                    id="voiceprintEnroll"
+                    aria-describedby="voiceEnvironmentHint"
+                  ></button>
                   <button type="button" id="voiceprintReset" hidden>
                     Remove voiceprint
                   </button>
@@ -1216,7 +1220,10 @@
               </div>
               <p class="hint">Only the owner can control the computer.</p>
               <label for="voiceAdmission">Owner voice admission</label>
-              <select id="voiceAdmission" aria-describedby="voiceAdmissionHint">
+              <select
+                id="voiceAdmission"
+                aria-describedby="voiceAdmissionHint voiceEnvironmentHint"
+              >
                 <option value="standard">Standard (recommended)</option>
                 <option value="relaxed">More tolerant (experimental)</option>
               </select>
@@ -1226,6 +1233,15 @@
                 or disable echo checks. Use headphones or re-record your
                 voiceprint if playback interferes. Guests still cannot control
                 the computer.
+              </p>
+              <p id="voiceEnvironmentHint" class="hint">
+                Use headphones when videos play through speakers or the room is
+                noisy, to reduce playback leaking into the microphone. If
+                switching to a headset microphone makes owner recognition worse,
+                re-record the owner voiceprint using your usual microphone.
+                Changing only the output device does not require re-enrollment.
+                Headphones reduce interference; they do not guarantee complete
+                separation.
               </p>
             </fieldset>
             <fieldset id="guestProfileGroup" class="speakerGroup">

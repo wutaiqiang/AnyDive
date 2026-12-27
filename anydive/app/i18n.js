@@ -574,6 +574,8 @@ const simplifiedChinese = {
   "Add guest": "添加来宾",
   "Only the owner can control the computer.": "只有主人可以控制电脑。",
   "Owner voice admission": "主人声纹准入",
+  "Use headphones when videos play through speakers or the room is noisy, to reduce playback leaking into the microphone. If switching to a headset microphone makes owner recognition worse, re-record the owner voiceprint using your usual microphone. Changing only the output device does not require re-enrollment. Headphones reduce interference; they do not guarantee complete separation.":
+    "外放视频或环境嘈杂时，建议戴耳机，减少系统声音混入麦克风。换用耳机麦克风后若主人识别变差，请用常用麦克风重新录入主人声纹；只换输出设备不要求重录。耳机可减少干扰，但不保证声音完全分离。",
   "Standard (recommended)": "标准（推荐）",
   "More tolerant (experimental)": "更宽容（实验性）",
   "More tolerant slightly relaxes owner matching for longer speech. It may admit another voice by mistake; it does not improve ASR or disable echo checks. Use headphones or re-record your voiceprint if playback interferes. Guests still cannot control the computer.":
@@ -812,6 +814,10 @@ const simplifiedChinese = {
   "Task token budget reached.": "已达到本次任务的 Token 预算。",
   "Heard speech, but the owner voice was not verified. Say a longer phrase or check the voiceprint in Settings.":
     "已听到语音，但未确认主人声纹。请多说几个字，或在设置中检查声纹。",
+  "Heard speech, but the owner voice was not verified. Try a longer phrase. In noise or speaker playback, use headphones; if the microphone changed, re-record the owner voiceprint in Settings.":
+    "已听到语音，但未确认主人声纹。请多说几个字；嘈杂或外放时建议戴耳机。若更换了麦克风，请在设置中重新录入主人声纹。",
+  "No answer received · Waiting ended; no choice was made. You can give a new instruction.":
+    "未收到回答，已结束等待，没有替你做选择。可以直接说新指令。",
   "Could not restore speaker volume. Check the system volume control.":
     "未能恢复外放音量，请检查系统音量控制。",
   "Task still paused. No actions taken.": "任务仍暂停，未执行操作。",

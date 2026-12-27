@@ -330,6 +330,9 @@ function desktop(
       sender() { return { sender: bar.webContents, senderFrame: bar.webContents.mainFrame }; },
       question(value) { return questions.ask(value); },
       cancelQuestion() { questions.cancel(); },
+      expireQuestion() { return questions.expire(); },
+      questionGoal(objective) { const intent=harness.intent(objective, {scope:"desktop"}); return harness.beginGoal(objective, {intent, scope:"desktop"}); },
+      currentGoal() { return harness.goalCurrent("desktop"); },
       pendingQuestion() { return questions.pending; },
       inkState() { return screenInk?.strokes || []; },
       inkAdmission(scope = "desktop") { return screenInkToken(harness.intent("draw", {scope})); },
@@ -3349,4 +3352,95 @@ test("system preview resolves duplicate voice names by native ID and passes that
   assert.match(spoken[0].text, /你好/);
   await f.handlers.get("previewVoice")(sender, { voice: voices[0].name });
   assert.equal(spoken[1].options.voice, voices[0].identifier);
+});
+
+test("owner pause takes priority even if a new question appeared after speech onset", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  f.harness.setOwner({ known: true, owner: true, score: 0.9 });
+  f.harness.setReplies(true);
+  f.harness.setSpeaking(true);
+  const cb = f.harness.callbacks(),
+    recognizer = f.harness.dictation();
+  const records = [];
+  f.harness.recordDiagnostics(records);
+  cb.begin({ first: true });
+  const waiting = f.harness.question({
+    question: "选择哪一个？",
+    options: ["A", "B"],
+  });
+  const rejected = assert.rejects(waiting, { name: "AbortError" });
+  cb.caption("暂停");
+  await cb.final("暂停", {});
+  await rejected;
+  assert.equal(f.harness.pendingQuestion(), null);
+  assert.equal(f.harness.speaking(), false);
+  assert.equal(f.harness.dictation(), recognizer);
+  assert.equal(f.harness.state().voice, true);
+  assert.equal(f.harness.state().speakReplies, true);
+  assert(f.calls.includes("interrupt"));
+  assert(!records.some((v) => v.reason === "question-changed"));
+  cb.begin({ first: true });
+  await cb.final("现在继续检查画面", {});
+  assert(
+    records.some(
+      (v) => v.event === "voice-final" && v.text === "现在继续检查画面",
+    ),
+  );
+});
+
+test("a guest or unmatched voice cannot use pause to bypass a newly created question", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  f.harness.setOwner({
+    known: true,
+    owner: false,
+    score: 0.1,
+    reason: "mismatch",
+  });
+  f.harness.setSpeaking(true);
+  const cb = f.harness.callbacks();
+  cb.begin({ first: true });
+  const waiting = f.harness
+    .question({ question: "选择哪一个？", options: ["A", "B"] })
+    .catch(() => {});
+  cb.caption("暂停");
+  await cb.final("暂停", {});
+  assert(f.harness.pendingQuestion());
+  assert(f.harness.speaking());
+  assert(!f.calls.includes("interrupt"));
+  f.harness.cancelQuestion();
+  await waiting;
+});
+
+test("question timeout frees the foreground wait, pauses its goal and keeps the same microphone and camera", async (t) => {
+  const f = desktop(t);
+  await f.voice();
+  f.harness.configureCallContext({ assist: false, camera: true });
+  f.harness.setReplies(true);
+  f.harness.setBusy(true);
+  const goal = f.harness.questionGoal("尚未确认接收人的任务");
+  const recognizer = f.harness.dictation(),
+    call = f.harness.callSnapshot();
+  const wait = f.harness.question({
+    question: "发给哪一位？",
+    options: ["A", "B"],
+  });
+  const rejected = assert.rejects(wait, { questionExpired: true });
+  assert(f.harness.expireQuestion());
+  await rejected;
+  assert.equal(f.harness.pendingQuestion(), null);
+  assert.equal(f.harness.dictation(), recognizer);
+  assert.equal(f.harness.state().voice, true);
+  assert.equal(f.harness.state().busy, false);
+  assert.equal(f.harness.state().speakReplies, true);
+  assert.deepEqual(f.harness.callSnapshot(), call);
+  assert.equal(f.harness.currentGoal().id, goal.id);
+  assert.equal(f.harness.currentGoal().status, "paused");
+  assert(
+    f.harness
+      .currentGoal()
+      .notes.some((v) => v.includes("no approval or choice")),
+  );
+  assert(!f.calls.some((v) => Array.isArray(v) && v[0] === "send"));
 });

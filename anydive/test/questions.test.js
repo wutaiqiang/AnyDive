@@ -198,3 +198,62 @@ test("DeepSeek can ask a single non-desktop question without running an action s
   assert.equal(r.output[0].input, undefined);
   await assert.rejects(send(false), /Invalid response/);
 });
+
+test("unanswered questions expire without inventing an answer and retire only their own speech", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const events = [];
+  const q = new Questions(
+    (prompt, state, retired) => events.push({ prompt, state, retired }),
+    { timeoutMs: 45000 },
+  );
+  const first = q.ask(question);
+  const rejected = assert.rejects(first, {
+    name: "AbortError",
+    questionExpired: true,
+  });
+  t.mock.timers.tick(44999);
+  assert(q.pending);
+  t.mock.timers.tick(1);
+  await rejected;
+  assert.equal(q.pending, null);
+  assert(first.speechSignal.aborted);
+  assert.equal(first.speechSignal.reason, "timeout");
+  assert.equal(q.answer("下载"), false);
+  assert.equal(events.at(-1).state, "timeout");
+  assert.equal(events.at(-1).retired.question, question.question);
+  assert(!events.some((event) => event.state === "answered"));
+  const next = q.ask({ question: "新的问题？", options: [] });
+  q.answer("明确的新回答");
+  assert.equal(await next, "明确的新回答");
+});
+
+test("admitted activity extends idle waiting but not the absolute lifetime; old callbacks cannot expire a new question", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let now = 0;
+  const q = new Questions(() => {}, {
+    timeoutMs: 20,
+    maxWaitMs: 45,
+    clock: { now: () => now },
+  });
+  const wait = q.ask(question);
+  const rejected = assert.rejects(wait, { questionExpired: true });
+  const old = q.pending;
+  now = 15;
+  t.mock.timers.tick(15);
+  assert(q.touch(old));
+  now = 30;
+  t.mock.timers.tick(15);
+  assert(q.touch(old));
+  now = 44;
+  t.mock.timers.tick(14);
+  assert(q.pending);
+  now = 45;
+  t.mock.timers.tick(1);
+  await rejected;
+  const next = q.ask({ question: "新问题？", options: [] });
+  assert.equal(q.expire(old), false);
+  assert.equal(q.touch(old), false);
+  assert.equal(q.pending.question, "新问题？");
+  q.answer("回答");
+  assert.equal(await next, "回答");
+});

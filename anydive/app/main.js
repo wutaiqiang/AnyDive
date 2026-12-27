@@ -2630,18 +2630,41 @@ function disposeVoiceWarmup() {
   if (vad) void vad.close();
 }
 let questionId = 0;
-const questions = new (require("./questions").Questions)((prompt) => {
-  ui("question", prompt ? { ...prompt, id: ++questionId } : null);
-  if (prompt) {
-    visibility?.restore();
-    status("");
-    taskStatus?.conversation("Waiting for reply");
-  }
-  if (callMode) {
-    resetGesture();
-    ui("gesture", gestureView());
-  }
-});
+const questions = new (require("./questions").Questions)(
+  (prompt, state, retired) => {
+    ui("question", prompt ? { ...prompt, id: ++questionId } : null);
+    if (prompt) {
+      visibility?.restore();
+      status("");
+      taskStatus?.conversation("Waiting for reply");
+    } else if (state === "timeout") {
+      // Silence is not consent. Retire only the waiting foreground turn, retain
+      // completed progress and leave microphone/camera subscriptions running.
+      duck.restore();
+      cancelBargeIn();
+      live?.interrupt();
+      const scope = live?.pilot?.activeScope || "desktop";
+      const goal = harness.goalCurrent(scope);
+      if (goal && ["active", "paused"].includes(goal.status)) {
+        harness.rememberGoal(
+          `Clarification expired unanswered; no approval or choice: ${retired.question}`,
+          { scope, goalId: goal.id },
+        );
+        harness.pauseGoal("question-timeout", { scope, goalId: goal.id });
+      }
+      cancel();
+      finish(
+        tr(
+          "No answer received · Waiting ended; no choice was made. You can give a new instruction.",
+        ),
+      );
+    }
+    if (callMode) {
+      resetGesture();
+      ui("gesture", gestureView());
+    }
+  },
+);
 const voiceTurnGate = new TurnGate({
   romanize: (text) => require("./mac-speech").macSpeechRomanize(text),
 });
@@ -4292,7 +4315,11 @@ async function askUser(value, signal) {
   } catch (error) {
     diagnose("question", {
       stage: "model",
-      state: error?.name === "AbortError" ? "cancelled" : "failed",
+      state: error?.questionExpired
+        ? "timeout"
+        : error?.name === "AbortError"
+          ? "cancelled"
+          : "failed",
       count,
       durationMs: Math.round(performance.now() - started),
     });
@@ -9164,7 +9191,8 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         if (
           questions.pending &&
           utteranceQuestion !== undefined &&
-          questions.pending !== utteranceQuestion
+          questions.pending !== utteranceQuestion &&
+          !turnStopCommand(text)
         )
           return;
         duck.touch();
@@ -9208,6 +9236,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           cancelReplyStream();
         }
         if (accepted) {
+          if (owner.owner && owner.known) questions.touch(utteranceQuestion);
           recordPerceptionInput(text, {
             channel: "microphone",
             phase: "partial",
@@ -9324,7 +9353,8 @@ ipcMain.handle("voice", async (_, automatic = false) => {
         if (
           questions.pending &&
           utteranceQuestion !== undefined &&
-          questions.pending !== utteranceQuestion
+          questions.pending !== utteranceQuestion &&
+          !turnStopCommand(text)
         ) {
           diagnose("voice-admission", {
             stage: "voice",
@@ -9411,11 +9441,25 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           return ui("caption", {
             text: ["voiceprint", "identity-pending"].includes(gate.reason)
               ? tr(
-                  "Heard speech, but the owner voice was not verified. Say a longer phrase or check the voiceprint in Settings.",
+                  "Heard speech, but the owner voice was not verified. Try a longer phrase. In noise or speaker playback, use headphones; if the microphone changed, re-record the owner voiceprint in Settings.",
                 )
               : "",
             final: false,
           });
+        }
+        // P0 pause targets the current output/work, not a question answer.
+        // It survives a question appearing mid-utterance, but NEVER bypasses
+        // the owner/media admission above or changes persistent voice settings.
+        if (turnStopCommand(text) && speaker.role === "owner") {
+          diagnose("voice-final", {
+            stage: "voice",
+            source: voiceSource,
+            state: "completed",
+            text: redact(text, speechKey),
+            media: mediaSnapshot(),
+          });
+          ui("caption", { text, final: true });
+          return interruptCurrentTurn();
         }
         // A filler word ("嗯", "OK", "然后", "而且") is not a new goal and
         // must not interrupt the task or stop TTS. Pending questions still

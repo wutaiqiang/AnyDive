@@ -1,7 +1,7 @@
 const tool = {
   name: "ask_user",
   description:
-    "Ask one concise question when a missing user preference or ambiguous target blocks the task. This pauses actions until the user answers. Preserve the task and completed actions; continue from them after the answer. Do not ask for routine confirmation. Use the user's language. Never request passwords or API keys.",
+    "Ask one concise question when a missing user preference or ambiguous target blocks the task. This pauses actions until the user answers; silence may end waiting but never grants approval or selects an option. Preserve the task and completed actions; continue from them after an explicit answer. Do not ask for routine confirmation. Use the user's language. Never request passwords or API keys.",
   parameters: {
     type: "object",
     properties: {
@@ -93,8 +93,14 @@ function validate(value) {
   };
 }
 class Questions {
-  constructor(changed) {
+  constructor(
+    changed,
+    { timeoutMs = 45000, maxWaitMs = 120000, clock = performance } = {},
+  ) {
     this.changed = changed;
+    this.timeoutMs = timeoutMs;
+    this.maxWaitMs = maxWaitMs;
+    this.clock = clock;
   }
   ask(value, signal) {
     const question = validate(value);
@@ -103,23 +109,48 @@ class Questions {
     const speech = new AbortController();
     const reply = new Promise((resolve, reject) => {
       const abort = () => this.cancel();
-      this.pending = {
+      const pending = (this.pending = {
         ...question,
-        settle: (error, answer) => {
+        deadline: this.clock.now() + this.maxWaitMs,
+        settle: (error, answer, state = error ? "cancelled" : "answered") => {
+          if (this.pending !== pending) return;
+          clearTimeout(this.timer);
+          this.timer = null;
           signal?.removeEventListener("abort", abort);
           this.pending = null;
           // Retire only this question's audio, synchronously with its state.
           // A completed task's normal result reply has a different lifetime.
-          speech.abort(error ? "cancelled" : "answered");
-          this.changed(null, error ? "cancelled" : "answered");
+          speech.abort(state);
+          this.changed(null, state, question);
           if (error) reject(error);
           else resolve(answer);
         },
-      };
+      });
       signal?.addEventListener("abort", abort, { once: true });
+      this.touch(pending);
       this.changed(question, "waiting");
     });
     return Object.assign(reply, { speechSignal: speech.signal });
+  }
+  touch(pending = this.pending) {
+    if (!pending || this.pending !== pending) return false;
+    clearTimeout(this.timer);
+    const delay = Math.max(
+      0,
+      Math.min(this.timeoutMs, pending.deadline - this.clock.now()),
+    );
+    this.timer = setTimeout(() => this.expire(pending), delay);
+    this.timer.unref?.();
+    return true;
+  }
+  expire(pending = this.pending) {
+    if (!pending || this.pending !== pending) return false;
+    const error = Object.assign(
+      new DOMException("Question expired without an answer", "AbortError"),
+      { questionExpired: true },
+    );
+    pending.settle(error, undefined, "timeout");
+    return true;
   }
   answer(text) {
     if (!this.pending || typeof text !== "string" || !text.trim()) return false;

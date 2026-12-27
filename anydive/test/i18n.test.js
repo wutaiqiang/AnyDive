@@ -2,6 +2,22 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { language, translate, translateDocument } = require("../app/i18n");
 
+test("voice environment guidance translates and distinguishes input from output changes", () => {
+  const html = require("node:fs").readFileSync(
+    require("node:path").join(__dirname, "../app/bar.html"),
+    "utf8",
+  );
+  const hint = /<p id="voiceEnvironmentHint"[^>]*>([\s\S]*?)<\/p>/u
+    .exec(html)[1]
+    .replace(/\s+/gu, " ")
+    .trim();
+  const chinese = translate("zh-Hans", hint);
+  assert.match(chinese, /外放视频.*环境嘈杂.*耳机/u);
+  assert.match(chinese, /耳机麦克风.*识别变差.*重新录入/u);
+  assert.match(chinese, /只换输出设备不要求重录/u);
+  assert.match(chinese, /不保证声音完全分离/u);
+});
+
 test("air control labels distinguish local tracking, opt-in VLM and explicit enabling", () => {
   assert.equal(translate("zh-Hans", "Air control"), "隔空控制");
   assert.match(
