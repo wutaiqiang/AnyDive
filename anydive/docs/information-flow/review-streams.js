@@ -103,23 +103,110 @@
         (a.record.recordSequence || 0) - (b.record.recordSequence || 0),
     );
   }
+  const terminal = new Set(["completed", "failed", "cancelled"]);
+  function requestKey(record) {
+    return record.session != null && record.traceId != null
+      ? JSON.stringify([record.session, record.traceId])
+      : null;
+  }
+  // Match exact identities, not neighbouring timestamps. Missing/ambiguous
+  // endings remain unknown; they must not manufacture a concurrency peak.
+  function requestIntervals(items) {
+    const intervals = new Map();
+    items.forEach((item, position) => {
+      const r = item.record;
+      const key = requestKey(r);
+      if (r.event !== "model-payload" || key === null) return;
+      if (r.state === "request") {
+        if (intervals.has(key)) intervals.get(key).ambiguous = true;
+        else
+          intervals.set(key, {
+            key,
+            item,
+            start: item.at,
+            position,
+            end: null,
+            endPosition: null,
+            ambiguous: false,
+          });
+      } else if (terminal.has(r.state)) {
+        const interval = intervals.get(key);
+        if (interval && interval.end === null && item.at >= interval.start) {
+          interval.end = item.at;
+          interval.endPosition = position;
+        }
+      }
+    });
+    return [...intervals.values()];
+  }
+  function concurrencyPeak(items) {
+    const intervals = requestIntervals(items).filter(
+      (r) => !r.ambiguous && r.end !== null && r.end > r.start,
+    );
+    let peak = null;
+    for (const start of intervals) {
+      const requests = intervals.filter(
+        (r) =>
+          r.item.record.session === start.item.record.session &&
+          r.start <= start.start &&
+          r.end > start.start,
+      );
+      const lanes = [...new Set(requests.map((r) => r.item.lane))].filter(
+        (id) => id !== "unknown",
+      );
+      if (
+        !peak ||
+        lanes.length > peak.lanes.length ||
+        (lanes.length === peak.lanes.length &&
+          requests.length > peak.requests.length)
+      )
+        peak = {
+          at: start.start,
+          // Include all requests stamped at this instant, without stepping
+          // into any future response body.
+          position: Math.max(...requests.map((r) => r.position)),
+          until: Math.min(...requests.map((r) => r.end)),
+          session: start.item.record.session,
+          requests,
+          lanes,
+        };
+    }
+    return peak;
+  }
   function snapshot(items, position) {
     const latest = new Map(),
       pending = new Map();
+    const intervals = new Map(requestIntervals(items).map((r) => [r.key, r]));
     for (const item of items.slice(0, position + 1)) {
       latest.set(item.lane, item);
       const r = item.record;
       if (r.event !== "model-payload") continue;
-      const key = `${r.session}:${r.traceId}`;
+      const key = requestKey(r);
+      if (key === null) continue;
       if (r.state === "request") pending.set(key, item);
-      else pending.delete(key);
+      else if (terminal.has(r.state)) pending.delete(key);
     }
-    return lanes.map(([id, title]) => ({
-      id,
-      title,
-      latest: latest.get(id),
-      pending: [...pending.values()].filter((item) => item.lane === id),
-    }));
+    return lanes.map(([id, title]) => {
+      const jobs = [...pending.values()].filter((item) => item.lane === id);
+      const running = jobs.filter((item) => {
+        const interval = intervals.get(requestKey(item.record));
+        return (
+          interval &&
+          !interval.ambiguous &&
+          interval.end !== null &&
+          interval.end > interval.start &&
+          interval.endPosition > position
+        );
+      });
+      return {
+        id,
+        title,
+        latest: latest.get(id),
+        pending: jobs,
+        running,
+        unpaired: jobs.filter((item) => !running.includes(item)),
+      };
+    });
   }
   function replayDelay(items, position, speed = 4) {
     const current = items[position],
@@ -157,5 +244,15 @@
       label: `${r.event || "未知"} · ${r.state || r.effectState || r.operation || "已记录"}`,
     };
   }
-  return { lanes, lane, rows, snapshot, replayDelay, visibleResponses, motion };
+  return {
+    lanes,
+    lane,
+    rows,
+    snapshot,
+    requestIntervals,
+    concurrencyPeak,
+    replayDelay,
+    visibleResponses,
+    motion,
+  };
 });

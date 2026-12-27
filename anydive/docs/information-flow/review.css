@@ -292,9 +292,50 @@ figcaption {
   border: 1px solid #354c70;
   border-radius: 8px;
 }
-.replay-lane[data-active="true"] {
+.replay-lane[data-running="true"] {
   border-color: #59d4ef;
   background: #18384b;
+}
+.replay-lane[data-active="true"] {
+  box-shadow: inset 3px 0 #e5ba62;
+}
+.replay-jobs {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.replay-jobs:empty {
+  display: none;
+}
+.replay-job {
+  font: 12px monospace;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.replay-job.running {
+  border-color: #59d4ef;
+  background: #143348;
+}
+.replay-job.running::before {
+  content: "";
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border: 2px solid #52708e;
+  border-top-color: #59d4ef;
+  border-radius: 50%;
+  margin-right: 7px;
+  animation: request-running 1s linear infinite;
+}
+.replay-job.unpaired {
+  border-style: dashed;
+  border-color: #e5ba62;
+}
+#replay-board[data-playing="false"] .replay-packet,
+#replay-board[data-playing="false"] .replay-job.running::before {
+  animation-play-state: paused;
 }
 .replay-rail {
   display: flex;
@@ -334,6 +375,11 @@ figcaption {
     left: var(--packet-end);
   }
 }
+@keyframes request-running {
+  to {
+    transform: rotate(360deg);
+  }
+}
 @media (max-width: 620px) {
   .replay-lane {
     grid-template-columns: 100px minmax(0, 1fr);
@@ -346,5 +392,8 @@ figcaption {
   .replay-packet {
     animation: none;
     left: var(--packet-end);
+  }
+  .replay-job.running::before {
+    animation: none;
   }
 }

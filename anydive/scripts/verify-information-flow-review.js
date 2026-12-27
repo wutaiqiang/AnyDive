@@ -6,6 +6,12 @@ const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { spawn } = require("node:child_process");
+const {
+  rows,
+  snapshot,
+  concurrencyPeak,
+  visibleResponses,
+} = require("../docs/information-flow/review-streams");
 
 const executable = process.env.ANYDIVE_LAYOUT_BROWSER;
 if (!executable) throw Error("Set ANYDIVE_LAYOUT_BROWSER to a local Chromium.");
@@ -156,7 +162,10 @@ async function verify() {
       );
       assert.deepEqual(
         actual,
-        item.requests[j],
+        {
+          request: item.requests[j].request,
+          responses: item.requests[j].responses,
+        },
         "raw request/response must match stored evidence exactly",
       );
       assert.equal(
@@ -164,6 +173,106 @@ async function verify() {
           "document.querySelectorAll('.bar[aria-pressed=true]').length",
         ),
         1,
+      );
+    }
+    const timeline = rows(item);
+    const peak = concurrencyPeak(timeline);
+    assert.equal(
+      await run("document.getElementById('event-concurrent').disabled"),
+      !peak || peak.requests.length < 2,
+      "do not fabricate a parallel segment for an event-only/serial case",
+    );
+    if (peak && peak.requests.length > 1) {
+      await run("document.getElementById('event-concurrent').click()");
+      assert.equal(
+        await run("Number(document.getElementById('event-cursor').value)"),
+        peak.position,
+      );
+      const state = snapshot(timeline, peak.position);
+      assert.equal(
+        await run("document.querySelectorAll('.replay-job.running').length"),
+        state.flatMap((s) => s.running).length,
+        "all concurrent requests stay visible, not only the latest event",
+      );
+      assert.equal(
+        await run(
+          "document.querySelectorAll('.replay-lane[data-running=true]').length",
+        ),
+        state.filter((s) => s.running.length).length,
+        "parallel lanes are highlighted together",
+      );
+      const nextState = snapshot(timeline, peak.position + 1);
+      const continuing = state
+        .flatMap((s) => s.running)
+        .find((job) =>
+          nextState
+            .flatMap((s) => s.running)
+            .some(
+              (next) =>
+                next.record.session === job.record.session &&
+                next.record.traceId === job.record.traceId,
+            ),
+        );
+      if (continuing) {
+        const key = JSON.stringify([
+          continuing.record.session,
+          continuing.record.traceId,
+        ]);
+        await run(
+          `window.reviewConcurrentNode = [...document.querySelectorAll('.replay-job')].find(n => n.dataset.key === ${JSON.stringify(key)}); document.getElementById('event-next').click()`,
+        );
+        assert.equal(
+          await run(
+            "window.reviewConcurrentNode?.isConnected && window.reviewConcurrentNode.classList.contains('running')",
+          ),
+          true,
+          "another event must not replace the still-running request node",
+        );
+        await run("document.getElementById('event-concurrent').click()");
+      }
+      assert.equal(
+        await run(
+          "getComputedStyle(document.querySelector('.replay-job.running'), '::before').animationPlayState",
+        ),
+        "paused",
+      );
+      await run("document.getElementById('event-play').click()");
+      assert.equal(
+        await run(
+          "getComputedStyle(document.querySelector('.replay-job.running'), '::before').animationPlayState",
+        ),
+        "running",
+      );
+      await run("document.getElementById('event-play').click()");
+      await run("document.getElementById('event-concurrent').click()");
+      const actual = await run(
+        "JSON.parse(document.getElementById('raw').textContent)",
+      );
+      const pair = item.requests.find(
+        (p) =>
+          p.request.traceId === actual.request.traceId &&
+          p.request.session === actual.request.session,
+      );
+      assert.deepEqual(
+        actual.responses,
+        visibleResponses(pair, timeline, peak.position),
+        "pairing an interval must not expose future response bodies",
+      );
+      await cdp("Emulation.setEmulatedMedia", {
+        features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+      });
+      assert.equal(
+        await run(
+          "getComputedStyle(document.querySelector('.replay-job.running'), '::before').animationName",
+        ),
+        "none",
+      );
+      await cdp("Emulation.setEmulatedMedia", { features: [] });
+      await run("document.getElementById('event-last').click()");
+      assert.equal(
+        await run("document.querySelectorAll('.replay-job.running').length"),
+        0,
+        "terminal receipts clear each in-flight badge",
       );
     }
     await run(
@@ -181,6 +290,14 @@ async function verify() {
       item.events.length,
     );
   }
+  const concurrentCase = expected.cases.findIndex((c) => {
+    const peak = concurrencyPeak(rows(c));
+    return peak && peak.requests.length > 1;
+  });
+  if (concurrentCase >= 0)
+    await run(
+      `document.querySelectorAll('#cases button')[${concurrentCase}].click(); document.getElementById('event-concurrent').click()`,
+    );
   for (const width of [375, 768, 1440]) {
     await cdp("Emulation.setDeviceMetricsOverride", {
       width,
@@ -215,13 +332,17 @@ async function verify() {
       "only private allowlisted resources",
     );
     assert.ok(
-      ["", "review.js", "review.css", "data.json"].includes(
-        actual.pathname.split("/").pop(),
-      ),
+      [
+        "",
+        "review.js",
+        "review-streams.js",
+        "review.css",
+        "data.json",
+      ].includes(actual.pathname.split("/").pop()),
     );
   }
   console.log(
-    `PASS: ${expected.cases.length} evidence cases, exact raw snapshots, timeline selection, event filters, responsive layout, inert text, same-origin isolation.`,
+    `PASS: ${expected.cases.length} evidence cases, exact raw snapshots, concurrent lifetimes, pause/reduced motion, no future responses, timeline selection, event filters, responsive layout, inert text, same-origin isolation.`,
   );
 }
 

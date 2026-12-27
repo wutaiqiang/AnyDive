@@ -32,6 +32,7 @@
     active,
     index = 0,
     streamRows = [],
+    peak = null,
     cursor = 0,
     playing = false,
     replayTimer = null;
@@ -41,6 +42,7 @@
     replayTimer = null;
     $("event-play").textContent = "播放真实信息流";
     $("event-play").setAttribute("aria-pressed", "false");
+    $("replay-board").dataset.playing = "false";
   }
   function followCursor() {
     const r = streamRows[cursor]?.record;
@@ -67,34 +69,80 @@
     }, delay);
   }
   function renderMotion() {
-    $("replay-board").replaceChildren();
+    const board = $("replay-board");
+    board.dataset.playing = String(playing);
     const current = streamRows[cursor];
     const motion = AnyDiveReviewStreams.motion(current);
     for (const state of AnyDiveReviewStreams.snapshot(streamRows, cursor)) {
-      const row = el("section", undefined, $("replay-board"));
-      row.className = "replay-lane";
-      row.dataset.lane = state.id;
+      let row = board.querySelector(`[data-lane="${state.id}"]`);
+      if (!row) {
+        row = el("section", undefined, board);
+        row.className = "replay-lane";
+        row.dataset.lane = state.id;
+        el("span", state.title, row);
+        const rail = el("div", undefined, row);
+        rail.className = "replay-rail";
+        el("span", "输入 / 请求", rail);
+        el("span", "独立处理", rail);
+        el("span", "留存回执", rail);
+        el("small", undefined, row);
+        const jobs = el("div", undefined, row);
+        jobs.className = "replay-jobs";
+      }
       row.dataset.active = String(state.id === current?.lane);
-      el("span", state.title, row);
-      const rail = el("div", undefined, row);
-      rail.className = "replay-rail";
-      el("span", "输入 / 请求", rail);
-      el("span", "独立处理", rail);
-      el("span", "留存回执", rail);
+      row.dataset.running = String(state.running.length > 0);
+      const rail = row.querySelector(".replay-rail");
+      rail.querySelector(".replay-packet")?.remove();
       if (state.id === current?.lane) {
         const packet = el("span", "●", rail);
         packet.className = "replay-packet " + motion.phase;
         packet.setAttribute("aria-hidden", "true");
       }
-      el(
-        "small",
-        state.pending.length
-          ? `${state.pending.length} 个 POST 未见结束`
-          : state.latest
-            ? "有历史记录"
-            : "无留存证据",
-        row,
+      row.querySelector("small").textContent = state.pending.length
+        ? [
+            state.running.length
+              ? `${state.running.length} 个请求在途 · 有结束配对`
+              : "",
+            state.unpaired.length ? `${state.unpaired.length} 个未配对` : "",
+          ]
+            .filter(Boolean)
+            .join("；")
+        : state.latest
+          ? "有历史记录 · 当前无在途 POST"
+          : "无留存证据";
+      // Keep each request node alive until its own terminal event. Advancing
+      // another lane must not erase/restart all in-flight indicators.
+      const jobs = row.querySelector(".replay-jobs");
+      const existing = new Map(
+        [...jobs.children].map((node) => [node.dataset.key, node]),
       );
+      for (const item of state.pending) {
+        const r = item.record;
+        const key = JSON.stringify([r.session, r.traceId]);
+        let job = existing.get(key);
+        existing.delete(key);
+        if (!job) {
+          job = el("button", undefined, jobs);
+          job.type = "button";
+          job.dataset.key = key;
+          job.dataset.trace = String(r.traceId);
+          job.onclick = () => {
+            index = active.requests.findIndex(
+              (p) =>
+                p.request.session === r.session &&
+                p.request.traceId === r.traceId,
+            );
+            renderRequest();
+          };
+        }
+        const matched = state.running.includes(item);
+        job.className = `replay-job ${matched ? "running" : "unpaired"}`;
+        job.textContent = `#${r.traceId} · ${matched ? "在途" : "结束未知"} · ${Math.max(0, current.at - item.at)} ms`;
+        job.title = matched
+          ? "起止记录已配对；截至游标尚未收到结束回执。不代表供应商内部计算并行度。"
+          : "没有可靠的结束配对，不计入已证实的重叠区间。";
+      }
+      for (const node of existing.values()) node.remove();
     }
     $("replay-current").textContent = current
       ? `${time(current.record.time)} · ${motion.label} · 仅说明该路事件；是否被下一路采用，请看下方证据注解。`
@@ -368,6 +416,13 @@
     $("case-title").textContent = active.title;
     $("case-summary").textContent = active.summary;
     streamRows = AnyDiveReviewStreams.rows(active);
+    peak = AnyDiveReviewStreams.concurrencyPeak(streamRows);
+    $("replay-board").replaceChildren();
+    $("event-concurrent").disabled = !peak || peak.requests.length < 2;
+    $("concurrency-summary").textContent =
+      peak && peak.requests.length > 1
+        ? `已配对区间的跨路峰值：${peak.lanes.length} 条已分类模型通路、${peak.requests.length} 个请求重叠；${time(peak.at)} 起，至少重叠 ${peak.until - peak.at} ms。点击“跳到并发片段”查看。这里只证明请求在途重叠，不证明结果被采用或供应商内部同时推理。`
+        : "本片段没有可配对的请求重叠证据；不将缺回执、耳/嘴的单次事件或未留存的相机流补成持续并发。";
     cursor = Math.max(0, streamRows.length - 1);
     $("event-cursor").max = String(cursor);
     renderStreams();
@@ -504,6 +559,12 @@
   $("event-last").onclick = () => {
     stopReplay();
     cursor = Math.max(0, streamRows.length - 1);
+    followCursor();
+  };
+  $("event-concurrent").onclick = () => {
+    if (!peak || peak.requests.length < 2) return;
+    stopReplay();
+    cursor = peak.position;
     followCursor();
   };
   $("event-play").onclick = () => {

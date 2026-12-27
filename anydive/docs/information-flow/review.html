@@ -36,6 +36,7 @@
         </p>
         <div class="toolbar">
           <button id="event-play" type="button">播放真实信息流</button>
+          <button id="event-concurrent" type="button">跳到并发片段</button>
           <label
             >速度
             <select id="event-speed">
@@ -55,8 +56,10 @@
         <p id="event-position" role="status"></p>
         <p id="replay-note" class="notice">
           动画按留存事件时间推进；长空档压缩为最多 2
-          秒。每行独立流动，不画没有证据的跨路因果。
+          秒。蓝色请求标识持续到各自结束，多路可同时亮起；虚线标识表示结束未知，不算并发证据。
+          单个移动圆点仅表示最新事件，不代表只有那一路在工作。暂停时动画也暂停。
         </p>
+        <p id="concurrency-summary" class="notice"></p>
         <div id="replay-board" aria-label="多流历史回放"></div>
         <p id="replay-current" role="status"></p>
         <div id="stream-states"></div>

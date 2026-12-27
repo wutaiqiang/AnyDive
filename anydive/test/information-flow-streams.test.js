@@ -4,6 +4,8 @@ const {
   lane,
   rows,
   snapshot,
+  requestIntervals,
+  concurrencyPeak,
   replayDelay,
   visibleResponses,
   motion,
@@ -129,4 +131,128 @@ test("no-model cases preserve rejection evidence and an empty brain lane", () =>
     "voiceprint",
   );
   assert.equal(states.find((s) => s.id === "brain").latest, undefined);
+});
+
+const pair = (traceId, start, end, fields = {}, state = "completed") => ({
+  request: row("model-payload", start, {
+    state: "request",
+    traceId,
+    ...fields,
+  }),
+  responses:
+    end === null
+      ? []
+      : [
+          row("model-payload", end, {
+            state,
+            traceId,
+            ...(fields.session ? { session: fields.session } : {}),
+          }),
+        ],
+});
+
+test("pending eyes and planner persist when another lane records an event", () => {
+  const timeline = rows({
+    requests: [
+      pair(1, 10, 100, { interactionSource: "screen" }),
+      pair(2, 20, 80, { requestProfile: "task" }, "cancelled"),
+      pair(3, 30, 90, { interactionSource: "camera" }, "failed"),
+    ],
+    events: [{ record: row("voice-partial", 40) }],
+  });
+  const peak = concurrencyPeak(timeline);
+  assert.equal(peak.at, 30);
+  assert.equal(peak.until, 80);
+  assert.deepEqual(peak.lanes, ["screen", "brain", "camera"]);
+  assert.equal(peak.requests.length, 3);
+  const states = snapshot(timeline, peak.position + 1);
+  assert.equal(timeline[peak.position + 1].lane, "ear");
+  assert.equal(states.flatMap((s) => s.running).length, 3);
+  assert.equal(states.filter((s) => s.running.length).length, 3);
+  assert.equal(snapshot(timeline, 4).flatMap((s) => s.running).length, 2);
+  assert.equal(snapshot(timeline, 5).flatMap((s) => s.running).length, 1);
+  assert.equal(snapshot(timeline, 6).flatMap((s) => s.running).length, 0);
+});
+
+test("missing or non-terminal receipts never turn into evidence of parallel work", () => {
+  const timeline = rows({
+    requests: [
+      pair(1, 10, null, { interactionSource: "screen" }),
+      pair(2, 20, 80, { requestProfile: "task" }),
+    ],
+    events: [
+      { record: row("model-payload", 30, { traceId: 1, state: "headers" }) },
+      { record: row("model-payload", 35, { state: "request" }) },
+    ],
+  });
+  const states = snapshot(timeline, 3);
+  assert.equal(states.flatMap((s) => s.running).length, 1);
+  assert.equal(states.flatMap((s) => s.unpaired).length, 1);
+  assert.equal(concurrencyPeak(timeline).requests.length, 1);
+  assert.equal(requestIntervals(timeline).length, 2);
+  assert.equal(
+    states.find((s) => s.id === "screen").pending[0].record.traceId,
+    1,
+  );
+});
+
+test("same trace number in separate sessions cannot close or inflate another session", () => {
+  const timeline = rows({
+    requests: [
+      pair(1, 10, 100, { session: "A", interactionSource: "screen" }),
+      pair(1, 20, 30, { session: "B", requestProfile: "task" }),
+    ],
+  });
+  assert.equal(requestIntervals(timeline).length, 2);
+  assert.equal(concurrencyPeak(timeline).requests.length, 1);
+  const states = snapshot(timeline, 2);
+  assert.equal(states.find((s) => s.id === "screen").running.length, 1);
+  assert.equal(states.find((s) => s.id === "brain").running.length, 0);
+});
+
+test("sequential and zero-duration receipts do not show positive overlap", () => {
+  const timeline = rows({
+    requests: [
+      pair(1, 10, 20, { interactionSource: "screen" }),
+      pair(2, 20, 30, { requestProfile: "task" }),
+      pair(3, 20, 20, { interactionSource: "camera" }),
+    ],
+  });
+  assert.equal(concurrencyPeak(timeline).requests.length, 1);
+  assert.equal(concurrencyPeak([]), null);
+});
+
+test("same-lane fanout counts requests separately but not as extra lanes", () => {
+  const timeline = rows({
+    requests: [
+      pair(1, 10, 80, { interactionSource: "screen" }),
+      pair(2, 20, 100, { requestProfile: "task" }),
+      pair(3, 20, 90, { requestProfile: "task" }),
+    ],
+  });
+  const peak = concurrencyPeak(timeline);
+  assert.equal(peak.requests.length, 3);
+  assert.deepEqual(peak.lanes, ["screen", "brain"]);
+  assert.equal(
+    snapshot(timeline, peak.position).flatMap((s) => s.running).length,
+    3,
+  );
+});
+
+test("conflicting starts are shown as unpaired instead of manufactured intervals", () => {
+  const timeline = rows({
+    requests: [pair(1, 10, 80, { interactionSource: "screen" })],
+    events: [
+      {
+        record: row("model-payload", 15, {
+          traceId: 1,
+          state: "request",
+          interactionSource: "screen",
+        }),
+      },
+    ],
+  });
+  assert.equal(requestIntervals(timeline)[0].ambiguous, true);
+  assert.equal(concurrencyPeak(timeline), null);
+  assert.equal(snapshot(timeline, 1).flatMap((s) => s.unpaired).length, 1);
 });
