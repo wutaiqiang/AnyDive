@@ -226,3 +226,78 @@ test("a stalled native stream times out even after its first block", async (t) =
   await assert.rejects(iterator.next(), /timed out/);
   assert.equal(f.engine.pending, null);
 });
+
+test("optional native voice catalog validates stable IDs without changing older bridges", () => {
+  const f = fixture();
+  assert.deepEqual(f.engine.voices(), []);
+  const catalog = [
+    {
+      identifier: "com.apple.voice.one",
+      name: "Same name",
+      locale: "zh-CN",
+      quality: 1,
+    },
+    {
+      identifier: "com.apple.voice.two",
+      name: "Same name",
+      locale: "zh-CN",
+      quality: 3,
+    },
+  ];
+  const publish = (value) => {
+    f.native.voices = (out) => {
+      const json = Buffer.from(JSON.stringify(value));
+      json.copy(out);
+      return json.length;
+    };
+  };
+  publish(catalog);
+  assert.deepEqual(f.engine.voices(), catalog);
+  for (const invalid of [
+    null,
+    [catalog[0], catalog[0]],
+    [{ ...catalog[0], identifier: "bad\nvoice" }],
+    [{ ...catalog[0], locale: "??" }],
+    [{ ...catalog[0], quality: 4 }],
+    [{ ...catalog[0], name: "" }],
+  ]) {
+    publish(invalid);
+    assert.throws(() => f.engine.voices(), /Invalid/);
+  }
+  f.native.voices = () => -1;
+  assert.throws(() => f.engine.voices(), /Invalid/);
+  f.native.voices = (_, capacity) => capacity + 1;
+  assert.throws(() => f.engine.voices(), /Invalid/);
+});
+
+test("native full-buffer and streaming requests select the exact saved identifier", async (t) => {
+  const selected = {
+    name: "Same name",
+    identifier: "com.apple.voice.two",
+    locale: "zh-CN",
+  };
+  const f = fixture();
+  t.after(() => f.engine.close());
+  f.ready();
+  await f.engine.synthesize("测试", 1, new AbortController().signal, selected);
+  assert.equal(
+    f.calls.find((v) => v[0] === "begin")[2].identifier,
+    selected.identifier,
+  );
+  const stream = streamingFixture();
+  t.after(() => stream.engine.close());
+  stream.packets.push({ samples: [0.2] }, -2);
+  const audio = await stream.engine.stream(
+    "测试",
+    1,
+    new AbortController().signal,
+    selected,
+  );
+  for await (const _ of audio.chunks) {
+    /* drain */
+  }
+  assert.equal(
+    stream.calls.find((v) => v[0] === "begin")[2].identifier,
+    selected.identifier,
+  );
+});

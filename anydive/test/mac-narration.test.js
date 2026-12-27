@@ -12,6 +12,9 @@ const {
   narrationLanguage,
   selectVoice,
   listVoices,
+  spokenText,
+  kokoroChunks,
+  mergeVoices,
 } = require("../app/mac-narration");
 const { Narrator } = require("../app/narrator");
 const observation = require("../app/runtime-diagnostics");
@@ -562,5 +565,288 @@ test("system narration uses resident PCM without a CLI child, but falls back bef
     f.calls.length,
     1,
     "cancel must never fall back and speak again",
+  );
+});
+
+test("spoken layout removes soft wrapping, not punctuation, word spacing, signs or source text", () => {
+  const raw =
+    "你好\r\n  世界。\n\nHello\n world!\u2028  下一项：\n- 第一项\n- 第二项\n「-」表示减号。";
+  assert.equal(
+    spokenText(raw, "zh-CN"),
+    "你好世界。 Hello world! 下一项： - 第一项 - 第二项 「减号」表示减号。",
+  );
+  assert.match(raw, /\r\n/);
+  for (const nl of ["\n", "\r\n", "\r", "\u2028"]) {
+    assert.equal(takeChunk(`Hello${nl} world`, true, false), null);
+    assert.equal(chunks(`Hello${nl} world.`).length, 1);
+    assert.equal(
+      takeChunk(`Hello there${nl}${nl}world`, true, false)?.chunk,
+      "Hello there",
+    );
+  }
+  assert.equal(
+    spokenText("2026-12-27\nfoo-bar/path\n--help\n大概 3-5 分钟"),
+    "2026-12-27 foo-bar/path --help 大概 3-5 分钟",
+  );
+});
+
+test("Kokoro uses bounded early clauses without waiting for a complete long reply", () => {
+  const text = "这是没有标点的较长中文回答".repeat(3);
+  const first = takeChunk(text, true, false, kokoroChunks);
+  assert.equal(first.chunk.length, kokoroChunks.firstLimit);
+  assert.equal(first.chunk + first.rest, text);
+  assert.equal(
+    takeChunk("今天可以先检查这里，然后再继续操作", true, false, kokoroChunks)
+      .chunk,
+    "今天可以先检查这里，",
+  );
+  const parts = chunks(text.repeat(4), kokoroChunks);
+  assert.equal(parts.join(""), text.repeat(4));
+  assert(parts.slice(1).every((v) => v.length <= kokoroChunks.limit));
+  const english =
+    "This is a long sentence with enough separate words to reach the chunk limit without cutting any English words in half.";
+  assert.equal(
+    takeChunk(english, true, false, kokoroChunks).chunk,
+    "This is a long sentence with enough separate words to reach the chunk",
+  );
+  assert.equal(
+    takeChunk("It costs about 123,456.00 dollars.", true, true, kokoroChunks)
+      .chunk,
+    "It costs about 123,456.00 dollars.",
+  );
+  const unicode = chunks(
+    "中".repeat(23) + "😀" + "文".repeat(80),
+    kokoroChunks,
+  );
+  assert(
+    unicode.every(
+      (v) => !/[\uD800-\uDBFF]$/u.test(v) && !/^[\uDC00-\uDFFF]/u.test(v),
+    ),
+  );
+});
+
+test("complete and streamed local speech normalize only the spoken copy and keep raw caption cursors", async () => {
+  for (const streamed of [false, true]) {
+    const raw =
+      "第一行\n第二行。\nEnglish words\r\ncontinue.\n\n这是最后一句。";
+    const spoken = [],
+      played = [];
+    const narrator = new Narrator(assert.fail, "darwin", async (audio) =>
+      played.push(audio.captionEnd),
+    );
+    const engine = {
+      voice: "zf_001",
+      chunkPolicy: kokoroChunks,
+      voices: async () => [{ name: "zf_001", locale: "zh-CN" }],
+      synthesize: async (text) => {
+        spoken.push(text);
+        return { samples: new Float32Array([0]), sampleRate: 24000 };
+      },
+    };
+    narrator.enginePreference = () => engine;
+    if (streamed) {
+      const stream = narrator.sayStream(1);
+      stream.push(raw);
+      await stream.end();
+    } else await narrator.say(raw, 1);
+    const expectedEnds = [];
+    let rest = raw,
+      first = true;
+    while (rest) {
+      const next = takeChunk(rest, first, true, kokoroChunks);
+      rest = next.rest;
+      if (next.chunk) expectedEnds.push(raw.length - rest.length);
+      first = false;
+    }
+    // A final punctuation chunk may consume following layout whitespace.
+    assert.equal(played.at(-1), raw.length);
+    assert(
+      played.every((v, i) => v >= (played[i - 1] || 0) && v <= raw.length),
+    );
+    if (streamed) assert.deepEqual(played, expectedEnds);
+    assert(spoken.every((v) => !/[\r\n]/u.test(v)));
+    assert.equal(spoken[0], "第一行第二行。");
+    assert.match(raw, /第一行\n第二行/);
+  }
+});
+
+test("Kokoro first clause reaches playback while the producer is still sending, with no timer delay", async () => {
+  let started;
+  const ready = new Promise((resolve) => {
+    started = resolve;
+  });
+  const spoken = [];
+  const playback = async () => started();
+  const narrator = new Narrator(assert.fail, "darwin", playback);
+  narrator.enginePreference = () => ({
+    voice: "zf_001",
+    chunkPolicy: kokoroChunks,
+    voices: async () => [{ name: "zf_001", locale: "zh-CN" }],
+    synthesize: async (text) => {
+      spoken.push(text);
+      return { samples: new Float32Array([0]), sampleRate: 24000 };
+    },
+  });
+  const stream = narrator.sayStream(1);
+  const clause = "今天可以先检查这里，然后再继续操作";
+  stream.push(clause);
+  await ready;
+  assert.deepEqual(spoken, ["今天可以先检查这里，"]);
+  stream.push(clause + "。下一步再打开网页。");
+  await stream.end();
+  assert.equal(spoken.join(""), clause + "。下一步再打开网页。");
+});
+
+test("native voice IDs distinguish duplicate names; legacy names and CLI-only voices remain usable", async () => {
+  const native = [
+    {
+      identifier: "com.apple.voice.one",
+      name: "Voice",
+      locale: "zh-CN",
+      quality: 2,
+    },
+    {
+      identifier: "com.apple.voice.two",
+      name: "Voice",
+      locale: "zh-CN",
+      quality: 2,
+    },
+    {
+      identifier: "com.apple.voice.tingting",
+      name: "Tingting",
+      locale: "zh-CN",
+      quality: 2,
+    },
+  ];
+  const voices = mergeVoices(native, [
+    { name: "Voice (Enhanced)", locale: "zh-CN" },
+    { name: "Tingting (Enhanced)", locale: "zh-CN" },
+    { name: "CLI only", locale: "en-US" },
+  ]);
+  assert.equal(voices.length, 5);
+  assert.equal(
+    selectVoice(voices, "zh-CN", native[1].identifier).identifier,
+    native[1].identifier,
+  );
+  assert.equal(
+    voices[1].cliName,
+    undefined,
+    "ambiguous alias must not silently choose another speaker",
+  );
+  assert.equal(
+    selectVoice(voices, "zh-CN", "Tingting (Enhanced)").identifier,
+    native[2].identifier,
+  );
+  assert.equal(voices[2].cliName, "Tingting (Enhanced)");
+  const f = fixture();
+  const merged = await listVoices(new AbortController().signal, f.spawn, {
+    voices: () => native,
+  });
+  assert.equal(
+    merged.filter((v) => v.name === "Tingting (Enhanced)").length,
+    1,
+  );
+  assert.equal(
+    merged.find((v) => v.identifier === native[1].identifier).name,
+    "Voice (Enhanced)",
+  );
+  const old = await listVoices(new AbortController().signal, f.spawn, {});
+  assert.equal(old.length, 6);
+  const broken = await listVoices(new AbortController().signal, f.spawn, {
+    voices: () => {
+      throw Error("invalid");
+    },
+  });
+  assert.deepEqual(broken, old);
+});
+
+test("native catalog survives CLI discovery failure but respects cancellation", async () => {
+  const voices = [
+    { identifier: "native.one", name: "Voice", locale: "zh-CN", quality: 1 },
+  ];
+  const broken = () => {
+    throw Error("CLI unavailable");
+  };
+  assert.equal(
+    (
+      await listVoices(new AbortController().signal, broken, {
+        voices: () => voices,
+      })
+    )[0].identifier,
+    "native.one",
+  );
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(
+    listVoices(controller.signal, broken, { voices: () => voices }),
+    { name: "AbortError" },
+  );
+});
+
+test("a native-only voice cannot silently fall back to say by its display name", async (t) => {
+  const native = require("../app/mac-native-narration"),
+    cp = require("node:child_process");
+  const previous = native.systemNarration,
+    spawn = cp.spawn;
+  t.after(() => {
+    native.systemNarration = previous;
+    cp.spawn = spawn;
+  });
+  const f = fixture();
+  cp.spawn = f.spawn;
+  native.systemNarration = () => ({
+    synthesize: async () => {
+      throw Error("native-only unavailable");
+    },
+  });
+  const voice = {
+    identifier: "com.apple.voice.unique",
+    name: "Voice",
+    locale: "zh-CN",
+  };
+  await assert.rejects(
+    synthesize("你好", 1, new AbortController().signal, cp.spawn, voice),
+    /native-only unavailable/,
+  );
+  assert.equal(f.calls.length, 0);
+  await synthesize("你好", 1, new AbortController().signal, cp.spawn, {
+    ...voice,
+    cliName: "CLI Alias",
+  });
+  assert.equal(f.calls[0].args[1], "CLI Alias");
+  native.systemNarration = () => null;
+  await assert.rejects(
+    synthesize("你好", 1, new AbortController().signal, cp.spawn, voice),
+    /native speech engine/,
+  );
+  assert.equal(f.calls.length, 1);
+});
+
+test("Automatic keeps a CLI-compatible voice when new native-only premium voices appear", () => {
+  const voices = mergeVoices(
+    [
+      {
+        identifier: "native.premium",
+        name: "Siri voice",
+        locale: "zh-CN",
+        quality: 3,
+      },
+      {
+        identifier: "native.tingting",
+        name: "Tingting",
+        locale: "zh-CN",
+        quality: 2,
+      },
+    ],
+    [{ name: "Tingting (Enhanced)", locale: "zh-CN" }],
+  );
+  assert.equal(selectVoice(voices, "zh-CN").identifier, "native.tingting");
+  assert.equal(
+    selectVoice(voices, "zh-CN", "native.premium").identifier,
+    "native.premium",
+  );
+  assert.equal(
+    selectVoice(voices.slice(0, 1), "zh-CN").identifier,
+    "native.premium",
   );
 });

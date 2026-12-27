@@ -65,7 +65,31 @@ private final class NarrationWriter: NSObject, AVSpeechSynthesizerDelegate {
         }
     }
 }
-private func requestedVoice(_ name: String, _ locale: String) -> AVSpeechSynthesisVoice? {
+// Enumerate the SAME API used to render PCM. `say -v ?` may omit voices here.
+// The bounded copy-out ABI is optional for JS clients using an older dylib.
+@_cdecl("anydive_tts_voices")
+public func narrationVoices(_ out: UnsafeMutablePointer<UInt8>, _ capacity: Int32) -> Int32 {
+    let voices = AVSpeechSynthesisVoice.speechVoices()
+    guard voices.count <= 1024 else { return -1 }
+    let catalog: [[String: Any]] = voices.map { voice in
+        ["identifier": voice.identifier, "name": voice.name,
+         "locale": voice.language.replacingOccurrences(of: "_", with: "-"),
+         "quality": voice.quality.rawValue]
+    }
+    guard let data = try? JSONSerialization.data(withJSONObject: catalog),
+          data.count <= 512 * 1024, data.count <= Int(capacity) else { return -1 }
+    data.copyBytes(to: out, count: data.count)
+    return Int32(data.count)
+}
+private func requestedVoice(_ identifier: String, _ name: String, _ locale: String) -> AVSpeechSynthesisVoice? {
+    if !identifier.isEmpty {
+        // Resolve by ID, not the first name match (Siri/quality names can repeat).
+        guard identifier.utf8.count <= 512,
+              let voice = AVSpeechSynthesisVoice(identifier: identifier),
+              voice.identifier == identifier,
+              voice.language.replacingOccurrences(of: "_", with: "-") == locale else { return nil }
+        return voice
+    }
     let enhanced = name.hasSuffix(" (Enhanced)")
     let premium = name.hasSuffix(" (Premium)")
     let base = name.replacingOccurrences(of: " (Enhanced)", with: "")
@@ -86,7 +110,7 @@ public func narrationBegin(_ id: UInt32, _ json: UnsafePointer<CChar>) -> Bool {
           let text = body["text"] as? String, !text.isEmpty, text.count <= 3000,
           let name = body["voice"] as? String, let locale = body["locale"] as? String,
           let speed = body["rate"] as? Double, speed.isFinite, speed >= 0.75, speed <= 2,
-          let voice = requestedVoice(name, locale) else { return false }
+          let voice = requestedVoice(body["identifier"] as? String ?? "", name, locale) else { return false }
     let job = NarrationJob(id)
     narrationLock.lock(); narrationJob = job; narrationLock.unlock()
     DispatchQueue.main.async {

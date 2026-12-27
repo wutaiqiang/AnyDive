@@ -64,6 +64,7 @@ function localNarration(preferences) {
   const prefs = localSpeechPreferences(preferences);
   return {
     voice: prefs.voice,
+    chunkPolicy: require("./mac-narration").kokoroChunks,
     voices: (signal) => localSpeech.voices(prefs, signal),
     synthesize: (text, rate, signal, _spawn, voice) =>
       localSpeech.synthesize(text, rate ?? 1, signal, voice.name, prefs),
@@ -5465,7 +5466,12 @@ ipcMain.handle("previewVoice", async (event, value = {}) => {
       throw Error("Finish the current speech before previewing a voice.");
     const name = require("./mac-narration").voiceName(value.voice);
     const voice = name
-      ? voices.find((item) => item.name === name)
+      ? voices.find(
+          (item) => require("./mac-narration").voiceKey(item) === name,
+        ) ||
+        voices.find((item) =>
+          require("./mac-narration").matchesVoice(item, name),
+        )
       : require("./mac-narration").selectVoice(
           voices,
           config.appleLocale && config.appleLocale !== "auto"
@@ -5484,7 +5490,7 @@ ipcMain.handle("previewVoice", async (event, value = {}) => {
         value.rate ?? config.speechRate ?? 1,
       ),
       voice.locale,
-      voice.name,
+      require("./mac-narration").voiceKey(voice),
       engine,
     );
     const run = (voicePreview = speechTurn.current);

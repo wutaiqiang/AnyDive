@@ -364,6 +364,14 @@ class LocalSpeech {
   recognizer(prefs = this.preferences()) {
     return new LocalRecognizer(prefs, this.options);
   }
+  idleAfter(worker) {
+    if (this.worker !== worker || worker.closed) return;
+    clearTimeout(this.idle);
+    this.idle = setTimeout(() => {
+      if (!this.pending && this.worker === worker) worker.close();
+    }, 300000);
+    this.idle.unref?.();
+  }
   async tts(prefs = this.preferences(), signal) {
     signal?.throwIfAborted();
     const normalized = localSpeechPreferences(prefs);
@@ -373,31 +381,17 @@ class LocalSpeech {
       this.key = key;
       this.worker = new SpeechWorker("tts", normalized, this.options);
       this.worker.on("failure", () => {});
+      const loaded = this.worker;
+      void loaded.ready.then(() => this.idleAfter(loaded)).catch(() => {});
     }
     const worker = this.worker;
-    let abort;
-    const aborted =
-      signal &&
-      new Promise((_, reject) => {
-        abort = () => {
-          reject(signal.reason);
-          worker.close();
-        };
-        signal.addEventListener("abort", abort, { once: true });
-      });
-    try {
-      await (aborted ? Promise.race([worker.ready, aborted]) : worker.ready);
-    } finally {
-      if (abort) signal.removeEventListener("abort", abort);
-    }
+    // Readiness belongs to the engine, not a turn. A cancelled listener must
+    // not kill shared model loading or another settings/warm-up caller.
+    await waitForSpeech(worker.ready, signal);
     signal?.throwIfAborted();
     if (worker.closed || worker !== this.worker)
       throw failure("LOCAL_SPEECH_EXIT");
-    clearTimeout(this.idle);
-    this.idle = setTimeout(() => {
-      if (!this.pending && this.worker === worker) worker.close();
-    }, 300000);
-    this.idle.unref?.();
+    this.idleAfter(worker);
     return worker;
   }
   async voices(prefs, signal) {
@@ -420,27 +414,63 @@ class LocalSpeech {
   }
   async synthesize(text, rate, signal, voice, prefs = this.preferences()) {
     signal.throwIfAborted();
-    const worker = await this.tts(prefs, signal);
+    let worker = await this.tts(prefs, signal);
+    if (this.pending?.cancelled) {
+      // Python inference cannot be interrupted without unloading the model.
+      // Give the cancelled short chunk a bounded drain window; its PCM is
+      // discarded, and the next turn never overlaps it or replays it.
+      await waitForSpeech(this.pending.drained, signal);
+      if (this.worker !== worker) throw failure("LOCAL_SPEECH_EXIT");
+      if (worker.closed) worker = await this.tts(prefs, signal);
+    }
     signal.throwIfAborted();
     if (this.pending) throw Error("Local synthesis is already running.");
     const id = (this.sequence = (this.sequence || 0) + 1);
+    let drained;
+    const job = {
+      id,
+      cancelled: false,
+      drained: new Promise((resolve) => {
+        drained = resolve;
+      }),
+    };
     return new Promise((resolve, reject) => {
+      let timer, drainTimer;
       const finish = (error, audio) => {
-        if (this.pending !== id) return;
+        if (this.pending !== job) return;
         this.pending = null;
         clearTimeout(timer);
+        clearTimeout(drainTimer);
         signal.removeEventListener("abort", abort);
         worker.off("message", receive);
         worker.off("failure", fail);
         worker.off("closed", closed);
-        if (error) reject(error);
-        else resolve(audio);
+        drained();
+        this.idleAfter(worker);
+        if (!job.cancelled) {
+          if (error) reject(error);
+          else resolve(audio);
+        }
       };
       const fail = (error) => finish(error);
       const closed = () => finish(failure("LOCAL_SPEECH_EXIT"));
       const abort = () => {
-        finish(signal.reason);
-        worker.close();
+        if (job.cancelled) return;
+        job.cancelled = true;
+        reject(signal.reason);
+        drainTimer = setTimeout(() => {
+          worker.report({
+            state: "timeout",
+            localSpeechMode: "tts",
+            audioPhase: "synthesis",
+          });
+          worker.close();
+        }, this.options?.drainTimeout ?? 1500);
+        worker.report({
+          state: "waiting",
+          localSpeechMode: "tts",
+          audioPhase: "synthesis",
+        });
       };
       const receive = (event) => {
         if (event.id !== id) return;
@@ -473,11 +503,11 @@ class LocalSpeech {
           worker.close();
         }
       };
-      this.pending = id;
-      const timer = setTimeout(() => {
+      this.pending = job;
+      timer = setTimeout(() => {
         finish(failure("LOCAL_SPEECH_TIMEOUT"));
         worker.close();
-      }, 45000);
+      }, this.options?.synthesisTimeout ?? 45000);
       worker.on("message", receive);
       worker.on("failure", fail);
       worker.on("closed", closed);
@@ -491,7 +521,26 @@ class LocalSpeech {
   }
   close() {
     clearTimeout(this.idle);
-    this.worker?.close();
+    const worker = this.worker;
+    this.worker = null;
+    worker?.close();
+  }
+}
+
+async function waitForSpeech(pending, signal) {
+  signal?.throwIfAborted();
+  if (!signal) return pending;
+  let abort;
+  const cancelled = new Promise((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+  });
+  try {
+    const result = await Promise.race([pending, cancelled]);
+    signal.throwIfAborted();
+    return result;
+  } finally {
+    signal.removeEventListener("abort", abort);
   }
 }
 module.exports = {

@@ -31,6 +31,40 @@ function voiceName(value) {
     : "";
 }
 
+const voiceKey = (voice) => voice.identifier || voice.name;
+const matchesVoice = (voice, key) =>
+  voiceKey(voice) === key || voice.name === key || voice.cliName === key;
+
+function mergeVoices(native, cli) {
+  const used = new Set();
+  const named = native.map((voice) => ({
+    ...voice,
+    name:
+      voice.name +
+      (voice.quality === 3
+        ? " (Premium)"
+        : voice.quality === 2
+          ? " (Enhanced)"
+          : ""),
+  }));
+  const result = named.map((voice) => {
+    const alias = cli.find(
+      (v) => v.name === voice.name && v.locale === voice.locale,
+    );
+    // Name collisions cannot prove that the CLI exposes this exact voice.
+    if (
+      alias &&
+      named.filter((v) => v.name === voice.name && v.locale === voice.locale)
+        .length === 1
+    ) {
+      used.add(alias);
+      return { ...voice, cliName: alias.name };
+    }
+    return voice;
+  });
+  return [...result, ...cli.filter((voice) => !used.has(voice))];
+}
+
 function selectVoice(voices, locale, preferred = "") {
   const language = locale.split("-")[0];
   const match = voices.filter((voice) => {
@@ -49,21 +83,54 @@ function selectVoice(voices, locale, preferred = "") {
         ? 10
         : 0) +
     (/^(Tingting|Meijia|Sinji|Samantha)(?:\s|$)/.test(voice.name) ? 5 : 0);
+  // Expanding the catalog must not silently change Automatic to a native-only
+  // voice which the user's OS may enumerate but be unable to render as PCM.
+  const cliCompatible = match.filter(
+    (voice) => !voice.identifier || voice.cliName,
+  );
+  const automatic = cliCompatible.length ? cliCompatible : match;
   return (
-    match.find((voice) => voice.name === voiceName(preferred)) ||
-    match.sort((a, b) => score(b) - score(a))[0]
+    match.find((voice) => voiceKey(voice) === voiceName(preferred)) ||
+    match.find((voice) => matchesVoice(voice, voiceName(preferred))) ||
+    automatic.sort((a, b) => score(b) - score(a))[0]
   );
 }
 
-function listVoices(signal, spawn = require("node:child_process").spawn) {
+async function listVoices(
+  signal,
+  spawn = require("node:child_process").spawn,
+  resident = spawn === require("node:child_process").spawn
+    ? require("./mac-native-narration").systemNarration()
+    : null,
+) {
+  signal.throwIfAborted();
+  let native = [];
+  try {
+    native = resident?.voices?.() || [];
+  } catch {
+    // An old dylib or invalid catalog must not disable CLI-installed voices.
+  }
+  try {
+    return mergeVoices(native, await listCliVoices(signal, spawn));
+  } catch (error) {
+    signal.throwIfAborted();
+    if (native.length) return mergeVoices(native, []);
+    throw error;
+  }
+}
+
+function listCliVoices(signal, spawn) {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = spawn("/usr/bin/say", ["-v", "?"], {
       stdio: ["ignore", "pipe", "ignore"],
     });
     let output = "";
+    let settled = false;
     const abort = () => child.kill();
     const finish = (error) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       signal.removeEventListener("abort", abort);
       if (signal.aborted) reject(signal.reason);
@@ -105,7 +172,15 @@ function speechRate(value) {
 function boundary(text, i) {
   const character = text[i];
   if (character === "。") return true;
-  if (/[！？!?\n]/u.test(character)) return true;
+  if (/[！？!?]/u.test(character)) return true;
+  // Soft layout wraps are not utterances. Only a blank paragraph is a break.
+  if (/[\r\n\u2028\u2029]/u.test(character))
+    return (
+      !(character === "\n" && text[i - 1] === "\r") &&
+      /^[\t ]*[\r\n\u2028\u2029]/u.test(
+        text.slice(i + (character === "\r" && text[i + 1] === "\n" ? 2 : 1)),
+      )
+    );
   if (character !== ".") return false;
   const next = text[i + 1];
   return next === undefined || !/[\p{L}\p{N}]/u.test(next);
@@ -114,13 +189,45 @@ function boundary(text, i) {
 // Take the next spoken chunk. With `complete` false, returns null until enough
 // text has arrived to choose a boundary; this lets streamed replies start
 // speaking after the first short sentence instead of a full block.
-function takeChunk(text, first = true, complete = true) {
+const kokoroChunks = Object.freeze({
+  firstLimit: 24,
+  limit: 48,
+  firstWordLimit: 72,
+  wordLimit: 120,
+});
+
+function takeChunk(text, first = true, complete = true, policy) {
   if (typeof text !== "string" || !text) return null;
-  const limit = first ? 100 : 180;
-  const min = first ? (/^\s*\p{Script=Han}/u.test(text) ? 2 : 6) : 24;
+  const han = /\p{Script=Han}/u.test(text);
+  const limit = policy
+    ? han
+      ? first
+        ? policy.firstLimit
+        : policy.limit
+      : first
+        ? policy.firstWordLimit
+        : policy.wordLimit
+    : first
+      ? 100
+      : 180;
+  const min = first
+    ? /^\s*\p{Script=Han}/u.test(text)
+      ? 2
+      : 6
+    : policy
+      ? han
+        ? 8
+        : 16
+      : 24;
+  const clauseMin = han ? (first ? 8 : 16) : first ? 24 : 40;
   let end = 0;
   for (let i = min; i < text.length && i < limit; i++) {
-    if (!boundary(text, i)) continue;
+    const clause =
+      policy &&
+      i >= clauseMin &&
+      /[，,；;]/u.test(text[i]) &&
+      !(/\d/u.test(text[i - 1]) && /\d/u.test(text[i + 1] || ""));
+    if (!boundary(text, i) && !clause) continue;
     end = i + 1;
     while (
       end < text.length &&
@@ -131,8 +238,20 @@ function takeChunk(text, first = true, complete = true) {
     break;
   }
   if (!end) {
-    if (text.length >= limit) end = limit;
-    else if (!complete) return null;
+    if (text.length >= limit) {
+      end = limit;
+      // Prefer a whole word when a Latin phrase hits the latency cap.
+      if (
+        /[\p{Script=Latin}\p{N}]/u.test(text[end - 1]) &&
+        /[\p{Script=Latin}\p{N}]/u.test(text[end] || "")
+      ) {
+        for (let i = end - 1; i >= Math.floor(limit / 2); i--)
+          if (/\s/u.test(text[i])) {
+            end = i + 1;
+            break;
+          }
+      }
+    } else if (!complete) return null;
     else end = text.length;
   }
   // Never split a UTF-16 surrogate pair between two synthesis requests.
@@ -143,12 +262,12 @@ function takeChunk(text, first = true, complete = true) {
   return { chunk: text.slice(0, end).trim(), rest: text.slice(end) };
 }
 
-function chunks(text) {
+function chunks(text, policy) {
   const parts = [];
   let rest = String(text || "");
   let first = true;
   while (rest) {
-    const next = takeChunk(rest, first, true);
+    const next = takeChunk(rest, first, true, policy);
     if (!next) break;
     rest = next.rest;
     if (next.chunk) parts.push(next.chunk);
@@ -237,6 +356,16 @@ function spokenSymbols(text, locale = "") {
   return value;
 }
 
+function spokenText(text, locale = "") {
+  // Run symbol handling BEFORE removing layout, so a Markdown bullet cannot
+  // turn into an inline minus sign. The UI/caption source stays untouched.
+  return spokenSymbols(text, locale)
+    .replace(/[\[\]]/g, " ")
+    .replace(/\s+/gu, " ")
+    .replace(/(?<=\p{Script=Han}) (?=\p{Script=Han})/gu, "")
+    .trim();
+}
+
 async function synthesize(
   text,
   rate,
@@ -252,19 +381,19 @@ async function synthesize(
       try {
         return await resident[
           stream && resident.streaming ? "stream" : "synthesize"
-        ](
-          spokenSymbols(text, voice?.locale).replace(/[\[\]]/g, " "),
-          speechRate(rate),
-          signal,
-          voice,
-        );
-      } catch {
+        ](spokenText(text, voice?.locale), speechRate(rate), signal, voice);
+      } catch (error) {
         // No audio has been played at this boundary. Keep old dylibs and
         // voices absent from AVFoundation usable, without replaying speech.
         signal.throwIfAborted();
+        if (voice?.identifier && !voice.cliName) throw error;
       }
     }
   }
+  if (voice?.identifier && !voice.cliName)
+    throw Error(
+      "Selected system voice is unavailable through the native speech engine.",
+    );
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "anydive-speech-"));
   try {
     signal.throwIfAborted();
@@ -273,7 +402,7 @@ async function synthesize(
       const child = spawn(
         "/usr/bin/say",
         [
-          ...(voice ? ["-v", voice.name] : []),
+          ...(voice ? ["-v", voice.cliName || voice.name] : []),
           "-o",
           output,
           "--file-format=WAVE",
@@ -305,10 +434,7 @@ async function synthesize(
       signal.addEventListener("abort", abort, { once: true });
       child.stdin.on("error", () => {});
       if (signal.aborted) abort();
-      else
-        child.stdin.end(
-          spokenSymbols(text, voice?.locale).replace(/[\[\]]/g, " "),
-        );
+      else child.stdin.end(spokenText(text, voice?.locale));
     });
     signal.throwIfAborted();
     return { ...decodeWave(await fs.readFile(output)), backend: "system-cli" };
@@ -323,6 +449,8 @@ function synthesizeStream(text, rate, signal, spawn, voice) {
 
 module.exports = {
   spokenSymbols,
+  spokenText,
+  kokoroChunks,
   speechRate,
   chunks,
   takeChunk,
@@ -332,6 +460,9 @@ module.exports = {
   parseVoices,
   narrationLanguage,
   selectVoice,
+  voiceKey,
+  matchesVoice,
+  mergeVoices,
   voiceName,
   listVoices,
 };

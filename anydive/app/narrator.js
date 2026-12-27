@@ -44,7 +44,10 @@ function prepareSpeech(
         require("./mac-narration")[
           streaming ? "synthesizeStream" : "synthesize"
         ];
-      const audio = await synthesize(text, rate, signal, spawn, voice);
+      const spoken = engine
+        ? require("./mac-narration").spokenText(text, voice?.locale)
+        : text;
+      const audio = await synthesize(spoken, rate, signal, spawn, voice);
       if (audio.chunks) {
         trace.report("synthesis", "ready", {
           attempt: number,
@@ -171,7 +174,7 @@ class Narrator {
       else complete();
     });
     child.stdin.on("error", () => {});
-    child.stdin.end(text.slice(0, 3000).replace(/[\[\]]/g, " "));
+    child.stdin.end(require("./mac-narration").spokenText(text.slice(0, 3000)));
     return finished;
   }
   async sayWindows(text, rate, options) {
@@ -181,13 +184,14 @@ class Narrator {
         chunks,
         narrationLanguage,
         speechRate,
+        spokenText,
       } = require("./mac-narration");
       const language = narrationLanguage(text, options.language);
       const synthesize =
         this.windowsSpeech || require("./windows/narration").synthesize;
       for (const part of chunks(text.slice(0, 3000))) {
         const audio = await synthesize(
-          part,
+          spokenText(part, language),
           speechRate(rate ?? 1),
           language,
           controller.signal,
@@ -209,7 +213,7 @@ class Narrator {
     const trace = speechTrace(false);
     const engine =
       options.engine !== undefined ? options.engine : this.enginePreference?.();
-    const parts = chunks(text.slice(0, 3000));
+    const parts = chunks(text.slice(0, 3000), engine?.chunkPolicy);
     let voice,
       captionCursor = 0;
     const prepare = (part) => {
@@ -460,7 +464,7 @@ class Narrator {
         signal.throwIfAborted();
         const rest = source.slice(cursor);
         if (rest) {
-          const next = takeChunk(rest, first, closed);
+          const next = takeChunk(rest, first, closed, engine?.chunkPolicy);
           if (next) {
             cursor += rest.length - next.rest.length;
             first = false;

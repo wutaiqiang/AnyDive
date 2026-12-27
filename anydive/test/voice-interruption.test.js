@@ -411,8 +411,8 @@ function desktop(
       },
       markBox() { mark({action:"box",x:100,y:100,w:100,h:100}); },
       delayPreviewVoices(promise) { narrator.availableVoices = () => promise; },
-      stubSystemVoices(say) {
-        narrator.availableVoices = async () => [{ name: "Tingting", locale: "zh-CN" }, { name: "Samantha", locale: "en-US" }];
+      stubSystemVoices(say, voices) {
+        narrator.availableVoices = async () => voices || [{ name: "Tingting", locale: "zh-CN" }, { name: "Samantha", locale: "en-US" }];
         narrator.say = async (text, rate, options) => say({ text, rate, options });
       },
       setBleed(value) {
@@ -3333,4 +3333,20 @@ test("late speech packets are diagnosed separately from user mute and brief ackn
     rows.some((r) => r.event === "narration" && r.reason === "brief-result"),
   );
   assert.equal(f.harness.state().speakReplies, true);
+});
+
+test("system preview resolves duplicate voice names by native ID and passes that ID to playback", async (t) => {
+  const f = desktop(t),
+    spoken = [];
+  const voices = [
+    { name: "Same voice", identifier: "com.apple.voice.one", locale: "zh-CN" },
+    { name: "Same voice", identifier: "com.apple.voice.two", locale: "zh-CN" },
+  ];
+  f.harness.stubSystemVoices((row) => spoken.push(row), voices);
+  const sender = f.harness.sender();
+  await f.handlers.get("previewVoice")(sender, { voice: voices[1].identifier });
+  assert.equal(spoken[0].options.voice, voices[1].identifier);
+  assert.match(spoken[0].text, /你好/);
+  await f.handlers.get("previewVoice")(sender, { voice: voices[0].name });
+  assert.equal(spoken[1].options.voice, voices[0].identifier);
 });

@@ -10,7 +10,7 @@ function systemNarration() {
     const lib = require("koffi").load(
       require("node:path").join(process.resourcesPath, "Speech.dylib"),
     );
-    let readChunk;
+    let readChunk, voices;
     try {
       readChunk = lib.func(
         "int32_t anydive_tts_read_chunk(uint32_t, _Out_ void *, int32_t)",
@@ -18,8 +18,14 @@ function systemNarration() {
     } catch {
       // Missing streaming symbol is a supported older native installation.
     }
+    try {
+      voices = lib.func("int32_t anydive_tts_voices(_Out_ void *, int32_t)");
+    } catch {
+      // Catalogs are optional too; older dylibs keep CLI discovery.
+    }
     resident = new ResidentNarration({
       readChunk,
+      voices,
       begin: lib.func("bool anydive_tts_begin(uint32_t, const char *)"),
       read: lib.func(
         "int32_t anydive_tts_read(uint32_t, _Out_ void *, int32_t)",
@@ -39,6 +45,42 @@ class ResidentNarration {
     this.timeoutMs = timeoutMs;
     this.sequence = 0;
     this.warmed = new Set();
+  }
+  voices() {
+    if (!this.native.voices) return [];
+    const buffer = Buffer.alloc(512 * 1024);
+    const size = this.native.voices(buffer, buffer.length);
+    if (!Number.isInteger(size) || size <= 0 || size > buffer.length)
+      throw Error("Invalid native speech voice list.");
+    const voices = JSON.parse(buffer.toString("utf8", 0, size));
+    const identifiers = new Set();
+    if (!Array.isArray(voices) || voices.length > 1024)
+      throw Error("Invalid native speech voice list.");
+    return voices.map((voice) => {
+      const safe = (v) =>
+        typeof v === "string" &&
+        v.length > 0 &&
+        v.length <= 160 &&
+        v === v.trim() &&
+        !/[\p{Cc}]/u.test(v);
+      if (
+        !voice ||
+        !safe(voice.identifier) ||
+        !safe(voice.name) ||
+        typeof voice.locale !== "string" ||
+        !/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/u.test(voice.locale) ||
+        ![1, 2, 3].includes(voice.quality) ||
+        identifiers.has(voice.identifier)
+      )
+        throw Error("Invalid native speech voice list.");
+      identifiers.add(voice.identifier);
+      return {
+        identifier: voice.identifier,
+        name: voice.name,
+        locale: voice.locale,
+        quality: voice.quality,
+      };
+    });
   }
   cancelWarm() {
     this.warming?.controller.abort();
@@ -146,6 +188,7 @@ class ResidentNarration {
             text,
             rate,
             voice: voice?.name || "",
+            identifier: voice?.identifier || "",
             locale: voice?.locale || "",
           }),
         )
@@ -261,6 +304,7 @@ class ResidentNarration {
               text,
               rate,
               voice: voice?.name || "",
+              identifier: voice?.identifier || "",
               locale: voice?.locale || "",
             }),
           )

@@ -737,18 +737,33 @@ async function loadSystemVoices(refresh = false) {
   $("stopSystemVoice").textContent = zh ? "停止试听" : "Stop preview";
   $("refreshSystemVoices").textContent = zh ? "刷新音色" : "Refresh voices";
   $("systemVoiceHint").textContent = zh
-    ? "仅使用本机已安装音色。可在 macOS 系统设置下载更多音色；温柔程度请试听选择。不同语言会自动匹配，未安装的选择会回退。"
-    : "Installed voices only. Download more in macOS Settings and preview to choose. Other languages use a matching voice; missing voices fall back automatically.";
+    ? "列出本机向应用开放的系统音色，可试听并保存。macOS“朗读”中的 Siri 音色不一定向应用开放；没有列出或试听失败的音色暂不能使用。可下载音色后刷新；不同语言自动匹配。"
+    : "Preview and save installed voices exposed to apps. Siri voices in macOS Spoken Content may not be exposed to apps; unlisted voices or failed previews cannot be used. Refresh after downloading voices; other languages match automatically.";
   try {
     const voices = await anydive.invoke("systemVoices", { refresh });
     if (token !== systemVoicesGeneration) return;
     select.replaceChildren(
       new Option(zh ? "自动（按回复语言）" : "Automatic (reply language)", ""),
     );
-    for (const voice of voices)
-      select.add(new Option(voice.name + " · " + voice.locale, voice.name));
+    for (const voice of voices) {
+      const duplicate =
+        voices.filter((v) => v.name === voice.name && v.locale === voice.locale)
+          .length > 1;
+      select.add(
+        new Option(
+          voice.name +
+            " · " +
+            voice.locale +
+            (duplicate && voice.identifier ? " · " + voice.identifier : ""),
+          voice.identifier || voice.name,
+        ),
+      );
+    }
+    const selected =
+      voices.find((v) => (v.identifier || v.name) === preferred) ||
+      voices.find((v) => v.name === preferred || v.cliName === preferred);
     // Preserve a preference if its voice was removed; runtime falls back.
-    if (preferred && !voices.some((voice) => voice.name === preferred))
+    if (preferred && !selected)
       select.add(
         new Option(
           preferred +
@@ -756,7 +771,7 @@ async function loadSystemVoices(refresh = false) {
           preferred,
         ),
       );
-    select.value = preferred;
+    select.value = selected ? selected.identifier || selected.name : preferred;
     select.dataset.loaded = "true";
   } catch (error) {
     if (token === systemVoicesGeneration)
@@ -788,8 +803,8 @@ function renderLocalSpeech() {
     : "Local Kokoro · Chinese + English";
   $("localTtsVoiceLabel").textContent = zh ? "本地音色" : "Local voice";
   $("localTtsHint").textContent = zh
-    ? "先加载音色，再试听选择。首用需要加载模型；温柔程度请以实际试听为准。"
-    : "Load voices, then preview to choose. First use loads the model; listen to compare styles.";
+    ? "先加载音色，再试听选择。首用需加载模型，之后也需本机合成，长句可能慢于系统朗读；优先低延迟可选 macOS 系统音色。"
+    : "Load voices, then preview. Even after model loading, local synthesis takes time; long replies may be slower than system speech. Choose macOS voices when latency matters most.";
   for (const [id, cn, en] of [
     ["loadLocalVoices", "加载音色", "Load voices"],
     ["previewLocalVoice", "试听", "Preview"],

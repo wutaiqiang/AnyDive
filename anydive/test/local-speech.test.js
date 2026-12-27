@@ -130,7 +130,7 @@ test("missing executable, malformed protocol and oversized stdout fail closed", 
     assert.ok(f.children[0].killed);
   }
 });
-test("cold-load cancellation and synthesis cancellation kill only TTS; next turn restarts and plays", async (t) => {
+test("interruption drops old PCM but retains the loaded TTS worker; ASR stays independent", async (t) => {
   const f = fixture();
   const service = new LocalSpeech(() => ({}), f);
   const asr = service.recognizer();
@@ -145,7 +145,7 @@ test("cold-load cancellation and synthesis cancellation kill only TTS; next turn
   const stale = f.children[1];
   ac.abort();
   await assert.rejects(pending, /abort/i);
-  assert.ok(stale.killed);
+  assert.ok(!stale.killed);
   assert.ok(!f.children[0].killed);
   const next = service.synthesize(
     "下一轮",
@@ -154,17 +154,34 @@ test("cold-load cancellation and synthesis cancellation kill only TTS; next turn
     "zf_001",
   );
   await tick();
+  assert.equal(f.children.length, 2);
+  assert.equal(
+    stale.writes.filter((v) => v.type === "synthesize").length,
+    1,
+    "new inference waits for the old job to drain",
+  );
   stale.push(audio(1));
-  f.children[2].push(audio(2));
+  await tick();
+  assert.equal(stale.writes.at(-1).text, "下一轮");
+  stale.push(audio(1)); // A duplicate late packet cannot finish the new job.
+  stale.push(audio(2));
   assert.equal((await next).samples[0], 0.25);
+  assert.ok(!stale.killed);
+});
+
+test("cancelling a cold listener does not cancel shared readiness or the next turn", async (t) => {
   const cold = fixture({ ready: false });
   const other = new LocalSpeech(() => ({}), cold);
   t.after(() => other.close());
   const ctrl = new AbortController();
   const wait = other.voices({}, ctrl.signal);
+  const shared = other.voices({});
   ctrl.abort();
   await assert.rejects(wait, /abort/i);
-  assert.ok(cold.children[0].killed);
+  assert.ok(!cold.children[0].killed);
+  cold.children[0].push({ type: "ready", voices: cold.voices });
+  assert.deepEqual(await shared, cold.voices);
+  assert.equal(cold.children.length, 1);
 });
 test("invalid PCM is rejected; request ids cannot finish a different synthesis", async (t) => {
   const f = fixture();
@@ -342,4 +359,122 @@ test("runtime exit reports the mode and safe exit cause exactly once; deliberate
   await tick();
   assert.equal(reports.filter((value) => value.state === "failed").length, 1);
   assert.equal(reports.filter((value) => value.state === "ready").length, 2);
+});
+
+test("a queued turn can cancel while old inference drains; it never reaches Python", async (t) => {
+  const f = fixture();
+  const service = new LocalSpeech(() => ({}), f);
+  t.after(() => service.close());
+  const old = new AbortController();
+  const first = service.synthesize("旧回复", 1, old.signal, "zf_001");
+  await tick();
+  old.abort();
+  await assert.rejects(first, { name: "AbortError" });
+  const controller = new AbortController();
+  const waiting = service.synthesize(
+    "已过期的新回复",
+    1,
+    controller.signal,
+    "zf_001",
+  );
+  await tick();
+  controller.abort();
+  await assert.rejects(waiting, { name: "AbortError" });
+  const next = service.synthesize(
+    "保留的最新回复",
+    1,
+    new AbortController().signal,
+    "zf_001",
+  );
+  await tick();
+  const child = f.children[0];
+  assert.equal(child.writes.filter((v) => v.type === "synthesize").length, 1);
+  child.push(audio(1));
+  await tick();
+  assert.equal(child.writes.at(-1).text, "保留的最新回复");
+  child.push(audio(2));
+  await next;
+  assert(!child.writes.some((v) => v.text === "已过期的新回复"));
+  assert.equal(f.children.length, 1);
+});
+
+test("hung cancelled inference has a bounded drain then reloads only TTS", async (t) => {
+  const f = fixture();
+  const service = new LocalSpeech(() => ({}), { ...f, drainTimeout: 10 });
+  const asr = service.recognizer();
+  t.after(() => {
+    service.close();
+    asr.close();
+  });
+  await asr.ready;
+  const controller = new AbortController();
+  const first = service.synthesize("旧回复", 1, controller.signal, "zf_001");
+  await tick();
+  controller.abort();
+  await assert.rejects(first, { name: "AbortError" });
+  const closed = new Promise((resolve) => f.children[1].once("exit", resolve));
+  const next = service.synthesize(
+    "新回复",
+    1,
+    new AbortController().signal,
+    "zf_001",
+  );
+  await closed;
+  await tick();
+  assert.equal(f.children.length, 3);
+  assert(!f.children[0].killed);
+  f.children[1].push(audio(1));
+  f.children[2].push(audio(2));
+  assert.equal((await next).samples[0], 0.25);
+});
+
+test("shutdown or model change cannot resurrect a cancelled queued request", async (t) => {
+  for (const replacement of [false, true]) {
+    const f = fixture();
+    const service = new LocalSpeech(() => ({}), f);
+    t.after(() => service.close());
+    const controller = new AbortController();
+    const first = service.synthesize("旧回复", 1, controller.signal, "zf_001");
+    await tick();
+    controller.abort();
+    await assert.rejects(first, { name: "AbortError" });
+    const next = service.synthesize(
+      "不该复活",
+      1,
+      new AbortController().signal,
+      "zf_001",
+    );
+    const rejected = assert.rejects(next, { code: "LOCAL_SPEECH_EXIT" });
+    await tick();
+    if (replacement) await service.voices({ ttsModel: "/another/model" });
+    else service.close();
+    await rejected;
+    assert.equal(f.children.length, replacement ? 2 : 1);
+    assert(
+      f.children.every(
+        (child) => !child.writes.some((v) => v.text === "不该复活"),
+      ),
+    );
+  }
+});
+
+test("synthesis failure still closes the worker and releases the occupied slot", async (t) => {
+  const f = fixture();
+  const service = new LocalSpeech(() => ({}), { ...f, synthesisTimeout: 10 });
+  t.after(() => service.close());
+  await assert.rejects(
+    service.synthesize("会超时", 1, new AbortController().signal, "zf_001"),
+    { code: "LOCAL_SPEECH_TIMEOUT" },
+  );
+  assert(f.children[0].killed);
+  assert.equal(service.pending, null);
+  const next = service.synthesize(
+    "重新可用",
+    1,
+    new AbortController().signal,
+    "zf_001",
+  );
+  await tick();
+  f.children[1].push(audio(2));
+  await next;
 });
