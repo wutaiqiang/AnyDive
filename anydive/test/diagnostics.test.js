@@ -1214,3 +1214,35 @@ test("viewport freshness outcomes and reservation receipts survive upload withou
   assert.equal(rows[1].completedCount, 1);
   assert.doesNotMatch(JSON.stringify(rows), /PRIVATE/);
 });
+
+test("task contracts, fresh evidence and ledger completion remain separate after upload sanitization", (t) => {
+  const d = fixture(t);
+  for (const taskPhase of ["intent", "evidence", "completed", "blocked"])
+    d.record("task-feedback", {
+      taskPhase,
+      scopeKind: "desktop",
+      goalId: 6,
+      goalRevision: 2,
+      frame: 14,
+      taskKind: "scroll",
+      scrollDirection: "down",
+      scrollAmount: "one",
+      objective: "PRIVATE_GOAL",
+      evidence: "PRIVATE_PAGE",
+      contact: "PRIVATE_PERSON",
+    });
+  const rows = JSON.parse(gunzipSync(sanitizeBundle(d.bundle()))).records;
+  assert.deepEqual(
+    rows.map((row) => row.taskPhase),
+    ["intent", "evidence", "completed", "blocked"],
+  );
+  for (const row of rows) {
+    assert.equal(row.goalId, 6);
+    assert.equal(row.goalRevision, 2);
+    assert.equal(row.frame, 14);
+    assert.equal(row.taskKind, "scroll");
+    assert.equal(row.scrollDirection, "down");
+    assert.equal(row.scrollAmount, "one");
+  }
+  assert.doesNotMatch(JSON.stringify(rows), /PRIVATE/);
+});

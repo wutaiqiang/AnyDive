@@ -1,3 +1,9 @@
+const clauseChunks = Object.freeze({
+  firstLimit: 24,
+  limit: 48,
+  firstWordLimit: 72,
+  wordLimit: 120,
+});
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
@@ -13,7 +19,6 @@ const {
   selectVoice,
   listVoices,
   spokenText,
-  kokoroChunks,
   mergeVoices,
 } = require("../app/mac-narration");
 const { Narrator } = require("../app/narrator");
@@ -590,34 +595,31 @@ test("spoken layout removes soft wrapping, not punctuation, word spacing, signs 
   );
 });
 
-test("Kokoro uses bounded early clauses without waiting for a complete long reply", () => {
+test("An optional chunk policy uses bounded early clauses without waiting for a complete long reply", () => {
   const text = "这是没有标点的较长中文回答".repeat(3);
-  const first = takeChunk(text, true, false, kokoroChunks);
-  assert.equal(first.chunk.length, kokoroChunks.firstLimit);
+  const first = takeChunk(text, true, false, clauseChunks);
+  assert.equal(first.chunk.length, clauseChunks.firstLimit);
   assert.equal(first.chunk + first.rest, text);
   assert.equal(
-    takeChunk("今天可以先检查这里，然后再继续操作", true, false, kokoroChunks)
+    takeChunk("今天可以先检查这里，然后再继续操作", true, false, clauseChunks)
       .chunk,
     "今天可以先检查这里，",
   );
-  const parts = chunks(text.repeat(4), kokoroChunks);
+  const parts = chunks(text.repeat(4), clauseChunks);
   assert.equal(parts.join(""), text.repeat(4));
-  assert(parts.slice(1).every((v) => v.length <= kokoroChunks.limit));
+  assert(parts.slice(1).every((v) => v.length <= clauseChunks.limit));
   const english =
     "This is a long sentence with enough separate words to reach the chunk limit without cutting any English words in half.";
   assert.equal(
-    takeChunk(english, true, false, kokoroChunks).chunk,
+    takeChunk(english, true, false, clauseChunks).chunk,
     "This is a long sentence with enough separate words to reach the chunk",
   );
   assert.equal(
-    takeChunk("It costs about 123,456.00 dollars.", true, true, kokoroChunks)
+    takeChunk("It costs about 123,456.00 dollars.", true, true, clauseChunks)
       .chunk,
     "It costs about 123,456.00 dollars.",
   );
-  const unicode = chunks(
-    "中".repeat(23) + "😀" + "文".repeat(80),
-    kokoroChunks,
-  );
+  const unicode = chunks("中".repeat(23) + "😀" + "文".repeat(80));
   assert(
     unicode.every(
       (v) => !/[\uD800-\uDBFF]$/u.test(v) && !/^[\uDC00-\uDFFF]/u.test(v),
@@ -636,7 +638,7 @@ test("complete and streamed local speech normalize only the spoken copy and keep
     );
     const engine = {
       voice: "zf_001",
-      chunkPolicy: kokoroChunks,
+      chunkPolicy: clauseChunks,
       voices: async () => [{ name: "zf_001", locale: "zh-CN" }],
       synthesize: async (text) => {
         spoken.push(text);
@@ -653,7 +655,7 @@ test("complete and streamed local speech normalize only the spoken copy and keep
     let rest = raw,
       first = true;
     while (rest) {
-      const next = takeChunk(rest, first, true, kokoroChunks);
+      const next = takeChunk(rest, first, true, clauseChunks);
       rest = next.rest;
       if (next.chunk) expectedEnds.push(raw.length - rest.length);
       first = false;
@@ -670,7 +672,7 @@ test("complete and streamed local speech normalize only the spoken copy and keep
   }
 });
 
-test("Kokoro first clause reaches playback while the producer is still sending, with no timer delay", async () => {
+test("A short first clause reaches playback while the producer is still sending, with no timer delay", async () => {
   let started;
   const ready = new Promise((resolve) => {
     started = resolve;
@@ -680,7 +682,7 @@ test("Kokoro first clause reaches playback while the producer is still sending, 
   const narrator = new Narrator(assert.fail, "darwin", playback);
   narrator.enginePreference = () => ({
     voice: "zf_001",
-    chunkPolicy: kokoroChunks,
+    chunkPolicy: clauseChunks,
     voices: async () => [{ name: "zf_001", locale: "zh-CN" }],
     synthesize: async (text) => {
       spoken.push(text);
@@ -849,4 +851,32 @@ test("Automatic keeps a CLI-compatible voice when new native-only premium voices
     selectVoice(voices.slice(0, 1), "zh-CN").identifier,
     "native.premium",
   );
+});
+
+test("native reading preserves text beyond the old 3000-character cutoff in complete and streamed replies", async () => {
+  const text = "这是一篇用户要求从头念到尾的新闻。".repeat(180) + "全文末句。";
+  assert(text.length > 3000);
+  for (const streamed of [false, true]) {
+    const f = fixture();
+    const narrator = new Narrator(f.spawn, "darwin", async () => {});
+    if (streamed) {
+      const stream = narrator.sayStream(1, { language: "zh-CN" });
+      stream.push(text);
+      await stream.end();
+    } else await narrator.say(text, 1, { language: "zh-CN" });
+    const delivered = f.calls
+      .filter((row) => row.text)
+      .map((row) => row.text)
+      .join("");
+    assert.equal(delivered.replace(/\s/g, ""), text.replace(/\s/g, ""));
+  }
+});
+
+test("English reply selects an English system voice even with a Chinese input locale", async () => {
+  const f = fixture();
+  const narrator = new Narrator(f.spawn, "darwin", async () => {});
+  await narrator.say("See you tomorrow.", 1, { language: "zh-CN" });
+  const synthesis = f.calls.find((row) => row.text);
+  assert.equal(synthesis.args[synthesis.args.indexOf("-v") + 1], "Samantha");
+  assert.equal(synthesis.text, "See you tomorrow.");
 });

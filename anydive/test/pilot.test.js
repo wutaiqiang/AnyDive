@@ -8870,3 +8870,133 @@ test("pure resume preserves the latest directive, not the literal word continue"
   );
   assert.match(f.messages.at(-1), /target is visible/);
 });
+
+test("live nudge trace: a completed goal followed by 再往下一点 dispatches once and stops on fresh movement", async (t) => {
+  const f = setup([
+    batch(1, "scroll 400"),
+    batch(2, "scroll 300"),
+    batch(3, "scroll 300"),
+  ]);
+  t.after(() => f.pilot.close());
+  let count = 0;
+  const scroll = f.ctx.driver.scroll;
+  f.ctx.driver.scroll = (...args) => {
+    count++;
+    scroll(...args);
+  };
+  f.pilot.env.sample = () => scrollSample(count * 5);
+  await f.pilot.ask("带往下一点");
+  assert.equal(count, 1);
+  await f.pilot.ask("再往下一点");
+  assert.deepEqual(f.errors, []);
+  assert.match(f.pilot.goal, /User update: 再往下一点/);
+  assert.equal(count, 2);
+  assert.equal(
+    f.requests.length,
+    2,
+    "no extra brain round or third wheel after the eye verifies movement",
+  );
+  assert.equal(f.pilot.pending, false);
+});
+
+test("page reading and Chinese-to-English translation deliver plain replies with no desktop input", async (t) => {
+  for (const replyMode of ["read-aloud", "translation"])
+    for (const speech of [false, true]) {
+      const text =
+        replyMode === "read-aloud"
+          ? "新闻正文第一句。第二句。"
+          : "See you tomorrow.";
+      const f = setup([
+        {
+          status: "completed",
+          output: [
+            {
+              type: "message",
+              status: "completed",
+              content: [{ type: "output_text", text }],
+            },
+          ],
+        },
+      ]);
+      t.after(() => f.pilot.close());
+      f.pilot.env.platform = "darwin";
+      f.pilot.env.reviewTurn = async () => ({ mode: "answer", replyMode });
+      f.pilot.env.outputChannels = () => ({ speech });
+      f.pilot.env.webDigest = () => ({
+        url: "https://example.test/article",
+        text: "compact",
+        truncated: true,
+        reading: {
+          text,
+          truncated: false,
+          textScope: "article-or-main-source",
+        },
+      });
+      const delivered = [];
+      f.pilot.c.streamReply = () => speech;
+      f.pilot.c.finishReply = (value) => delivered.push(value);
+      await f.pilot.ask(
+        replyMode === "read-aloud"
+          ? "把这条新闻从头到尾念一遍"
+          : "请翻译成英文并念出来：明天见",
+      );
+      assert.deepEqual(f.errors, []);
+      assert.equal(
+        f.ctx.events.length,
+        0,
+        "no clipboard, shortcuts, clicks or scroll to produce speech",
+      );
+      assert.equal(f.messages.at(-1), text);
+      const context = checkpointContext(f.requests[0][1]);
+      assert.equal(context.outputContract.speech, speech);
+      assert.equal(context.intentReview.replyMode, replyMode);
+      assert.equal(
+        context.webPage.text,
+        replyMode === "read-aloud" ? text : "compact",
+      );
+      assert.equal(f.bases[0].tool_choice, "none");
+      assert.equal(
+        f.bases[0].max_output_tokens,
+        replyMode === "read-aloud" ? 8192 : 2048,
+      );
+    }
+});
+
+test("semantic completion contract connects a paraphrased directive to fresh eye evidence and retires extra input", async (t) => {
+  for (const command of ["scroll 300", "press down"]) {
+    const f = setup([batch(1, command), batch(2, command)]);
+    t.after(() => f.pilot.close());
+    const completion = { kind: "scroll", direction: "down", amount: "one" };
+    f.pilot.env.reviewTurn = async () => ({
+      mode: "action",
+      operation: "new",
+      completion,
+    });
+    f.pilot.env.sample = () =>
+      scrollSample(
+        f.ctx.events.filter(([op]) => op === "scroll" || op === "key").length *
+          5,
+      );
+    const evidence = [];
+    f.pilot.harness.on("task.evidence", (row) => evidence.push(row));
+    await f.pilot.ask("把正文稍稍往上带一点就好");
+    assert.deepEqual(f.errors, []);
+    assert.equal(
+      f.requests.length,
+      1,
+      "no planner round after verified displacement",
+    );
+    assert.equal(
+      f.ctx.events.filter(([op]) => op === "scroll" || op === "key").length,
+      1,
+    );
+    assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+    assert.deepEqual(
+      checkpointContext(f.requests[0][1]).intentReview.completion,
+      completion,
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(evidence.length, 1);
+    assert.equal(evidence[0].goalId, f.pilot.harness.goalCurrent().id);
+  }
+});

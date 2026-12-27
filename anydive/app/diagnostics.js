@@ -4,9 +4,45 @@ const { randomUUID } = require("node:crypto");
 const { gzipSync, gunzipSync } = require("node:zlib");
 const { normalizeBuild } = require("./build-info");
 const { safeCode, safeRequestId } = require("./model-error");
-const { speechErrorCodes, spawnCodes } = require("./local-speech");
+// Historical diagnostic schemas remain readable after removing external engines.
+const speechErrorCodes = [
+  "LOCAL_SPEECH_DEPENDENCY",
+  "LOCAL_SPEECH_MODEL",
+  "LOCAL_SPEECH_VOICE",
+  "LOCAL_SPEECH_START",
+  "LOCAL_SPEECH_PYTHON_MISSING",
+  "LOCAL_SPEECH_PYTHON_PERMISSION",
+  "LOCAL_SPEECH_PYTHON_FORMAT",
+  "LOCAL_SPEECH_TIMEOUT",
+  "LOCAL_SPEECH_PROTOCOL",
+  "LOCAL_SPEECH_EXIT",
+  "LOCAL_SPEECH_FAILED",
+];
+const spawnCodes = [
+  "ENOENT",
+  "ENOTDIR",
+  "EACCES",
+  "EPERM",
+  "ENOEXEC",
+  "EMFILE",
+  "ENFILE",
+  "ENOMEM",
+  "EAGAIN",
+];
 
 const enums = {
+  taskPhase: ["intent", "evidence", "completed", "blocked"],
+  taskKind: [
+    "general",
+    "open",
+    "open-url",
+    "close",
+    "reload",
+    "media",
+    "scroll",
+  ],
+  scrollDirection: ["up", "down"],
+  scrollAmount: ["one", "all"],
   scrollInput: ["wheel", "keyboard"],
   recordingProfile: ["balanced", "detail"],
   recordingCodec: ["h264", "vp8", "vp9", "unknown"],
@@ -620,6 +656,7 @@ const events = new Set([
   "export",
   "task",
   "task-route",
+  "task-feedback",
   "model-request",
   "model-payload",
   "narration",

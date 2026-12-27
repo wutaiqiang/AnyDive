@@ -37,6 +37,8 @@
     if (e === "voiceprint") return "ear";
     if (e.startsWith("voice-")) return system ? "system" : "ear";
     if (e === "web") return "screen";
+    if (e === "task-feedback")
+      return record.taskPhase === "evidence" ? "verify" : "bus";
     if (e === "sensor-input")
       return record.channel === "system" ? "system" : "ear";
     if (["viewport-feedback", "navigation-feedback"].includes(e))

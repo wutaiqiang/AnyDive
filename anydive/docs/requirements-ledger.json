@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "reviewedAt": "2026-12-26",
-  "baseline": "8bf13e0 + 本台账所在提交",
+  "reviewedAt": "2026-12-27",
+  "baseline": "296b537 + 本轮指令/完成条件与系统语音修正（其他条目仍保留原验收边界）",
   "scope": "按用户累计反馈和十二组设计拆出的去重检查项；数量取决于拆分粒度，不是完成率或全部自然语言意图覆盖证明。",
   "groups": [
     {
@@ -433,12 +433,12 @@
       "code": [
         "app/native-dictation.js",
         "app/languages.js",
-        "app/local-speech.js"
+        "app/mac-speech.js"
       ],
       "tests": [
         "test/native-dictation.test.js",
         "test/languages.test.js",
-        "test/local-speech.test.js"
+        "test/native-speech-settings.test.js"
       ],
       "acceptance": "中英人名和命令不被强制转成中文近音",
       "gap": "依赖引擎实际语言支持，识别质量未验收",
@@ -488,33 +488,33 @@
     {
       "id": "ASR-08",
       "group": "ASR",
-      "title": "开源离线语音可由用户选择安装",
-      "status": "path",
+      "title": "开源离线语音选项（已按用户要求撤回）",
+      "status": "missing",
       "code": [
-        "app/local-speech.js",
-        "app/local-speech-worker.py",
-        "scripts/install-local-speech.py"
+        "app/speech-preferences.js",
+        "docs/offline-speech-options_zh.md"
       ],
-      "tests": [
-        "test/local-speech-install.test.js",
-        "test/local-speech.test.js"
-      ],
-      "acceptance": "不自动下载模型；安装后探测解释器、引擎和文件",
-      "gap": "此环境未做用户 Mac 安装与资源占用测试",
+      "tests": ["test/native-speech-settings.test.js"],
+      "acceptance": "不再启动或提供外置 ASR/TTS；已有设置安全迁移，不删除用户自装文件",
+      "gap": "2026-12-27 用户改为只保留 macOS 系统语音；此项撤回，不列作本轮待安装需求",
       "native": "pending"
     },
     {
       "id": "ASR-09",
       "group": "ASR",
-      "title": "本地引擎启动、依赖错误可诊断恢复",
+      "title": "系统语音启动、权限及音色不可用可诊断恢复",
       "status": "path",
-      "code": ["app/local-speech.js", "app/setup-guide.js"],
-      "tests": [
-        "test/local-speech-settings.test.js",
-        "test/local-speech-install.test.js"
+      "code": [
+        "app/mac-speech.js",
+        "app/setup-guide.js",
+        "app/speech-preferences.js"
       ],
-      "acceptance": "Unavailable 给出阶段与修复入口，不吞错",
-      "gap": "短音频真机自测与模型质量仍待测",
+      "tests": [
+        "test/native-speech-settings.test.js",
+        "test/voice-interruption.test.js"
+      ],
+      "acceptance": "保留原生错误阶段与设置引导；旧外置偏好不能卡住系统启动",
+      "gap": "Mac 权限、安装音色及真实首声仍待测",
       "native": "pending"
     },
     {
@@ -522,9 +522,13 @@
       "group": "ASR",
       "title": "引擎切换后旧识别不能进入新会话",
       "status": "path",
-      "code": ["app/local-speech.js", "app/native-dictation.js"],
-      "tests": ["test/local-speech.test.js", "test/native-dictation.test.js"],
-      "acceptance": "旧 worker 迟到结果丢弃，新一轮仍能收音",
+      "code": ["app/native-dictation.js", "app/speech-preferences.js"],
+      "tests": [
+        "test/native-dictation.test.js",
+        "test/voice-interruption.test.js",
+        "test/native-speech-settings.test.js"
+      ],
+      "acceptance": "旧识别迟到结果丢弃；旧外置设置迁移不改变麦克风与朗读开关",
       "gap": "原生权限和设备切换待测",
       "native": "pending"
     },
@@ -689,10 +693,10 @@
       "group": "TTS",
       "title": "语音 worker 和音色热启",
       "status": "partial",
-      "code": ["app/mac-native-narration.js", "app/local-speech.js"],
+      "code": ["app/mac-native-narration.js", "app/narrator.js"],
       "tests": [
         "test/mac-native-narration.test.js",
-        "test/local-speech.test.js"
+        "test/mac-narration.test.js"
       ],
       "acceptance": "选定音色复用 worker，改音色使 warm 失效",
       "gap": "所有 fallback 尚非原生块输出；首声提速无实测",
@@ -753,10 +757,11 @@
       "group": "TTS",
       "title": "音色设置、试听及可用性提示",
       "status": "path",
-      "code": ["app/mac-narration.js", "app/bar.js"],
+      "code": ["app/mac-narration.js", "app/setup.js"],
       "tests": [
         "test/mac-narration.test.js",
-        "test/local-speech-settings.test.js"
+        "test/native-speech-settings.test.js",
+        "test/voice-interruption.test.js"
       ],
       "acceptance": "可选择喜欢音色，缺包不静默伪报可用",
       "gap": "温柔听感由用户试听，不保证系统装齐",

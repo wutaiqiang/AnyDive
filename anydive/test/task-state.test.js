@@ -367,3 +367,45 @@ test("selection evidence uses only dispatched commands and resets on new focus o
     assert.equal(t.keyboardHintText(), null);
   }
 });
+
+test("a revision installs a fresh completion contract, never an old movement result", () => {
+  const completion = { kind: "scroll", direction: "down", amount: "one" };
+  const t = new TaskState("让正文稍稍往上走一点", { completion });
+  assert.equal(t.intent.kind, "scroll");
+  assert.equal(t.expectations[0].done, false);
+  t.scrollFeedback.result = "moved";
+  assert.deepEqual(t.observe({}), { achieved: { kind: "scroll" } });
+  assert.equal(
+    t.scrollViolation({ action: "scroll", dy: 300 }).code,
+    "scroll-complete",
+  );
+  t.setGoal("再来一点", { completion });
+  assert.equal(
+    t.completion(),
+    null,
+    "old evidence cannot satisfy a new revision",
+  );
+  assert.equal(t.scrollFeedback.result, undefined);
+  t.scrollFeedback.result = "moved";
+  t.observe({});
+  t.scrollFeedback.result = "context-changed";
+  assert.equal(t.observe({}), null, "changed pages revoke the old completion");
+});
+
+test("compound/history and target-seeking goals cannot be completed by mere displacement", () => {
+  for (const goal of [
+    "打开新闻后往下找图片",
+    "往下移动网页，然后打开新闻",
+    "往下滑找到巴西新闻",
+    "scroll down until the experimental section is visible",
+    "查找这篇新闻\nUser update: 再往下一点",
+  ])
+    assert.equal(state(goal).expectations.length, 0, goal);
+  const t = state("滚动到底");
+  t.scrollFeedback.result = "moved";
+  assert.equal(
+    t.observe({}),
+    null,
+    "edge arrival is not proven by any movement",
+  );
+});

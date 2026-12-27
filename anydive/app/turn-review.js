@@ -2,7 +2,7 @@ const { chatCompletions, isModernModel } = require("./model-request");
 const questions = require("./questions");
 
 // Local wording is a latency hint, not the authority to remove tools. Review
-// only ambiguous read-only/ignored turns. This lane emits no actions and cannot
+// the admitted turn once, including apparent actions. This lane emits no actions and cannot
 // grant guest permission; the caller owns speaker, scope and revision checks.
 async function review(route, text, context, { signal, request } = {}) {
   if (!route) return null;
@@ -19,6 +19,11 @@ async function review(route, text, context, { signal, request } = {}) {
         content: [
           'Classify the FULL latest turn. Return JSON: "mode":"action"|"answer"|"clarify", "question":"". For action add "operation":"new"|"modify"|"continue". Modify corrects an ACTIVE/PAUSED goal; continue explicitly resumes it; otherwise new. Never revive completed/cancelled work from history.',
           'Action means the owner asks YOU to operate, including polite/indirect corrections. Negation is not permission. "下滑啊你不是要下滑吗" is action; "怎么下滑页面" is a tutorial. Preserve a live objective when its recipient or search app is corrected. Answer covers explanations, feedback, praise and questions about prior results, not replaying those actions.',
+          'For action, optionally declare "completion":{"kind":"scroll","direction":"up"|"down","amount":"one"|"all"}. Use one ONLY when the entire latest requested outcome is a single viewport displacement/nudge; all for an explicit page/edge-sized movement. Omit completion for finding a named target, continuous reading/search, or compound goals with subsequent work. A correction/repetition starts a new displacement expectation, never inherits earlier movement. This is an expectation, not evidence: never emit done/status/success. The Harness verifies movement on fresh post-input frames and retires the plan when this expectation is satisfied.',
+          require("./reply-delivery").readingPolicy +
+            ' For a request to read source text (e.g. 把这条新闻从头到尾念一遍), return mode:"answer", replyMode:"read-aloud", question:"". Only an explicit request to control a browser\'s own Read Aloud feature is mode action. Ordinary summaries/explanations omit replyMode.',
+          require("./reply-delivery").translationPolicy +
+            ' For translation return mode:"answer", replyMode:"translation", question:""; do not classify speaking the translation as a desktop action.',
           'Intent and target readiness are independent. Keep mode action for an instruction even if its target is unresolved; add "missing":"reference" and leave question empty. Keep mode answer for a question with an unresolved referent. The visual planner resolves the target from current images/history or asks; do not downgrade "click it" to an explanation, or upgrade "who is he" to a click.',
           'Resolve referents from recent same-speaker dialogue and explicit choices. A missing image here or a goal repeating the latest question is not reason to ask who/which. Clarify here only for missing authored-content (e.g. text to send/write absent from current request/clarification): add "missing":"authored-content" and one short question. If returning clarify for a reference, also set "intent":"action"|"answer" so deferring preserves the intent. Never guess among candidates or reuse an old drawing to fill missing content.',
           "screenDrawingState includes bounded reference-only recent lettering even after it fades. Use it to resolve which result a correction refers to; expiry is not loss of context. If whole-text versus component-edit scope is ambiguous, preserve action intent for the drawing planner to ask about the exact resulting text. Do not merge a drawing correction into an unrelated older browser task.",
@@ -46,10 +51,26 @@ async function review(route, text, context, { signal, request } = {}) {
     Array.isArray(result) ||
     Object.keys(result).some(
       (k) =>
-        !["mode", "question", "operation", "missing", "intent"].includes(k),
+        ![
+          "mode",
+          "question",
+          "operation",
+          "missing",
+          "intent",
+          "replyMode",
+          "completion",
+        ].includes(k),
     ) ||
     !["action", "answer", "clarify"].includes(result.mode) ||
     typeof result.question !== "string" ||
+    (result.completion != null &&
+      (result.mode !== "action" ||
+        !require("./pilot/completion-contract").validCompletion(
+          result.completion,
+        ))) ||
+    (result.replyMode != null &&
+      (result.mode !== "answer" ||
+        !["read-aloud", "translation"].includes(result.replyMode))) ||
     (result.missing != null &&
       result.missing !== "reference" &&
       !(result.mode === "clarify" && result.missing === "authored-content")) ||
@@ -77,6 +98,8 @@ async function review(route, text, context, { signal, request } = {}) {
   if (result.question !== "") throw Error("Invalid turn review.");
   return {
     mode: result.mode,
+    ...(result.completion && { completion: result.completion }),
+    ...(result.replyMode && { replyMode: result.replyMode }),
     ...(result.operation && { operation: result.operation }),
     ...(result.missing === "reference" && { missing: "reference" }),
   };

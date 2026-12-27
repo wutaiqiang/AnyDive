@@ -26,7 +26,6 @@ function fixture(options = {}) {
     captionGate: null,
     locale: "zh-CN",
     config: {},
-    isLocalAsr: require("../app/local-speech").isLocalAsr,
     screen: {
       getAllDisplays: () => [{ id: 123 }],
       getDisplayNearestPoint: () => ({ id: 123 }),
@@ -59,7 +58,6 @@ function fixture(options = {}) {
         return { restarts: 0 };
       }
     },
-    localSpeech: { recognizer: () => recognizer(ctx.config.localSpeech.asr) },
     require: (name) => {
       if (name === "./audio-captions") return { AudioCaptions };
       if (name === "./silero")
@@ -134,13 +132,13 @@ test("system ASR starts without a screenshot lane in desktop, call and camera+sc
     }
 });
 
-test("explicit local ASR also applies to the independent system-audio recognizer", async () => {
+test("retired local-engine preferences cannot redirect independent system audio away from Apple", async () => {
   for (const asr of ["sherpa", "sensevoice"]) {
     const f = fixture({ config: { localSpeech: { asr } } });
     f.ctx.ensureSystemAudio();
     await tick();
     assert.equal(f.speech.length, 1);
-    assert.equal(f.speech[0].kind, asr);
+    assert.equal(f.speech[0].kind, "macos");
     f.ctx.stopSystemAudio();
   }
 });

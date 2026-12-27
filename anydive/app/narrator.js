@@ -1,4 +1,6 @@
 const observation = require("./runtime-diagnostics");
+// Bounded but long enough for a requested article reading, not only chat.
+const maxSpeechCharacters = 12000;
 let speechSequence = 0;
 function speechTrace(streamed) {
   const origin = require("./interaction-trace").current();
@@ -174,7 +176,9 @@ class Narrator {
       else complete();
     });
     child.stdin.on("error", () => {});
-    child.stdin.end(require("./mac-narration").spokenText(text.slice(0, 3000)));
+    child.stdin.end(
+      require("./mac-narration").spokenText(text.slice(0, maxSpeechCharacters)),
+    );
     return finished;
   }
   async sayWindows(text, rate, options) {
@@ -189,7 +193,7 @@ class Narrator {
       const language = narrationLanguage(text, options.language);
       const synthesize =
         this.windowsSpeech || require("./windows/narration").synthesize;
-      for (const part of chunks(text.slice(0, 3000))) {
+      for (const part of chunks(text.slice(0, maxSpeechCharacters))) {
         const audio = await synthesize(
           spokenText(part, language),
           speechRate(rate ?? 1),
@@ -213,7 +217,10 @@ class Narrator {
     const trace = speechTrace(false);
     const engine =
       options.engine !== undefined ? options.engine : this.enginePreference?.();
-    const parts = chunks(text.slice(0, 3000), engine?.chunkPolicy);
+    const parts = chunks(
+      text.slice(0, maxSpeechCharacters),
+      engine?.chunkPolicy,
+    );
     let voice,
       captionCursor = 0;
     const prepare = (part) => {
@@ -417,7 +424,8 @@ class Narrator {
       finished.catch(() => {});
       return {
         push(value) {
-          if (typeof value === "string") text = value.slice(0, 3000);
+          if (typeof value === "string")
+            text = value.slice(0, maxSpeechCharacters);
         },
         end() {
           if (!ended) {
@@ -559,7 +567,7 @@ class Narrator {
     return {
       push(value) {
         if (signal.aborted || typeof value !== "string") return;
-        source = value.slice(0, 3000);
+        source = value.slice(0, maxSpeechCharacters);
         notify();
       },
       end() {

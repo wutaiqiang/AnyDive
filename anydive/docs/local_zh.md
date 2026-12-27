@@ -44,7 +44,7 @@ npm run opensky -- whisper
 
 Whisper 可能听错。语音识别后可能立即触发点击或输入。请留在键盘旁，使用 **Stop** 结束监听。
 
-中英混说可先用现有多语 Whisper 建立对照，再评估 [流式 Paraformer、SenseVoice 和 Kokoro 等离线候选](offline-speech-options_zh.md)。这些候选尚未接入 AnyDive；现有 Whisper 开关也不等于 ASR/TTS 已能与任意任务后端自由组合。不要为了换语音引擎被迫更换 DeepSeek 后端。
+macOS Pilot 当前仅保留 Apple Speech / 系统朗读，外置模型试用入口已撤回，见 [当前语音方案与迁移](offline-speech-options_zh.md)。此处本地模型后端的旧说明不等于任意 ASR/TTS 可以混接。
 
 ### 配合 ChatGPT 订阅使用
 

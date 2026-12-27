@@ -677,6 +677,7 @@ class Pilot {
           intent,
           scope,
           speakerId,
+          instruction: text,
         });
       else if (
         current.objective !== objective ||
@@ -688,6 +689,7 @@ class Pilot {
           intent,
           scope,
           speakerId,
+          instruction: text,
         });
       else result = current;
       return result || harness.goalCurrent(scope) || null;
@@ -716,6 +718,7 @@ class Pilot {
           intent,
           scope,
           speakerId,
+          instruction: text,
         });
       }
       return result || harness.goalCurrent(scope) || null;
@@ -1290,12 +1293,10 @@ class Pilot {
     const conversationOnly = call && !callAssist;
     const camera = call && this.env.camera?.() === true;
     const speechPhonetics = extra.speechPhonetics ?? this.phoneticHint(text);
-    const webPage = conversationOnly
-      ? undefined
-      : (extra.webPage ??
-        (typeof this.env.webDigest === "function"
-          ? this.env.webDigest()
-          : undefined));
+    const webPage = require("../reply-delivery").pageForReply(
+      conversationOnly ? undefined : (extra.webPage ?? this.env.webDigest?.()),
+      extra.intentReview?.replyMode,
+    );
     const app = extra.app ?? this.env.app?.();
     const handbook = conversationOnly
       ? []
@@ -1423,6 +1424,10 @@ class Pilot {
       // earlier turns) while the screen, history and receipt change every
       // round, so keep the stable block first and the per-frame block last.
       const context = JSON.stringify({
+        outputContract: require("../reply-delivery").outputContract(
+          this.env.outputChannels?.(),
+          extra.intentReview?.replyMode,
+        ),
         instruction: call
           ? conversationOnly
             ? camera
@@ -2426,11 +2431,11 @@ class Pilot {
       speaker.role === "owner" &&
       env.controlAllowed?.() !== false &&
       !resume &&
-      typeof env.reviewTurn === "function" &&
-      (question ||
-        planned.ignored ||
-        planned.operation === "conversation" ||
-        (wasPending && ["new", "modify"].includes(planned.operation)))
+      !["cancel", "interrupt", "stack"].includes(planned.operation) &&
+      // Route each admitted turn once, not each action round. Local verb
+      // hints cannot distinguish output (read/translate) from UI effects,
+      // nor decide the completion boundary of an unfamiliar paraphrase.
+      typeof env.reviewTurn === "function"
     ) {
       try {
         const reviewed = await env.reviewTurn(
@@ -2471,8 +2476,19 @@ class Pilot {
           return;
         }
         semanticMode = reviewed?.mode;
+        if (semanticMode === "action" && reviewed.completion)
+          intentReview = {
+            mode: semanticMode,
+            completion: reviewed.completion,
+          };
+        if (
+          semanticMode === "answer" &&
+          ["read-aloud", "translation"].includes(reviewed.replyMode)
+        )
+          intentReview = { mode: semanticMode, replyMode: reviewed.replyMode };
         if (reviewed?.missing === "reference")
           intentReview = {
+            ...intentReview,
             mode: semanticMode,
             missing: "reference",
             policy:
@@ -2846,6 +2862,8 @@ class Pilot {
     let timer = setTimeout(() => budget.abort(), remaining);
     const combined = AbortSignal.any([signal, deadline]);
     const base = this.baseFor(question, assisted, { task, visualHints });
+    if (question && intentReview?.replyMode === "read-aloud")
+      base.max_output_tokens = 8192;
     const correctionLimit = env.correctionLimit ?? 1;
     let checkClicks = env.clickLoop?.();
     const guard = env.batchGuard?.();
@@ -2898,6 +2916,7 @@ class Pilot {
         text;
     const taskState = new TaskState(currentRequest, {
       app: env.app?.() ?? null,
+      completion: intentReview?.completion,
     });
     let progressKind = null,
       progressUncertain = 0,
@@ -2906,8 +2925,12 @@ class Pilot {
     void this.harness
       ?.publish?.(
         "task.intent",
-        { goal: this.goal, intent: taskState.intent.kind },
-        { lane: "P2", source: "planner" },
+        {
+          goal: this.goal,
+          intent: taskState.intent.kind,
+          completion: intentReview?.completion,
+        },
+        { lane: "P2", source: "planner", ...goalToken },
       )
       ?.catch?.(() => {});
     let achieved;
@@ -3681,9 +3704,14 @@ class Pilot {
         if (observed?.achieved) {
           void this.harness
             ?.publish?.(
-              "task.completed",
-              { goal: this.goal, kind: observed.achieved.kind },
-              { lane: "P1", source: "task-state" },
+              "task.evidence",
+              {
+                goal: this.goal,
+                kind: observed.achieved.kind,
+                outcome: "satisfied",
+                frame: this.sequence + 1,
+              },
+              { lane: "P1", source: "task-state", ...goalToken },
             )
             ?.catch?.(() => {});
           return await finish(
@@ -5780,9 +5808,14 @@ class Pilot {
             }
             void this.harness
               ?.publish?.(
-                "task.completed",
-                { goal: this.goal, kind: achieved.kind },
-                { lane: "P1", source: "task-state" },
+                "task.evidence",
+                {
+                  goal: this.goal,
+                  kind: achieved.kind,
+                  outcome: "satisfied",
+                  frame: description.frame,
+                },
+                { lane: "P1", source: "task-state", ...goalToken },
               )
               ?.catch?.(() => {});
             if (achieved.kind === "open")

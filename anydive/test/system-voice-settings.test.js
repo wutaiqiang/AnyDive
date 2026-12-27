@@ -5,14 +5,14 @@ const fs = require("node:fs");
 const source = fs.readFileSync(require.resolve("../app/setup.js"), "utf8");
 const snippet = source.slice(
   source.indexOf("let systemVoicesGeneration"),
-  source.indexOf("function renderLocalSpeech"),
+  source.indexOf("function directKeyMatchesBase"),
 );
 function fixture(voices, saved) {
   const nodes = new Map();
   const node = (id) => {
     if (!nodes.has(id))
       nodes.set(id, {
-        value: id === "ttsEngine" ? "system" : "",
+        value: "",
         dataset: {},
         options: [],
         replaceChildren(...items) {

@@ -16,6 +16,7 @@ const {
 const path = require("node:path");
 const { ScrollFeedback } = require("./scroll-feedback");
 const { KeyboardNavigation } = require("./keyboard-navigation");
+const { validCompletion } = require("./completion-contract");
 const { normalizeUrl } = require("../browser-tabs");
 const pageAddress = (value) => normalizeUrl(value, { preserveFragment: true });
 const {
@@ -60,6 +61,10 @@ const scrollSmall =
   /(?:一点|一下|一点点|稍微|些许|少量|小步|别太多|别滑多|别滚多|不要太多|不要滑多|a\s+little|a\s+bit|slightly)/iu;
 const scrollFull =
   /(?:到底|到顶|到头|一屏|整页|整个页面|整个网页|全部|full\s*page|\bbottom\b|\btop\b)/iu;
+// A named destination is not a displacement contract. Leave these to the
+// semantic arrival eye; changed pixels alone must never mean target reached.
+const scrollSeek =
+  /(?:直到|直至|找到|找出|寻找|看到|看见|定位|\buntil\b|\bfind\b|\blocate\b|\breach\b|\blooking for\b)/iu;
 
 function cleanGoal(goal) {
   const raw = String(goal || "")
@@ -186,13 +191,20 @@ function quantityOf(goal) {
 function parseIntent(goal) {
   const raw = cleanGoal(goal);
   if (!raw || compound.test(raw)) return { kind: "general", goal: raw };
+  if (scrollSeek.test(raw)) return { kind: "general", goal: raw };
   const open =
     /^(?:请|請)?(?:打开|開啟|开启|启动|啟動|切换到|切換到|切到|切换|切換|去|进入|進入|open|launch|switch to|switch|go to)\s*(?:一下)?\s*(.+)$/iu.exec(
       raw,
     );
   if (open) {
     const target = open[1].trim();
-    if (target && target.length <= 120 && !actionVerbs.test(target)) {
+    if (
+      target &&
+      target.length <= 120 &&
+      !actionVerbs.test(target) &&
+      !scrollDown.test(target) &&
+      !scrollUp.test(target)
+    ) {
       const url =
         /^https?:\/\//iu.test(target) ||
         /网页版|網頁版|网页端|網頁端|网站|網站|website|\bweb\b/iu.test(target);
@@ -226,6 +238,7 @@ function parseIntent(goal) {
   if (
     raw.length <= 60 &&
     !scrollMeta.test(raw) &&
+    !scrollSeek.test(raw) &&
     down !== up &&
     (scrollWord.test(raw) || down || up)
   )
@@ -322,15 +335,20 @@ function singlePointClick(steps) {
 }
 
 class TaskState {
-  constructor(goal, { clock = () => performance.now(), app = null } = {}) {
+  constructor(
+    goal,
+    { clock = () => performance.now(), app = null, completion } = {},
+  ) {
     this.clock = clock;
     this.app = app;
-    this.setGoal(goal, { app });
+    this.setGoal(goal, { app, completion });
   }
-  setGoal(goal, { app = this.app } = {}) {
+  setGoal(goal, { app = this.app, completion } = {}) {
     this.rawGoal = String(goal || "");
     this.goal = cleanGoal(goal);
-    this.intent = parseIntent(this.goal);
+    this.intent = validCompletion(completion)
+      ? { ...completion, goal: this.goal }
+      : parseIntent(this.goal);
     this.expectations = expectationsFor(this.intent);
     this.app = app;
     this.kinds = new Map();
@@ -383,10 +401,9 @@ class TaskState {
       identity,
       image,
     });
-    if (scrollResult === "moved")
-      for (const expected of this.expectations)
-        if (expected.kind === "scroll" && expected.amount === "one")
-          expected.done = true;
+    for (const expected of this.expectations)
+      if (expected.kind === "scroll" && expected.amount === "one")
+        expected.done = scrollResult === "moved";
     let changed = screenChanged;
     if (
       changed === undefined &&
@@ -557,6 +574,16 @@ class TaskState {
   scrollViolation(step, intent = this.scrollIntent()) {
     step = this.scrollProbe(step);
     if (!step) return null;
+    if (
+      this.expectations.some(
+        (e) => e.kind === "scroll" && e.amount === "one" && e.done,
+      )
+    )
+      return {
+        code: "scroll-complete",
+        reason:
+          "The requested single scroll is already verified on the current page. Finish this operation; another delta requires a new user instruction, not another planner round.",
+      };
     const stalled = this.scrollFeedback.violation(step);
     if (stalled) return stalled;
     if (

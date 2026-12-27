@@ -143,6 +143,16 @@ function parsePage(
     );
   const fullText = plain(body);
   const text = fullText.slice(0, maxText);
+  // Keep a larger bounded source for explicit readings, not for every plan.
+  // This is public HTML, NOT the authenticated DOM or guaranteed full article.
+  const article = /<(article|main)\b[^>]*>([\s\S]*?)<\/\1\s*>/iu.exec(body);
+  const readingText = plain(article?.[2] || body);
+  const reading = {
+    text: readingText.slice(0, 6000),
+    truncated:
+      readingText.length > 6000 || String(html || "").length > source.length,
+    textScope: article ? "article-or-main-source" : "page-source",
+  };
   return {
     url,
     title,
@@ -150,6 +160,7 @@ function parsePage(
     headings,
     links,
     text,
+    reading,
     truncated: fullText.length > text.length,
     sourceChars: source.length,
   };

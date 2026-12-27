@@ -106,9 +106,6 @@ contextBridge.exposeInMainWorld("anydive", {
               "voiceprintEnroll",
               "voiceprintReset",
               "systemVoices",
-              "localSpeechVoices",
-              "localSpeechInstall",
-              "localSpeechStatus",
               "previewVoice",
             ]
           : []),

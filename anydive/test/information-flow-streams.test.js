@@ -377,3 +377,12 @@ test("conflicting starts are shown as unpaired instead of manufactured intervals
   assert.equal(concurrencyPeak(timeline), null);
   assert.equal(snapshot(timeline, 1).flatMap((s) => s.unpaired).length, 1);
 });
+
+test("completion evidence belongs to the eye, finalization and blockers belong to the bus", () => {
+  assert.equal(
+    lane(row("task-feedback", 0, { taskPhase: "evidence" })),
+    "verify",
+  );
+  for (const taskPhase of ["intent", "completed", "blocked"])
+    assert.equal(lane(row("task-feedback", 0, { taskPhase })), "bus");
+});

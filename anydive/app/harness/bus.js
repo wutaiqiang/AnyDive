@@ -182,6 +182,7 @@ class HarnessBus {
       parent = null,
       scope = DEFAULT_SCOPE,
       speakerId = null,
+      instruction,
     } = {},
   ) {
     const text = clean(objective, 12000);
@@ -196,7 +197,7 @@ class HarnessBus {
       revision: 1,
       status: "active",
       objective: text,
-      latestInstruction: text,
+      latestInstruction: clean(instruction, 4000) || text,
       original: text,
       source,
       parent,
@@ -459,16 +460,24 @@ class HarnessBus {
       parent = null,
       scope = DEFAULT_SCOPE,
       speakerId = null,
+      instruction,
     } = {},
   ) {
     if (["active", "paused"].includes(this._current(scope)?.status))
-      return this.replaceGoal(objective, { source, intent, scope, speakerId });
+      return this.replaceGoal(objective, {
+        source,
+        intent,
+        scope,
+        speakerId,
+        instruction,
+      });
     const goal = this._newGoal(objective, {
       source,
       intent,
       parent,
       scope,
       speakerId,
+      instruction,
     });
     if (!goal) return null;
     void this.publish(
@@ -498,6 +507,7 @@ class HarnessBus {
       intent = this.current,
       scope = DEFAULT_SCOPE,
       speakerId = null,
+      instruction,
     } = {},
   ) {
     if (!clean(objective, 12000)) return null;
@@ -515,6 +525,7 @@ class HarnessBus {
       parent: previous?.id ?? null,
       scope,
       speakerId,
+      instruction,
     });
     if (!goal) return null;
     if (previous) {
@@ -577,6 +588,7 @@ class HarnessBus {
         intent,
         scope,
         speakerId,
+        instruction: text,
       });
     if (!this._guardedGoal({ scope, goalId, revision })) return null;
     const update = clean(text, 2000);

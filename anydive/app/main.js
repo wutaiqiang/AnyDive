@@ -48,34 +48,6 @@ const narrator = new (require("./narrator").Narrator)(
     : undefined,
 );
 narrator.voicePreference = () => config.speechVoice || "";
-const {
-  LocalSpeech,
-  localSpeechPreferences,
-  localSpeechInstallation,
-  isLocalAsr,
-  isLocalTts,
-} = require("./local-speech");
-const localSpeech = new LocalSpeech(() => config.localSpeech, {
-  report: (value, error) =>
-    diagnose("local-speech", {
-      ...value,
-      ...(error ? require("./diagnostics").errorFields(error) : {}),
-    }),
-});
-function localNarration(preferences) {
-  const prefs = localSpeechPreferences(preferences);
-  return {
-    voice: prefs.voice,
-    chunkPolicy: require("./mac-narration").kokoroChunks,
-    voices: (signal) => localSpeech.voices(prefs, signal),
-    synthesize: (text, rate, signal, _spawn, voice) =>
-      localSpeech.synthesize(text, rate ?? 1, signal, voice.name, prefs),
-  };
-}
-narrator.enginePreference = () =>
-  mac && isLocalTts(config.localSpeech)
-    ? localNarration(config.localSpeech)
-    : null;
 const fs = require("node:fs");
 const path = require("node:path");
 const { applyEnvironment, useExistingStorage } = require("./compatibility");
@@ -1901,6 +1873,26 @@ let captions = null,
 let systemAudioWatch = null;
 const bleed = new BleedDetector();
 const harness = new HarnessBus();
+// Record the evidence-to-goal transition separately from input dispatch.
+// No prompt, page text, contact names or screenshot is included here.
+for (const [event, taskPhase] of [
+  ["task.intent", "intent"],
+  ["task.evidence", "evidence"],
+  ["goal.completed", "completed"],
+  ["goal.completion-blocked", "blocked"],
+])
+  harness.on(event, ({ scope, goalId, revision, payload }) => {
+    diagnose("task-feedback", {
+      taskPhase,
+      scopeKind: scope?.split(":")[0],
+      goalId,
+      goalRevision: payload.revision ?? revision,
+      frame: payload.frame,
+      taskKind: payload.intent || payload.kind,
+      scrollDirection: payload.completion?.direction,
+      scrollAmount: payload.completion?.amount,
+    });
+  });
 harness.on("work.*", ({ payload }) => {
   diagnose("work", payload);
   if (
@@ -2587,13 +2579,11 @@ function prewarmOutput() {
   if (now - outputWarmAt < 10000) return;
   outputWarmAt = now;
   // Output readiness must not depend on microphone/ASR being enabled.
-  const warm = isLocalTts(config.localSpeech)
-    ? localSpeech.tts(config.localSpeech)
-    : narrator.prewarm(
-        config.appleLocale ||
-          (config.interfaceLanguage === "zh-Hans" ? "zh-CN" : "en-US"),
-        config.speechRate ?? 1,
-      );
+  const warm = narrator.prewarm(
+    config.appleLocale ||
+      (config.interfaceLanguage === "zh-Hans" ? "zh-CN" : "en-US"),
+    config.speechRate ?? 1,
+  );
   void warm.catch(() => {});
 }
 function prewarmVoice() {
@@ -2623,7 +2613,6 @@ function prewarmVoice() {
 function disposeVoiceWarmup() {
   voiceDisposed = true;
   require("./mac-native-narration").closeSystemNarration();
-  localSpeech.close();
   closeCachedSpeech();
   clearSpeechWarm();
   const vad = cachedVad;
@@ -4164,10 +4153,7 @@ function ensureSystemSpeech() {
     target: captionTargetName || languageName(captionLanguage(config, locale)),
     locale: config.appleLocale || "auto",
     allowOnline: config.appleOnline === true,
-    createSpeech: (value, online) =>
-      isLocalAsr(config.localSpeech)
-        ? localSpeech.recognizer()
-        : new MacSpeech(value, online, tr),
+    createSpeech: (value, online) => new MacSpeech(value, online, tr),
     createVad: () => Silero.create(),
     onCaption: (value) => captionEmit(value),
     // Metadata only: passive media content never enters the owner command
@@ -4200,7 +4186,7 @@ function ensureSystemSpeech() {
       if (audioCaptions === instance && instance.active) {
         diagnose("system-audio", {
           stage: "recognizer",
-          source: isLocalAsr(config.localSpeech) ? "sherpa" : "macos",
+          source: "macos",
           state: "ready",
         });
       }
@@ -4487,7 +4473,6 @@ const keys = visionKeys(safeStorage);
 const windowsGateway = () =>
   windows && provider() === "custom" && !officialOpenAI();
 function speechSource(prefs) {
-  if (mac && isLocalAsr(prefs.localSpeech)) return "localSpeech";
   if (supportsPilot && prefs.provider === "deepseek") return "deepseekVoice";
   return prefs.provider === "custom"
     ? realtimeCredential(
@@ -4499,17 +4484,6 @@ function speechSource(prefs) {
 }
 function configuredSpeech(prefs) {
   const voice = voicePreferences(prefs);
-  if (mac && isLocalAsr(prefs.localSpeech)) {
-    voice.realtimeSpeech =
-      prefs.provider === "deepseek"
-        ? prefs.deepseekRealtime === true
-        : prefs.realtimeSpeech === true;
-    voice.speechModel =
-      prefs.localSpeech.asr === "sensevoice"
-        ? "Local SenseVoice · final segments"
-        : "Local Paraformer";
-    return voice;
-  }
   if (supportsPilot && prefs.provider === "deepseek") {
     voice.realtimeSpeech = prefs.deepseekRealtime === true;
     voice.speechModel =
@@ -4980,7 +4954,6 @@ function settings() {
     appleLocale: config.appleLocale || "auto",
     speechRate: require("./mac-narration").speechRate(config.speechRate ?? 1),
     speechVoice: config.speechVoice || "",
-    localSpeech: localSpeechPreferences(config.localSpeech),
     observationResolution: observationImage.resolution(
       config.observationResolution,
     ),
@@ -5476,41 +5449,6 @@ ipcMain.handle("systemVoices", async (event, value = {}) => {
   if (value.refresh === true) narrator.voicesAt = 0;
   return narrator.availableVoices();
 });
-ipcMain.handle("localSpeechVoices", async (event, prefs) => {
-  checkBarSender(event);
-  if (!mac) throw Error("Unavailable");
-  if (busy || speechTurn.speaking)
-    throw Error("Finish current speech before checking local voices.");
-  return localSpeech.voices(prefs);
-});
-ipcMain.handle("localSpeechStatus", (event, prefs) => {
-  checkBarSender(event);
-  if (!mac) throw Error("Unavailable");
-  return localSpeechInstallation(prefs);
-});
-ipcMain.handle("localSpeechInstall", (event, value = {}) => {
-  checkBarSender(event);
-  if (!mac) throw Error("Unavailable");
-  const script = app.isPackaged
-    ? path.join(process.resourcesPath, "local-speech", "install.py")
-    : path.join(__dirname, "..", "scripts", "install-local-speech.py");
-  const prefs = localSpeechPreferences(value);
-  const asr =
-    prefs.asr === "sherpa"
-      ? "paraformer"
-      : prefs.asr === "sensevoice"
-        ? "sensevoice"
-        : "none";
-  const tts = isLocalTts(prefs) ? prefs.tts : "none";
-  return (
-    "python3 '" +
-    script.replaceAll("'", "'\"'\"'") +
-    "' --install --asr " +
-    asr +
-    " --tts " +
-    tts
-  );
-});
 let voicePreview = null;
 let voicePreviewController = null;
 ipcMain.handle("previewVoice", async (event, value = {}) => {
@@ -5530,12 +5468,7 @@ ipcMain.handle("previewVoice", async (event, value = {}) => {
   const requested = epoch;
   const revision = harness.revision();
   try {
-    const engine = isLocalTts(value.localSpeech)
-      ? localNarration(value.localSpeech)
-      : null;
-    const voices = engine
-      ? await engine.voices(controller.signal)
-      : await narrator.availableVoices(controller.signal);
+    const voices = await narrator.availableVoices(controller.signal);
     controller.signal.throwIfAborted();
     if (requested !== epoch || revision !== harness.revision()) return;
     if (busy || questions.pending || speechTurn.speaking)
@@ -5567,7 +5500,6 @@ ipcMain.handle("previewVoice", async (event, value = {}) => {
       ),
       voice.locale,
       require("./mac-narration").voiceKey(voice),
-      engine,
     );
     const run = (voicePreview = speechTurn.current);
     try {
@@ -5980,12 +5912,7 @@ function stop(message = "", settings = false) {
   if (voice || dictation)
     diagnose("voice-stop", {
       stage: "voice",
-      source:
-        mac && isLocalAsr(config.localSpeech)
-          ? "sherpa"
-          : mac && config.appleSpeech
-            ? "macos"
-            : "provider",
+      source: mac && config.appleSpeech ? "macos" : "provider",
       state: message ? "failed" : "cancelled",
       speakReplies: config.speakReplies === true,
       voiceEnabled: voice,
@@ -7479,6 +7406,7 @@ function pilotEnvironment(prepare) {
       resume: () => screenSemantic?.resume(),
     },
     webDigest: () => (desktopContext() ? currentWebPage() : null),
+    outputChannels: () => ({ speech: config.speakReplies === true }),
     ...(mac && {
       visualSession: true,
       focusApp: (name, signal) => focusProgram(name, signal),
@@ -8263,12 +8191,7 @@ if (supportsPilot) {
     checkBarSender(event);
     const context = {
       stage: "voice-check",
-      source:
-        d.host === "apple"
-          ? "macos"
-          : d.host === "local"
-            ? "sherpa"
-            : "openless",
+      source: d.host === "apple" ? "macos" : "openless",
       online: d.host === "apple" && d.online === true,
       voiceEnabled: voice,
       dictationActive: !!dictation,
@@ -8286,18 +8209,6 @@ if (supportsPilot) {
     }
   });
   async function probePilotVoice(d, context) {
-    if (d.host === "local") {
-      if (!mac) throw Error("Unavailable");
-      const recognizer = localSpeech.recognizer(d.localSpeech);
-      try {
-        await recognizer.ready;
-        return d.localSpeech?.asr === "sensevoice"
-          ? "SenseVoice · 本地整段识别"
-          : "Paraformer · 本地中英双语";
-      } finally {
-        recognizer.close();
-      }
-    }
     if (d.host === "apple") {
       if (!mac) throw Error("Unavailable");
       if (!["auto", "zh-CN", "zh-TW", "zh-HK", "en-US"].includes(d.model))
@@ -8407,15 +8318,10 @@ ipcMain.handle("save", (event, prefs) => {
     prefs.inkDuration ?? config.inkDuration,
   );
   delete next.qwen;
-  if (mac)
-    next.localSpeech = localSpeechPreferences(
-      prefs.localSpeech ?? config.localSpeech,
-    );
+  delete next.localSpeech;
   next.appleSpeech = !!(
     mac &&
     next.provider === "deepseek" &&
-    !isLocalAsr(next.localSpeech) &&
-    prefs.appleSpeech &&
     prefs.realtimeSpeech &&
     !prefs.remove
   );
@@ -8440,7 +8346,6 @@ ipcMain.handle("save", (event, prefs) => {
     );
   }
   const useDeepSeekVoice =
-    !isLocalAsr(next.localSpeech) &&
     !next.appleSpeech &&
     supportsPilot &&
     next.provider === "deepseek" &&
@@ -8667,8 +8572,6 @@ ipcMain.handle("save", (event, prefs) => {
       voiceEnabled: voice,
       dictationActive: !!dictation,
     });
-  if (JSON.stringify(config.localSpeech) !== JSON.stringify(next.localSpeech))
-    localSpeech.close();
   config = next;
   if (locale !== language(config.interfaceLanguage)) {
     locale = language(config.interfaceLanguage);
@@ -8899,8 +8802,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     );
   const apple =
     mac && cloud && source === "deepseekVoice" && config.appleSpeech === true;
-  const local = mac && cloud && source === "localSpeech";
-  const voiceSource = local ? "sherpa" : apple ? "macos" : "provider";
+  const voiceSource = apple ? "macos" : "provider";
   diagnose("voice-start", {
     stage: "voice",
     source: voiceSource,
@@ -8963,28 +8865,27 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       throw Error(tr("Enter the OhMyGPT key in Settings."));
     let speechKey;
     try {
-      speechKey =
-        apple || local
-          ? ""
-          : custom
-            ? customVoiceKey
-            : gateway
-              ? gatewaySpeechKey
-              : source === "deepseekVoice"
-                ? require("./providers").deepSeekVoiceKey(
-                    config,
-                    safeStorage,
-                    deepSeekSpeechKey,
-                  )
-                : source === "api"
-                  ? readKey("api", config, safeStorage)
-                  : client.key;
+      speechKey = apple
+        ? ""
+        : custom
+          ? customVoiceKey
+          : gateway
+            ? gatewaySpeechKey
+            : source === "deepseekVoice"
+              ? require("./providers").deepSeekVoiceKey(
+                  config,
+                  safeStorage,
+                  deepSeekSpeechKey,
+                )
+              : source === "api"
+                ? readKey("api", config, safeStorage)
+                : client.key;
     } catch {
       throw Error(
         tr("Could not read the OpenAI Realtime key. Check Settings."),
       );
     }
-    if (!apple && !local && !speechKey && !custom)
+    if (!apple && !speechKey && !custom)
       throw Error(tr("Add an OpenAI API key in Settings first."));
     if (
       source === "deepseekVoice" &&
@@ -9001,11 +8902,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     )
       throw Error("Use a separate OpenAI key for Realtime.");
     const { Dictation } = require("./dictation");
-    status(
-      local
-        ? "Preparing local Paraformer…"
-        : tr(apple ? "Preparing Apple Speech…" : "Preparing realtime voice…"),
-    );
+    status(tr(apple ? "Preparing Apple Speech…" : "Preparing realtime voice…"));
     const rawVad = await acquireVad();
     // The microphone also hears the speakers. Compare its envelope with the
     // captured system audio and keep media-only bleed out of the owner's VAD,
@@ -9699,31 +9596,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
           return callback(...args);
         };
     }
-    if (local) {
-      const recognizer = localSpeech.recognizer();
-      try {
-        await recognizer.ready;
-        if (!currentRequest() || client !== live || voice) {
-          recognizer.close();
-          await vad.close();
-          return;
-        }
-        dictation = new (require("./native-dictation").NativeDictation)(
-          recognizer,
-          vad,
-          callbacks,
-        );
-      } catch (error) {
-        recognizer.close();
-        await vad.close();
-        diagnosticError("recognizer", error, {
-          stage: "recognizer",
-          source: "sherpa",
-        });
-        if (currentRequest()) throw error;
-        return;
-      }
-    } else if (apple) {
+    if (apple) {
       let recognizer;
       try {
         const allowOnline = config.appleOnline === true;
@@ -10669,6 +10542,21 @@ else
         if (saved && typeof saved === "object") config = saved;
       } catch {
         console.warn("Could not read preferences. Using defaults.");
+      }
+    }
+    if (mac) {
+      const migrated = require("./speech-preferences").nativeSpeechPreferences(
+        config,
+      );
+      if (migrated !== config) {
+        config = migrated;
+        try {
+          accounts.write(configPath, config);
+        } catch {
+          console.warn(
+            "Could not save native speech migration; using it for this session.",
+          );
+        }
       }
     }
     if (typeof config.ownerName === "string" && config.ownerName.trim())

@@ -1,10 +1,10 @@
 # AnyDive 原子需求台账（非完工声明）
 
-核对日期：2026-12-26。代码基线：`8bf13e0 + 本台账所在提交`。
+核对日期：2026-12-27。代码基线：`296b537 + 本轮指令/完成条件与系统语音修正（其他条目仍保留原验收边界）`。
 
 按用户累计反馈和十二组设计拆出的去重检查项；数量取决于拆分粒度，不是完成率或全部自然语言意图覆盖证明。
 
-共 **147 项**：**118 项有对应代码路径、27 项部分覆盖、2 项缺实现或缺最终成果**。这是代码覆盖分类，不是已验收数量；不输出完成百分比。
+共 **147 项**：**117 项有对应代码路径、27 项部分覆盖、3 项缺实现或缺最终成果**。这是代码覆盖分类，不是已验收数量；不输出完成百分比。
 
 - **有路径**：找到对应实现和回归入口，仍需按本行判据验证；不等于完整实现或产品验收通过。
 - **部分**：已明确存在代码/集成/场景缺口，不能仅等编译就关闭。
@@ -19,7 +19,7 @@
 | --- | ---: | ---: | ---: | ---: |
 | SRC 多源输入、持续感知与总线 | 13 | 12 | 1 | 0 |
 | GOAL Goal、记忆与恢复 | 13 | 11 | 2 | 0 |
-| ASR ASR、停顿与本地引擎 | 11 | 9 | 2 | 0 |
+| ASR ASR、停顿与本地引擎 | 11 | 8 | 2 | 1 |
 | ID 主人、来宾与授权 | 9 | 7 | 2 | 0 |
 | TTS TTS、表达与打断 | 13 | 9 | 4 | 0 |
 | ACT 点击、焦点、多屏与提交 | 13 | 11 | 2 | 0 |
@@ -37,6 +37,7 @@
 - **GOAL-13 通用自动补偿、撤回与回滚**（部分）：已接 typed compensation、确认 UI、共享输入锁、原生前后置条件、模式/来源代际与单次尝试账本；不合作适配器可取消，未退场的输入会封锁交接。具体适配器仅恢复已核验 App 焦点，消息/付款/删除仍不能通用撤回
 - **ASR-04 中英混合识别与语言选择**（部分）：依赖引擎实际语言支持，识别质量未验收
 - **ASR-07 外放时继续听主人而非关闭 ASR**（部分）：旧日志存在系统音读取失败；新版 Mac 检出率待测
+- **ASR-08 开源离线语音选项（已按用户要求撤回）**（缺实现/成果）：2026-12-27 用户改为只保留 macOS 系统语音；此项撤回，不列作本轮待安装需求
 - **ID-05 来宾须主人授权且随撤销失效**（部分）：完整带操作范围和期限的临时能力模型仍未闭环
 - **ID-06 身份不明不能永久当来宾或直接放权**（部分）：已阻止 UNKNOWN/弱匹配短句继承上一个来宾昵称或污染声纹簇；重确认主人体验和真实短句误识别仍需复测
 - **TTS-03 语音 worker 和音色热启**（部分）：所有 fallback 尚非原生块输出；首声提速无实测
@@ -105,13 +106,13 @@
 | **ASR-01** partial 持续输入与候选预选 | 有路径 | [`app/partial-speech.js`](../app/partial-speech.js)<br>[`app/main.js`](../app/main.js) | [`test/early-transcription.test.js`](../test/early-transcription.test.js)<br>[`test/voice-interruption.test.js`](../test/voice-interruption.test.js) | partial 可预热/预选但不提交不可逆动作 | 实际中文 partial 提前量未测；Mac 待验 |
 | **ASR-02** 句首短缓冲不漏第一个字 | 有路径 | [`app/audio.js`](../app/audio.js)<br>[`app/native-dictation.js`](../app/native-dictation.js) | [`test/native-dictation.test.js`](../test/native-dictation.test.js)<br>[`test/dictation.test.js`](../test/dictation.test.js) | 轻声和短命令首音保留 | 不同麦克风与噪声的识别率待测；Mac 待验 |
 | **ASR-03** 自然停顿不抢话、等待有上限 | 有路径 | [`app/turn-endpoint.js`](../app/turn-endpoint.js)<br>[`app/speech-turn.js`](../app/speech-turn.js) | [`test/turn-endpoint.test.js`](../test/turn-endpoint.test.js)<br>[`test/speech-turn.test.js`](../test/speech-turn.test.js) | 然后我们停顿后续说不提前回复，短停令及时响应 | 真人间隙 p50/p95 未测；Mac 待验 |
-| **ASR-04** 中英混合识别与语言选择 | 部分 | [`app/native-dictation.js`](../app/native-dictation.js)<br>[`app/languages.js`](../app/languages.js)<br>[`app/local-speech.js`](../app/local-speech.js) | [`test/native-dictation.test.js`](../test/native-dictation.test.js)<br>[`test/languages.test.js`](../test/languages.test.js)<br>[`test/local-speech.test.js`](../test/local-speech.test.js) | 中英人名和命令不被强制转成中文近音 | 依赖引擎实际语言支持，识别质量未验收；Mac 待验 |
+| **ASR-04** 中英混合识别与语言选择 | 部分 | [`app/native-dictation.js`](../app/native-dictation.js)<br>[`app/languages.js`](../app/languages.js)<br>[`app/mac-speech.js`](../app/mac-speech.js) | [`test/native-dictation.test.js`](../test/native-dictation.test.js)<br>[`test/languages.test.js`](../test/languages.test.js)<br>[`test/native-speech-settings.test.js`](../test/native-speech-settings.test.js) | 中英人名和命令不被强制转成中文近音 | 依赖引擎实际语言支持，识别质量未验收；Mac 待验 |
 | **ASR-05** App、联系人及页面短词表 | 有路径 | [`app/asr-context.js`](../app/asr-context.js) | [`test/asr-context.test.js`](../test/asr-context.test.js) | 有界词表更新，不把全部页面塞给识别器 | 真实同名联系人识别待测；Mac 待验 |
 | **ASR-06** 同音字、拼音和姓名澄清 | 有路径 | [`app/asr-phonetics.js`](../app/asr-phonetics.js)<br>[`app/lettering-request.js`](../app/lettering-request.js) | [`test/asr-phonetics.test.js`](../test/asr-phonetics.test.js)<br>[`test/name-art.test.js`](../test/name-art.test.js) | 不确定人名询问，不静默改字发送 | 中文姓名覆盖与实际发音待测；Mac 待验 |
 | **ASR-07** 外放时继续听主人而非关闭 ASR | 部分 | [`app/audio-gate.js`](../app/audio-gate.js)<br>[`app/speaker-gate.js`](../app/speaker-gate.js)<br>[`app/system-speech.js`](../app/system-speech.js) | [`test/audio-gate.test.js`](../test/audio-gate.test.js)<br>[`test/speaker-gate.test.js`](../test/speaker-gate.test.js)<br>[`test/voice-interruption.test.js`](../test/voice-interruption.test.js) | 视频外放仍可插入主人短命令，外放不能控制电脑 | 旧日志存在系统音读取失败；新版 Mac 检出率待测；Mac 待验 |
-| **ASR-08** 开源离线语音可由用户选择安装 | 有路径 | [`app/local-speech.js`](../app/local-speech.js)<br>[`app/local-speech-worker.py`](../app/local-speech-worker.py)<br>[`scripts/install-local-speech.py`](../scripts/install-local-speech.py) | [`test/local-speech-install.test.js`](../test/local-speech-install.test.js)<br>[`test/local-speech.test.js`](../test/local-speech.test.js) | 不自动下载模型；安装后探测解释器、引擎和文件 | 此环境未做用户 Mac 安装与资源占用测试；Mac 待验 |
-| **ASR-09** 本地引擎启动、依赖错误可诊断恢复 | 有路径 | [`app/local-speech.js`](../app/local-speech.js)<br>[`app/setup-guide.js`](../app/setup-guide.js) | [`test/local-speech-settings.test.js`](../test/local-speech-settings.test.js)<br>[`test/local-speech-install.test.js`](../test/local-speech-install.test.js) | Unavailable 给出阶段与修复入口，不吞错 | 短音频真机自测与模型质量仍待测；Mac 待验 |
-| **ASR-10** 引擎切换后旧识别不能进入新会话 | 有路径 | [`app/local-speech.js`](../app/local-speech.js)<br>[`app/native-dictation.js`](../app/native-dictation.js) | [`test/local-speech.test.js`](../test/local-speech.test.js)<br>[`test/native-dictation.test.js`](../test/native-dictation.test.js) | 旧 worker 迟到结果丢弃，新一轮仍能收音 | 原生权限和设备切换待测；Mac 待验 |
+| **ASR-08** 开源离线语音选项（已按用户要求撤回） | 缺实现/成果 | [`app/speech-preferences.js`](../app/speech-preferences.js)<br>[`docs/offline-speech-options_zh.md`](../docs/offline-speech-options_zh.md) | [`test/native-speech-settings.test.js`](../test/native-speech-settings.test.js) | 不再启动或提供外置 ASR/TTS；已有设置安全迁移，不删除用户自装文件 | 2026-12-27 用户改为只保留 macOS 系统语音；此项撤回，不列作本轮待安装需求；Mac 待验 |
+| **ASR-09** 系统语音启动、权限及音色不可用可诊断恢复 | 有路径 | [`app/mac-speech.js`](../app/mac-speech.js)<br>[`app/setup-guide.js`](../app/setup-guide.js)<br>[`app/speech-preferences.js`](../app/speech-preferences.js) | [`test/native-speech-settings.test.js`](../test/native-speech-settings.test.js)<br>[`test/voice-interruption.test.js`](../test/voice-interruption.test.js) | 保留原生错误阶段与设置引导；旧外置偏好不能卡住系统启动 | Mac 权限、安装音色及真实首声仍待测；Mac 待验 |
+| **ASR-10** 引擎切换后旧识别不能进入新会话 | 有路径 | [`app/native-dictation.js`](../app/native-dictation.js)<br>[`app/speech-preferences.js`](../app/speech-preferences.js) | [`test/native-dictation.test.js`](../test/native-dictation.test.js)<br>[`test/voice-interruption.test.js`](../test/voice-interruption.test.js)<br>[`test/native-speech-settings.test.js`](../test/native-speech-settings.test.js) | 旧识别迟到结果丢弃；旧外置设置迁移不改变麦克风与朗读开关 | 原生权限和设备切换待测；Mac 待验 |
 | **ASR-11** 说停只打断当前轮，后续继续收音 | 有路径 | [`app/main.js`](../app/main.js)<br>[`app/speech-turn.js`](../app/speech-turn.js) | [`test/voice-interruption.test.js`](../test/voice-interruption.test.js)<br>[`test/speech-turn.test.js`](../test/speech-turn.test.js) | 停后下一句仍有 ASR，朗读偏好不被永久关闭 | 用户自然措辞的误判率待测；Mac 待验 |
 
 ## ID 主人、来宾与授权
@@ -134,12 +135,12 @@
 | --- | --- | --- | --- | --- | --- |
 | **TTS-01** 文字先显示，不等全文结束才朗读 | 有路径 | [`app/narrator.js`](../app/narrator.js)<br>[`app/reply-stream-gate.js`](../app/reply-stream-gate.js) | [`test/reply-stream-gate.test.js`](../test/reply-stream-gate.test.js)<br>[`test/narration-playback.test.js`](../test/narration-playback.test.js) | 稳定短句先合成，工具结果未完成不伪报成功 | 模型首字到首声实际时延待测；Mac 待验 |
 | **TTS-02** PCM 分块连续调度与有界背压 | 有路径 | [`app/mac-native-narration.js`](../app/mac-native-narration.js)<br>[`app/voice-playback.js`](../app/voice-playback.js)<br>[`app/narration-playback.js`](../app/narration-playback.js) | [`test/pcm-stream.test.js`](../test/pcm-stream.test.js)<br>[`test/voice-playback.test.js`](../test/voice-playback.test.js) | 多块同一播放代，队列不无限增长 | Mac 新 dylib 首块与音频连续性未验收；Mac 待验 |
-| **TTS-03** 语音 worker 和音色热启 | 部分 | [`app/mac-native-narration.js`](../app/mac-native-narration.js)<br>[`app/local-speech.js`](../app/local-speech.js) | [`test/mac-native-narration.test.js`](../test/mac-native-narration.test.js)<br>[`test/local-speech.test.js`](../test/local-speech.test.js) | 选定音色复用 worker，改音色使 warm 失效 | 所有 fallback 尚非原生块输出；首声提速无实测；Mac 待验 |
+| **TTS-03** 语音 worker 和音色热启 | 部分 | [`app/mac-native-narration.js`](../app/mac-native-narration.js)<br>[`app/narrator.js`](../app/narrator.js) | [`test/mac-native-narration.test.js`](../test/mac-native-narration.test.js)<br>[`test/mac-narration.test.js`](../test/mac-narration.test.js) | 选定音色复用 worker，改音色使 warm 失效 | 所有 fallback 尚非原生块输出；首声提速无实测；Mac 待验 |
 | **TTS-04** 主人开口先 duck，讲完有效指令再停旧播报 | 有路径 | [`app/speech-turn.js`](../app/speech-turn.js)<br>[`app/main.js`](../app/main.js)<br>[`app/voice-playback.js`](../app/voice-playback.js) | [`test/voice-interruption.test.js`](../test/voice-interruption.test.js)<br>[`test/speech-turn.test.js`](../test/speech-turn.test.js) | 跨 PCM 音量保持，stop 早于新请求 | 主人准入与实际 gain 生效 p95 待测；Mac 待验 |
 | **TTS-05** 附和与无效输入不取消正在播放 | 有路径 | [`app/main.js`](../app/main.js)<br>[`app/speech-turn.js`](../app/speech-turn.js) | [`test/voice-interruption.test.js`](../test/voice-interruption.test.js) | 嗯等附和恢复旧音量，不生成新动作 | 自然语义边界仍待真人验证；Mac 待验 |
 | **TTS-06** 别念了只停当前 output，不永久关闭 TTS | 有路径 | [`app/main.js`](../app/main.js)<br>[`app/reply-stream-gate.js`](../app/reply-stream-gate.js) | [`test/voice-interruption.test.js`](../test/voice-interruption.test.js)<br>[`test/reply-stream-gate.test.js`](../test/reply-stream-gate.test.js) | 本轮取消后下一轮可朗读，按钮才改偏好 | 明确关朗读和短停的歧义仍需反馈；Mac 待验 |
 | **TTS-07** 取消清理在途合成与排队音频 | 有路径 | [`app/narration-playback.js`](../app/narration-playback.js)<br>[`app/voice-playback.js`](../app/voice-playback.js) | [`test/narration-playback.test.js`](../test/narration-playback.test.js)<br>[`test/voice-playback.test.js`](../test/voice-playback.test.js) | 迟到 PCM/ACK 不复活旧输出 | 原生音频设备异常待测；Mac 待验 |
-| **TTS-08** 音色设置、试听及可用性提示 | 有路径 | [`app/mac-narration.js`](../app/mac-narration.js)<br>[`app/bar.js`](../app/bar.js) | [`test/mac-narration.test.js`](../test/mac-narration.test.js)<br>[`test/local-speech-settings.test.js`](../test/local-speech-settings.test.js) | 可选择喜欢音色，缺包不静默伪报可用 | 温柔听感由用户试听，不保证系统装齐；Mac 待验 |
+| **TTS-08** 音色设置、试听及可用性提示 | 有路径 | [`app/mac-narration.js`](../app/mac-narration.js)<br>[`app/setup.js`](../app/setup.js) | [`test/mac-narration.test.js`](../test/mac-narration.test.js)<br>[`test/native-speech-settings.test.js`](../test/native-speech-settings.test.js)<br>[`test/voice-interruption.test.js`](../test/voice-interruption.test.js) | 可选择喜欢音色，缺包不静默伪报可用 | 温柔听感由用户试听，不保证系统装齐；Mac 待验 |
 | **TTS-09** 中英文朗读分段策略 | 部分 | [`app/mac-narration.js`](../app/mac-narration.js)<br>[`app/narrator.js`](../app/narrator.js) | [`test/mac-narration.test.js`](../test/mac-narration.test.js)<br>[`test/narration-playback.test.js`](../test/narration-playback.test.js) | 英文词和数值不被随意切碎 | 系统音色混合语言能力与听感未测；Mac 待验 |
 | **TTS-10** 减号按语义朗读，不把列表符号全念出来 | 有路径 | [`app/mac-narration.js`](../app/mac-narration.js) | [`test/mac-narration.test.js`](../test/mac-narration.test.js) | 算式读减号，路径日期列表保留正确语义 | 真实文本朗读听感待验；Mac 待验 |
 | **TTS-11** 回复精简；无必要时 silence/noop | 部分 | [`app/pilot/session.js`](../app/pilot/session.js)<br>[`app/scene-watch.js`](../app/scene-watch.js) | [`test/camera-call.test.js`](../test/camera-call.test.js)<br>[`test/scene-watch.test.js`](../test/scene-watch.test.js) | 简单操作短答，静态画面不不断主动插话 | 不是仅靠 prompt 即可保证全场景自然交流；Mac 待验 |

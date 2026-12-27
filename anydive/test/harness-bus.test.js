@@ -497,3 +497,23 @@ test("assistant-side restoration uses full Goal records, never the bounded model
   assert.deepEqual(restored.notes, records.notes);
   assert.equal(restored.status, "paused");
 });
+
+test("new lifetimes keep current directives separate from historical objectives", () => {
+  const bus = new HarnessBus();
+  for (const start of ["beginGoal", "replaceGoal"]) {
+    const goal = bus[start]("旧目标\nUser update: 最新指令", {
+      instruction: "最新指令",
+    });
+    assert.equal(goal.objective, "旧目标\nUser update: 最新指令");
+    assert.equal(goal.latestInstruction, "最新指令");
+  }
+  bus.completeGoal("done");
+  const next = bus.beginGoal("上下文与新目标", { instruction: "只做本轮" });
+  assert.equal(next.latestInstruction, "只做本轮");
+  assert.equal(next.status, "active");
+  bus.reset();
+  assert.equal(
+    bus.updateGoal("补充指令", { objective: "完整上下文" }).latestInstruction,
+    "补充指令",
+  );
+});

@@ -189,13 +189,6 @@ function boundary(text, i) {
 // Take the next spoken chunk. With `complete` false, returns null until enough
 // text has arrived to choose a boundary; this lets streamed replies start
 // speaking after the first short sentence instead of a full block.
-const kokoroChunks = Object.freeze({
-  firstLimit: 24,
-  limit: 48,
-  firstWordLimit: 72,
-  wordLimit: 120,
-});
-
 function takeChunk(text, first = true, complete = true, policy) {
   if (typeof text !== "string" || !text) return null;
   const han = /\p{Script=Han}/u.test(text);
@@ -450,7 +443,6 @@ function synthesizeStream(text, rate, signal, spawn, voice) {
 module.exports = {
   spokenSymbols,
   spokenText,
-  kokoroChunks,
   speechRate,
   chunks,
   takeChunk,

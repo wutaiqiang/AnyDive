@@ -219,7 +219,7 @@ private_recording / private_log / blocker / owner / retest_build / film_ready
 | 仅开系统字幕，麦克风关闭 | 仍识别/翻译外放，关闭字幕后停止采集；无迟到输出 |
 | 静音 / 暂停视频 / 换视频 | 静音不报 capture failed；恢复有新转写；跨包保留尾部，重启不拼旧片段 |
 | 外放与耳机各 10 轮 owner/guest 插话 | 媒体不获 owner 身份、不自动打断；主人仍可 duck/final 替换；不降声纹阈值 |
-| Apple 与 Paraformer 同一段媒体 | 原文/实体正确率、partial/final 延迟、CPU/RAM、冷热启动；不能用换引擎掩盖断流 |
+| Apple 系统声音与麦克风同段媒体 | 原文/实体正确率、partial/final 延迟、CPU/RAM、冷热启动；不能用换引擎掩盖断流 |
 | 可控注入 capture/read/ASR 失败 | 记 native stage/code/callback/sample 与次数；最多 3 次采集重启、5 次 ASR 重试；停止后不重开 |
 | 拔外接屏 / 改分辨率 / 启动中停止 | 改选有效 display；旧 read 不写新 buffer；取消后无旧音频/翻译复活 |
 

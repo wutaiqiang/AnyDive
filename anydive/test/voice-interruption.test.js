@@ -14,7 +14,6 @@ function desktop(
     locate,
     marker,
     gameSetup = false,
-    localEngine = false,
     appleReadiness,
     romanize,
     capture,
@@ -50,28 +49,6 @@ function desktop(
       "./screen-ink-skill": {
         ...mainRequire("./screen-ink-skill"),
         plan: inkPlan,
-      },
-    }),
-    ...(localEngine && {
-      "./local-speech": {
-        ...mainRequire("./local-speech"),
-        LocalSpeech: class {
-          recognizer() {
-            calls.push("local-recognizer");
-            return {
-              ready: Promise.resolve({ engine: "paraformer" }),
-              begin() {},
-              audio: () => true,
-              end() {},
-              cancel() {},
-              close() {},
-            };
-          }
-          voices() {
-            return Promise.resolve([{ name: "zf_001", locale: "zh-CN" }]);
-          }
-          close() {}
-        },
       },
     }),
     ...(gameSetup && {
@@ -586,13 +563,7 @@ function desktop(
     {
       provider: "deepseek",
       deepseekRealtime: true,
-      appleSpeech: !localEngine,
-      localSpeech: localEngine
-        ? {
-            asr: typeof localEngine === "string" ? localEngine : "sherpa",
-            tts: "kokoro",
-          }
-        : undefined,
+      appleSpeech: true,
       autoVisionProvider: "DeepSeek",
       pilotVision: { host: "direct", model: "deepseek-flash" },
       dryRun: false,
@@ -1392,21 +1363,6 @@ test("a real Apple asset failure stays actionable and is diagnosed without crede
     ),
   );
   assert.doesNotMatch(JSON.stringify(records), /PRIVATE/);
-  assert.equal(f.harness.state().voice, true);
-});
-
-test("a local ASR readiness probe is independent of the active recognizer", async (t) => {
-  const f = desktop(t, { localEngine: true });
-  await f.voice();
-  const recognizer = f.harness.dictation();
-  assert.equal(
-    await f.handlers.get("checkPilotVoice")(f.harness.sender(), {
-      host: "local",
-      localSpeech: { asr: "sherpa" },
-    }),
-    "Paraformer · 本地中英双语",
-  );
-  assert.equal(f.harness.dictation(), recognizer);
   assert.equal(f.harness.state().voice, true);
 });
 
@@ -2496,40 +2452,6 @@ test("guest and busy call cannot trigger a game-mode handoff", async (t) => {
   );
 });
 
-test("local ASR starts on the shared admitted dictation route without a speech key", async (t) => {
-  const f = desktop(t, { localEngine: true });
-  assert.equal(
-    await f.handlers.get("checkPilotVoice")(f.harness.sender(), {
-      host: "local",
-      localSpeech: { asr: "sherpa" },
-    }),
-    "Paraformer · 本地中英双语",
-  );
-  await f.handlers.get("voice")();
-  assert.ok(f.calls.includes("local-recognizer"));
-  assert.equal(f.harness.dictation().constructor.name, "NativeDictation");
-  assert.equal(typeof f.harness.callbacks().final, "function");
-});
-
-test("SenseVoice shares the realtime dictation subscription across screen-to-camera handoff", async (t) => {
-  const f = desktop(t, { localEngine: "sensevoice" });
-  assert.equal(
-    await f.handlers.get("checkPilotVoice")(f.harness.sender(), {
-      host: "local",
-      localSpeech: { asr: "sensevoice" },
-    }),
-    "SenseVoice · 本地整段识别",
-  );
-  await f.handlers.get("voice")();
-  f.harness.setScreenEnabled(true);
-  const recognizer = f.harness.dictation();
-  await f.harness.changeCall({ active: true, camera: true });
-  assert.equal(f.harness.dictation(), recognizer);
-  assert.equal(f.harness.state().voice, true);
-  assert.equal(f.harness.callSnapshot().camera, true);
-  assert.equal(typeof f.harness.callbacks().final, "function");
-});
-
 test("explicit camera observation owns a scoped goal, advances from frames, and is cancelled by owner stop", async (t) => {
   const f = desktop(t);
   f.harness.observationSetup(async () => ({
@@ -3467,4 +3389,29 @@ test("question timeout frees the foreground wait, pauses its goal and keeps the 
       .notes.some((v) => v.includes("no approval or choice")),
   );
   assert(!f.calls.some((v) => Array.isArray(v) && v[0] === "send"));
+});
+
+test("text-only reading and English translation reach reply speech; mute remains independent of ASR", async (t) => {
+  const f = desktop(t);
+  // Deliberately do not open the microphone.
+  const client = f.harness.replyClient();
+  t.after(() => client.close());
+  const spoken = [];
+  f.harness.replySpeech(
+    () => {},
+    (text) => spoken.push(text),
+  );
+  f.harness.setReplies(true);
+  const article = "新闻正文第一句。第二句。";
+  const translation = "See you tomorrow.";
+  client.done(article, { kind: "answer" });
+  await tick();
+  client.done(translation, { kind: "answer" });
+  await tick();
+  assert.deepEqual(spoken, [article, translation]);
+  f.harness.setReplies(false);
+  client.done("Good evening.", { kind: "answer" });
+  await tick();
+  assert.deepEqual(spoken, [article, translation]);
+  assert.equal(f.harness.state().speakReplies, false);
 });
