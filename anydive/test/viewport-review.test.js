@@ -66,3 +66,61 @@ test("only bounded visual evidence can certify arrival; malformed/tools/other re
     "other",
   );
 });
+
+test("playback eye reports control state; Harness, not model outcome, decides satisfaction", async () => {
+  let body;
+  const result = await review(
+    { host: "ollama", base: "http://localhost:11434/v1", model: "fixture" },
+    {
+      request: "嗯 暂停播放 这个视频",
+      goal: "播放视频",
+      playback: "paused",
+      image: "current-player",
+      transport: async (_, options) => {
+        body = JSON.parse(options.body);
+        return Response.json({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  kind: "media",
+                  state: "paused",
+                  evidence: "播放器左下角显示 Play 三角按钮",
+                }),
+              },
+            },
+          ],
+        });
+      },
+    },
+  );
+  assert.equal(result.outcome, "reached");
+  assert.equal(result.state, "paused");
+  assert.equal(body.tools, undefined);
+  assert.match(body.messages[0].content, /NEXT action/);
+  assert.match(body.messages[0].content, /Moving pixels/);
+  assert.equal(
+    JSON.parse(body.messages[1].content[0].text).desiredPlayback,
+    "paused",
+  );
+  const paused = {
+    content: '{"kind":"media","state":"paused","evidence":"Play button"}',
+  };
+  assert.equal(parse(paused, "playing").outcome, "not-reached");
+  for (const value of [
+    { kind: "media", state: "paused", evidence: "" },
+    { kind: "media", state: "paused", evidence: "Play", outcome: "reached" },
+    { kind: "media", state: "paused", evidence: "Play", commands: "press k" },
+    { kind: "media", state: "paused", evidence: {} },
+    { kind: "seek", state: "paused", evidence: "Play" },
+  ])
+    assert.throws(() => parse({ content: JSON.stringify(value) }, "paused"));
+  assert.throws(() => parse({ ...paused, tool_calls: [{}] }, "paused"));
+  assert.equal(
+    parse(
+      { content: '{"kind":"media","state":"uncertain","evidence":""}' },
+      "paused",
+    ).outcome,
+    "uncertain",
+  );
+});

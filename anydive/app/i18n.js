@@ -813,6 +813,12 @@ const simplifiedChinese = {
   "No task is paused.": "当前没有暂停的任务",
   "The requested target is visible. No further scrolling was sent.":
     "已找到目标，已停止继续滚动。",
+  "Playback paused.": "视频已暂停。",
+  "Playback started.": "视频正在播放。",
+  "Paused · Could not verify the player state. No further toggles were sent.":
+    "未能确认播放状态，已停止重试。请确认播放器控件可见。",
+  "Paused · The player view changed during verification. No further input was sent.":
+    "校验时播放页面发生变化，已停止操作。",
   "Paused · Could not verify the requested target. No further scrolling was sent.":
     "已暂停 · 暂时无法确认目标位置，未继续滚动。",
   "Paused · The target view changed during verification. No further input was sent.":

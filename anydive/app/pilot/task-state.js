@@ -229,7 +229,11 @@ function parseIntent(goal) {
     return { kind: "reload", quantity: { mode: "one", count: 1 }, goal: raw };
   const media = MEDIA_VERB.exec(raw);
   if (media)
-    return { kind: "media", action: media[1].toLowerCase(), goal: raw };
+    return {
+      kind: "media",
+      state: /暂停|暫停|停止|pause/iu.test(media[1]) ? "paused" : "playing",
+      goal: raw,
+    };
   // A short scroll instruction is one explicit action, not an open-ended
   // "keep scrolling until it looks right" loop. Parse the direction and
   // whether the user asked for a small nudge or a full-page jump.
@@ -273,8 +277,7 @@ function expectationsFor(intent) {
     return [
       {
         kind: "media",
-        action: intent.action,
-        pendingToggle: false,
+        state: intent.state,
         done: false,
       },
     ];
@@ -368,6 +371,9 @@ class TaskState {
     this.keyboardNavigation = new KeyboardNavigation();
     this.selectionPrepared = false;
     this.repair = null;
+    this.mediaState = "uncertain";
+    this.mediaAttempts = 0;
+    this.mediaPreparations = 0;
   }
   blocked(key, reason, { pause = false } = {}) {
     const seen = (this.blocks.get(key) || 0) + 1;
@@ -393,6 +399,13 @@ class TaskState {
     identity,
     image,
   } = {}) {
+    // A new frame revokes the prior player observation. Video motion is not
+    // evidence of playing/paused; only the independent control-state eye may
+    // fill this slot for the current frame.
+    if (this.intent.kind === "media") {
+      this.mediaState = "uncertain";
+      for (const expected of this.expectations) expected.done = false;
+    }
     const scrollResult = this.scrollFeedback.observe(sample, {
       page,
       app,
@@ -461,16 +474,6 @@ class TaskState {
     } else if (changed === true) {
       this.focusHint = false;
       this.focusRestored = false;
-    }
-    if (changed === true) {
-      for (const expectation of this.expectations)
-        if (expectation.kind === "media" && expectation.pendingToggle) {
-          expectation.done = true;
-          expectation.pendingToggle = false;
-        }
-    } else if (changed === false) {
-      for (const expectation of this.expectations)
-        if (expectation.kind === "media") expectation.pendingToggle = false;
     }
     const completion = this.completion();
     if (completion) return completion;
@@ -615,6 +618,50 @@ class TaskState {
     return null;
   }
   before(steps, { app, grounded, platform } = {}) {
+    if (this.intent.kind === "media") {
+      const inputs = steps.filter(
+        (step) => describe(step).input && step.action !== "focus",
+      );
+      if (this.mediaState === this.intent.state)
+        return this.blocked(
+          "media-complete",
+          "The requested player state is verified. Finish; do not toggle it again.",
+          { pause: true },
+        );
+      if (inputs.length && this.mediaState === "uncertain")
+        return this.blocked(
+          "media-unverified",
+          "The player state is unknown. Reveal controls with one hover (move), then inspect; do not click or press a toggle to test its state.",
+        );
+      if (inputs.length > 1)
+        return this.blocked(
+          "media-batch",
+          "Send only ONE player input, then let the independent eye inspect its state. Do not combine a click and a toggle or repeated keys.",
+        );
+      if (
+        inputs.some(
+          (step) =>
+            step.action !== "click" &&
+            !(
+              ["press", "hotkey"].includes(step.action) &&
+              ["k", "space"].includes(describe(step).chord)
+            ),
+        )
+      )
+        return this.blocked(
+          "media-route",
+          "For this player-state goal use a grounded visible play/pause control or the verified player toggle with safe focus. Do not type, navigate away or change volume instead.",
+        );
+      if (
+        (inputs.length && this.mediaAttempts >= 2) ||
+        (!inputs.length && this.mediaPreparations >= 2)
+      )
+        return this.blocked(
+          "media-no-progress",
+          "The bounded player recovery budget is exhausted. Stop and report that playback could not be verified; do not keep hovering/toggling.",
+          { pause: true },
+        );
+    }
     const navigation = this.keyboardNavigation.before(steps);
     if (navigation) return this.blocked(navigation.code, navigation.reason);
     const page = this.expectations.find((e) => e.kind === "open-url");
@@ -658,6 +705,9 @@ class TaskState {
     for (const step of steps) {
       const sem = describe(step);
       if (!sem.toggle) continue;
+      // For a scoped player goal, current independent state (not moving
+      // pixels) owns the retry gate, equally for k, Space and a clicked control.
+      if (this.intent.kind === "media") continue;
       const sig = signature(step);
       const prior = this.toggles.get(sig);
       if (!prior) continue;
@@ -791,6 +841,13 @@ class TaskState {
   after(steps, receipt) {
     if (!receipt || receipt.error || !(receipt.completed > 0)) return null;
     const sent = steps.slice(0, receipt.completed);
+    if (this.intent.kind === "media") {
+      if (sent.some((step) => describe(step).input && step.action !== "focus"))
+        this.mediaAttempts++;
+      else this.mediaPreparations++;
+      this.mediaState = "uncertain";
+      for (const expected of this.expectations) expected.done = false;
+    }
     this.keyboardNavigation.sent(sent, receipt);
     this.recordSelection(sent);
     const entry = {
@@ -819,8 +876,6 @@ class TaskState {
           at: this.clock(),
         });
         entry.toggle = sig;
-        for (const expectation of this.expectations)
-          if (expectation.kind === "media") expectation.pendingToggle = true;
       }
     }
     for (const expectation of this.expectations) {
@@ -886,6 +941,24 @@ class TaskState {
       this.scrollFeedback.result &&
       !["moved", "context-changed"].includes(this.scrollFeedback.result)
     );
+  }
+  verifyMedia(state) {
+    if (this.intent.kind !== "media") return;
+    this.mediaState = ["paused", "playing"].includes(state)
+      ? state
+      : "uncertain";
+    for (const expected of this.expectations)
+      expected.done = this.mediaState === this.intent.state;
+  }
+  mediaContext() {
+    if (this.intent.kind !== "media") return undefined;
+    return {
+      desired: this.intent.state,
+      attempts: this.mediaAttempts,
+      preparations: this.mediaPreparations,
+      policy:
+        "Operate the requested player only. Hover once to reveal hidden controls; never click its center merely to focus. Prefer the verified app/player shortcut when focus is safe, otherwise a freshly grounded visible control. One input per batch, then inspect. Play/Pause buttons name their NEXT action. Moving video pixels are not playback evidence. Independent eyes retire the task when the desired state is visible. Never alternate k/Space/click to evade the retry budget.",
+    };
   }
   completion() {
     // Verification can revoke a dispatch-based completion (e.g. wrong app).

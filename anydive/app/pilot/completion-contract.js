@@ -3,9 +3,13 @@
 // Keep the schema deliberately narrow; unsupported/compound tasks retain
 // their normal planner + independent outcome-review loop.
 function validCompletion(value) {
-  return !!(
-    value &&
-    !Array.isArray(value) &&
+  if (!value || Array.isArray(value)) return false;
+  if (value.kind === "media")
+    return (
+      Object.keys(value).every((key) => ["kind", "state"].includes(key)) &&
+      ["paused", "playing"].includes(value.state)
+    );
+  return (
     Object.keys(value).every((key) =>
       ["kind", "direction", "amount"].includes(key),
     ) &&

@@ -134,23 +134,59 @@ test("a new-tab shortcut may repeat only after a visible change", () => {
   assert.equal(moving.before(tab), null);
 });
 
-test("a toggle completes playback on a visible change and blocks a blind second toggle", () => {
+test("video motion never completes playback; fresh player state fences all toggle forms", () => {
   const play = state("播放这个视频");
   const space = parse("press space");
   const after = play.after(space, { completed: 1 });
   assert.equal(after, null);
-  assert.deepEqual(play.observe({ digest: "b", screenChanged: true }), {
-    achieved: { kind: "media" },
-  });
+  assert.equal(play.observe({ digest: "b", screenChanged: true }), null);
+  assert.equal(play.before(space).code, "media-unverified");
+  play.verifyMedia("playing");
+  assert.deepEqual(play.completion(), { achieved: { kind: "media" } });
+  assert.equal(play.before(space).code, "media-complete");
+  play.observe({ digest: "c", screenChanged: true });
+  assert.equal(
+    play.completion(),
+    null,
+    "a later frame revokes the old observation",
+  );
 
   const blind = state("播放这个视频");
   blind.after(space, { completed: 1 });
   blind.observe({ digest: "same", screenChanged: false });
-  assert.equal(blind.before(space), null); // one focus retry is allowed
-  blind.after(space, { completed: 1 });
+  assert.equal(blind.before(space).code, "media-unverified");
+  blind.verifyMedia("paused");
+  assert.equal(blind.before(parse("press k")), null);
+  blind.after(parse("press k"), { completed: 1 });
   blind.observe({ digest: "same", screenChanged: false });
+  blind.verifyMedia("paused");
   const stopped = blind.before(space);
   assert.equal(stopped.pause, true);
+  assert.equal(stopped.code, "media-no-progress");
+});
+
+test("semantic player expectation covers ASR filler, forbids compound inputs and resets on revision", () => {
+  const t = new TaskState("嗯 暂停播放 这个视频", {
+    completion: { kind: "media", state: "paused" },
+  });
+  assert.equal(t.intent.state, "paused");
+  assert.equal(
+    t.before(parse("move 400,500")),
+    null,
+    "hover reveals controls without toggling",
+  );
+  t.verifyMedia("playing");
+  assert.equal(t.before(parse("click 33,733\npress k")).code, "media-batch");
+  assert.equal(t.before(parse("press volumeup")).code, "media-route");
+  assert.equal(t.before(parse("press k")), null);
+  t.after(parse("press k"), { completed: 1 });
+  assert.equal(t.before(parse("click 33,733")).code, "media-unverified");
+  t.setGoal("继续播放这个视频", {
+    completion: { kind: "media", state: "playing" },
+  });
+  assert.equal(t.mediaAttempts, 0);
+  assert.equal(t.mediaState, "uncertain");
+  assert.equal(t.intent.state, "playing");
 });
 
 test("a browser shortcut in a non-browser app is blocked with a reason", () => {

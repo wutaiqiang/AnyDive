@@ -3922,6 +3922,15 @@ test("a prose reply to an action request is re-asked once for the desktop call",
     batch(1, "click 400,500"),
     batch(2, 'done "已暂停视频"'),
   ]);
+  f.pilot.env.verifyViewport = async () => {
+    const paused = f.ctx.events.some(([op]) => op === "click");
+    return {
+      kind: "media",
+      state: paused ? "paused" : "playing",
+      outcome: paused ? "reached" : "not-reached",
+      evidence: "Visible player control",
+    };
+  };
   await f.pilot.ask("帮我暂停视频");
   assert.deepEqual(f.errors, []);
   assert.deepEqual(
@@ -3930,7 +3939,7 @@ test("a prose reply to an action request is re-asked once for the desktop call",
   );
   assert.equal(f.requests.length, 3);
   assert.match(JSON.stringify(f.requests[1][1]), /No action was executed/);
-  assert.deepEqual(f.messages, ["已暂停视频"]);
+  assert.deepEqual(f.messages, ["Playback paused."]);
 });
 test("a prose answer to a question is accepted without re-asking", async () => {
   const f = setup([
@@ -8999,4 +9008,230 @@ test("semantic completion contract connects a paraphrased directive to fresh eye
     assert.equal(evidence.length, 1);
     assert.equal(evidence[0].goalId, f.pilot.harness.goalCurrent().id);
   }
+});
+
+test("pause-video trace: eye and brain overlap; verified pause cancels the next toggle and late speech", async (t) => {
+  const f = setup([batch(1, "press k"), batch(2, "press k")]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.reviewTurn = async () => ({
+    mode: "action",
+    operation: "new",
+    completion: { kind: "media", state: "paused" },
+  });
+  let sent = false,
+    reviews = 0;
+  const press = f.ctx.driver.press;
+  f.ctx.driver.press = (...args) => {
+    sent = true;
+    press(...args);
+  };
+  f.pilot.env.capture.frame = async () => ({
+    meta: { frameTime: performance.now() },
+    images: [sent ? "play-control" : "pause-control"],
+  });
+  const entered = Promise.withResolvers(),
+    late = Promise.withResolvers(),
+    eye = Promise.withResolvers();
+  f.pilot.env.verifyViewport = async ({ playback, image, request }) => {
+    assert.equal(playback, "paused");
+    assert.equal(request, "嗯 暂停播放 这个视频");
+    if (++reviews === 1) {
+      assert.equal(image, "pause-control");
+      return {
+        kind: "media",
+        state: "playing",
+        outcome: "not-reached",
+        evidence: "Pause button",
+      };
+    }
+    assert.equal(image, "play-control");
+    return eye.promise;
+  };
+  let obsoleteSignal;
+  const send = f.pilot.wire.send;
+  f.pilot.wire.send = async (...args) => {
+    const result = await send(...args);
+    if (f.requests.length === 2) {
+      obsoleteSignal = args[3];
+      args[6].feed("id2", "press k\n");
+      args[7]?.text?.("继续尝试暂停。");
+      entered.resolve();
+      await late.promise;
+    }
+    return result;
+  };
+  const spoken = [];
+  f.pilot.c.streamReply = (text) => {
+    spoken.push(text);
+    return true;
+  };
+  const running = f.pilot.ask("嗯 暂停播放 这个视频");
+  await entered.promise;
+  eye.resolve({
+    kind: "media",
+    state: "paused",
+    outcome: "reached",
+    evidence: "Play button",
+  });
+  await running;
+  assert.deepEqual(f.errors, []);
+  assert(obsoleteSignal.aborted);
+  assert.equal(f.ctx.events.filter(([op]) => op === "key").length, 1);
+  assert.match(f.messages.at(-1), /Playback paused/);
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+  late.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.ctx.events.filter(([op]) => op === "key").length, 1);
+  assert.deepEqual(spoken, []);
+});
+
+test("hidden player controls allow a hover, not an unverified toggle or an endless retry", async (t) => {
+  for (const command of ["move 400,500", "press k", 'done "已经暂停"']) {
+    const f = setup([batch(1, command), batch(2, command)]);
+    t.after(() => f.pilot.close());
+    f.pilot.env.platform = "darwin";
+    f.pilot.env.reviewTurn = async () => ({
+      mode: "action",
+      completion: { kind: "media", state: "paused" },
+    });
+    f.pilot.env.verifyViewport = async () => ({
+      kind: "media",
+      state: "uncertain",
+      outcome: "uncertain",
+      evidence: "controls hidden",
+    });
+    await f.pilot.ask("暂停播放这个视频");
+    assert.deepEqual(f.errors, []);
+    assert.equal(
+      f.ctx.events.filter(([op]) => ["key", "click"].includes(op)).length,
+      0,
+    );
+    assert(f.requests.length <= 2);
+    assert.match(f.messages.at(-1), /Could not verify the player state/);
+    assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+  }
+});
+
+test("pause-video recovery budget survives alternating k, click and noisy video frames", async (t) => {
+  const f = setup([
+    batch(1, "press k"),
+    batch(2, "click 33,733"),
+    batch(3, "press space"),
+  ]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.reviewTurn = async () => ({
+    mode: "action",
+    completion: { kind: "media", state: "paused" },
+  });
+  let n = 0;
+  f.pilot.env.capture.frame = async () => ({
+    meta: {},
+    images: ["moving-video-" + ++n],
+  });
+  f.pilot.env.verifyViewport = async () => ({
+    kind: "media",
+    state: "playing",
+    outcome: "not-reached",
+    evidence: "Pause control still visible",
+  });
+  await f.pilot.ask("暂停播放这个视频");
+  assert.deepEqual(f.errors, []);
+  assert.equal(
+    f.ctx.events.filter(([op]) => ["key", "click"].includes(op)).length,
+    2,
+  );
+  assert.match(f.messages.at(-1), /Could not verify the player state/);
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+});
+
+test("already-paused player cancels an unnecessary first toggle without waiting for its slow plan", async (t) => {
+  const f = setup([batch(1, "press k")]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.reviewTurn = async () => ({
+    mode: "action",
+    completion: { kind: "media", state: "paused" },
+  });
+  const entered = Promise.withResolvers(),
+    eye = Promise.withResolvers(),
+    late = Promise.withResolvers();
+  f.pilot.env.verifyViewport = () => eye.promise;
+  const send = f.pilot.wire.send;
+  let planSignal;
+  f.pilot.wire.send = async (...args) => {
+    const result = await send(...args);
+    planSignal = args[3];
+    entered.resolve();
+    await late.promise;
+    return result;
+  };
+  const running = f.pilot.ask("暂停播放这个视频");
+  await entered.promise;
+  eye.resolve({
+    kind: "media",
+    state: "paused",
+    outcome: "reached",
+    evidence: "Play button",
+  });
+  await running;
+  assert(planSignal.aborted);
+  assert.deepEqual(f.ctx.events, []);
+  assert.match(f.messages.at(-1), /Playback paused/);
+  late.resolve();
+});
+
+test("player evidence cannot follow the user onto another foreground app", async (t) => {
+  const f = setup([batch(1, "press k")]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.reviewTurn = async () => ({
+    mode: "action",
+    completion: { kind: "media", state: "paused" },
+  });
+  let foreground = { name: "Microsoft Edge", bundle: "edge", pid: 10 };
+  f.pilot.env.foregroundIdentity = () => foreground;
+  f.pilot.env.verifyViewport = async () => {
+    foreground = { name: "WeChat", bundle: "wechat", pid: 20 };
+    return {
+      kind: "media",
+      state: "paused",
+      outcome: "reached",
+      evidence: "old Play button",
+    };
+  };
+  await f.pilot.ask("暂停播放这个视频");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.ctx.events, []);
+  assert.match(f.messages.at(-1), /player view changed/);
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+});
+
+test("new resume-playback direction supersedes the old pause goal and its completion state", async (t) => {
+  const f = setup([batch(1, "press k"), batch(2, 'done "playing"')]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.platform = "darwin";
+  f.pilot.goal = "暂停播放这个视频";
+  f.pilot.pending = true;
+  f.pilot.env.reviewTurn = async () => ({
+    mode: "action",
+    operation: "modify",
+    completion: { kind: "media", state: "playing" },
+  });
+  f.pilot.env.verifyViewport = async ({ playback, request }) => {
+    assert.equal(playback, "playing");
+    assert.equal(request, "继续播放这个视频");
+    const playing = f.ctx.events.some(([op]) => op === "key");
+    return {
+      kind: "media",
+      state: playing ? "playing" : "paused",
+      outcome: playing ? "reached" : "not-reached",
+      evidence: "current player control",
+    };
+  };
+  await f.pilot.ask("继续播放这个视频");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.ctx.events.filter(([op]) => op === "key").length, 1);
+  assert.match(f.messages.at(-1), /Playback started/);
 });

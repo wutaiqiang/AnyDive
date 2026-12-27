@@ -1512,6 +1512,7 @@ class Pilot {
         ...(extra.task && { task: extra.task.context() }),
         ...(extra.focusHint && { focusHint: extra.focusHint }),
         ...(extra.keyboardHint && { keyboardHint: extra.keyboardHint }),
+        ...(extra.mediaFeedback && { mediaFeedback: extra.mediaFeedback }),
         ...(!conversationOnly &&
           extra.keyboardNavigation && {
             keyboardNavigation: extra.keyboardNavigation,
@@ -3155,6 +3156,15 @@ class Pilot {
           ),
         );
       }
+      if (!question && taskState.intent.kind === "media" && !verifiedViewport) {
+        cancelSpeech();
+        this.pause();
+        return c.done(
+          tr(
+            "Paused · Could not verify the player state. No further toggles were sent.",
+          ),
+        );
+      }
       const unresolved =
         goalToken &&
         this.harness.effects.unresolved(goalToken.scope, goalToken.goalId);
@@ -3892,6 +3902,7 @@ class Pilot {
             task,
             focusHint: taskState.focusHintText?.() ?? undefined,
             keyboardHint: taskState.keyboardHintText() ?? undefined,
+            mediaFeedback: taskState.mediaContext(),
             keyboardNavigation: taskState.keyboardNavigation.context(),
             ...(verifiedNavigation && { verifiedNavigation }),
             ...(navigationEffect && {
@@ -3976,12 +3987,15 @@ class Pilot {
           work.authority === "control" &&
           env.verifyViewport &&
           progressKind !== "other" &&
-          taskState.intent.kind === "general"
+          ["general", "media"].includes(taskState.intent.kind)
             ? abortable(
                 Promise.resolve().then(() =>
                   env.verifyViewport({
                     request: currentRequest,
                     goal: this.goal,
+                    ...(taskState.intent.kind === "media" && {
+                      playback: taskState.intent.state,
+                    }),
                     choices: require("./grounding-context").groundingContext({
                       memory: this.taskMemory,
                       log: this.log,
@@ -4190,7 +4204,8 @@ class Pilot {
                 decisive: (outcome) =>
                   navigationReview
                     ? outcome === "opened" || navigationAttempts >= 2
-                    : outcome?.kind === "seek" && outcome.outcome === "reached",
+                    : ["seek", "media"].includes(outcome?.kind) &&
+                      outcome.outcome === "reached",
               },
             );
             plannerPreempted = reviewed.preempted;
@@ -4259,7 +4274,7 @@ class Pilot {
                   decisive: (outcome) =>
                     navigationReview
                       ? outcome === "opened" || navigationAttempts >= 2
-                      : outcome?.kind === "seek" &&
+                      : ["seek", "media"].includes(outcome?.kind) &&
                         outcome.outcome === "reached",
                 },
               );
@@ -4335,6 +4350,99 @@ class Pilot {
                 );
               }
               continue;
+            }
+            if (taskState.intent.kind === "media") {
+              // Playback verification overlaps planning, but owns the commit
+              // and speech barrier. A changed video is never task completion.
+              const mediaState =
+                outcome.kind === "media" ? outcome.state : "uncertain";
+              try {
+                await require("./scroll-context").checkScrollContext(
+                  { ...times.scrollContext, sample: undefined },
+                  {
+                    signal: combined,
+                    foreground: env.foregroundIdentity,
+                    page: () => env.foregroundPage?.(combined),
+                  },
+                );
+                work.check();
+                if (revision !== env.displayRevision?.())
+                  throw new Reobserve(
+                    "Display changed during playback verification.",
+                  );
+              } catch (error) {
+                combined.throwIfAborted();
+                work.check();
+                if (!(error instanceof Reobserve)) throw error;
+                await discardViewportDraft();
+                reportViewport("unverified", "media-context-changed");
+                this.pause();
+                return c.done(
+                  tr(
+                    "Paused · The player view changed during verification. No further input was sent.",
+                  ),
+                );
+              }
+              taskState.verifyMedia(mediaState);
+              env.diagnose?.("viewport-feedback", {
+                stage: "action",
+                state:
+                  mediaState === taskState.intent.state
+                    ? "completed"
+                    : "unverified",
+                reason: "media-" + mediaState,
+                frame: description.frame,
+                attempt: taskState.mediaAttempts,
+                plannerPreempted,
+                durationMs: Math.round(performance.now() - reviewStarted),
+              });
+              if (mediaState === taskState.intent.state) {
+                await discardViewportDraft();
+                verifiedViewport = {
+                  frame: description.frame,
+                  kind: "media",
+                  outcome: "reached",
+                  state: mediaState,
+                  evidence: outcome.evidence,
+                };
+                this.log.push({ observation: verifiedViewport });
+                this.log = this.log.slice(-12);
+                return await finish(
+                  tr(
+                    mediaState === "paused"
+                      ? "Playback paused."
+                      : "Playback started.",
+                  ),
+                );
+              }
+              if (
+                (mediaState === "uncertain" && ++progressUncertain >= 2) ||
+                taskState.mediaAttempts >= 2 ||
+                taskState.mediaPreparations >= 2
+              ) {
+                await discardViewportDraft();
+                this.pause();
+                return c.done(
+                  tr(
+                    "Paused · Could not verify the player state. No further toggles were sent.",
+                  ),
+                );
+              }
+              if (mediaState !== "uncertain") progressUncertain = 0;
+              this.log.push({
+                observation: {
+                  kind: "media",
+                  state: mediaState,
+                  desired: taskState.intent.state,
+                  frame: description.frame,
+                  evidence: outcome.evidence,
+                  instruction:
+                    mediaState === "uncertain"
+                      ? "Reveal hidden controls with one hover then inspect. Do not toggle to test state."
+                      : "One player input then fresh verification. Do not repeat or claim success from video motion.",
+                },
+              });
+              this.log = this.log.slice(-12);
             }
             if (outcome.kind === "seek") {
               // Validate source/page/pixels AGAIN after a slow VLM result.

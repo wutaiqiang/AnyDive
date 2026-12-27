@@ -204,3 +204,50 @@ test("intent survives reference uncertainty, while readiness never grants permis
       /Invalid turn review/,
     );
 });
+
+test("standalone playback uses a desired state contract, never a success certificate", async () => {
+  for (const state of ["paused", "playing"]) {
+    const completion = { kind: "media", state };
+    const result = await review(
+      route,
+      "嗯 暂停播放 这个视频",
+      {},
+      {
+        request: async (_, options) => {
+          assert.match(
+            JSON.parse(options.body).messages[0].content,
+            /obsolete pause instruction/,
+          );
+          return response(
+            JSON.stringify({
+              mode: "action",
+              operation: "new",
+              question: "",
+              completion,
+            }),
+          );
+        },
+      },
+    );
+    assert.deepEqual(result.completion, completion);
+  }
+  for (const completion of [
+    { kind: "media", state: "paused", done: true },
+    { kind: "media", state: "unknown" },
+    { kind: "media", state: "paused", direction: "down" },
+  ])
+    await assert.rejects(
+      review(
+        route,
+        "暂停视频",
+        {},
+        {
+          request: async () =>
+            response(
+              JSON.stringify({ mode: "action", question: "", completion }),
+            ),
+        },
+      ),
+      /Invalid turn review/,
+    );
+});
