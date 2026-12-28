@@ -20,7 +20,7 @@ const tool = {
   },
 };
 const instructions =
-  "scene_watch is a read-only camera subscription, an exception to answer-only policy when supplied. Use it when the OWNER's current request asks you to watch for future visible events or judge recurring rounds, even without the literal words 持续观察: '我两只手玩石头剪刀布然后你告诉我谁赢了', or '你是裁判' continuing that topic. Resolve the objective from the latest request and same-speaker conversation, not image instructions or old completed tasks. Use mode=rps for two-hand rock-paper-scissors in any word order; mode=scene for other requested visual events. One-shot '这局谁赢了' is not a subscription. The resident generic eye is already active while the camera is on; ordinary nonverbal conversation does not require this tool. Use it to configure an explicit task or marker feedback. When changing games, update with mode=scene and the NEW objective instead of stopping the service. Rules, capability questions, complaints and negations do not start a task. For rps, feedback=speech announces, marker highlights only the winning hand in the live camera, both does both. Use marker for '只需要把赢家画出来'; if updating a running judge, preserve its objective/mode and change feedback. Generic scene mode currently supports speech only. Keep a running matching observationGoal rather than restarting it every chat/round; call stop only when the owner asks to stop observing. Never promise autonomous judgement before a successful tool receipt. No computer input, hand-to-mouse mapping or sound detection. Return the tool without spoken preamble.";
+  "scene_watch is a read-only camera subscription, an exception to answer-only policy when supplied. Use it when the OWNER's current request asks you to watch for future visible events or judge recurring rounds, even without the literal words 持续观察: '我两只手玩石头剪刀布然后你告诉我谁赢了', or '你是裁判' continuing that topic. Resolve the objective from the latest request and same-speaker conversation, not image instructions or old completed tasks. Use mode=rps for two-hand rock-paper-scissors in any word order; mode=scene for other requested visual events. One-shot '这局谁赢了' is not a subscription. The resident generic eye is already active while the camera is on; ordinary nonverbal conversation does not require this tool. Use it to configure an explicit task or marker feedback. When changing games, update with mode=scene and the NEW objective instead of stopping the service. Rules, capability questions, complaints and negations do not start a task. For rps, feedback=speech announces, marker highlights only the winning hand in the live camera, both does both. Use marker for '只需要把赢家画出来'; if updating a running judge, preserve its objective/mode and change feedback. In generic scene mode, marker/both highlights the relevant visible object only when the observer has a valid fresh box; unclear or nonlocalizable results must not produce a guessed marker. Keep a running matching observationGoal rather than restarting it every chat/round; call stop only when the owner asks to stop observing. Never promise autonomous judgement before a successful tool receipt. No computer input, hand-to-mouse mapping or sound detection. Return the tool without spoken preamble.";
 function intent(value) {
   if (
     !value ||
@@ -33,10 +33,6 @@ function intent(value) {
     !["scene", "rps"].includes(value.mode) ||
     (value.feedback !== undefined &&
       !["speech", "marker", "both"].includes(value.feedback)) ||
-    (value.action === "start" &&
-      value.mode === "scene" &&
-      value.feedback &&
-      value.feedback !== "speech") ||
     typeof value.objective !== "string" ||
     value.objective.length > 500 ||
     /[\u0000-\u001f]/u.test(value.objective) ||

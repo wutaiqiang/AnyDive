@@ -270,6 +270,9 @@ class Transport {
         prompt_cache_key: this.cacheKey,
       }),
       tools: [
+        ...(base.allowReadPassage
+          ? [{ type: "function", ...require("../read-passage-tool").tool }]
+          : []),
         ...(!base.inkOnly && !base.localOnly
           ? [
               this.wrapped
@@ -303,6 +306,7 @@ class Transport {
     };
     delete options.allowQuestions;
     delete options.allowAssistant;
+    delete options.allowReadPassage;
     delete options.allowLocate;
     delete options.allowObservation;
     delete options.allowMedia;

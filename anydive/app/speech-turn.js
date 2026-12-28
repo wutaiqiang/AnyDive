@@ -60,9 +60,9 @@ class SpeechTurn {
     return this.speaking || this.clock.now() < this.until;
   }
   async say(text, rate, language, voice, engine, onProgress, signal) {
-    if (signal?.aborted) return;
+    if (signal?.aborted) return { completed: false };
     this.stop();
-    if (!text?.trim() || signal?.aborted) return;
+    if (!text?.trim() || signal?.aborted) return { completed: false };
     const run = (this.current = {});
     const retire = () => {
       if (this.current === run) this.stop();
@@ -71,13 +71,14 @@ class SpeechTurn {
     this.reply = normalized(text);
     this.changed(true);
     try {
-      if (signal?.aborted || this.current !== run) return;
+      if (signal?.aborted || this.current !== run) return { completed: false };
       await this.narrator.say(text, rate, {
         language,
         voice,
         engine,
         onProgress,
       });
+      return { completed: this.current === run && !signal?.aborted };
     } finally {
       signal?.removeEventListener("abort", retire);
       if (this.current === run) this.end();

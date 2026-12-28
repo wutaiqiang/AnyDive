@@ -172,6 +172,16 @@ function taskContext(memory, log, latest) {
     (note) => !log.some((r) => r.frame === note.firstFrame),
   );
   return {
+    ...(memory.taskContract && {
+      taskContract: structuredClone(memory.taskContract),
+    }),
+    ...(memory.outputJournal?.rows.length && {
+      outputProgress: {
+        policy:
+          "Output receipts only; not current screen state or whole-task completion. queued/interrupted outputs are not verified delivered.",
+        outputs: structuredClone(memory.outputJournal.rows.slice(-6)),
+      },
+    }),
     ...(memory.steering?.length && {
       steering: memory.steering.map((row) => ({ ...row })),
       steeringPolicy:

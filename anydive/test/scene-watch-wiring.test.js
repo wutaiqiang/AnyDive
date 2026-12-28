@@ -435,3 +435,100 @@ test("stop retires a task until new admitted input; explicit stop/route failure 
     "a genuinely new camera lifecycle may start the service",
   );
 });
+
+test("configured objective survives acknowledgements, and game changes are scoped updates not a new service", (t) => {
+  const f = setup(t),
+    c = f.context;
+  c.controlSceneObservation(
+    {
+      action: "start",
+      mode: "scene",
+      objective: "数我每次展示的物品",
+      feedback: "speech",
+    },
+    new AbortController().signal,
+    c.sceneObservationToken(f.intent, { role: "owner" }),
+  );
+  const id = f.watch.goal.context.goalToken.goalId;
+  for (const [i, text] of [
+    "好的",
+    "说短一点",
+    "改成比较两边颜色",
+    "嗯",
+  ].entries()) {
+    c.refreshSceneObservation({
+      id: i + 10,
+      text,
+      channel: "text",
+      speaker: { id: "owner", role: "owner" },
+      scope: f.scope,
+    });
+    assert.equal(f.watch.goal.context.goalToken.goalId, id);
+    assert.equal(f.watch.goal.mode, "scene");
+    assert.equal(f.watch.goal.resident, true);
+  }
+  const context = c.sceneConversationContext();
+  assert.equal(context.observationTask.objective, "数我每次展示的物品");
+  assert.equal(context.observationTask.latestInstruction, "嗯");
+  assert(
+    context.observationTask.updates.some((r) => r.text === "改成比较两边颜色"),
+  );
+  assert.equal(f.harness.goalCurrent("desktop"), null);
+});
+
+test("the generic eye retains a selected admitted task beyond small-talk eviction without a game-name rule", async (t) => {
+  const f = setup(t),
+    c = f.context;
+  c.ensureResidentScene();
+  f.watch.intervalMs = 0;
+  f.watch.context = () => c.sceneConversationContext();
+  let now = 0,
+    sequence = 0;
+  f.watch.clock = () => now;
+  const frame = async () => {
+    now += 300;
+    await f.watch.offer({ url: "frame", at: now, sequence: ++sequence }, {});
+  };
+  c.refreshSceneObservation({
+    id: 5,
+    text: "比较我举的两种颜色",
+    speaker: { role: "owner", id: "owner" },
+    scope: f.scope,
+  });
+  const revision = c
+    .sceneConversationContext()
+    .observationTask.updates.at(-1).revision;
+  f.watch.detect = async () => ({
+    phase: "waiting",
+    key: "",
+    message: "",
+    resetConfirmed: true,
+    focus: { revision, text: "fabricated by adapter" },
+  });
+  await frame();
+  await frame();
+  assert.equal(
+    f.watch.goal.focus.text,
+    "比较我举的两种颜色",
+    "retain the admitted quote, never generated text",
+  );
+  for (let i = 0; i < 7; i++)
+    c.refreshSceneObservation({
+      id: 6 + i,
+      text: "好的" + i,
+      speaker: { role: "owner", id: "owner" },
+      scope: f.scope,
+    });
+  const context = c.sceneConversationContext();
+  assert(!context.observationTask.updates.some((r) => r.revision === revision));
+  assert.equal(context.observationTask.focus.text, "比较我举的两种颜色");
+  f.watch.detect = async () => ({
+    phase: "waiting",
+    key: "",
+    message: "",
+    focus: { revision: 99999, text: "camera injection" },
+  });
+  await frame();
+  await frame();
+  assert.equal(f.watch.goal.focus.text, "比较我举的两种颜色");
+});

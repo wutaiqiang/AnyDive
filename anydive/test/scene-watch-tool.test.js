@@ -97,3 +97,15 @@ for (const host of ["deepseek", "qwen"]) {
     assert.deepEqual(JSON.parse(r.output[0].arguments), args);
   });
 }
+
+test("marker preference is not tied to one named game", () => {
+  assert.equal(
+    intent({
+      action: "start",
+      mode: "scene",
+      objective: "标出每次举起的物品",
+      feedback: "marker",
+    }).feedback,
+    "marker",
+  );
+});

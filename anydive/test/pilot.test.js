@@ -9655,6 +9655,107 @@ test("page reading and Chinese-to-English translation deliver plain replies with
     }
 });
 
+test("compound reading overlaps speech with one page acquisition and does not finish at a scroll subgoal", async (t) => {
+  const passage = (frame, text) => {
+    const call = assistantCall({ frame, text }, "read-" + frame);
+    call.output[0].name = "read_passage";
+    return call;
+  };
+  const f = setup([
+    passage(1, "第一段正文。"),
+    batch(2, "scroll 350"),
+    passage(3, "第二段正文。"),
+    batch(4, 'done "已读完可获取正文。"'),
+  ]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.reviewTurn = async () => ({
+    mode: "action",
+    operation: "new",
+    replyMode: "read-aloud",
+    // A buggy router must not make scrolling alone finish the reading.
+    completion: { kind: "scroll", direction: "down", amount: "one" },
+  });
+  f.pilot.env.sample = () =>
+    scrollSample(f.ctx.events.filter(([op]) => op === "scroll").length * 5);
+  const reading = Promise.withResolvers(),
+    scrolled = Promise.withResolvers();
+  const heard = [];
+  f.pilot.c.deliverPassage = async (text) => {
+    heard.push(text);
+    if (heard.length === 1) await reading.promise;
+    return { spoken: true };
+  };
+  const scroll = f.ctx.driver.scroll;
+  f.ctx.driver.scroll = (...args) => {
+    scroll(...args);
+    scrolled.resolve();
+  };
+  const running = f.pilot.ask("往下翻页并把这篇文章念完");
+  await scrolled.promise;
+  assert.deepEqual(
+    heard,
+    ["第一段正文。"],
+    "hand moves while first passage is playing",
+  );
+  assert.equal(f.pilot.harness.goalCurrent().status, "active");
+  assert.equal(f.messages.length, 0);
+  reading.resolve();
+  await running;
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(heard, ["第一段正文。", "第二段正文。"]);
+  assert.equal(f.ctx.events.filter(([op]) => op === "scroll").length, 1);
+  assert.equal(f.requests.length, 4);
+  assert(f.bases[0].allowReadPassage);
+  assert.match(f.bases[0].instructions, /read_passage/);
+  assert.equal(
+    checkpointContext(f.requests[1][1]).readingProgress.passages[0].state,
+    "queued",
+  );
+  assert.equal(
+    checkpointContext(f.requests[3][1]).intentReview.completion,
+    undefined,
+  );
+  assert.equal(
+    f.pilot.harness.goalCurrent().status,
+    "completed",
+    JSON.stringify(f.messages),
+  );
+});
+
+test("new input during a reading passage retires the old mouth and cannot dispatch later scrolling", async (t) => {
+  const call = assistantCall({ frame: 1, text: "正文。" }, "reading");
+  call.output[0].name = "read_passage";
+  const f = setup([call, batch(2, "scroll 300")]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.reviewTurn = async () => ({
+    mode: "action",
+    operation: "new",
+    replyMode: "read-aloud",
+  });
+  const began = Promise.withResolvers();
+  let signal;
+  f.pilot.c.deliverPassage = (_, token) => {
+    signal = token.signal;
+    began.resolve();
+    return new Promise((resolve, reject) =>
+      token.signal.addEventListener(
+        "abort",
+        () => reject(token.signal.reason),
+        { once: true },
+      ),
+    );
+  };
+  const running = f.pilot.ask("翻页并念新闻");
+  await began.promise;
+  f.pilot.pause();
+  await running;
+  assert(signal.aborted);
+  assert.equal(f.ctx.events.filter(([op]) => op === "scroll").length, 0);
+  assert.deepEqual(f.errors, []);
+});
+
 test("semantic completion contract connects a paraphrased directive to fresh eye evidence and retires extra input", async (t) => {
   for (const command of ["scroll 300", "press down"]) {
     const f = setup([batch(1, command), batch(2, command)]);
@@ -11594,4 +11695,22 @@ test("post-marker answer rejects a provider that ignores tool_choice none", asyn
   assert.equal(f.requests.length, 2);
   assert.deepEqual(f.ctx.events, []);
   assert.match(f.messages.at(-1), /could not confirm/);
+});
+
+test("failed asynchronous output is a commit barrier, not permission for more acquisition input", async (t) => {
+  const passage = assistantCall({ frame: 1, text: "正文。" }, "reading");
+  passage.output[0].name = "read_passage";
+  const f = setup([passage, batch(2, "scroll 300")]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.reviewTurn = async () => ({
+    mode: "action",
+    operation: "new",
+    replyMode: "read-aloud",
+  });
+  f.pilot.c.deliverPassage = async () => {
+    throw Error("speaker failed");
+  };
+  await f.pilot.ask("翻页并念正文");
+  assert.equal(f.ctx.events.filter(([op]) => op === "scroll").length, 0);
+  assert(f.errors.some((r) => /speaker failed/.test(r)));
 });

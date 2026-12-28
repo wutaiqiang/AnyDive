@@ -1038,3 +1038,131 @@ test("resident service survives duration budget, rate-limits without stopping, a
   assert.equal(watch.goal.mode, "scene");
   assert.equal(watch.goal.resident, true);
 });
+
+test("resident observation recovers malformed/temporary failures on fresh frames without a new speech trigger", async (t) => {
+  const f = fixture(t, { retryBaseMs: 100, retryMaxMs: 1000 });
+  f.watch.start("watch any requested visible task", {}, { resident: true });
+  let fail = true,
+    calls = 0;
+  f.watch.detect = async () => {
+    calls++;
+    if (fail) throw new SyntaxError("malformed JSON");
+    return {
+      phase: "event",
+      key: "object:presented",
+      message: "看到了。",
+      confirmations: 2,
+    };
+  };
+  f.advance(200);
+  await f.watch.offer(f.frame(), {});
+  f.advance(200);
+  await f.watch.offer(f.frame(), {});
+  assert(f.watch.goal);
+  assert.equal(f.watch.snapshot().state, "recovering");
+  f.advance(50);
+  await f.watch.offer(f.frame(), {});
+  assert.equal(calls, 1);
+  fail = false;
+  f.advance(200);
+  await f.watch.offer(f.frame(), {});
+  f.advance(200);
+  await f.watch.offer(f.frame(), {});
+  assert.deepEqual(f.outputs, ["看到了。"]);
+  assert.equal(f.watch.failures, 0);
+  assert(!f.ends.includes("failed"));
+});
+test("resident configuration failures stop instead of endlessly spending on retries", async (t) => {
+  const f = fixture(t);
+  f.watch.start("any observation", {}, { resident: true });
+  f.watch.detect = async () => {
+    throw Object.assign(Error("invalid key"), { status: 401 });
+  };
+  f.advance(200);
+  await f.watch.offer(f.frame(), {});
+  f.advance(200);
+  await f.watch.offer(f.frame(), {});
+  assert.equal(f.watch.goal, null);
+  assert(f.ends.includes("failed"));
+});
+
+test("generic camera wire selects only admitted task references and validates raw-frame boxes", async (t) => {
+  const { observe } = require("../app/scene-watch");
+  let response, sent;
+  t.mock.method(global, "fetch", async (_, init) => {
+    sent = JSON.parse(init.body);
+    return Response.json({
+      choices: [
+        {
+          finish_reason: "stop",
+          message: { content: JSON.stringify(response) },
+        },
+      ],
+    });
+  });
+  const context = {
+    observationTask: {
+      updates: [{ revision: 8, text: "换一个比较颜色的游戏" }],
+      feedback: "marker",
+    },
+  };
+  const frame = {
+    url: "data:image/jpeg;base64,Yg==",
+    at: 400,
+    previous: { url: "data:image/jpeg;base64,YQ==", at: 200 },
+  };
+  const sample = {
+    phase: "event",
+    key: "color:blue",
+    message: "左边是蓝色。",
+    box: [20, 30, 100, 200],
+  };
+  response = { focusRevision: 8, samples: [sample, sample] };
+  const run = () =>
+    observe(
+      { base: "https://example.test/v1", model: "fixture", key: "fixture" },
+      frame,
+      "observe",
+      new AbortController().signal,
+      { resident: true, mode: "scene", context },
+    );
+  const result = await run();
+  assert.deepEqual(result.focus, { revision: 8, text: "换一个比较颜色的游戏" });
+  assert.deepEqual(result.box, sample.box);
+  assert.equal(sent.tools, undefined);
+  assert.equal(
+    sent.messages[1].content.filter((x) => x.type === "image_url").length,
+    2,
+  );
+  response.focusRevision = 99;
+  assert.equal((await run()).focus, null);
+  response.samples[1] = { ...sample, box: [999, 30, 100, 200] };
+  await assert.rejects(run(), /Invalid observation result/);
+});
+
+test("motion invalidates visual output but cannot erase a source-bound task reference", async (t) => {
+  const wait = deferred();
+  const f = fixture(t, {
+    context: () => ({
+      observationTask: { updates: [{ revision: 2, text: "观察新的可见事件" }] },
+    }),
+  });
+  f.watch.start("read-only", {}, { resident: true });
+  f.watch.detect = () => wait.promise;
+  f.advance(200);
+  await f.watch.offer(f.frame(), {});
+  f.advance(200);
+  const running = f.watch.offer(f.frame(), {});
+  await tick();
+  f.watch.motionRevision++;
+  wait.resolve({
+    phase: "event",
+    key: "old",
+    message: "obsolete pose",
+    confirmations: 2,
+    focus: { revision: 2 },
+  });
+  await running;
+  assert.deepEqual(f.outputs, []);
+  assert.equal(f.watch.goal.focus.text, "观察新的可见事件");
+});

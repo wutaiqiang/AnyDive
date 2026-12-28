@@ -234,7 +234,12 @@ function decision(r) {
     throw Error("Incomplete OpenAI response.");
   const calls = [],
     answers = [];
-  let controlResult, inkResult, locationResult, observationResult, mediaResult;
+  let controlResult,
+    inkResult,
+    locationResult,
+    observationResult,
+    mediaResult,
+    readingResult;
   for (const o of r.output) {
     if (o.status && o.status !== "completed")
       throw Error("Incomplete OpenAI output.");
@@ -249,6 +254,7 @@ function decision(r) {
         "visual_hint",
         "scene_watch",
         "media_context",
+        "read_passage",
       ].includes(o.name) &&
       o.call_id &&
       typeof o.arguments === "string"
@@ -258,6 +264,15 @@ function decision(r) {
         args = JSON.parse(o.arguments);
       } catch {
         throw new DesktopFormatError("Invalid tool response.");
+      }
+      if (o.name === "read_passage") {
+        if (readingResult)
+          throw new DesktopFormatError("Expected one reading passage.");
+        readingResult = {
+          ...require("../read-passage-tool").intent(args),
+          callId: o.call_id,
+        };
+        continue;
       }
       if (o.name === "media_context") {
         if (mediaResult)
@@ -321,6 +336,15 @@ function decision(r) {
             input: embedded.args.commands,
             ...observeExtras(embedded.args),
           });
+        } else if (embedded?.name === "read_passage") {
+          if (readingResult)
+            throw new DesktopFormatError("Expected one reading passage.");
+          readingResult = {
+            ...require("../read-passage-tool").intent(embedded.args),
+            callId:
+              "reading-" +
+              createHash("sha1").update(text).digest("hex").slice(0, 16),
+          };
         } else if (embedded?.name === "media_context") {
           if (mediaResult)
             throw new DesktopFormatError("Expected one media read.");
@@ -370,6 +394,21 @@ function decision(r) {
     )
       calls.push(o);
     else throw Error("Unexpected OpenAI output.");
+  }
+  if (readingResult) {
+    if (
+      mediaResult ||
+      observationResult ||
+      locationResult ||
+      inkResult ||
+      controlResult ||
+      calls.length ||
+      answers.join("").trim()
+    )
+      throw new DesktopFormatError(
+        "Expected one reading passage, without other actions.",
+      );
+    return { call: null, answer: "", reading: readingResult };
   }
   if (mediaResult) {
     if (
@@ -1638,6 +1677,9 @@ class Pilot {
           }),
         ...(extra.turn && { turn: extra.turn }),
         ...(extra.intentReview && { intentReview: extra.intentReview }),
+        ...(extra.readingProgress && {
+          readingProgress: extra.readingProgress,
+        }),
         // Per-frame fields: everything below may change on every round.
         ...(goalInfo && { goal: goalInfo }),
         ...(goalHistory.length && { goalHistory }),
@@ -2636,7 +2678,7 @@ class Pilot {
       typeof env.reviewTurn === "function"
     ) {
       try {
-        const reviewed = await env.reviewTurn(
+        let reviewed = await env.reviewTurn(
           text,
           require("./turn-context").turnContext({
             runtime: this.runtimeFor(false, speaker),
@@ -2674,6 +2716,10 @@ class Pilot {
           this.run = null;
           return;
         }
+        reviewed = require("./task-contract").reconcileTurn(
+          reviewed,
+          this.taskMemory?.taskContract,
+        );
         semanticMode = reviewed?.mode;
         drawingOnly =
           semanticMode === "action" &&
@@ -2686,7 +2732,7 @@ class Pilot {
             completion: reviewed.completion,
           };
         if (
-          semanticMode === "answer" &&
+          ["answer", "action"].includes(semanticMode) &&
           ["read-aloud", "translation"].includes(reviewed.replyMode)
         )
           intentReview = { mode: semanticMode, replyMode: reviewed.replyMode };
@@ -3089,6 +3135,16 @@ class Pilot {
       executed: false,
     });
     const goalToken = this.harness.goalToken(this.activeScope);
+    if (!question && this.taskMemory) {
+      const contract = require("./task-contract").bindContract(
+        this.taskMemory,
+        goalToken,
+        intentReview,
+        planned.operation,
+      );
+      if (contract.replyMode || contract.completion)
+        intentReview = { ...intentReview, mode: "action", ...contract };
+    }
     require("../interaction-trace").goal(goalToken);
     let work;
     try {
@@ -3148,8 +3204,47 @@ class Pilot {
     let timer = setTimeout(() => budget.abort(), remaining);
     const combined = AbortSignal.any([signal, deadline]);
     const base = this.baseFor(question, assisted, { task, visualHints });
-    if (question && intentReview?.replyMode === "read-aloud")
+    if (intentReview?.replyMode === "read-aloud") {
       base.max_output_tokens = 8192;
+      // Source delivery belongs in the actual planner instructions too; a
+      // short-answer preference must not silently turn verbatim reading into
+      // a summary. Only the semantic router enables intermediate passages.
+      base.instructions += "\n" + require("../reply-delivery").readingPolicy;
+      if (!question && typeof c.deliverPassage === "function") {
+        base.allowReadPassage = true;
+        base.instructions +=
+          "\n" + require("../read-passage-tool").instructions;
+      }
+    }
+    const readingLane = base.allowReadPassage
+      ? new (require("../read-passage-tool").ReadingLane)({
+          memory: this.taskMemory,
+          token: goalToken,
+          deliver: (passage, token) => c.deliverPassage(passage, token),
+          receipt: ((generation, objective) => (row) => {
+            // The same dialogue store as ordinary answers: retain source-bound
+            // output progress after taskMemory is retired. It remains a receipt,
+            // not a new instruction or evidence of current page visibility.
+            dialogue?.recordEffect(
+              "Intermediate output for: " + objective,
+              JSON.stringify({
+                ...row,
+                referenceOnly: true,
+                policy:
+                  "Output receipt only. interrupted may be partially heard; not whole-task completion.",
+              }),
+              {
+                generation,
+                key: c.key,
+                goal: goalToken,
+                speakerIdentity: speaker,
+              },
+            );
+          })(dialogue?.generation, this.goal),
+          signal: combined,
+          check: () => work.check(),
+        })
+      : null;
     const correctionLimit = env.correctionLimit ?? 1;
     let checkClicks = env.clickLoop?.();
     let guard = env.batchGuard?.();
@@ -3240,6 +3335,7 @@ class Pilot {
     const taskState = new TaskState(currentRequest, {
       app: env.app?.() ?? null,
       completion: intentReview?.completion,
+      compound: !!intentReview?.replyMode,
     });
     const cycle =
       !question &&
@@ -3303,6 +3399,7 @@ class Pilot {
         combined.aborted ||
         this.run !== run ||
         navigationEffect ||
+        readingLane ||
         cycle?.completionBlocked ||
         progressPending
       )
@@ -3552,6 +3649,7 @@ class Pilot {
           currentGoal?.revision !== goalToken.revision)
       )
         return;
+      if (readingLane) await readingLane.drain();
       if (
         !question &&
         ["seek", "unknown"].includes(progressKind) &&
@@ -3670,7 +3768,8 @@ class Pilot {
         !question &&
         !acted &&
         !task?.milestones.length &&
-        prose
+        prose &&
+        !readingLane?.rows.some((row) => row.state === "delivered")
       ) {
         cancelSpeech();
         this.pause();
@@ -4534,6 +4633,7 @@ class Pilot {
             keyboardNavigation: taskState.keyboardNavigation.context(),
             ...(verifiedNavigation && { verifiedNavigation }),
             ...(cycle && { executionCycle: cycle.context() }),
+            ...(readingLane && { readingProgress: readingLane.context() }),
             ...(navigationEffect && {
               navigationFeedback: {
                 ...navigationEffect,
@@ -4762,7 +4862,8 @@ class Pilot {
           ink,
           location,
           observation,
-          media;
+          media,
+          reading;
         let plannerPreempted = false;
         // Ambient scene reading runs independently. Once there is an admitted
         // desktop goal, warm its next navigation target on THIS exact frame
@@ -5443,8 +5544,16 @@ class Pilot {
             progressPending = false;
           }
           if (!plannerPreempted)
-            ({ call, answer, control, ink, location, observation, media } =
-              decision(r));
+            ({
+              call,
+              answer,
+              control,
+              ink,
+              location,
+              observation,
+              media,
+              reading,
+            } = decision(r));
           if (navigationReview) {
             const outcome = await navigationReview;
             combined.throwIfAborted();
@@ -5531,11 +5640,13 @@ class Pilot {
               }
             }
           }
+          readingLane?.throwIfFailed();
           // Apply the same barrier to desktop, ink and assistant tools.
           // Answers may still close an exhausted turn without sending input.
           if (
             spent >= settings.tokens &&
-            (media ||
+            (reading ||
+              media ||
               observation ||
               ink ||
               location ||
@@ -5549,7 +5660,13 @@ class Pilot {
           if (call && !call.question) times.commandAt ??= performance.now();
           if (
             mediaContext &&
-            (media || observation || location || ink || control || call)
+            (reading ||
+              media ||
+              observation ||
+              location ||
+              ink ||
+              control ||
+              call)
           ) {
             cancelSpeech();
             trace("rejected");
@@ -5561,7 +5678,8 @@ class Pilot {
           }
           if (
             question &&
-            (control ||
+            (reading ||
+              control ||
               (call &&
                 !(
                   call.question &&
@@ -5575,7 +5693,13 @@ class Pilot {
           }
           if (
             markerFeedback &&
-            (media || observation || location || ink || control || call)
+            (reading ||
+              media ||
+              observation ||
+              location ||
+              ink ||
+              control ||
+              call)
           ) {
             cancelSpeech();
             trace("rejected");
@@ -5584,6 +5708,33 @@ class Pilot {
                 "I could not confirm your indicated choice. No computer input was sent.",
               ),
             );
+          }
+          if (reading) {
+            cancelSpeech();
+            if (
+              !readingLane ||
+              navigationEffect ||
+              cycle?.completionBlocked ||
+              unverifiedTarget
+            )
+              throw new DesktopFormatError(
+                "Reading output requires the admitted compound reading task and fresh verified source context.",
+              );
+            // Start the mouth, then let the next eye/brain/hand round run.
+            // submit() applies backpressure only before another passage.
+            await readingLane.submit(
+              { frame: reading.frame, text: reading.text },
+              description.frame,
+            );
+            combined.throwIfAborted();
+            work.check();
+            output = {
+              type: "function_call_output",
+              call_id: reading.callId,
+              output: JSON.stringify(readingLane.context()),
+            };
+            cap.fence();
+            continue;
           }
           if (media) {
             cancelSpeech();

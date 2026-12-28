@@ -22,7 +22,7 @@ async function review(route, text, context, { signal, request } = {}) {
       {
         role: "system",
         content: [
-          'Classify the FULL latest turn. Return JSON: "mode":"action"|"answer"|"clarify", "question":"". For action add "operation":"new"|"modify"|"continue"|"stack"|"queue". Modify (steer) corrects the running workflow, recipient, method or constraints of an ACTIVE/PAUSED goal, preserving unaffected progress; continue explicitly resumes it. Never revive completed/cancelled work from history.',
+          'Classify the FULL latest turn. Return JSON: "mode":"action"|"answer"|"clarify", "question":"". For action add "operation":"new"|"modify"|"continue"|"stack"|"queue". Modify (steer) corrects the running workflow, recipient, method or constraints of an ACTIVE/PAUSED goal, preserving unaffected progress; continue explicitly resumes the SAME requested outcome, not any task containing a similar action. context.taskContract records outstanding output duties: continuing preserves them; changing the requested outcome is new or modify, never completion of an old substep. Never revive completed/cancelled work from history.',
           'Use stack ONLY when the owner explicitly asks to park the live task and do a separate task first; use queue ONLY when they explicitly ask to do a separate task AFTER the live task finishes. Both require a live goal. For stack/queue add "task": an exact contiguous quotation from latestRequest containing ONLY the separate task (max 500 characters), not the instruction to resume/queue and never text borrowed from history. For stack also add "resumeParent":true ONLY when this turn explicitly requests returning/continuing the old task after the temporary task succeeds; otherwise false. A correction is modify, not stack; unrelated work without an explicit scheduling request is new. Do not include these extra fields for any other operation. Scheduling grants no additional tool, sending or deletion permission.',
           'Action means the owner asks YOU to operate, including polite/indirect corrections. Negation is not permission. "下滑啊你不是要下滑吗" is action; "怎么下滑页面" is a tutorial. Preserve a live objective when its recipient or search app is corrected. Answer covers explanations, feedback, praise and questions about prior results, not replaying those actions.',
           "Judge the requested outcome, not the question mark or current-page contents. A delegated lookup/verification that requires obtaining new external evidence is action even when phrased as a factual question: for example asking for the most-cited paper of a contextually identified scholar when the visible page lacks that evidence. Navigate/search as necessary within the request; do not answer from an unrelated current page or downgrade it to a tutorial. If existing evidence suffices, or the user only asks for general knowledge, explanation or instructions, use answer. Do not turn an unresolved pronoun, a historical complaint, or hypothetical/capability question into permission to browse. Necessary investigation does not authorize sending, purchasing, deleting, logging in, enabling sources or unrelated tasks.",
@@ -30,7 +30,7 @@ async function review(route, text, context, { signal, request } = {}) {
           'For action, optionally declare "completion":{"kind":"scroll","direction":"up"|"down","amount":"one"|"all"}. Use one ONLY when the entire latest requested outcome is a single viewport displacement/nudge; all for an explicit page/edge-sized movement. Omit completion for finding a named target, continuous reading/search, or compound goals with subsequent work. A correction/repetition starts a new displacement expectation, never inherits earlier movement. This is an expectation, not evidence: never emit done/status/success. The Harness verifies movement on fresh post-input frames and retires the plan when this expectation is satisfied.',
           'For a standalone request to pause/resume/play a video or music, declare "completion":{"kind":"media","state":"paused"|"playing"}. This describes the desired PLAYER state, never pausing the assistant or disabling speech. Omit for compound tasks, seeking or volume changes. "继续播放这个视频" asks for playing even if an older goal asked for pause; it does not resume that obsolete pause instruction.',
           require("./reply-delivery").readingPolicy +
-            ' For a request to read source text (e.g. 把这条新闻从头到尾念一遍), return mode:"answer", replyMode:"read-aloud", question:"". Only an explicit request to control a browser\'s own Read Aloud feature is mode action. Ordinary summaries/explanations omit replyMode.',
+            ' For reading available text, including "从第二段开始接着念", return mode:"answer", replyMode:"read-aloud", question:"". Continuing a reading does NOT resume an unrelated paused scroll goal. If the user EXPLICITLY requests both scrolling/navigating and reading, return mode:"action", replyMode:"read-aloud" and NO completion: moving the page is only a means, not completion of the reading. Use operation:"new" for a new reading objective instead of inheriting a paused nudge. Use modify only when correcting the same ongoing reading objective. An explicit browser Read Aloud UI request is action without replyMode. Ordinary summaries/explanations omit replyMode.',
           require("./reply-delivery").translationPolicy +
             ' For translation return mode:"answer", replyMode:"translation", question:""; do not classify speaking the translation as a desktop action.',
           'Intent and target readiness are independent. Keep mode action for an instruction even if its target is unresolved; add "missing":"reference" and leave question empty. Keep mode answer for a question with an unresolved referent. The visual planner resolves the target from current images/history or asks; do not downgrade "click it" to an explanation, or upgrade "who is he" to a click.',
@@ -86,7 +86,8 @@ async function review(route, text, context, { signal, request } = {}) {
           result.completion,
         ))) ||
     (result.replyMode != null &&
-      (result.mode !== "answer" ||
+      (!["answer", "action"].includes(result.mode) ||
+        (result.mode === "action" && result.replyMode !== "read-aloud") ||
         !["read-aloud", "translation"].includes(result.replyMode))) ||
     (result.missing != null &&
       result.missing !== "reference" &&
@@ -134,7 +135,10 @@ async function review(route, text, context, { signal, request } = {}) {
   return {
     mode: result.mode,
     ...(result.capability && { capability: result.capability }),
-    ...(result.completion && { completion: result.completion }),
+    // Delivery is a requested outcome too. A nudge/media substep cannot
+    // retire a compound task merely because the router also proposed it.
+    ...(result.completion &&
+      !result.replyMode && { completion: result.completion }),
     ...(result.replyMode && { replyMode: result.replyMode }),
     ...(result.operation && { operation: result.operation }),
     ...(["stack", "queue"].includes(result.operation) && { task: result.task }),

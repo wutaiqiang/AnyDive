@@ -7,7 +7,7 @@ const hash = (value) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 24);
 const text = (value, limit = 500) =>
   typeof value === "string" ? value.trim().slice(0, limit) : "";
-function observationHistory(turns, { source, scopes = [] } = {}) {
+function observationHistory(turns, { source, scopes = [], limit = 2 } = {}) {
   const rows = (Array.isArray(turns) ? turns : [])
     .filter(
       (row) =>
@@ -16,7 +16,7 @@ function observationHistory(turns, { source, scopes = [] } = {}) {
         scopes.includes(row.goal?.scope) &&
         (source !== "screen" || row.speakerIdentity?.role === "owner"),
     )
-    .slice(-2)
+    .slice(-Math.min(6, Math.max(1, limit)))
     .map((row) => ({
       id: row.id,
       scope: row.goal.scope,

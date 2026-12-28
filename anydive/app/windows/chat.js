@@ -65,6 +65,7 @@ function output(
   allowLocate = false,
   allowObservation = false,
   allowMedia = false,
+  allowReadPassage = false,
 ) {
   const invalid = () => {
     throw Error("Invalid response from custom gateway.");
@@ -87,7 +88,8 @@ function output(
         !(allowInk && call.function?.name === "screen_ink") &&
         !(allowLocate && call.function?.name === "visual_hint") &&
         !(allowObservation && call.function?.name === "scene_watch") &&
-        !(allowMedia && call.function?.name === "media_context")) ||
+        !(allowMedia && call.function?.name === "media_context") &&
+        !(allowReadPassage && call.function?.name === "read_passage")) ||
       typeof call.function.arguments !== "string"
     )
       invalid();
@@ -95,6 +97,13 @@ function output(
       return {
         type: "function_call",
         name: "ask_user",
+        call_id: call.id,
+        arguments: call.function.arguments,
+      };
+    if (call.function.name === "read_passage")
+      return {
+        type: "function_call",
+        name: "read_passage",
         call_id: call.id,
         arguments: call.function.arguments,
       };
@@ -207,6 +216,13 @@ function output(
         return {
           type: "function_call",
           name: "media_context",
+          call_id: randomUUID(),
+          arguments: JSON.stringify(embedded.args),
+        };
+      if (embedded.name === "read_passage" && allowReadPassage)
+        return {
+          type: "function_call",
+          name: "read_passage",
           call_id: randomUUID(),
           arguments: JSON.stringify(embedded.args),
         };
@@ -334,6 +350,9 @@ function chatHistory(checkpoint) {
 
 function toolList(base, desktop = desktopFunction) {
   return [
+    ...(base.allowReadPassage
+      ? [{ type: "function", function: require("../read-passage-tool").tool }]
+      : []),
     ...(!base.inkOnly && !base.localOnly
       ? [{ type: "function", function: desktop }]
       : []),
@@ -715,6 +734,7 @@ class ChatTransport {
           base.allowLocate,
           base.allowObservation,
           base.allowMedia,
+          base.allowReadPassage,
         ),
       ],
       usage: counts,

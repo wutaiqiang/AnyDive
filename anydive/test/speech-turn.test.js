@@ -212,3 +212,27 @@ test("short answers to a pending question are not confused with feedback or echo
   assert.equal(t.speaking, false);
   await spoken;
 });
+
+test("SpeechTurn reports completion separately from a stopped/replaced playback", async () => {
+  const { t, finish } = setup();
+  const one = t.say("第一段");
+  finish();
+  assert.deepEqual(await one, { completed: true });
+  const two = t.say("第二段");
+  t.stop();
+  assert.deepEqual(await two, { completed: false });
+  const controller = new AbortController();
+  controller.abort();
+  assert.deepEqual(
+    await t.say(
+      "取消",
+      1,
+      "zh",
+      undefined,
+      undefined,
+      undefined,
+      controller.signal,
+    ),
+    { completed: false },
+  );
+});

@@ -111,7 +111,7 @@ function turnContext({
     dispatched: task.dispatched.map((row) => ({
       ...(Number.isSafeInteger(row.frame) && { frame: row.frame }),
       actions: list(row.actions).filter((value) =>
-        /^(click|double|right|press|hotkey|drag|type|paste|scroll|down|up|keydown|keyup|release|focus|switch|open)$/.test(
+        /^(?:(?:click|double|right|press|hotkey|drag|type|paste|scroll|down|up|keydown|keyup|release|focus|switch|open)(?: [a-z0-9+_-]{1,48})?|deletion via (?:press|hotkey|type))$/.test(
           value,
         ),
       ),
@@ -119,6 +119,21 @@ function turnContext({
       effect: "unverified",
     })),
     conversation: { referenceOnly: true, previousTurns, references: quoted },
+    ...(memory?.taskContract && {
+      taskContract: structuredClone(memory.taskContract),
+    }),
+    ...(memory?.outputJournal?.rows.length && {
+      outputProgress: {
+        referenceOnly: true,
+        outputs: memory.outputJournal.rows.slice(-4).map((row) => ({
+          purpose: row.purpose,
+          source: structuredClone(row.source),
+          state: row.state,
+          channel: row.channel,
+          text: text(row.text, 600),
+        })),
+      },
+    }),
     ...(speaker?.role === "owner" &&
       screenDrawingState && {
         screenDrawingState: {

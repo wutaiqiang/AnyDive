@@ -97,7 +97,7 @@ test("semantic review understands reading/translation as answer delivery, not ex
               {
                 message: {
                   content:
-                    '{"mode":"action","operation":"new","replyMode":"read-aloud","question":""}',
+                    '{"mode":"action","operation":"new","replyMode":"translation","question":""}',
                 },
               },
             ],
@@ -141,4 +141,47 @@ test("completion contracts carry expectations only, never success claims or spee
     },
   ])
     await assert.rejects(run(value), /Invalid turn review/);
+});
+
+test("mixed scroll/read retains output duty and rejects scroll-only completion without an extra router request", async () => {
+  let request;
+  const result = await review(
+    route,
+    "边滑动网页边把这个新闻念完",
+    { goal: "往上挪一点", status: "paused" },
+    {
+      request: async (_, options) => {
+        request = JSON.parse(options.body);
+        return Response.json({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  mode: "action",
+                  operation: "new",
+                  replyMode: "read-aloud",
+                  question: "",
+                  completion: {
+                    kind: "scroll",
+                    direction: "down",
+                    amount: "one",
+                  },
+                }),
+              },
+            },
+          ],
+        });
+      },
+    },
+  );
+  assert.deepEqual(result, {
+    mode: "action",
+    operation: "new",
+    replyMode: "read-aloud",
+  });
+  assert.match(
+    request.messages[0].content,
+    /does NOT resume an unrelated paused scroll goal/,
+  );
+  assert.match(request.messages[0].content, /moving the page is only a means/);
 });

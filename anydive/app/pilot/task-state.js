@@ -340,18 +340,25 @@ function singlePointClick(steps) {
 class TaskState {
   constructor(
     goal,
-    { clock = () => performance.now(), app = null, completion } = {},
+    {
+      clock = () => performance.now(),
+      app = null,
+      completion,
+      compound = false,
+    } = {},
   ) {
     this.clock = clock;
     this.app = app;
-    this.setGoal(goal, { app, completion });
+    this.setGoal(goal, { app, completion, compound });
   }
-  setGoal(goal, { app = this.app, completion } = {}) {
+  setGoal(goal, { app = this.app, completion, compound = false } = {}) {
     this.rawGoal = String(goal || "");
     this.goal = cleanGoal(goal);
-    this.intent = validCompletion(completion)
-      ? { ...completion, goal: this.goal }
-      : parseIntent(this.goal);
+    this.intent = compound
+      ? { kind: "general", goal: this.goal }
+      : validCompletion(completion)
+        ? { ...completion, goal: this.goal }
+        : parseIntent(this.goal);
     this.expectations = expectationsFor(this.intent);
     this.app = app;
     this.kinds = new Map();
