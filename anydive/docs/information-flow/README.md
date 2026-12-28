@@ -52,6 +52,30 @@ node scripts/verify-information-flow.js
 
 ## 私有真实日志复盘（与合成 Case 分开）
 
+### Figure 2 对照入口（2026-12-28）
+
+现有 `/anydive-flow/review/#loop-comparison` 增加论文与 AnyDive 的机制对照，
+不替换下方原始请求查看器、历史播放或导出。比较依据是
+[JoyAI-VL-Interaction v2，Figure 2 与 §4.1–4.4](https://arxiv.org/html/2606.14777v2#S4)
+和 AnyDive `10bbb96` 代码快照。
+
+- `joyvl-figure2.png` 为论文官方 HTML 的
+  [原始图](https://arxiv.org/html/2606.14777v2/fig_joyvl-system-architecture.png)，
+  1505×664，保留原图及来源；不是重绘，也不是未完整下载的 PDF 截图。
+- `review-comparison.js / .css` 提供两个**机制示意**：只换手势、桌面动作微循环。
+  默认暂停，可播放 / 单步 / 重置，支持减弱动态效果；示意时长不代表实测延迟，
+  也不把这两个场景冒充论文实验。没有采集媒体或调用模型。
+- 对照训练出的主动交互模型、后台委派、有界摘要、记忆与传输边界；明确
+  WebRTC 之后仍须抽帧拼装多模态请求，不代表原生全双工或 API KV 命中。
+- 真实裁判案例只引用私有 bundle 的 `rps-subscription-gap` id；源码没有私有正文。
+  副本缺失时按钮禁用，不补造 POST 或因果。旧日志与当前修复 / 真机未验收分开。
+- 新图片、脚本、样式仅在原有 review 允许列表提供；图片 CSP 只对私有页增加
+  `'self'`，不允许外部 CDN。公开解释页不读取这些私有资源 / 数据。
+
+验证沿用下方 Python / Chromium 命令。浏览器检查包括原图加载、两种示意的
+单步 / 暂停 / 自动停止、真实案例跳转、375 / 768 / 1440 宽度，以及所有旧案例
+的原始请求保真、并发区间与资源边界。不代表客户端真机验收。
+
 `review.html / review.js / review.css` 是通用只读查看器，**不含真实测试数据**。
 `review-streams.js` 从留存事件生成历史游标，区分麦克风、系统音、桌面眼、相机眼、
 定位/复核、前台规划、动作、合成/播放与总线。游标只读取截至该时刻的回执；

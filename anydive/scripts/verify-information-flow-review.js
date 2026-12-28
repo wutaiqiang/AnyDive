@@ -145,6 +145,92 @@ async function verify() {
   );
   const expected = await run("fetch('./data.json').then(r => r.json())");
   assert.equal(
+    await run("document.getElementById('comparison-board').dataset.playing"),
+    "false",
+    "illustration starts paused, not masquerading as live telemetry",
+  );
+  assert.equal(
+    await run("document.querySelectorAll('.comparison-loop').length"),
+    2,
+  );
+  const evidenceIndex = expected.cases.findIndex(
+    (item) => item.id === "rps-subscription-gap",
+  );
+  assert.equal(
+    await run("document.getElementById('comparison-evidence').disabled"),
+    evidenceIndex < 0,
+    "absent private cases never get a fabricated link",
+  );
+  if (evidenceIndex >= 0) {
+    await run("document.getElementById('comparison-evidence').click()");
+    assert.equal(
+      await run("document.getElementById('case-title').textContent"),
+      expected.cases[evidenceIndex].title,
+    );
+  }
+  for (const scenario of ["rps", "desktop"]) {
+    await run(`document.getElementById('comparison-scenario').value=${JSON.stringify(scenario)};
+      document.getElementById('comparison-scenario').dispatchEvent(new Event('change'))`);
+    assert.equal(
+      await run("document.getElementById('comparison-board').dataset.step"),
+      "0",
+    );
+    for (let i = 1; i < 5; i++) {
+      await run("document.getElementById('comparison-next').click()");
+      assert.equal(
+        await run("document.getElementById('comparison-board').dataset.step"),
+        String(i),
+      );
+    }
+    assert.equal(
+      await run("document.getElementById('comparison-next').disabled"),
+      true,
+      "single-step stops at end instead of looping",
+    );
+    await run(
+      "document.getElementById('comparison-prev').click(); document.getElementById('comparison-play').click()",
+    );
+    await new Promise((r) => setTimeout(r, 2800));
+    assert.equal(
+      await run("document.getElementById('comparison-board').dataset.playing"),
+      "false",
+      "automatic playback stops at last step",
+    );
+  }
+  await run(
+    "document.getElementById('comparison-reset').click(); document.getElementById('comparison-play').click(); document.getElementById('comparison-play').click()",
+  );
+  await new Promise((r) => setTimeout(r, 2800));
+  assert.equal(
+    await run("document.getElementById('comparison-board').dataset.step"),
+    "0",
+    "paused comparison must not advance in background",
+  );
+  await cdp("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+  });
+  assert.equal(
+    await run(
+      "getComputedStyle(document.querySelector('.comparison-node[data-active=true]'), '::before').animationName",
+    ),
+    "none",
+  );
+  await cdp("Emulation.setEmulatedMedia", { features: [] });
+  await run(
+    "document.getElementById('comparison-original').open=true; document.getElementById('joyvl-figure2').scrollIntoView()",
+  );
+  for (let i = 0; i < 100; i++) {
+    if (await run("document.getElementById('joyvl-figure2').naturalWidth > 0"))
+      break;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(
+    await run("document.getElementById('joyvl-figure2').naturalWidth"),
+    1505,
+    "verified original Figure 2 loads under the private-page CSP",
+  );
+  await run("document.getElementById('comparison-original').open=false");
+  assert.equal(
     await run("document.querySelectorAll('#cases button').length"),
     expected.cases.length,
   );
@@ -313,6 +399,14 @@ async function verify() {
       await run("document.documentElement.scrollWidth <= innerWidth + 1"),
       `responsive ${width}`,
     );
+    if (process.env.ANYDIVE_REVIEW_SCREENSHOT) {
+      await run("document.getElementById('loop-comparison').scrollIntoView()");
+      const shot = await cdp("Page.captureScreenshot", { format: "png" });
+      fs.writeFileSync(
+        `${process.env.ANYDIVE_REVIEW_SCREENSHOT}-${width}.png`,
+        Buffer.from(shot.data, "base64"),
+      );
+    }
   }
   assert.equal(
     await run("window.reviewInjected === true"),
@@ -443,12 +537,15 @@ async function verify() {
         "review-streams.js",
         "review-video.js",
         "review.css",
+        "review-comparison.js",
+        "review-comparison.css",
+        "joyvl-figure2.png",
         "data.json",
       ].includes(actual.pathname.split("/").pop()),
     );
   }
   console.log(
-    `PASS: ${expected.cases.length} evidence cases, exact raw snapshots, concurrent lifetimes, pause/reduced motion, no future responses, timeline selection, event filters, responsive layout, inert text, same-origin isolation.`,
+    `PASS: ${expected.cases.length} evidence cases, Figure 2 and two comparison scenarios, exact raw snapshots, concurrent lifetimes, pause/reduced motion, no future responses, timeline selection, event filters, responsive layout, inert text, same-origin isolation.`,
   );
 }
 

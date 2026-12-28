@@ -130,23 +130,31 @@ class ReviewTests(unittest.TestCase):
                 self.assertEqual(get("/r/wrong/data.json")[0], 404)
                 self.assertEqual(get("/r/" + srv.review_token + "/")[0], 404)
                 self.assertEqual(get(short_url + "%2e%2e/data.json")[0], 404)
-                for name in ["", "review.js", "review-streams.js", "review-video.js", "review.css", "data.json"]:
+                for name in ["", "review.js", "review-streams.js", "review-video.js", "review.css",
+                             "review-comparison.js", "review-comparison.css", "joyvl-figure2.png", "data.json"]:
                     status, headers, body = get(url + name)
                     self.assertEqual(status, 200)
                     self.assertEqual(headers["Cache-Control"], "no-store")
                     self.assertEqual(headers["Referrer-Policy"], "no-referrer")
                     self.assertIn("connect-src 'self'", headers["Content-Security-Policy"])
+                    self.assertIn("img-src 'self' data:", headers["Content-Security-Policy"])
+                    if name == "joyvl-figure2.png":
+                        self.assertEqual(headers["Content-Type"], "image/png")
+                        self.assertTrue(body.startswith(b"\x89PNG\r\n\x1a\n"))
+                    self.assertEqual(get("/" + name)[0], 404 if name else 200)
                 self.assertEqual(get(url + "data.json", "HEAD")[2], b"")
                 public = get("/")
                 self.assertNotIn(srv.review_token.encode(), public[2])
                 self.assertNotIn(b"privateFixture", public[2])
                 self.assertNotIn(b'id="real-review-link"', public[2])
                 self.assertIn("connect-src 'none'", public[1]["Content-Security-Policy"])
+                self.assertIn("img-src data:", public[1]["Content-Security-Policy"])
                 srv.review_entry = True
                 portal = get("/")
                 self.assertIn(b'id="real-review-link" href="./review/"', portal[2])
                 self.assertNotIn(srv.review_token.encode(), portal[2])
-                for name in ["", "review.js", "review.css", "data.json"]:
+                for name in ["", "review.js", "review.css", "review-comparison.js",
+                             "review-comparison.css", "joyvl-figure2.png", "data.json"]:
                     self.assertEqual(get("/review/" + name)[0], 200)
                 self.assertEqual(get("/review/data.json")[2], srv.review_data)
                 # urllib follows /review -> review/, preserving proxy prefixes
@@ -163,6 +171,8 @@ class ReviewTests(unittest.TestCase):
                 srv.review_entry = False
                 self.assertEqual(get("/review/")[0], 404)
                 self.assertEqual(get("/review/data.json")[0], 404)
+                for name in ["review-comparison.js", "review-comparison.css", "joyvl-figure2.png"]:
+                    self.assertEqual(get("/review/" + name)[0], 404)
                 srv.review_token = ""
                 self.assertEqual(get(url)[0], 404)
                 self.assertEqual(get(short_url)[0], 404)

@@ -661,6 +661,13 @@
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) stopReplay();
   });
+  document.addEventListener("review-case-open", ({ detail }) => {
+    if (exporting || !data) return;
+    const n = data.cases.findIndex((item) => item.id === detail?.id);
+    if (n < 0) return;
+    renderCase(n);
+    $("case").scrollIntoView({ block: "start" });
+  });
   fetch("./data.json", {
     cache: "no-store",
     credentials: "omit",
@@ -688,8 +695,14 @@
       });
       renderCase(0);
       document.documentElement.dataset.reviewReady = "true";
+      document.dispatchEvent(
+        new CustomEvent("review-ready", {
+          detail: { caseIds: data.cases.map((item) => item.id) },
+        }),
+      );
     })
     .catch((error) => {
       $("status").textContent = `无法加载私有复盘：${error.message}`;
+      document.dispatchEvent(new Event("review-failed"));
     });
 })();

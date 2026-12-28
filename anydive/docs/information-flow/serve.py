@@ -27,6 +27,9 @@ REVIEW_FILES = {
     "review.js": ("review.js", "text/javascript; charset=utf-8"),
     "review-streams.js": ("review-streams.js", "text/javascript; charset=utf-8"),
     "review-video.js": ("review-video.js", "text/javascript; charset=utf-8"),
+    "review-comparison.js": ("review-comparison.js", "text/javascript; charset=utf-8"),
+    "review-comparison.css": ("review-comparison.css", "text/css; charset=utf-8"),
+    "joyvl-figure2.png": ("joyvl-figure2.png", "image/png"),
 }
 
 
@@ -129,7 +132,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header(
             "Content-Security-Policy",
             "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-            "img-src data:; media-src 'none'; object-src 'none'; "
+            + ("img-src 'self' data:; " if private else "img-src data:; ")
+            + "media-src 'none'; object-src 'none'; "
             "base-uri 'none'; form-action 'none'; "
             + ("connect-src 'self'" if private else "connect-src 'none'"),
         )
