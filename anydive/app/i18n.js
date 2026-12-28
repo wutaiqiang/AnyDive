@@ -476,6 +476,8 @@ const simplifiedChinese = {
     "尚未确认页面移动，已暂停。请检查滚动区域或是否已到边缘。",
   "Paused · The requested page is not confirmed open. No further clicks were sent.":
     "尚未确认目标页面已打开，已暂停，未继续点击。",
+  "Paused · The last step is not yet verified. No repeated input was sent.":
+    "尚未确认上一步的结果，已暂停，未重复执行。",
   "Turn on Live screen to operate the desktop. No actions were sent.":
     "请打开实时看屏后再操作桌面。这次没有执行动作。",
   "It already happened · Do not repeat": "已经生效，不要重复",

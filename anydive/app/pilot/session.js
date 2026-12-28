@@ -27,6 +27,7 @@ const { BUDGETS } = require("../harness/budget");
 const { HarnessBus } = require("../harness/bus");
 const { UncertainEffect } = require("../harness/effect-ledger");
 const { TaskState } = require("./task-state");
+const { StepCycle } = require("./step-cycle");
 const { reconcileForeground, reconcilePage } = require("./effect-observation");
 const { verifiedPoint } = require("./grounding");
 const { TargetPreflight } = require("./target-preflight");
@@ -512,7 +513,7 @@ class Pilot {
       ...(context.milestones || []),
       ...(context.steps || []),
     ].filter(Boolean);
-    const steps = rows
+    let steps = rows
       .slice(-8)
       .map((row) => {
         const text = Array.isArray(row.actions)
@@ -529,6 +530,39 @@ class Pilot {
           : null;
       })
       .filter(Boolean);
+    // Prefer independently checked step progress to raw dispatch counts.
+    // This is a projection of the same scoped task memory, not model-written
+    // Goal status or a second task stack.
+    const cycle = this.taskMemory?.executionCycle;
+    if (
+      cycle?.goalId === goal.id &&
+      cycle.scope === scope &&
+      cycle.rows.length
+    ) {
+      // Replace each batch's raw receipt, not unrelated native/specialized or
+      // copy-only dispatches that do not use the generic visual reviewer.
+      const projected = new Map();
+      for (const row of rows)
+        projected.set(row.frame, {
+          frame: row.frame,
+          text: row.actions?.join(", ") || row.note || row.text || "",
+          status:
+            row.changed === false || row.error || row.interrupted
+              ? "needs-check"
+              : "dispatched-unverified",
+        });
+      for (const row of cycle.rows)
+        projected.set(row.frame, {
+          frame: row.frame,
+          text: row.expectation || row.actions.join(", "),
+          status: row.status,
+        });
+      steps = [...projected.values()]
+        .filter((row) => row.text)
+        .sort((a, b) => a.frame - b.frame)
+        .slice(-8)
+        .map(({ text, status }) => ({ text, status }));
+    }
     const current =
       context.progress?.frame != null
         ? `after frame ${context.progress.frame}`
@@ -1568,6 +1602,7 @@ class Pilot {
         ...(extra.verifiedNavigation && {
           verifiedNavigation: extra.verifiedNavigation,
         }),
+        ...(extra.executionCycle && { executionCycle: extra.executionCycle }),
         ...(extra.repairHint && { repairHint: extra.repairHint }),
         ...(this.run?.work?.context() && {
           taskContext: this.run.work.context(),
@@ -2997,6 +3032,24 @@ class Pilot {
       app: env.app?.() ?? null,
       completion: intentReview?.completion,
     });
+    const cycle =
+      !question &&
+      !conversationOnly &&
+      !env.preview() &&
+      this.taskMemory &&
+      goalToken &&
+      typeof env.verifyStep === "function"
+        ? new StepCycle(this.taskMemory, goalToken)
+        : null;
+    const diagnoseStep = (stepPhase, stepId, fields = {}) =>
+      env.diagnose?.("step-feedback", {
+        stepPhase,
+        stepId,
+        scopeKind: goalToken?.scope,
+        goalId: goalToken?.goalId,
+        goalRevision: goalToken?.revision,
+        ...fields,
+      });
     let progressKind = null,
       progressUncertain = 0,
       progressPending = false;
@@ -3040,6 +3093,7 @@ class Pilot {
         combined.aborted ||
         this.run !== run ||
         navigationEffect ||
+        cycle?.completionBlocked ||
         progressPending
       )
         return;
@@ -3287,6 +3341,20 @@ class Pilot {
         );
       }
       if (!question && navigationEffect) return pauseNavigation();
+      if (!question && cycle?.completionBlocked) {
+        cancelSpeech();
+        diagnoseStep("blocked", cycle.memory.rows.at(-1)?.id, {
+          stage: "action",
+          state: "paused",
+          reason: "step-uncertain",
+        });
+        this.pause();
+        return c.done(
+          tr(
+            "Paused · The last step is not yet verified. No repeated input was sent.",
+          ),
+        );
+      }
       if (
         !question &&
         (focusPreparation ||
@@ -4095,6 +4163,7 @@ class Pilot {
             mediaFeedback: taskState.mediaContext(),
             keyboardNavigation: taskState.keyboardNavigation.context(),
             ...(verifiedNavigation && { verifiedNavigation }),
+            ...(cycle && { executionCycle: cycle.context() }),
             ...(navigationEffect && {
               navigationFeedback: {
                 ...navigationEffect,
@@ -4184,6 +4253,7 @@ class Pilot {
           !question &&
           !conversationOnly &&
           !navigationEffect &&
+          !cycle?.pending &&
           !env.preview() &&
           work.authority === "control" &&
           env.verifyViewport &&
@@ -4216,8 +4286,74 @@ class Pilot {
                 unavailable: true,
               }))
             : null;
-        progressPending = !!viewportReview;
-        if (navigationReview || viewportReview) stream.blocked = true;
+        const stepTicket = cycle?.ticket(description, revision);
+        const stepContext = stepTicket
+          ? require("./grounding-context").groundingContext({
+              goal: this.harness.goalCurrent(goalToken.scope),
+              memory: this.taskMemory,
+              log: this.log,
+              clarification: this.clarification,
+            })
+          : null;
+        let stepReviewCompleted;
+        if (stepTicket)
+          diagnoseStep("reviewing", stepTicket.pending.row.id, {
+            stage: "model",
+            state: "started",
+            dispatchedFrame: stepTicket.pending.row.frame,
+            observedFrame: description.frame,
+            dispatchFence: stepTicket.pending.boundary?.sequence,
+            captureFence: description.captureFence,
+          });
+        // FlashCUA's transferable contract: action completion precedes this
+        // frame. Review and next-step planning start together; only dependent
+        // input / speech wait. Existing specialized eyes keep ownership of
+        // navigation, scrolling and media instead of adding a duplicate call.
+        const stepReview = stepTicket
+          ? (stepTicket.fresh
+              ? abortable(
+                  Promise.resolve().then(() => {
+                    combined.throwIfAborted();
+                    work.check();
+                    return env.verifyStep({
+                      step: {
+                        id: stepTicket.pending.row.id,
+                        ...goalToken,
+                        dispatchedFrame: stepTicket.pending.row.frame,
+                        observedFrame: description.frame,
+                      },
+                      expectation: stepTicket.expectation,
+                      actions: stepTicket.actions,
+                      partial: stepTicket.partial,
+                      request: currentRequest,
+                      taskContext: stepContext,
+                      before: stepTicket.before,
+                      after: frame.images[0],
+                      signal: viewportSignal,
+                    });
+                  }),
+                  viewportSignal,
+                ).catch(() => ({
+                  outcome: "uncertain",
+                  evidence: "",
+                  unavailable: true,
+                }))
+              : Promise.resolve({ outcome: "uncertain", evidence: "" })
+            ).then((outcome) => {
+              stepReviewCompleted = performance.now();
+              return outcome;
+            })
+          : null;
+        const outcomeReview = stepReview || navigationReview || viewportReview;
+        const decisiveReview = (outcome) =>
+          stepReview
+            ? outcome?.outcome !== "verified"
+            : navigationReview
+              ? outcome === "opened" || navigationAttempts >= 2
+              : ["seek", "media"].includes(outcome?.kind) &&
+                outcome.outcome === "reached";
+        progressPending = !!(viewportReview || stepReview);
+        if (outcomeReview) stream.blocked = true;
         if (task) {
           activeBatch = { stream, view };
           // Persist a possible in-flight prefix even if the app exits before EOF.
@@ -4396,18 +4532,17 @@ class Pilot {
           speechToken = Object.freeze({ signal: combined });
           textFinished = false;
           speechTried = speechStarted = false;
+          if (stepTicket)
+            diagnoseStep("planning", stepTicket.pending.row.id, {
+              stage: "model",
+              state: "started",
+              observedFrame: description.frame,
+            });
           if (preview) {
             const reviewed = await reviewedPlan(
               preview.response,
-              navigationReview || viewportReview,
-              {
-                signal: combined,
-                decisive: (outcome) =>
-                  navigationReview
-                    ? outcome === "opened" || navigationAttempts >= 2
-                    : ["seek", "media"].includes(outcome?.kind) &&
-                      outcome.outcome === "reached",
-              },
+              outcomeReview,
+              { signal: combined, decisive: decisiveReview },
             );
             plannerPreempted = reviewed.preempted;
             if (plannerPreempted) {
@@ -4466,19 +4601,11 @@ class Pilot {
                 question ? undefined : stream,
                 ...(Object.keys(hooks).length ? [hooks] : []),
               );
-              const result = await reviewedPlan(
-                planned,
-                navigationReview || viewportReview,
-                {
-                  signal: combined,
-                  planSignal,
-                  decisive: (outcome) =>
-                    navigationReview
-                      ? outcome === "opened" || navigationAttempts >= 2
-                      : ["seek", "media"].includes(outcome?.kind) &&
-                        outcome.outcome === "reached",
-                },
-              );
+              const result = await reviewedPlan(planned, outcomeReview, {
+                signal: combined,
+                planSignal,
+                decisive: decisiveReview,
+              });
               plannerPreempted = result.preempted;
               if (plannerPreempted) {
                 draft.abort(
@@ -4509,6 +4636,100 @@ class Pilot {
             spent += times.tokens;
             times.budgetAccounted = true;
             plannerRounds++;
+          }
+          if (stepReview) {
+            let outcome = await stepReview;
+            combined.throwIfAborted();
+            work.check();
+            if (this.run !== run) return;
+            let contextChanged = revision !== env.displayRevision?.();
+            if (!contextChanged) {
+              try {
+                await require("./scroll-context").checkScrollContext(
+                  { ...times.scrollContext, sample: undefined },
+                  {
+                    signal: combined,
+                    foreground: env.foregroundIdentity,
+                    page: () => env.foregroundPage?.(combined),
+                  },
+                );
+                work.check();
+                contextChanged = revision !== env.displayRevision?.();
+              } catch (error) {
+                combined.throwIfAborted();
+                work.check();
+                if (!(error instanceof Reobserve)) throw error;
+                contextChanged = true;
+              }
+            }
+            if (contextChanged)
+              outcome = { outcome: "uncertain", evidence: "" };
+            const result = cycle.settle(stepTicket, outcome);
+            this.syncGoalPlan(goalToken);
+            diagnoseStep(
+              result?.outcome || "uncertain",
+              stepTicket.pending.row.id,
+              {
+                stage: "action",
+                state:
+                  result?.status === "verified" ? "completed" : "unverified",
+                reason: contextChanged
+                  ? "step-context-changed"
+                  : !stepTicket.fresh
+                    ? "step-stale-frame"
+                    : outcome.unavailable
+                      ? "step-review-failed"
+                      : "step-" + (result?.outcome || "uncertain"),
+                dispatchedFrame: stepTicket.pending.row.frame,
+                observedFrame: description.frame,
+                attempt: result?.observations,
+                plannerPreempted,
+                durationMs: Math.round(performance.now() - reviewStarted),
+                reviewDurationMs: Math.round(
+                  stepReviewCompleted - reviewStarted,
+                ),
+              },
+            );
+            progressPending = false;
+            if (result?.status !== "verified") {
+              draft.abort(
+                new DOMException(
+                  "Step evidence retired this draft.",
+                  "AbortError",
+                ),
+              );
+              await stream.cancel();
+              cancelSpeech();
+              diagnoseStep("discarded", stepTicket.pending.row.id, {
+                stage: "model",
+                state: "cancelled",
+                observedFrame: description.frame,
+                plannerPreempted,
+              });
+              if (
+                contextChanged ||
+                result?.observations >= 2 ||
+                cycle.memory.failures >= 2
+              ) {
+                this.pause();
+                return c.done(
+                  tr(
+                    "Paused · The last step is not yet verified. No repeated input was sent.",
+                  ),
+                );
+              }
+              this.wire.previous = null;
+              output = undefined;
+              cap.fence();
+              continue;
+            }
+            // The already-prepared next step may now commit. Do not throw it
+            // away merely to add a serial planner round after successful eyes.
+            diagnoseStep("released", stepTicket.pending.row.id, {
+              stage: "model",
+              state: "ready",
+              observedFrame: description.frame,
+            });
           }
           if (viewportReview) {
             const outcome = await viewportReview;
@@ -5774,6 +5995,51 @@ class Pilot {
           cap.fence();
           continue;
         }
+        if (cycle?.replays(steps, steps.expectation)) {
+          await stream.cancel();
+          cancelSpeech();
+          this.log.push({
+            error:
+              "The preceding step is independently verified. Plan ONLY its remaining work, not the same batch again.",
+          });
+          this.log = this.log.slice(-12);
+          this.wire.previous = null;
+          output = undefined;
+          cap.fence();
+          if (++corrections > correctionLimit) {
+            this.pause();
+            return c.done(
+              tr("Paused · Repeated actions without visible progress"),
+            );
+          }
+          continue;
+        }
+        const cycleStep =
+          cycle &&
+          (taskState.intent.kind === "general" ||
+            (taskState.intent.kind === "open" &&
+              !steps.some((step) =>
+                ["open", "switch", "open_url"].includes(step.action),
+              ))) &&
+          !navigationEffect &&
+          !(grounding?.role === "navigation" && steps.length === 1) &&
+          !steps.some((step) => taskState.scrollProbe(step))
+            ? cycle.begin({
+                expectation:
+                  (call.discarded ? "" : steps.expectation) ||
+                  "Verify only the visible result of the dispatched commands toward the latest request, not any discarded tail; input dispatch is not success.",
+                steps,
+                frame: description,
+                image: frame.images[0],
+                displayRevision: revision,
+              })
+            : null;
+        if (cycleStep != null)
+          diagnoseStep("prepared", cycleStep, {
+            stage: "action",
+            state: "prepared",
+            frame: description.frame,
+          });
         const inputWatch = env.disarm();
         const receipt = Object.assign(stream.receipt, {
           requested: steps.length,
@@ -6048,6 +6314,18 @@ class Pilot {
           if (this.run === run && this.taskMemory)
             recordInputs(this.taskMemory, steps, receipt);
           if (this.run === run) {
+            if (cycleStep != null) {
+              cycle.dispatched(cycleStep, receipt, cap.boundary);
+              diagnoseStep("dispatched", cycleStep, {
+                stage: "action",
+                state: receipt.completed ? "dispatched" : "unverified",
+                dispatchedFrame: description.frame,
+                dispatchFence: cap.boundary?.sequence,
+                completedCount: receipt.completed,
+                requested: receipt.requested,
+                interrupted: !!receipt.interrupted,
+              });
+            }
             this.workingMemory.record({ steps, receipt });
             this.syncGoalPlan(goalToken);
           }
@@ -6185,6 +6463,12 @@ class Pilot {
         } else c.fail(message, deadline.aborted ? undefined : e);
       }
     } finally {
+      if (cycle?.pending)
+        diagnoseStep("retired", cycle.pending.row.id, {
+          stage: "action",
+          state: "interrupted",
+          dispatchedFrame: cycle.pending.row.frame,
+        });
       if (!textFinished) cancelSpeech();
       signal.removeEventListener("abort", onAbort);
       work.signal.removeEventListener("abort", invalidateWork);

@@ -1,0 +1,249 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { StepCycle } = require("../app/pilot/step-cycle");
+const { parse, planBatch } = require("../app/pilot/dsl");
+const { parse: evidence, review } = require("../app/pilot/step-review");
+
+test("expect is bounded metadata, not a desktop input or a bypass around DSL barriers", () => {
+  const steps = parse('expect "Search results are visible"\ntype "Alice"');
+  assert.deepEqual(steps, [{ action: "type", text: "Alice" }]);
+  assert.equal(steps.expectation, "Search results are visible");
+  for (const input of [
+    'click 1,2\nexpect "too late"',
+    'expect "one"\nexpect "two"\nclick 1,2',
+    'expect "success"\ndone "finished"',
+    'expect "two\\nlines"\nclick 1,2',
+    'expect "' + "x".repeat(321) + '"\nclick 1,2',
+  ])
+    assert.throws(() => parse(input));
+  assert.throws(() => planBatch('expect "No commands"'));
+  const planned = planBatch(
+    'expect "Next page"\nclick 1,2\nscroll 400',
+    "darwin",
+  );
+  assert.equal(planned.steps.expectation, "Next page");
+  assert.equal(planned.steps.length, 1);
+  assert.match(planned.discarded, /scroll/);
+});
+
+function setup() {
+  const memory = {};
+  const token = { goalId: 1, revision: 2, scope: "desktop" };
+  const cycle = new StepCycle(memory, token);
+  const id = cycle.begin({
+    expectation: "The intended chat is open",
+    steps: parse("click 100,200"),
+    frame: { frame: 1 },
+    image: "private pixels",
+    displayRevision: 0,
+  });
+  cycle.dispatched(
+    id,
+    { completed: 1, requested: 1 },
+    { sequence: 3, at: 100 },
+  );
+  return { memory, cycle, token };
+}
+
+test("post-dispatch frame identity, not changed pixels, gates step verification", () => {
+  for (const [frame, revision] of [
+    [{ frame: 1, captureFence: 3, frameTime: 101 }, 0],
+    [{ frame: 2, captureFence: 2, frameTime: 101 }, 0],
+    [{ frame: 2, captureFence: 3, frameTime: 99 }, 0],
+    [{ frame: 2, captureFence: 3, frameTime: 101 }, 1],
+    [{ frame: 2 }, 0],
+  ]) {
+    const { cycle } = setup();
+    const ticket = cycle.ticket(frame, revision);
+    assert.equal(ticket.fresh, false);
+    const row = cycle.settle(ticket, {
+      outcome: "verified",
+      evidence: "STALE",
+    });
+    assert.equal(row.status, "pending");
+    assert.equal(row.evidence, "");
+  }
+  const { cycle, memory } = setup();
+  const ticket = cycle.ticket({ frame: 2, captureFence: 3, frameTime: 101 }, 0);
+  assert(ticket.fresh);
+  assert.equal(
+    cycle.settle(ticket, {
+      outcome: "verified",
+      evidence: "Chat header matches",
+    }).status,
+    "verified",
+  );
+  assert.equal(cycle.pending, null);
+  assert.doesNotMatch(JSON.stringify(memory), /private pixels/);
+  assert.equal(
+    cycle.settle(ticket, { outcome: "not-achieved", evidence: "late" }),
+    null,
+  );
+});
+
+test("new worker keeps historical progress but cannot restore old image/commit authority", () => {
+  const { cycle, memory, token } = setup();
+  const next = new StepCycle(memory, { ...token, revision: 3 });
+  assert.equal(next.pending, null);
+  assert.equal(next.context().steps[0].status, "interrupted");
+  const other = new StepCycle(memory, { ...token, goalId: 2 });
+  assert.deepEqual(other.context().steps, []);
+  assert.equal(cycle.token.goalId, 1);
+});
+
+test("step memory is bounded, preserves verified milestones and rejects unverifiable success", () => {
+  const memory = {};
+  const cycle = new StepCycle(memory, {
+    goalId: 1,
+    scope: "desktop",
+    revision: 1,
+  });
+  for (let i = 1; i <= 30; i++) {
+    const id = cycle.begin({
+      expectation: `item ${i} visible`,
+      steps: parse(`type "${i}"`),
+      frame: { frame: i },
+      image: "pixels",
+      displayRevision: 0,
+    });
+    cycle.dispatched(
+      id,
+      { completed: 1, requested: 1 },
+      { sequence: i, at: i },
+    );
+    const ticket = cycle.ticket(
+      { frame: i + 1, captureFence: i, frameTime: i + 1 },
+      0,
+    );
+    assert.equal(
+      cycle.settle(ticket, { outcome: "verified", evidence: "matching item" })
+        .status,
+      "verified",
+    );
+  }
+  const rows = cycle.context().steps;
+  assert.equal(rows.length, 12);
+  assert.equal(rows[0].id, 1);
+  assert.equal(rows.at(-1).id, 30);
+  assert.doesNotMatch(JSON.stringify(cycle.context()), /signature|pixels/);
+  assert(cycle.replays(parse('type "30"'), "item 30 visible"));
+  assert(!cycle.replays(parse('type "31"'), "item 31 visible"));
+});
+
+test("review output cannot request tools, smuggle plans or assert success without evidence", () => {
+  assert.equal(
+    evidence({ content: '{"outcome":"verified","evidence":"draft visible"}' })
+      .outcome,
+    "verified",
+  );
+  for (const message of [
+    { content: '{"outcome":"verified","evidence":""}' },
+    { content: '{"outcome":"verified","evidence":"yes","commands":"click"}' },
+    { content: '{"outcome":"verified","evidence":"yes"}', tool_calls: [{}] },
+  ])
+    assert.throws(() => evidence(message));
+});
+
+test("negative evidence blocks completion until new verified progress, including across copy and worker restart", () => {
+  const { cycle, memory, token } = setup();
+  cycle.settle(cycle.ticket({ frame: 2, captureFence: 3, frameTime: 101 }, 0), {
+    outcome: "not-achieved",
+    evidence: "Search results, not the intended chat",
+  });
+  assert.equal(cycle.pending, null);
+  assert(cycle.completionBlocked);
+  assert.equal(cycle.begin({ steps: parse("hotkey cmd+c") }), null);
+  assert(cycle.completionBlocked);
+  const resumed = new StepCycle(memory, { ...token, revision: 3 });
+  assert(resumed.completionBlocked);
+  const id = resumed.begin({
+    expectation: "The intended chat is open",
+    steps: parse("click 600,200"),
+    frame: { frame: 3 },
+    image: "new pixels",
+    displayRevision: 0,
+  });
+  resumed.dispatched(
+    id,
+    { completed: 1, requested: 1 },
+    { sequence: 4, at: 102 },
+  );
+  resumed.settle(
+    resumed.ticket({ frame: 4, captureFence: 4, frameTime: 103 }, 0),
+    {
+      outcome: "verified",
+      evidence: "Intended chat header visible",
+    },
+  );
+  assert.equal(resumed.completionBlocked, false);
+});
+
+test("a prepared but undispatched step is not evidence of success", () => {
+  const cycle = new StepCycle({}, { goalId: 1, revision: 1, scope: "desktop" });
+  const id = cycle.begin({ steps: parse('type "hello"'), frame: { frame: 1 } });
+  cycle.dispatched(id, { completed: 0, requested: 1, error: "cancelled" });
+  assert.equal(cycle.pending, null);
+  assert(cycle.completionBlocked);
+});
+
+test("step reviewer uses the actual model adapter, bounded output, correlation and cancellation", async () => {
+  const controller = new AbortController();
+  const step = {
+    id: 3,
+    goalId: 6,
+    revision: 2,
+    scope: "desktop",
+    dispatchedFrame: 10,
+    observedFrame: 11,
+  };
+  let payload;
+  const route = {
+    host: "ollama",
+    base: "http://localhost:11434/v1",
+    model: "fixture",
+  };
+  const result = await review(route, {
+    step,
+    expectation: "Intended chat open",
+    actions: ["click 100,200"],
+    partial: false,
+    request: "Send to the confirmed contact",
+    before: "before",
+    after: "after",
+    signal: controller.signal,
+    transport: async (url, options) => {
+      payload = JSON.parse(options.body);
+      return Response.json({
+        choices: [
+          {
+            message: {
+              content:
+                '{"outcome":"verified","evidence":"Chat header matches"}',
+            },
+          },
+        ],
+      });
+    },
+  });
+  assert.equal(result.outcome, "verified");
+  assert.equal(payload.max_tokens, 320);
+  assert.equal(payload.tools, undefined);
+  const content = payload.messages[1].content;
+  assert.deepEqual(JSON.parse(content[0].text).step, step);
+  assert.deepEqual(
+    content.slice(1).map((part) => part.image_url.url),
+    ["before", "after"],
+  );
+  controller.abort();
+  await assert.rejects(
+    review(route, {
+      before: "before",
+      after: "after",
+      signal: controller.signal,
+      transport: async () => {
+        throw Error("Must not reach network after cancellation");
+      },
+    }),
+    { name: "AbortError" },
+  );
+});

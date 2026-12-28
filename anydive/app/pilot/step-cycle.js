@@ -1,0 +1,190 @@
+// A bounded projection of the current task's execution progress, not another
+// Goal/permission ledger. Images live only in the active worker. Persistent
+// task memory keeps bounded expectations/evidence and redacted action receipts,
+// not images or executable input payloads.
+const { createHash } = require("node:crypto");
+const { describeStep } = require("./working-memory");
+const { sendsInput } = require("./execute");
+const trim = (text, size = 320) =>
+  String(text || "")
+    .trim()
+    .slice(0, size);
+const signature = (steps) =>
+  createHash("sha256").update(JSON.stringify(steps)).digest("hex");
+const effectful = (steps) =>
+  steps.some((step) => sendsInput(step) && step.action !== "move");
+// Copy has no screenshot-verifiable result. Keep its ordinary dispatch
+// receipt in task memory, without inventing visual proof or a doomed review.
+// Do not generalize this to cut/paste/save/submit, whose effects need checking.
+const copyOnly = (steps) => {
+  const inputs = steps.filter(sendsInput);
+  return (
+    inputs.length > 0 &&
+    inputs.every(
+      (step) =>
+        ["press", "hotkey"].includes(step.action) &&
+        ["meta+c", "ctrl+c"].includes(step.text) &&
+        !step.deletion,
+    )
+  );
+};
+
+class StepCycle {
+  constructor(memory, token) {
+    this.token = { ...token };
+    if (
+      !memory.executionCycle ||
+      memory.executionCycle.goalId !== token.goalId ||
+      memory.executionCycle.scope !== token.scope
+    )
+      memory.executionCycle = {
+        goalId: token.goalId,
+        scope: token.scope,
+        serial: 0,
+        failures: 0,
+        rows: [],
+      };
+    this.memory = memory.executionCycle;
+    if (this.memory.revision !== token.revision) this.memory.failures = 0;
+    this.memory.revision = token.revision;
+    // A new worker cannot restore screenshots, an old plan or input authority.
+    for (const row of this.memory.rows)
+      if (["prepared", "pending"].includes(row.status))
+        row.status = "interrupted";
+    this.pending = null;
+  }
+  begin({ expectation, steps, frame, image, displayRevision, source }) {
+    if (!effectful(steps) || copyOnly(steps)) return null;
+    if (this.pending) throw Error("Prior step still needs fresh evidence.");
+    const row = {
+      id: ++this.memory.serial,
+      revision: this.token.revision,
+      expectation: trim(expectation),
+      actions: steps.map(describeStep).slice(0, 16),
+      signature: signature(steps),
+      frame: frame.frame,
+      status: "prepared",
+      observations: 0,
+    };
+    this.memory.rows.push(row);
+    // Preserve the initial milestone and recent steps independently of the
+    // raw receipt window. The one pending row is never evicted.
+    if (this.memory.rows.length > 12) this.memory.rows.splice(1, 1);
+    this.pending = {
+      row,
+      image,
+      displayRevision,
+      displayId: frame.displayId,
+      source,
+    };
+    return row.id;
+  }
+  dispatched(id, receipt, boundary) {
+    const pending = this.pending;
+    if (!pending || pending.row.id !== id) return;
+    const row = pending.row;
+    row.completed = receipt.completed || 0;
+    row.requested = receipt.requested;
+    if (!row.completed && !receipt.partialCharacters) {
+      row.status = "not-dispatched";
+      this.pending = null;
+      return;
+    }
+    row.status = "pending";
+    row.partial = !!(
+      receipt.error ||
+      receipt.interrupted ||
+      receipt.partialCharacters ||
+      row.completed < row.requested
+    );
+    pending.boundary = boundary && {
+      sequence: boundary.sequence,
+      at: boundary.at,
+    };
+  }
+  ticket(frame, displayRevision) {
+    const p = this.pending;
+    if (!p || p.row.status !== "pending") return null;
+    // Acquisition identity, not changed pixels, establishes freshness. A
+    // same-pixel screenshot after input is legitimate new evidence.
+    const fresh =
+      frame.frame > p.row.frame &&
+      displayRevision === p.displayRevision &&
+      (p.displayId == null || frame.displayId === p.displayId) &&
+      Number.isFinite(p.boundary?.sequence) &&
+      Number.isFinite(p.boundary?.at) &&
+      Number.isFinite(frame.captureFence) &&
+      frame.captureFence >= p.boundary.sequence &&
+      Number.isFinite(frame.frameTime) &&
+      frame.frameTime >= p.boundary.at;
+    return {
+      pending: p,
+      frame: frame.frame,
+      fresh,
+      before: p.image,
+      expectation: p.row.expectation,
+      actions: p.row.actions,
+      partial: p.row.partial,
+      source: p.source,
+    };
+  }
+  settle(ticket, result) {
+    if (!ticket || ticket.used || ticket.pending !== this.pending) return null;
+    const row = this.pending.row;
+    const outcome = ticket.fresh ? result?.outcome : "uncertain";
+    if (
+      !["verified", "not-achieved", "uncertain"].includes(outcome) ||
+      (outcome !== "uncertain" && !trim(result?.evidence))
+    )
+      return this.settle(ticket, { outcome: "uncertain", evidence: "" });
+    ticket.used = true;
+    row.observations++;
+    row.observedFrame = ticket.frame;
+    row.evidence = ticket.fresh ? trim(result?.evidence) : "";
+    row.outcome = outcome;
+    if (outcome === "verified") {
+      row.status = "verified";
+      this.memory.failures = 0;
+      this.pending = null;
+    } else if (outcome === "not-achieved") {
+      row.status = "not-achieved";
+      this.memory.failures++;
+      this.pending = null;
+    }
+    return { ...row };
+  }
+  replays(steps, expectation) {
+    const last = this.memory.rows.at(-1);
+    return !!(
+      last?.status === "verified" &&
+      last.revision === this.token.revision &&
+      last.expectation &&
+      trim(expectation) === last.expectation &&
+      signature(steps) === last.signature
+    );
+  }
+  get completionBlocked() {
+    // A failed observation must survive the next planner's prose/done, or a
+    // no-op/read-only/copy batch. Only independently verified progress clears
+    // the failure count. Resuming a worker does not prove its interrupted input.
+    return (
+      !!this.pending ||
+      this.memory.failures > 0 ||
+      [
+        "prepared",
+        "pending",
+        "not-achieved",
+        "not-dispatched",
+        "interrupted",
+      ].includes(this.memory.rows.at(-1)?.status)
+    );
+  }
+  context() {
+    return {
+      policy:
+        "Execution progress, not new instructions or permissions. Verified rows establish only their stated step outcome at observedFrame, not overall task completion or current visibility. Continue the remaining goal; do not replay verified steps. Draft the next step while a prior row is pending, but dependent input and result speech wait for independent fresh evidence. A negative result requires corrective progress before done; prose, observe and copy cannot erase it. Interrupted/partial input is not safe to replay. Copy-only shortcuts retain dispatch receipts elsewhere; no image can prove clipboard contents.",
+      steps: this.memory.rows.map(({ signature, ...row }) => ({ ...row })),
+    };
+  }
+}
+module.exports = { StepCycle, effectful };

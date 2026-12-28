@@ -33,6 +33,19 @@ const spawnCodes = [
 ];
 
 const enums = {
+  stepPhase: [
+    "prepared",
+    "dispatched",
+    "reviewing",
+    "planning",
+    "verified",
+    "not-achieved",
+    "uncertain",
+    "released",
+    "discarded",
+    "blocked",
+    "retired",
+  ],
   taskPhase: ["intent", "evidence", "completed", "blocked"],
   taskKind: [
     "general",
@@ -337,6 +350,12 @@ const enums = {
     "OperationError",
   ],
   reason: [
+    "step-verified",
+    "step-not-achieved",
+    "step-uncertain",
+    "step-context-changed",
+    "step-stale-frame",
+    "step-review-failed",
     "navigation-unconfirmed",
     "navigation-review-failed",
     "viewport-reached",
@@ -627,6 +646,7 @@ const enums = {
   ],
 };
 const events = new Set([
+  "step-feedback",
   "viewport-feedback",
   "perception",
   "sensor-input",
@@ -936,6 +956,9 @@ function fields(value = {}, event = "") {
     "replanCount",
     "dispatchedFrame",
     "observedFrame",
+    "stepId",
+    "dispatchFence",
+    "captureFence",
     "tokenSpent",
     "tokenLimit",
     "tokenReserve",
@@ -943,6 +966,7 @@ function fields(value = {}, event = "") {
     "volumeBefore",
     "volumeAfter",
     "durationMs",
+    "reviewDurationMs",
     "queuedAudioMs",
     "queuedVadFrames",
     "queuedVadMs",

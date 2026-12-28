@@ -1392,3 +1392,55 @@ test("task contracts, fresh evidence and ledger completion remain separate after
   }
   assert.doesNotMatch(JSON.stringify(rows), /PRIVATE/);
 });
+
+test("microcycle phases retain goal/step/frame correlation after both sanitizer passes without raw content", (t) => {
+  const d = fixture(t);
+  const phases = [
+    "prepared",
+    "dispatched",
+    "reviewing",
+    "planning",
+    "verified",
+    "released",
+    "not-achieved",
+    "uncertain",
+    "discarded",
+    "blocked",
+    "retired",
+  ];
+  for (const stepPhase of phases)
+    d.record("step-feedback", {
+      stepPhase,
+      stepId: 3,
+      goalId: 6,
+      goalRevision: 2,
+      scopeKind: "desktop",
+      dispatchedFrame: 10,
+      observedFrame: 11,
+      dispatchFence: 20,
+      captureFence: 21,
+      reason: "step-verified",
+      state: "completed",
+      durationMs: 80,
+      reviewDurationMs: 35,
+      expectation: "PRIVATE_TARGET",
+      evidence: "PRIVATE_SCREEN",
+      actions: "PRIVATE_TEXT",
+    });
+  const rows = JSON.parse(gunzipSync(sanitizeBundle(d.bundle()))).records;
+  assert.deepEqual(
+    rows.map((r) => r.stepPhase),
+    phases,
+  );
+  for (const row of rows) {
+    assert.equal(row.stepId, 3);
+    assert.equal(row.goalId, 6);
+    assert.equal(row.goalRevision, 2);
+    assert.equal(row.dispatchedFrame, 10);
+    assert.equal(row.observedFrame, 11);
+    assert.equal(row.dispatchFence, 20);
+    assert.equal(row.captureFence, 21);
+    assert.equal(row.reviewDurationMs, 35);
+  }
+  assert.doesNotMatch(JSON.stringify(rows), /PRIVATE/);
+});

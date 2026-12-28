@@ -9872,3 +9872,372 @@ test("new resume-playback direction supersedes the old pause goal and its comple
   assert.equal(f.ctx.events.filter(([op]) => op === "key").length, 1);
   assert.match(f.messages.at(-1), /Playback started/);
 });
+
+// Acquisition-labelled frames exercise the real Pilot loop rather than just
+// a standalone state machine. The pixels may stay identical after input.
+function stepCycleFixture(f) {
+  const cap = f.pilot.env.capture;
+  cap.boundary = { sequence: 0, at: performance.now() };
+  cap.fence = () => {
+    cap.boundary = {
+      sequence: cap.boundary.sequence + 1,
+      at: performance.now(),
+    };
+  };
+  cap.frame = async () => ({
+    meta: {
+      captureFence: cap.boundary.sequence,
+      frameTime: performance.now(),
+      displayId: 1,
+    },
+    images: ["data:image/jpeg;base64,unchanged"],
+  });
+  f.pilot.env.displayRevision = () => 0;
+  f.pilot.env.verifyStep = async () => ({
+    outcome: "verified",
+    evidence: "matching visible control",
+  });
+  return cap;
+}
+
+test("step cycle overlaps independent eyes and next-step planning, then releases the prepared batch without another request", async (t) => {
+  const f = setup([
+    batch(1, 'expect "Target contact chat is open"\nclick 100,200'),
+    batch(
+      2,
+      'expect "The link draft is visible"\ntype "https://example.test/video"',
+    ),
+    batch(
+      3,
+      'expect "The sent link appears in the intended chat"\npress enter',
+    ),
+    batch(4, 'done "已发送"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  const eye = Promise.withResolvers(),
+    brain = Promise.withResolvers();
+  const speech = [],
+    reports = [];
+  let observed = 0;
+  f.pilot.env.diagnose = (event, row) => reports.push({ event, ...row });
+  f.pilot.c.streamText = (text) => speech.push(text);
+  f.pilot.env.verifyStep = async (input) => {
+    observed++;
+    assert.equal(
+      input.before,
+      input.after,
+      "same pixels still carry a fresh post-input acquisition",
+    );
+    if (observed === 1) return eye.promise;
+    return { outcome: "verified", evidence: "matching draft/message" };
+  };
+  const send = f.pilot.wire.send;
+  f.pilot.wire.send = async (...args) => {
+    const result = await send(...args);
+    if (f.requests.length === 2) {
+      assert.equal(
+        checkpointContext(f.requests[1][1]).executionCycle.steps[0].status,
+        "pending",
+      );
+      args[6].feed("obsolete-prefix", "move 300,400\n");
+      args[7].text("Not yet verified");
+      brain.resolve();
+    }
+    return result;
+  };
+  const running = f.pilot.ask("把视频链接发给已确认的联系人");
+  await brain.promise;
+  assert.equal(observed, 1);
+  assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 1);
+  assert.equal(f.ctx.events.filter(([op]) => op === "type").length, 0);
+  assert.deepEqual(speech, []);
+  eye.resolve({
+    outcome: "verified",
+    evidence: "Correct contact chat title visible",
+  });
+  await running;
+  assert.deepEqual(f.errors, []);
+  assert.equal(
+    f.requests.length,
+    4,
+    "verification does not add a serial replan on success",
+  );
+  assert.equal(f.ctx.events.filter(([op]) => op === "type").length, 1);
+  assert.equal(f.ctx.events.filter(([op]) => op === "key").length, 1);
+  const state = checkpointContext(f.requests[3][1]).executionCycle.steps;
+  assert.deepEqual(
+    state.map((r) => r.status),
+    ["verified", "verified", "pending"],
+  );
+  assert(
+    f.pilot.harness
+      .goalCurrent()
+      .plan.steps.every((r) => r.status === "verified"),
+  );
+  assert.equal(reports.filter((r) => r.reason === "step-verified").length, 3);
+  const phases = reports.filter((r) => r.stepId === 1);
+  assert.deepEqual(
+    phases.map((r) => r.stepPhase),
+    ["prepared", "dispatched", "reviewing", "planning", "verified", "released"],
+  );
+  assert(
+    phases.every(
+      (r) =>
+        r.goalId === phases[0].goalId &&
+        r.goalRevision === phases[0].goalRevision,
+    ),
+  );
+  assert.equal(f.messages.at(-1), "已发送");
+});
+
+test("failed step evidence retires an uncancellable draft and automatically replans only the remaining work", async (t) => {
+  const f = setup([
+    batch(1, 'expect "Contact chat is open"\nclick 100,200'),
+    batch(2, 'expect "Message is sent"\npress enter'),
+    batch(3, 'expect "Contact chat is open"\nclick 600,200'),
+    batch(4, 'done "已打开目标聊天"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  const late = Promise.withResolvers(),
+    eye = Promise.withResolvers();
+  const obsolete = [],
+    speech = [];
+  f.pilot.c.streamText = (text) => speech.push(text);
+  let observations = 0;
+  f.pilot.env.verifyStep = async () => {
+    if (++observations === 1) return eye.promise;
+    return { outcome: "verified", evidence: "Intended chat title visible" };
+  };
+  const send = f.pilot.wire.send;
+  f.pilot.wire.send = async (...args) => {
+    const result = await send(...args);
+    if (f.requests.length !== 2) return result;
+    obsolete.push(args);
+    eye.resolve({
+      outcome: "not-achieved",
+      evidence: "Still in search results, no chat title",
+    });
+    await late.promise; // deliberately ignores cancellation
+    args[6].feed("late-enter", "scroll 500\n");
+    args[7].text("OBSOLETE success");
+    return result;
+  };
+  await f.pilot.ask("打开已确认的联系人聊天");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.requests.length, 4);
+  assert.equal(obsolete[0][3].aborted, true);
+  assert.equal(
+    checkpointContext(f.requests[2][1]).executionCycle.steps[0].status,
+    "not-achieved",
+  );
+  assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 2);
+  assert.equal(f.ctx.events.filter(([op]) => op === "key").length, 0);
+  late.resolve();
+  await new Promise(setImmediate);
+  assert.equal(f.ctx.events.filter(([op]) => op === "scroll").length, 0);
+  assert(!speech.includes("OBSOLETE success"));
+});
+
+test("step cycle refuses pre-dispatch frames, reobserves without repeating input and never certifies stale evidence", async (t) => {
+  const f = setup([
+    batch(1, 'expect "Chat open"\nclick 100,200'),
+    batch(2, 'expect "Draft entered"\ntype "must not run"'),
+    batch(3, 'done "已打开聊天"'),
+  ]);
+  t.after(() => f.pilot.close());
+  const cap = stepCycleFixture(f),
+    read = cap.frame;
+  let reads = 0,
+    reviews = 0;
+  cap.frame = async () => {
+    const frame = await read();
+    if (++reads === 2) frame.meta.frameTime = cap.boundary.at - 1;
+    return frame;
+  };
+  f.pilot.env.verifyStep = async () => {
+    reviews++;
+    return { outcome: "verified", evidence: "Chat header visible" };
+  };
+  await f.pilot.ask("打开目标聊天");
+  assert.deepEqual(f.errors, []);
+  assert.equal(reviews, 1);
+  assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 1);
+  assert.equal(f.ctx.events.filter(([op]) => op === "type").length, 0);
+  assert.equal(f.requests.length, 3);
+  assert.equal(f.messages.at(-1), "已打开聊天");
+});
+
+test("foreground changes during step review invalidate both evidence and the prepared input", async (t) => {
+  const f = setup([
+    batch(1, 'expect "Draft visible"\ntype "hello"'),
+    batch(2, 'expect "Message sent"\npress enter'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  let foreground = { name: "WeChat", pid: 10, bundle: "wechat" };
+  f.pilot.env.foregroundIdentity = () => foreground;
+  f.pilot.env.verifyStep = async () => {
+    foreground = { name: "Mail", pid: 20, bundle: "mail" };
+    return { outcome: "verified", evidence: "Old chat draft visible" };
+  };
+  await f.pilot.ask("给已确认联系人输入 hello 并发送");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.ctx.events.filter(([op]) => op === "key").length, 0);
+  assert.match(f.messages.at(-1), /not yet verified/);
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+});
+
+test("step cycle keeps semantic progress beyond raw receipt churn during an uninterrupted long task", async (t) => {
+  const f = setup([
+    ...Array.from({ length: 17 }, (_, i) =>
+      batch(i + 1, `expect "field ${i + 1} populated"\ntype "${i + 1}"`),
+    ),
+    batch(18, 'done "全部已填写"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  // Report provider usage, so this tests continuity rather than conservative
+  // missing-usage estimates consuming the unrelated request budget.
+  const send = f.pilot.wire.send;
+  f.pilot.wire.send = async (...args) => ({
+    ...(await send(...args)),
+    usage: { total_tokens: 100 },
+  });
+  await f.pilot.ask("依次填写这 17 个字段");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.requests.length, 18);
+  const state = checkpointContext(f.requests.at(-1)[1]).executionCycle;
+  assert.equal(state.steps.length, 12);
+  assert.equal(state.steps[0].id, 1);
+  assert.equal(state.steps[0].status, "verified");
+  assert.equal(state.steps.at(-1).id, 17);
+  assert(
+    f.pilot.harness
+      .goalCurrent()
+      .plan.steps.every((r) => r.status === "verified"),
+  );
+});
+
+test("negative step evidence cannot be erased by done or provisional success speech", async (t) => {
+  const f = setup([
+    batch(1, 'expect "Target chat open"\nclick 100,200'),
+    batch(2, 'expect "Message sent"\npress enter'),
+    batch(3, 'done "已发送"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  const speech = [];
+  f.pilot.c.streamText = (text) => speech.push(text);
+  f.pilot.env.verifyStep = async () => ({
+    outcome: "not-achieved",
+    evidence: "Search result list remains visible",
+  });
+  const send = f.pilot.wire.send;
+  f.pilot.wire.send = async (...args) => {
+    const result = await send(...args);
+    if (f.requests.length === 3) args[7].text("已发送");
+    return result;
+  };
+  await f.pilot.ask("打开已确认的联系人聊天并发送消息");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.ctx.events.filter(([op]) => op === "key").length, 0);
+  assert.deepEqual(speech, []);
+  assert.match(f.messages.at(-1), /not yet verified/);
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+});
+
+test("superseding a goal retires pending eyes and cannot release the old draft or alter the new goal", async (t) => {
+  const f = setup([
+    batch(1, 'expect "Draft visible"\ntype "old"'),
+    batch(2, 'expect "Message sent"\npress enter'),
+    batch(3, 'done "new task ready"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  const entered = Promise.withResolvers(),
+    late = Promise.withResolvers();
+  let oldSignal;
+  f.pilot.env.verifyStep = ({ signal }) => {
+    oldSignal = signal;
+    entered.resolve();
+    return late.promise;
+  };
+  const old = f.pilot.ask("给已确认联系人输入 old 并发送");
+  await entered.promise;
+  f.pilot.env.foregroundApp = () => "Calendar";
+  await f.pilot.ask("打开日历");
+  const goal = structuredClone(f.pilot.harness.goalCurrent());
+  const memory = JSON.stringify(f.pilot.taskMemory);
+  assert(oldSignal.aborted);
+  late.resolve({ outcome: "verified", evidence: "OLD draft visible" });
+  await old;
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.pilot.harness.goalCurrent(), goal);
+  assert.equal(JSON.stringify(f.pilot.taskMemory), memory);
+  assert.equal(f.ctx.events.filter(([op]) => op === "key").length, 0);
+  assert.deepEqual(f.messages, ["Opened · 日历"]);
+});
+
+test("copy-only receipts do not trigger impossible screenshot verification or stall subsequent visible work", async (t) => {
+  const f = setup([
+    batch(1, "hotkey cmd+c"),
+    batch(2, 'expect "Draft visible"\ntype "hello"'),
+    batch(3, 'done "已输入"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  let reviews = 0;
+  f.pilot.env.verifyStep = async () => {
+    reviews++;
+    return { outcome: "verified", evidence: "Draft visible" };
+  };
+  await f.pilot.ask("复制选中内容，然后在当前文本框输入 hello");
+  assert.deepEqual(f.errors, []);
+  assert.equal(reviews, 1);
+  assert.equal(f.requests.length, 3);
+  assert.deepEqual(f.ctx.events, [
+    ["key", "meta+c"],
+    ["type", "hello"],
+  ]);
+  assert.equal(f.messages.at(-1), "已输入");
+});
+
+test("a truncated batch reviews the dispatched prefix, not the discarded expectation", async (t) => {
+  const f = setup([
+    batch(
+      1,
+      'expect "Target visible after scrolling"\nclick 100,200\nscroll 400',
+    ),
+    batch(2, 'done "已打开聊天，未发送"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  f.pilot.env.verifyStep = async ({ expectation, actions }) => {
+    assert.doesNotMatch(expectation, /Target visible after scrolling/);
+    assert.match(expectation, /dispatched commands/);
+    assert.deepEqual(actions, ["click 100,200"]);
+    return { outcome: "verified", evidence: "Chat is open" };
+  };
+  await f.pilot.ask("打开目标聊天并准备发送");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.ctx.events.filter(([op]) => op === "scroll").length, 0);
+  assert.equal(f.messages.at(-1), "已打开聊天，未发送");
+});
+
+test("step cycle projects verified progress without hiding later receipt-only input", async (t) => {
+  const f = setup([
+    batch(1, 'expect "Draft visible"\ntype "hello"'),
+    batch(2, "hotkey cmd+c"),
+    batch(3, 'done "已输入，并发送了复制快捷键"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  await f.pilot.ask("输入 hello，然后发出复制快捷键");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(
+    f.pilot.harness.goalCurrent().plan.steps.map((r) => r.status),
+    ["verified", "dispatched-unverified"],
+  );
+});

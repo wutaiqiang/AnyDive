@@ -3,6 +3,7 @@ const { inspect } = require("../freefall/safety");
 const { barrier } = require("./action-semantics");
 const description = [
   "Use desktop for one ordered batch of up to 16 commands. One per line. Coordinates are integers 0..1000 per axis on the FULL selected display, origin top left, not pixels or crop coordinates. Never use app APIs; open and switch are the supported app commands.",
+  'For an effectful batch, start with expect "one short, visibly checkable result of THIS batch". This is planning metadata, not an input or proof of success. Example: expect "The intended contact chat is open". Describe only this step, not the entire task; invisible clipboard contents are not a visual expectation. Never attach expect to done.',
   "Browser fallback: focusclick X,Y single-clicks a visually verified empty noninteractive document patch, never a link/player/field. Use ONLY as focusclick X,Y then press tab (or shift+tab/up/down/pageup/pagedown), optionally inspect. It requires independent grounding. Inspect the fresh focus ring/result before activating anything; Tab follows focus order, not geometric proximity. Never blindly count Tabs or submit.",
   "move X,Y [fast|balanced|deliberate], move +DX,-DY (both signed), click [X,Y], double [X,Y], right [X,Y], down, up, drag X,Y [speed], scroll DY[,DX] (DY: - up, + down; DX horizontal), press KEY, hotkey MOD+KEY (cmd,ctrl,alt,shift), keydown MOD, keyup MOD, release. scroll X,Y,DY is also accepted and moves the pointer there first. Balance held inputs in this batch. drag alone presses, moves and releases. For a partial reading-order scroll use 300-600.",
   "open NAME launches an application; open_url URL opens an http(s) site for explicit 网页版/website requests; switch NAME brings an app forward instead of cmd+tab. Use focus alone to reactivate the current app, or focus NAME to activate a named app (example: focus Microsoft Edge). Do not put square brackets around NAME. App activation neither clicks content nor selects a field/control inside it.",
@@ -15,7 +16,7 @@ const description = [
     ' done "summary" only after verifying the result.',
 ].join("\n");
 const verbs =
-  "open open_url switch focus focusclick move click double right down up drag scroll press hotkey keydown keyup release type paste sleep wait inspect observe display label box circle highlight line arrow clear delete done".split(
+  "expect open open_url switch focus focusclick move click double right down up drag scroll press hotkey keydown keyup release type paste sleep wait inspect observe display label box circle highlight line arrow clear delete done".split(
     " ",
   );
 const tool = {
@@ -180,7 +181,8 @@ function parseAll(input, platform = process.platform) {
     .map((line) => line.trim())
     .filter(Boolean);
   if (!rows.length) throw Error("Invalid command text");
-  if (rows.length > 16) throw Error("Limit 16 lines");
+  if (rows.length > (/^expect\s/u.test(rows[0]) ? 17 : 16))
+    throw Error("Limit 16 command lines plus one expectation");
   const steps = [],
     held = new Set();
   let startMenu,
@@ -270,6 +272,16 @@ function parseAll(input, platform = process.platform) {
     )
       fail("End the batch at observe, display or inspect.");
     switch (action) {
+      case "expect": {
+        if (i !== 0) fail("Put one expectation before all commands.");
+        const value = quoted(rest);
+        if (value.length > 320 || /[\r\n]/u.test(value))
+          fail(
+            "Use one short, visibly checkable result (at most 320 characters).",
+          );
+        Object.defineProperty(steps, "expectation", { value });
+        continue;
+      }
       case "delete":
         if (deletion || held.size || down) fail();
         deletion = quoted(rest);
@@ -540,6 +552,8 @@ function parse(input, platform = process.platform) {
 function planBatch(input, platform = process.platform, verifyClick = false) {
   input = normalizeCommands(input);
   const result = parseAll(input, platform);
+  if (!result.steps.length)
+    throw Error("Expectation needs an executable batch.");
   if (verifyClick && platform === "win32") {
     const rows = input.trim().split(/\r?\n/);
     const index = result.steps.findIndex((s) =>
@@ -572,7 +586,7 @@ function planBatch(input, platform = process.platform, verifyClick = false) {
   const rows = input.trim().split(/\r?\n/);
   if (result.startMenu)
     return {
-      steps: result.steps.slice(0, result.startMenu.count),
+      steps: parse(rows.slice(0, result.startMenu.line).join("\n"), platform),
       commands: rows.slice(0, result.startMenu.line).join("\n"),
       discarded: rows.slice(result.startMenu.line).join("\n"),
     };
