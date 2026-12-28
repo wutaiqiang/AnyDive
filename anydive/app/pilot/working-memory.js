@@ -271,7 +271,7 @@ class WorkingMemory {
     if (this.lastChanged !== undefined) result.screenChanged = this.lastChanged;
     if (steps.length || milestones.length || this.summary.length)
       result.note =
-        "Dispatched actions are unverified; confirm outcomes on the current screen before retrying.";
+        "Historical, frame-scoped receipts, not current blockers. Dispatched actions are unverified; use current Goal/step evidence and confirm outcomes before retrying.";
     return this.budget(result);
   }
   budget(value) {

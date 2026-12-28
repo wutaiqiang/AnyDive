@@ -47,3 +47,58 @@ test("semantic target is bounded metadata across parsing, barriers and streaming
   ])
     assert.throws(() => parse(bad), bad);
 });
+
+test("observer outages are missing evidence, not target absence or raw provider instructions", () => {
+  for (const result of [
+    { unavailable: true, detail: "PRIVATE provider body" },
+    { failed: 2, found: 0 },
+    { budgetReason: "deadline", rejection: "no-target" },
+    { crops: [{ state: "cancelled" }, { state: "error" }] },
+  ]) {
+    const feedback = groundingFeedback(
+      result,
+      'target "Save"\nclick 200,300',
+      3,
+      2,
+    );
+    assert.equal(feedback.reason, "observer-unavailable");
+    assert.equal(feedback.recovery, "clarify-or-alternative");
+    assert.match(feedback.policy, /NOT evidence that the target is absent/);
+    assert.doesNotMatch(JSON.stringify(feedback), /PRIVATE|200|300/);
+  }
+  assert.equal(
+    groundingFeedback({ crops: [{ state: "none" }] }, "click 1,2", 1).reason,
+    "target-not-established",
+  );
+  assert.equal(
+    groundingFeedback(
+      {
+        failed: 1,
+        found: 2,
+        budgetReason: "deadline",
+        rejection: "ambiguous-votes",
+      },
+      "click 1,2",
+      1,
+    ).reason,
+    "ambiguous-votes",
+    "a partially failed fan-out still has meaningful disagreement",
+  );
+});
+
+test("mere movement, focus and copy do not resolve a rejected target", () => {
+  const { groundingReplacement } = require("../app/pilot/grounding-feedback");
+  for (const commands of [
+    "scroll 300",
+    "move 100,200",
+    "press tab",
+    "press shift+tab",
+    "press down",
+    "press cmd+c",
+    "inspect",
+  ])
+    assert.equal(groundingReplacement(parse(commands), false), false, commands);
+  assert.equal(groundingReplacement(parse("click 100,200"), false), false);
+  assert.equal(groundingReplacement(parse("click 100,200"), true), true);
+  assert.equal(groundingReplacement(parse("press cmd+s"), false), true);
+});

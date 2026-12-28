@@ -3877,7 +3877,11 @@ test("a grounding failure replans without clicking the planner coordinate", asyn
 
 test("a single remote crop cannot cross the Pilot click commit barrier", async () => {
   const { fuse } = require("../app/pilot/grounding");
-  const f = setup([batch(1, "click 69,720"), batch(2, "click 70,720")]);
+  const f = setup([
+    batch(1, "click 69,720"),
+    batch(2, "click 70,720"),
+    batch(3, "click 71,720"),
+  ]);
   f.pilot.env.ground = async ({ fallback }) =>
     fuse(
       [
@@ -3895,8 +3899,8 @@ test("a single remote crop cannot cross the Pilot click commit barrier", async (
   );
   assert.equal(
     f.requests.length,
-    2,
-    "only one fresh re-observation, not an endless fan-out",
+    3,
+    "two grounding attempts plus one bounded repair turn, never a third fan-out",
   );
   assert.equal(f.pilot.pending, true);
 });
@@ -3920,9 +3924,13 @@ test("click audit records only a successfully dispatched driver call", async () 
   assert.equal(failed.completed, 0);
 });
 
-test("all cancelled or ambiguous grounding routes pause after one fresh retry", async () => {
+test("all cancelled or ambiguous routes get one repair handoff but no third grounding attempt", async () => {
   for (const state of ["cancelled", "none", "point"]) {
-    const f = setup([batch(1, "click 400,500"), batch(2, "click 410,510")]);
+    const f = setup([
+      batch(1, "click 400,500"),
+      batch(2, "click 410,510"),
+      batch(3, "click 420,520"),
+    ]);
     f.pilot.env.ground = async ({ fallback }) => ({
       ...fallback,
       confidence: 0,
@@ -3936,7 +3944,8 @@ test("all cancelled or ambiguous grounding routes pause after one fresh retry", 
       f.ctx.events.filter(([name]) => name === "click"),
       [],
     );
-    assert.equal(f.requests.length, 2);
+    assert.equal(f.requests.length, 3);
+    assert.deepEqual(f.errors, []);
     assert.equal(f.pilot.pending, true);
     assert.match(f.messages.at(-1), /Paused/);
   }
@@ -7541,7 +7550,11 @@ test("an unresolved action referent reaches visual clarification then grounded e
 });
 
 test("routing an action with a missing reference never bypasses independent grounding", async (t) => {
-  const f = setup([batch(1, "click 500,500"), batch(2, "click 500,500")]);
+  const f = setup([
+    batch(1, "click 500,500"),
+    batch(2, "click 500,500"),
+    batch(3, 'done "已完成"'),
+  ]);
   t.after(() => f.pilot.close());
   f.pilot.harness.beginGoal("点开这个报道");
   f.pilot.harness.pauseGoal();
@@ -10804,4 +10817,289 @@ test("queue intake during a delayed eye review retires the old draft and never p
   assert.deepEqual(f.pilot.harness.goalCurrent(), state);
   assert.deepEqual(f.pilot.taskMemory, memory);
   assert.equal(f.requests.length, 3);
+});
+
+test("long task repairs a second grounding disagreement through a scoped question without losing verified progress", async (t) => {
+  const q = assistantCall(
+    {
+      question: "选择全局搜索还是消息输入框？",
+      options: ["全局搜索", "消息输入框"],
+    },
+    "repair-choice",
+  );
+  q.output[0].name = "ask_user";
+  const f = setup([
+    batch(1, 'expect "Paper results visible"\ntype "paper"'),
+    batch(2, 'target "Global search"\nclick 300,200'),
+    batch(3, 'target "Global search"\nclick 310,200'),
+    q,
+    batch(
+      5,
+      'expect "Global search focused"\ntarget "Global search"\nclick 320,200',
+    ),
+    batch(6, 'expect "Contact results visible"\ntype "contact"'),
+    batch(7, 'done "已准备，未发送"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  const speech = [],
+    completions = [];
+  f.pilot.c.streamReply = (text) => {
+    speech.push(text);
+    return true;
+  };
+  f.pilot.c.done = (text, details) => {
+    f.messages.push(text);
+    completions.push(details);
+  };
+  let asks = 0,
+    grounds = 0;
+  f.pilot.c.askUser = async () => {
+    asks++;
+    assert.equal(
+      f.pilot.harness.goalCurrent().plan.steps[0].status,
+      "verified",
+    );
+    return "全局搜索";
+  };
+  f.pilot.env.ground = async ({ fallback, taskContext }) => {
+    grounds++;
+    if (grounds <= 2)
+      return {
+        ...fallback,
+        source: "planner",
+        rejection: "ambiguous-votes",
+        found: 2,
+        crops: [
+          { state: "point", label: "Global search" },
+          { state: "point", label: "Message input" },
+        ],
+      };
+    assert.equal(taskContext.choices.at(-1).answer, "全局搜索");
+    return { ...fallback, source: "consensus", confidence: 0.95, votes: 2 };
+  };
+  const send = f.pilot.wire.send;
+  f.pilot.wire.send = async (...args) => {
+    const output = await send(...args);
+    if ([3, 4].includes(f.requests.length))
+      args[7].text("目标无法定位，任务已经完成。");
+    if (f.requests.length === 4) {
+      const state = checkpointContext(f.requests.at(-1)[1]);
+      assert.equal(
+        state.history.at(-1).groundingFeedback.recovery,
+        "clarify-or-alternative",
+      );
+      assert.equal(state.goal.status, "active");
+      assert.equal(state.executionCycle.steps[0].status, "verified");
+    }
+    return output;
+  };
+  await f.pilot.ask("找到论文，然后搜索联系人，准备草稿但不要发送");
+  assert.deepEqual(f.errors, []);
+  assert.equal(asks, 1);
+  assert.equal(
+    grounds,
+    3,
+    "the third fan-out requires the NEW admitted clarification",
+  );
+  assert.deepEqual(f.ctx.events, [
+    ["type", "paper"],
+    ["move", 320, 200, false],
+    ["click", 320, 200, "left", 1],
+    ["type", "contact"],
+  ]);
+  assert(
+    !speech.some((s) => /目标无法定位/.test(s)),
+    "internal blocked narration cannot escape before finish",
+  );
+  const goal = f.pilot.harness.goalCurrent();
+  assert.equal(goal.status, "completed");
+  assert(goal.blockers.find((r) => r.key === "grounding").resolved);
+  const finalState = checkpointContext(f.requests.at(-1)[1]);
+  assert.equal(finalState.goal.blockers, undefined);
+  assert.equal(finalState.goal.recovered[0].key, "grounding");
+  assert.equal(finalState.goal.recovered[0].evidence.type, "observation");
+  assert.match(finalState.historyPolicy, /not permanent task state/);
+  assert.equal(f.messages.at(-1), "已准备，未发送");
+  assert.notEqual(completions.at(-1).kind, "status");
+});
+
+test("grounding repair cannot be washed away by a scroll, Tab, copy or unrelated focus", async (t) => {
+  for (const command of [
+    "scroll 200",
+    "press tab",
+    "press cmd+c",
+    "move 50,60",
+  ]) {
+    const f = setup([
+      batch(1, "click 100,200"),
+      batch(2, command),
+      batch(3, 'done "已完成"'),
+    ]);
+    t.after(() => f.pilot.close());
+    stepCycleFixture(f);
+    const completions = [],
+      speech = [];
+    f.pilot.env.ground = async () => {
+      throw Error("observer timeout");
+    };
+    f.pilot.c.done = (text, details) => {
+      f.messages.push(text);
+      completions.push(details);
+    };
+    f.pilot.c.streamReply = (text) => {
+      speech.push(text);
+      return true;
+    };
+    const send = f.pilot.wire.send;
+    f.pilot.wire.send = async (...args) => {
+      const out = await send(...args);
+      if (f.requests.length > 1) args[7].text("无法定位，已完成。");
+      return out;
+    };
+    await f.pilot.ask("找到已确认联系人并打开聊天");
+    assert.deepEqual(f.errors, [], command);
+    assert.equal(f.pilot.harness.goalCurrent().status, "paused", command);
+    assert.deepEqual(completions.at(-1), { kind: "status", state: "paused" });
+    assert.deepEqual(speech, []);
+    assert(
+      f.pilot.harness
+        .goalCurrent()
+        .blockers.some((r) => r.key === "grounding" && !r.resolved),
+    );
+    assert.equal(
+      checkpointContext(f.requests[1][1]).history.at(-1).groundingFeedback
+        .reason,
+      "observer-unavailable",
+    );
+  }
+});
+
+test("deterministic repair waits for fresh eyes and never promotes dispatch to completion", async (t) => {
+  for (const outcome of ["verified", "not-achieved"]) {
+    const f = setup([
+      batch(1, 'target "Save"\nclick 100,200'),
+      batch(2, 'target "Save"\nclick 110,200'),
+      batch(3, 'expect "Saved indicator visible"\npress cmd+s'),
+      batch(4, 'done "已保存"'),
+      batch(5, 'done "已保存"'),
+    ]);
+    t.after(() => f.pilot.close());
+    stepCycleFixture(f);
+    f.pilot.env.ground = async () => ({ source: "planner", votes: 0 });
+    let reviews = 0;
+    f.pilot.env.verifyStep = async () => {
+      reviews++;
+      assert(f.pilot.harness.goalCurrent().blockers.some((r) => !r.resolved));
+      return {
+        outcome,
+        evidence:
+          outcome === "verified"
+            ? "Saved indicator visible"
+            : "Draft is still unsaved",
+      };
+    };
+    await f.pilot.ask("保存当前草稿");
+    assert.deepEqual(f.errors, []);
+    assert.equal(reviews, 1);
+    assert.deepEqual(f.ctx.events, [["key", "meta+s"]]);
+    assert.equal(
+      f.pilot.harness.goalCurrent().status,
+      outcome === "verified" ? "completed" : "paused",
+    );
+    assert.equal(
+      f.pilot.harness.goalCurrent().blockers[0].resolved,
+      outcome === "verified",
+    );
+  }
+});
+
+test("the repair handoff is bounded even when the model only inspects or proposes more coordinates", async (t) => {
+  for (const repair of ["inspect", "click 120,220"]) {
+    const f = setup([
+      batch(1, "click 100,200"),
+      batch(2, "click 110,210"),
+      batch(3, repair),
+    ]);
+    t.after(() => f.pilot.close());
+    let grounds = 0;
+    f.pilot.env.ground = async () => {
+      grounds++;
+      return { source: "planner" };
+    };
+    const completions = [];
+    f.pilot.c.done = (text, details) => {
+      f.messages.push(text);
+      completions.push(details);
+    };
+    await f.pilot.ask("打开已确认联系人的聊天");
+    assert.deepEqual(f.errors, []);
+    assert.equal(grounds, 2);
+    assert.equal(f.requests.length, 3);
+    assert.deepEqual(f.ctx.events, []);
+    assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+    assert.deepEqual(completions.at(-1), { kind: "status", state: "paused" });
+  }
+});
+
+test("Stop during the grounding repair planner retires late questions and input without discarding progress", async (t) => {
+  const f = setup([
+    batch(1, 'expect "Draft visible"\ntype "draft"'),
+    batch(2, "click 100,200"),
+    batch(3, "click 110,200"),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  f.pilot.env.ground = async () => ({ source: "planner" });
+  const reached = Promise.withResolvers(),
+    late = Promise.withResolvers();
+  const send = f.pilot.wire.send;
+  f.pilot.wire.send = async (...args) => {
+    if (f.requests.length < 3) return send(...args);
+    reached.resolve();
+    const result = await late.promise;
+    args[7].text("目标未能定位");
+    args[6].feed("late-repair", "scroll 300\n");
+    return result;
+  };
+  const running = f.pilot.ask("准备草稿，然后找到联系人");
+  await reached.promise;
+  f.pilot.pause();
+  const pausedGoal = f.pilot.harness.goalCurrent();
+  late.resolve(batch(4, "press enter"));
+  await running;
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.ctx.events, [["type", "draft"]]);
+  assert.deepEqual(f.pilot.harness.goalCurrent(), pausedGoal);
+  assert.equal(pausedGoal.plan.steps[0].status, "verified");
+});
+
+test("foreground and repeat guards also emit resumable control status rather than spoken completion", async (t) => {
+  for (const failure of ["foreground", "repeat"]) {
+    const f = setup(
+      failure === "foreground"
+        ? [batch(1, "open Safari"), batch(2, 'done "opened"')]
+        : [batch(1, "click 100,200")],
+    );
+    t.after(() => f.pilot.close());
+    const completions = [];
+    f.pilot.c.done = (text, details) => {
+      f.messages.push(text);
+      completions.push(details);
+    };
+    if (failure === "foreground") {
+      f.pilot.env.platform = "darwin";
+      f.pilot.env.foregroundApp = () => "Notes";
+      f.ctx.switchApp = async () => {};
+    } else f.pilot.env.clickLoop = () => () => ({ pause: true });
+    await f.pilot.ask(failure === "foreground" ? "open Safari" : "点击联系人");
+    assert.deepEqual(f.errors, []);
+    assert.deepEqual(completions.at(-1), { kind: "status", state: "paused" });
+    assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+    assert.equal(f.pilot.pending, true);
+    assert(
+      !f.pilot.memory.turns.some((r) => /Paused/.test(r.answer || "")),
+      "UI notices are not fabricated assistant answers",
+    );
+  }
 });
