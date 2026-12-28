@@ -845,6 +845,23 @@ test("a separate stop segment overrides earlier unsubmitted speech", async (t) =
   );
 });
 
+test("a stop word in system audio remains quoted content and cannot discard the surrounding media transcript", async (t) => {
+  const f = fixture(t);
+  f.adapter.traceSource = "system";
+  await f.feed(4, 0.9);
+  const first = f.adapter.parts[0].id;
+  await f.feed(18, 0);
+  await f.feed(4, 0.9);
+  const second = f.adapter.parts[1].id;
+  f.emit("final", "接下来播放一段台词", first);
+  await f.feed(18, 0);
+  f.emit("final", "取消。", second);
+  assert.deepEqual(
+    f.finals.map((x) => x.text),
+    ["接下来播放一段台词 取消。"],
+  );
+});
+
 test("PCM racing an early native final is retried on the next recognition part", async (t) => {
   const f = fixture(t, 1000);
   await f.feed(4, 0.9);

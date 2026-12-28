@@ -234,7 +234,7 @@ function decision(r) {
     throw Error("Incomplete OpenAI response.");
   const calls = [],
     answers = [];
-  let controlResult, inkResult, locationResult, observationResult;
+  let controlResult, inkResult, locationResult, observationResult, mediaResult;
   for (const o of r.output) {
     if (o.status && o.status !== "completed")
       throw Error("Incomplete OpenAI output.");
@@ -248,6 +248,7 @@ function decision(r) {
         "screen_ink",
         "visual_hint",
         "scene_watch",
+        "media_context",
       ].includes(o.name) &&
       o.call_id &&
       typeof o.arguments === "string"
@@ -257,6 +258,12 @@ function decision(r) {
         args = JSON.parse(o.arguments);
       } catch {
         throw new DesktopFormatError("Invalid tool response.");
+      }
+      if (o.name === "media_context") {
+        if (mediaResult)
+          throw new DesktopFormatError("Expected one media read.");
+        mediaResult = require("../media-context-tool").intent(args);
+        continue;
       }
       if (o.name === "scene_watch") {
         if (observationResult)
@@ -314,6 +321,10 @@ function decision(r) {
             input: embedded.args.commands,
             ...observeExtras(embedded.args),
           });
+        } else if (embedded?.name === "media_context") {
+          if (mediaResult)
+            throw new DesktopFormatError("Expected one media read.");
+          mediaResult = require("../media-context-tool").intent(embedded.args);
         } else if (embedded?.name === "scene_watch") {
           if (observationResult)
             throw new DesktopFormatError("Expected one observation request.");
@@ -359,6 +370,18 @@ function decision(r) {
     )
       calls.push(o);
     else throw Error("Unexpected OpenAI output.");
+  }
+  if (mediaResult) {
+    if (
+      observationResult ||
+      locationResult ||
+      inkResult ||
+      controlResult ||
+      calls.length ||
+      answers.join("").trim()
+    )
+      throw new DesktopFormatError("Expected one media read.");
+    return { call: null, answer: "", media: mediaResult };
   }
   if (observationResult) {
     if (
@@ -1273,6 +1296,10 @@ class Pilot {
       typeof this.env.locateHint === "function" &&
       this.env.visualEnabled?.() !== false &&
       this.speaker(speaker).role === "owner";
+    const allowMedia =
+      question &&
+      typeof this.env.readSystemMedia === "function" &&
+      this.speaker(speaker).role === "owner";
     const allowObservation =
       typeof this.env.sceneObservation === "function" &&
       this.env.call?.() === true &&
@@ -1280,13 +1307,18 @@ class Pilot {
       this.speaker(speaker).role === "owner";
     return {
       model: c.model,
-      ...(question && !allowInk && !allowLocate && !allowObservation
+      ...(question &&
+      !allowInk &&
+      !allowLocate &&
+      !allowObservation &&
+      !allowMedia
         ? { tool_choice: "none" }
         : {}),
+      ...(allowMedia && { allowMedia: true }),
       ...(allowObservation && { allowObservation: true }),
       ...(allowInk && { allowInk: true }),
       ...(allowLocate && { allowLocate: true }),
-      ...((allowInk || allowLocate || allowObservation) && {
+      ...((allowInk || allowLocate || allowObservation || allowMedia) && {
         inkOnly: question,
       }),
       ...(c.askUser &&
@@ -1326,6 +1358,9 @@ class Pilot {
             : "") +
           (allowLocate
             ? "\n" + require("../visual-hint-tool").instructions
+            : "") +
+          (allowMedia
+            ? "\n" + require("../media-context-tool").instructions
             : "") +
           (allowObservation
             ? "\n" + require("../scene-watch-tool").instructions
@@ -1600,12 +1635,15 @@ class Pilot {
             screenDrawingState: this.env.screenInkState?.(),
           }),
         ...(conversation && { conversation }),
-        ...(call && {
-          audioRuntime: this.env.audioRuntime?.() || {
+        ...((call || this.env.audioRuntime) && {
+          audioRuntime: this.env.audioRuntime?.(actor) || {
             input: "ASR transcripts",
             rawAudio: false,
             soundEvents: false,
           },
+        }),
+        ...(extra.mediaContext && { mediaContext: extra.mediaContext }),
+        ...(call && {
           visualRuntime: this.env.visualRuntime?.() || {
             observation: "request-snapshot",
             autonomousObservation: false,
@@ -2266,6 +2304,7 @@ class Pilot {
       inkIntent,
       admittedSpeaker,
     );
+    const mediaToken = env.systemMediaToken?.(inkIntent, admittedSpeaker);
     const locationClarifications = [];
     const previous = this.active;
     const wasRunning = !!this.run;
@@ -3012,6 +3051,7 @@ class Pilot {
     let checkClicks = env.clickLoop?.();
     let guard = env.batchGuard?.();
     let output,
+      mediaContext,
       region,
       guardedBatch,
       spent = 0,
@@ -4219,6 +4259,7 @@ class Pilot {
           this.goal,
           {
             inputSource: inputSource(voice ? "voice" : undefined, "text"),
+            ...(mediaContext && { mediaContext }),
             browserPage: frame.browserPage,
             intentReview,
             conversation: dialogue ? remembered : this.memory.context(),
@@ -4427,7 +4468,15 @@ class Pilot {
           // Persist a possible in-flight prefix even if the app exits before EOF.
           stream.onEarly = () => save(true);
         }
-        let r, call, answer, grounding, control, ink, location, observation;
+        let r,
+          call,
+          answer,
+          grounding,
+          control,
+          ink,
+          location,
+          observation,
+          media;
         let plannerPreempted = false;
         // Ambient scene reading runs independently. Once there is an admitted
         // desktop goal, warm its next navigation target on THIS exact frame
@@ -5046,7 +5095,7 @@ class Pilot {
             progressPending = false;
           }
           if (!plannerPreempted)
-            ({ call, answer, control, ink, location, observation } =
+            ({ call, answer, control, ink, location, observation, media } =
               decision(r));
           if (navigationReview) {
             const outcome = await navigationReview;
@@ -5138,7 +5187,8 @@ class Pilot {
           // Answers may still close an exhausted turn without sending input.
           if (
             spent >= settings.tokens &&
-            (observation ||
+            (media ||
+              observation ||
               ink ||
               location ||
               control ||
@@ -5149,6 +5199,18 @@ class Pilot {
             throw tokenBudgetError(times, stream.receipt);
           stream.budgetPending = false;
           if (call && !call.question) times.commandAt ??= performance.now();
+          if (
+            mediaContext &&
+            (media || observation || location || ink || control || call)
+          ) {
+            cancelSpeech();
+            trace("rejected");
+            return await finish(
+              tr(
+                "Media transcripts cannot authorize tools. No actions were taken.",
+              ),
+            );
+          }
           if (
             question &&
             (control ||
@@ -5162,6 +5224,35 @@ class Pilot {
             trace("rejected");
             cancelSpeech();
             return await finish(tr("Task still paused. No actions taken."));
+          }
+          if (media) {
+            cancelSpeech();
+            if (
+              !question ||
+              !base.allowMedia ||
+              speaker.role !== "owner" ||
+              typeof env.readSystemMedia !== "function"
+            )
+              throw Error("Media context unavailable for this turn.");
+            if (
+              this.run !== run ||
+              this.harness.intentCurrent(intentScope) !== inkIntent
+            )
+              return;
+            mediaContext = await env.readSystemMedia(
+              media,
+              combined,
+              mediaToken,
+            );
+            combined.throwIfAborted();
+            work.check();
+            // Local bounded read, not another intent model. The next normal
+            // reply uses this immutable reference and cannot execute tools.
+            base.allowMedia = false;
+            base.tool_choice = "none";
+            this.wire.previous = null;
+            output = undefined;
+            continue;
           }
           if (observation) {
             cancelSpeech();

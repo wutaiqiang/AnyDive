@@ -279,6 +279,9 @@ class Transport {
                   : { ...tool, format: { type: "text" } },
             ]
           : []),
+        ...(base.allowMedia
+          ? [{ type: "function", ...require("../media-context-tool").tool }]
+          : []),
         ...(base.allowObservation
           ? [{ type: "function", ...require("../scene-watch-tool").tool }]
           : []),
@@ -302,6 +305,7 @@ class Transport {
     delete options.allowAssistant;
     delete options.allowLocate;
     delete options.allowObservation;
+    delete options.allowMedia;
     delete options.allowInk;
     delete options.inkOnly;
     delete options.localOnly;

@@ -12,6 +12,7 @@ async function askText(pilot, text, decision) {
   const intent = harness.intentCurrent(scope);
   if (intent?.controller.signal.aborted) return;
   const inkToken = env.screenInkToken?.(intent, speaker);
+  const mediaToken = env.systemMediaToken?.(intent, speaker);
   if (pilot.run) pilot.pause();
   pilot.cancelPrefill();
   pilot.abortPreview();
@@ -113,41 +114,78 @@ async function askText(pilot, text, decision) {
             text: previous.pendingQuestion.text,
           },
         }),
+      audioRuntime: env.audioRuntime?.(speaker),
       startupSystemTime: require("../system-clock").startupSystemTime(),
       ...(base.allowInk && { screenDrawingState: env.screenInkState?.() }),
     };
     pilot.wire.previous = null;
     pilot.wire.warm?.();
     c.status(c.translate("Thinking…"), "Thinking");
-    const reply = await pilot.wire.send(
-      base,
-      [],
-      () => [{ role: "user", content: JSON.stringify(context) }],
-      signal,
-      {},
-      (message, values) => {
-        if (!signal.aborted && pilot.run === run)
-          c.status(c.translate(message, values));
-      },
-      undefined,
-      {
-        text: (partial) => {
-          if (
-            signal.aborted ||
-            pilot.run !== run ||
-            !partial?.trim() ||
-            looksLikeMarkup(partial)
-          )
-            return;
-          c.streamText?.(partial, speechToken);
-          streamed = c.streamReply?.(partial, speechToken) === true || streamed;
+    const send = () =>
+      pilot.wire.send(
+        base,
+        [],
+        () => [{ role: "user", content: JSON.stringify(context) }],
+        signal,
+        {},
+        (message, values) => {
+          if (!signal.aborted && pilot.run === run)
+            c.status(c.translate(message, values));
         },
-        tool: cancelSpeech,
-      },
-    );
+        undefined,
+        {
+          text: (partial) => {
+            if (
+              signal.aborted ||
+              pilot.run !== run ||
+              !partial?.trim() ||
+              looksLikeMarkup(partial)
+            )
+              return;
+            c.streamText?.(partial, speechToken);
+            streamed =
+              c.streamReply?.(partial, speechToken) === true || streamed;
+          },
+          tool: cancelSpeech,
+        },
+      );
+    let result = decision(await send());
     signal.throwIfAborted();
     work.check();
-    const result = decision(reply);
+    if (result.media) {
+      cancelSpeech();
+      if (
+        !base.allowMedia ||
+        speaker.role !== "owner" ||
+        harness.intentCurrent(scope) !== intent ||
+        typeof env.readSystemMedia !== "function"
+      )
+        throw Error("Media context unavailable for this turn.");
+      context.mediaContext = await env.readSystemMedia(
+        result.media,
+        signal,
+        mediaToken,
+      );
+      signal.throwIfAborted();
+      work.check();
+      base.allowMedia = false;
+      base.tool_choice = "none";
+      pilot.wire.previous = null;
+      result = decision(await send());
+      signal.throwIfAborted();
+      work.check();
+      if (
+        result.media ||
+        result.call ||
+        result.control ||
+        result.ink ||
+        result.location ||
+        result.observation
+      )
+        throw Error(
+          "Media reference is answer-only. No tools or actions were authorized.",
+        );
+    }
     if (result.control) {
       cancelSpeech();
       if (

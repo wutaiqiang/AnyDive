@@ -64,6 +64,7 @@ function output(
   allowInk = false,
   allowLocate = false,
   allowObservation = false,
+  allowMedia = false,
 ) {
   const invalid = () => {
     throw Error("Invalid response from custom gateway.");
@@ -85,7 +86,8 @@ function output(
         !(allowAssistant && call.function?.name === "assistant") &&
         !(allowInk && call.function?.name === "screen_ink") &&
         !(allowLocate && call.function?.name === "visual_hint") &&
-        !(allowObservation && call.function?.name === "scene_watch")) ||
+        !(allowObservation && call.function?.name === "scene_watch") &&
+        !(allowMedia && call.function?.name === "media_context")) ||
       typeof call.function.arguments !== "string"
     )
       invalid();
@@ -93,6 +95,13 @@ function output(
       return {
         type: "function_call",
         name: "ask_user",
+        call_id: call.id,
+        arguments: call.function.arguments,
+      };
+    if (call.function.name === "media_context")
+      return {
+        type: "function_call",
+        name: "media_context",
         call_id: call.id,
         arguments: call.function.arguments,
       };
@@ -191,6 +200,13 @@ function output(
         return {
           type: "function_call",
           name: "ask_user",
+          call_id: randomUUID(),
+          arguments: JSON.stringify(embedded.args),
+        };
+      if (embedded.name === "media_context" && allowMedia)
+        return {
+          type: "function_call",
+          name: "media_context",
           call_id: randomUUID(),
           arguments: JSON.stringify(embedded.args),
         };
@@ -320,6 +336,9 @@ function toolList(base, desktop = desktopFunction) {
   return [
     ...(!base.inkOnly && !base.localOnly
       ? [{ type: "function", function: desktop }]
+      : []),
+    ...(base.allowMedia
+      ? [{ type: "function", function: require("../media-context-tool").tool }]
       : []),
     ...(base.allowObservation
       ? [{ type: "function", function: require("../scene-watch-tool").tool }]
@@ -695,6 +714,7 @@ class ChatTransport {
           base.allowInk,
           base.allowLocate,
           base.allowObservation,
+          base.allowMedia,
         ),
       ],
       usage: counts,

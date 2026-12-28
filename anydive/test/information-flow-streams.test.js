@@ -250,11 +250,24 @@ test("audio audit distinguishes segment starts, capture starts and empty final r
         }),
       },
       {
-        record: row("system-audio", 4, { state: "completed", captionChars: 8 }),
+        record: row("system-audio", 4, {
+          stage: "recognizer",
+          state: "completed",
+          captionChars: 8,
+        }),
+      },
+      {
+        record: row("system-audio", 5, {
+          stage: "model",
+          state: "completed",
+          reason: "media-context-read",
+          captionChars: 8,
+        }),
       },
     ],
   })[0];
-  assert.match(note.text, /1 次系统音分段开始、1 个空段、1 个非空完成回执/);
+  assert.match(note.text, /1 次系统音分段开始、1 个空段、1 个非空识别完成回执/);
+  assert.match(note.text, /另有 1 次显式媒体上下文读取/);
   assert.match(note.text, /中位数 90 ms/);
   assert.match(note.text, /不等于引擎重启/);
   assert.match(evidenceNotes({ events: [] })[0].text, /不能据此判断.*已关闭/);

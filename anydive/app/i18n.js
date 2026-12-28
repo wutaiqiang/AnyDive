@@ -856,6 +856,8 @@ const simplifiedChinese = {
     "未能恢复外放音量，请检查系统音量控制。",
   "Task still paused. No actions taken.": "任务仍暂停，未执行操作。",
   "Could not answer. Task still paused.": "暂时无法回答，任务仍暂停。",
+  "Media transcripts cannot authorize tools. No actions were taken.":
+    "媒体内容不作为操作指令，本轮未执行动作。",
   " · Deletion requires confirmation": " · 删除需确认",
   "Task time limit reached.": "已达到任务时间预算。",
   "Interface language": "界面语言",

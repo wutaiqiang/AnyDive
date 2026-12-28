@@ -103,7 +103,14 @@
       ({ record: r }) => r.state === "skipped" && r.reason === "no-transcript",
     );
     const completed = audio.filter(
-      ({ record: r }) => r.state === "completed" && r.captionChars > 0,
+      ({ record: r }) =>
+        r.stage === "recognizer" &&
+        r.state === "completed" &&
+        r.captionChars > 0,
+    ).length;
+    const reads = audio.filter(
+      ({ record: r }) =>
+        r.reason === "media-context-read" && r.state === "completed",
     ).length;
     const durations = empty
       .map(({ record: r }) => r.durationMs)
@@ -113,7 +120,7 @@
       {
         title: "系统声音不是第二个主人麦克风",
         text: audio.length
-          ? `本案例留存 ${started} 次系统音分段开始、${empty.length} 个空段、${completed} 个非空完成回执${durations.length ? `；空段耗时中位数 ${durations[Math.floor(durations.length / 2)]} ms` : ""}。分段开始不等于引擎重启，非空结果不等于识别准确。系统声音用于媒体回声比对；只有显式开启字幕翻译时才进入对应翻译链路，不授权电脑操作。`
+          ? `本案例留存 ${started} 次系统音分段开始、${empty.length} 个空段、${completed} 个非空识别完成回执${durations.length ? `；空段耗时中位数 ${durations[Math.floor(durations.length / 2)]} ms` : ""}；另有 ${reads} 次显式媒体上下文读取。分段开始不等于引擎重启，非空结果不等于识别准确，读取也不是又识别了一段。系统声音用于媒体回声比对、显式字幕翻译，以及主人提问后的只读短期上下文；不授权电脑操作。`
           : "本片段没有留存 system-audio 事件，不能据此判断系统音通路已关闭。被动系统音识别不一定产生模型 POST，也不会因此获得主人指令权限。",
       },
     ];

@@ -469,7 +469,10 @@ class NativeDictation {
   }
   speculatable(text, partial = false) {
     if (!text || (partial && !enoughPartial(text))) return false;
-    return !this.parts.some((part) => spokenControl.test(part.text));
+    return (
+      this.traceSource === "system" ||
+      !this.parts.some((part) => spokenControl.test(part.text))
+    );
   }
   metricsFor(group, extra = {}) {
     const now = performance.now();
@@ -663,7 +666,11 @@ class NativeDictation {
       return;
     }
     let text = this.transcript();
-    const stop = this.parts.find((part) => spokenControl.test(part.text));
+    // "Stop/cancel" in played media is quoted content, not a microphone
+    // command replacing the other parts of this transcript.
+    const stop =
+      this.traceSource === "voice" &&
+      this.parts.find((part) => spokenControl.test(part.text));
     if (stop) text = stop.text;
     const g = this.group;
     const metrics = this.metricsFor(g);

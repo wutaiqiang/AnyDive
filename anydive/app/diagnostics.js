@@ -370,6 +370,7 @@ const enums = {
     "OperationError",
   ],
   reason: [
+    "media-context-read",
     "scene-output-busy",
     "scene-published",
     "scene-expired",

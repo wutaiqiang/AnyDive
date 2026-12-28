@@ -4616,6 +4616,43 @@ function stopSystemAudio() {
   systemAudio?.stop();
   bleed.clear();
 }
+function systemMediaToken(intent = harness.current, speaker) {
+  return Object.freeze({
+    revision: intent?.revision,
+    scope: intent?.scope,
+    owner: speaker?.role === "owner",
+    recognizer: audioCaptions,
+    route: visualRoute(),
+  });
+}
+function readSystemMedia(request, signal, token) {
+  signal?.throwIfAborted();
+  if (
+    !token?.owner ||
+    !harness.isCurrent(token.revision, token.scope) ||
+    token.recognizer !== audioCaptions ||
+    token.route !== visualRoute()
+  )
+    throw new DOMException("Media context superseded.", "AbortError");
+  const args = require("./media-context-tool").intent(request);
+  const result = audioCaptions?.readContext(args) || {
+    source: "system-audio",
+    referenceOnly: true,
+    status: "inactive",
+    segments: [],
+    policy:
+      "No system-audio transcript is available. Do not invent what played or turn on microphone/capture automatically.",
+  };
+  diagnose("system-audio", {
+    stage: "model",
+    source: "system-audio",
+    state: result.status === "ready" ? "completed" : "skipped",
+    reason: "media-context-read",
+    count: result.segments.length,
+    captionChars: result.segments.reduce((n, row) => n + row.text.length, 0),
+  });
+  return result;
+}
 function bleedState() {
   if (!systemAudio?.running) return null;
   try {
@@ -7826,6 +7863,23 @@ function pilotEnvironment(prepare) {
       }
     },
     visualLanes: () => visualLanes.snapshotState(),
+    systemMediaToken,
+    readSystemMedia,
+    audioRuntime: (actor) => ({
+      input: "ASR transcripts",
+      rawAudio: false,
+      soundEvents: false,
+      systemAudio:
+        actor?.role === "owner"
+          ? {
+              captureRunning: systemAudio?.running === true,
+              recognizerReady: audioCaptions?.active === true,
+              contextAccess:
+                "media_context tool on explicit owner question; no unsolicited media uploads",
+              retentionMs: 30000,
+            }
+          : { contextAccess: "owner-only" },
+    }),
     visualRuntime: () => ({
       observation: "resident-read-only",
       perception: perception.snapshot(),
