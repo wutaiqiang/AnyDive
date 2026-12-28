@@ -75,6 +75,11 @@ test("ducking requires audible playback, not just active system-audio ASR", () =
   );
   assert.equal(audibleForDuck({ playing: true, bleed: true }), true);
   assert.equal(
+    audibleForDuck({ playing: true, nearEnd: true, bleed: false, score: 0.1 }),
+    true,
+    "fresh calibrated near-end evidence survives onset correlation loss",
+  );
+  assert.equal(
     audibleForDuck({ playing: true }, { recentBleedAt: 100, now: 200 }),
     true,
   );

@@ -221,6 +221,8 @@ test(
   { timeout: 3000 },
   async (t) => {
     const f = fixture(t, 230);
+    let now = 0;
+    f.adapter.clock = () => now;
     const empty = [],
       receipts = [];
     f.adapter.cb.settleMs = () => 420;
@@ -229,6 +231,7 @@ test(
     f.adapter.cb.empty = (metrics) => empty.push(metrics);
     f.adapter.cb.segment = (receipt) => receipts.push(receipt);
     for (let i = 0; i < 7; i++) {
+      now += 2000; // allow the independent recognizer's empty-result backoff
       await f.feed(8, 0.9); // media never supplies a quiet endpoint
       const id = f.adapter.parts[0].id;
       f.emit("partial", "暂停这个视频", id);
@@ -265,6 +268,7 @@ test(
       recordFinal(...args);
       nextFinal.resolve();
     };
+    now += 2000;
     await f.feed(4, 0.9);
     await f.feed(30, 0);
     f.emit("final", "暂停这个视频");
@@ -274,6 +278,99 @@ test(
     assert.equal(f.finals.length, 1, "next real utterance remains live");
   },
 );
+
+test("premature empty native finals back off without losing the next utterance's PCM or stopping VAD", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  let now = 0;
+  f.adapter.clock = () => now;
+  await f.feed(4, 0.9);
+  f.emit("final", "");
+  assert.equal(f.adapter.snapshot().retryDelayMs, 250);
+  const beginCount = () => f.sent.filter(([type]) => type === "begin").length;
+  const firstAudio = f.sent.length;
+  for (let n = 1; n <= 6; n++) {
+    f.adapter.audio(Buffer.alloc(960, n));
+    await f.adapter.serial;
+  }
+  assert.equal(beginCount(), 1);
+  assert.equal(f.adapter.parts[0].pcm.length, 6);
+  assert.equal(f.adapter.audioFrames, 10, "the ear and its VAD remain live");
+  now = 249;
+  t.mock.timers.tick(249);
+  assert.equal(beginCount(), 1);
+  now = 250;
+  t.mock.timers.tick(1);
+  assert.equal(beginCount(), 2);
+  assert.deepEqual(
+    f.sent
+      .slice(firstAudio)
+      .filter(([kind]) => kind === "audio")
+      .map(([, , bytes]) => bytes[0]),
+    [1, 2, 3, 4, 5, 6],
+    "keep ordered audio, not a truncated tail",
+  );
+  f.emit("final", "");
+  assert.equal(f.adapter.snapshot().retryDelayMs, 500);
+  await f.feed(6, 0.9);
+  now = 750;
+  t.mock.timers.tick(500);
+  await f.feed(18, 0);
+  f.emit("final", "暂停视频");
+  assert.equal(f.finals.length, 1);
+  assert.equal(f.adapter.snapshot().retryDelayMs, 0);
+  assert.equal(f.adapter.snapshot().emptyRetryCount, 0);
+  assert.deepEqual(f.errors, []);
+});
+
+test("microphone and system ears back off independently, with bounded retries and no timer after stop", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const mic = fixture(t),
+    system = fixture(t);
+  let now = 0;
+  mic.adapter.clock = system.adapter.clock = () => now;
+  system.adapter.traceSource = "system";
+  for (const f of [mic, system]) {
+    await f.feed(4, 0.9);
+    f.emit("final", "");
+    await f.feed(4, 0.9);
+  }
+  now = 250;
+  t.mock.timers.tick(250);
+  assert.equal(mic.adapter.parts[0].started, true);
+  assert.equal(system.adapter.parts[0].started, undefined);
+  now = 500;
+  t.mock.timers.tick(250);
+  assert.equal(system.adapter.parts[0].started, true);
+  for (let i = 0; i < 5; i++) {
+    for (const f of [mic, system]) {
+      f.emit("final", "");
+      await f.feed(4, 0.9);
+    }
+    assert(mic.adapter.snapshot().retryDelayMs <= 1000);
+    assert(system.adapter.snapshot().retryDelayMs <= 2000);
+    now += 2000;
+    t.mock.timers.tick(2000);
+  }
+  mic.emit("final", "");
+  await mic.feed(4, 0.9);
+  const begins = mic.sent.filter(([kind]) => kind === "begin").length;
+  mic.adapter.invalidate();
+  now += 3000;
+  t.mock.timers.tick(3000);
+  assert.equal(mic.sent.filter(([kind]) => kind === "begin").length, begins);
+  assert.equal(mic.adapter.snapshot().retryDelayMs, 0);
+  system.emit("final", "");
+  await system.feed(4, 0.9);
+  const systemBegins = system.sent.filter(([kind]) => kind === "begin").length;
+  system.adapter.close();
+  now += 3000;
+  t.mock.timers.tick(3000);
+  assert.equal(
+    system.sent.filter(([kind]) => kind === "begin").length,
+    systemBegins,
+  );
+});
 
 test("an empty trailing segment does not erase prior final words or bypass their pause window", async (t) => {
   const f = fixture(t, 500);

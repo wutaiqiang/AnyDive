@@ -51,7 +51,7 @@ test("ducking lowers speaker volume only when playback is audible in the mic", a
   ]);
   assert.equal(duck.restore(), false);
   assert.equal(duck.active, false);
-  assert.deepEqual(events, ["started", "completed"]);
+  assert.deepEqual(events, ["skipped", "started", "completed"]);
 });
 
 test("the hold timer restores volume when no transcript ever arrives", async (t) => {
@@ -180,6 +180,18 @@ test("a verified speaker promotes the SAME volume lease until final/cancel, with
   assert(f.duck.restore());
   assert.equal(f.level(), 0.7);
 });
+test("an early empty ASR receipt cannot undo or extend an independent acoustic probe", (t) => {
+  const f = volumeDuck(t);
+  for (let i = 0; i < 3; i++)
+    f.duck.consider(0.9, { playing: true, nearEnd: true });
+  f.tick(50);
+  assert.equal(f.duck.settle(), false);
+  assert.equal(f.level(), 0.03);
+  f.tick(1000);
+  f.duck.settle();
+  f.tick(350);
+  assert.equal(f.level(), 0.7);
+});
 test("playback alone, headphones and a brief VAD spike cannot start an aggressive duck", (t) => {
   const f = volumeDuck(t);
   for (const media of [
@@ -191,7 +203,55 @@ test("playback alone, headphones and a brief VAD spike cannot start an aggressiv
   f.duck.consider(0.1, { playing: true, nearEnd: true });
   f.duck.consider(0.9, { playing: true, nearEnd: true });
   assert.equal(f.level(), 0.7);
-  assert.deepEqual(f.events, []);
+  assert(!f.events.some((e) => e.state === "started"));
+  assert.equal(f.events.length, 1, "blocked evidence is rate limited");
+  assert.equal(f.events[0].reason, "near-end-unconfirmed");
+});
+
+test("real Silero framing: 20 ms PCM / 32 ms scores still starts the near-end probe before ASR", async (t) => {
+  const { Silero } = require("../app/silero-core");
+  const f = volumeDuck(t);
+  let scored = 0;
+  const vad = new Silero(
+    { Tensor: class {} },
+    {
+      run: async () => {
+        scored++;
+        return { prob: { data: [0.9] }, new_h: {}, new_c: {} };
+      },
+    },
+  );
+  const scores = [];
+  for (let i = 0; i < 5; i++) {
+    f.tick(20);
+    const p = await vad.score(Buffer.alloc(960));
+    scores.push(p);
+    f.duck.consider(p, { playing: true, nearEnd: true });
+  }
+  assert.equal(scored, 3);
+  assert(scores.includes(undefined), "exercise the production framing gap");
+  assert.equal(f.level(), 0.03);
+  assert.equal(f.events.filter((e) => e.state === "started").length, 1);
+  f.tick(1401);
+  assert.equal(f.level(), 0.7, "an unverified probe cannot persist forever");
+});
+
+test("no-score frames are ignored, but silence or stale evidence resets the probe", (t) => {
+  const f = volumeDuck(t);
+  const media = { playing: true, nearEnd: true };
+  f.duck.consider(0.9, media);
+  f.tick(300);
+  f.duck.consider(undefined, media);
+  f.duck.consider(0.9, media);
+  f.duck.consider(0.9, media);
+  assert.equal(f.level(), 0.7);
+  f.duck.consider(0.1, media);
+  f.duck.consider(undefined, media);
+  f.duck.consider(0.9, media);
+  f.duck.consider(0.9, media);
+  assert.equal(f.level(), 0.7);
+  f.duck.consider(0.9, media);
+  assert.equal(f.level(), 0.03);
 });
 
 test("temporary restoration failure retries the same lease, without another duck or infinite timers", async (t) => {

@@ -92,6 +92,9 @@ function audibleForDuck(
   { recentBleedAt = 0, now = performance.now(), windowMs = 4000 } = {},
 ) {
   if (!state?.playing) return false;
+  // nearEnd is calibrated against recent, fresh speaker leakage, not an
+  // unverified VAD guess. The owner's onset may have destroyed correlation.
+  if (state.nearEnd === true) return true;
   if (state.bleed) return true;
   if (clampScore(state.score) >= 0.55) return true;
   return recentBleedAt > 0 && now - recentBleedAt <= windowMs;

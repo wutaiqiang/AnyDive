@@ -22,6 +22,9 @@ class NativeDictation {
     this.releaseSpeech = handlers.closeSpeech || (() => speech.close());
     // Passive computer audio is a separate origin, never a microphone command.
     this.traceSource = handlers.traceSource === "system" ? "system" : "voice";
+    this.clock = handlers.clock || (() => performance.now());
+    this.emptyRetryCount = 0;
+    this.retryAt = 0;
     this.sequence = this.generation = this.depth = 0;
     this.audioFrames = this.vadFrames = 0;
     this.vadQueue = new Map();
@@ -38,6 +41,8 @@ class NativeDictation {
     };
   }
   reset() {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = null;
     clearImmediate(this.pumpTimer);
     this.pumpTimer = null;
     clearTimeout(this.mergeTimer);
@@ -117,6 +122,8 @@ class NativeDictation {
       count: this.parts.length,
       completedCount: this.parts.filter((p) => p.done).length,
       hasCaption: this.parts.some((p) => !!p.text),
+      emptyRetryCount: this.emptyRetryCount,
+      retryDelayMs: Math.max(0, Math.ceil(this.retryAt - this.clock())),
       queuedAudioMs: this.parts.reduce(
         (n, p) => n + (p.pcm?.length || 0) * 20,
         0,
@@ -126,6 +133,8 @@ class NativeDictation {
   invalidate(clearCaption = true) {
     if (this.closed) return;
     this.generation++;
+    this.emptyRetryCount = 0;
+    this.retryAt = 0;
     if (this.active || this.on) this.suppress = true;
     this.speech.cancel();
     this.reset();
@@ -404,6 +413,27 @@ class NativeDictation {
     }
     if (this.pumpTimer) return;
     if (!part.started) {
+      const wait = this.retryAt - this.clock();
+      if (wait > 0) {
+        // A premature empty native final (e.g. Apple 1110) must not restart
+        // both ears every 25 ms. Keep this new part's ordered PCM while waiting,
+        // so recovery never recognizes just the tail of a new instruction.
+        // Each ear owns its timer; microphone VAD/duck stays live throughout.
+        if (!this.retryTimer) {
+          this.retryTimer = setTimeout(() => {
+            this.retryTimer = null;
+            try {
+              this.pump();
+            } catch (error) {
+              this.fail(error.message);
+            }
+          }, wait);
+          this.retryTimer.unref?.();
+        }
+        return;
+      }
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
       // Optional recognition hints, never a command or an action authority.
       // Older native adapters may not support them; audio must still start.
       try {
@@ -565,6 +595,17 @@ class NativeDictation {
       .join(" ");
     this.cb.caption(text);
     if (event.type === "final") {
+      if (!part.text && !part.ended) {
+        this.emptyRetryCount = Math.min(4, this.emptyRetryCount + 1);
+        const base = this.traceSource === "system" ? 500 : 250;
+        const limit = this.traceSource === "system" ? 2000 : 1000;
+        this.retryAt =
+          this.clock() +
+          Math.min(limit, base * 2 ** (this.emptyRetryCount - 1));
+      } else {
+        this.emptyRetryCount = 0;
+        this.retryAt = 0;
+      }
       // An empty final retracts its partial; it must never become a command.
       // Preserve a text-free receipt even if continuous playback starts the
       // next segment before the whole utterance can settle.

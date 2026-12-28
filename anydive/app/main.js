@@ -2187,7 +2187,7 @@ const duck = new MediaDuck({
     });
   },
   onEvent: (value) => {
-    diagnose("duck", { stage: "voice", ...value });
+    diagnose("duck", { stage: "voice", ...value, media: mediaSnapshot() });
     if (value.reason === "volume-restore-failed")
       ui("caption", {
         text: tr(
@@ -9693,7 +9693,7 @@ async function startVoiceSession(_, automatic = false) {
       status(message) {
         if (client === live && speechTurn.candidate && !dictation?.group) {
           cancelBargeIn();
-          duck.restore();
+          duck.settle();
           speechTurn.candidate = null;
           ui("caption", { text: "", final: false });
           return;
@@ -9702,7 +9702,7 @@ async function startVoiceSession(_, automatic = false) {
           client.pilot?.abortPreview();
           if (!dictation?.group) {
             cancelBargeIn();
-            duck.restore();
+            duck.settle();
             client.pilot?.clearSpeechFrame();
             ui("caption", { text: "", final: false });
           }
@@ -9891,7 +9891,7 @@ async function startVoiceSession(_, automatic = false) {
         // temporary listening/duck state, never stop the accepted task/TTS.
         perceptionInputs.clearPartial();
         cancelBargeIn();
-        duck.restore();
+        duck.settle();
         playback.duck(false);
         speechTurn.candidate = null;
         client.pilot?.abortPreview();

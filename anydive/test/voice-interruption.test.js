@@ -203,7 +203,11 @@ function desktop(
     },
     "./silero": {
       Silero: {
-        create: async () => ({ score: async () => probability, close() {} }),
+        create: async () => ({
+          score: async () =>
+            typeof probability === "function" ? probability() : probability,
+          close() {},
+        }),
       },
     },
     "./mac-speech": {
@@ -431,14 +435,18 @@ function desktop(
         bleed.measure = () => ({ bleed: value, score: value ? 1 : 0, playing: value });
         systemAudio = value ? { running: true, now: () => 0 } : null;
       },
-      mediaDuckProbe(record) {
+      setMedia(value) {
+        bleed.measure = () => value;
+        systemAudio = { running: true, now: () => 1000 };
+      },
+      mediaDuckProbe(record, productionAudible = false) {
         driver.press = () => { throw Error("Mac duck must not send blind media keys"); };
         const lease = { values: [{before:0.6, applied:0.03}] };
         duck.volume = {
           lower(target) { record("lower:" + target); return lease; },
           restore(value) { if (value !== lease) throw Error("wrong volume lease"); record("restore"); return true; },
         };
-        duck.audible = () => true;
+        if (!productionAudible) duck.audible = () => true;
         return () => duck.restore();
       },
       setSpeaking(value) {
@@ -1747,6 +1755,52 @@ test("owner final keeps the reply ducked while identity settles, then stops old 
   assert.equal(submitted, true);
   assert.equal(f.harness.state().voice, true);
 });
+test("the production microphone VAD ducks mixed playback despite sparse scores, before any transcript or identity", async (t) => {
+  const scores = [undefined, 0.9, undefined, 0.9, 0.9];
+  const f = desktop(t, { probability: () => scores.shift() });
+  await f.voice();
+  const writes = [],
+    records = [];
+  const restore = f.harness.mediaDuckProbe((value) => writes.push(value), true);
+  t.after(restore);
+  f.harness.recordDiagnostics(records);
+  f.harness.setMedia({
+    playing: true,
+    nearEnd: true,
+    bleed: false,
+    score: 0.1,
+    mic: 0.08,
+    system: 0.3,
+    referenceAgeMs: 20,
+    micAgeMs: 0,
+  });
+  f.harness.setOwner({ known: false, owner: true, reason: "short", score: 0 });
+  for (let i = 0; i < 5; i++) {
+    f.harness.dictation().audio(Buffer.alloc(960));
+    await f.harness.dictation().serial;
+  }
+  assert.deepEqual(writes, ["lower:0.03"]);
+  const started = records.find(
+    (r) => r.event === "duck" && r.state === "started",
+  );
+  assert.equal(started.reason, "near-end-probe");
+  assert.equal(started.media.nearEnd, true);
+  assert(!records.some((r) => r.event === "voice-final"));
+  assert.equal(
+    f.harness.micAllowed({ known: false, reason: "short" }).accept,
+    false,
+  );
+  f.harness.callbacks().empty({ segments: 1, totalMs: 50 });
+  f.harness.callbacks().status("No clear transcript. Please repeat.");
+  assert.deepEqual(
+    writes,
+    ["lower:0.03"],
+    "early ASR empties cannot undo the acoustic lease",
+  );
+  restore();
+  assert.deepEqual(writes, ["lower:0.03", "restore"]);
+});
+
 test("media duck resumes after owner identity warms on partials, not only at UNKNOWN onset", async (t) => {
   const f = desktop(t);
   await f.voice();

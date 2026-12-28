@@ -29,6 +29,8 @@ class MediaDuck {
     this.clock = clock;
     this.probeHoldMs = probeHoldMs;
     this.probeFrames = 0;
+    this.probeFrameAt = -Infinity;
+    this.lastBlockedAt = -Infinity;
     this.probeAfter = 0;
     this.provisional = false;
     this.lease = null;
@@ -55,13 +57,29 @@ class MediaDuck {
   // before the mixed voiceprint becomes usable. No task/TTS is cancelled here.
   consider(probability, media) {
     if (!this.volume || this.active || this.clock() < this.probeAfter) return;
+    // PCM arrives every 20 ms, whereas Silero produces one score per 32 ms.
+    // An undefined score means "not enough samples yet", NOT silence. Resetting
+    // here made three consecutive scores impossible on the real audio clock.
+    if (probability === undefined) return;
+    const now = this.clock();
+    if (now - this.probeFrameAt > 250) this.probeFrames = 0;
+    this.probeFrameAt = now;
     if (!(probability >= 0.6 && media?.nearEnd && media.playing)) {
       this.probeFrames = 0;
+      if (probability >= 0.6 && media?.playing)
+        this.blocked("near-end-unconfirmed");
       return;
     }
     if (++this.probeFrames < 3) return;
     this.probeFrames = 0;
     void this.maybeDuck({ probe: true });
+  }
+
+  blocked(reason) {
+    const now = this.clock();
+    if (now - this.lastBlockedAt < 2000) return;
+    this.lastBlockedAt = now;
+    this.onEvent?.({ state: "skipped", reason });
   }
 
   // Start ducking for one utterance. Returns false when nothing is playing
@@ -74,7 +92,10 @@ class MediaDuck {
       }
       return false;
     }
-    if (!this.audible?.()) return false;
+    if (!this.audible?.()) {
+      this.blocked("playback-not-audible");
+      return false;
+    }
     const generation = ++this.generation;
     this.down = true;
     this.restoreAttempts = 0;
@@ -82,7 +103,10 @@ class MediaDuck {
     try {
       if (this.volume) {
         this.lease = this.volume.lower(0.03);
-        if (!this.lease) return false;
+        if (!this.lease) {
+          this.blocked("volume-already-low");
+          return false;
+        }
         this.onEvent?.({
           state: "started",
           reason: probe ? "near-end-probe" : "owner-duck",
@@ -146,6 +170,14 @@ class MediaDuck {
     this.timer = null;
   }
 
+  // An empty/early ASR result is not an acoustic endpoint. Preserve the short
+  // near-end probe until its own deadline; only verified utterance leases end
+  // with recognition. Explicit microphone stop/cancel still calls restore().
+  settle() {
+    if (this.provisional && !this.restoring) return false;
+    return this.restore();
+  }
+
   // Restore exactly the number of steps that were lowered. Called when the
   // utterance finalizes, is cancelled, or AnyDive stops listening.
   restore() {
@@ -153,6 +185,7 @@ class MediaDuck {
     this.generation++;
     this.down = false;
     this.probeFrames = 0;
+    this.probeFrameAt = -Infinity;
     if (this.provisional) this.probeAfter = this.clock() + 1500;
     this.provisional = false;
     const lease = this.lease;

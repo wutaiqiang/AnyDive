@@ -149,6 +149,8 @@ test("duck evidence and task budgets survive the complete upload sanitization", 
     volumeAfter: 3,
   });
   d.record("voice-admission", {
+    emptyRetryCount: 2,
+    retryDelayMs: 500,
     media: {
       nearEnd: true,
       mic: 84,
@@ -170,6 +172,8 @@ test("duck evidence and task budgets survive the complete upload sanitization", 
   assert.equal(report.records[0].reason, "near-end-probe");
   assert.equal(report.records[0].volumeBefore, 70);
   assert.equal(report.records[0].volumeAfter, 3);
+  assert.equal(report.records[1].emptyRetryCount, 2);
+  assert.equal(report.records[1].retryDelayMs, 500);
   assert.deepEqual(report.records[1].media, {
     nearEnd: true,
     mic: 84,
