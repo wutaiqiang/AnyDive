@@ -427,3 +427,12 @@ test("a paused destination/write clause waits for content instead of inheriting 
     "这个圣诞树 在屏幕上写一个Merry Christmas",
   );
 });
+
+test("mergeGoal does not erase A to B to A corrections", () => {
+  const { mergeGoal } = require("../app/pilot/turn-policy");
+  let goal = "准备草稿";
+  for (const text of ["收件人甲", "收件人乙", "收件人甲"])
+    goal = mergeGoal(goal, text);
+  assert.match(goal, /收件人甲.*收件人乙.*收件人甲/s);
+  assert.equal(mergeGoal(goal, "收件人甲"), goal);
+});

@@ -992,6 +992,7 @@ class Pilot {
       .catch(() => {});
   }
   pause(options = {}) {
+    this.continuationEpoch = (this.continuationEpoch || 0) + 1;
     const token = this.run?.work?.token;
     const scope = token?.scope || this.activeScope || "desktop";
     this.dialogue?.cancelBackground("preempted");
@@ -2269,7 +2270,11 @@ class Pilot {
       await this.prefillNow(signal, frame);
     }
   }
-  async ask(text, { reviewQuestions = 1 } = {}) {
+  async ask(text, { reviewQuestions = 1, continuationBudget } = {}) {
+    const handoffBudget = continuationBudget || {
+      remaining: 16,
+      until: performance.now() + this.settings.minutes * 60000,
+    };
     const c = this.c,
       env = this.env,
       cap = env.capture;
@@ -2546,6 +2551,7 @@ class Pilot {
     const priorProgress = this.progress;
     const priorLog = this.log;
     const priorWorking = this.workingMemory.snapshot();
+    const priorGoalStack = structuredClone(this.goalStack);
     const priorTaskMemory = this.taskMemory
       ? structuredClone(this.taskMemory)
       : undefined;
@@ -2605,7 +2611,7 @@ class Pilot {
       speaker.role === "owner" &&
       env.controlAllowed?.() !== false &&
       !resume &&
-      !["cancel", "interrupt", "stack"].includes(planned.operation) &&
+      !["cancel", "interrupt"].includes(planned.operation) &&
       // Route each admitted turn once, not each action round. Local verb
       // hints cannot distinguish output (read/translate) from UI effects,
       // nor decide the completion boundary of an unfamiliar paraphrase.
@@ -2684,24 +2690,42 @@ class Pilot {
             !!this.goal &&
             wasPending &&
             ["modify", "continue"].includes(reviewed.operation);
-          planned = continuing
+          const scheduling =
+            wasPending &&
+            this.goal &&
+            ["stack", "queue"].includes(reviewed.operation) &&
+            typeof reviewed.task === "string" &&
+            reviewed.task.trim() &&
+            reviewed.task.length <= 500 &&
+            text.includes(reviewed.task);
+          planned = scheduling
             ? {
                 operation: reviewed.operation,
-                ignored: false,
-                merging: reviewed.operation === "modify",
-                redirected: false,
-                goal:
-                  reviewed.operation === "modify"
-                    ? mergeGoal(this.goal, text)
-                    : this.goal,
-              }
-            : {
-                operation: "new",
+                goal: reviewed.task,
+                task: reviewed.task,
+                resumeParent: reviewed.resumeParent === true,
                 ignored: false,
                 merging: false,
-                redirected: wasPending,
-                goal: text,
-              };
+                redirected: reviewed.operation === "stack",
+              }
+            : continuing
+              ? {
+                  operation: reviewed.operation,
+                  ignored: false,
+                  merging: reviewed.operation === "modify",
+                  redirected: false,
+                  goal:
+                    reviewed.operation === "modify"
+                      ? mergeGoal(this.goal, text)
+                      : this.goal,
+                }
+              : {
+                  operation: "new",
+                  ignored: false,
+                  merging: false,
+                  redirected: wasPending,
+                  goal: text,
+                };
         } else if (semanticMode === "answer") {
           question = true;
           planned = {
@@ -2726,6 +2750,7 @@ class Pilot {
             if (typeof reply === "string" && reply.trim())
               return this.ask(text + "\nUser clarification: " + reply, {
                 reviewQuestions: reviewQuestions - 1,
+                continuationBudget: handoffBudget,
               });
           } else
             c.done(reviewed.question.question, {
@@ -2787,14 +2812,56 @@ class Pilot {
       c.done("");
       return;
     }
+    let queued = false;
+    if (planned.operation === "queue") {
+      try {
+        queued = !!this.harness.queueGoal(planned.task, {
+          ...this.harness.goalToken("desktop"),
+          source: voice ? "voice" : "text",
+        });
+      } catch (error) {
+        if (this.run === run) this.run = null;
+        c.done(tr(error.message), { kind: "status", state: "paused" });
+        return;
+      }
+      if (!queued) {
+        if (this.run === run) this.run = null;
+        c.done(tr("Paused · Resume or add instructions"), {
+          kind: "status",
+          state: "paused",
+        });
+        return;
+      }
+      resume = true;
+      question = false;
+      prompt =
+        this.harness.goalCurrent("desktop")?.latestInstruction || this.goal;
+      planned = {
+        operation: "continue",
+        ignored: false,
+        merging: false,
+        redirected: false,
+        goal: this.goal,
+      };
+      c.status?.(tr("Task queued · Continuing current task"));
+    }
     let stacked = false;
     if (planned.operation === "stack" && this.goal && !conversationOnly) {
       const parent = this.goalState.snapshot();
-      this.harness?.stackGoal?.(text, {
-        source: voice ? "voice" : "text",
-        intent: inkIntent,
-        scope: "desktop",
-      });
+      const childObjective = planned.task || text;
+      try {
+        this.harness?.stackGoal?.(childObjective, {
+          source: voice ? "voice" : "text",
+          intent: inkIntent,
+          scope: "desktop",
+          speakerId: speaker.id,
+          resumeParent: planned.resumeParent === true,
+        });
+      } catch (error) {
+        if (this.run === run) this.run = null;
+        c.done(tr(error.message), { kind: "status", state: "paused" });
+        return;
+      }
       this.goalStack.push({
         goal: this.goal,
         goalState: parent,
@@ -2816,9 +2883,13 @@ class Pilot {
         merging: false,
         redirected: true,
         ignored: false,
-        goal: text,
+        goal: childObjective,
       };
+      prompt = childObjective;
     }
+    // Scheduling language belongs to the ledger, not the currently
+    // executable instruction. Keep the original turn in diagnostics/history.
+    const instruction = queued || stacked ? prompt : text;
     const turn = dialogue?.start();
     const merging = planned.merging;
     const redirected = planned.redirected;
@@ -2918,7 +2989,7 @@ class Pilot {
       }
       const synced = this.syncHarnessGoal(planned.operation, {
         objective: this.goal,
-        text,
+        text: queued ? "继续" : instruction,
         source: voice ? "voice" : "text",
         priorGoal,
         scope: "desktop",
@@ -2927,6 +2998,15 @@ class Pilot {
       if (synced) {
         if (planned.operation === "cancel") this.goal = "";
         else if (synced.objective) this.goal = synced.objective;
+        if (planned.operation === "modify" && this.taskMemory)
+          require("./task-memory").recordSteer(
+            this.taskMemory,
+            text,
+            {
+              revision: synced.revision,
+            },
+            this.sequence,
+          );
       }
     }
     this.evidenceToken = this.harness.goalToken(this.activeScope);
@@ -3042,7 +3122,10 @@ class Pilot {
     const settings = this.settings;
     const budget = new AbortController();
     const deadline = budget.signal;
-    let remaining = settings.minutes * 60000;
+    let remaining = Math.min(
+      settings.minutes * 60000,
+      Math.max(0, handoffBudget.until - performance.now()),
+    );
     let activeSince = performance.now();
     let timer = setTimeout(() => budget.abort(), remaining);
     const combined = AbortSignal.any([signal, deadline]);
@@ -3053,6 +3136,7 @@ class Pilot {
     let checkClicks = env.clickLoop?.();
     let guard = env.batchGuard?.();
     let output,
+      handoff,
       mediaContext,
       region,
       guardedBatch,
@@ -3596,7 +3680,52 @@ class Pilot {
         answer: answer.slice(-500),
       });
       this.log = this.log.slice(-12);
-      const back = this.popGoal();
+      // Queue belongs to the completed lifetime. A paused/failed task never
+      // consumes its queue; explicit replacement/cancel abandons that queue.
+      const next = this.harness.nextQueuedGoal({
+        scope: this.activeScope,
+        intent: inkIntent,
+      });
+      let back;
+      if (next) {
+        this.goal = next.objective;
+        this.evidenceToken = this.harness.goalToken(this.activeScope);
+        this.pending = true;
+        this.taskMemory = newTaskMemory();
+        this.clarification = null;
+        this.progress = 0;
+        this.log = [];
+        this.session = undefined;
+        this.seen = new Set();
+        this.workingMemory.start(this.goal);
+      } else back = this.popGoal();
+      const automatic =
+        !!next ||
+        (completed?.resumeParent === true &&
+          back &&
+          this.goalState.id === completed.parent);
+      if (automatic && !env.preview())
+        handoff = require("./task-continuation").prepare(this, {
+          intent: inkIntent,
+          speaker,
+          budget: handoffBudget,
+        });
+      if (handoff) {
+        this.wire.previous = null;
+        // Do not declare the entire user workflow idle between its child and
+        // parent. The outer finally retires this worker before re-admission.
+        c.status?.(tr("Continuing the scheduled task"));
+        return;
+      }
+      if (next) {
+        // A source/authority/budget boundary can defer the schedule. Do not
+        // label the queued goal completed or imply that it already ran.
+        this.wire.previous = null;
+        return c.done(tr("Scheduled task paused · Say “continue” to resume."), {
+          kind: "status",
+          state: "paused",
+        });
+      }
       if (back) {
         const note =
           tr("Earlier task still paused") +
@@ -3608,8 +3737,9 @@ class Pilot {
       }
       this.wire.previous = null;
       c.done(answer, {
-        kind,
+        kind: back ? "status" : kind,
         question,
+        ...(back && { state: "paused" }),
         ...(streamed && { streamed: true, replyToken: speechToken }),
       });
     };
@@ -3663,7 +3793,7 @@ class Pilot {
           combined.throwIfAborted();
           work.check();
           const result = await env.planScreenInk(
-            text,
+            instruction,
             combined,
             exchanges,
             inkToken,
@@ -3690,7 +3820,7 @@ class Pilot {
             result.drawing,
             combined,
             inkToken,
-            text,
+            instruction,
             exchanges,
             true,
             result.prepared,
@@ -3707,8 +3837,11 @@ class Pilot {
               combined,
               locationToken,
               exchanges.length
-                ? JSON.stringify({ request: text, clarification: exchanges })
-                : text,
+                ? JSON.stringify({
+                    request: instruction,
+                    clarification: exchanges,
+                  })
+                : instruction,
             );
             combined.throwIfAborted();
             work.check();
@@ -4256,7 +4389,7 @@ class Pilot {
           rememberedRevision = dialogue.contextRevision;
         }
         const context = this.checkpointFor(
-          question ? prompt : text,
+          question ? prompt : instruction,
           question,
           image,
           this.goal,
@@ -5340,10 +5473,10 @@ class Pilot {
               locationToken,
               locationClarifications.length
                 ? JSON.stringify({
-                    request: text,
+                    request: instruction,
                     clarification: locationClarifications,
                   })
-                : text,
+                : instruction,
             );
             combined.throwIfAborted();
             work.check();
@@ -5368,7 +5501,7 @@ class Pilot {
               ink,
               combined,
               inkToken,
-              text,
+              instruction,
               locationClarifications,
             );
             combined.throwIfAborted();
@@ -5382,10 +5515,10 @@ class Pilot {
                 locationToken,
                 locationClarifications.length
                   ? JSON.stringify({
-                      request: text,
+                      request: instruction,
                       clarification: locationClarifications,
                     })
-                  : text,
+                  : instruction,
               );
               combined.throwIfAborted();
               work.check();
@@ -5426,6 +5559,7 @@ class Pilot {
             this.endedAt = settled.endedAt || 0;
             this.workingMemory.restore(samePrior ? priorWorking : undefined);
             this.taskMemory = samePrior ? priorTaskMemory : undefined;
+            this.goalStack = samePrior ? priorGoalStack : [];
             this.clarification = samePrior ? priorClarification : null;
             this.progress = samePrior ? priorProgress : 0;
             this.log = samePrior ? priorLog : [];
@@ -6722,6 +6856,7 @@ class Pilot {
         this.run = null;
         if (!this.listening) cap.stop();
       }
+      if (handoff) await require("./task-continuation").follow(this, handoff);
     }
   }
 }

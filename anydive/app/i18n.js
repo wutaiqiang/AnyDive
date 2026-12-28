@@ -2391,6 +2391,15 @@ Object.assign(simplifiedChinese, {
     "请先画一棵圣诞树，再在旁边补字。",
 });
 
+Object.assign(simplifiedChinese, {
+  "Task queued · Continuing current task": "已加入队列 · 继续当前任务",
+  "Continuing the scheduled task": "继续已安排的任务",
+  "Scheduled task paused · Say “continue” to resume.":
+    "后续任务已保留 · 说“继续”后恢复",
+  "Task stack is full.": "挂起任务已达上限，请先完成或取消现有任务。",
+  "Task queue is full.": "待办队列已满，请先完成或取消现有任务。",
+});
+
 const translations = {
   __proto__: null,
   ko: korean,

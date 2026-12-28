@@ -370,6 +370,18 @@ const enums = {
     "OperationError",
   ],
   reason: [
+    "schedule-owner",
+    "schedule-goal",
+    "schedule-user-input",
+    "schedule-permission",
+    "schedule-input-busy",
+    "schedule-question",
+    "schedule-blocked",
+    "schedule-effect",
+    "schedule-budget",
+    "schedule-review",
+    "schedule-superseded",
+    "schedule-source",
     "media-context-read",
     "scene-output-busy",
     "scene-frame-pair",
@@ -1313,6 +1325,8 @@ function fields(value = {}, event = "") {
     }
   }
   if (event === "goal") {
+    if (Number.isSafeInteger(value.goalId) && value.goalId >= 0)
+      out.goalId = value.goalId;
     for (const [key, limit] of [
       ["operation", 16],
       ["status", 16],
@@ -1346,6 +1360,7 @@ function fields(value = {}, event = "") {
         "modify",
         "continue",
         "stack",
+        "queue",
         "cancel",
         "interrupt",
         "ignore",

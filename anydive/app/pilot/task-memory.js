@@ -8,6 +8,15 @@ const choiceBytes = 6144;
 function newTaskMemory() {
   return { edits: [], interactions: [], choices: [] };
 }
+function recordSteer(memory, text, token, afterFrame) {
+  const rows = (memory.steering ??= []);
+  rows.push({
+    revision: token.revision,
+    afterFrame,
+    text: String(text).trim().slice(0, 2000),
+  });
+  if (rows.length > 6) rows.splice(0, rows.length - 6);
+}
 function request(memory) {
   return memory.updates
     .filter((u) => !u.answered)
@@ -163,6 +172,11 @@ function taskContext(memory, log, latest) {
     (note) => !log.some((r) => r.frame === note.firstFrame),
   );
   return {
+    ...(memory.steering?.length && {
+      steering: memory.steering.map((row) => ({ ...row })),
+      steeringPolicy:
+        "Later admitted user corrections override conflicting earlier choices and plans. Keep unrelated verified progress, but historical success does not establish present UI state. Reinspect the current app before resuming; never replay interrupted input. A steer does not authorize undoing an already dispatched external effect.",
+    }),
     ...(actions.length && { earlierActions: actions }),
     ...(choices.length && { earlierChoices: choices }),
     ...(cumulative && { cumulativeInputs: memory.inputs }),
@@ -196,6 +210,7 @@ function taskContext(memory, log, latest) {
 }
 module.exports = {
   newTaskMemory,
+  recordSteer,
   recordUpdate,
   answeredAside,
   recordInputs,

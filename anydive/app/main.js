@@ -7804,6 +7804,8 @@ function pilotEnvironment(prepare) {
     callAssist: () => callAssist,
     camera: () => cameraOn,
     visualEnabled: visualInput,
+    ownerInputPending: (speakerId) =>
+      perceptionInputs.hasOwnerPartial("desktop", speakerId),
     controlAllowed: () =>
       ownerControls() && (callMode ? callAssist : visualInput()),
     secondaryFrame: async (signal, options = {}) => {

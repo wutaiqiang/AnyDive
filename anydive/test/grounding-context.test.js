@@ -166,3 +166,44 @@ test("speculative speech has semantic goal context before a Goal id exists", () 
     "Click save",
   );
 });
+
+test("eyes receive newer steering alongside older choices and verified unaffected progress", () => {
+  const memory = {
+    choices: [{ question: "收件人？", userAnswer: "甲" }],
+    steering: [
+      { revision: 2, afterFrame: 3, text: "改成乙" },
+      { revision: 3, afterFrame: 4, text: "还是甲" },
+    ],
+    executionCycle: {
+      goalId: 7,
+      scope: "desktop",
+      rows: [
+        {
+          status: "verified",
+          expectation: "article link copied",
+          frame: 2,
+          observedFrame: 3,
+        },
+      ],
+    },
+  };
+  const state = groundingContext({
+    goal: {
+      id: 7,
+      scope: "desktop",
+      objective: "分享文章",
+      latestInstruction: "还是甲",
+    },
+    memory,
+  });
+  assert.equal(state.latestInstruction, "还是甲");
+  assert.equal(state.steering.at(-1).text, "还是甲");
+  assert.equal(state.choices[0].answer, "甲");
+  assert.equal(state.progress[0].status, "verified");
+  assert.match(
+    state.policy,
+    /Later admitted steering overrides conflicting earlier answered choices/,
+  );
+  state.steering[1].text = "changed";
+  assert.equal(memory.steering[1].text, "还是甲");
+});

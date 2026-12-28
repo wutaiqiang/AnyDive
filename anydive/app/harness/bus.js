@@ -49,6 +49,7 @@ function goalSummary(goal) {
     original: goal.original,
     source: goal.source,
     parent: goal.parent,
+    ...(goal.resumeParent === true && { resumeParent: true }),
     updates: goal.updates.slice(-4),
     constraints: goal.constraints.slice(-8),
     notes: goal.notes.slice(-8),
@@ -85,6 +86,7 @@ class HarnessBus {
     this.currentGoal = null;
     this.goalSerial = 0;
     this.questionSerial = 0;
+    this.queueSerial = 0;
     this.sideCheckpoints = new WeakMap();
     this.current = null;
     this.sequence = 0;
@@ -121,7 +123,12 @@ class HarnessBus {
   _scope(scope = DEFAULT_SCOPE) {
     const key = String(scope || DEFAULT_SCOPE);
     if (!this.scopes.has(key))
-      this.scopes.set(key, { currentId: null, stackIds: [] });
+      this.scopes.set(key, {
+        currentId: null,
+        stackIds: [],
+        queue: [],
+        scheduleRevision: 0,
+      });
     return this.scopes.get(key);
   }
   _current(scope = DEFAULT_SCOPE) {
@@ -300,6 +307,12 @@ class HarnessBus {
       goal: current ? structuredClone(state) : null,
       intent: this.scopedIntents.get(scope) || null,
       stack: [...this._scope(scope).stackIds],
+      queue: structuredClone(this._scope(scope).queue),
+      scheduleRevision: this._scope(scope).scheduleRevision,
+      parked: this._scope(scope).stackIds.map((id) => {
+        const row = this.goals.get(id);
+        return { id, revision: row?.revision, status: row?.status };
+      }),
       effects: this.effects.serial,
     });
     return checkpoint;
@@ -310,14 +323,37 @@ class HarnessBus {
     if (!saved || !token || token.scope !== saved.scope) return null;
     const goal = this._guardedGoal(token);
     const intent = this.scopedIntents.get(saved.scope) || null;
+    const schedule = this._scope(saved.scope);
+    const replaced =
+      ["active", "paused"].includes(saved.goal?.status) &&
+      goal?.id !== saved.goal.id;
+    // Only the immediate replacement made by this same settings turn can
+    // restore its discarded schedule. An enqueue/pop/cancel in between wins.
+    const scheduleUnchanged = replaced
+      ? schedule.scheduleRevision === saved.scheduleRevision + 1 &&
+        !schedule.stackIds.length &&
+        !schedule.queue.length &&
+        saved.parked.every((row) => {
+          const current = this.goals.get(row.id);
+          return (
+            row.status === "paused" &&
+            current?.status === "superseded" &&
+            current.revision === row.revision
+          );
+        })
+      : schedule.scheduleRevision === saved.scheduleRevision ||
+        (!["active", "paused"].includes(saved.goal?.status) &&
+          goal?.parent === saved.goal?.id &&
+          schedule.scheduleRevision === saved.scheduleRevision + 1 &&
+          !schedule.stackIds.length &&
+          !schedule.queue.length);
     if (
       !goal ||
       !["active", "paused"].includes(goal.status) ||
       intent !== saved.intent ||
       intent?.controller.signal.aborted ||
       this.effects.serial !== saved.effects ||
-      JSON.stringify(this._scope(saved.scope).stackIds) !==
-        JSON.stringify(saved.stack)
+      !scheduleUnchanged
     )
       return null;
     const prior = saved.goal;
@@ -338,6 +374,19 @@ class HarnessBus {
         !this.completeGoal(outcome, token)
       )
         return null;
+    }
+    if (replaced) {
+      schedule.stackIds = [...saved.stack];
+      schedule.queue = structuredClone(saved.queue);
+      schedule.scheduleRevision++;
+      for (const row of saved.parked) {
+        const parked = this.goals.get(row.id);
+        parked.status = "paused";
+        parked.revision++;
+        parked.endedAt = 0;
+        parked.updatedAt = this.clock();
+        // Its old controller stays aborted; fresh resume creates new work.
+      }
     }
     const revision = Math.max(parent.revision, prior.revision) + 1;
     parent.controller.abort("aside-settled");
@@ -511,6 +560,18 @@ class HarnessBus {
     } = {},
   ) {
     if (!clean(objective, 12000)) return null;
+    // An independent replacement abandons the old schedule, not other scopes.
+    const schedule = this._scope(scope);
+    schedule.scheduleRevision++;
+    schedule.queue = [];
+    for (const id of schedule.stackIds) {
+      const parked = this.goals.get(id);
+      if (parked?.status !== "paused") continue;
+      parked.status = "superseded";
+      parked.updatedAt = parked.endedAt = this.clock();
+      parked.controller.abort("superseded");
+    }
+    schedule.stackIds = [];
     const previous = this._current(scope);
     if (previous && ["active", "paused"].includes(previous.status)) {
       previous.status = "superseded";
@@ -592,8 +653,10 @@ class HarnessBus {
       });
     if (!this._guardedGoal({ scope, goalId, revision })) return null;
     const update = clean(text, 2000);
-    if (update && !goal.updates.some((row) => row.text === update))
+    if (update && goal.updates.at(-1)?.text !== update)
       goal.updates.push({ revision: goal.revision + 1, text: update });
+    if (goal.updates.length > 64)
+      goal.updates.splice(0, goal.updates.length - 64);
     goal.revision += 1;
     goal.objective = clean(objective || goal.objective, 12000);
     if (update) goal.latestInstruction = update;
@@ -770,6 +833,11 @@ class HarnessBus {
   ) {
     const goal = this._guardedGoal({ scope, goalId, revision });
     if (!goal) return null;
+    const schedule = this._scope(scope);
+    schedule.scheduleRevision++;
+    schedule.queue = schedule.queue.filter(
+      (row) => row.afterGoalId !== (goal.queueRootId || goal.id),
+    );
     goal.status = "cancelled";
     goal.pausedAt = 0;
     goal.endedAt = this.clock();
@@ -797,12 +865,16 @@ class HarnessBus {
       intent = this.current,
       scope = DEFAULT_SCOPE,
       speakerId = null,
+      resumeParent = false,
     } = {},
   ) {
     if (!clean(objective, 12000)) return null;
     const previous = this._current(scope);
     const state = this._scope(scope);
-    if (previous && ["active", "paused"].includes(previous.status)) {
+    if (state.stackIds.length >= 8) throw Error("Task stack is full.");
+    state.scheduleRevision++;
+    const park = previous && ["active", "paused"].includes(previous.status);
+    if (park) {
       previous.status = "paused";
       previous.revision += 1;
       if (!previous.pausedAt) previous.pausedAt = this.clock();
@@ -818,6 +890,7 @@ class HarnessBus {
       speakerId,
     });
     if (!goal) return null;
+    goal.resumeParent = !!park && resumeParent === true;
     void this.publish(
       "goal.stacked",
       {
@@ -840,10 +913,16 @@ class HarnessBus {
   }
   popGoal({ intent = this.current, scope = DEFAULT_SCOPE } = {}) {
     const state = this._scope(scope);
-    const id = state.stackIds.pop();
-    if (id == null) return null;
-    const goal = this.goals.get(id);
-    if (!goal) return null;
+    let goal;
+    if (state.stackIds.length) state.scheduleRevision++;
+    while (state.stackIds.length) {
+      const candidate = this.goals.get(state.stackIds.pop());
+      if (candidate?.status === "paused") {
+        goal = candidate;
+        break;
+      }
+    }
+    if (!goal) return null; // Never resurrect a cancelled/superseded lifetime.
     this._setCurrent(scope, goal);
     goal.status = "paused";
     goal.revision += 1;
@@ -876,6 +955,61 @@ class HarnessBus {
       .stackIds.map((id) => this.goals.get(id))
       .filter(Boolean)
       .map(goalSummary);
+  }
+  queueGoal(objective, token = {}) {
+    const goal = this._guardedGoal(token);
+    const text = clean(objective, 500);
+    if (!goal || !text) return null;
+    const state = this._scope(goal.scope);
+    if (state.queue.length >= 8) throw Error("Task queue is full.");
+    const row = {
+      id: ++this.queueSerial,
+      objective: text,
+      afterGoalId: goal.queueRootId || goal.id,
+      source: token.source || "user",
+      createdAt: this.clock(),
+    };
+    state.queue.push(row);
+    state.scheduleRevision++;
+    void this.publish(
+      "goal.queued",
+      {
+        goalId: goal.id,
+        queueId: row.id,
+        queueLength: state.queue.length,
+      },
+      { scope: goal.scope, goalId: goal.id, lane: "P1", source: "goal-ledger" },
+    ).catch(() => {});
+    return structuredClone(row);
+  }
+  queuedGoals(scope = DEFAULT_SCOPE) {
+    return structuredClone(this._scope(scope).queue);
+  }
+  nextQueuedGoal({ scope = DEFAULT_SCOPE, intent = this.current } = {}) {
+    const previous = this._current(scope);
+    if (previous?.status !== "completed") return null;
+    const state = this._scope(scope);
+    const root = previous.queueRootId || previous.id;
+    const index = state.queue.findIndex((row) => row.afterGoalId === root);
+    if (index < 0) return null;
+    const [row] = state.queue.splice(index, 1);
+    state.scheduleRevision++;
+    const goal = this._newGoal(row.objective, {
+      scope,
+      intent,
+      source: row.source,
+      speakerId: previous.speakerId,
+      parent: previous.parent,
+    });
+    goal.queueRootId = root;
+    goal.resumeParent = previous.resumeParent === true;
+    // Fresh admission/vision is required before this explicit future request runs.
+    this.pauseGoal("queued-ready", {
+      scope,
+      goalId: goal.id,
+      revision: goal.revision,
+    });
+    return goalSummary(goal);
   }
   setGoalPlan(plan, { goalId, revision, intent, scope = DEFAULT_SCOPE } = {}) {
     const goal = this._guardedGoal({ goalId, revision, scope });

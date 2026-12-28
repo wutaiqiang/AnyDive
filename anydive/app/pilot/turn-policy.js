@@ -145,7 +145,7 @@ function contradicts(goal, text) {
 const maxGoalUpdates = 3;
 function mergeGoal(goal, text) {
   const [original, ...prior] = String(goal).split("\nUser update: ");
-  if (prior.some((value) => value.trim() === String(text).trim())) return goal;
+  if (prior.at(-1)?.trim() === String(text).trim()) return goal;
   const updates = [...prior, text].slice(-maxGoalUpdates);
   return excerpt(
     [original, ...updates.map((value) => "User update: " + value)].join("\n"),

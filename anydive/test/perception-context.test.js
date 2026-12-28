@@ -210,3 +210,27 @@ test("latest admitted continuation survives ASR expiry without replacing the bro
   assert.equal(snapshot.goals[0].latestInstruction, "滑到论文的实验部分");
   assert.equal(bus.goalCurrent("call:guest").latestInstruction, "与来宾聊天");
 });
+
+test("automatic handoff yields only to a fresh admitted same-owner partial", () => {
+  let now = 1;
+  const context = new PerceptionContext({ clock: () => now });
+  const input = {
+    admitted: true,
+    channel: "microphone",
+    phase: "partial",
+    scope: "desktop",
+    value: "等一下",
+    speaker: { id: "owner", role: "owner" },
+  };
+  context.record({ ...input, admitted: false });
+  assert.equal(context.hasOwnerPartial("desktop", "owner"), false);
+  context.record(input);
+  assert.equal(context.hasOwnerPartial("desktop", "owner"), true);
+  assert.equal(context.hasOwnerPartial("call:owner", "owner"), false);
+  assert.equal(context.hasOwnerPartial("desktop", "guest"), false);
+  now += 6001;
+  assert.equal(context.hasOwnerPartial("desktop", "owner"), false);
+  context.record({ ...input, value: "等等" });
+  context.record({ ...input, value: "等等", phase: "final" });
+  assert.equal(context.hasOwnerPartial("desktop", "owner"), false);
+});

@@ -10516,3 +10516,292 @@ test("fresh eye recovery has a larger ceiling without delaying healthy results o
   assert.equal(f.pilot.pending, false);
   assert.match(f.messages.at(-1), /target is visible/);
 });
+
+// Real Pilot + capture bridge + effect/review barriers; the temporary task
+// actually dispatches input, rather than trusting a mock model's "done".
+function parkedLongTask(f) {
+  f.pilot.env.platform = "darwin";
+  const bus = f.pilot.harness;
+  const root = bus.beginGoal("填写邮件草稿，不要发送");
+  bus.pauseGoal();
+  f.pilot.goal = root.objective;
+  f.pilot.pending = true;
+  f.pilot.sequence = 3;
+  f.pilot.taskMemory = require("../app/pilot/task-memory").newTaskMemory();
+  f.pilot.taskMemory.choices.push({
+    question: "哪位收件人？",
+    userAnswer: "甲",
+    frame: 1,
+  });
+  f.pilot.taskMemory.executionCycle = {
+    goalId: root.id,
+    scope: "desktop",
+    serial: 1,
+    revision: bus.goalCurrent().revision,
+    failures: 0,
+    rows: [
+      {
+        id: 1,
+        revision: root.revision,
+        frame: 1,
+        observedFrame: 2,
+        status: "verified",
+        expectation: "Article link copied",
+        actions: ["hotkey meta+c"],
+        evidence: "link present",
+      },
+    ],
+  };
+  stepCycleFixture(f);
+  return root;
+}
+
+test("explicit temporary task verifies its work then automatically returns with retained progress and a fresh capture", async (t) => {
+  const f = setup([
+    batch(1, 'expect "temporary note visible"\ntype "temporary"'),
+    batch(2, 'done "临时记录完成"'),
+    batch(3, 'expect "draft visible"\ntype "draft"'),
+    batch(4, 'done "草稿好了，未发送"'),
+  ]);
+  t.after(() => f.pilot.close());
+  const root = parkedLongTask(f);
+  const input = "先写 temporary，完成以后回来继续草稿";
+  f.pilot.harness.intent(input);
+  f.pilot.env.reviewTurn = async () => ({
+    mode: "action",
+    operation: "stack",
+    task: "写 temporary",
+    resumeParent: true,
+  });
+  await f.pilot.ask(input);
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(
+    f.ctx.events.filter(([op]) => op === "type"),
+    [
+      ["type", "temporary"],
+      ["type", "draft"],
+    ],
+  );
+  assert.equal(f.pilot.harness.goalCurrent().id, root.id);
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+  assert.equal(f.requests.length, 4);
+  const resumed = checkpointContext(f.requests[2][1]);
+  assert.equal(
+    resumed.executionCycle.steps[0].expectation,
+    "Article link copied",
+  );
+  assert.equal(resumed.executionCycle.steps[0].status, "verified");
+  assert.match(JSON.stringify(resumed), /哪位收件人/);
+  assert(
+    checkpointView(f.requests[2][1]).frame >
+      checkpointView(f.requests[0][1]).frame,
+  );
+  assert(
+    checkpointView(f.requests[2][1]).frameTime >
+      checkpointView(f.requests[0][1]).frameTime,
+  );
+  assert.deepEqual(f.messages, ["草稿好了，未发送"]);
+  assert(!f.ctx.events.some(([op, key]) => op === "key" && key === "enter"));
+});
+
+test("queued task does not overwrite the running objective and only starts after fresh verification", async (t) => {
+  const f = setup([
+    batch(1, 'expect "draft visible"\ntype "draft"'),
+    batch(2, 'done "草稿好了"'),
+    batch(3, 'expect "note visible"\ntype "later"'),
+    batch(4, 'done "后续记录好了"'),
+  ]);
+  t.after(() => f.pilot.close());
+  const root = parkedLongTask(f);
+  const input = "草稿完成以后再写 later";
+  f.pilot.harness.intent(input);
+  f.pilot.env.reviewTurn = async () => ({
+    mode: "action",
+    operation: "queue",
+    task: "写 later",
+  });
+  await f.pilot.ask(input);
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(
+    f.ctx.events.filter(([op]) => op === "type"),
+    [
+      ["type", "draft"],
+      ["type", "later"],
+    ],
+  );
+  const current = checkpointContext(f.requests[0][1]);
+  assert.match(current.request, /填写邮件草稿/);
+  assert.doesNotMatch(current.request, /later/);
+  assert.doesNotMatch(current.latestInstruction, /later/);
+  const next = checkpointContext(f.requests[2][1]);
+  assert.equal(next.request, "写 later");
+  assert.equal(f.pilot.harness.goal(root.id).status, "completed");
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+  assert.deepEqual(f.pilot.harness.queuedGoals(), []);
+  assert.deepEqual(f.messages, ["后续记录好了"]);
+});
+
+test("negative temporary-task review keeps the parent parked and never starts its queued work", async (t) => {
+  const f = setup([
+    batch(1, 'expect "temporary note visible"\ntype "temporary"'),
+    batch(2, 'expect "second field"\ntype "must not run"'),
+    batch(3, 'done "完成"'),
+  ]);
+  t.after(() => f.pilot.close());
+  const root = parkedLongTask(f);
+  f.pilot.harness.queueGoal("future task", f.pilot.harness.goalToken());
+  const input = "先写 temporary，再回来继续";
+  f.pilot.harness.intent(input);
+  f.pilot.env.reviewTurn = async () => ({
+    mode: "action",
+    operation: "stack",
+    task: "写 temporary",
+    resumeParent: true,
+  });
+  f.pilot.env.verifyStep = async () => ({
+    outcome: "not-achieved",
+    evidence: "wrong field is still visible",
+  });
+  await f.pilot.ask(input);
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.pilot.harness.goal(root.id).status, "paused");
+  assert.notEqual(f.pilot.harness.goalCurrent().id, root.id);
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+  assert.equal(f.requests.length, 3);
+  assert.equal(f.pilot.harness.queuedGoals().length, 1);
+  assert.match(f.messages.at(-1), /not yet verified/);
+});
+
+test("queue limit does not clobber a paused long task or dispatch any input", async (t) => {
+  const f = setup([]);
+  t.after(() => f.pilot.close());
+  const root = parkedLongTask(f);
+  for (let i = 0; i < 8; i++)
+    f.pilot.harness.queueGoal("next " + i, f.pilot.harness.goalToken());
+  const input = "结束后写 extra";
+  f.pilot.harness.intent(input);
+  f.pilot.env.reviewTurn = async () => ({
+    mode: "action",
+    operation: "queue",
+    task: "写 extra",
+  });
+  await f.pilot.ask(input);
+  assert.equal(f.pilot.harness.goalCurrent().id, root.id);
+  assert.equal(f.pilot.harness.queuedGoals().length, 8);
+  assert.equal(f.requests.length, 0);
+  assert.match(f.messages.at(-1), /queue is full/);
+  assert.equal(f.pilot.run, null);
+});
+
+test("owner stop in the handoff gap cancels automatic return without losing parent progress", async (t) => {
+  const f = setup([
+    batch(1, 'expect "temporary note visible"\ntype "temporary"'),
+    batch(2, 'done "临时完成"'),
+  ]);
+  t.after(() => f.pilot.close());
+  const root = parkedLongTask(f);
+  const input = "先写 temporary，然后回来继续";
+  f.pilot.harness.intent(input);
+  f.pilot.env.reviewTurn = async () => ({
+    mode: "action",
+    operation: "stack",
+    task: "写 temporary",
+    resumeParent: true,
+  });
+  let stopped = false;
+  f.pilot.c.status = (text) => {
+    if (text === "Continuing the scheduled task") {
+      stopped = true;
+      f.pilot.pause(); // same path as Stop; no final ASR is needed here.
+    }
+  };
+  await f.pilot.ask(input);
+  assert(stopped);
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.pilot.harness.goalCurrent().id, root.id);
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+  assert.equal(f.pilot.taskMemory.executionCycle.rows[0].status, "verified");
+  assert.equal(f.pilot.run, null);
+  assert.match(f.messages.at(-1), /Paused/);
+});
+
+test("a depleted continuation budget leaves the queued task paused rather than claiming it ran", async (t) => {
+  const f = setup([
+    batch(1, 'expect "draft visible"\ntype "draft"'),
+    batch(2, 'done "草稿完成"'),
+  ]);
+  t.after(() => f.pilot.close());
+  parkedLongTask(f);
+  const input = "结束后再写 later";
+  f.pilot.harness.intent(input);
+  f.pilot.env.reviewTurn = async () => ({
+    mode: "action",
+    operation: "queue",
+    task: "写 later",
+  });
+  const done = [];
+  f.pilot.c.done = (text, details) => done.push({ text, details });
+  await f.pilot.ask(input, {
+    continuationBudget: { remaining: 0, until: performance.now() + 60000 },
+  });
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.pilot.harness.goalCurrent().objective, "写 later");
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+  assert.equal(done.at(-1).details.kind, "status");
+  assert.equal(done.at(-1).details.state, "paused");
+  assert.match(done.at(-1).text, /Scheduled task paused/);
+});
+
+test("queue intake during a delayed eye review retires the old draft and never promotes its late result", async (t) => {
+  const f = setup([
+    batch(1, 'expect "first field visible"\ntype "first"'),
+    batch(2, 'expect "second field visible"\ntype "must not run"'),
+    batch(3, 'done "已完成"'),
+  ]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.platform = "darwin";
+  stepCycleFixture(f);
+  const eye = Promise.withResolvers(),
+    draft = Promise.withResolvers();
+  f.pilot.env.verifyStep = () => eye.promise;
+  const send = f.pilot.wire.send;
+  f.pilot.wire.send = async (...args) => {
+    const output = await send(...args);
+    if (f.requests.length === 2) draft.resolve();
+    return output;
+  };
+  const original = "在两个输入框分别填 first 和 second";
+  f.pilot.harness.intent(original);
+  const working = f.pilot.ask(original);
+  await draft.promise;
+  const id = f.pilot.harness.goalId();
+  const input = "等这两个填完以后再写 later";
+  f.pilot.harness.intent(input);
+  f.pilot.env.reviewTurn = async () => ({
+    mode: "action",
+    operation: "queue",
+    task: "写 later",
+  });
+  await f.pilot.ask(input);
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.pilot.harness.goalId(), id);
+  assert.equal(f.pilot.harness.goalCurrent().latestInstruction, original);
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+  assert.equal(f.pilot.harness.queuedGoals()[0].objective, "写 later");
+  assert.deepEqual(
+    f.ctx.events.filter(([op]) => op === "type"),
+    [["type", "first"]],
+  );
+  const state = structuredClone(f.pilot.harness.goalCurrent());
+  const memory = structuredClone(f.pilot.taskMemory);
+  eye.resolve({
+    outcome: "verified",
+    evidence: "first field visible in OLD frame",
+  });
+  await working;
+  assert.deepEqual(f.pilot.harness.goalCurrent(), state);
+  assert.deepEqual(f.pilot.taskMemory, memory);
+  assert.equal(f.requests.length, 3);
+});

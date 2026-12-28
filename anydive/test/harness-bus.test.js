@@ -517,3 +517,173 @@ test("new lifetimes keep current directives separate from historical objectives"
     "补充指令",
   );
 });
+
+test("scheduled goals are scoped FIFO requests, not executable queues or replacement instructions", () => {
+  const bus = new HarnessBus();
+  const first = bus.beginGoal("finish article");
+  const original = bus.goalCurrent();
+  bus.queueGoal("open mail", bus.goalToken());
+  bus.queueGoal("prepare draft", bus.goalToken());
+  assert.deepEqual(bus.goalCurrent(), original);
+  const copy = bus.queuedGoals();
+  copy[0].objective = "tampered";
+  assert.equal(bus.queuedGoals()[0].objective, "open mail");
+  assert.equal(bus.nextQueuedGoal(), null);
+  bus.pauseGoal();
+  assert.equal(bus.nextQueuedGoal(), null);
+  bus.resumeGoal();
+  bus.completeGoal();
+  const second = bus.nextQueuedGoal();
+  assert.equal(second.objective, "open mail");
+  assert.equal(second.status, "paused");
+  assert.equal(bus.nextQueuedGoal(), null);
+  bus.resumeGoal();
+  bus.completeGoal();
+  assert.equal(bus.nextQueuedGoal().objective, "prepare draft");
+  bus.resumeGoal();
+  bus.completeGoal();
+  assert.equal(bus.nextQueuedGoal(), null);
+  assert.equal(bus.goal(first.id).status, "completed");
+});
+
+test("stacked task drains its own queue before returning to its paused ancestor", () => {
+  const bus = new HarnessBus();
+  const root = bus.beginGoal("article and contact");
+  bus.queueGoal("root follow-up", bus.goalToken());
+  const child = bus.stackGoal("temporary lookup", { resumeParent: true });
+  bus.queueGoal("child follow-up", bus.goalToken());
+  bus.completeGoal();
+  const next = bus.nextQueuedGoal();
+  assert.equal(next.objective, "child follow-up");
+  assert.equal(next.parent, root.id);
+  assert.equal(next.resumeParent, true);
+  assert.equal(bus.goal(child.id).status, "completed");
+  bus.resumeGoal();
+  bus.completeGoal();
+  assert.equal(bus.nextQueuedGoal(), null);
+  assert.equal(bus.popGoal().id, root.id);
+  bus.resumeGoal();
+  bus.completeGoal();
+  assert.equal(bus.nextQueuedGoal().objective, "root follow-up");
+});
+
+test("cancel and independent replacement retire only the affected schedule", () => {
+  for (const operation of ["cancel", "replace"]) {
+    const bus = new HarnessBus();
+    bus.beginGoal("guest topic", { scope: "call:guest" });
+    bus.queueGoal("guest next", bus.goalToken("call:guest"));
+    const root = bus.beginGoal("root");
+    bus.queueGoal("root next", bus.goalToken());
+    bus.stackGoal("child", { resumeParent: true });
+    bus.queueGoal("child next", bus.goalToken());
+    if (operation === "cancel") {
+      bus.cancelGoal();
+      assert.equal(bus.nextQueuedGoal(), null);
+      assert.equal(bus.popGoal().id, root.id);
+      assert.deepEqual(
+        bus.queuedGoals().map((r) => r.objective),
+        ["root next"],
+      );
+    } else {
+      bus.replaceGoal("independent");
+      assert.equal(bus.popGoal(), null);
+      assert.equal(bus.goal(root.id).status, "superseded");
+      assert.deepEqual(bus.queuedGoals(), []);
+    }
+    assert.equal(bus.queuedGoals("call:guest").length, 1);
+  }
+});
+
+test("schedule bounds and stale Goal tokens cannot overwrite existing work", () => {
+  const bus = new HarnessBus();
+  bus.beginGoal("root");
+  const stale = bus.goalToken();
+  bus.updateGoal("correct");
+  assert.equal(bus.queueGoal("stale", stale), null);
+  for (let i = 0; i < 8; i++) bus.queueGoal("next " + i, bus.goalToken());
+  assert.throws(
+    () => bus.queueGoal("overflow", bus.goalToken()),
+    /queue is full/,
+  );
+  assert.equal(bus.queuedGoals().length, 8);
+  for (let i = 0; i < 8; i++) bus.stackGoal("nested " + i);
+  const before = bus.goalCurrent();
+  assert.throws(() => bus.stackGoal("overflow"), /stack is full/);
+  assert.deepEqual(bus.goalCurrent(), before);
+});
+
+test("A to B to A steering is retained, only consecutive duplicates coalesce", () => {
+  const bus = new HarnessBus();
+  bus.beginGoal("draft");
+  for (const text of [
+    "recipient A",
+    "recipient B",
+    "recipient A",
+    "recipient A",
+  ])
+    bus.updateGoal(text);
+  assert.deepEqual(
+    bus.goalCurrent().updates.map((r) => r.text),
+    ["recipient A", "recipient B", "recipient A"],
+  );
+});
+
+test("assistant setting restores the same parked schedule without replayable workers", () => {
+  const bus = new HarnessBus();
+  const root = bus.beginGoal("original");
+  bus.queueGoal("after original", bus.goalToken());
+  bus.stackGoal("temporary", { resumeParent: true });
+  bus.queueGoal("after temporary", bus.goalToken());
+  const prior = bus.goalCurrent();
+  bus.intent("voice on");
+  const checkpoint = bus.checkpointGoal();
+  bus.replaceGoal("voice on");
+  const result = bus.finishGoalAside("voice on", {
+    checkpoint,
+    token: bus.goalToken(),
+  });
+  assert.equal(result.id, prior.id);
+  assert.equal(result.resumeParent, true);
+  assert.equal(bus.goal(root.id).status, "paused");
+  assert.deepEqual(
+    bus.queuedGoals().map((r) => r.objective),
+    ["after original", "after temporary"],
+  );
+  assert(bus.goal(root.id).revision > root.revision);
+  assert(bus.goalSignal().aborted);
+});
+
+test("a later queued request prevents an obsolete settings bookmark restoring its schedule", () => {
+  const bus = new HarnessBus();
+  bus.beginGoal("original");
+  bus.queueGoal("old next", bus.goalToken());
+  bus.intent("settings");
+  const checkpoint = bus.checkpointGoal();
+  bus.replaceGoal("settings");
+  bus.queueGoal("new next", bus.goalToken());
+  const token = bus.goalToken();
+  assert.equal(
+    bus.finishGoalAside("settings done", { checkpoint, token }),
+    null,
+  );
+  assert.deepEqual(
+    bus.queuedGoals().map((r) => r.objective),
+    ["new next"],
+  );
+});
+
+test("settings after a completed lifetime can settle a fresh replacement without resurrecting history", () => {
+  const bus = new HarnessBus();
+  const old = bus.beginGoal("old task");
+  bus.completeGoal();
+  bus.intent("settings");
+  const checkpoint = bus.checkpointGoal();
+  bus.replaceGoal("settings");
+  const result = bus.finishGoalAside("settings done", {
+    checkpoint,
+    token: bus.goalToken(),
+  });
+  assert.equal(result.status, "completed");
+  assert.notEqual(result.id, old.id);
+  assert.equal(bus.goal(old.id).status, "completed");
+});

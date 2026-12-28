@@ -1541,3 +1541,31 @@ test("camera event freshness and PCM failure structure survive private export wi
   assert.equal(detail.audioFailure, "block-sequence");
   assert.equal(detail.sampleCount, 1600);
 });
+
+test("schedule routing and handoff reasons survive both sanitizers without task content", (t) => {
+  const d = fixture(t);
+  d.record("task-route", {
+    operation: "queue",
+    routeReason: "action",
+    task: "private request",
+  });
+  d.record("goal", {
+    operation: "handoff",
+    status: "paused",
+    reason: "schedule-review",
+    goalId: 42,
+    revision: 3,
+    objective: "private objective",
+  });
+  const rows = unpack(d).records;
+  const route = rows.find((r) => r.event === "task-route");
+  const goal = rows.find((r) => r.event === "goal");
+  assert.equal(route.operation, "queue");
+  assert.equal(goal.reason, "schedule-review");
+  assert.equal(goal.goalId, 42);
+  assert.equal(goal.goalRevision, 3);
+  assert.doesNotMatch(
+    JSON.stringify(rows),
+    /private request|private objective/,
+  );
+});

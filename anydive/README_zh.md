@@ -198,6 +198,8 @@ macOS [隔空控制初版](docs/game-motion-mode_zh.md)：单手本地位置 + V
 
 [异步动作微循环与 Case 复盘契约](docs/async-step-microcycle_zh.md)：通用步骤的预期、派发、动作后新证据和 Goal 进度关联；验效与下一步规划并发，负面证据废弃旧草稿，明确已接通与尚未统一的链路。
 
+[长程任务：Steer、Queue 与临时任务续接](docs/long-horizon-steer-queue_zh.md)：同一 Goal 修正、独立待办、显式自动返回，以及新证据、用户抢占和副作用边界；含逻辑回归与真机待验范围。
+
 [系统声音上下文接入](docs/system-audio-context_zh.md)：同一 Apple ASR 的短期媒体记忆、主人按需读取、与回声准入/连续翻译的隔离，以及空转写和真机验收边界。
 
 [请求驱动的工作与问答边界](docs/request-driven-work_zh.md)：当前画面是证据而非任务边界；区分直接回答、主动查证和有界观察，统一实际工具能力与权限约束。

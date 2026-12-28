@@ -105,6 +105,18 @@ class PerceptionContext {
       .catch(() => {});
     return row;
   }
+  hasOwnerPartial(scope, speakerId) {
+    const now = this.clock();
+    return this.rows.some(
+      (row) =>
+        row.channel === "microphone" &&
+        row.phase === "partial" &&
+        row.scope === scope &&
+        row.speaker.role === "owner" &&
+        row.speaker.id === speakerId &&
+        now - row.at <= 6000,
+    );
+  }
   clear(channel) {
     this.rows = channel
       ? this.rows.filter((row) => row.channel !== channel)

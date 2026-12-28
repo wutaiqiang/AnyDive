@@ -12,12 +12,18 @@ async function review(route, text, context, { signal, request } = {}) {
     signal,
     request,
     timeoutMs: 1800,
-    [isModernModel(route.model) ? "max_completion_tokens" : "max_tokens"]: 220,
+    [isModernModel(route.model) ? "max_completion_tokens" : "max_tokens"]:
+      context?.goal &&
+      ["active", "paused"].includes(context.status) &&
+      text.length > 120
+        ? 800
+        : 220,
     messages: [
       {
         role: "system",
         content: [
-          'Classify the FULL latest turn. Return JSON: "mode":"action"|"answer"|"clarify", "question":"". For action add "operation":"new"|"modify"|"continue". Modify corrects an ACTIVE/PAUSED goal; continue explicitly resumes it; otherwise new. Never revive completed/cancelled work from history.',
+          'Classify the FULL latest turn. Return JSON: "mode":"action"|"answer"|"clarify", "question":"". For action add "operation":"new"|"modify"|"continue"|"stack"|"queue". Modify (steer) corrects the running workflow, recipient, method or constraints of an ACTIVE/PAUSED goal, preserving unaffected progress; continue explicitly resumes it. Never revive completed/cancelled work from history.',
+          'Use stack ONLY when the owner explicitly asks to park the live task and do a separate task first; use queue ONLY when they explicitly ask to do a separate task AFTER the live task finishes. Both require a live goal. For stack/queue add "task": an exact contiguous quotation from latestRequest containing ONLY the separate task (max 500 characters), not the instruction to resume/queue and never text borrowed from history. For stack also add "resumeParent":true ONLY when this turn explicitly requests returning/continuing the old task after the temporary task succeeds; otherwise false. A correction is modify, not stack; unrelated work without an explicit scheduling request is new. Do not include these extra fields for any other operation. Scheduling grants no additional tool, sending or deletion permission.',
           'Action means the owner asks YOU to operate, including polite/indirect corrections. Negation is not permission. "下滑啊你不是要下滑吗" is action; "怎么下滑页面" is a tutorial. Preserve a live objective when its recipient or search app is corrected. Answer covers explanations, feedback, praise and questions about prior results, not replaying those actions.',
           "Judge the requested outcome, not the question mark or current-page contents. A delegated lookup/verification that requires obtaining new external evidence is action even when phrased as a factual question: for example asking for the most-cited paper of a contextually identified scholar when the visible page lacks that evidence. Navigate/search as necessary within the request; do not answer from an unrelated current page or downgrade it to a tutorial. If existing evidence suffices, or the user only asks for general knowledge, explanation or instructions, use answer. Do not turn an unresolved pronoun, a historical complaint, or hypothetical/capability question into permission to browse. Necessary investigation does not authorize sending, purchasing, deleting, logging in, enabling sources or unrelated tasks.",
           'For an action whose ENTIRE requested effect is creating, editing, stopping or clearing the local screen drawing overlay, add "capability":"screen-ink". This is a scheduling hint, not permission or a drawing proposal. It includes natural phrasing, self-corrections and new original subjects, not only templates. Omit it for mixed app tasks, typing into an app, inspecting/locating/circling EXISTING screen/camera objects, praise, caption discussion or uncertain destination. Never use this capability to skip an unresolved desktop action. The separate drawing planner and semantic admission still decide exact content/placement.',
@@ -63,6 +69,8 @@ async function review(route, text, context, { signal, request } = {}) {
           "replyMode",
           "completion",
           "capability",
+          "task",
+          "resumeParent",
         ].includes(k),
     ) ||
     !["action", "answer", "clarify"].includes(result.mode) ||
@@ -88,7 +96,25 @@ async function review(route, text, context, { signal, request } = {}) {
         !["action", "answer"].includes(result.intent))) ||
     (result.operation != null &&
       (!actionIntent ||
-        !["new", "modify", "continue"].includes(result.operation)))
+        !["new", "modify", "continue", "stack", "queue"].includes(
+          result.operation,
+        ))) ||
+    (["stack", "queue"].includes(result.operation)
+      ? result.mode !== "action" ||
+        !["active", "paused"].includes(context?.status) ||
+        !context?.goal ||
+        result.capability != null ||
+        result.completion != null ||
+        result.missing != null ||
+        typeof result.task !== "string" ||
+        !result.task.trim() ||
+        result.task.length > 500 ||
+        !text.slice(0, 4000).includes(result.task) ||
+        /[\u0000-\u001f]/u.test(result.task) ||
+        (result.operation === "stack"
+          ? typeof result.resumeParent !== "boolean"
+          : result.resumeParent != null)
+      : result.task != null || result.resumeParent != null)
   )
     throw Error("Invalid turn review.");
   // Missing target evidence must neither veto a known action intent nor grant
@@ -111,6 +137,8 @@ async function review(route, text, context, { signal, request } = {}) {
     ...(result.completion && { completion: result.completion }),
     ...(result.replyMode && { replyMode: result.replyMode }),
     ...(result.operation && { operation: result.operation }),
+    ...(["stack", "queue"].includes(result.operation) && { task: result.task }),
+    ...(result.operation === "stack" && { resumeParent: result.resumeParent }),
     ...(result.missing === "reference" && { missing: "reference" }),
   };
 }

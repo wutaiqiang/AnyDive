@@ -99,3 +99,22 @@ test("Choice and correction overflow is flagged and never turns a partial answer
   assert.match(goal, /^原始请求.*改口200$/s);
   assert.doesNotMatch(JSON.stringify(state), /长/);
 });
+
+test("steering preserves receipts, bounds context and detaches the model projection", () => {
+  const { recordSteer } = require("../app/pilot/task-memory");
+  const memory = newTaskMemory();
+  recordInputs(memory, parse('type "prepared draft"', "darwin"), {
+    frame: 1,
+    completed: 1,
+  });
+  const original = structuredClone(memory.edits);
+  for (let i = 0; i < 10; i++)
+    recordSteer(memory, "recipient " + i, { revision: i }, i + 2);
+  const state = taskContext(memory, []);
+  assert.deepEqual(memory.edits, original);
+  assert.equal(state.steering.length, 6);
+  assert.equal(state.steering.at(-1).revision, 9);
+  assert.match(state.steeringPolicy, /override conflicting earlier choices/);
+  state.steering[0].text = "changed";
+  assert.notEqual(memory.steering[0].text, "changed");
+});

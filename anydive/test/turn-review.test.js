@@ -322,3 +322,94 @@ test("standalone playback uses a desired state contract, never a success certifi
       /Invalid turn review/,
     );
 });
+
+test("semantic scheduling quotes only the admitted task and explicitly distinguishes return from queue", async () => {
+  for (const operation of ["stack", "queue"]) {
+    const result = {
+      mode: "action",
+      operation,
+      question: "",
+      task: "打开邮件",
+      ...(operation === "stack" && { resumeParent: true }),
+    };
+    let body;
+    const value = await review(
+      route,
+      "先完成这个，再打开邮件，之后回来继续",
+      {
+        goal: "当前任务",
+        status: "active",
+      },
+      {
+        request: async (_, opts) => {
+          body = JSON.parse(opts.body);
+          return response(JSON.stringify(result));
+        },
+      },
+    );
+    assert.equal(value.operation, operation);
+    assert.equal(value.task, "打开邮件");
+    assert.equal(value.resumeParent, operation === "stack" ? true : undefined);
+    assert.equal(body.max_tokens, 220);
+    assert.match(body.messages[0].content, /preserving unaffected progress/);
+    assert.match(body.messages[0].content, /exact contiguous quotation/);
+  }
+});
+
+test("schedule validation rejects history tasks, missing authority context and extra capabilities", async () => {
+  const valid = {
+    mode: "action",
+    operation: "stack",
+    task: "打开邮件",
+    resumeParent: true,
+    question: "",
+  };
+  const context = { goal: "准备草稿", status: "paused" };
+  for (const [patch, ctx] of [
+    [{ task: "发送邮件" }, context],
+    [{ task: "" }, context],
+    [{ task: "x".repeat(501) }, context],
+    [{ resumeParent: "true" }, context],
+    [{ resumeParent: undefined }, context],
+    [{ capability: "screen-ink" }, context],
+    [{ missing: "reference" }, context],
+    [
+      { completion: { kind: "scroll", direction: "down", amount: "one" } },
+      context,
+    ],
+    [{ operation: "queue" }, context],
+    [{ operation: "modify" }, context],
+    [{ mode: "answer" }, context],
+    [{ mode: "clarify", missing: "reference", intent: "action" }, context],
+    [{}, { goal: "old task", status: "completed" }],
+    [{}, { status: "active" }],
+  ])
+    await assert.rejects(
+      review(route, "先打开邮件，然后回来", ctx, {
+        request: async () => response(JSON.stringify({ ...valid, ...patch })),
+      }),
+      /Invalid turn review/,
+    );
+});
+
+test("long live-task quotations have bounded extra output room, without raising the ordinary route budget", async () => {
+  const task = "请记录" + "说明".repeat(100);
+  await review(
+    route,
+    task + "，等当前任务完成之后再做",
+    { goal: "当前任务", status: "paused" },
+    {
+      request: async (_, opts) => {
+        assert.equal(JSON.parse(opts.body).max_tokens, 800);
+        return response(
+          JSON.stringify({
+            mode: "action",
+            operation: "queue",
+            question: "",
+            task,
+          }),
+        );
+      },
+    },
+  );
+});
