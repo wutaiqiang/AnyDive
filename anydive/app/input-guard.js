@@ -151,11 +151,32 @@ async function settleWindowsMove(error, driver, signal, check) {
 
 // Discard the obsolete part of a visual plan, keeping the task and its history.
 class Reobserve extends Error {
-  constructor(reason = "Display changed") {
+  constructor(reason = "Display changed", code = "input-context-changed") {
     super(
       reason +
         ". Remaining steps skipped. Check the new screenshot and continue without repeating completed input.",
     );
+    this.code = code;
+  }
+  get pauseMessage() {
+    // Native guard failures have different recovery paths. Only a local
+    // pixel/target mismatch is evidence that the visual target is unstable.
+    const messages = {
+      "focus-unavailable":
+        "Could not focus the target app. Bring it to the front and resume.",
+      "foreground-changed":
+        "The active window changed repeatedly. Select the target app and resume.",
+      "display-changed":
+        "The selected display changed. Select the display and resume.",
+      "pointer-unverified":
+        "Could not verify the pointer position. Check the active window and resume.",
+      "control-unavailable":
+        "Desktop input permission changed. Enable control and resume.",
+      "target-changed": "The target keeps changing. Resume when it is stable.",
+    };
+    return Object.hasOwn(messages, this.code)
+      ? messages[this.code]
+      : "Could not verify the current input context. Check the active app and resume.";
   }
 }
 
@@ -249,7 +270,10 @@ function actionGuard({
             throw new Takeover("Paused · The pointer moved off target");
           // Poll for a delayed move without ignoring physical input.
           if (performance.now() >= deadline)
-            throw new Reobserve("Pointer did not reach the target");
+            throw new Reobserve(
+              "Pointer did not reach the target",
+              "pointer-unverified",
+            );
           await delay(10, null, { signal });
           continue;
         }

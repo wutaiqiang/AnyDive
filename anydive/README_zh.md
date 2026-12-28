@@ -194,6 +194,8 @@ macOS [隔空控制初版](docs/game-motion-mode_zh.md)：单手本地位置 + V
 
 [重复点击提示与 FlashCUA 复盘](docs/repeat-click-flashcua-review_zh.md)：区分定位失败、派发未验效和重复动作；修正已确认换页后的旧循环记录，并将动作后新帧屏障贯穿共享采集 / 缓存 / 迟到取消，说明与现有多路及官方 API 的结合边界。
 
+[对话上下文、运行环境与长任务恢复](docs/context-long-task-review_zh.md)：异步回执不挤掉用户纠正，下一轮按共享记忆版本刷新；显式提供 macOS/桌面/相机环境，统一流式与整批动作的有界恢复，避免把焦点失败误报成画面不稳定。
+
 [键盘闭环、标记精度与打断后朗读复盘](docs/keyboard-marker-speech-review_zh.md)：选中与删除的进度区分、安全 Tab 回退、滚轮/键盘共同验效、同音标题和细框、原创路径修复及有意义结果的朗读。
 
 [本地操作记忆、Goal 与悬浮输入复盘](docs/local-effect-orb-review_zh.md)：绘画完成回执接入共享记忆、短句纠正的上下文、focus 契约、1.5 倍悬浮球与球下文本输入，以及 Mos 滚动兼容性待验项。

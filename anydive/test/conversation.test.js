@@ -999,3 +999,134 @@ test("noisy shared history cannot evict primary speaker context or exceed the to
   assert.equal(ctx.workingContext.lastSeen, undefined);
   c.clear();
 });
+
+test("renderer receipt traffic cannot evict the user's recent correction or become the dialogue anchor", (t) => {
+  const c = new Conversation({ now: () => now });
+  t.after(() => c.clear());
+  const owner = { id: "owner", role: "owner" },
+    goal = { scope: "desktop", goalId: 1, revision: 1 },
+    attribution = { speakerIdentity: owner, goal };
+  add(c, "先画一只鸟，再在右边写字", "想写什么？", attribution);
+  add(c, "新年快乐", "写在鸟的右边", attribution);
+  add(c, "不，写 2027 年新年快乐，深红色", "按最新文字排版", {
+    ...attribution,
+    screen: { app: "Safari", display: "A", time: now },
+  });
+  const anchor = c.turns.at(-1).id;
+  // More renderer completions than both the recent-turn window and the
+  // retained transcript cap. This is asynchronous evidence, not 35 new turns.
+  for (let i = 0; i < 35; i++)
+    c.recordEffect("绘画片段", `Renderer receipt ${i}`, {
+      ...attribution,
+      generation: c.generation,
+    });
+  const ctx = c.context("在它下面再加一行", "A", {
+    scope: "desktop",
+    speaker: owner,
+  });
+  assert(
+    ctx.previousTurns.some((row) => row.request.includes("2027 年新年快乐")),
+  );
+  assert(ctx.previousTurns.some((row) => row.request.includes("先画一只鸟")));
+  assert(ctx.previousTurns.some((row) => row.effectReceipt === true));
+  assert.equal(ctx.workingContext.priorTurn, anchor);
+  assert.equal(ctx.workingContext.lastSeen.app, "Safari");
+  assert(c.turns.length <= 30);
+  assert(size(ctx) <= 16000);
+});
+
+test("recent dialogue keeps its budget when verbose attributed renderer receipts arrive", (t) => {
+  const c = new Conversation();
+  t.after(() => c.clear());
+  for (const request of [
+    "查询示例文章",
+    "第二篇",
+    "不要发出，先写草稿",
+    "接着处理",
+  ])
+    add(c, request, "短答");
+  const ids = c.turns.map((row) => row.id);
+  for (let i = 0; i < 6; i++)
+    c.recordEffect("屏幕上画画" + "噪".repeat(1800), "回执".repeat(900), {
+      generation: c.generation,
+    });
+  const ctx = c.context("然后呢");
+  assert(ids.every((id) => ctx.previousTurns.some((row) => row.id === id)));
+  assert(size(ctx) <= 16000);
+});
+
+test("preferential effect retirement keeps older excerpts in source order", async (t) => {
+  const c = new Conversation();
+  t.after(() => c.clear());
+  for (let i = 0; i < 20; i++) add(c, `对话 ${i}`, "已记录");
+  for (let i = 0; i < 9; i++)
+    c.recordEffect(`图案 ${i}`, "绘制回执", { generation: c.generation });
+  for (let i = 20; i < 30; i++) add(c, `对话 ${i}`, "已记录");
+  const ids = c.pending.map((row) => row.id);
+  assert(ids.length > 1);
+  assert.deepEqual(
+    ids,
+    [...ids].sort((a, b) => a - b),
+  );
+  let packet;
+  await c.summarize(
+    {
+      summarize: async (_, __, data) => {
+        packet = JSON.parse(data);
+        return {
+          text: JSON.stringify([{ id: ids.at(-1), text: "历史绘制记录" }]),
+        };
+      },
+    },
+    "fixture",
+  );
+  assert.deepEqual(
+    packet.turns.map((row) => row.id),
+    ids,
+  );
+  assert.equal(c.pending.length, 0);
+});
+
+test("background references retain the dialogue anchor across effect traffic and encrypted restore", async (t) => {
+  const args = disk(t);
+  const c = new Conversation(args);
+  t.after(() => c.clear());
+  add(c, "在鸟的右边写 2027 年新年快乐", "等绘制确认");
+  const anchor = c.turns[0].id;
+  for (let i = 0; i < 8; i++)
+    c.recordEffect("绘画片段", "bird renderer receipt", {
+      generation: c.generation,
+    });
+  const refs = [
+    { id: anchor, field: "request", kind: "object", quote: "2027 年新年快乐" },
+  ];
+  let packet;
+  await c.maintain(
+    {
+      summarize: async (_, __, data) => {
+        packet = JSON.parse(data);
+        return {
+          text: JSON.stringify([
+            ...refs,
+            {
+              id: c.turns.at(-1).id,
+              field: "request",
+              kind: "constraint",
+              quote: "绘画片段",
+            },
+          ]),
+        };
+      },
+    },
+    "fixture",
+  );
+  assert(packet.turns.some((row) => row.id === anchor));
+  assert.equal(packet.turns.filter((row) => row.effectReceipt).length, 2);
+  assert.equal(c.context().workingContext.priorTurn, anchor);
+  assert.deepEqual(c.context().workingContext.references, refs);
+  await c.writing;
+  const restored = new Conversation(args);
+  t.after(() => restored.clear());
+  await restored.ready;
+  assert.deepEqual(restored.context().workingContext.references, refs);
+});

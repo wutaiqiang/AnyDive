@@ -779,7 +779,10 @@ class Pilot {
       if (work && work.authority !== "control")
         throw Error("This worker has no desktop input authority.");
       if (this.env.controlAllowed?.() === false)
-        throw new Reobserve("Desktop input permission changed.");
+        throw new Reobserve(
+          "Desktop input permission changed.",
+          "control-unavailable",
+        );
     };
     return {
       ...ctx,
@@ -857,7 +860,8 @@ class Pilot {
         )
           throw new Reobserve();
         checkWindow?.();
-        if (revision !== this.env.displayRevision?.()) throw new Reobserve();
+        if (revision !== this.env.displayRevision?.())
+          throw new Reobserve("Display changed", "display-changed");
       },
       hesitating: () => performance.now() < this.holdUntil,
     };
@@ -1178,6 +1182,29 @@ class Pilot {
     this.active = null;
     this.seen.clear();
   }
+  runtimeFor(question, speaker = this.speaker(), attachedSources = []) {
+    const call = this.env.call?.() === true;
+    return require("./runtime-context").runtimeContext({
+      platform: this.env.platform ?? process.platform,
+      call,
+      assist: call && this.desktopAssist(speaker) === true,
+      // visualEnabled includes camera-only calls; it is not proof that the
+      // resident desktop channel is on. A read-only screen may still be
+      // explicitly attached, independently of this channel configuration.
+      screen:
+        this.env.visualEnabled?.() !== false &&
+        (!call || this.env.callAssist?.() === true),
+      camera: call && this.env.camera?.() === true,
+      owner: speaker.role === "owner",
+      question,
+      controlAllowed: this.env.controlAllowed?.() !== false,
+      ink: typeof this.env.screenInk === "function",
+      locate:
+        typeof this.env.locateHint === "function" &&
+        this.env.visualEnabled?.() !== false,
+      attachedSources,
+    });
+  }
   baseFor(question, assisted = false, { task, visualHints, speaker } = {}) {
     const c = this.c;
     const settings = this.settings;
@@ -1434,6 +1461,13 @@ class Pilot {
       // receipts, observations and frames. Never freeze those live fields or
       // substitute cached evidence to obtain a longer matching prefix.
       const context = JSON.stringify({
+        runtime: this.runtimeFor(
+          question,
+          actor,
+          evidence.visualEvidence
+            .filter((row) => row.attached)
+            .map((row) => row.source),
+        ),
         outputContract: require("../reply-delivery").outputContract(
           this.env.outputChannels?.(),
           extra.intentReview?.replyMode,
@@ -2354,7 +2388,7 @@ class Pilot {
     }
     const observations = [];
     let lastScreen;
-    let remembered, rememberedDisplay;
+    let remembered, rememberedDisplay, rememberedRevision;
     const wasPending = !!this.pending;
     // Windows uses one visual session. Wording never changes desktop access.
     const activeQuestion =
@@ -2456,6 +2490,7 @@ class Pilot {
         const reviewed = await env.reviewTurn(
           text,
           require("./turn-context").turnContext({
+            runtime: this.runtimeFor(false, speaker),
             goal: this.goal,
             status: goalStatus,
             previousTurn: previous?.text,
@@ -2913,6 +2948,15 @@ class Pilot {
       return Error(tr("Task token budget reached."));
     };
     let staleClicks = 0;
+    const reobserveLimit = (error, receipt) => {
+      if (!(error instanceof Reobserve) || error.code?.startsWith("scroll-"))
+        return false;
+      // The same recovery budget covers streamed prefixes and final batches.
+      // Scroll-context/completion guards keep their existing separate policy.
+      receipt.reobserveCode = error.code;
+      receipt.reobserveAttempt = ++staleClicks;
+      return staleClicks > 2;
+    };
     let groundingMisses = 0;
     let unverifiedTarget = this.log.at(-1)?.blocked === "grounding";
     let focusPreparation = false;
@@ -4013,9 +4057,15 @@ class Pilot {
           i === 0 ? onset : null,
           voice,
         );
-        // The prior turns are immutable during a request. Avoid matching
-        // all 30 exchanges again on each visual frame.
-        if (dialogue && (!remembered || rememberedDisplay !== displayKey)) {
+        // Each HTTP request keeps an immutable snapshot. Between planning
+        // rounds a renderer receipt / memory worker can update the SAME store;
+        // refresh then, rather than freezing stale memory for the whole task.
+        if (
+          dialogue &&
+          (!remembered ||
+            rememberedDisplay !== displayKey ||
+            rememberedRevision !== dialogue.contextRevision)
+        ) {
           remembered = dialogue.context(
             resume ? this.goal : text,
             displayKey,
@@ -4024,6 +4074,7 @@ class Pilot {
               : { scope: this.activeScope, speaker, includeOthers: true },
           );
           rememberedDisplay = displayKey;
+          rememberedRevision = dialogue.contextRevision;
         }
         const context = this.checkpointFor(
           question ? prompt : text,
@@ -5038,6 +5089,12 @@ class Pilot {
             credit(stream.receipt);
             stream.receipt.error =
               stream.error.recovery || stream.error.message;
+            if (reobserveLimit(stream.error, stream.receipt)) {
+              trace("interrupted", stream.error);
+              throw Error(tr(stream.error.pauseMessage), {
+                cause: stream.error,
+              });
+            }
             trace("replan", stream.error);
             this.wire.previous = null;
             output = undefined;
@@ -5754,7 +5811,10 @@ class Pilot {
                 env.foreground() !== foreground ||
                 env.windowState?.(foreground) !== windowState
               )
-                throw new Reobserve("Foreground window changed");
+                throw new Reobserve(
+                  "Foreground window changed",
+                  "foreground-changed",
+                );
             };
             if (visualHints && frame.analysis) {
               controls.recheckCenter = async ({ x, y }) => {
@@ -5770,7 +5830,10 @@ class Pilot {
                     y,
                   )
                 )
-                  throw new Reobserve("Visual target changed");
+                  throw new Reobserve(
+                    "Visual target changed",
+                    "target-changed",
+                  );
               };
             }
           }
@@ -5931,15 +5994,9 @@ class Pilot {
           ) {
             // Preserve partial receipts. Never run the remainder on the new screen.
             receipt.error = error.recovery || error.message;
-            if (
-              error instanceof Reobserve &&
-              !error.code?.startsWith("scroll-") &&
-              ++staleClicks > 2
-            ) {
+            if (reobserveLimit(error, receipt)) {
               trace("interrupted", error);
-              throw Error(
-                tr("The target keeps changing. Resume when it is stable."),
-              );
+              throw Error(tr(error.pauseMessage), { cause: error });
             }
             trace("replan", error);
             cap.fence();

@@ -11,9 +11,31 @@ const {
   PointerAlignmentError,
   windowsTyping,
   heldKeypadDigits,
+  Reobserve,
 } = require("../app/input-guard");
 
 const point = (x, y = 0) => ({ x, y });
+
+test("reobserve recovery names the failed guard rather than assuming every failure is unstable pixels", () => {
+  const causes = {
+    "focus-unavailable": /focus the target app/,
+    "foreground-changed": /active window changed/,
+    "display-changed": /selected display changed/,
+    "pointer-unverified": /pointer position/,
+    "control-unavailable": /permission changed/,
+    "target-changed": /target keeps changing/,
+    "input-context-changed": /input context/,
+    constructor: /input context/,
+  };
+  for (const [code, expected] of Object.entries(causes)) {
+    const error = new Reobserve("Native guard detail", code);
+    assert.equal(error.code, code);
+    assert.match(error.pauseMessage, expected);
+    assert.match(error.message, /without repeating completed input/);
+    if (code !== "target-changed")
+      assert.doesNotMatch(error.pauseMessage, /stable/);
+  }
+});
 
 test("a fresh press of a carried keypad digit between keyboard checks interrupts", () => {
   const state = (key) => (key === 0x60 ? -32768 : 0);

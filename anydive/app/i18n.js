@@ -672,6 +672,18 @@ const simplifiedChinese = {
     "当前 Windows 桌面无法接收输入，请返回桌面后重试。",
   "The target keeps changing. Resume when it is stable.":
     "目标位置持续变化，请在画面稳定后继续。",
+  "Could not focus the target app. Bring it to the front and resume.":
+    "未能聚焦目标软件，请切到目标窗口后继续。",
+  "The active window changed repeatedly. Select the target app and resume.":
+    "前台窗口连续切换，请选中目标软件后继续。",
+  "The selected display changed. Select the display and resume.":
+    "操作屏幕发生变化，请确认目标屏幕后继续。",
+  "Could not verify the pointer position. Check the active window and resume.":
+    "未能确认鼠标位置，请核对当前窗口后继续。",
+  "Desktop input permission changed. Enable control and resume.":
+    "电脑控制权限已变化，请启用控制后继续。",
+  "Could not verify the current input context. Check the active app and resume.":
+    "未能确认当前操作环境，请核对目标软件后继续。",
   "Selected window changed. Select it again.":
     "请恢复原窗口并重试。若已关闭，请结束任务后重新选择。",
   "Windows returned an empty image of the selected window. Keep it visible and resume.":

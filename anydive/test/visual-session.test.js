@@ -166,6 +166,89 @@ test("a plan that keeps sending input without visible change pauses", async () =
   assert.equal(t.actions.length, 4);
   assert.match(t.messages[0], /No visible progress/);
 });
+
+test("streamed and final input share a bounded focus recovery instead of reporting unstable pixels", async (t) => {
+  for (const streamed of [false, true]) {
+    const commands = Array.from({ length: 4 }, (_, i) =>
+      streamed
+        ? async (stream) => {
+            stream.feed(`c${i + 1}`, "scroll 200\n");
+            await stream.queue;
+            return batch(i + 1, "scroll 200");
+          }
+        : "press tab",
+    );
+    const f = setup(...commands, 'done "must not succeed"');
+    t.after(() => f.pilot.close());
+    f.pilot.env.platform = "darwin";
+    const controls = f.pilot.env.controls;
+    f.pilot.env.controls = () => ({
+      ...controls(),
+      ensureFocus: async () => false,
+    });
+    await f.pilot.ask("检查当前窗口并操作目标");
+    assert.equal(f.requests.length, 3, `streamed=${streamed}`);
+    assert.equal(f.errors.length, 1);
+    assert.match(f.errors[0], /focus the target app/i);
+    assert.doesNotMatch(f.errors[0], /stable|target keeps changing/i);
+    assert.deepEqual(f.actions, []);
+    assert(!f.driverEvents.some(([kind]) => kind === "scroll"));
+    assert(f.pilot.pending);
+    assert(
+      f.requests
+        .slice(1)
+        .every((row) =>
+          JSON.stringify(row.info.history).includes("Could not focus"),
+        ),
+    );
+  }
+});
+
+test("a long task recovers from separate transient focus failures without accumulating false instability", async (t) => {
+  const f = setup(
+    ...["tab", "meta+l", "meta+f"].flatMap((key) =>
+      Array(3).fill(`press ${key}`),
+    ),
+    'done "已检查"',
+  );
+  t.after(() => f.pilot.close());
+  f.pilot.env.platform = "darwin";
+  let focus = 0;
+  const controls = f.pilot.env.controls;
+  f.pilot.env.controls = () => ({
+    ...controls(),
+    ensureFocus: async () => ++focus % 3 === 0,
+  });
+  await f.pilot.ask("检查各步进展后继续处理窗口");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.messages, ["已检查"]);
+  assert.equal(f.requests.length, 10);
+  assert.deepEqual(f.actions, ["tab", "meta+l", "meta+f"]);
+});
+
+test("alternating streamed and final failures cannot reset the same input recovery budget", async (t) => {
+  const scroll = (id) => async (stream) => {
+    stream.feed(`c${id}`, "scroll 200\n");
+    await stream.queue;
+    return batch(id, "scroll 200");
+  };
+  const f = setup(scroll(1), "press tab", scroll(3), 'done "must not succeed"');
+  t.after(() => f.pilot.close());
+  const controls = f.pilot.env.controls;
+  f.pilot.env.controls = () => ({
+    ...controls(),
+    ensureFocus: async () => false,
+  });
+  await f.pilot.ask("检查当前窗口并操作目标");
+  assert.equal(f.requests.length, 3);
+  assert.match(f.errors[0], /focus the target app/);
+  assert.deepEqual(f.actions, []);
+  assert(!f.driverEvents.some(([kind]) => kind === "scroll"));
+  assert.deepEqual(
+    f.pilot.log.map((row) => row.reobserveAttempt),
+    [1, 2, 3],
+  );
+});
 test("streamed move plus implicit click uses actual landing and preserves prefix", async () => {
   const t = setup(
     "click 128,967",
@@ -738,4 +821,71 @@ test("continuous listening yields queued and running memory to speech without wa
   assert.equal(pilot.dialogue.info().references, 0);
   assert(!states.some(([, status]) => status === "success"));
   pilot.close();
+});
+
+test("a long task sees asynchronous effect memory without mutating prior packets or losing the user's correction", async (t) => {
+  const { Conversation } = require("../app/pilot/conversation");
+  const dialogue = new Conversation();
+  dialogue.finish(
+    dialogue.start(),
+    "在图案右边写一行",
+    "先确认空位",
+    "answered",
+  );
+  dialogue.finish(
+    dialogue.start(),
+    "不，文字改成 2027 年新年快乐",
+    "已更正",
+    "answered",
+  );
+  const f = setup(
+    dialogue,
+    "press meta+l",
+    ...Array(14).fill("inspect"),
+    "press escape",
+    'done "已检查"',
+  );
+  t.after(() => {
+    f.pilot.close();
+    dialogue.clear();
+  });
+  const controls = f.pilot.env.controls;
+  f.pilot.env.controls = () => {
+    const ctx = controls();
+    const press = ctx.driver.press;
+    ctx.driver.press = (key) => {
+      press(key);
+      if (key === "meta+l")
+        for (let i = 0; i < 35; i++)
+          dialogue.recordEffect(
+            "新增绘画",
+            `Renderer confirmed a bird on the left, receipt ${i}`,
+            { generation: dialogue.generation },
+          );
+    };
+    return ctx;
+  };
+  await f.pilot.ask("处理界面任务");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.requests.length, 17);
+  assert.deepEqual(f.actions, ["meta+l", "escape"]);
+  assert(
+    !JSON.stringify(f.requests[0].info.conversation).includes(
+      "Renderer confirmed",
+    ),
+  );
+  assert(
+    JSON.stringify(f.requests[1].info.conversation).includes(
+      "Renderer confirmed",
+    ),
+  );
+  for (const row of f.requests.slice(1)) {
+    const context = JSON.stringify(row.info.conversation);
+    assert(context.includes("Renderer confirmed"));
+    assert(context.includes("2027 年新年快乐"));
+  }
+  assert(
+    !JSON.stringify(f.requests.at(-1).info.history).includes("meta+l"),
+    "first action has left the bounded raw log",
+  );
 });

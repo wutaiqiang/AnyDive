@@ -8,9 +8,15 @@ const instructions =
 
 function sources(turns, previous) {
   turns = turns.slice(turns.findLastIndex((t) => t.status === "cancelled") + 1);
-  const recent = turns.slice(-5);
+  // As in foreground retrieval, renderer evidence cannot consume the slots
+  // reserved for dialogue and the user's latest correction.
+  const recent = turns.filter((t) => !t.effectReceipt).slice(-5);
   const selected = new Set([
     ...recent.map((t) => t.id),
+    ...turns
+      .filter((t) => t.effectReceipt)
+      .slice(-2)
+      .map((t) => t.id),
     ...previous.map((r) => r.id),
   ]);
   return turns
@@ -20,6 +26,7 @@ function sources(turns, previous) {
     .map((t) => ({
       id: t.id,
       status: t.status,
+      ...(t.effectReceipt && { effectReceipt: true }),
       ...(t.speaker && { speaker: t.speaker }),
       ...(speakerReference(t.speakerIdentity) && {
         speakerIdentity: speakerReference(t.speakerIdentity),
@@ -53,7 +60,7 @@ function validate(items, rows) {
         "constraint",
         "finding",
       ].includes(kind) ||
-      (kind === "constraint" && field !== "request") ||
+      (kind === "constraint" && (field !== "request" || row.effectReceipt)) ||
       typeof quote !== "string" ||
       !quote.trim() ||
       quote.length > 80 ||

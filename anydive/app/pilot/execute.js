@@ -238,6 +238,7 @@ async function executeOwned(steps, ctx, signal, receipt) {
           if ((await ctx.ensureFocus?.(signal)) === false)
             throw new Reobserve(
               "Could not focus the target app. No keyboard input was sent.",
+              "focus-unavailable",
             );
           signal.throwIfAborted();
         }
@@ -441,6 +442,7 @@ async function executeOwned(steps, ctx, signal, receipt) {
             if ((await ctx.ensureFocus?.(signal)) === false)
               throw new Reobserve(
                 "Could not focus the target app. No scroll was sent.",
+                "focus-unavailable",
               );
             await check(true);
             if (ctx.beforeScroll) {

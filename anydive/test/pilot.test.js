@@ -1529,13 +1529,27 @@ test("Windows superseded streams retain progress and never poison a fresh task's
   assert.deepEqual(f.errors, []);
 });
 test("Windows compact progress survives long runs without retaining old typed text", async () => {
-  const f = chatFixture(
+  const commands = [
     'type "sensitive"',
     ...Array(13).fill("inspect"),
     'done "ok"',
+  ];
+  // This test checks progress retention, not the conservative byte-based
+  // fallback near the task budget. Report fixture usage like a real gateway.
+  const f = chatFixture(
+    ...commands.map((command) =>
+      chatCall(command, {
+        prompt_tokens: 2000,
+        completion_tokens: 20,
+        total_tokens: 2020,
+      }),
+    ),
   );
   f.pilot.env.platform = "win32";
   await f.pilot.ask("check");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.messages, ["ok"]);
+  assert.equal(f.requests.length, 15);
   const state = chatContext(f.requests.at(-1));
   assert.deepEqual(state.earlierActions, [{ frame: 1, actions: ["type"] }]);
   assert(!JSON.stringify(state).includes("sensitive"));

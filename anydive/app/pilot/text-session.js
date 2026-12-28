@@ -90,6 +90,7 @@ async function askText(pilot, text, decision) {
     base.instructions +=
       "\nScreen sharing is off. No images are supplied. Answer concisely in text. Ask the user to enable live screen for desktop actions or visual questions; never claim to see the screen or to have executed input. An explicit screen_ink request can still draw/clear the overlay without reading the screen.";
     const context = {
+      runtime: pilot.runtimeFor(true, speaker),
       request: text,
       outputContract: require("../reply-delivery").outputContract(
         env.outputChannels?.(),

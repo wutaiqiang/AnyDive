@@ -15,6 +15,7 @@ function freeze(value) {
   return value;
 }
 function turnContext({
+  runtime,
   goal,
   status,
   previousTurn,
@@ -91,6 +92,7 @@ function turnContext({
   );
   const task = groundingContext({ memory, log, clarification });
   const context = {
+    ...(runtime && { runtime: structuredClone(runtime) }),
     referenceOnly: true,
     scope,
     speaker: speakerReference(speaker, key),
