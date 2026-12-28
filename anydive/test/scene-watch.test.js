@@ -90,6 +90,50 @@ function fixture(t, options = {}) {
     advance: (ms) => (now += ms),
   };
 }
+
+test("resident scene and game observers share the one-second cadence, not the old 350 ms game poll", async (t) => {
+  for (const mode of ["scene", "rps"]) {
+    let now = 1000,
+      requests = 0;
+    const watch = new SceneWatch({
+      clock: () => now,
+      intervalMs: 1000,
+      detect: async () => {
+        requests++;
+        return { phase: "waiting", key: "", message: "", resetConfirmed: true };
+      },
+    });
+    t.after(() => watch.stop());
+    watch.start("Observe current conversation", {}, { mode, resident: true });
+    assert.equal(watch.interval(), 1000);
+    const offer = (sequence) =>
+      watch.offer(
+        {
+          sequence,
+          at: now,
+          url: "current",
+          previous: { sequence: sequence - 1, at: now - 150, url: "previous" },
+        },
+        {},
+      );
+    await offer(2);
+    now = 1500;
+    await offer(4);
+    assert.equal(requests, 1);
+    assert.equal(watch.queued.frame.sequence, 4);
+    now = 1800;
+    await offer(6);
+    assert.equal(requests, 1);
+    assert.equal(
+      watch.queued.frame.sequence,
+      6,
+      "newest frame replaces waiting frame",
+    );
+    now = 2000;
+    await offer(8);
+    assert.equal(requests, 2);
+  }
+});
 test("a slow visual request is diagnosed and the next fresh frame can recover without speech", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const pending = deferred(),
@@ -874,4 +918,123 @@ test("marker delivery failure releases duplicate suppression, without blocking a
   assert.equal(f.watch.receipt, "");
   await f.watch.offer(f.frame(), {});
   assert.equal(offered, 2);
+});
+
+test("generic resident detector uses both frames and current dialogue, not a negated RPS name", async (t) => {
+  const { observe } = require("../app/scene-watch");
+  const requests = [];
+  let samples = [1, 2].map(() => ({
+    phase: "event",
+    key: "finger-count:4",
+    message: "一共四根。",
+  }));
+  t.mock.method(global, "fetch", async (_, options) => {
+    requests.push(JSON.parse(options.body));
+    return Response.json({
+      choices: [{ message: { content: JSON.stringify({ samples }) } }],
+    });
+  });
+  const route = { base: "https://example.test/v1", key: "test", model: "test" };
+  const frame = {
+    url: "data:image/jpeg;base64,YQ==",
+    at: 600,
+    previous: { url: "data:image/jpeg;base64,Yg==", at: 200 },
+  };
+  const context = {
+    latestInput: { text: "不玩石头剪刀布，换成数手指" },
+    history: "刚才聊过游戏规则",
+  };
+  const detect = () =>
+    observe(
+      route,
+      frame,
+      context.latestInput.text,
+      new AbortController().signal,
+      { mode: "scene", resident: true, context },
+    );
+  const result = await detect();
+  assert.equal(result.key, "finger-count:4");
+  assert.equal(result.confirmations, 2);
+  const body = requests[0];
+  assert.match(body.messages[0].content, /Resident video conversation/);
+  assert.equal(
+    body.messages[1].content.filter((c) => c.type === "image_url").length,
+    2,
+  );
+  assert.deepEqual(
+    JSON.parse(body.messages[1].content[0].text).context,
+    context,
+  );
+  samples[1] = { phase: "event", key: "finger-count:5", message: "五根。" };
+  assert.equal(
+    (await detect()).phase,
+    "waiting",
+    "disagreeing frames must not announce a guessed count",
+  );
+  samples = samples.map(() => ({ phase: "waiting", key: "", message: "" }));
+  assert.equal((await detect()).resetConfirmed, true);
+});
+
+test("resident service survives duration budget, rate-limits without stopping, and retires late events on context revision", async (t) => {
+  let now = 0;
+  const output = [],
+    requests = [];
+  const watch = new SceneWatch({
+    clock: () => now,
+    intervalMs: 0,
+    requests: 1,
+    residentWindowMs: 1000,
+    durationMs: 10,
+    result: (text) => output.push(text),
+    detect: async (...args) => {
+      requests.push(args);
+      return {
+        phase: "event",
+        key: "ack",
+        message: "收到啦。",
+        confirmations: 2,
+      };
+    },
+  });
+  t.after(() => watch.stop());
+  watch.start("follow-up", {}, { resident: true });
+  let seq = 0;
+  const frame = () => ({
+    sequence: ++seq,
+    at: now,
+    url: "data:image/jpeg;base64,YQ==",
+  });
+  await watch.offer(frame(), {});
+  now = 400;
+  await watch.offer(frame(), {});
+  assert.deepEqual(output, ["收到啦。"]);
+  now = 700;
+  await watch.offer(frame(), {});
+  assert.equal(watch.snapshot().state, "rate-limited");
+  assert(watch.goal, "rate budget must not end the service");
+  now = 1100;
+  await watch.offer(frame(), {});
+  assert.equal(requests.length, 2);
+  assert.equal(
+    output.length,
+    1,
+    "held thumbs-up must not repeat after budget rotation",
+  );
+  const old = deferred();
+  watch.requests = 90;
+  watch.detect = () => old.promise;
+  now = 1500;
+  const pending = watch.offer(frame(), {});
+  await tick();
+  watch.revise("new object task", { objective: "new task" });
+  old.resolve({
+    phase: "event",
+    key: "old-game",
+    message: "旧游戏结果",
+    confirmations: 2,
+  });
+  await pending;
+  assert.equal(output.length, 1);
+  assert.equal(watch.goal.mode, "scene");
+  assert.equal(watch.goal.resident, true);
 });

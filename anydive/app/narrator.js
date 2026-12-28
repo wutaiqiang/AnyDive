@@ -32,7 +32,14 @@ function prepareSpeech(
   trace,
   engine,
   streaming = false,
+  segment = {},
 ) {
+  const parentTrace = trace;
+  trace = {
+    ...parentTrace,
+    report: (phase, state, fields) =>
+      parentTrace.report(phase, state, { ...segment, ...fields }),
+  };
   const started = performance.now();
   const attempt = async (number) => {
     trace.report("synthesis", number === 1 ? "started" : "retry", {
@@ -451,6 +458,18 @@ class Narrator {
     const trace = speechTrace(true);
     let source = "";
     let cursor = 0;
+    let chunkStart = 0;
+    let segmentId = 0;
+    let captionPosition = 0;
+    // Caption progress denotes the currently playing range, not proof that
+    // every phoneme in that range has finished (PCM may arrive in subchunks).
+    const progress = (end) => {
+      if (Number.isSafeInteger(end) && end > captionPosition) {
+        captionPosition = end;
+        trace.report("text-progress", "playing", { textEnd: end });
+      }
+      options.onProgress?.(end);
+    };
     let first = true;
     let closed = false;
     let wake = null;
@@ -476,6 +495,7 @@ class Narrator {
         if (rest) {
           const next = takeChunk(rest, first, closed, engine?.chunkPolicy);
           if (next) {
+            chunkStart = cursor;
             cursor += rest.length - next.rest.length;
             first = false;
             if (next.chunk) return next.chunk;
@@ -496,10 +516,11 @@ class Narrator {
         trace,
         engine,
         !!narrator.playback.stream,
+        { segmentId: ++segmentId, textStart: chunkStart, textEnd: captionEnd },
       ).then((audio) => ({
         ...audio,
         captionEnd,
-        onProgress: options.onProgress,
+        onProgress: progress,
       }));
       pending.catch(() => {});
       return pending;
@@ -532,9 +553,13 @@ class Narrator {
             (part) => prepare(part, voice),
             signal,
             trace,
-            options.onProgress,
+            progress,
           );
-          trace.report("narration", "completed");
+          trace.report("narration", "completed", {
+            textLength: source.length,
+            scheduledTextEnd: cursor,
+            captionTextEnd: captionPosition,
+          });
           return;
         }
         let audio = prepare(opening, voice);
@@ -551,13 +576,18 @@ class Narrator {
           audio = await following;
           if (audio === null) break;
         }
-        trace.report("narration", "completed");
+        trace.report("narration", "completed", {
+          textLength: source.length,
+          scheduledTextEnd: cursor,
+          captionTextEnd: captionPosition,
+        });
       } catch (error) {
-        trace.report(
-          "narration",
-          signal.aborted ? "cancelled" : "failed",
-          errorDetails(error),
-        );
+        trace.report("narration", signal.aborted ? "cancelled" : "failed", {
+          ...errorDetails(error),
+          textLength: source.length,
+          scheduledTextEnd: cursor,
+          captionTextEnd: captionPosition,
+        });
         if (!signal.aborted) throw error;
       } finally {
         controller.abort();
@@ -573,6 +603,12 @@ class Narrator {
         notify();
       },
       end() {
+        if (!closed)
+          trace.report("text-progress", "closed", {
+            textLength: source.length,
+            scheduledTextEnd: cursor,
+            captionTextEnd: captionPosition,
+          });
         closed = true;
         notify();
         return loop;

@@ -3,6 +3,8 @@ const assert = require("node:assert/strict");
 const {
   reviewBudget,
   boundedReviewBudget,
+  stepReviewBudget,
+  boundedStepReviewBudget,
 } = require("../app/pilot/review-budget");
 
 test("review budget grows only for recovery and stays bounded", () => {
@@ -12,6 +14,17 @@ test("review budget grows only for recovery and stays bounded", () => {
   assert.equal(boundedReviewBudget(1), 2500);
   assert.equal(boundedReviewBudget(99999), 5000);
   assert.equal(boundedReviewBudget(Infinity), 2500);
+});
+
+test("step eyes keep one request beyond the fast target but all recaptures share a deadline", () => {
+  const pending = {};
+  assert.equal(stepReviewBudget(pending, 100), 8000);
+  assert.equal(stepReviewBudget(pending, 4300), 7800);
+  assert.equal(stepReviewBudget(pending, 10100), 2000);
+  assert.equal(stepReviewBudget(pending, 12100), 0);
+  assert.equal(stepReviewBudget(pending, 13100), 0);
+  assert.equal(boundedStepReviewBudget(1500), 1500);
+  assert.equal(boundedStepReviewBudget(999999), 8000);
 });
 
 test("actual viewport and step HTTP requests receive the recovery ceiling, not the retired 1500 ms timeout", async (t) => {

@@ -587,6 +587,15 @@ const simplifiedChinese = {
   Guests: "来宾",
   "Add guest": "添加来宾",
   "Only the owner can control the computer.": "只有主人可以控制电脑。",
+  "Already completed · Continue without repeating":
+    "已经完成，继续后续步骤（不要重复）",
+  "Look again · Do not repeat input": "再看看当前界面，不要重复操作",
+  "I could not confirm this step: {expectation}. Did it complete? You can also describe what is wrong.":
+    "这一步还没确认：{expectation}。已经完成了吗？也可以告诉我哪里不对。",
+  "I could not confirm your indicated choice. No computer input was sent.":
+    "还无法确认你指的选项，没有操作电脑。",
+  "In multi-person calls, voices without an enrolled owner profile are grouped as temporary guests for chat only. Record the owner voiceprint to enable owner-only voice control. Temporary voice groups are cleared when the call ends; overlapping voices may not be separated reliably.":
+    "多人通话未录主人声纹时，声音仅按临时来宾分组，可聊天但不能控制电脑；录入主人声纹后才能验证主人语音权限。临时分组挂断即清除，同时说话可能无法可靠分离。",
   "Owner voice admission": "主人声纹准入",
   "Use headphones when videos play through speakers or the room is noisy, to reduce playback leaking into the microphone. If switching to a headset microphone makes owner recognition worse, re-record the owner voiceprint using your usual microphone. Changing only the output device does not require re-enrollment. Headphones reduce interference; they do not guarantee complete separation.":
     "外放视频或环境嘈杂时，建议戴耳机，减少系统声音混入麦克风。换用耳机麦克风后若主人识别变差，请用常用麦克风重新录入主人声纹；只换输出设备不要求重录。耳机可减少干扰，但不保证声音完全分离。",

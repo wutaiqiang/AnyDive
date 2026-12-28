@@ -40,7 +40,7 @@ async function review(
     profile: "fast",
     signal,
     request: transport,
-    timeoutMs: require("./review-budget").boundedReviewBudget(timeoutMs),
+    timeoutMs: require("./review-budget").boundedStepReviewBudget(timeoutMs),
     scheduling: { priority: "P1", key: "step-review" },
     [isModernModel(route.model) ? "max_completion_tokens" : "max_tokens"]: 320,
     messages: [

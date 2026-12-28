@@ -2638,10 +2638,12 @@ test("actual main wiring keeps a camera observation Goal across ordinary chat an
   assert.equal(f.harness.observationState().goal.id, before);
   await f.harness.changeCall({ assist: true });
   await f.harness.observationFrame(1);
+  assert.equal(observed, 0, "resident scene needs a real two-frame pair");
+  await f.harness.observationFrame(2);
   assert.equal(observed, 1);
   assert.equal(f.harness.observationState().active, true);
   await f.harness.changeCall({ assist: false });
-  await f.harness.observationFrame(2);
+  await f.harness.observationFrame(3);
   assert.equal(observed, 2);
   await f.harness.changeCall({ camera: false });
   assert.equal(f.harness.observationState().active, false);

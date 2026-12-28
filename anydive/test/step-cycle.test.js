@@ -91,6 +91,31 @@ test("new worker keeps historical progress but cannot restore old image/commit a
   assert.equal(cycle.token.goalId, 1);
 });
 
+test("navigation during review retires only the sample, not the dispatched receipt or remaining goal", () => {
+  const { cycle } = setup();
+  const pending = cycle.pending;
+  const ticket = cycle.ticket({ frame: 2, captureFence: 3, frameTime: 101 }, 0);
+  const row = cycle.defer(ticket);
+  assert.equal(row.contextRefreshes, 1);
+  assert.equal(row.observations, 0);
+  assert.equal(row.status, "pending");
+  assert.equal(cycle.pending, pending);
+  assert.equal(cycle.completionBlocked, true);
+  assert.equal(
+    cycle.settle(ticket, { outcome: "verified", evidence: "late old page" }),
+    null,
+  );
+  const fresh = cycle.ticket({ frame: 3, captureFence: 4, frameTime: 102 }, 0);
+  assert.equal(
+    cycle.settle(fresh, {
+      outcome: "verified",
+      evidence: "Current page shows expected result",
+    }).status,
+    "verified",
+  );
+  assert.equal(cycle.completionBlocked, false);
+});
+
 test("step memory is bounded, preserves verified milestones and rejects unverifiable success", () => {
   const memory = {};
   const cycle = new StepCycle(memory, {

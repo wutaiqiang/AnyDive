@@ -25,6 +25,48 @@ function fixture(t, options = {}) {
   });
 }
 const unpack = (d) => JSON.parse(gunzipSync(d.bundle()).toString());
+test("step recovery, temporary participants and speech coverage survive sanitization without private content", (t) => {
+  const d = fixture(t);
+  d.record("step-feedback", {
+    reason: "step-page-changed",
+    contextRefreshes: 1,
+    reviewBudgetMs: 8000,
+    evidence: "PRIVATE",
+  });
+  d.record("voice-admission", {
+    role: "guest",
+    known: true,
+    owner: false,
+    identityReason: "unregistered",
+    guestCount: 2,
+    embedding: [1, 2, 3],
+    text: "PRIVATE",
+  });
+  d.record("voice-playback", {
+    audioPhase: "text-progress",
+    state: "playing",
+    segmentId: 2,
+    textStart: 8,
+    textEnd: 16,
+    textLength: 20,
+    scheduledTextEnd: 16,
+    captionTextEnd: 8,
+    text: "PRIVATE",
+  });
+  d.record("ui", { state: "parked", reason: "snapshot" });
+  const records = JSON.parse(gunzipSync(sanitizeBundle(d.bundle()))).records;
+  assert.equal(records[0].reason, "step-page-changed");
+  assert.equal(records[0].contextRefreshes, 1);
+  assert.equal(records[1].identityReason, "unregistered");
+  assert.equal(records[1].guestCount, 2);
+  assert.equal(records[2].audioPhase, "text-progress");
+  assert.equal(records[2].segmentId, 2);
+  assert.equal(records[2].textStart, 8);
+  assert.equal(records[2].textEnd, 16);
+  assert.equal(records[2].captionTextEnd, 8);
+  assert.equal(records[3].reason, "snapshot");
+  assert.doesNotMatch(JSON.stringify(records), /PRIVATE|embedding/);
+});
 test("local ASR phases and stalled-worker snapshots survive export without audio, paths or text", (t) => {
   const d = fixture(t);
   const asr = {

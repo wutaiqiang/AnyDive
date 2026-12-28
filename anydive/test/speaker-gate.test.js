@@ -158,6 +158,68 @@ test("speaker gate matches the owner and rejects a different voice", async () =>
   assert(other.score < 0);
 });
 
+test("unenrolled multi-person calls form temporary guest clusters rather than labelling every voice owner", async () => {
+  const { SpeakerDirectory } = require("../app/speaker-directory");
+  const directory = new SpeakerDirectory();
+  let vector = [1, 0, 0];
+  const gate = new SpeakerGate({
+    diarize: () => true,
+    template: () => null,
+    profiles: () => [],
+    model: { embedWindowed: async () => vector },
+  });
+  const identify = async () => {
+    gate.beginUtterance(0);
+    gate.push(loud(1.6));
+    gate.endUtterance();
+    const verdict = await gate.verdict();
+    assert.equal(verdict.reason, "unregistered");
+    assert.equal(verdict.owner, false);
+    assert.equal(
+      classifyMic({ owner: verdict, othersAllowed: true }).accept,
+      true,
+    );
+    assert.equal(
+      classifyMic({ owner: verdict, othersAllowed: true, purpose: "interrupt" })
+        .accept,
+      false,
+    );
+    assert.equal(
+      classifyMic({ owner: verdict, othersAllowed: true, echo: true }).accept,
+      false,
+    );
+    return directory.identify(verdict);
+  };
+  const first = await identify();
+  vector = [0, 1, 0];
+  const second = await identify();
+  vector = [0.99, 0, 0.1];
+  const returning = await identify();
+  assert.notEqual(first.id, second.id);
+  assert.equal(returning.id, first.id);
+  assert.equal(first.role, "guest");
+  assert.equal(second.role, "guest");
+  assert.equal(directory.guests.length, 2);
+  directory.reset();
+  assert.equal(directory.guests.length, 0);
+});
+
+test("diarization without an owner profile fails closed on short or unavailable evidence", async () => {
+  const gate = new SpeakerGate({ diarize: true });
+  gate.push(loud(0.2));
+  assert.equal((await gate.verdict()).reason, "short");
+  gate.clear();
+  gate.push(loud(1.5));
+  const result = await gate.verdict();
+  assert.equal(result.reason, "unavailable");
+  assert.equal(result.known, false);
+  assert.equal(
+    classifyMic({ owner: result, othersAllowed: true, purpose: "interrupt" })
+      .accept,
+    false,
+  );
+});
+
 test("speaker gate matches enrolled guest profiles and returns their identity", async () => {
   const gate = new SpeakerGate({
     model: { embedWindowed: async () => new Float32Array([0.2, 0.98, 0]) },

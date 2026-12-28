@@ -78,6 +78,7 @@ class SpeakerGate {
     model,
     template,
     profiles,
+    diarize = false,
     sampleRate = 24000,
     windowSec = 2.5,
     minSec = 0.5,
@@ -92,6 +93,7 @@ class SpeakerGate {
     this.model = model;
     this.template = template;
     this.profiles = profiles;
+    this.diarize = diarize;
     this.threshold = threshold;
     this.admission = admission === "relaxed" ? "relaxed" : "standard";
     this.shortThreshold = shortThreshold;
@@ -242,7 +244,13 @@ class SpeakerGate {
     } catch {
       profiles = [];
     }
-    if (!template?.length && !profiles.length) return UNKNOWN("unenrolled");
+    const unregistered = !template?.length && !profiles.length;
+    const diarize =
+      typeof this.diarize === "function" ? this.diarize() : this.diarize;
+    // Multi-person calls still need acoustic clusters without stored profiles.
+    // No template means no verified owner: all clusters stay conversation-only.
+    // Preserve the explicitly unenrolled single-user desktop compatibility path.
+    if (unregistered && !diarize) return UNKNOWN("unenrolled");
     const minSamples = Math.round(this.minSec * rate);
     if (pcm.length < minSamples) return UNKNOWN("short");
     const active = voiced(pcm, rate, this.minRms);
@@ -298,7 +306,13 @@ class SpeakerGate {
         owner,
         score: Math.round(score * 1000) / 1000,
         seconds: Math.round(seconds * 10) / 10,
-        reason: owner ? "matched" : guest ? "guest" : "mismatch",
+        reason: owner
+          ? "matched"
+          : guest
+            ? "guest"
+            : unregistered
+              ? "unregistered"
+              : "mismatch",
         admission,
         threshold: Math.round(threshold * 1000) / 1000,
         ...(guest && {

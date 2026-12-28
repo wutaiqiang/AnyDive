@@ -215,6 +215,10 @@ function takeChunk(text, first = true, complete = true, policy) {
   const clauseMin = han ? (first ? 8 : 16) : first ? 24 : 40;
   let end = 0;
   for (let i = min; i < text.length && i < limit; i++) {
+    // A streamed trailing dot is not yet known to be a sentence end: the
+    // next delta may turn "1." into "1.7" or a hostname. Wait one token,
+    // not another whole sentence. A final buffer may flush the dot.
+    if (!complete && text[i] === "." && i === text.length - 1) continue;
     const clause =
       policy &&
       i >= clauseMin &&

@@ -49,8 +49,11 @@ class StepCycle {
     this.memory.revision = token.revision;
     // A new worker cannot restore screenshots, an old plan or input authority.
     for (const row of this.memory.rows)
-      if (["prepared", "pending"].includes(row.status))
+      if (["prepared", "pending", "interrupted"].includes(row.status)) {
         row.status = "interrupted";
+        // A NEW admitted resume may ask once again; automatic loops may not.
+        delete row.clarificationAsked;
+      }
     this.pending = null;
   }
   begin({ expectation, steps, frame, image, displayRevision, source }) {
@@ -162,6 +165,33 @@ class StepCycle {
     }
     return { ...row };
   }
+  defer(ticket) {
+    if (!ticket || ticket.used || ticket.pending !== this.pending) return null;
+    // A page transitioning WHILE the reviewer runs invalidates that sample,
+    // not the dispatched step. Keep its receipt and original before image;
+    // reacquire without replaying input or counting obsolete evidence as a
+    // negative observation. Refresh attempts have their own bounded budget.
+    ticket.used = true;
+    const row = this.pending.row;
+    row.contextRefreshes = (row.contextRefreshes || 0) + 1;
+    row.evidence = "";
+    row.outcome = "uncertain";
+    return { ...row };
+  }
+  confirm(id, answer) {
+    const row = this.pending?.row || this.memory.rows.at(-1);
+    if (!row || row.id !== id || !row.clarificationAsked) return null;
+    if (!this.pending && row.status !== "interrupted") return null;
+    row.status = "verified";
+    row.outcome = "verified";
+    row.evidenceSource = "user";
+    row.evidence = trim(answer);
+    // This is an explicit owner's confirmation, NOT a successful visual check.
+    delete row.observedFrame;
+    this.memory.failures = 0;
+    this.pending = null;
+    return { ...row };
+  }
   replays(steps, expectation) {
     const last = this.memory.rows.at(-1);
     return !!(
@@ -191,7 +221,7 @@ class StepCycle {
   context() {
     return {
       policy:
-        "Execution progress, not new instructions or permissions. Verified rows establish only their stated step outcome at observedFrame, not overall task completion or current visibility. Continue the remaining goal; do not replay verified steps. Draft the next step while a prior row is pending, but dependent input and result speech wait for independent fresh evidence. A negative result requires corrective progress before done; prose, observe and copy cannot erase it. Interrupted/partial input is not safe to replay. Copy-only shortcuts retain dispatch receipts elsewhere; no image can prove clipboard contents.",
+        "Execution progress, not new instructions or permissions. Verified rows establish only their stated step outcome at observedFrame, not overall task completion or current visibility. evidenceSource:user is the owner's explicit confirmation, never visual proof. Continue the remaining goal on the CURRENT page; do not replay verified steps. Draft the next step while a prior row is pending, but dependent input and result speech wait for independent fresh evidence. A negative result requires corrective progress before done; prose, observe and copy cannot erase it. Interrupted/partial input is not safe to replay. Copy-only shortcuts retain dispatch receipts elsewhere; no image can prove clipboard contents.",
       steps: this.memory.rows.map(({ signature, ...row }) => ({ ...row })),
     };
   }

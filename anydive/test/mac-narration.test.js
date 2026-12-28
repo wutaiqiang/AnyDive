@@ -880,3 +880,42 @@ test("English reply selects an English system voice even with a Chinese input lo
   assert.equal(synthesis.args[synthesis.args.indexOf("-v") + 1], "Samantha");
   assert.equal(synthesis.text, "See you tomorrow.");
 });
+
+test("partial decimal endings wait for the next delta rather than speaking two unrelated numbers", () => {
+  assert.equal(takeChunk("现在是 1.", true, false), null);
+  assert.equal(takeChunk("现在是 1.7 乘 3.", true, false), null);
+  assert.equal(
+    takeChunk("现在是 1.7 乘 3.8，答案是 6.46。", true, false).chunk,
+    "现在是 1.7 乘 3.8，答案是 6.46。",
+  );
+  assert.equal(
+    takeChunk("The answer is 6.", true, true).chunk,
+    "The answer is 6.",
+  );
+});
+
+test("stream diagnostics account for final text and every synthesis range without logging reply contents", async (t) => {
+  const rows = [];
+  observation.configure((event, row) => rows.push({ event, ...row }));
+  t.after(() => observation.configure(null));
+  const f = fixture();
+  const narrator = new Narrator(f.spawn, "darwin", async (audio) =>
+    audio.onProgress?.(audio.captionEnd),
+  );
+  const stream = narrator.sayStream(1, { language: "zh-CN" });
+  const text = "第一句。第二句没有标点";
+  stream.push(text);
+  await stream.end();
+  const parts = rows.filter(
+    (r) => r.audioPhase === "synthesis" && r.state === "started",
+  );
+  assert.equal(parts.length, 2);
+  assert.equal(parts[0].textStart, 0);
+  assert.equal(parts[0].textEnd, parts[1].textStart);
+  assert.equal(parts[1].textEnd, text.length);
+  const end = rows.at(-1);
+  assert.equal(end.textLength, text.length);
+  assert.equal(end.scheduledTextEnd, text.length);
+  assert.equal(end.captionTextEnd, text.length);
+  assert.doesNotMatch(JSON.stringify(rows), /第一句|第二句/);
+});

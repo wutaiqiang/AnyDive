@@ -31,6 +31,10 @@ function setup(t) {
     sceneWatch: watch,
     DOMException,
     callMode: true,
+    callAssist: false,
+    live: null,
+    activeGame: () => false,
+    showingSettings: false,
     cameraOn: true,
     visualRoute: () => "route-a",
     captionRoute: () => ({}),
@@ -143,6 +147,9 @@ test("real camera ingress publishes successive judge rounds with no subsequent t
     require: createRequire(require.resolve("../app/main")),
     harness,
     callMode: true,
+    callAssist: false,
+    live: null,
+    activeGame: () => false,
     cameraOn: true,
     showingSettings: false,
     busy: false,
@@ -292,4 +299,139 @@ test("real camera ingress publishes successive judge rounds with no subsequent t
     false,
   );
   assert.equal(replies.length, 2);
+});
+
+test("resident main wiring starts without a planner tool and shares current-call dialogue for finger counting and acknowledgements", async (t) => {
+  const f = setup(t),
+    c = f.context;
+  const store = c.conversationFor();
+  c.live = {
+    pilot: {
+      dialogue: store,
+      callSpeakers: new Map([["owner", {}]]),
+      callScope: () => f.scope,
+    },
+  };
+  store.turns.push({
+    id: 1,
+    goal: { scope: f.scope },
+    speakerIdentity: { id: "owner", role: "owner" },
+    status: "answered",
+    request: "帮我算题",
+    answer: "答案是 6.46。",
+  });
+  store.turns.push({
+    id: 2,
+    goal: { scope: "call:OLD:owner" },
+    status: "answered",
+    request: "旧通话玩另一个游戏",
+    answer: "旧规则",
+  });
+  const outputs = [],
+    inputs = [];
+  let now = 0,
+    sequence = 0,
+    event = {
+      phase: "event",
+      key: "ack:thumbs-up",
+      message: "收到啦！",
+      confirmations: 2,
+    };
+  f.watch.clock = () => now;
+  f.watch.intervalMs = 0;
+  f.watch.context = () => c.sceneConversationContext();
+  f.watch.result = (text) => outputs.push(text);
+  f.watch.detect = async (_r, _f, _objective, _signal, options) => {
+    inputs.push(options.context);
+    return event;
+  };
+  const frame = async () => {
+    now += 400;
+    await f.watch.offer(
+      { at: now, sequence: ++sequence, url: "data:image/jpeg;base64,YQ==" },
+      {},
+    );
+  };
+  c.ensureResidentScene();
+  assert.equal(f.watch.goal.resident, true);
+  assert.equal(f.harness.goalCurrent("desktop"), null);
+  assert.equal(f.harness.goalCurrent(f.scope).status, "active");
+  await frame();
+  await frame();
+  await frame();
+  assert.deepEqual(
+    outputs,
+    ["收到啦！"],
+    "a held gesture has one contextual response without ASR",
+  );
+  assert.match(inputs[0].history, /6.46/);
+  assert.doesNotMatch(inputs[0].history, /旧通话/);
+  c.refreshSceneObservation({
+    id: 22,
+    text: "换成数手指",
+    speaker: { id: "owner", role: "owner" },
+    scope: f.scope,
+  });
+  event = {
+    phase: "event",
+    key: "count:4",
+    message: "一共四根。",
+    confirmations: 2,
+  };
+  await frame();
+  await frame();
+  assert.equal(outputs.at(-1), "一共四根。");
+  assert.equal(inputs.at(-1).latestInput.text, "换成数手指");
+  event = { phase: "waiting", key: "", message: "", resetConfirmed: true };
+  await frame();
+  assert.equal(
+    outputs.length,
+    2,
+    "ordinary/noisy motion does not force a reply",
+  );
+});
+
+test("stop retires a task until new admitted input; explicit stop/route failure cannot be reopened by frames", (t) => {
+  const f = setup(t),
+    c = f.context;
+  c.refreshSceneObservation({
+    id: 1,
+    text: "数手指",
+    speaker: { id: "owner", role: "owner" },
+    scope: f.scope,
+  });
+  c.ensureResidentScene();
+  c.controlSceneObservation(
+    { action: "stop", mode: "scene", objective: "数手指" },
+    new AbortController().signal,
+    c.sceneObservationToken(f.intent, { role: "owner" }),
+  );
+  c.ensureResidentScene();
+  assert.equal(f.watch.goal, null);
+  c.refreshSceneObservation({
+    id: 2,
+    text: "帮我算题",
+    speaker: { id: "owner", role: "owner" },
+    scope: f.scope,
+  });
+  c.ensureResidentScene();
+  assert(f.watch.goal);
+  vm.runInContext(
+    'sceneResidentStoppedKey = sceneSourceKey(); sceneWatch.stop("cancelled")',
+    c,
+  );
+  c.refreshSceneObservation({
+    id: 3,
+    text: "你好",
+    speaker: { id: "owner", role: "owner" },
+    scope: f.scope,
+  });
+  c.ensureResidentScene();
+  assert.equal(f.watch.goal, null);
+  f.harness.invalidateSource("camera");
+  c.ensureResidentScene();
+  assert(
+    f.watch.goal,
+    "a genuinely new camera lifecycle may start the service",
+  );
 });

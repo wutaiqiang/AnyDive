@@ -1656,6 +1656,7 @@ class Pilot {
           },
         }),
         ...(extra.mediaContext && { mediaContext: extra.mediaContext }),
+        ...(extra.markerFeedback && { markerFeedback: extra.markerFeedback }),
         ...(call && {
           visualRuntime: this.env.visualRuntime?.() || {
             observation: "request-snapshot",
@@ -1877,14 +1878,17 @@ class Pilot {
     // Read the onset frame before ask() clears it.
     const onset = this.speechFrame;
     this.wire.warm?.();
-    await env.prepare();
+    // Camera prefill must not park the desktop UI. A speculative partial
+    // cannot acquire a screen snapshot lease and repeatedly hide/show a call.
+    const cameraOnly = env.call?.() && !this.desktopAssist(record.speakerInfo);
+    if (!cameraOnly) await env.prepare();
     signal.throwIfAborted();
     cap.select(this.screen);
     if (voice) cap.fence();
     const revision = env.displayRevision?.();
     const extraLane = this.desktopAssist(record.speakerInfo)
       ? "camera"
-      : record.needsExtra && env.call?.()
+      : record.needsExtra && env.call?.() && record.speculative !== "partial"
         ? "screen"
         : null;
     const frame = await captureTogether(
@@ -3152,6 +3156,7 @@ class Pilot {
     let output,
       handoff,
       mediaContext,
+      markerFeedback,
       region,
       guardedBatch,
       spent = 0,
@@ -3483,7 +3488,84 @@ class Pilot {
       timer = setTimeout(() => budget.abort(), Math.max(1, remaining));
       return choice;
     };
-    const finish = async (answer, prose = false) => {
+    const clarifyStep = async () => {
+      const pending = cycle?.pending;
+      const row = pending?.row || cycle?.memory.rows.at(-1);
+      if (
+        !row ||
+        (!pending && row.status !== "interrupted") ||
+        row.clarificationAsked ||
+        !c.askUser ||
+        speaker.role !== "owner"
+      )
+        return false;
+      row.clarificationAsked = true;
+      cancelSpeech();
+      const options = [
+        tr("Already completed · Continue without repeating"),
+        tr("Look again · Do not repeat input"),
+        tr("Keep paused"),
+      ];
+      const value = {
+        question: tr(
+          "I could not confirm this step: {expectation}. Did it complete? You can also describe what is wrong.",
+          { expectation: row.expectation },
+        ),
+        options,
+      };
+      clearTimeout(timer);
+      remaining -= performance.now() - activeSince;
+      env.disarm?.();
+      const waiting = this.harness.setGoalQuestion(value, goalToken);
+      let reply;
+      try {
+        reply = await c.askUser(value, combined);
+        combined.throwIfAborted();
+        work.check();
+        if (this.run !== run || cycle.pending !== pending) return false;
+      } finally {
+        if (waiting?.pendingQuestion)
+          this.harness.clearGoalQuestion({
+            ...goalToken,
+            questionId: waiting.pendingQuestion.id,
+          });
+        activeSince = performance.now();
+        timer = setTimeout(() => budget.abort(), Math.max(1, remaining));
+      }
+      if (
+        typeof reply !== "string" ||
+        !reply.trim() ||
+        reply === options[2] ||
+        interaction.turnStopCommand(reply)
+      )
+        return false;
+      const choice = { question: value.question, options, userAnswer: reply };
+      const answer = this.taskMemory
+        ? recordChoice(this.taskMemory, choice, this.sequence)
+        : choice;
+      this.log.push(answer);
+      this.log = this.log.slice(-12);
+      if (reply === options[0]) {
+        cycle.confirm(row.id, reply);
+        this.syncGoalPlan(goalToken);
+        diagnoseStep("released", row.id, {
+          stage: "action",
+          state: "completed",
+          reason: "step-user-confirmed",
+        });
+      } else {
+        // Resuming cannot resurrect the prior worker's private before frame
+        // or input authority. A bare "continue" / correction is not proof.
+        if (!pending) return false;
+        // A free-form correction or "look again" changes the review context,
+        // not success/authority. One fresh review window, still NO input replay.
+        pending.row.observations = 0;
+        pending.row.contextRefreshes = 0;
+        delete pending.reviewDeadline;
+      }
+      return true;
+    };
+    const finish = async (answer, prose = false, delivery = {}) => {
       const currentGoal = this.harness.goalCurrent(this.activeScope);
       if (
         goalToken &&
@@ -3641,9 +3723,11 @@ class Pilot {
           uncertain: task?.uncertain,
           status: env.preview() && !question ? "preview" : "answered",
         });
-      const kind = question
-        ? "answer"
-        : interaction.replyKind(answer, { acted });
+      const kind = delivery.silent
+        ? "status"
+        : question
+          ? "answer"
+          : interaction.replyKind(answer, { acted });
       const streamed = interaction.spokenReply(answer, kind)
         ? finishSpeech(answer)
         : (cancelSpeech(), false);
@@ -3785,7 +3869,7 @@ class Pilot {
         ? require("../visual-hint-tool").resultMessage(result, tr)
         : require("../screen-ink-tool").resultMessage(result, tr);
       if (marker ? result?.shown : result?.applied !== false)
-        return finish(message);
+        return finish(message, false, { silent: marker });
       combined.throwIfAborted();
       work.check();
       cancelSpeech();
@@ -3892,7 +3976,7 @@ class Pilot {
         combined.throwIfAborted();
       }
       this.wire.warm?.();
-      await env.prepare();
+      if (!conversationOnly) await env.prepare();
       combined.throwIfAborted();
       cap.select(this.screen);
       if (voice || redirected || task) cap.fence();
@@ -3900,6 +3984,22 @@ class Pilot {
       for (let i = 0; ; i++) {
         if (spent >= settings.tokens) throw tokenBudgetError();
         combined.throwIfAborted();
+        if (
+          !cycle?.pending &&
+          cycle?.memory.rows.at(-1)?.status === "interrupted"
+        ) {
+          if (!(await clarifyStep())) {
+            this.pause();
+            return paused(
+              tr(
+                "Paused · The last step is not yet verified. No repeated input was sent.",
+              ),
+            );
+          }
+          this.wire.previous = null;
+          output = undefined;
+          cap.fence();
+        }
         // Two independent attempts, then ONE planning-only repair handoff.
         // An in-flight replacement still gets its eye review; budget expiry
         // is not permission to discard or replay an unknown dispatched effect.
@@ -3978,7 +4078,9 @@ class Pilot {
             : null;
         const extraLane = callAssist
           ? "camera"
-          : conversationOnly && interaction.screenContext(text)
+          : conversationOnly &&
+              (interaction.screenContext(text) ||
+                markerFeedback?.source === "screen")
             ? "screen"
             : null;
         // Declare before starting capture; an opt-out racing with an HTTP
@@ -4446,6 +4548,7 @@ class Pilot {
           {
             inputSource: inputSource(voice ? "voice" : undefined, "text"),
             ...(mediaContext && { mediaContext }),
+            ...(markerFeedback && { markerFeedback }),
             browserPage: frame.browserPage,
             intentReview,
             conversation: dialogue ? remembered : this.memory.context(),
@@ -4508,7 +4611,8 @@ class Pilot {
           base,
           checkpoint(),
         );
-        stream.budgetPending = spent + times.tokenReserve >= settings.tokens;
+        stream.budgetPending =
+          !!markerFeedback || spent + times.tokenReserve >= settings.tokens;
         // Observe and plan concurrently. Neither provisional speech nor a
         // streamed prefix may escape before this independent outcome check.
         const reviewStarted = performance.now();
@@ -4588,6 +4692,15 @@ class Pilot {
               }))
             : null;
         const stepTicket = cycle?.ticket(description, revision);
+        const stepTimeoutMs = stepTicket
+          ? require("./review-budget").stepReviewBudget(stepTicket.pending)
+          : 0;
+        const stepSignal = stepTicket
+          ? AbortSignal.any([
+              combined,
+              AbortSignal.timeout(Math.max(1, stepTimeoutMs)),
+            ])
+          : combined;
         const stepContext = stepTicket
           ? require("./grounding-context").groundingContext({
               goal: this.harness.goalCurrent(goalToken.scope),
@@ -4611,7 +4724,7 @@ class Pilot {
         // input / speech wait. Existing specialized eyes keep ownership of
         // navigation, scrolling and media instead of adding a duplicate call.
         const stepReview = stepTicket
-          ? (stepTicket.fresh
+          ? (stepTicket.fresh && stepTimeoutMs > 0
               ? abortable(
                   Promise.resolve().then(() => {
                     combined.throwIfAborted();
@@ -4630,17 +4743,23 @@ class Pilot {
                       taskContext: stepContext,
                       before: stepTicket.before,
                       after: frame.images[0],
-                      signal: viewportSignal,
-                      timeoutMs: reviewTimeoutMs,
+                      signal: stepSignal,
+                      timeoutMs: stepTimeoutMs,
                     });
                   }),
-                  viewportSignal,
+                  stepSignal,
                 ).catch(() => ({
                   outcome: "uncertain",
                   evidence: "",
                   unavailable: true,
+                  timedOut: stepSignal.aborted && !combined.aborted,
                 }))
-              : Promise.resolve({ outcome: "uncertain", evidence: "" })
+              : Promise.resolve({
+                  outcome: "uncertain",
+                  evidence: "",
+                  unavailable: stepTimeoutMs <= 0,
+                  timedOut: stepTimeoutMs <= 0,
+                })
             ).then((outcome) => {
               stepReviewCompleted = performance.now();
               return outcome;
@@ -4955,6 +5074,7 @@ class Pilot {
             work.check();
             if (this.run !== run) return;
             let contextChanged = revision !== env.displayRevision?.();
+            let pageChanged = false;
             if (!contextChanged) {
               try {
                 await require("./scroll-context").checkScrollContext(
@@ -4972,11 +5092,16 @@ class Pilot {
                 work.check();
                 if (!(error instanceof Reobserve)) throw error;
                 contextChanged = true;
+                pageChanged =
+                  error.contextChange === "page" &&
+                  revision === env.displayRevision?.();
               }
             }
             if (contextChanged)
               outcome = { outcome: "uncertain", evidence: "" };
-            const result = cycle.settle(stepTicket, outcome);
+            const result = pageChanged
+              ? cycle.defer(stepTicket)
+              : cycle.settle(stepTicket, outcome);
             if (result && groundingReplacementStep === result.id) {
               if (result.status === "verified")
                 resolveGrounding({
@@ -4995,21 +5120,26 @@ class Pilot {
                 state:
                   result?.status === "verified" ? "completed" : "unverified",
                 reason: contextChanged
-                  ? "step-context-changed"
+                  ? pageChanged
+                    ? "step-page-changed"
+                    : "step-context-changed"
                   : !stepTicket.fresh
                     ? "step-stale-frame"
-                    : outcome.unavailable
-                      ? "step-review-failed"
-                      : "step-" + (result?.outcome || "uncertain"),
+                    : outcome.timedOut
+                      ? "step-review-timeout"
+                      : outcome.unavailable
+                        ? "step-review-failed"
+                        : "step-" + (result?.outcome || "uncertain"),
                 dispatchedFrame: stepTicket.pending.row.frame,
                 observedFrame: description.frame,
                 attempt: result?.observations,
+                contextRefreshes: result?.contextRefreshes,
                 plannerPreempted,
                 durationMs: Math.round(performance.now() - reviewStarted),
                 reviewDurationMs: Math.round(
                   stepReviewCompleted - reviewStarted,
                 ),
-                reviewBudgetMs: reviewTimeoutMs,
+                reviewBudgetMs: stepTimeoutMs,
               },
             );
             progressPending = false;
@@ -5029,10 +5159,20 @@ class Pilot {
                 plannerPreempted,
               });
               if (
-                contextChanged ||
+                (contextChanged && !pageChanged) ||
+                result?.contextRefreshes > 2 ||
                 result?.observations >= 2 ||
-                cycle.memory.failures >= 2
+                cycle.memory.failures >= 2 ||
+                (cycle.pending &&
+                  require("./review-budget").stepReviewBudget(cycle.pending) <=
+                    0)
               ) {
+                if ((!contextChanged || pageChanged) && (await clarifyStep())) {
+                  this.wire.previous = null;
+                  output = undefined;
+                  cap.fence();
+                  continue;
+                }
                 this.pause();
                 return paused(
                   tr(
@@ -5456,6 +5596,18 @@ class Pilot {
             cancelSpeech();
             return await finish(tr("Task still paused. No actions taken."));
           }
+          if (
+            markerFeedback &&
+            (media || observation || location || ink || control || call)
+          ) {
+            cancelSpeech();
+            trace("rejected");
+            return await finish(
+              tr(
+                "I could not confirm your indicated choice. No computer input was sent.",
+              ),
+            );
+          }
           if (media) {
             cancelSpeech();
             if (
@@ -5540,6 +5692,25 @@ class Pilot {
             work.check();
             trace(result?.shown ? "executed" : "rejected");
             this.wire.previous = null;
+            if (["verify", "guide", "compare"].includes(location.purpose)) {
+              markerFeedback = {
+                purpose: location.purpose,
+                target: location.target,
+                source: result?.source || location.source,
+                shown: result?.shown === true,
+                policy:
+                  "Answer the ORIGINAL question in one short sentence from the fresh image and same-speaker context. For verify, explicitly say yes, no, or cannot confirm whether the user's indicated choice matches the requested target. A drawn box proves only marker delivery, not that their finger/pen points there or that an operation succeeded. For guide/compare, explain the relevant choice briefly. Do not repeat a marker receipt, draw again or use ANY tool. If pointing/evidence is unclear, say so rather than inventing yes/no.",
+              };
+              base.tool_choice = "none";
+              base.allowLocate =
+                base.allowInk =
+                base.allowObservation =
+                base.allowMedia =
+                base.allowQuestions =
+                  false;
+              output = undefined;
+              continue;
+            }
             return await finishDisplay(result);
           }
           if (ink) {

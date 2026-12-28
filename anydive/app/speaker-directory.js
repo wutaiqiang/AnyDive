@@ -78,8 +78,9 @@ class SpeakerDirectory {
   }
   // Identify without creating a new guest cluster (safe during speculation).
   peek(verdict) {
-    if ((verdict?.known && verdict.owner) || verdict?.reason === "unenrolled")
-      return this.owner();
+    if (verdict?.known && verdict.owner) return this.owner();
+    if (verdict?.reason === "unenrolled")
+      return { ...this.owner(), known: false, score: 0 };
     const unidentified = () => ({
       id: "guest",
       name: this.translate("Unidentified speaker"),
