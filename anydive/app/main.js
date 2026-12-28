@@ -3245,6 +3245,7 @@ function sharedScreenFrame(region, signal, analyze, background = false) {
     {
       key,
       signal,
+      boundary: source.boundary,
       background,
       reusable: !region && !analyze,
       valid: () =>

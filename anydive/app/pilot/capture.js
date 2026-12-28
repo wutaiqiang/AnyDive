@@ -1,4 +1,5 @@
 const { primarySource } = require("../screen-frame");
+const { abortable } = require("../visual-lanes");
 const path = require("node:path");
 function bridge() {
   if (process.platform !== "darwin") return null;
@@ -29,6 +30,12 @@ class Capture {
     this.api = api;
     this.beforeSnapshot = beforeSnapshot;
     this.generation = 0;
+    this.fenceController = new AbortController();
+    this.boundary = Object.freeze({
+      sequence: 0,
+      at: performance.now(),
+      signal: this.fenceController.signal,
+    });
   }
   displays() {
     const p = this.screen.getPrimaryDisplay();
@@ -50,10 +57,24 @@ class Capture {
     } else this.index = index;
   }
   fence() {
+    const previous = this.fenceController;
+    const at = performance.now();
     this.after = this.api?.time() ?? performance.now();
+    this.fenceController = new AbortController();
+    this.boundary = Object.freeze({
+      sequence: this.boundary.sequence + 1,
+      at,
+      signal: this.fenceController.signal,
+    });
+    // Advance the existing post-input barrier through asynchronous readers,
+    // not just the next native read. No new wait or model call is introduced.
+    previous.abort(new DOMException("Capture fence advanced.", "AbortError"));
   }
   stop() {
     this.generation++;
+    this.fenceController.abort(
+      new DOMException("Capture display changed.", "AbortError"),
+    );
     if (this.display) this.api?.stop();
     this.display = null;
   }
@@ -62,6 +83,7 @@ class Capture {
       throw new DOMException("Capture display changed.", "AbortError");
   }
   async image(region, signal, detail, analyze) {
+    signal = AbortSignal.any([signal, this.boundary.signal]);
     signal.throwIfAborted();
     const d = this.display,
       started = performance.now();
@@ -72,36 +94,49 @@ class Capture {
     if (this.api) {
       const data = Buffer.allocUnsafe((w ? 24 : 4) * 1024 * 1024);
       const fence = this.after;
-      const count = await new Promise((resolve, reject) =>
-        (pair ? this.api.pair : this.api.read).async(
-          d.id,
-          fence,
-          x,
-          y,
-          w,
-          h,
-          data,
-          data.length,
-          (error, n) => (error ? reject(error) : resolve(n)),
+      const count = await abortable(
+        new Promise((resolve, reject) =>
+          (pair ? this.api.pair : this.api.read).async(
+            d.id,
+            fence,
+            x,
+            y,
+            w,
+            h,
+            data,
+            data.length,
+            (error, n) => (error ? reject(error) : resolve(n)),
+          ),
         ),
+        signal,
       );
       signal.throwIfAborted();
       this.checkDisplay(d, generation);
       const offset = pair ? 20 : 16;
       const split = pair && count > 0 ? data.readUInt32LE(16) : count;
+      const capturedAt = count > 0 ? data.readDoubleLE(0) : NaN;
+      const receivedAt = this.api.time();
       if (
         count > 0 &&
         count <= data.length - offset &&
         split > 0 &&
-        (!pair || split < count)
+        (!pair || split < count) &&
+        Number.isFinite(capturedAt) &&
+        Number.isFinite(receivedAt) &&
+        capturedAt >= fence &&
+        capturedAt <= receivedAt + 5
       ) {
-        const age = this.api.time() - data.readDoubleLE(0);
+        // Native and JS clocks have different origins. Compare on the native
+        // clock, then translate via age; never stamp an old buffer as "now".
+        const age = Math.max(0, receivedAt - capturedAt);
+        const frameTime = performance.now() - age;
         return {
           url: jpeg(data.subarray(offset, offset + split)),
           ...(pair && {
             cropUrl: jpeg(data.subarray(offset + split, offset + count)),
           }),
           age,
+          frameTime,
           encode: data.readDoubleLE(8),
           source: "stream",
         };
@@ -112,6 +147,7 @@ class Capture {
     return this.encode(image, region, detail, analyze, started, "snapshot");
   }
   async snapshot(high, signal) {
+    signal = AbortSignal.any([signal, this.boundary.signal]);
     const d = this.display,
       generation = this.generation;
     this.checkDisplay(d, generation);
@@ -125,13 +161,16 @@ class Capture {
             d.scaleFactor,
             1440 / Math.max(d.bounds.width, d.bounds.height),
           );
-      const sources = await this.capturer.getSources({
-        types: ["screen"],
-        thumbnailSize: {
-          width: Math.round(d.bounds.width * scale),
-          height: Math.round(d.bounds.height * scale),
-        },
-      });
+      const sources = await abortable(
+        this.capturer.getSources({
+          types: ["screen"],
+          thumbnailSize: {
+            width: Math.round(d.bounds.width * scale),
+            height: Math.round(d.bounds.height * scale),
+          },
+        }),
+        signal,
+      );
       signal.throwIfAborted();
       this.checkDisplay(d, generation);
       const image = primarySource(sources, d)?.thumbnail;
@@ -174,11 +213,14 @@ class Capture {
       cropUrl,
       analysis,
       age: performance.now() - started,
+      frameTime: started,
       encode: performance.now() - t,
       source,
     };
   }
   async frame(region, signal, analyze) {
+    const boundary = this.boundary;
+    signal = AbortSignal.any([signal, boundary.signal]);
     const t = performance.now();
     const display = this.display,
       generation = this.generation,
@@ -219,7 +261,9 @@ class Capture {
       ...(full.analysis && { analysis: full.analysis }),
       meta: {
         time,
-        frameTime: Math.round(time - full.age),
+        frameTime: Math.floor(full.frameTime),
+        captureFence: boundary.sequence,
+        captureAfter: boundary.at,
         display: index,
         displayId: display.id,
         displayBounds: { ...b },

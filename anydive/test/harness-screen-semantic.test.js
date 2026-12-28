@@ -2,6 +2,68 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { ScreenSemantic } = require("../app/harness/screen-semantic");
 
+test("a capture fence yields the resident eye briefly, not as a failed reader with retry backoff", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let grabs = 0,
+    errors = 0;
+  const semantic = new ScreenSemantic({
+    onset: 10,
+    retry: 3000,
+    grab: async () => {
+      if (++grabs === 1)
+        throw new DOMException("Capture fence advanced.", "AbortError");
+      return { image: "fresh screen" };
+    },
+    onError: () => errors++,
+  });
+  semantic.running = true;
+  const controller = new AbortController();
+  const loop = semantic.loop(controller.signal);
+  t.after(async () => {
+    controller.abort();
+    await loop;
+  });
+  t.mock.timers.tick(10);
+  await new Promise(setImmediate);
+  assert.equal(semantic.stats.failed, 0);
+  assert.equal(errors, 0);
+  t.mock.timers.tick(10);
+  await new Promise(setImmediate);
+  assert.equal(grabs, 2, "the eye resumes without the 3-second error backoff");
+});
+
+test("a genuine capture error still backs off rather than spinning", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let grabs = 0,
+    errors = 0;
+  const semantic = new ScreenSemantic({
+    onset: 10,
+    retry: 3000,
+    grab: async () => {
+      grabs++;
+      throw Error("Screen unavailable");
+    },
+    onError: () => errors++,
+  });
+  semantic.running = true;
+  const controller = new AbortController();
+  const loop = semantic.loop(controller.signal);
+  t.after(async () => {
+    controller.abort();
+    await loop;
+  });
+  t.mock.timers.tick(10);
+  await new Promise(setImmediate);
+  assert.equal(semantic.stats.failed, 1);
+  assert.equal(errors, 1);
+  t.mock.timers.tick(2999);
+  await new Promise(setImmediate);
+  assert.equal(grabs, 1);
+  t.mock.timers.tick(1);
+  await new Promise(setImmediate);
+  assert.equal(grabs, 2);
+});
+
 test("resident screen semantics skip unchanged frames and replace on change", async () => {
   let image = "screen-a",
     scans = 0,

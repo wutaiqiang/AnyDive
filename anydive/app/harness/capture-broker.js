@@ -30,6 +30,7 @@ class CaptureBroker {
     {
       key,
       signal,
+      boundary,
       background = false,
       reusable = true,
       consumer = "semantics",
@@ -37,7 +38,9 @@ class CaptureBroker {
     },
     capture,
   ) {
-    signal = AbortSignal.any([signal, this.controller.signal].filter(Boolean));
+    signal = AbortSignal.any(
+      [signal, boundary?.signal, this.controller.signal].filter(Boolean),
+    );
     signal.throwIfAborted();
     const sourceRevision = this.harness?.work.sources.screen;
     const generation = this.generation;
@@ -45,6 +48,7 @@ class CaptureBroker {
     const fresh = (entry) =>
       entry &&
       entry.key === key &&
+      entry.boundary === boundary &&
       entry.sourceRevision === sourceRevision &&
       validContext() &&
       this.clock() - entry.at >= 0 &&
@@ -60,6 +64,7 @@ class CaptureBroker {
           !row.background &&
           row.reusable &&
           row.key === key &&
+          row.boundary === boundary &&
           row.generation === generation &&
           row.sourceRevision === sourceRevision &&
           !row.signal?.aborted,
@@ -82,6 +87,7 @@ class CaptureBroker {
     const current = work?.signal || signal;
     const entry = {
       key,
+      boundary,
       reusable,
       background,
       generation,
@@ -113,7 +119,7 @@ class CaptureBroker {
         const frame = { ...raw, meta: { ...raw?.meta, captureSequence: id } };
         const at = frame.meta.frameTime ?? started;
         if (reusable && frame.images?.length === 1)
-          this.cached = { key, frame, at, sourceRevision };
+          this.cached = { key, frame, at, sourceRevision, boundary };
         return frame;
       } finally {
         lease?.release();

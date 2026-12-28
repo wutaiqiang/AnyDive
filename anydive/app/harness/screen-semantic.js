@@ -226,6 +226,13 @@ class ScreenSemantic {
         waitMs = this.interval;
       } catch (error) {
         if (signal.aborted || !this.running) break;
+        // Foreground input/capture can retire a pre-action sample. Yield the
+        // read-only lane, then sample again; cancellation is not a broken
+        // reader and must not impose the multi-second failure backoff.
+        if (error?.name === "AbortError") {
+          waitMs = this.onset;
+          continue;
+        }
         this.stats.failed++;
         this.onError?.(error);
         waitMs = this.retry;
