@@ -44,6 +44,14 @@ function describeStep(step) {
     case "keyup":
       text = action + " " + step.text;
       break;
+    case "open":
+    case "switch":
+    case "focus":
+      // The named app is the scope of this action's expected visible result,
+      // not private typed text. Losing it made app activation get judged as
+      // completion of the entire cross-app goal.
+      text = action + (step.text ? " " + String(step.text).slice(0, 120) : "");
+      break;
     case "sleep":
     case "wait":
     case "observe":

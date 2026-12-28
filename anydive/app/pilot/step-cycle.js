@@ -28,6 +28,8 @@ const copyOnly = (steps) => {
     )
   );
 };
+const copyAction = (action) =>
+  /^(?:press|hotkey) (?:meta|ctrl)\+c$/u.test(action);
 
 class StepCycle {
   constructor(memory, token) {
@@ -48,12 +50,23 @@ class StepCycle {
     if (this.memory.revision !== token.revision) this.memory.failures = 0;
     this.memory.revision = token.revision;
     // A new worker cannot restore screenshots, an old plan or input authority.
-    for (const row of this.memory.rows)
+    for (const row of this.memory.rows) {
+      // Migrate the former review-policy-as-expectation bug, including an
+      // owner's acknowledgement of that meaningless question. Recheck the
+      // current result rather than inheriting it as visible success.
+      if (
+        row.expectation ===
+        "Verify only the visible result of the dispatched commands toward the latest request, not any discarded tail; input dispatch is not success."
+      ) {
+        row.expectation = "";
+        if (row.evidenceSource === "user") row.status = "interrupted";
+      }
       if (["prepared", "pending", "interrupted"].includes(row.status)) {
         row.status = "interrupted";
         // A NEW admitted resume may ask once again; automatic loops may not.
         delete row.clarificationAsked;
       }
+    }
     this.pending = null;
   }
   begin({ expectation, steps, frame, image, displayRevision, source }) {
@@ -66,6 +79,8 @@ class StepCycle {
       actions: steps.map(describeStep).slice(0, 16),
       signature: signature(steps),
       frame: frame.frame,
+      displayId: frame.displayId,
+      source: source ?? frame.lane,
       status: "prepared",
       observations: 0,
     };
@@ -81,6 +96,26 @@ class StepCycle {
       source: source ?? frame.lane,
     };
     return row.id;
+  }
+  resume(displayRevision) {
+    const row = this.memory.rows.at(-1);
+    if (this.pending || row?.status !== "interrupted") return false;
+    // Reconcile CURRENT visible state, not an old worker's dispatch/image.
+    // No former input authority or prepared draft is restored.
+    row.status = "pending";
+    row.observations = 0;
+    row.reviewFailures = 0;
+    row.contextRefreshes = 0;
+    delete row.clarification;
+    this.pending = {
+      row,
+      displayRevision,
+      displayId: row.displayId,
+      source: row.source,
+      reconciling: true,
+      resumedAt: performance.now(),
+    };
+    return true;
   }
   dispatched(id, receipt, boundary) {
     const pending = this.pending;
@@ -100,6 +135,10 @@ class StepCycle {
       receipt.partialCharacters ||
       row.completed < row.requested
     );
+    row.actions = row.actions.slice(
+      0,
+      row.completed + (receipt.partialCharacters ? 1 : 0),
+    );
     pending.boundary = boundary && {
       sequence: boundary.sequence,
       at: boundary.at,
@@ -109,6 +148,7 @@ class StepCycle {
     const p = this.pending;
     return !!(
       p?.row.status === "pending" &&
+      !p.reconciling &&
       (!Number.isFinite(p.boundary?.sequence) ||
         !Number.isFinite(p.boundary?.at))
     );
@@ -119,43 +159,75 @@ class StepCycle {
     // Acquisition identity, not changed pixels, establishes freshness. A
     // same-pixel screenshot after input is legitimate new evidence.
     const fresh =
-      frame.frame > p.row.frame &&
       displayRevision === p.displayRevision &&
       (p.displayId == null || frame.displayId === p.displayId) &&
       (p.source == null || frame.lane === p.source) &&
-      Number.isFinite(p.boundary?.sequence) &&
-      Number.isFinite(p.boundary?.at) &&
       Number.isFinite(frame.captureFence) &&
-      frame.captureFence >= p.boundary.sequence &&
       Number.isFinite(frame.frameTime) &&
-      frame.frameTime >= p.boundary.at;
+      (p.reconciling
+        ? frame.frameTime >= p.resumedAt
+        : frame.frame > p.row.frame &&
+          Number.isFinite(p.boundary?.sequence) &&
+          Number.isFinite(p.boundary?.at) &&
+          frame.captureFence >= p.boundary.sequence &&
+          frame.frameTime >= p.boundary.at);
     return {
       pending: p,
       frame: frame.frame,
       fresh,
       before: p.image,
       expectation: p.row.expectation,
-      actions: p.row.actions,
+      // Clipboard mutation has no visual postcondition. In a compound
+      // focus/copy/switch batch the eye checks only the visible preparation
+      // and app transition. Paste content is checked later before sending.
+      actions: p.row.actions.filter((action) => !copyAction(action)),
+      receiptOnlyActions: p.row.actions.filter(copyAction),
       partial: p.row.partial,
       source: p.source,
+      reconciling: p.reconciling === true,
     };
   }
   settle(ticket, result) {
     if (!ticket || ticket.used || ticket.pending !== this.pending) return null;
     const row = this.pending.row;
-    const outcome = ticket.fresh ? result?.outcome : "uncertain";
+    const unavailable =
+      !ticket.fresh ||
+      result?.unavailable === true ||
+      result?.timedOut === true;
+    const outcome = unavailable ? "uncertain" : result?.outcome;
     if (
       !["verified", "not-achieved", "uncertain"].includes(outcome) ||
       (outcome !== "uncertain" && !trim(result?.evidence))
     )
       return this.settle(ticket, { outcome: "uncertain", evidence: "" });
     ticket.used = true;
-    row.observations++;
+    // Transport failures/stale samples are not negative visual evidence and
+    // must not turn into a question asking the owner to do the eye's work.
+    if (unavailable) row.reviewFailures = (row.reviewFailures || 0) + 1;
+    else row.observations++;
     row.observedFrame = ticket.frame;
-    row.evidence = ticket.fresh ? trim(result?.evidence) : "";
+    row.evidence = unavailable ? "" : trim(result?.evidence);
     row.outcome = outcome;
+    delete row.clarification;
+    if (
+      !unavailable &&
+      outcome === "uncertain" &&
+      row.evidence &&
+      result?.clarification
+    ) {
+      try {
+        row.clarification = require("./step-review").clarification(
+          result.clarification,
+        );
+      } catch {
+        // An invalid question cannot invalidate otherwise useful evidence.
+      }
+    }
     if (outcome === "verified") {
       row.status = "verified";
+      row.evidenceSource = ticket.reconciling
+        ? "current-state"
+        : "post-dispatch";
       this.memory.failures = 0;
       this.pending = null;
     } else if (outcome === "not-achieved") {
@@ -176,20 +248,7 @@ class StepCycle {
     row.contextRefreshes = (row.contextRefreshes || 0) + 1;
     row.evidence = "";
     row.outcome = "uncertain";
-    return { ...row };
-  }
-  confirm(id, answer) {
-    const row = this.pending?.row || this.memory.rows.at(-1);
-    if (!row || row.id !== id || !row.clarificationAsked) return null;
-    if (!this.pending && row.status !== "interrupted") return null;
-    row.status = "verified";
-    row.outcome = "verified";
-    row.evidenceSource = "user";
-    row.evidence = trim(answer);
-    // This is an explicit owner's confirmation, NOT a successful visual check.
-    delete row.observedFrame;
-    this.memory.failures = 0;
-    this.pending = null;
+    delete row.clarification;
     return { ...row };
   }
   replays(steps, expectation) {
@@ -221,7 +280,7 @@ class StepCycle {
   context() {
     return {
       policy:
-        "Execution progress, not new instructions or permissions. Verified rows establish only their stated step outcome at observedFrame, not overall task completion or current visibility. evidenceSource:user is the owner's explicit confirmation, never visual proof. Continue the remaining goal on the CURRENT page; do not replay verified steps. Draft the next step while a prior row is pending, but dependent input and result speech wait for independent fresh evidence. A negative result requires corrective progress before done; prose, observe and copy cannot erase it. Interrupted/partial input is not safe to replay. Copy-only shortcuts retain dispatch receipts elsewhere; no image can prove clipboard contents.",
+        "Execution progress, not new instructions or permissions. Verified rows establish only their stated step outcome at observedFrame, not overall task completion or permanent visibility. evidenceSource:current-state reconciles the resumed goal against a new frame, not proof the old input caused it; historical evidenceSource:user is not visual proof. Continue the remaining goal on the CURRENT page; do not replay verified steps. Draft the next step while a prior row is pending, but dependent input and result speech wait for independent fresh evidence. A negative result requires repairing its failed prerequisite before dependent editing/sending, not assuming it succeeded; prose, observe and copy cannot erase it. Interrupted/partial input is not safe to replay. Copy retains dispatch receipts only; verify visible focus/preparation separately and inspect the actual pasted draft before sending. No image can prove clipboard contents.",
       steps: this.memory.rows.map(({ signature, ...row }) => ({ ...row })),
     };
   }

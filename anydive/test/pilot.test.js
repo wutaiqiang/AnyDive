@@ -10254,30 +10254,41 @@ test("a slow but healthy step eye is not restarted at 2.5 seconds and only relea
   assert.equal(f.messages.at(-1), "已输入");
 });
 
-test("unresolved step asks one specific owner question and explicit confirmation continues without replaying the dispatched input", async (t) => {
+test("only a genuinely missing choice asks the owner, and the answer still needs automatic fresh verification", async (t) => {
   const f = setup([
     batch(1, 'expect "Draft hello is visible"\ntype "hello"'),
     batch(2, 'expect "Submit draft"\npress enter'),
     batch(3, 'expect "Submit draft"\npress enter'),
-    batch(4, 'done "草稿已确认，未发送"'),
+    batch(4, 'done "草稿已核实，未发送"'),
   ]);
   t.after(() => f.pilot.close());
   stepCycleFixture(f);
-  f.pilot.env.verifyStep = async () => ({
-    outcome: "uncertain",
-    evidence: "Field partly occluded",
-  });
+  const clarification = {
+    reason: "ambiguous-target",
+    question: "要填左侧还是右侧的输入框？",
+    options: ["左侧", "右侧"],
+  };
   let asked = 0;
-  f.pilot.c.translate = (text, values) =>
-    text.replace("{expectation}", values?.expectation || "");
+  let observedCycle;
+  f.pilot.env.verifyStep = async () =>
+    ((observedCycle = f.pilot.taskMemory.executionCycle), asked)
+      ? {
+          outcome: "verified",
+          evidence: "The selected right-hand field contains hello",
+        }
+      : {
+          outcome: "uncertain",
+          evidence: "Two matching fields, requested side unspecified",
+          clarification,
+        };
   f.pilot.c.askUser = async (value) => {
     asked++;
-    assert.match(value.question, /Draft hello is visible/);
+    assert.equal(value.question, clarification.question);
     assert.equal(
       f.pilot.harness.goalCurrent().pendingQuestion.text,
       value.question,
     );
-    return value.options[0];
+    return value.options[1];
   };
   await f.pilot.ask("输入 hello，不要发送");
   assert.deepEqual(f.errors, []);
@@ -10285,10 +10296,15 @@ test("unresolved step asks one specific owner question and explicit confirmation
   assert.deepEqual(f.ctx.events, [["type", "hello"]]);
   assert.equal(f.requests.length, 4);
   const step = checkpointContext(f.requests[3][1]).executionCycle.steps[0];
-  assert.equal(step.evidenceSource, "user");
-  assert.equal(step.status, "verified");
-  assert.equal(step.observedFrame, undefined);
-  assert.equal(f.messages.at(-1), "草稿已确认，未发送");
+  assert.notEqual(step.evidenceSource, "user");
+  assert.equal(
+    step.status,
+    "pending",
+    "the prepared plan cannot presume its parallel eye result",
+  );
+  assert.equal(observedCycle.rows[0].evidenceSource, "post-dispatch");
+  assert.equal(observedCycle.rows[0].status, "verified");
+  assert.equal(f.messages.at(-1), "草稿已核实，未发送");
 });
 
 test("free-text clarification is fresh review context, never implicit confirmation or permission to replay", async (t) => {
@@ -10298,7 +10314,15 @@ test("free-text clarification is fresh review context, never implicit confirmati
   ]);
   t.after(() => f.pilot.close());
   stepCycleFixture(f);
-  f.pilot.env.verifyStep = async () => ({ outcome: "uncertain", evidence: "" });
+  f.pilot.env.verifyStep = async () => ({
+    outcome: "uncertain",
+    evidence: "Two editable fields",
+    clarification: {
+      reason: "ambiguous-target",
+      question: "左侧还是右侧输入框？",
+      options: [],
+    },
+  });
   let asked = 0;
   f.pilot.c.askUser = async () => {
     asked++;
@@ -10321,7 +10345,15 @@ test("silence at the recovery question keeps the goal resumable and never consen
   ]);
   t.after(() => f.pilot.close());
   stepCycleFixture(f);
-  f.pilot.env.verifyStep = async () => ({ outcome: "uncertain", evidence: "" });
+  f.pilot.env.verifyStep = async () => ({
+    outcome: "uncertain",
+    evidence: "Two editable fields",
+    clarification: {
+      reason: "ambiguous-target",
+      question: "左侧还是右侧输入框？",
+      options: [],
+    },
+  });
   f.pilot.c.askUser = async () => null;
   await f.pilot.ask("输入 hello，不要发送");
   assert.deepEqual(f.errors, []);
@@ -10329,7 +10361,69 @@ test("silence at the recovery question keeps the goal resumable and never consen
   assert.equal(f.pilot.harness.goalCurrent().status, "paused");
 });
 
-test("continue after a paused unverified step asks about that step instead of blindly replaying it", async (t) => {
+test("routine occlusion and unavailable eyes never ask the user to certify execution, even with a discarded batch tail", async (t) => {
+  for (const unavailable of [false, true]) {
+    const f = setup([
+      batch(
+        1,
+        'expect "Article visible after scrolling"\nclick 100,200\nscroll 400',
+      ),
+      batch(2, 'expect "Submit"\npress enter'),
+      batch(3, 'expect "Submit"\npress enter'),
+    ]);
+    t.after(() => f.pilot.close());
+    stepCycleFixture(f);
+    f.pilot.c.askUser = () =>
+      assert.fail("An infrastructure/visibility failure is not a user choice");
+    let reviews = 0;
+    f.pilot.env.verifyStep = async ({ expectation, actions }) => {
+      reviews++;
+      assert.equal(expectation, "");
+      assert.deepEqual(actions, ["click 100,200"]);
+      return {
+        outcome: "uncertain",
+        evidence: unavailable ? "" : "Loading indicator obscures the result",
+        unavailable,
+      };
+    };
+    await f.pilot.ask("打开新闻并查看内容");
+    assert.deepEqual(f.errors, []);
+    assert.equal(reviews, 2);
+    assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 1);
+    assert.equal(
+      f.ctx.events.filter(([op]) => ["key", "scroll"].includes(op)).length,
+      0,
+    );
+    assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+    const row = f.pilot.taskMemory.executionCycle.rows[0];
+    assert.equal(row.observations, unavailable ? 0 : 2);
+    assert.equal(row.reviewFailures || 0, unavailable ? 2 : 0);
+  }
+});
+
+test("transient step observer error is retried automatically and the next fresh eye releases work without questioning", async (t) => {
+  const f = setup([
+    batch(1, 'expect "News home visible"\ntype "news"'),
+    batch(2, 'expect "Do not execute this stale draft"\npress enter'),
+    batch(3, 'done "新闻已打开"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  f.pilot.c.askUser = () =>
+    assert.fail("Do not transfer a transient review failure to the owner");
+  let reviews = 0;
+  f.pilot.env.verifyStep = async () => {
+    if (++reviews === 1) throw new SyntaxError("Incomplete reviewer response");
+    return { outcome: "verified", evidence: "Expected news home visible" };
+  };
+  await f.pilot.ask("打开新闻首页");
+  assert.deepEqual(f.errors, []);
+  assert.equal(reviews, 2);
+  assert.deepEqual(f.ctx.events, [["type", "news"]]);
+  assert.equal(f.messages.at(-1), "新闻已打开");
+});
+
+test("continue after a paused step automatically reconciles fresh current state without asking or replaying old input", async (t) => {
   const f = setup([
     batch(1, 'expect "First draft visible"\ntype "first"'),
     batch(2, 'expect "Submit"\npress enter'),
@@ -10342,23 +10436,35 @@ test("continue after a paused unverified step asks about that step instead of bl
   f.pilot.env.verifyStep = async () => ({ outcome: "uncertain", evidence: "" });
   await f.pilot.ask("填写 first 和 next 两个字段");
   assert.equal(f.pilot.harness.goalCurrent().status, "paused");
-  let asked = 0;
-  f.pilot.c.askUser = async (value) => {
-    asked++;
-    assert.equal(
-      f.requests.length,
-      3,
-      "no planner/input before reconciling the old step",
+  f.pilot.c.askUser = async () =>
+    assert.fail(
+      "Current visible state belongs to eyes, not an owner confirmation",
     );
-    return value.options[0];
+  let reviews = 0;
+  let observedCycle;
+  f.pilot.env.verifyStep = async ({ reconciling, before }) => {
+    observedCycle = f.pilot.taskMemory.executionCycle;
+    if (++reviews === 1) {
+      assert.equal(reconciling, true);
+      assert.equal(
+        before,
+        undefined,
+        "old worker's image is never resurrected",
+      );
+      assert.deepEqual(f.ctx.events, [["type", "first"]]);
+    }
+    return {
+      outcome: "verified",
+      evidence:
+        reviews === 1
+          ? "First field contains first"
+          : "Second field contains next",
+    };
   };
-  f.pilot.env.verifyStep = async () => ({
-    outcome: "verified",
-    evidence: "Second field visible",
-  });
   await f.pilot.ask("继续");
   assert.deepEqual(f.errors, []);
-  assert.equal(asked, 1);
+  assert.equal(reviews, 2);
+  assert.equal(observedCycle.rows[0].evidenceSource, "current-state");
   assert.deepEqual(f.ctx.events, [
     ["type", "first"],
     ["type", "next"],
@@ -10554,6 +10660,45 @@ test("copy-only receipts do not trigger impossible screenshot verification or st
   assert.equal(f.messages.at(-1), "已输入");
 });
 
+test("address selection plus copy and copy plus app switch verify only their visible preparation, never clipboard contents or final recipient", async (t) => {
+  const f = setup([
+    batch(1, "hotkey cmd+l\nhotkey cmd+c"),
+    batch(2, "hotkey cmd+c\nswitch WeChat"),
+    batch(3, 'done "已切到微信，尚未粘贴或发送"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  f.ctx.switchApp = async (app) => f.ctx.events.push(["switch", app]);
+  f.pilot.c.askUser = () =>
+    assert.fail("Screenshots cannot certify clipboard data");
+  let reviews = 0;
+  f.pilot.env.verifyStep = async ({
+    actions,
+    receiptOnlyActions,
+    expectation,
+  }) => {
+    reviews++;
+    assert.equal(expectation, "");
+    assert.deepEqual(receiptOnlyActions, ["hotkey meta+c"]);
+    assert.deepEqual(
+      actions,
+      reviews === 1 ? ["hotkey meta+l"] : ["switch WeChat"],
+    );
+    return {
+      outcome: "verified",
+      evidence:
+        reviews === 1
+          ? "URL selected in the browser address bar"
+          : "WeChat is foreground; requested recipient has not been selected",
+    };
+  };
+  await f.pilot.ask("复制当前新闻链接，然后切到微信");
+  assert.deepEqual(f.errors, []);
+  assert.equal(reviews, 2);
+  assert.equal(f.messages.at(-1), "已切到微信，尚未粘贴或发送");
+  assert(!f.ctx.events.some(([op]) => op === "type"));
+});
+
 test("a truncated batch reviews the dispatched prefix, not the discarded expectation", async (t) => {
   const f = setup([
     batch(
@@ -10566,7 +10711,11 @@ test("a truncated batch reviews the dispatched prefix, not the discarded expecta
   stepCycleFixture(f);
   f.pilot.env.verifyStep = async ({ expectation, actions }) => {
     assert.doesNotMatch(expectation, /Target visible after scrolling/);
-    assert.match(expectation, /dispatched commands/);
+    assert.equal(
+      expectation,
+      "",
+      "internal review policy is not a task expectation",
+    );
     assert.deepEqual(actions, ["click 100,200"]);
     return { outcome: "verified", evidence: "Chat is open" };
   };
@@ -10982,13 +11131,19 @@ test("queue intake during a delayed eye review retires the old draft and never p
     batch(1, 'expect "first field visible"\ntype "first"'),
     batch(2, 'expect "second field visible"\ntype "must not run"'),
     batch(3, 'done "已完成"'),
+    batch(4, 'done "已完成"'),
   ]);
   t.after(() => f.pilot.close());
   f.pilot.env.platform = "darwin";
   stepCycleFixture(f);
   const eye = Promise.withResolvers(),
     draft = Promise.withResolvers();
-  f.pilot.env.verifyStep = () => eye.promise;
+  let reconciliations = 0;
+  f.pilot.env.verifyStep = ({ reconciling }) => {
+    if (!reconciling) return eye.promise;
+    reconciliations++;
+    return { outcome: "uncertain", evidence: "", unavailable: true };
+  };
   const send = f.pilot.wire.send;
   f.pilot.wire.send = async (...args) => {
     const output = await send(...args);
@@ -11028,9 +11183,10 @@ test("queue intake during a delayed eye review retires the old draft and never p
   assert.deepEqual(f.pilot.taskMemory, memory);
   assert.equal(
     f.requests.length,
-    2,
-    "unconfirmed interrupted input blocks before another doomed planner request",
+    4,
+    "resumed work gets bounded fresh reconciliation; no old dependent draft is released",
   );
+  assert.equal(reconciliations, 2);
 });
 
 test("long task repairs a second grounding disagreement through a scoped question without losing verified progress", async (t) => {
@@ -11187,6 +11343,40 @@ test("grounding repair cannot be washed away by a scroll, Tab, copy or unrelated
       "observer-unavailable",
     );
   }
+});
+
+test("a malformed repair inspect gets its bounded format correction instead of immediately exhausting the grounding handoff", async (t) => {
+  const f = setup([
+    batch(1, 'target "Chat result"\nclick 500,300'),
+    batch(2, 'target "Chat result"\nclick 520,300'),
+    batch(3, "inspect 760,640,600,200"),
+    batch(4, 'expect "Chat search focused"\nhotkey cmd+f'),
+    batch(5, 'done "已切换到搜索，未发送"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  let attempts = 0;
+  f.pilot.env.ground = async ({ fallback }) => {
+    attempts++;
+    return {
+      ...fallback,
+      source: "planner",
+      confidence: 0,
+      votes: 0,
+      rejection: "conflicting-lanes",
+    };
+  };
+  f.pilot.c.askUser = () =>
+    assert.fail("A correctable DSL error does not need owner input");
+  await f.pilot.ask("打开已确认的聊天");
+  assert.deepEqual(f.errors, []);
+  assert.equal(
+    attempts,
+    2,
+    "format correction never grants another rejected click attempt",
+  );
+  assert.deepEqual(f.ctx.events, [["key", "meta+f"]]);
+  assert.equal(f.messages.at(-1), "已切换到搜索，未发送");
 });
 
 test("deterministic repair waits for fresh eyes and never promotes dispatch to completion", async (t) => {

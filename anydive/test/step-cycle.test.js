@@ -91,6 +91,106 @@ test("new worker keeps historical progress but cannot restore old image/commit a
   assert.equal(cycle.token.goalId, 1);
 });
 
+test("interrupted steps reconcile current state using fresh acquisition, not a fabricated before frame or dispatch boundary", () => {
+  const { memory, token } = setup();
+  const cycle = new StepCycle(memory, { ...token, revision: 3 });
+  assert(cycle.resume(7));
+  assert.equal(cycle.pending.image, undefined);
+  assert.equal(cycle.pending.boundary, undefined);
+  assert.equal(cycle.missingBoundary, false);
+  const at = cycle.pending.resumedAt;
+  assert.equal(
+    cycle.ticket({ frame: 1, frameTime: at - 1, captureFence: 0 }, 7).fresh,
+    false,
+  );
+  assert.equal(
+    cycle.ticket({ frame: 1, frameTime: at + 1, captureFence: 0 }, 8).fresh,
+    false,
+  );
+  const ticket = cycle.ticket(
+    { frame: 1, frameTime: at + 1, captureFence: 0 },
+    7,
+  );
+  assert(ticket.fresh);
+  assert(ticket.reconciling);
+  const result = cycle.settle(ticket, {
+    outcome: "verified",
+    evidence: "Intended chat header visible now",
+  });
+  assert.equal(result.evidenceSource, "current-state");
+  assert.equal(cycle.completionBlocked, false);
+});
+
+test("failed/stale reviews cannot retain questions or count as visible mismatch evidence", () => {
+  const { cycle } = setup();
+  const clarification = {
+    reason: "ambiguous-target",
+    question: "哪个联系人？",
+    options: ["甲", "乙"],
+  };
+  const one = cycle.ticket({ frame: 2, captureFence: 3, frameTime: 101 }, 0);
+  cycle.settle(one, {
+    outcome: "uncertain",
+    evidence: "Two matching names",
+    clarification,
+  });
+  assert.equal(
+    cycle.pending.row.clarification.question,
+    clarification.question,
+  );
+  const two = cycle.ticket({ frame: 3, captureFence: 3, frameTime: 102 }, 0);
+  const row = cycle.settle(two, {
+    outcome: "verified",
+    evidence: "not usable",
+    unavailable: true,
+    clarification,
+  });
+  assert.equal(row.status, "pending");
+  assert.equal(row.observations, 1);
+  assert.equal(row.reviewFailures, 1);
+  assert.equal(row.clarification, undefined);
+  assert.equal(row.evidence, "");
+});
+
+test("resuming a step cannot substitute a camera or another display for the original desktop source", () => {
+  const memory = {};
+  const token = { goalId: 1, revision: 1, scope: "desktop" };
+  const first = new StepCycle(memory, token);
+  first.begin({
+    steps: parse('type "hello"'),
+    frame: { frame: 1, lane: "screen", displayId: 1 },
+    image: "private-before",
+  });
+  const next = new StepCycle(memory, { ...token, revision: 2 });
+  next.resume(0);
+  const sample = {
+    frame: 2,
+    frameTime: next.pending.resumedAt + 1,
+    captureFence: 1,
+    lane: "screen",
+    displayId: 1,
+  };
+  assert.equal(next.ticket(sample, 0).fresh, true);
+  assert.equal(next.ticket({ ...sample, lane: "camera" }, 0).fresh, false);
+  assert.equal(next.ticket({ ...sample, displayId: 2 }, 0).fresh, false);
+});
+
+test("only actual dispatched prefixes are supplied to the eye after partial input", () => {
+  const cycle = new StepCycle({}, { goalId: 1, scope: "desktop", revision: 1 });
+  const id = cycle.begin({
+    steps: parse('type "hello"\npress enter'),
+    frame: { frame: 1 },
+    image: "before",
+  });
+  cycle.dispatched(
+    id,
+    { completed: 1, requested: 2, interrupted: true },
+    { sequence: 1, at: 10 },
+  );
+  assert.deepEqual(cycle.pending.row.actions, ["type [5 chars]"]);
+  assert.equal(cycle.pending.row.partial, true);
+});
+
 test("navigation during review retires only the sample, not the dispatched receipt or remaining goal", () => {
   const { cycle } = setup();
   const pending = cycle.pending;
@@ -167,6 +267,31 @@ test("review output cannot request tools, smuggle plans or assert success withou
     { content: '{"outcome":"verified","evidence":"yes"}', tool_calls: [{}] },
   ])
     assert.throws(() => evidence(message));
+  const clarification = {
+    reason: "ambiguous-target",
+    question: "哪个联系人？",
+    options: ["甲", "乙"],
+  };
+  assert.equal(
+    evidence({
+      content: JSON.stringify({
+        outcome: "uncertain",
+        evidence: "Two matching recipients",
+        clarification,
+      }),
+    }).clarification.question,
+    clarification.question,
+  );
+  for (const value of [
+    { outcome: "verified", evidence: "Visible", clarification },
+    { outcome: "uncertain", evidence: "", clarification },
+    {
+      outcome: "uncertain",
+      evidence: "Network failed",
+      clarification: { ...clarification, reason: "timeout" },
+    },
+  ])
+    assert.throws(() => evidence({ content: JSON.stringify(value) }));
 });
 
 test("negative evidence blocks completion until new verified progress, including across copy and worker restart", () => {
@@ -251,7 +376,7 @@ test("step reviewer uses the actual model adapter, bounded output, correlation a
     },
   });
   assert.equal(result.outcome, "verified");
-  assert.equal(payload.max_tokens, 320);
+  assert.equal(payload.max_tokens, 512);
   assert.equal(payload.tools, undefined);
   const content = payload.messages[1].content;
   assert.deepEqual(JSON.parse(content[0].text).step, step);

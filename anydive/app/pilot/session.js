@@ -3490,10 +3490,9 @@ class Pilot {
     };
     const clarifyStep = async () => {
       const pending = cycle?.pending;
-      const row = pending?.row || cycle?.memory.rows.at(-1);
+      const row = pending?.row;
       if (
-        !row ||
-        (!pending && row.status !== "interrupted") ||
+        !row?.clarification ||
         row.clarificationAsked ||
         !c.askUser ||
         speaker.role !== "owner"
@@ -3501,17 +3500,9 @@ class Pilot {
         return false;
       row.clarificationAsked = true;
       cancelSpeech();
-      const options = [
-        tr("Already completed · Continue without repeating"),
-        tr("Look again · Do not repeat input"),
-        tr("Keep paused"),
-      ];
       const value = {
-        question: tr(
-          "I could not confirm this step: {expectation}. Did it complete? You can also describe what is wrong.",
-          { expectation: row.expectation },
-        ),
-        options,
+        question: row.clarification.question,
+        options: row.clarification.options,
       };
       clearTimeout(timer);
       remaining -= performance.now() - activeSince;
@@ -3535,34 +3526,22 @@ class Pilot {
       if (
         typeof reply !== "string" ||
         !reply.trim() ||
-        reply === options[2] ||
         interaction.turnStopCommand(reply)
       )
         return false;
-      const choice = { question: value.question, options, userAnswer: reply };
+      const choice = { ...value, userAnswer: reply };
       const answer = this.taskMemory
         ? recordChoice(this.taskMemory, choice, this.sequence)
         : choice;
       this.log.push(answer);
       this.log = this.log.slice(-12);
-      if (reply === options[0]) {
-        cycle.confirm(row.id, reply);
-        this.syncGoalPlan(goalToken);
-        diagnoseStep("released", row.id, {
-          stage: "action",
-          state: "completed",
-          reason: "step-user-confirmed",
-        });
-      } else {
-        // Resuming cannot resurrect the prior worker's private before frame
-        // or input authority. A bare "continue" / correction is not proof.
-        if (!pending) return false;
-        // A free-form correction or "look again" changes the review context,
-        // not success/authority. One fresh review window, still NO input replay.
-        pending.row.observations = 0;
-        pending.row.contextRefreshes = 0;
-        delete pending.reviewDeadline;
-      }
+      // A choice supplies missing context, never certifies an input result.
+      // One fresh automatic review window, no old input replay or authority.
+      pending.row.observations = 0;
+      pending.row.reviewFailures = 0;
+      pending.row.contextRefreshes = 0;
+      delete pending.row.clarification;
+      delete pending.reviewDeadline;
       return true;
     };
     const finish = async (answer, prose = false, delivery = {}) => {
@@ -3988,14 +3967,7 @@ class Pilot {
           !cycle?.pending &&
           cycle?.memory.rows.at(-1)?.status === "interrupted"
         ) {
-          if (!(await clarifyStep())) {
-            this.pause();
-            return paused(
-              tr(
-                "Paused · The last step is not yet verified. No repeated input was sent.",
-              ),
-            );
-          }
+          cycle.resume(env.displayRevision?.());
           this.wire.previous = null;
           output = undefined;
           cap.fence();
@@ -4738,7 +4710,9 @@ class Pilot {
                       },
                       expectation: stepTicket.expectation,
                       actions: stepTicket.actions,
+                      receiptOnlyActions: stepTicket.receiptOnlyActions,
                       partial: stepTicket.partial,
+                      reconciling: stepTicket.reconciling,
                       request: currentRequest,
                       taskContext: stepContext,
                       before: stepTicket.before,
@@ -5134,6 +5108,8 @@ class Pilot {
                 observedFrame: description.frame,
                 attempt: result?.observations,
                 contextRefreshes: result?.contextRefreshes,
+                reviewFailures: result?.reviewFailures,
+                evidenceSource: result?.evidenceSource,
                 plannerPreempted,
                 durationMs: Math.round(performance.now() - reviewStarted),
                 reviewDurationMs: Math.round(
@@ -5162,6 +5138,7 @@ class Pilot {
                 (contextChanged && !pageChanged) ||
                 result?.contextRefreshes > 2 ||
                 result?.observations >= 2 ||
+                result?.reviewFailures >= 2 ||
                 cycle.memory.failures >= 2 ||
                 (cycle.pending &&
                   require("./review-budget").stepReviewBudget(cycle.pending) <=
@@ -5949,6 +5926,10 @@ class Pilot {
           ) {
             trace("retry", error);
             corrections++;
+            // An invalid tool envelope did not use the semantic repair
+            // opportunity. Let the existing bounded format retry correct it.
+            if (groundingMisses >= 2 && groundingRepairRounds > 0)
+              groundingRepairRounds--;
             this.log.push({
               error:
                 error.recovery ||
@@ -6232,6 +6213,10 @@ class Pilot {
           }
           trace("retry", error);
           corrections++;
+          // A rejected DSL line is not a completed repair decision and sends
+          // no input. Keep one format correction inside the SAME repair turn.
+          if (groundingMisses >= 2 && groundingRepairRounds > 0)
+            groundingRepairRounds--;
           const rejected = error.line
             ? call.input.trim().split(/\r?\n/)[error.line - 1]?.slice(0, 200)
             : "";
@@ -6639,9 +6624,7 @@ class Pilot {
           !(grounding?.role === "navigation" && steps.length === 1) &&
           !steps.some((step) => taskState.scrollProbe(step))
             ? cycle.begin({
-                expectation:
-                  (call.discarded ? "" : steps.expectation) ||
-                  "Verify only the visible result of the dispatched commands toward the latest request, not any discarded tail; input dispatch is not success.",
+                expectation: (call.discarded ? "" : steps.expectation) || "",
                 steps,
                 frame: description,
                 image: frame.images[0],

@@ -110,9 +110,15 @@ test("grounding sees bounded scoped step progress, not executable history or ano
   const context = groundingContext({ memory, goal });
   assert.equal(context.progress.length, 4);
   assert.equal(context.progress.at(-1).status, "not-achieved");
+  assert.equal(context.unmetStep.frame, 7);
+  assert.match(context.unmetStep.policy, /dependent edit\/send/);
   assert.doesNotMatch(JSON.stringify(context), /SECRET|PRIVATE|320,232/);
   assert.equal(
     groundingContext({ memory, goal: { ...goal, id: 8 } }).progress,
+    undefined,
+  );
+  assert.equal(
+    groundingContext({ memory, goal: { ...goal, id: 8 } }).unmetStep,
     undefined,
   );
   assert.equal(

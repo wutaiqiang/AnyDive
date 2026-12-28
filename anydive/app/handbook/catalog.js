@@ -68,7 +68,7 @@ const entries = [
     domains: ["weixin.qq.com"],
     sources: ["wechat", "policy"],
     tips: [
-      "WeChat: inspect foreground and CURRENT stage first. If the confirmed chat is already open, continue there; do not restart search. If results are visible, select the confirmed contact/group then verify the chat title. Otherwise inspect recent chats (one bounded list scroll if useful) or search once in WeChat's visible global 搜索 field, never browser/Spotlight search. Distinguish 联系人/群聊/聊天记录. Never reuse old coordinates.",
+      "WeChat: inspect foreground and CURRENT stage first. Continue an already confirmed chat; otherwise select the exact visible result or search once in global 搜索, never browser/Spotlight. Distinguish 联系人/群聊/聊天记录. A closed dropdown is NOT an opened chat: if the header still names the prior chat, repair selection before composing. Activate a result by keyboard only when its selection is visibly established; never Enter to test composer focus. Never reuse old coordinates.",
       "Contact homophones: use speechPhonetics compact/spaced pinyin or a short prefix. After at most two spellings, ask_user with exact visible candidate labels; never click through several people.",
       "Compose/send are separate: verify recipient, exact content and visible send control. Preserve existing drafts; remove only agent-created draft text after a mistake. Send once under explicit authorization; inspect the outgoing bubble/error indicator before any retry. Never report delivery from a click receipt alone.",
     ],
