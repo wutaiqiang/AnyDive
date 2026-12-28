@@ -382,9 +382,20 @@ function desktop(
       perceptionSetup(detect) {
         captionRoute = () => ({host:"direct", base:"https://example.test/v1", model:"fixture", key:"fixture"});
         perception.detect = detect; perception.intervalMs = 0; perception.sourceIntervalMs = {};
+        let sampleTime = performance.now();
+        perception.clock = sceneWatch.clock = () => sampleTime;
+        sceneWatch.advanceFrameTime = () => (sampleTime += 180);
+        sceneWatch.intervalMs = 0;
+        sceneWatch.detect = async (route, frame, objective, signal, options) => ({
+          phase:"waiting", key:"", message:"",
+          observation: {...await detect(route, frame, options.context.perception), facts:[]},
+        });
       },
       perceptionFrame(source, sequence) {
-        return perception.offer(source, {sequence, at:performance.now(), url:"fixture-" + source + sequence});
+        const frame = {sequence, at:sceneWatch.advanceFrameTime(), url:"fixture-" + source + sequence};
+        const accepted = perception.offer(source, frame);
+        if (source === "camera") { ensureResidentScene(); void sceneWatch.offer(frame, captionRoute()); }
+        return accepted;
       },
       perceptionRecords(sources) { return perception.read(sources); },
       residentStartup() {
@@ -2663,6 +2674,7 @@ test("actual main dual perception uses admitted text without ASR and survives mi
   });
   assert.equal(f.harness.perceptionFrame("screen", 1), true);
   assert.equal(f.harness.perceptionFrame("camera", 1), true);
+  assert.equal(f.harness.perceptionFrame("camera", 2), true);
   await tick();
   assert.equal(f.harness.perceptionRecords(["screen", "camera"]).length, 2);
   await f.harness.submit("看看这个物体");
@@ -2691,6 +2703,7 @@ test("actual main dispatches text before delayed eyes finish and never carries t
   });
   f.harness.perceptionFrame("screen", 1);
   f.harness.perceptionFrame("camera", 1);
+  f.harness.perceptionFrame("camera", 2);
   await tick();
   assert.equal(jobs.length, 2);
   await f.harness.submit("查看第二个物体");
@@ -2702,6 +2715,8 @@ test("actual main dispatches text before delayed eyes finish and never carries t
       uncertainty: "",
     });
   await tick();
+  f.harness.perceptionFrame("camera", 3);
+  await tick();
   assert.equal(jobs.length, 4);
   const first = f.harness.perceptionRecords(["screen", "camera"]);
   assert.equal(first.length, 2);
@@ -2710,6 +2725,7 @@ test("actual main dispatches text before delayed eyes finish and never carries t
     assert(job.context.inputs.some((r) => r.text === "查看第二个物体"));
     job.resolve({
       summary: "two objects in view",
+      sceneFacts: ["second object"],
       facts: ["second object"],
       uncertainty: "",
     });
@@ -2717,7 +2733,16 @@ test("actual main dispatches text before delayed eyes finish and never carries t
   await tick();
   const next = f.harness.perceptionRecords(["screen", "camera"]);
   assert.equal(next.length, 2);
-  assert(next.every((r) => r.contextMatched && r.facts[0] === "second object"));
+  assert(next.every((r) => r.contextMatched));
+  assert.equal(
+    next.find((r) => r.source === "screen").facts[0],
+    "second object",
+  );
+  assert.equal(
+    next.find((r) => r.source === "camera").sceneFacts[0],
+    "second object",
+  );
+  assert.equal(next.find((r) => r.source === "camera").facts.length, 0);
 });
 
 test("startup restores an opted-in resident screen before the first text request without enabling ASR", (t) => {

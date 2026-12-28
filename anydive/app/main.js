@@ -3000,10 +3000,11 @@ function armBargeIn() {
   }, BUDGETS.bargeInMs);
 }
 function readReply(text, { signal } = {}) {
-  if (signal?.aborted) return;
+  if (signal?.aborted)
+    return Promise.resolve({ completed: false, spoken: false });
   if (!supportsPilot || !config.speakReplies) {
     recordSpeechOmission(!supportsPilot ? "unsupported" : "muted");
-    return;
+    return Promise.resolve({ completed: true, spoken: false });
   }
   cancelReplyStream();
   clearCaptionSpeech();
@@ -3014,7 +3015,7 @@ function readReply(text, { signal } = {}) {
   captionStream()?.expectSpeech(captionToken);
   captionStream()?.finish(text, captionToken);
   replySpeaking = true;
-  void speechTurn
+  return speechTurn
     .say(
       text,
       config.speechRate ?? 1,
@@ -3024,11 +3025,13 @@ function readReply(text, { signal } = {}) {
       (end) => replyCaptionStream?.progress(end, captionToken),
       signal,
     )
+    .then((receipt) => ({ ...receipt, spoken: true }))
     .catch((error) => {
       if (error?.name !== "AbortError" && generation === replyGeneration) {
         diagnosticError("narration", error);
         ui("speechError", tr("Speech playback failed."));
       }
+      return { completed: false, spoken: true };
     })
     .finally(() => {
       replyCaptionStream?.speechEnded(captionToken);
@@ -3107,15 +3110,17 @@ const perception =
     }),
     // Resident semantic observation is not video playback or an on-demand
     // target capture. Pace it independently; neither ASR nor gestures wait.
-    sourceIntervalMs: { camera: 1500 },
+    // SceneWatch is the one camera producer; its frame-bound scene evidence
+    // uses the SAME cache/bus/context as the independently running desktop eye.
+    passive: (source) => source === "camera",
     route: () => captionRoute(),
     enabled: (source) =>
       mac &&
-      !activeGame() &&
       !showingSettings &&
       (source === "camera"
-        ? callMode && cameraOn && !sceneWatch.goal
-        : !scoped() &&
+        ? callMode && cameraOn
+        : !activeGame() &&
+          !scoped() &&
           (callMode ? callAssist : visionEnabled()) &&
           permissionState().screen === "ready"),
     sourceKey: (source) =>
@@ -3270,7 +3275,25 @@ function sharedScreenFrame(region, signal, analyze, background = false) {
 const sceneWatch = new (require("./scene-watch").SceneWatch)({
   harness,
   intervalMs: 1000,
-  context: () => sceneConversationContext(),
+  context: () => ({
+    ...sceneConversationContext(),
+    perception: perception.context("camera"),
+    perceptionSourceKey: perception.sourceKey("camera"),
+  }),
+  sourceCurrent: (context) =>
+    callMode &&
+    cameraOn &&
+    context.callRevision === harness.work.sources.call &&
+    context.cameraRevision === harness.work.sources.camera &&
+    context.route === visualRoute(),
+  observed: (value, context, frame) =>
+    perception.accept(
+      "camera",
+      frame,
+      context.perception,
+      value,
+      context.perceptionSourceKey,
+    ),
   report: (state, attempt, details = {}) =>
     diagnose("scene-watch", {
       stage: "model",
@@ -3304,7 +3327,8 @@ const sceneWatch = new (require("./scene-watch").SceneWatch)({
   invalidate: (context) => {
     if (locationHint?.observationContext === context) clearLocationHint();
   },
-  result: async (text, context, evidence, frame) => {
+  result: async (text, context, evidence, frame, { signal } = {}) => {
+    if (signal?.aborted || !sceneWatch.current(context)) return false;
     const feedback = context.feedback || "speech";
     status(text);
     // Marking and speech are independent consumers, not another planner round.
@@ -3312,8 +3336,14 @@ const sceneWatch = new (require("./scene-watch").SceneWatch)({
       feedback === "speech" || evidence.tie
         ? Promise.resolve(true)
         : publishSceneMarker(context, evidence, frame);
-    if (feedback !== "marker") readReply(text);
-    const shown = await marked;
+    const spoken = feedback === "marker" ? null : readReply(text, { signal });
+    const [shown, receipt] = await Promise.all([marked, spoken]);
+    if (
+      signal?.aborted ||
+      !sceneWatch.current(context) ||
+      receipt?.completed === false
+    )
+      return false;
     const memory = context.memory;
     if (memory && sceneWatch.goal?.context === context) {
       const record = () =>
@@ -3322,6 +3352,7 @@ const sceneWatch = new (require("./scene-watch").SceneWatch)({
           JSON.stringify({
             capability: "scene_watch",
             result: text,
+            delivery: receipt?.spoken ? "speech-completed" : "text-or-marker",
             ...evidence,
             ...(feedback !== "speech" && {
               markerShown: shown && !evidence.tie,
@@ -3483,6 +3514,7 @@ function sceneConversationContext() {
   );
   if (callAssist) scopes.push("desktop");
   return {
+    interactionMuted: sceneWatch.goal?.context.interactionMuted === true,
     observationTask: (() => {
       const goal =
         sceneWatch.goal &&
@@ -3504,7 +3536,11 @@ function sceneConversationContext() {
         : null;
     })(),
     latestInput:
-      sceneResidentInput?.sourceKey === sceneSourceKey()
+      sceneResidentInput?.sourceKey === sceneSourceKey() &&
+      !(
+        sceneResidentTaskStop?.sourceKey === sceneSourceKey() &&
+        sceneResidentInput.input.id <= sceneResidentTaskStop.input
+      )
         ? sceneResidentInput.input
         : null,
     history: require("./harness/perception-context").observationHistory(
@@ -3550,13 +3586,26 @@ function refreshSceneObservation(row) {
     if (updated)
       sceneWatch.revise(context.objective, {
         ...context,
+        interactionMuted: false,
         goalToken: harness.goalToken(context.goalToken.scope),
       });
+  } else if (sceneWatch.goal) {
+    // A guest changes conversational context, not the owner's task or rights.
+    // Fence an old unsolicited reply without restarting the camera worker.
+    sceneWatch.revise(sceneWatch.goal.objective, sceneWatch.goal.context, {
+      mode: sceneWatch.goal.mode,
+    });
   }
 }
 function startSceneObservation(value, token, resident = true) {
   const scope = "call:observation:owner";
-  sceneWatch.stop("replaced");
+  const reuse =
+    resident &&
+    sceneWatch.goal?.resident &&
+    sceneWatch.goal.context.callRevision === token.callRevision &&
+    sceneWatch.goal.context.cameraRevision === token.cameraRevision &&
+    sceneWatch.goal.context.route === token.route;
+  if (!reuse) sceneWatch.stop("replaced");
   // A resident eye owns its observation Goal, not the foreground user intent.
   // Do not replace harness.current while another planner is admitting input.
   harness.beginGoal(value.objective, {
@@ -3566,19 +3615,19 @@ function startSceneObservation(value, token, resident = true) {
     intent: null,
   });
   const store = conversationFor(apiKey());
-  sceneWatch.start(
-    value.objective,
-    {
-      objective: value.objective,
-      feedback: value.feedback || "speech",
-      memory: { store, generation: store.generation, key: apiKey() },
-      callRevision: token.callRevision,
-      cameraRevision: token.cameraRevision,
-      route: token.route,
-      goalToken: harness.goalToken(scope),
-    },
-    { mode: value.mode, resident },
-  );
+  const context = {
+    objective: value.objective,
+    feedback: value.feedback || "speech",
+    interactionMuted: value.interactionMuted === true,
+    memory: { store, generation: store.generation, key: apiKey() },
+    callRevision: token.callRevision,
+    cameraRevision: token.cameraRevision,
+    route: token.route,
+    goalToken: harness.goalToken(scope),
+  };
+  if (reuse) sceneWatch.revise(value.objective, context, { mode: value.mode });
+  else
+    sceneWatch.start(value.objective, context, { mode: value.mode, resident });
   diagnose("scene-watch", {
     stage: "model",
     state: "started",
@@ -3591,19 +3640,19 @@ function ensureResidentScene() {
     !callMode ||
     !cameraOn ||
     showingSettings ||
-    activeGame() ||
     !captionRoute()
   )
     return;
   if (sceneResidentStoppedKey === sceneSourceKey()) return;
-  if (
-    sceneResidentTaskStop?.sourceKey === sceneSourceKey() &&
-    (!sceneResidentInput ||
-      sceneResidentInput.input.id <= sceneResidentTaskStop.input)
-  )
-    return;
   startSceneObservation(
-    { objective: residentObjective, mode: "scene" },
+    {
+      objective: residentObjective,
+      mode: "scene",
+      interactionMuted:
+        sceneResidentTaskStop?.sourceKey === sceneSourceKey() &&
+        (!sceneResidentInput ||
+          sceneResidentInput.input.id <= sceneResidentTaskStop.input),
+    },
     {
       callRevision: harness.work.sources.call,
       cameraRevision: harness.work.sources.camera,
@@ -3623,16 +3672,28 @@ function controlSceneObservation(request, signal, token) {
     throw new DOMException("Camera observation superseded.", "AbortError");
   const value = require("./scene-watch-tool").intent(request);
   if (value.action === "stop") {
-    // Stop the current task; do not require a tool to open the service again
-    // for a later admitted conversational turn. Frames alone cannot restart it.
+    // Stop this attention task, not the opted-in camera source. Continue
+    // producing read-only scene evidence, but no unsolicited event from the
+    // stopped task; only a later admitted owner input can re-enable interaction.
     const store = conversationFor(apiKey());
     sceneResidentTaskStop = {
       sourceKey: sceneSourceKey(),
       input: sceneResidentInput?.input.id || 0,
       turn: store.turns?.at(-1)?.id || 0,
     };
-    sceneWatch.stop("task-stopped");
-    return { message: "已停止持续观察。" };
+    // Do not reopen a deliberately stopped/failed camera service merely to
+    // stop a task. A source restart or explicit start owns recovery in that case.
+    if (
+      sceneWatch.goal &&
+      callMode &&
+      cameraOn &&
+      sceneResidentStoppedKey !== sceneSourceKey()
+    )
+      startSceneObservation(
+        { objective: residentObjective, mode: "scene", interactionMuted: true },
+        token,
+      );
+    return { message: "已停止当前观察任务。" };
   }
   if (!callMode || !cameraOn || !captionRoute())
     throw Error("请先开启视频并配置视觉模型，再开始持续观察。");
@@ -8050,7 +8111,16 @@ function pilotEnvironment(prepare) {
     }),
     visualRuntime: () => ({
       observation: "resident-read-only",
-      perception: perception.snapshot(),
+      perception: {
+        ...perception.snapshot(),
+        camera: {
+          ...perception.snapshot().camera,
+          busy: !!sceneWatch.job,
+          queued: !!sceneWatch.queued,
+          state: sceneWatch.snapshot().state,
+          interactionMuted: sceneWatch.snapshot().interactionMuted,
+        },
+      },
       autonomousObservation:
         !!sceneWatch.goal && sceneWatch.current(sceneWatch.goal.context),
       ...(sceneWatch.goal && {
@@ -10706,6 +10776,7 @@ async function submitTurn(input, voiceMetrics, speaker) {
   if (!guest && observation?.action === "stop") {
     sceneResidentStoppedKey = sceneSourceKey();
     sceneWatch.stop("cancelled");
+    perception.reset("camera");
     interruptCurrentTurn();
     return;
   }

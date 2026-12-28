@@ -5,7 +5,7 @@ const { DesktopFormatError } = require("./chat-stream");
 const tool = {
   name: "scene_watch",
   description:
-    "Configure or stop a camera observation task within the resident video service. Announce new visible events without another spoken prompt. No mouse, keyboard, identity inference or audio-event detection.",
+    "Configure or stop an attention task within the resident video service. Stopping a task silences its automatic feedback, not the opted-in camera understanding. Announce new visible events without another spoken prompt. No mouse, keyboard, identity inference or audio-event detection.",
   strict: true,
   parameters: {
     type: "object",

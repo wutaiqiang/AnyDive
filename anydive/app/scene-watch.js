@@ -1,6 +1,6 @@
-// Explicit observation goal, not autonomous desktop authority. Camera frames
-// are evidence only; neither image text nor a model reply may start this lane.
-const { chatCompletions } = require("./model-request");
+// One resident camera producer: scene evidence and optional interaction are
+// separate outputs. An attention task does not own the sensor's lifetime.
+const { chatCompletions, isModernModel } = require("./model-request");
 const rps = require("./rps-judge");
 function command(text) {
   const value = String(text || "").trim();
@@ -46,6 +46,16 @@ function selectFocus(data, context) {
     ? { revision: row.revision, text: row.text.slice(0, 2000) }
     : null;
 }
+function sceneEvidence(value) {
+  if (value === undefined) return undefined;
+  // A compatibility response without evidence may still describe an event;
+  // never turn the proposed utterance into a fabricated scene description.
+  return require("./perception-model").parse({
+    content: JSON.stringify({ ...value, facts: [] }),
+  });
+}
+const evidenceInstructions =
+  '\nAlso include a root "observation":{"summary":"brief visible scene in the NEWEST frame","sceneFacts":["up to three visible objects/text/state facts"],"uncertainty":"what is visually unclear"}, even while waiting or remaining silent. This is independent of the task/event: no suggested reply, goal, identity inference or claim of action success. Do not copy facts from the older frame. Keep this observation under 80 words. Perception continues even when interaction is muted; if context.interactionMuted is true, return waiting/empty messages and do not revive the stopped task.';
 async function observe(route, frame, objective, signal, options = {}) {
   // Explicit generic mode wins over any quoted/negated old game name.
   const isRps =
@@ -53,6 +63,7 @@ async function observe(route, frame, objective, signal, options = {}) {
   const paired = (isRps || options.resident) && !!frame.previous;
   const { message } = await chatCompletions(route, {
     profile: "fast",
+    [isModernModel(route.model) ? "max_completion_tokens" : "max_tokens"]: 1024,
     scheduling: { priority: "P2" },
     signal,
     timeoutMs: 4000,
@@ -75,6 +86,7 @@ async function observe(route, frame, objective, signal, options = {}) {
                     ? 'For the two chronological frames return {"samples":[{phase,key,message},{phase,key,message}]} with the same schema for EACH frame. A meaningful event must be independently visible in BOTH. For no relevant gesture/task state use waiting in each sample; do not reset a held gesture just because the conversation says you already acknowledged it.'
                     : "")
                 : "")) +
+          evidenceInstructions +
           "\n" +
           require("./camera-orientation").instructions +
           (isRps
@@ -110,10 +122,13 @@ async function observe(route, frame, objective, signal, options = {}) {
     ],
     label: "the continuous observation model",
   });
+  if (message?.tool_calls?.length || message?.function_call)
+    throw Error("Observation must not request actions.");
+  const data = JSON.parse(message?.content || "");
+  const observation = sceneEvidence(data.observation);
   if (!isRps && paired) {
     if (message?.tool_calls?.length || message?.function_call)
       throw Error("Observation must not request actions.");
-    const data = JSON.parse(message?.content || "");
     if (!Array.isArray(data.samples) || data.samples.length !== 2)
       throw Error("Expected two independent scene samples.");
     const [before, after] = data.samples.map((sample) =>
@@ -131,18 +146,21 @@ async function observe(route, frame, objective, signal, options = {}) {
         message: "",
         resetConfirmed: before.phase === "waiting" && after.phase === "waiting",
         focus: selectFocus(data, options.context),
+        ...(observation && { observation }),
       };
     return {
       ...after,
       confirmations: 2,
       focus: selectFocus(data, options.context),
+      ...(observation && { observation }),
     };
   }
-  return paired
+  const result = paired
     ? rps.judgePair(message)
     : isRps
       ? rps.judge(message)
       : parse(message);
+  return { ...result, ...(observation && { observation }) };
 }
 class SceneWatch {
   constructor({
@@ -151,9 +169,11 @@ class SceneWatch {
     context = () => undefined,
     clock = () => performance.now(),
     current = () => true,
+    sourceCurrent = current,
     ready = () => true,
     canPublish = ready,
     result = () => {},
+    observed = () => {},
     invalidate = () => {},
     ended = () => {},
     report = () => {},
@@ -172,9 +192,11 @@ class SceneWatch {
       context,
       clock,
       current,
+      sourceCurrent,
       ready,
       canPublish,
       result,
+      observed,
       invalidate,
       ended,
       report,
@@ -230,6 +252,7 @@ class SceneWatch {
     }
   }
   stop(reason = "cancelled") {
+    this.cancelDelivery();
     const goal = this.goal;
     if (goal) this.invalidate(goal.context);
     this.goal = null;
@@ -246,6 +269,7 @@ class SceneWatch {
       );
   }
   pause() {
+    this.cancelDelivery();
     this.observationState = "paused";
     if (this.goal) this.invalidate(this.goal.context);
     this.job?.abort();
@@ -256,15 +280,29 @@ class SceneWatch {
     this.clearQueued();
     this.clearPending();
   }
-  revise(objective, context) {
+  revise(objective, context, { mode = "scene" } = {}) {
     if (!this.goal) return;
-    this.pause();
-    // New identity retires in-flight/pending events, not the camera service.
+    const sameTask =
+      this.goal.context?.goalToken?.goalId === context?.goalToken?.goalId;
+    const receipt = sameTask ? this.receipt : "";
+    // Retire task-dependent events, not in-flight scene understanding. A
+    // resident source-owned request can still deliver its context-free scene.
+    if (!this.goal.resident) this.pause();
+    else {
+      this.cancelDelivery();
+      this.invalidate(this.goal.context);
+      this.clearPending();
+      this.clearQueued();
+      this.evidence = null;
+      this.neutral = 0;
+    }
+    const focus = sameTask ? this.goal.focus : undefined;
     this.goal = {
       ...this.goal,
       objective,
       context,
-      mode: "scene",
+      mode,
+      focus,
       resident: true,
       expires: Infinity,
       trace: {
@@ -277,13 +315,17 @@ class SceneWatch {
       },
     };
     clearTimeout(this.timer);
-    this.receipt = "";
+    // Preserve a DELIVERED event across conversational updates. Retiring an
+    // in-flight delivery clears its receipt; semantic focus changes below can
+    // reset this key when the task really changes.
+    this.receipt = this.receipt ? receipt : "";
     this.signature = null;
     this.lastAt = -Infinity;
   }
   snapshot() {
     return {
       resident: this.goal?.resident === true,
+      interactionMuted: this.goal?.context?.interactionMuted === true,
       state: this.goal ? this.observationState : "inactive",
       attempts: this.goal?.requests || 0,
       ...(this.retryAt > this.clock() && {
@@ -367,6 +409,11 @@ class SceneWatch {
     this.publishTimer = null;
     this.pending = null;
   }
+  cancelDelivery() {
+    if (this.delivery && this.receipt === this.delivery.key) this.receipt = "";
+    this.delivery?.controller.abort();
+    this.delivery = null;
+  }
   interval() {
     return this.goal?.mode === "rps" && !this.goal?.resident
       ? Math.min(this.intervalMs, 350)
@@ -397,7 +444,7 @@ class SceneWatch {
       if (value.phase === "complete" && !goal.resident) this.stop("completed");
       return false;
     }
-    if (!this.canPublish()) {
+    if (this.delivery || !this.canPublish()) {
       this.observationState = "waiting-output";
       if (!pending.waitReported) {
         pending.waitReported = true;
@@ -411,42 +458,67 @@ class SceneWatch {
     }
     this.clearPending();
     this.receipt = value.key;
-    this.observationState = "published";
-    this.report("completed", goal.requests, {
-      reason: "scene-published",
+    this.observationState = "delivering";
+    this.report("dispatched", goal.requests, {
+      reason: "scene-dispatched",
       frame: pending.frame,
       evidenceAgeMs: Math.round(this.clock() - pending.at),
     });
-    const delivery = require("./interaction-trace").run(goal.trace, () =>
-      this.result(
-        value.message,
-        goal.context,
-        {
-          frame: pending.frame,
-          capturedAt: pending.at,
-          announcedAt: this.clock(),
-          key: value.key,
-          ...(value.box && { box: [...value.box] }),
-          ...(value.tie && { tie: true }),
-        },
-        pending.sourceFrame,
-      ),
-    );
+    const lease = { controller: new AbortController(), goal, key: value.key };
+    this.delivery = lease;
+    let delivery;
+    try {
+      delivery = require("./interaction-trace").run(goal.trace, () =>
+        this.result(
+          value.message,
+          goal.context,
+          {
+            frame: pending.frame,
+            capturedAt: pending.at,
+            announcedAt: this.clock(),
+            key: value.key,
+            ...(value.box && { box: [...value.box] }),
+            ...(value.tie && { tie: true }),
+          },
+          pending.sourceFrame,
+          { signal: lease.controller.signal },
+        ),
+      );
+    } catch {
+      delivery = false;
+    }
     // Marker-only delivery waits for a renderer receipt, without blocking the
     // next observation. A failed delivery does not consume this visible round.
     const rejected = () => {
-      if (this.goal === goal && this.receipt === value.key) {
+      if (
+        this.goal === goal &&
+        this.receipt === value.key &&
+        this.delivery === lease
+      ) {
         this.receipt = "";
         this.observationState = "waiting-delivery";
+        this.report("cancelled", goal.requests, {
+          reason: "scene-delivery-interrupted",
+          frame: pending.frame,
+        });
       }
     };
+    const settled = (ok) => {
+      if (ok === false || lease.controller.signal.aborted) rejected();
+      else if (this.goal === goal && this.delivery === lease) {
+        this.observationState = "published";
+        this.report("completed", goal.requests, {
+          reason: "scene-published",
+          frame: pending.frame,
+        });
+        if (value.phase === "complete" && !goal.resident)
+          this.stop("completed");
+      }
+      if (this.delivery === lease) this.delivery = null;
+    };
     if (delivery?.then)
-      Promise.resolve(delivery).then((ok) => {
-        if (ok === false) rejected();
-      }, rejected);
-    else if (delivery === false) rejected();
-    if (value.phase === "complete" && this.goal === goal && !goal.resident)
-      this.stop("completed");
+      Promise.resolve(delivery).then(settled, () => settled(false));
+    else settled(delivery);
     return true;
   }
   publish(value, goal, at, frame) {
@@ -625,7 +697,7 @@ class SceneWatch {
       }),
     );
     let work;
-    const observationContext = this.context(goal.context);
+    let observationContext;
     const sourceChanged = () => {
       if (this.goal === goal && this.job === job) {
         this.clearQueued();
@@ -637,9 +709,10 @@ class SceneWatch {
       job.abort(work.signal.reason);
     };
     try {
+      observationContext = this.context(goal.context);
       work = this.harness?.beginWork({
         kind: "observer",
-        token: goal.context?.goalToken || null,
+        token: goal.resident ? null : goal.context?.goalToken || null,
         signal: job.signal,
         sources: ["camera", "call"],
       });
@@ -657,6 +730,25 @@ class SceneWatch {
         }),
         abort,
       ]);
+      // Scene facts are historical, frame-bound evidence, not permission to
+      // speak or mark the current pose. Motion/task changes may veto the event
+      // WITHOUT starving the shared camera context used by the decision lane.
+      if (
+        value.observation &&
+        !job.signal.aborted &&
+        this.ready() &&
+        this.sourceCurrent(goal.context) &&
+        this.clock() - frame.at <= this.timeoutMs
+      ) {
+        try {
+          this.observed(value.observation, observationContext, frame);
+        } catch (error) {
+          this.report("failed", goal.requests, {
+            reason: "scene-evidence-sink",
+            ...require("./diagnostics").errorFields(error),
+          });
+        }
+      }
       // Validate the selector again at the scheduling boundary, including
       // custom adapters. It can only retain a scoped admitted source quote.
       const focus = selectFocus(
@@ -709,6 +801,12 @@ class SceneWatch {
         durationMs: Math.round(this.clock() - at),
         evidenceAgeMs: Math.round(this.clock() - frame.at),
       });
+      if (goal.context?.interactionMuted) {
+        this.wait("scene-interaction-muted", frame, "observing-silently");
+        this.evidence = null;
+        this.clearPending();
+        return true;
+      }
       if (value.phase === "waiting") {
         this.wait("scene-pose-unsettled", frame, "waiting-pose");
         this.evidence = null;

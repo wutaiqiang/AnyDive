@@ -30,6 +30,7 @@ class VisualPerception {
     route,
     sourceKey,
     enabled = () => true,
+    passive = () => false,
     clock = () => performance.now(),
     wall = Date.now,
     intervalMs = 1000,
@@ -48,6 +49,7 @@ class VisualPerception {
       route,
       sourceKey,
       enabled,
+      passive,
       clock,
       wall,
       intervalMs,
@@ -131,7 +133,11 @@ class VisualPerception {
       hash: frameHash(frame.url, frame.meta),
     };
     if (!this.valid(source, sample)) return false;
-    lane.latest = lane.pending = sample;
+    lane.latest = sample;
+    // A shared camera producer supplies both scene evidence and interaction
+    // proposals. Keep its frame/cache here, but never post a duplicate VLM call.
+    if (this.passive(source)) return true;
+    lane.pending = sample;
     this.drain(lane);
     return true;
   }
@@ -139,6 +145,7 @@ class VisualPerception {
     // A corrected utterance can re-analyze an unchanged image. No capture and
     // no FIFO of obsolete partial transcripts is created here.
     for (const lane of this.lanes.values()) {
+      if (this.passive(lane.source)) continue;
       if (lane.latest && this.valid(lane.source, lane.latest)) {
         lane.pending = lane.latest;
         this.drain(lane);
@@ -146,6 +153,7 @@ class VisualPerception {
     }
   }
   drain(lane) {
+    if (this.passive(lane.source)) return;
     if (lane.job || lane.timer || !lane.pending) return;
     if (!this.valid(lane.source, lane.pending)) {
       lane.pending = null;
@@ -242,70 +250,7 @@ class VisualPerception {
         });
         return;
       }
-      // Project only the observation schema; a model cannot add commands or
-      // overwrite lineage by returning extra JSON properties.
-      if (
-        !value ||
-        typeof value.summary !== "string" ||
-        !Array.isArray(value.facts) ||
-        value.facts.some((fact) => typeof fact !== "string") ||
-        (value.sceneFacts !== undefined &&
-          (!Array.isArray(value.sceneFacts) ||
-            value.sceneFacts.some((fact) => typeof fact !== "string"))) ||
-        typeof value.uncertainty !== "string"
-      )
-        throw Error("Invalid perception result.");
-      // ASR partials, a new Goal and dialogue memory can all change while a
-      // VLM request is running. Discarding the ENTIRE response would starve
-      // the first useful scene under continuous speech. Keep only the
-      // context-independent scene, never the old query's facts/uncertainty.
-      const contextMatched = context.key === this.context(lane.source).key;
-      lane.failures = 0;
-      lane.circuit = null;
-      lane.retryAt = Infinity;
-      lane.probes = 0;
-      lane.result = Object.freeze({
-        source: lane.source,
-        sourceKey: frame.sourceKey,
-        frame: frame.sequence,
-        frameHash: frame.hash,
-        ...(lane.source === "camera" &&
-          frame.meta.cameraOrientation && {
-            cameraOrientation: structuredClone(frame.meta.cameraOrientation),
-          }),
-        contextKey: context.key,
-        contextMatched,
-        capturedAt: frame.at,
-        wallTime: frame.wallTime,
-        analyzedAt: this.clock(),
-        inputIds: context.inputs.map((row) => row.id),
-        goals: context.goals.map(({ id, scope, revision }) => ({
-          id,
-          scope,
-          revision,
-        })),
-        summary: value.summary.slice(0, 500),
-        // These describe the captured scene, not the old query's target or
-        // completion. Keep their frame/source/age and referenceOnly status;
-        // a new question need not lose an already-read headline or label.
-        sceneFacts: (value.sceneFacts || [])
-          .slice(0, 3)
-          .map((v) => v.slice(0, 200)),
-        facts: contextMatched
-          ? value.facts.slice(0, 4).map((v) => v.slice(0, 200))
-          : [],
-        uncertainty: contextMatched
-          ? value.uncertainty.slice(0, 300)
-          : changedContext,
-        referenceOnly: true,
-      });
-      void this.harness
-        ?.publish("perception.observed", lane.result, {
-          scope: "observation:" + lane.source,
-          lane: "P3",
-          source: "visual-perception",
-        })
-        .catch(() => {});
+      this.commit(lane, frame, context, value);
       this.emit({
         ...origin,
         ...lane.result,
@@ -337,6 +282,108 @@ class VisualPerception {
         this.drain(lane);
       }
     }
+  }
+  // Admit evidence from the single external camera worker. The source key and
+  // context are captured BEFORE inference, never regenerated on receipt.
+  accept(source, frame, context, value, sourceKey) {
+    if (
+      !this.passive(source) ||
+      typeof frame?.url !== "string" ||
+      !frame.url ||
+      frame.url.length > 8 * 1024 * 1024 ||
+      typeof sourceKey !== "string" ||
+      !context?.key
+    )
+      return false;
+    if (!Number.isSafeInteger(frame.sequence) || frame.sequence < 1)
+      return false;
+    const sample = {
+      ...frame,
+      sourceKey,
+      meta: structuredClone(frame.meta || {}),
+      hash: frameHash(frame.url, frame.meta),
+      wallTime: this.wall() - Math.max(0, this.clock() - frame.at),
+    };
+    const lane = this.lane(source);
+    if (
+      !this.valid(source, sample) ||
+      lane.result?.capturedAt > sample.at ||
+      lane.result?.frame >= sample.sequence
+    )
+      return false;
+    this.commit(lane, sample, context, value);
+    this.emit({
+      ...lane.result,
+      state: "completed",
+      producer: "resident-video",
+    });
+    return true;
+  }
+  commit(lane, frame, context, value) {
+    // Project only the observation schema; a model cannot add commands or
+    // overwrite lineage by returning extra JSON properties.
+    if (
+      !value ||
+      typeof value.summary !== "string" ||
+      !Array.isArray(value.facts) ||
+      value.facts.some((fact) => typeof fact !== "string") ||
+      (value.sceneFacts !== undefined &&
+        (!Array.isArray(value.sceneFacts) ||
+          value.sceneFacts.some((fact) => typeof fact !== "string"))) ||
+      typeof value.uncertainty !== "string"
+    )
+      throw Error("Invalid perception result.");
+    // ASR partials, a new Goal and dialogue memory can all change while a
+    // VLM request is running. Discarding the ENTIRE response would starve
+    // the first useful scene under continuous speech. Keep only the
+    // context-independent scene, never the old query's facts/uncertainty.
+    const contextMatched = context.key === this.context(lane.source).key;
+    lane.failures = 0;
+    lane.circuit = null;
+    lane.retryAt = Infinity;
+    lane.probes = 0;
+    lane.result = Object.freeze({
+      source: lane.source,
+      sourceKey: frame.sourceKey,
+      frame: frame.sequence,
+      frameHash: frame.hash,
+      ...(lane.source === "camera" &&
+        frame.meta.cameraOrientation && {
+          cameraOrientation: structuredClone(frame.meta.cameraOrientation),
+        }),
+      contextKey: context.key,
+      contextMatched,
+      capturedAt: frame.at,
+      wallTime: frame.wallTime,
+      analyzedAt: this.clock(),
+      inputIds: context.inputs.map((row) => row.id),
+      goals: context.goals.map(({ id, scope, revision }) => ({
+        id,
+        scope,
+        revision,
+      })),
+      summary: value.summary.slice(0, 500),
+      // These describe the captured scene, not the old query's target or
+      // completion. Keep their frame/source/age and referenceOnly status;
+      // a new question need not lose an already-read headline or label.
+      sceneFacts: (value.sceneFacts || [])
+        .slice(0, 3)
+        .map((v) => v.slice(0, 200)),
+      facts: contextMatched
+        ? value.facts.slice(0, 4).map((v) => v.slice(0, 200))
+        : [],
+      uncertainty: contextMatched
+        ? value.uncertainty.slice(0, 300)
+        : changedContext,
+      referenceOnly: true,
+    });
+    void this.harness
+      ?.publish("perception.observed", lane.result, {
+        scope: "observation:" + lane.source,
+        lane: "P3",
+        source: "visual-perception",
+      })
+      .catch(() => {});
   }
   failed(lane, frame, error) {
     lane.failures++;
@@ -396,6 +443,7 @@ class VisualPerception {
         source,
         {
           enabled: !!this.enabled(source),
+          producer: this.passive(source) ? "resident-video" : "perception",
           busy: !!lane.job,
           queued: !!lane.pending,
           available: this.read([source]).length > 0,

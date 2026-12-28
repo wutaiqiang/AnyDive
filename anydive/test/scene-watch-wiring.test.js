@@ -177,7 +177,11 @@ test("real camera ingress publishes successive judge rounds with no subsequent t
     cameraCapture: () => capture,
     callVisualEpoch: 1,
     checkBarSender() {},
-    perception: { offer() {} },
+    perception: {
+      offer() {},
+      context: () => ({ key: "context", inputs: [], goals: [] }),
+      sourceKey: () => "camera-source",
+    },
     maybeDetectGesture() {},
     ipcMain: {
       handle: (name, fn) => {
@@ -391,7 +395,7 @@ test("resident main wiring starts without a planner tool and shares current-call
   );
 });
 
-test("stop retires a task until new admitted input; explicit stop/route failure cannot be reopened by frames", (t) => {
+test("task stop mutes interaction but leaves the source alive; explicit stop/route failure cannot be reopened by frames", (t) => {
   const f = setup(t),
     c = f.context;
   c.refreshSceneObservation({
@@ -407,7 +411,9 @@ test("stop retires a task until new admitted input; explicit stop/route failure 
     c.sceneObservationToken(f.intent, { role: "owner" }),
   );
   c.ensureResidentScene();
-  assert.equal(f.watch.goal, null);
+  assert(f.watch.goal);
+  assert.equal(f.watch.goal.context.interactionMuted, true);
+  assert.equal(c.sceneConversationContext().latestInput, null);
   c.refreshSceneObservation({
     id: 2,
     text: "帮我算题",
@@ -416,6 +422,7 @@ test("stop retires a task until new admitted input; explicit stop/route failure 
   });
   c.ensureResidentScene();
   assert(f.watch.goal);
+  assert.equal(f.watch.goal.context.interactionMuted, false);
   vm.runInContext(
     'sceneResidentStoppedKey = sceneSourceKey(); sceneWatch.stop("cancelled")',
     c,

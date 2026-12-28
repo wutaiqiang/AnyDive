@@ -151,6 +151,54 @@ test("screen and camera progress independently; frame ingress and planner reads 
   assert.equal(f.bus.effects.snapshot?.()?.length || 0, 0);
 });
 
+test("an external camera producer shares provenance/projection but never starts a second request", async (t) => {
+  const f = setup(t, { passive: (source) => source === "camera" });
+  const sample = f.frame(1);
+  const context = f.perception.context("camera");
+  assert.equal(f.perception.offer("camera", sample), true);
+  f.perception.refresh();
+  await tick();
+  assert.equal(f.requests.length, 0);
+  f.contexts.camera = "new input";
+  assert.equal(
+    f.perception.accept(
+      "camera",
+      sample,
+      context,
+      {
+        ...scene("old visible scene"),
+        sceneFacts: ["visible label"],
+        command: "click",
+        completed: true,
+      },
+      f.keys.camera,
+    ),
+    true,
+  );
+  const result = f.perception.read(["camera"])[0];
+  assert.equal(result.contextMatched, false);
+  assert.deepEqual(result.facts, []);
+  assert.deepEqual(result.sceneFacts, ["visible label"]);
+  assert.equal(result.command, undefined);
+  assert.equal(result.completed, undefined);
+  assert.equal(
+    f.perception.accept("camera", sample, context, scene(), f.keys.camera),
+    false,
+    "duplicate cannot rejuvenate evidence",
+  );
+  f.keys.camera = "new camera lifecycle";
+  assert.equal(
+    f.perception.accept("camera", f.frame(2), context, scene(), "camera-v1"),
+    false,
+  );
+  f.advance(6000);
+  assert.equal(
+    f.perception.accept("camera", sample, context, scene(), f.keys.camera),
+    false,
+  );
+  assert.deepEqual(f.perception.read(["camera"]), []);
+});
+
 test("bounded latest-only backpressure: a hundred camera frames create only one replacement request", async (t) => {
   const blocked = Promise.withResolvers();
   const sequences = [];
