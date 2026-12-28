@@ -1863,7 +1863,7 @@ const {
   artCommand,
   filler,
 } = require("./interaction");
-const { VisualLanes } = require("./visual-lanes");
+const { VisualLanes, createCaptureBridge } = require("./visual-lanes");
 const { mapGestureToAnswer } = require("./gesture");
 const {
   GestureLane,
@@ -3753,20 +3753,8 @@ const primaryVisualLane = () =>
   callMode && (!callAssist || !ownerControls()) ? "camera" : "screen";
 // pilotEnv is assembled with object spread, so keep one stable dispatcher whose
 // methods follow the active visual source when a call is toggled mid-voice.
-const captureBridge = {
-  get display() {
-    return visualLanes.display(primaryVisualLane());
-  },
-  get index() {
-    return visualLanes.index(primaryVisualLane());
-  },
-  select: (...args) => visualLanes.select(primaryVisualLane(), ...args),
-  fence: (...args) => visualLanes.fence(primaryVisualLane(), ...args),
-  stop: (...args) => visualLanes.stop(primaryVisualLane(), ...args),
-  image: (...args) => visualLanes.image(primaryVisualLane(), ...args),
-  snapshot: (...args) => visualLanes.snapshot(primaryVisualLane(), ...args),
-  frame: async (...args) => {
-    const lane = primaryVisualLane();
+const captureBridge = createCaptureBridge(visualLanes, primaryVisualLane, {
+  frame: async (lane, ...args) => {
     const context = browserReferenceContext();
     const [frame, browserPage] = await Promise.all([
       lane === "screen" && mac && !scoped()
@@ -3780,7 +3768,7 @@ const captureBridge = {
       ? { ...frame, browserPage }
       : frame;
   },
-};
+});
 // Read-only semantics continue during narration/questions. Foreground capture
 // and game tracking still own their capture windows: do not just remove every
 // gate until those paths share a capture lease. This grants no output authority.
@@ -4672,6 +4660,8 @@ function ownerGate(rate) {
   return ownerGateInstance;
 }
 async function ownerVerdict() {
+  if (voiceprintRecording || voiceprintBusy)
+    return { known: false, owner: false, score: 0, reason: "enrollment" };
   try {
     return await withBudget(ownerGate().verdict(), BUDGETS.voiceprintMs, {
       known: false,
@@ -5920,10 +5910,24 @@ ipcMain.handle("voiceprintEnroll", async (event, payload) => {
   if (voiceprintLevel(samples) < 0.004)
     throw Error(tr("Voiceprint recording is too quiet."));
   voiceprintBusy = true;
+  // Registration is explicit, bounded work with its own worker lifetime.
+  // A failed/full live identity queue must not make saving a new profile
+  // impossible, nor may registration bypass its consent/token checks.
+  const enrollmentModel =
+    new (require("./voiceprint-worker").VoiceprintWorker)();
+  const started = performance.now();
+  diagnose("voiceprint-enrollment", { stage: "voice", state: "started" });
   try {
-    const embedding = await voiceprints().embedWindowed(samples, sampleRate);
+    const embedding = await enrollmentModel.embedWindowed(samples, sampleRate);
     if (voiceprintRecording !== token)
       throw Error("Voiceprint recording expired.");
+    // Only an explicit enrollment can retire a failed live worker; do not
+    // create an unbounded restart loop or reinterpret failure as owner.
+    if (voiceprintModel?.closed) {
+      ownerGateInstance?.reset();
+      ownerGateInstance = null;
+      voiceprintModel = null;
+    }
     if (guest) {
       const profile = voiceprintStore().saveGuest({
         id: payload.id,
@@ -5933,11 +5937,31 @@ ipcMain.handle("voiceprintEnroll", async (event, payload) => {
       });
       speakerDirectory.adopt({ ...profile, embedding });
       publishSpeakers();
+      diagnose("voiceprint-enrollment", {
+        stage: "voice",
+        state: "saved",
+        durationMs: Math.round(performance.now() - started),
+      });
       return profileView();
     }
     voiceprintStore().save(embedding, { durationSec: seconds });
+    diagnose("voiceprint-enrollment", {
+      stage: "voice",
+      state: "saved",
+      durationMs: Math.round(performance.now() - started),
+    });
     return profileView();
+  } catch (error) {
+    diagnosticError("voiceprint-enrollment", error, {
+      stage: "voice",
+      state: "failed",
+      durationMs: Math.round(performance.now() - started),
+    });
+    throw error;
   } finally {
+    await Promise.resolve()
+      .then(() => enrollmentModel.close())
+      .catch(() => {});
     endVoiceprintRecording(token);
     voiceprintBusy = false;
   }
@@ -8259,13 +8283,12 @@ function connect(preparedKey) {
     },
     done(message, details) {
       if (client !== live) return;
-      const kind =
-        details?.kind === "answer" || details?.kind === "result"
-          ? details.kind
-          : replyKind(message);
+      const kind = ["answer", "result", "status"].includes(details?.kind)
+        ? details.kind
+        : replyKind(message);
       diagnose("task", {
         stage: "model",
-        state: "completed",
+        state: details?.state === "paused" ? "paused" : "completed",
         provider: provider(),
         visual: visualInput(),
         preview: previewing(),
@@ -8276,6 +8299,14 @@ function connect(preparedKey) {
           : undefined,
       });
       finish(message);
+      // Harness control state is visible UI/diagnostics, not a spoken answer.
+      // Apply before both the call-mode shortcut and streamed-reply handling;
+      // do not mute future replies or classify status by its translated text.
+      if (kind === "status") {
+        recordSpeechOmission("internal-status");
+        cancelReplyStream();
+        return;
+      }
       if (details?.streamed) {
         // Pilot normally closes speech before done(). Keep this idempotent
         // for other producers, but never infer ownership from the live stream.
@@ -9056,6 +9087,19 @@ ipcMain.on("quit", (event) => {
     return;
   // Recording confirmation and bounded flush are shared with tray/system Quit.
   requestQuit("toolbar");
+});
+ipcMain.on("microphoneRoute", (event, value) => {
+  checkBarSender(event);
+  if (!voice || !value || typeof value !== "object") return;
+  // Sanitize before recording as well as on export. No hardware labels or
+  // device identifiers are retained, and renderer claims grant no authority.
+  const details = require("./diagnostics").fields(value, "voice-route");
+  diagnose("voice-route", {
+    ...details,
+    stage: "microphone",
+    systemAudioRunning: systemAudio?.running === true,
+    audioFrames: systemAudioProbe.frames,
+  });
 });
 ipcMain.on("audio", (event, bytes) => {
   if (

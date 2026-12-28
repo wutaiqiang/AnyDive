@@ -3,6 +3,8 @@ const input = $("prompt");
 const defaultPrompt = input.placeholder;
 let commandDone;
 function applyLanguage(settings) {
+  $("windowHandle").title = tr("Drag to move AnyDive");
+  $("windowHandle").setAttribute("aria-label", $("windowHandle").title);
   document.documentElement.classList.toggle(
     "mac",
     settings.platform === "darwin",
@@ -1439,6 +1441,8 @@ function caption(data) {
   panel.scrollTop = panel.scrollHeight;
 }
 function reset() {
+  stopMicRouteWatch?.();
+  stopMicRouteWatch = null;
   orbVoiceMeter.disconnect();
   voicePlayback.close();
   narrating = false;
@@ -1457,7 +1461,10 @@ function reset() {
   refresh();
 }
 let voiceCaptureGeneration = 0;
+let stopMicRouteWatch = null;
 function stopVoiceCapture() {
+  stopMicRouteWatch?.();
+  stopMicRouteWatch = null;
   orbVoiceMeter.disconnect();
   voiceCaptureGeneration++;
   const microphone = stream;
@@ -1516,6 +1523,11 @@ async function captureVoice(automatic) {
   stream = mic;
   stream.getAudioTracks()[0].onended = () => {
     if (stream === mic) {
+      anydive.send("microphoneRoute", {
+        audioRouteEvent: "track-ended",
+        inputReadyState: "ended",
+        audioContextState: context?.state,
+      });
       stopVoiceCapture();
       void anydive.invoke("voiceStop").catch(fail);
     }
@@ -1531,6 +1543,17 @@ async function captureVoice(automatic) {
   source.connect(processor).connect(context.destination);
   orbVoiceMeter.attach(context, source);
   await context.resume();
+  if (current()) {
+    stopMicRouteWatch?.();
+    stopMicRouteWatch = MicRoute.watch({
+      devices: navigator.mediaDevices,
+      track: mic.getAudioTracks()[0],
+      context,
+      report: (details) => {
+        if (current()) anydive.send("microphoneRoute", details);
+      },
+    });
+  }
   if (current() && session.capture) await capture();
 }
 function submitText(value) {

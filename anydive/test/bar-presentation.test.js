@@ -196,6 +196,65 @@ test("a drag surface ignores the controls inside it", () => {
   assert.deepEqual(sent, ["start"]);
 });
 
+test("actual call grip/video bindings move the native panel without stealing controls or changing call size", () => {
+  const fs = require("node:fs"),
+    vm = require("node:vm");
+  const code = fs.readFileSync(require.resolve("../app/bar"), "utf8");
+  const css = fs.readFileSync(require.resolve("../app/style.css"), "utf8");
+  assert.match(
+    css,
+    /html\.inCall:not\(\.immersive\) main > #windowHandle\s*\{\s*display: flex;/,
+  );
+  const start = code.indexOf('WindowDrag.bind($("windowHandle")');
+  const end = code.indexOf('window.addEventListener("mousemove"', start);
+  const elements = new Map();
+  const f = fixture();
+  f.p.resize(420, false, "call", 600);
+  const before = f.window.getBounds();
+  vm.runInNewContext(code.slice(start, end), {
+    WindowDrag,
+    $: (id) => {
+      if (!elements.has(id)) elements.set(id, { setPointerCapture() {} });
+      return elements.get(id);
+    },
+    anydive: {
+      send: (event, phase) => {
+        assert.equal(event, "barDrag");
+        f.p.move(phase);
+      },
+    },
+  });
+  for (const id of ["windowHandle", "callStage"]) {
+    const element = elements.get(id);
+    const event = {
+      button: 0,
+      pointerId: 1,
+      screenX: 170,
+      screenY: 50,
+      preventDefault() {},
+      target: { closest: () => null },
+    };
+    f.pointer({ x: 170, y: 50 });
+    element.onpointerdown(event);
+    f.pointer({ x: 190, y: 70 });
+    element.onpointermove({ ...event, screenX: 190, screenY: 70 });
+    element.onpointerup({ ...event, type: "pointerup" });
+  }
+  const after = f.window.getBounds();
+  assert.equal(after.x, before.x + 40);
+  assert.equal(after.y, before.y + 40);
+  assert.equal(after.width, before.width);
+  assert.equal(after.height, before.height);
+  elements
+    .get("callStage")
+    .onpointerdown({ button: 0, target: { closest: () => ({}) } });
+  assert.equal(
+    f.p.drag,
+    null,
+    "buttons/resize/input do not start a window drag",
+  );
+});
+
 test("pin keeps the idle input panel expanded but never blocks action avoidance", () => {
   const f = fixture();
   f.p.setImmersive(true);

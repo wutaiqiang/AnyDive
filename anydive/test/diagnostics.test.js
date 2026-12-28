@@ -1444,3 +1444,62 @@ test("microcycle phases retain goal/step/frame correlation after both sanitizer 
   }
   assert.doesNotMatch(JSON.stringify(rows), /PRIVATE/);
 });
+
+test("internal pause and missing capture boundary retain precise reasons without private wording", (t) => {
+  const d = fixture(t);
+  d.record("task", { state: "paused", replyKind: "status", text: "PRIVATE" });
+  d.record("voice-playback", {
+    state: "skipped",
+    reason: "internal-status",
+    text: "PRIVATE",
+  });
+  d.record("step-feedback", {
+    state: "paused",
+    reason: "step-missing-boundary",
+    stepId: 1,
+  });
+  const rows = JSON.parse(gunzipSync(sanitizeBundle(d.bundle()))).records;
+  assert.equal(rows[0].state, "paused");
+  assert.equal(rows[0].replyKind, "status");
+  assert.equal(rows[1].reason, "internal-status");
+  assert.equal(rows[2].reason, "step-missing-boundary");
+  assert.doesNotMatch(JSON.stringify(rows), /PRIVATE/);
+});
+
+test("audio route and enrollment lifecycle export retains state but not device or biometric data", (t) => {
+  const d = fixture(t);
+  d.record("voice-route", {
+    audioRouteEvent: "devices-changed",
+    inputReadyState: "live",
+    audioContextState: "running",
+    inputChanged: true,
+    outputChanged: true,
+    inputMatchesDefault: false,
+    trackMuted: false,
+    trackEnabled: true,
+    systemAudioRunning: true,
+    echoControlled: true,
+    noiseSuppressed: true,
+    sampleRate: 24000,
+    channelCount: 1,
+    audioFrames: 42,
+    deviceId: "PRIVATE_DEVICE",
+    groupId: "PRIVATE_GROUP",
+    label: "PRIVATE_NAME",
+  });
+  d.record("voiceprint-enrollment", {
+    state: "saved",
+    durationMs: 100,
+    embedding: [1, 2],
+    samples: [1, 2],
+  });
+  const rows = JSON.parse(gunzipSync(sanitizeBundle(d.bundle()))).records;
+  assert.equal(rows[0].inputMatchesDefault, false);
+  assert.equal(rows[0].systemAudioRunning, true);
+  assert.equal(rows[0].sampleRate, 24000);
+  assert.equal(rows[0].audioFrames, 42);
+  assert.equal(rows[0].audioRouteEvent, "devices-changed");
+  assert.equal(rows[1].event, "voiceprint-enrollment");
+  assert.equal(rows[1].state, "saved");
+  assert.doesNotMatch(JSON.stringify(rows), /PRIVATE|embedding|samples/);
+});

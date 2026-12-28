@@ -39,4 +39,19 @@ test("real identity model computes finite embeddings outside the main event loop
   assert.equal(result.length, 192);
   assert([...result].every(Number.isFinite));
   assert(samples[100] !== 0, "source PCM was not detached");
+  const pcm = Int16Array.from(samples, (sample) => Math.round(sample * 32768));
+  const fromEnrollment = await model.embedWindowed(pcm, 24000);
+  assert.equal(fromEnrollment.length, 192);
+  assert([...fromEnrollment].every(Number.isFinite));
+  // Compare identical PCM, not an unquantized tone against its quantization
+  // noise (which changes log-mel features disproportionately near silence).
+  const fromNormalizedPcm = await model.embedWindowed(
+    Float32Array.from(pcm, (sample) => sample / 32768),
+    24000,
+  );
+  assert(
+    require("../app/voiceprint").cosine(fromNormalizedPcm, fromEnrollment) >
+      0.999999,
+  );
+  assert(pcm[100] !== 0, "enrollment recording was not detached");
 });

@@ -203,6 +203,8 @@ test("useful final results are read like answers; bare completion stays quiet", 
   assert.equal(spokenReply("邵文琪目前的任教城市是上海。"), true);
   assert.equal(spokenReply("网页已打开。", "answer"), true);
   assert.equal(spokenReply("", "answer"), false);
+  assert.equal(spokenReply("尚未确认上一步的结果", "status"), false);
+  assert.equal(spokenReply("尚未确认上一步的结果", "answer"), true);
 });
 
 test("short spoken commands can turn replies on or off", () => {

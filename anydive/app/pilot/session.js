@@ -3353,6 +3353,7 @@ class Pilot {
           tr(
             "Paused · The last step is not yet verified. No repeated input was sent.",
           ),
+          { kind: "status", state: "paused" },
         );
       }
       if (
@@ -3638,6 +3639,24 @@ class Pilot {
       for (let i = 0; ; i++) {
         if (spent >= settings.tokens) throw tokenBudgetError();
         combined.throwIfAborted();
+        // A missing dispatch fence is an adapter fault, not a slow model or
+        // stale pixels. Another capture/planner fan-out cannot reconstruct it.
+        if (cycle?.missingBoundary) {
+          cancelSpeech();
+          diagnoseStep("blocked", cycle.pending.row.id, {
+            stage: "action",
+            state: "paused",
+            reason: "step-missing-boundary",
+            dispatchedFrame: cycle.pending.row.frame,
+          });
+          this.pause();
+          return c.done(
+            tr(
+              "Paused · The last step is not yet verified. No repeated input was sent.",
+            ),
+            { kind: "status", state: "paused" },
+          );
+        }
         if (env.visualSession && task) {
           if (
             taskRounds >= BUDGETS.maxRoundsPerTask ||
@@ -4369,6 +4388,7 @@ class Pilot {
           !conversationOnly &&
           !preview &&
           !navigationEffect &&
+          !cycle?.pending &&
           progressKind !== "seek" &&
           taskState.intent.kind === "general" &&
           !env.preview() &&
@@ -4716,6 +4736,7 @@ class Pilot {
                   tr(
                     "Paused · The last step is not yet verified. No repeated input was sent.",
                   ),
+                  { kind: "status", state: "paused" },
                 );
               }
               this.wire.previous = null;

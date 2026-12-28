@@ -171,6 +171,7 @@ function replyKind(text, { readOnly = false, acted = false } = {}) {
 // used a tool. The user's TTS toggle gates delivery at the speech boundary.
 // Suppress empty acknowledgements, not useful post-action summaries.
 function spokenReply(text, kind) {
+  if (kind === "status") return false;
   if (typeof text !== "string" || !text.trim()) return false;
   if (
     kind !== "answer" &&

@@ -5,6 +5,7 @@ const { parse } = require("../app/pilot/dsl");
 const { execute, location, duration } = require("../app/pilot/execute");
 const { Pilot, summary } = require("../app/pilot/session");
 const { Capture } = require("../app/pilot/capture");
+const { VisualLanes, createCaptureBridge } = require("../app/visual-lanes");
 const { ChatTransport } = require("../app/windows/chat");
 const {
   PointerAlignmentError,
@@ -9892,6 +9893,15 @@ function stepCycleFixture(f) {
     },
     images: ["data:image/jpeg;base64,unchanged"],
   });
+  f.pilot.env.capture = createCaptureBridge(
+    new VisualLanes({
+      sources: {
+        screen: cap,
+        camera: { frame: () => assert.fail("Unexpected camera capture") },
+      },
+    }),
+    () => "screen",
+  );
   f.pilot.env.displayRevision = () => 0;
   f.pilot.env.verifyStep = async () => ({
     outcome: "verified",
@@ -9976,6 +9986,11 @@ test("step cycle overlaps independent eyes and next-step planning, then releases
       .plan.steps.every((r) => r.status === "verified"),
   );
   assert.equal(reports.filter((r) => r.reason === "step-verified").length, 3);
+  assert(
+    reports
+      .filter((r) => r.stepPhase === "dispatched")
+      .every((r) => Number.isFinite(r.dispatchFence)),
+  );
   const phases = reports.filter((r) => r.stepId === 1);
   assert.deepEqual(
     phases.map((r) => r.stepPhase),
@@ -10076,6 +10091,11 @@ test("foreground changes during step review invalidate both evidence and the pre
   ]);
   t.after(() => f.pilot.close());
   stepCycleFixture(f);
+  const completions = [];
+  f.pilot.c.done = (message, details) => {
+    f.messages.push(message);
+    completions.push(details);
+  };
   let foreground = { name: "WeChat", pid: 10, bundle: "wechat" };
   f.pilot.env.foregroundIdentity = () => foreground;
   f.pilot.env.verifyStep = async () => {
@@ -10086,6 +10106,80 @@ test("foreground changes during step review invalidate both evidence and the pre
   assert.deepEqual(f.errors, []);
   assert.equal(f.ctx.events.filter(([op]) => op === "key").length, 0);
   assert.match(f.messages.at(-1), /not yet verified/);
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+  assert.deepEqual(completions, [{ kind: "status", state: "paused" }]);
+});
+
+test("pending step review skips speculative target fan-out but keeps final grounded clicks", async (t) => {
+  const f = setup([
+    batch(1, 'expect "Control selected"\nclick 100,200'),
+    batch(2, 'expect "Second control selected"\nclick 600,200'),
+    batch(3, 'done "已完成"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  let prepared = 0,
+    grounded = 0,
+    reviewed = 0;
+  f.pilot.env.prepareTarget = async () => {
+    prepared++;
+    assert.equal(
+      f.ctx.events.length,
+      0,
+      "no speculative location behind a pending step",
+    );
+    return null;
+  };
+  f.pilot.env.ground = async ({ point }) => {
+    grounded++;
+    return {
+      ...navProof,
+      ...point,
+      x: grounded === 1 ? 100 : 600,
+      y: 200,
+      role: "control",
+      label: "Control",
+    };
+  };
+  f.pilot.env.verifyStep = async () => {
+    reviewed++;
+    return { outcome: "verified", evidence: "Control selected" };
+  };
+  await f.pilot.ask("依次选择两个控件");
+  assert.deepEqual(f.errors, []);
+  assert.equal(prepared, 1);
+  assert.equal(grounded, 2, "actual-click grounding is still required");
+  assert.equal(reviewed, 2);
+  assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 2);
+  assert.equal(f.messages.at(-1), "已完成");
+});
+
+test("missing native boundary fails locally without futile recapture or planner retries", async (t) => {
+  const f = setup([batch(1, 'expect "Draft visible"\ntype "hello"')]);
+  t.after(() => f.pilot.close());
+  const cap = stepCycleFixture(f);
+  Object.defineProperty(f.pilot.env.capture, "boundary", {
+    get: () => undefined,
+  });
+  f.pilot.env.verifyStep = () =>
+    assert.fail("Missing provenance cannot reach the VLM");
+  const reports = [],
+    completions = [];
+  let frames = 0;
+  const read = cap.frame;
+  cap.frame = (...args) => {
+    frames++;
+    return read(...args);
+  };
+  f.pilot.env.diagnose = (event, row) => reports.push({ event, ...row });
+  f.pilot.c.done = (message, details) => completions.push({ message, details });
+  await f.pilot.ask("在文本框输入 hello");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.requests.length, 1);
+  assert.equal(frames, 1);
+  assert.equal(f.ctx.events.filter(([op]) => op === "type").length, 1);
+  assert(reports.some((r) => r.reason === "step-missing-boundary"));
+  assert.deepEqual(completions[0].details, { kind: "status", state: "paused" });
   assert.equal(f.pilot.harness.goalCurrent().status, "paused");
 });
 

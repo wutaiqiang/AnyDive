@@ -261,7 +261,9 @@ class Capture {
       ...(full.analysis && { analysis: full.analysis }),
       meta: {
         time,
-        frameTime: Math.floor(full.frameTime),
+        // Keep the acquisition clock's precision: truncating it can put a
+        // genuinely post-fence snapshot just before its fractional boundary.
+        frameTime: full.frameTime,
         captureFence: boundary.sequence,
         captureAfter: boundary.at,
         display: index,

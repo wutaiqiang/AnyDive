@@ -55,6 +55,7 @@ contextBridge.exposeInMainWorld("anydive", {
         "hide",
         "result",
         "audio",
+        "microphoneRoute",
         "command",
         "warm",
         "cameraPipFrame",

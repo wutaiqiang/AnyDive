@@ -169,6 +169,9 @@ class VisualLanes {
   index(lane) {
     return this.source(lane).index;
   }
+  boundary(lane) {
+    return this.source(lane).boundary;
+  }
   select(lane, ...args) {
     return this.source(lane).select(...args);
   }
@@ -292,8 +295,33 @@ class VisualLanes {
   }
 }
 
+// Stable application adapter: always forward acquisition identity as well as
+// images. Never snapshot the boundary at construction or manufacture a clock
+// value here: the executor and its next frame must refer to the SAME source.
+function createCaptureBridge(lanes, primary, { frame } = {}) {
+  return {
+    get display() {
+      return lanes.display(primary());
+    },
+    get index() {
+      return lanes.index(primary());
+    },
+    get boundary() {
+      return lanes.boundary(primary());
+    },
+    select: (...args) => lanes.select(primary(), ...args),
+    fence: (...args) => lanes.fence(primary(), ...args),
+    stop: (...args) => lanes.stop(primary(), ...args),
+    image: (...args) => lanes.image(primary(), ...args),
+    snapshot: (...args) => lanes.snapshot(primary(), ...args),
+    frame: (...args) =>
+      frame ? frame(primary(), ...args) : lanes.frame(primary(), ...args),
+  };
+}
+
 module.exports = {
   VisualLanes,
+  createCaptureBridge,
   LANES,
   mergeFrames,
   laneName,

@@ -75,7 +75,7 @@ class StepCycle {
       image,
       displayRevision,
       displayId: frame.displayId,
-      source,
+      source: source ?? frame.lane,
     };
     return row.id;
   }
@@ -102,6 +102,14 @@ class StepCycle {
       at: boundary.at,
     };
   }
+  get missingBoundary() {
+    const p = this.pending;
+    return !!(
+      p?.row.status === "pending" &&
+      (!Number.isFinite(p.boundary?.sequence) ||
+        !Number.isFinite(p.boundary?.at))
+    );
+  }
   ticket(frame, displayRevision) {
     const p = this.pending;
     if (!p || p.row.status !== "pending") return null;
@@ -111,6 +119,7 @@ class StepCycle {
       frame.frame > p.row.frame &&
       displayRevision === p.displayRevision &&
       (p.displayId == null || frame.displayId === p.displayId) &&
+      (p.source == null || frame.lane === p.source) &&
       Number.isFinite(p.boundary?.sequence) &&
       Number.isFinite(p.boundary?.at) &&
       Number.isFinite(frame.captureFence) &&

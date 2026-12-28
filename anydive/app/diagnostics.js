@@ -33,6 +33,17 @@ const spawnCodes = [
 ];
 
 const enums = {
+  audioRouteEvent: [
+    "started",
+    "devices-changed",
+    "track-muted",
+    "track-unmuted",
+    "track-ended",
+    "context-state",
+    "devices-unavailable",
+  ],
+  inputReadyState: ["live", "ended"],
+  audioContextState: ["running", "suspended", "interrupted", "closed"],
   stepPhase: [
     "prepared",
     "dispatched",
@@ -131,7 +142,7 @@ const enums = {
     "SIGILL",
     "SIGBUS",
   ],
-  replyKind: ["answer", "result"],
+  replyKind: ["answer", "result", "status"],
   mode: ["action", "answer"],
   endpointFamily: [
     "qwen-beijing",
@@ -355,6 +366,7 @@ const enums = {
     "step-uncertain",
     "step-context-changed",
     "step-stale-frame",
+    "step-missing-boundary",
     "step-review-failed",
     "navigation-unconfirmed",
     "navigation-review-failed",
@@ -385,6 +397,7 @@ const enums = {
     "fresh-target-correction",
     "independent-scroll-review",
     "brief-result",
+    "internal-status",
     "stale-reply",
     "reply-conflict",
     "target-not-found",
@@ -667,6 +680,7 @@ const events = new Set([
   "settings",
   "key-check",
   "voice-start",
+  "voice-route",
   "voice-startup",
   "voice-check",
   "voice-ready",
@@ -687,6 +701,7 @@ const events = new Set([
   "voice-bleed",
   "voice-echo",
   "voiceprint",
+  "voiceprint-enrollment",
   "duck",
   "caption",
   "system-audio",
@@ -932,6 +947,13 @@ function fields(value = {}, event = "") {
     "immersive",
     "visible",
     "echoControlled",
+    "trackMuted",
+    "trackEnabled",
+    "inputChanged",
+    "outputChanged",
+    "inputMatchesDefault",
+    "noiseSuppressed",
+    "systemAudioRunning",
     "interrupted",
     "preview",
     "visual",
@@ -953,6 +975,8 @@ function fields(value = {}, event = "") {
     if (typeof value[key] === "boolean") out[key] = value[key];
   for (const key of [
     "httpStatus",
+    "sampleRate",
+    "channelCount",
     "replanCount",
     "dispatchedFrame",
     "observedFrame",

@@ -17,7 +17,9 @@ if (!isMainThread) {
         if (
           !(message.samples instanceof Float32Array) ||
           !Number.isInteger(message.id) ||
-          ![8000, 16000, 22050, 24000, 44100, 48000].includes(message.rate) ||
+          !Number.isInteger(message.rate) ||
+          message.rate < 8000 ||
+          message.rate > 48000 ||
           message.samples.length > message.rate * 30
         )
           throw Error("Invalid identity audio");
@@ -41,14 +43,36 @@ if (!isMainThread) {
       this.sequence = 0;
     }
     embedWindowed(samples, rate = 24000) {
+      if (this.closed)
+        return Promise.reject(
+          Error(
+            "Identity worker is closed. Record the voiceprint again to retry.",
+          ),
+        );
       if (
-        this.closed ||
-        !(samples instanceof Float32Array) ||
+        !(samples instanceof Float32Array || samples instanceof Int16Array) ||
+        !Number.isInteger(rate) ||
+        rate < 8000 ||
+        rate > 48000 ||
         !samples.length ||
-        samples.length > rate * 30 ||
-        this.pending.size >= 3
+        samples.length > rate * 30
       )
-        return Promise.reject(Error("Identity worker unavailable or busy."));
+        return Promise.reject(
+          Error("Invalid identity audio format or duration."),
+        );
+      if (this.pending.size >= 3)
+        return Promise.reject(
+          Error("Identity worker is busy. Please retry shortly."),
+        );
+      // Enrollment records PCM16; the live gate provides normalized Float32.
+      // Normalize at their shared worker boundary, never reinterpret PCM16
+      // bytes as floats or detach the caller's recording buffer.
+      const pcm =
+        samples instanceof Int16Array
+          ? Float32Array.from(samples, (value) => value / 32768)
+          : new Float32Array(samples);
+      if (!pcm.every(Number.isFinite))
+        return Promise.reject(Error("Invalid identity audio samples."));
       if (!this.worker) {
         this.worker = new Worker(__filename, { workerData: this.options });
         this.worker.on("message", (value) => {
@@ -56,7 +80,12 @@ if (!isMainThread) {
           if (!p) return;
           this.pending.delete(value.id);
           clearTimeout(p.timer);
-          if (value.error || !(value.embedding instanceof Float32Array))
+          if (
+            value.error ||
+            !(value.embedding instanceof Float32Array) ||
+            value.embedding.length !== 192 ||
+            !value.embedding.every(Number.isFinite)
+          )
             p.reject(Error("Identity inference failed."));
           else p.resolve(value.embedding);
         });
@@ -65,8 +94,7 @@ if (!isMainThread) {
           if (!this.closed) this.fail();
         });
       }
-      const id = ++this.sequence,
-        pcm = new Float32Array(samples);
+      const id = ++this.sequence;
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => this.fail(), 15000);
         timer.unref?.();
