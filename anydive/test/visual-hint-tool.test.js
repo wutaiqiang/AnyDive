@@ -142,3 +142,14 @@ test("embedded marker calls are parsed, and never spoken as tool markup", () => 
   }
   assert.equal(embeddedCall("You can circle my hair"), null);
 });
+
+test("visual intent distinguishes guidance/comparison/verification without authorizing input", () => {
+  for (const purpose of ["guide", "compare", "verify", "locate"])
+    assert.deepEqual(intent({ ...args, purpose }), { ...args, purpose });
+  assert.throws(() => intent({ ...args, purpose: "click" }));
+  const prompt = require("../app/visual-hint-tool").instructions;
+  for (const example of ["从哪边打开", "这个盖子套哪个笔", "是这里吗"])
+    assert(prompt.includes(example));
+  assert.match(prompt, /does NOT prove/);
+  assert.match(prompt, /bug reports/);
+});

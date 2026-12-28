@@ -234,7 +234,7 @@ function decision(r) {
     throw Error("Incomplete OpenAI response.");
   const calls = [],
     answers = [];
-  let controlResult, inkResult, locationResult;
+  let controlResult, inkResult, locationResult, observationResult;
   for (const o of r.output) {
     if (o.status && o.status !== "completed")
       throw Error("Incomplete OpenAI output.");
@@ -247,6 +247,7 @@ function decision(r) {
         "assistant",
         "screen_ink",
         "visual_hint",
+        "scene_watch",
       ].includes(o.name) &&
       o.call_id &&
       typeof o.arguments === "string"
@@ -256,6 +257,12 @@ function decision(r) {
         args = JSON.parse(o.arguments);
       } catch {
         throw new DesktopFormatError("Invalid tool response.");
+      }
+      if (o.name === "scene_watch") {
+        if (observationResult)
+          throw new DesktopFormatError("Expected one observation request.");
+        observationResult = require("../scene-watch-tool").intent(args);
+        continue;
       }
       if (o.name === "visual_hint") {
         if (locationResult)
@@ -307,6 +314,12 @@ function decision(r) {
             input: embedded.args.commands,
             ...observeExtras(embedded.args),
           });
+        } else if (embedded?.name === "scene_watch") {
+          if (observationResult)
+            throw new DesktopFormatError("Expected one observation request.");
+          observationResult = require("../scene-watch-tool").intent(
+            embedded.args,
+          );
         } else if (embedded?.name === "visual_hint") {
           if (locationResult)
             throw new DesktopFormatError("Expected one visual marker.");
@@ -346,6 +359,17 @@ function decision(r) {
     )
       calls.push(o);
     else throw Error("Unexpected OpenAI output.");
+  }
+  if (observationResult) {
+    if (
+      locationResult ||
+      inkResult ||
+      controlResult ||
+      calls.length ||
+      answers.join("").trim()
+    )
+      throw new DesktopFormatError("Expected one observation request.");
+    return { call: null, answer: "", observation: observationResult };
   }
   if (locationResult) {
     if (inkResult || controlResult || calls.length || answers.join("").trim())
@@ -1249,13 +1273,26 @@ class Pilot {
       typeof this.env.locateHint === "function" &&
       this.env.visualEnabled?.() !== false &&
       this.speaker(speaker).role === "owner";
+    const allowObservation =
+      typeof this.env.sceneObservation === "function" &&
+      this.env.call?.() === true &&
+      this.env.camera?.() === true &&
+      this.speaker(speaker).role === "owner";
     return {
       model: c.model,
-      ...(question && !allowInk && !allowLocate ? { tool_choice: "none" } : {}),
+      ...(question && !allowInk && !allowLocate && !allowObservation
+        ? { tool_choice: "none" }
+        : {}),
+      ...(allowObservation && { allowObservation: true }),
       ...(allowInk && { allowInk: true }),
       ...(allowLocate && { allowLocate: true }),
-      ...((allowInk || allowLocate) && { inkOnly: question }),
-      ...(c.askUser && (!question || allowLocate) && { allowQuestions: true }),
+      ...((allowInk || allowLocate || allowObservation) && {
+        inkOnly: question,
+      }),
+      ...(c.askUser &&
+        (!question || allowLocate || allowObservation) && {
+          allowQuestions: true,
+        }),
       ...(this.env.assistantControl && !question && { allowAssistant: true }),
       store: false,
       max_output_tokens: 2048,
@@ -1290,7 +1327,10 @@ class Pilot {
           (allowLocate
             ? "\n" + require("../visual-hint-tool").instructions
             : "") +
-          (question && allowLocate && c.askUser
+          (allowObservation
+            ? "\n" + require("../scene-watch-tool").instructions
+            : "") +
+          (question && (allowLocate || allowObservation) && c.askUser
             ? "\n" + questions.instructions
             : ""),
       ),
@@ -1561,6 +1601,11 @@ class Pilot {
           }),
         ...(conversation && { conversation }),
         ...(call && {
+          audioRuntime: this.env.audioRuntime?.() || {
+            input: "ASR transcripts",
+            rawAudio: false,
+            soundEvents: false,
+          },
           visualRuntime: this.env.visualRuntime?.() || {
             observation: "request-snapshot",
             autonomousObservation: false,
@@ -2217,6 +2262,10 @@ class Pilot {
     if (inkIntent?.controller.signal.aborted) return;
     const inkToken = env.screenInkToken?.(inkIntent, admittedSpeaker);
     const locationToken = env.locationHintToken?.(inkIntent, admittedSpeaker);
+    const observationToken = env.sceneObservationToken?.(
+      inkIntent,
+      admittedSpeaker,
+    );
     const locationClarifications = [];
     const previous = this.active;
     const wasRunning = !!this.run;
@@ -4378,7 +4427,7 @@ class Pilot {
           // Persist a possible in-flight prefix even if the app exits before EOF.
           stream.onEarly = () => save(true);
         }
-        let r, call, answer, grounding, control, ink, location;
+        let r, call, answer, grounding, control, ink, location, observation;
         let plannerPreempted = false;
         // Ambient scene reading runs independently. Once there is an admitted
         // desktop goal, warm its next navigation target on THIS exact frame
@@ -4997,7 +5046,8 @@ class Pilot {
             progressPending = false;
           }
           if (!plannerPreempted)
-            ({ call, answer, control, ink, location } = decision(r));
+            ({ call, answer, control, ink, location, observation } =
+              decision(r));
           if (navigationReview) {
             const outcome = await navigationReview;
             combined.throwIfAborted();
@@ -5088,7 +5138,8 @@ class Pilot {
           // Answers may still close an exhausted turn without sending input.
           if (
             spent >= settings.tokens &&
-            (ink ||
+            (observation ||
+              ink ||
               location ||
               control ||
               (call &&
@@ -5102,11 +5153,41 @@ class Pilot {
             question &&
             (control ||
               (call &&
-                !(call.question && base.allowLocate && base.allowQuestions)))
+                !(
+                  call.question &&
+                  (base.allowLocate || base.allowObservation) &&
+                  base.allowQuestions
+                )))
           ) {
             trace("rejected");
             cancelSpeech();
             return await finish(tr("Task still paused. No actions taken."));
+          }
+          if (observation) {
+            cancelSpeech();
+            if (
+              this.run !== run ||
+              this.harness.intentCurrent(intentScope) !== inkIntent ||
+              (inkIntent &&
+                !this.harness.isCurrent(inkIntent.revision, intentScope))
+            )
+              return;
+            if (
+              !base.allowObservation ||
+              speaker.role !== "owner" ||
+              typeof env.sceneObservation !== "function"
+            )
+              throw Error(tr("Unsupported camera observation."));
+            const result = await env.sceneObservation(
+              observation,
+              combined,
+              observationToken,
+            );
+            combined.throwIfAborted();
+            work.check();
+            trace("executed");
+            this.wire.previous = null;
+            return await finish(result.message);
           }
           if (location) {
             cancelSpeech();
@@ -5554,7 +5635,7 @@ class Pilot {
         };
         if (!call) {
           const followup =
-            (!question || base.allowLocate) &&
+            (!question || base.allowLocate || base.allowObservation) &&
             c.askUser &&
             questions.fromReply(answer);
           if (followup) {

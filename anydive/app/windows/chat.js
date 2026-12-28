@@ -63,6 +63,7 @@ function output(
   canObserve = false,
   allowInk = false,
   allowLocate = false,
+  allowObservation = false,
 ) {
   const invalid = () => {
     throw Error("Invalid response from custom gateway.");
@@ -83,7 +84,8 @@ function output(
         !(allowQuestions && !streamed && call.function?.name === "ask_user") &&
         !(allowAssistant && call.function?.name === "assistant") &&
         !(allowInk && call.function?.name === "screen_ink") &&
-        !(allowLocate && call.function?.name === "visual_hint")) ||
+        !(allowLocate && call.function?.name === "visual_hint") &&
+        !(allowObservation && call.function?.name === "scene_watch")) ||
       typeof call.function.arguments !== "string"
     )
       invalid();
@@ -91,6 +93,13 @@ function output(
       return {
         type: "function_call",
         name: "ask_user",
+        call_id: call.id,
+        arguments: call.function.arguments,
+      };
+    if (call.function.name === "scene_watch")
+      return {
+        type: "function_call",
+        name: "scene_watch",
         call_id: call.id,
         arguments: call.function.arguments,
       };
@@ -182,6 +191,13 @@ function output(
         return {
           type: "function_call",
           name: "ask_user",
+          call_id: randomUUID(),
+          arguments: JSON.stringify(embedded.args),
+        };
+      if (embedded.name === "scene_watch" && allowObservation)
+        return {
+          type: "function_call",
+          name: "scene_watch",
           call_id: randomUUID(),
           arguments: JSON.stringify(embedded.args),
         };
@@ -305,6 +321,9 @@ function toolList(base, desktop = desktopFunction) {
     ...(!base.inkOnly && !base.localOnly
       ? [{ type: "function", function: desktop }]
       : []),
+    ...(base.allowObservation
+      ? [{ type: "function", function: require("../scene-watch-tool").tool }]
+      : []),
     ...(base.allowLocate
       ? [{ type: "function", function: require("../visual-hint-tool").tool }]
       : []),
@@ -312,7 +331,7 @@ function toolList(base, desktop = desktopFunction) {
       ? [{ type: "function", function: require("../screen-ink-tool").tool }]
       : []),
     ...(base.allowQuestions &&
-    (!base.inkOnly || base.allowLocate) &&
+    (!base.inkOnly || base.allowLocate || base.allowObservation) &&
     !base.localOnly
       ? [{ type: "function", function: require("../questions").tool }]
       : []),
@@ -502,6 +521,7 @@ class ChatTransport {
                 tools,
                 base.allowInk,
                 base.allowLocate,
+                base.allowObservation,
               ) +
               rules,
           },
@@ -674,6 +694,7 @@ class ChatTransport {
           observe,
           base.allowInk,
           base.allowLocate,
+          base.allowObservation,
         ),
       ],
       usage: counts,

@@ -227,6 +227,7 @@ class VoicePlayback {
       sources: new Set(),
       next: 1,
       consumed: 0,
+      completed: new Set(),
       ended: false,
       at: 0,
     });
@@ -248,7 +249,13 @@ class VoicePlayback {
     const stream = this.streaming;
     if (id !== this.current || !stream) return;
     const finish = () => {
-      if (!stream.ended || stream.sources.size) return;
+      if (
+        !stream.ended ||
+        stream.sources.size ||
+        stream.completed.size ||
+        stream.consumed !== stream.next - 1
+      )
+        return;
       // Drain the WebRTC tail only once per reply, not once per PCM block.
       this.endTimer = setTimeout(() => {
         if (this.current !== id || this.streaming !== stream) return;
@@ -258,6 +265,7 @@ class VoicePlayback {
         if (this.microphone()?.readyState !== "live") this.close();
       }, 250);
     };
+    let audioFailure = "end-sequence";
     try {
       if (value.end) {
         if (stream.ended || value.chunks !== stream.next - 1)
@@ -266,18 +274,22 @@ class VoicePlayback {
         finish();
         return;
       }
+      audioFailure = "block-sequence";
+      if (stream.ended || !Number.isSafeInteger(chunk) || chunk !== stream.next)
+        throw Error("Invalid speech sequence.");
+      audioFailure = "block-samples";
       if (
-        stream.ended ||
-        !Number.isSafeInteger(chunk) ||
-        chunk !== stream.next ||
         !(samples instanceof Float32Array) ||
         !samples.length ||
         ![16000, 22050, 24000, 44100, 48000].includes(sampleRate) ||
         samples.length > Math.ceil(sampleRate / 10) ||
-        stream.sources.size >= 4 ||
         samples.some((n) => !Number.isFinite(n) || Math.abs(n) > 1.01)
       )
         throw Error("Invalid speech block.");
+      audioFailure = "block-capacity";
+      if (stream.sources.size + stream.completed.size >= 4)
+        throw Error("Too many speech blocks.");
+      audioFailure = "buffer-create";
       const buffer = this.context.createBuffer(1, samples.length, sampleRate);
       buffer.copyToChannel(samples, 0);
       const source = this.context.createBufferSource();
@@ -291,21 +303,21 @@ class VoicePlayback {
       stream.at = when + samples.length / sampleRate;
       source.onended = () => {
         if (this.current !== id || this.streaming !== stream) return;
-        stream.sources.delete(source);
+        if (!stream.sources.delete(source)) return;
         source.disconnect();
-        // WebAudio schedules these in order. Fail closed if a backend violates
-        // that contract, rather than granting a credit for an unplayed block.
-        if (chunk !== stream.consumed + 1) {
-          this.close();
-          this.report({ id, state: "failed", reason: "audio-buffer" });
-          return;
+        // Completion callbacks can be delivered out of order when the UI is
+        // busy. ACK only the contiguous prefix of actually ended sources;
+        // never invent a consumed block or open an unbounded playback queue.
+        stream.completed.add(chunk);
+        while (stream.completed.delete(stream.consumed + 1)) {
+          stream.consumed++;
+          this.report({ id, state: "consumed", chunk: stream.consumed });
         }
-        stream.consumed = chunk;
-        this.report({ id, state: "consumed", chunk });
         finish();
       };
       this.gain.gain.value = this.volume;
       this.audio.muted = false;
+      audioFailure = "source-output";
       source.start(when);
       stream.next++;
       if (chunk === 1) {
@@ -320,8 +332,21 @@ class VoicePlayback {
       }
     } catch {
       if (this.current !== id) return;
+      const audioContextState = this.context?.state;
+      const pendingBlocks = stream.sources.size + stream.completed.size;
       this.close();
-      this.report({ id, state: "failed", reason: "audio-buffer" });
+      this.report({
+        id,
+        state: "failed",
+        reason: "audio-buffer",
+        audioFailure,
+        chunk,
+        expectedChunk: stream.next,
+        pendingBlocks,
+        sampleRate,
+        sampleCount: samples?.length,
+        audioContextState,
+      });
     }
   }
   close() {

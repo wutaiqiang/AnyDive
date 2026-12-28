@@ -13,6 +13,7 @@ const names = new Set([
   "assistant",
   "screen_ink",
   "visual_hint",
+  "scene_watch",
 ]);
 const dsml = /｜｜\s*DSML\s*｜｜/;
 const dsmlTag = /<[^<>]*DSML[^<>]*>/g;
@@ -112,11 +113,13 @@ function embeddedCall(text) {
     const args = argsOf(value);
     if (
       !args ||
-      (name === "visual_hint"
-        ? typeof args.target !== "string"
-        : name === "screen_ink"
-          ? !Array.isArray(args.requests)
-          : typeof args.commands !== "string" || !args.commands.trim())
+      (name === "scene_watch"
+        ? !["start", "stop"].includes(args.action)
+        : name === "visual_hint"
+          ? typeof args.target !== "string"
+          : name === "screen_ink"
+            ? !Array.isArray(args.requests)
+            : typeof args.commands !== "string" || !args.commands.trim())
     )
       continue;
     return {

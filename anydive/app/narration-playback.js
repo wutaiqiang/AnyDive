@@ -294,6 +294,15 @@ class NarrationPlayback {
       this.pending.finish(
         Object.assign(Error("Speech playback failed."), {
           audioReason: value.reason,
+          ...require("./diagnostics").fields({
+            audioFailure: value.audioFailure,
+            chunk: value.chunk,
+            expectedChunk: value.expectedChunk,
+            pendingBlocks: value.pendingBlocks,
+            sampleRate: value.sampleRate,
+            sampleCount: value.sampleCount,
+            audioContextState: value.audioContextState,
+          }),
         }),
       );
     else return false;

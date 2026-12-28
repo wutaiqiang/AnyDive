@@ -147,3 +147,29 @@ test("failed/unscoped/guest/stale receipts cannot claim success; one source cann
   assert.match(answer, /充电宝/);
   assert(!answer.includes("fixture-secret"));
 });
+
+test("implicit visual purpose stays a historical shared-memory receipt, never a fresh success claim", (t) => {
+  const c = new Conversation();
+  t.after(() => c.clear());
+  const memory = captureVisualReference(c, {
+    request: "这个盖子套哪个笔",
+    scope: "call:1:owner",
+    speaker: { id: "owner", role: "owner" },
+    goal: { goalId: 8, revision: 1, scope: "call:1:owner" },
+  });
+  assert(
+    memory.record({
+      source: "camera",
+      target: "蓝色笔",
+      label: "蓝色笔",
+      box: [100, 100, 100, 100],
+      frameTime: 50,
+      state: "rendered",
+      purpose: "compare",
+    }),
+  );
+  const result = JSON.parse(c.context().previousTurns[0].answer);
+  assert.equal(result.purpose, "compare");
+  assert.equal(result.referenceOnly, true);
+  assert.match(result.policy, /not current visibility/);
+});

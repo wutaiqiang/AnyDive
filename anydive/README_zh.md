@@ -198,6 +198,8 @@ macOS [隔空控制初版](docs/game-motion-mode_zh.md)：单手本地位置 + V
 
 [异步动作微循环与 Case 复盘契约](docs/async-step-microcycle_zh.md)：通用步骤的预期、派发、动作后新证据和 Goal 进度关联；验效与下一步规划并发，负面证据废弃旧草稿，明确已接通与尚未统一的链路。
 
+[相机主动观察与视觉意图复盘](docs/scene-observation-review_zh.md)：自然语言创建持续观察、双帧单请求 RPS、主动标记意图、播报背压与日志边界，以及系统声音实际转写证据；列明未完成的声音事件检测及真机验收项。
+
 [键盘闭环、标记精度与打断后朗读复盘](docs/keyboard-marker-speech-review_zh.md)：选中与删除的进度区分、安全 Tab 回退、滚轮/键盘共同验效、同音标题和细框、原创路径修复及有意义结果的朗读。
 
 [本地操作记忆、Goal 与悬浮输入复盘](docs/local-effect-orb-review_zh.md)：绘画完成回执接入共享记忆、短句纠正的上下文、focus 契约、1.5 倍悬浮球与球下文本输入，以及 Mos 滚动兼容性待验项。

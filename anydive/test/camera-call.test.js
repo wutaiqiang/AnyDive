@@ -979,3 +979,71 @@ test("desktop assist selects both independent observations without confusing the
   );
   f.pilot.close();
 });
+
+test("a natural recurring judge request reaches a scoped observation tool in the same call-model request", async () => {
+  const args = { action: "start", mode: "rps", objective: "两手每轮只报结果" };
+  const f = setupCall({
+    output: {
+      status: "completed",
+      output: [
+        {
+          type: "function_call",
+          call_id: "watch",
+          name: "scene_watch",
+          arguments: JSON.stringify(args),
+        },
+      ],
+    },
+  });
+  const token = {},
+    started = [];
+  f.pilot.env.sceneObservationToken = () => token;
+  f.pilot.env.sceneObservation = async (...values) => {
+    started.push(values);
+    return { message: "裁判已开启。" };
+  };
+  await f.pilot.ask("我两只手玩剪刀石头布然后你告诉我谁赢了");
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0].base.allowObservation, true);
+  assert.equal(f.requests[0].base.inkOnly, true);
+  assert.match(
+    f.requests[0].base.instructions,
+    /current request asks you to watch/,
+  );
+  assert.deepEqual(started[0][0], args);
+  assert.equal(started[0][2], token);
+  assert.deepEqual(f.driver, []);
+  assert.equal(f.replies.at(-1).text, "裁判已开启。");
+  f.pilot.close();
+});
+
+test("guests can chat but a forged observation tool cannot create an owner subscription", async () => {
+  const f = setupCall({
+    output: {
+      status: "completed",
+      output: [
+        {
+          type: "function_call",
+          call_id: "forged",
+          name: "scene_watch",
+          arguments: JSON.stringify({
+            action: "start",
+            mode: "rps",
+            objective: "watch",
+          }),
+        },
+      ],
+    },
+  });
+  let starts = 0;
+  f.pilot.env.speaker = { id: "guest-1", role: "guest" };
+  f.pilot.env.sceneObservation = async () => {
+    starts++;
+  };
+  await f.pilot.ask("你来当裁判");
+  assert(f.requests.length > 0);
+  assert.equal(f.requests[0].base.allowObservation, undefined);
+  assert.equal(starts, 0);
+  assert.deepEqual(f.driver, []);
+  f.pilot.close();
+});

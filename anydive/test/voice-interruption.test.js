@@ -364,8 +364,17 @@ function desktop(
         callMode = true; cameraOn = true; callAssist = false; sessionKey = "fixture-only";
         cameraCaptureInstance = { latest: null, clear() {}, setEnabled() {}, fence() {}, stop() {} };
         sceneWatch.detect = detect; sceneWatch.intervalMs = 0;
+        let cameraTime = performance.now();
+        sceneWatch.clock = () => cameraTime;
+        sceneWatch.advanceFrameTime = () => (cameraTime += 180);
       },
       observationState() { return { active: !!sceneWatch.goal, goal: harness.goalCurrent("call:observation:owner") }; },
+      observationStart(objective) {
+        const intent = harness.intent(objective, {scope: "call:" + callVisualEpoch + ":owner", source: "voice"});
+        return controlSceneObservation(
+          { action: "start", mode: require("./rps-judge").objective(objective) ? "rps" : "scene", objective },
+          intent.controller.signal, sceneObservationToken(intent, speakerDirectory.owner()));
+      },
       perceptionSetup(detect) {
         captionRoute = () => ({host:"direct", base:"https://example.test/v1", model:"fixture", key:"fixture"});
         perception.detect = detect; perception.intervalMs = 0; perception.sourceIntervalMs = {};
@@ -382,7 +391,7 @@ function desktop(
       },
       observationFlush() { return sceneWatch.flush(); },
       async observationFrame(sequence) {
-        const frame = { sequence, at: performance.now(), url:"data:image/jpeg;base64,AA==" };
+        const frame = { sequence, at: sceneWatch.advanceFrameTime(), url:"data:image/jpeg;base64,AA==" };
         cameraCaptureInstance.latest = frame;
         return sceneWatch.offer(frame, captionRoute());
       },
@@ -2506,14 +2515,34 @@ test("guest and busy call cannot trigger a game-mode handoff", async (t) => {
   );
 });
 
-test("explicit camera observation owns a scoped goal, advances from frames, and is cancelled by owner stop", async (t) => {
+test("natural observation requests reach the decision model instead of a literal shortcut losing marker intent", async (t) => {
+  const f = desktop(t);
+  f.harness.observationSetup(async () =>
+    assert.fail("No subscription receipt yet"),
+  );
+  for (const text of [
+    "持续观察：石头剪刀布只圈赢家不要说话",
+    "请你当石头剪刀布裁判，只框赢家",
+  ]) {
+    await f.harness.submit(text);
+    assert.equal(f.harness.observationState().active, false);
+    assert(
+      f.calls.some(
+        (call) => Array.isArray(call) && call[0] === "ask" && call[1] === text,
+      ),
+    );
+  }
+});
+
+test("admitted camera subscription owns a scoped goal, advances from frames, and is cancelled by owner stop", async (t) => {
   const f = desktop(t);
   f.harness.observationSetup(async () => ({
     phase: "event",
     key: "left-paper-right-rock",
+    confirmations: 2,
     message: "左手赢。",
   }));
-  await f.harness.submit("持续观察：我两只手玩石头剪刀布，每轮告诉我谁赢。");
+  f.harness.observationStart("我两只手玩石头剪刀布，每轮告诉我谁赢。");
   assert.equal(f.harness.observationState().active, true);
   assert.equal(
     f.harness.observationState().goal.scope,
@@ -2548,7 +2577,7 @@ test("actual main wiring keeps a camera observation Goal across ordinary chat an
     observed++;
     return { phase: "waiting", key: "", message: "" };
   });
-  await f.harness.submit("持续观察：等待两只手摆好姿势。");
+  f.harness.observationStart("等待两只手摆好姿势。");
   const before = f.harness.observationState().goal.id;
   await f.harness.submit("说一句简短的问候");
   assert.equal(f.harness.observationState().active, true);
@@ -2652,13 +2681,18 @@ test("camera perception continues during TTS without interrupting it to announce
   let observed = 0;
   f.harness.observationSetup(async () => {
     observed++;
-    return { phase: "event", key: "round", message: "左手赢。" };
+    return {
+      phase: "event",
+      key: "round",
+      message: "左手赢。",
+      confirmations: 2,
+    };
   });
-  await f.harness.submit("持续观察：我两只手玩石头剪刀布，每轮告诉我谁赢。");
+  f.harness.observationStart("我两只手玩石头剪刀布，每轮告诉我谁赢。");
   f.harness.setSpeaking(true);
   await f.harness.observationFrame(1);
   await f.harness.observationFrame(2);
-  assert.equal(observed, 2);
+  assert.equal(observed, 1); // Two timestamped frames in one judgement request.
   assert.equal(
     f.ui.some((args) => JSON.stringify(args).includes("左手赢。")),
     false,

@@ -23,7 +23,7 @@ function captureVisualReference(store, { request, scope, speaker, goal, key }) {
         key,
       }).conversation;
     },
-    record({ source, target, label, box, frameTime, state }) {
+    record({ source, target, label, box, frameTime, state, purpose }) {
       if (
         recorded ||
         generation !== store.generation ||
@@ -44,6 +44,9 @@ function captureVisualReference(store, { request, scope, speaker, goal, key }) {
         label: text(label, 160),
         state,
         referenceOnly: true,
+        ...(["locate", "guide", "compare", "verify"].includes(purpose) && {
+          purpose,
+        }),
         box: [...box],
         coordinateSpace: "normalized_1000",
         frameTime,

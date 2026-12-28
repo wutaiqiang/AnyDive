@@ -1503,3 +1503,37 @@ test("audio route and enrollment lifecycle export retains state but not device o
   assert.equal(rows[1].state, "saved");
   assert.doesNotMatch(JSON.stringify(rows), /PRIVATE|embedding|samples/);
 });
+
+test("camera event freshness and PCM failure structure survive private export without frames or audio", (t) => {
+  const d = fixture(t);
+  d.record("scene-watch", {
+    state: "cancelled",
+    reason: "scene-newer-frame",
+    frame: 17,
+    evidenceAgeMs: 1200,
+    imageCount: 2,
+    samples: "PRIVATE",
+  });
+  d.record("voice-playback", {
+    state: "failed",
+    audioFailure: "block-sequence",
+    audioContextState: "running",
+    chunk: 8,
+    expectedChunk: 7,
+    sampleRate: 16000,
+    sampleCount: 1600,
+    pendingBlocks: 3,
+    samples: "PRIVATE",
+  });
+  const rows = JSON.parse(gunzipSync(sanitizeBundle(d.bundle()))).records;
+  assert.equal(rows[0].reason, "scene-newer-frame");
+  assert.equal(rows[0].evidenceAgeMs, 1200);
+  assert.equal(rows[1].audioFailure, "block-sequence");
+  assert.equal(rows[1].expectedChunk, 7);
+  assert(!JSON.stringify(rows).includes("PRIVATE"));
+  const detail = require("../app/diagnostics").errorFields(
+    Object.assign(Error("Speech playback failed."), rows[1]),
+  );
+  assert.equal(detail.audioFailure, "block-sequence");
+  assert.equal(detail.sampleCount, 1600);
+});

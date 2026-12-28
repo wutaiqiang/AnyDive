@@ -38,8 +38,8 @@ test("unclear, moving, occluded and more than two hands never announce a winner"
   for (const value of cases) assert.equal(read(value).phase, "waiting");
   assert.throws(() => judge({ tool_calls: [{}], content: "{}" }));
 });
-test("an explicit judge request starts observation but rules/questions do not", () => {
-  assert.equal(command("我们玩石头剪刀布，你来当裁判").action, "start");
+test("judge requests use semantic admission; only stopping has an exact local shortcut", () => {
+  assert.equal(command("我们玩石头剪刀布，你来当裁判"), null);
   assert.equal(command("石头剪刀布的规则是什么"), null);
   assert.equal(command("石头剪刀布谁赢了"), null);
   assert.equal(command("停止裁判").action, "stop");
@@ -52,4 +52,38 @@ test("negated role requests and explanations do not opt into continuous camera o
     "你能当石头剪刀布裁判吗",
   ])
     assert.equal(command(value), null, value);
+});
+
+test("temporal pair never confirms differing poses, low confidence or malformed samples", () => {
+  const { judgePair } = require("../app/rps-judge");
+  const call = (samples) => judgePair({ content: JSON.stringify({ samples }) });
+  assert.equal(
+    call([poses("paper", "rock"), poses("paper", "rock")]).confirmations,
+    2,
+  );
+  assert.equal(
+    call([poses("paper", "rock"), poses("rock", "paper")]).phase,
+    "waiting",
+  );
+  assert.equal(
+    call([poses("paper", "rock"), { settled: false, hands: [] }]).phase,
+    "waiting",
+  );
+  assert.throws(() => call([poses("paper", "rock")]));
+  assert.throws(() => judgePair({ tool_calls: [{}], content: "{}" }));
+});
+
+test("winner annotation is selected locally from the latest frame, never model-declared winner or mirrored coordinates", () => {
+  const { judgePair } = require("../app/rps-judge");
+  const old = poses("rock", "paper"),
+    latest = poses("rock", "paper");
+  old.hands[1].box = [700, 100, 100, 100];
+  latest.hands[1].box = [650, 150, 120, 140];
+  const parse = () =>
+    judgePair({
+      content: JSON.stringify({ samples: [old, latest], winner: "left" }),
+    });
+  assert.deepEqual(parse().box, latest.hands[1].box);
+  latest.hands[1].box = [950, 0, 100, 100];
+  assert.equal(parse().box, undefined);
 });

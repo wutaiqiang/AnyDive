@@ -90,13 +90,12 @@ function fixture(t, options = {}) {
     advance: (ms) => (now += ms),
   };
 }
-test("only an explicit finite observation command starts a job, not ordinary questions/image content", () => {
+test("only exact stop bypasses the decision model; starting must preserve semantic feedback and negation", () => {
   assert.equal(command("现在谁赢了"), null);
   assert.equal(command("我想知道持续观察是什么"), null);
-  assert.deepEqual(command("持续观察：每轮判断哪只手赢了"), {
-    action: "start",
-    objective: "每轮判断哪只手赢了",
-  });
+  assert.equal(command("持续观察：每轮判断哪只手赢了"), null);
+  assert.equal(command("请你当石头剪刀布裁判，只框赢家不要说话"), null);
+  assert.equal(command("不用你来当石头剪刀布裁判"), null);
   assert.deepEqual(command("停止持续观察"), { action: "stop" });
   assert.throws(() => parse({ tool_calls: [{}], content: "{}" }));
   assert.throws(() =>
@@ -644,4 +643,191 @@ test("continuous camera model receives the same viewpoint contract; queued frame
   watch.queue({ ...frame, sequence: 2 }, route, watch.goal);
   frame.meta.cameraOrientation.previewMirrored = false;
   assert.equal(watch.queued.frame.meta.cameraOrientation.previewMirrored, true);
+});
+
+test("RPS uses two distinct timestamped frames in ONE model request, with deterministic pair judgement", async (t) => {
+  const bodies = [],
+    outputs = [];
+  let now = 100;
+  const pose = {
+    settled: true,
+    hands: [
+      { side: "left", gesture: "rock", confidence: 0.9 },
+      { side: "right", gesture: "paper", confidence: 0.9 },
+    ],
+  };
+  t.mock.method(global, "fetch", async (_, options) => {
+    bodies.push(JSON.parse(options.body));
+    return Response.json({
+      choices: [
+        { message: { content: JSON.stringify({ samples: [pose, pose] }) } },
+      ],
+    });
+  });
+  const watch = new SceneWatch({
+    clock: () => now,
+    intervalMs: 0,
+    result: (x) => outputs.push(x),
+  });
+  t.after(() => watch.stop());
+  watch.start("两手玩剪刀石头布，每轮只报结果", {}, { mode: "rps" });
+  const route = {
+    host: "deepseek",
+    base: "https://example.test/v1",
+    model: "fixture",
+    key: "fixture",
+  };
+  await watch.offer(
+    { url: "data:image/jpeg;base64,YQ==", sequence: 1, at: now },
+    route,
+  );
+  assert.equal(bodies.length, 0);
+  now += 180;
+  await watch.offer(
+    { url: "data:image/jpeg;base64,Yg==", sequence: 2, at: now },
+    route,
+  );
+  assert.equal(bodies.length, 1);
+  const images = bodies[0].messages[1].content.filter(
+    (x) => x.type === "image_url",
+  );
+  assert.equal(images.length, 2);
+  assert.notEqual(images[0].image_url.url, images[1].image_url.url);
+  assert.deepEqual(outputs, ["布赢了。"]);
+});
+
+test("slow RPS response cannot publish over a newer changed frame, and the waiting slot stays bounded", async (t) => {
+  let now = 100;
+  const response = deferred(),
+    outputs = [],
+    frames = [],
+    reports = [];
+  const watch = new SceneWatch({
+    clock: () => now,
+    intervalMs: 0,
+    result: (x) => outputs.push(x),
+    report: (...x) => reports.push(x),
+    detect: (_r, frame) => {
+      frames.push(frame);
+      return response.promise;
+    },
+  });
+  t.after(() => watch.stop());
+  watch.start("judge", {}, { mode: "rps" });
+  const frame = (sequence, color) => ({
+    url: `frame-${sequence}`,
+    sequence,
+    at: now,
+    signature: Buffer.alloc(256, color),
+  });
+  await watch.offer(frame(1, 10), {});
+  now += 160;
+  const old = watch.offer(frame(2, 10), {});
+  await tick();
+  for (let i = 3; i <= 9; i++) {
+    now += 160;
+    await watch.offer(frame(i, 120), {});
+  }
+  assert.equal(frames.length, 1);
+  assert.equal(watch.queued.frame.sequence, 9);
+  response.resolve({
+    phase: "event",
+    key: "rps:rock:paper",
+    message: "旧一轮",
+    confirmations: 2,
+  });
+  assert.equal(await old, false);
+  assert.deepEqual(outputs, []);
+  assert(reports.some(([, , x]) => x.reason === "scene-newer-frame"));
+  watch.stop();
+});
+
+test("an expired unspoken result does not consume the round; a later fresh result may publish", async (t) => {
+  let canSpeak = false;
+  const f = fixture(t, { canPublish: () => canSpeak });
+  await f.watch.offer(f.frame(), {});
+  await f.watch.offer(f.frame(), {});
+  f.advance(1600);
+  assert.equal(f.watch.flush(), false);
+  assert.equal(f.watch.receipt, "");
+  canSpeak = true;
+  await f.watch.offer(f.frame(), {});
+  assert.deepEqual(f.outputs, ["右手赢了。"]);
+});
+
+test("a new unclear observation discards held speech immediately, without rearming duplicate rounds early", async (t) => {
+  let canSpeak = false;
+  const f = fixture(t, { canPublish: () => canSpeak });
+  await f.watch.offer(f.frame(), {});
+  await f.watch.offer(f.frame(), {});
+  f.watch.detect = async () => ({ phase: "waiting", key: "", message: "" });
+  await f.watch.offer(f.frame(), {});
+  assert.equal(f.watch.pending, null);
+  canSpeak = true;
+  assert.equal(f.watch.flush(), false);
+  assert.deepEqual(f.outputs, []);
+});
+
+test("one ambiguous member of a temporal pair does not rearm a held RPS result", async (t) => {
+  const { judgePair } = require("../app/rps-judge");
+  let now = 100;
+  const outputs = [];
+  const pose = {
+    settled: true,
+    hands: [
+      { side: "left", gesture: "rock", confidence: 0.9 },
+      { side: "right", gesture: "paper", confidence: 0.9 },
+    ],
+  };
+  let samples = [pose, pose];
+  const watch = new SceneWatch({
+    clock: () => now,
+    intervalMs: 0,
+    result: (x) => outputs.push(x),
+    detect: async () => judgePair({ content: JSON.stringify({ samples }) }),
+  });
+  t.after(() => watch.stop());
+  watch.start("rps", {}, { mode: "rps" });
+  let sequence = 0;
+  const frame = async () => {
+    now += 180;
+    return watch.offer({ url: "frame", sequence: ++sequence, at: now }, {});
+  };
+  await frame();
+  await frame();
+  assert.equal(outputs.length, 1);
+  samples = [pose, { settled: false, hands: [] }];
+  await frame();
+  samples = [pose, pose];
+  await frame();
+  assert.equal(outputs.length, 1);
+  samples = [
+    { settled: false, hands: [] },
+    { settled: false, hands: [] },
+  ];
+  await frame();
+  samples = [pose, pose];
+  await frame();
+  assert.equal(outputs.length, 2);
+});
+
+test("marker delivery failure releases duplicate suppression, without blocking a newer judgement", async (t) => {
+  const rendering = deferred();
+  let offered = 0;
+  const f = fixture(t, {
+    result: () => {
+      offered++;
+      return rendering.promise;
+    },
+  });
+  await f.watch.offer(f.frame(), {});
+  await f.watch.offer(f.frame(), {});
+  assert.equal(offered, 1);
+  await f.watch.offer(f.frame(), {});
+  assert.equal(offered, 1);
+  rendering.resolve(false);
+  await tick();
+  assert.equal(f.watch.receipt, "");
+  await f.watch.offer(f.frame(), {});
+  assert.equal(offered, 2);
 });

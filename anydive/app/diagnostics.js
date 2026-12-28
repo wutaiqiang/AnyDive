@@ -33,6 +33,15 @@ const spawnCodes = [
 ];
 
 const enums = {
+  sceneMode: ["scene", "rps"],
+  audioFailure: [
+    "end-sequence",
+    "block-sequence",
+    "block-samples",
+    "block-capacity",
+    "buffer-create",
+    "source-output",
+  ],
   audioRouteEvent: [
     "started",
     "devices-changed",
@@ -361,6 +370,10 @@ const enums = {
     "OperationError",
   ],
   reason: [
+    "scene-output-busy",
+    "scene-published",
+    "scene-expired",
+    "scene-newer-frame",
     "step-verified",
     "step-not-achieved",
     "step-uncertain",
@@ -1006,6 +1019,10 @@ function fields(value = {}, event = "") {
     "column",
     "segment",
     "audioFrames",
+    "chunk",
+    "expectedChunk",
+    "pendingBlocks",
+    "sampleCount",
     "vadFrames",
     "quietMs",
     "completedCount",
@@ -1437,6 +1454,13 @@ function errorFields(error) {
     providerCode,
     requestId,
     audioReason: error?.audioReason,
+    audioFailure: error?.audioFailure,
+    audioContextState: error?.audioContextState,
+    chunk: error?.chunk,
+    expectedChunk: error?.expectedChunk,
+    pendingBlocks: error?.pendingBlocks,
+    sampleRate: error?.sampleRate,
+    sampleCount: error?.sampleCount,
     reason,
     errorKind: error?.name,
     ...(location

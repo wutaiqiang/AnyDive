@@ -1584,6 +1584,7 @@ async function locateHint(
           });
         },
         latestRequest,
+        purpose: request.purpose,
         inputSource: require("./asr-phonetics").inputSource(intent?.source),
         source,
         cameraOrientation: frameMeta?.cameraOrientation,
@@ -1762,6 +1763,7 @@ async function locateHint(
         return result(false, source, "Location failed. No box was drawn.");
     }
     markerMemory.record({
+      purpose: request.purpose,
       source,
       target: request.target,
       label: located.label,
@@ -3258,11 +3260,12 @@ function sharedScreenFrame(region, signal, analyze, background = false) {
 }
 const sceneWatch = new (require("./scene-watch").SceneWatch)({
   harness,
-  report: (state, attempt) =>
+  report: (state, attempt, details = {}) =>
     diagnose("scene-watch", {
       stage: "model",
-      state: state === "observed" ? "detected" : "failed",
+      state: state === "observed" ? "detected" : state,
       attempt,
+      ...details,
     }),
   current: (context) =>
     callMode &&
@@ -3276,7 +3279,7 @@ const sceneWatch = new (require("./scene-watch").SceneWatch)({
       context.goalToken.revision &&
     harness.goalCurrent(context.goalToken.scope)?.status === "active",
   // Observation may continue while a reply/action is in progress. Only its
-  // publication waits; this lane never obtains desktop or speaker authority.
+  // publication waits; it never obtains desktop authority or preempts speech.
   ready: () => !showingSettings,
   canPublish: () =>
     !busy &&
@@ -3287,9 +3290,46 @@ const sceneWatch = new (require("./scene-watch").SceneWatch)({
     !speechTurn.candidate &&
     !replySpeaking &&
     !speechTurn.speaking,
-  result: (text) => {
+  invalidate: (context) => {
+    if (locationHint?.observationContext === context) clearLocationHint();
+  },
+  result: async (text, context, evidence, frame) => {
+    const feedback = context.feedback || "speech";
     status(text);
-    readReply(text);
+    // Marking and speech are independent consumers, not another planner round.
+    const marked =
+      feedback === "speech" || evidence.tie
+        ? Promise.resolve(true)
+        : publishSceneMarker(context, evidence, frame);
+    if (feedback !== "marker") readReply(text);
+    const shown = await marked;
+    const memory = context.memory;
+    if (memory && sceneWatch.goal?.context === context) {
+      const record = () =>
+        memory.store.recordEffect(
+          "Camera observation: " + context.objective,
+          JSON.stringify({
+            capability: "scene_watch",
+            result: text,
+            ...evidence,
+            ...(feedback !== "speech" && {
+              markerShown: shown && !evidence.tie,
+            }),
+            referenceOnly: true,
+            policy:
+              "Past camera event, not the current pose or authority for actions.",
+          }),
+          {
+            generation: memory.generation,
+            key: memory.key,
+            goal: context.goalToken,
+            speakerIdentity: speakerDirectory.owner(),
+          },
+        );
+      if (memory.store.ready) void memory.store.ready.then(record);
+      else record();
+    }
+    return feedback === "marker" ? shown : true;
   },
   ended: (reason, context) => {
     diagnose("scene-watch", {
@@ -3312,6 +3352,152 @@ const sceneWatch = new (require("./scene-watch").SceneWatch)({
       );
   },
 });
+async function publishSceneMarker(context, evidence, frame) {
+  const age = performance.now() - evidence.capturedAt;
+  if (sceneWatch.goal?.context !== context || !sceneWatch.current(context))
+    return false;
+  // A foreground requested marker outranks the subscription's annotation.
+  if (locationHint && locationHint.observationContext !== context) return false;
+  clearLocationHint();
+  const boxValid = require("./visual-hint").validBox(evidence.box);
+  if (
+    !boxValid ||
+    !frame?.url ||
+    ![frame.width, frame.height].every(
+      (n) => Number.isInteger(n) && n > 0 && n <= 8192,
+    ) ||
+    !Number.isFinite(age) ||
+    age < 0 ||
+    age >= 2200
+  ) {
+    diagnose("location-hint", {
+      state: "rejected",
+      surface: "call",
+      reason: boxValid ? "reference-unavailable" : "invalid-box",
+    });
+    return false;
+  }
+  const ttl = Math.max(
+    1,
+    Math.min(require("./visual-hint").CAMERA_TTL_MS, 2200 - age),
+  );
+  const job = (locationHint = {
+    controller: new AbortController(),
+    source: "camera",
+    observationContext: context,
+    revision: context.goalToken.revision,
+    markerId: ++locationMarkerSequence,
+    origin: require("./interaction-trace").current(),
+  });
+  const hint = {
+    markerId: job.markerId,
+    revision: job.revision,
+    image: frame.url,
+    width: frame.width,
+    height: frame.height,
+    box: [...evidence.box],
+    shape: "circle",
+    frameTime: evidence.capturedAt,
+    ttl,
+  };
+  const receipt = new Promise((resolve) => {
+    job.receipt = resolve;
+    job.receiptTimer = setTimeout(() => resolve(false), Math.min(650, ttl));
+  });
+  job.timer = setTimeout(() => {
+    if (locationHint === job) clearLocationHint();
+  }, ttl);
+  job.timer.unref?.();
+  ui("locationHint", hint);
+  cameraPip.hint(hint);
+  diagnose("location-hint", {
+    ...job.origin,
+    state: "dispatched",
+    surface: "call",
+    markerId: job.markerId,
+    markerBox: evidence.box,
+    frameTime: evidence.capturedAt,
+  });
+  const rendered = await receipt;
+  clearTimeout(job.receiptTimer);
+  job.receipt = null;
+  if (
+    locationHint !== job ||
+    sceneWatch.goal?.context !== context ||
+    !sceneWatch.current(context)
+  )
+    return false;
+  if (!rendered) {
+    diagnose("location-hint", {
+      ...job.origin,
+      state: "failed",
+      surface: "call",
+      markerId: job.markerId,
+      reason: job.failureReason || "render-timeout",
+    });
+    clearLocationHint();
+  }
+  return rendered;
+}
+function sceneObservationToken(intent = harness.current, speaker) {
+  return Object.freeze({
+    revision: intent?.revision,
+    scope: intent?.scope,
+    owner: speaker?.role === "owner",
+    callRevision: harness.work.sources.call,
+    cameraRevision: harness.work.sources.camera,
+    route: visualRoute(),
+  });
+}
+function controlSceneObservation(request, signal, token) {
+  signal?.throwIfAborted();
+  if (
+    !token?.owner ||
+    !harness.isCurrent(token.revision, token.scope) ||
+    token.callRevision !== harness.work.sources.call ||
+    token.cameraRevision !== harness.work.sources.camera ||
+    token.route !== visualRoute()
+  )
+    throw new DOMException("Camera observation superseded.", "AbortError");
+  const value = require("./scene-watch-tool").intent(request);
+  if (value.action === "stop") {
+    sceneWatch.stop("cancelled");
+    return { message: "已停止持续观察。" };
+  }
+  if (!callMode || !cameraOn || !captionRoute())
+    throw Error("请先开启视频并配置视觉模型，再开始持续观察。");
+  const scope = "call:observation:owner";
+  const intent = harness.intent(value.objective, {
+    scope,
+    source: harness.intentCurrent(token.scope)?.source || "text",
+  });
+  sceneWatch.stop("replaced");
+  harness.beginGoal(value.objective, { scope, speakerId: "owner", intent });
+  diagnose("scene-watch", { stage: "model", state: "started" });
+  const store = conversationFor(apiKey());
+  sceneWatch.start(
+    value.objective,
+    {
+      objective: value.objective,
+      feedback: value.feedback || "speech",
+      memory: { store, generation: store.generation, key: apiKey() },
+      callRevision: token.callRevision,
+      cameraRevision: token.cameraRevision,
+      route: token.route,
+      goalToken: harness.goalToken(scope),
+    },
+    { mode: value.mode },
+  );
+  offerSceneFrame();
+  return {
+    message:
+      value.mode === "rps"
+        ? value.feedback === "marker"
+          ? "裁判已开启，出拳后我会直接圈出赢家。"
+          : "裁判已开启，出拳后我会直接报结果。"
+        : "持续观察已开启，有新的可见变化我会告诉你。",
+  };
+}
 function offerSceneFrame() {
   if (!sceneWatch.goal) return;
   const frame = cameraCaptureInstance?.latest;
@@ -3323,7 +3509,7 @@ function offerSceneFrame() {
   if (!frame) return;
   let signature;
   try {
-    signature = frame.image.resize({ width: 8, height: 8 }).toBitmap();
+    signature = frame.image.resize({ width: 32, height: 24 }).toBitmap();
   } catch {}
   void sceneWatch.offer({ ...frame, signature }, route);
 }
@@ -7648,6 +7834,8 @@ function pilotEnvironment(prepare) {
       ...(sceneWatch.goal && {
         observationGoal: {
           objective: sceneWatch.goal.objective,
+          mode: sceneWatch.goal.mode,
+          feedback: sceneWatch.goal.context.feedback,
           expiresAt: sceneWatch.goal.expires,
           goalId: sceneWatch.goal.context.goalToken.goalId,
         },
@@ -7760,6 +7948,8 @@ function pilotEnvironment(prepare) {
         { signal, exchanges },
       );
     },
+    sceneObservationToken,
+    sceneObservation: controlSceneObservation,
     locationHintToken,
     locateHint: (request, signal, token, latestRequest) =>
       locateHint(request, { signal, token, latestRequest, silent: true }),
@@ -10246,39 +10436,9 @@ async function submitTurn(input, voiceMetrics, speaker) {
     cancelInkPlanning();
   }
   const observation = require("./scene-watch").command(input);
-  if (!guest && observation) {
-    sceneWatch.stop("replaced");
-    if (observation.action === "stop") {
-      interruptCurrentTurn();
-      return;
-    }
-    if (!callMode || !cameraOn || !captionRoute()) {
-      status("请先开启视频并配置视觉模型，再开始持续观察。");
-      return;
-    }
+  if (!guest && observation?.action === "stop") {
+    sceneWatch.stop("cancelled");
     interruptCurrentTurn();
-    const scope = "call:observation:owner";
-    const intent = harness.intent(input, {
-      scope,
-      source: voiceMetrics ? "voice" : "text",
-    });
-    harness.beginGoal(observation.objective, {
-      scope,
-      speakerId: "owner",
-      intent,
-    });
-    diagnose("scene-watch", { stage: "model", state: "started" });
-    sceneWatch.start(observation.objective, {
-      callRevision: harness.work.sources.call,
-      cameraRevision: harness.work.sources.camera,
-      route: visualRoute(),
-      intentRevision: intent.revision,
-      goalToken: harness.goalToken(scope),
-    });
-    status(
-      "持续观察已开启 · 仅看相机，不控制电脑；最多 3 分钟 / 90 次判断。聊天不会结束观察；说‘停止持续观察’可结束。",
-    );
-    offerSceneFrame();
     return;
   }
   if (turnStopCommand(input)) {

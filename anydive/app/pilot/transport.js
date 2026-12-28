@@ -279,6 +279,9 @@ class Transport {
                   : { ...tool, format: { type: "text" } },
             ]
           : []),
+        ...(base.allowObservation
+          ? [{ type: "function", ...require("../scene-watch-tool").tool }]
+          : []),
         ...(base.allowLocate
           ? [{ type: "function", ...require("../visual-hint-tool").tool }]
           : []),
@@ -286,7 +289,7 @@ class Transport {
           ? [{ type: "function", ...require("../screen-ink-tool").tool }]
           : []),
         ...(base.allowQuestions &&
-        (!base.inkOnly || base.allowLocate) &&
+        (!base.inkOnly || base.allowLocate || base.allowObservation) &&
         !base.localOnly
           ? [{ type: "function", ...questions.tool, strict: true }]
           : []),
@@ -298,6 +301,7 @@ class Transport {
     delete options.allowQuestions;
     delete options.allowAssistant;
     delete options.allowLocate;
+    delete options.allowObservation;
     delete options.allowInk;
     delete options.inkOnly;
     delete options.localOnly;

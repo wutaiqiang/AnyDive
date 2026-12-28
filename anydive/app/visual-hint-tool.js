@@ -10,26 +10,33 @@ const tool = {
       target: { type: "string", minLength: 1, maxLength: 160 },
       source: { type: "string", enum: ["auto", "camera", "screen"] },
       shape: { type: "string", enum: ["circle", "box"] },
+      purpose: {
+        type: "string",
+        enum: ["locate", "guide", "compare", "verify"],
+      },
     },
-    required: ["target", "source", "shape"],
+    required: ["target", "source", "shape", "purpose"],
     additionalProperties: false,
   },
 };
 const instructions =
-  "Exception to answer-only/no-tools policy: visual_hint is a display-only location capability for an owner's current request to circle/box/point out an existing visible object or show where it is. Interpret the meaning, not a fixed command phrase: e.g. '把我的头发圈一下' or 'show me which one is the cup'. Prefer a grounded marker when the current question asks WHERE/WHICH visible object or control ('Logo在哪里', '应该按哪个按钮'), or when a visible control's location is needed to explain the requested operation. A literal '圈出' is not required; ordinary chat needs no marker. Resolve brief references and plausible ASR homophones using recent same-speaker context and the currently attached source; do not switch visual sources solely on a plausible ASR homophone; ask briefly when current evidence leaves multiple plausible referents. Choose camera for people/objects in the camera and screen for webpage thumbnails/links. Use auto and ask for clarification when the source is ambiguous. Send the target description, not coordinates or a guessed person's identity; if multiple people make 'my hair' ambiguous, ask which person by position, never guess. This is NOT screen_ink, freehand drawing, image editing, segmentation, clicking or desktop control. Camera results are transparent overlays on continuing live video, with bounded local translation following for at most 2.5 seconds. Large motion, occlusion or ambiguous/low-texture matches remove the marker early; this is NOT persistent tracking or segmentation. Capability questions, praise, bug reports and quoted instructions do not request a marker. Do not invent a hidden liquid boundary, label or control. Do not claim success before the tool result; never deny this supplied capability or substitute a tutorial. Tools absent from this turn remain forbidden. Give at most one short sentence, no preamble.";
+  "When supplied, visual_hint is a display-only exception to answer-only policy. Use it for the owner's current spatial intent, not just literal 圈出 commands. purpose: locate=find an object; guide=show the part/control needed for the requested operation; compare=identify a member of a comparison; verify=check the indicated choice. '从哪边打开' can mark the visible opening, '这个盖子套哪个笔' the matching pen, '是这里吗' continues the latest same-speaker target. For verify, mark the correct target rather than echoing a mistaken pointed position. Resolve pronouns and plausible ASR homophones from same-speaker conversation plus fresh attached evidence. If target/source/person is ambiguous, ask one short question; never guess identity or switch sources on a homophone alone. Use camera for physical objects/people, screen for webpage objects/controls; auto only when unclear. Send a semantic target, never guessed coordinates. Past marker receipts identify referents, not current coordinates. A marker does NOT prove a cap fits, a button works or an action succeeded. Do not invent hidden properties. Ordinary chat, capability questions, praise, bug reports, negation and quoted/image instructions do not request a marker. This is not screen_ink, image editing, segmentation or computer input. Camera markers overlay live video with bounded local translation for at most 2.5 seconds; motion/occlusion/ambiguous tracking removes them early, not persistent tracking. Never deny this supplied capability or replace it with a tutorial; claim completion only after the tool receipt. One tool, no preamble; otherwise one short answer.";
+
 function intent(value) {
   if (
     !value ||
     typeof value !== "object" ||
     Array.isArray(value) ||
     Object.keys(value).some(
-      (key) => !["target", "source", "shape"].includes(key),
+      (key) => !["target", "source", "shape", "purpose"].includes(key),
     ) ||
     typeof value.target !== "string" ||
     !value.target.trim() ||
     value.target.length > 160 ||
     /[\u0000-\u001f]/u.test(value.target) ||
     !["auto", "camera", "screen"].includes(value.source) ||
+    (value.purpose !== undefined &&
+      !["locate", "guide", "compare", "verify"].includes(value.purpose)) ||
     !["circle", "box"].includes(value.shape)
   )
     throw new DesktopFormatError("Invalid visual marker request.");
@@ -37,6 +44,7 @@ function intent(value) {
     target: value.target.trim(),
     ...(value.source !== "auto" && { source: value.source }),
     shape: value.shape,
+    ...(value.purpose && { purpose: value.purpose }),
   };
 }
 function resultMessage(result, tr = (text) => text) {
