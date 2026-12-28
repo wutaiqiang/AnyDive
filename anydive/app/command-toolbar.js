@@ -31,9 +31,7 @@
       for (const id of [
         "callButton",
         "vision",
-        "captionTranslate",
         "modeBadge",
-        "gameButton",
         "replyAudio",
         "taskStatus",
         "gear",

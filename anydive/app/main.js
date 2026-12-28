@@ -6958,7 +6958,7 @@ async function activateProgram(name, signal) {
     }
   }
   if (await launchByName(name, signal)) {
-    if (await awaitFrontmost(2500, before, "", signal)) {
+    if (await awaitFrontmost(2500, before, entry?.path || "", signal)) {
       const active = driver.active?.();
       if (active && active !== process.pid) previous = active;
       await delay(80, null, { signal });
@@ -6999,11 +6999,20 @@ async function switchProgram(name, signal) {
     });
     return;
   }
-  // Switching to a named app is a visible "switch", so use the macOS
-  // Spotlight channel first (Command+Space, type the localized alias,
-  // confirm). This keeps the spoken name, Spotlight indexing and the user's
-  // swapper shortcut in one path. LaunchServices stays as a fallback for
-  // machines where the Spotlight shortcut is unavailable or remapped.
+  // A known app can be activated directly; do not reopen Spotlight and type
+  // its name on every cross-app step. Unlike cycling Command+Tab, this names
+  // the exact destination and verifies its foreground bundle. openProgram
+  // retains the launch/search path for explicit launches.
+  if (entry?.path && (await activateProgram(name, signal))) {
+    diagnose("switch", {
+      target: name,
+      state: "completed",
+      method: "launchservices",
+      app: activeAppName(),
+    });
+    return;
+  }
+  // Unknown aliases or failed activation retain the visible Spotlight route.
   const beforeApp = activeAppName();
   diagnose("switch", {
     target: name,
@@ -7887,6 +7896,7 @@ function pilotEnvironment(prepare) {
         !!sceneWatch.goal && sceneWatch.current(sceneWatch.goal.context),
       ...(sceneWatch.goal && {
         observationGoal: {
+          ...sceneWatch.snapshot(),
           objective: sceneWatch.goal.objective,
           mode: sceneWatch.goal.mode,
           feedback: sceneWatch.goal.context.feedback,
@@ -10852,6 +10862,10 @@ async function submitTurn(input, voiceMetrics, speaker) {
     } else if (
       token === epoch &&
       desktopContext &&
+      // A call message is not desktop input, even with screen sharing on.
+      // Keep the text composer focused; actual executor input owns focus and
+      // panel avoidance. Otherwise every submitted chat blurs/hides the call.
+      !(mac && callMode && usingPilot() && !step) &&
       !(windows && usingPilot() && !voiceMetrics)
     )
       await release();

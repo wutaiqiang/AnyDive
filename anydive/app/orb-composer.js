@@ -24,7 +24,7 @@
         y <= geometry.inputTop + geometry.inputHeight)
     );
   }
-  function bind({ form, field, expanded, submit, refresh }) {
+  function compositionGuard(field) {
     let composing = false;
     field.addEventListener("compositionstart", () => {
       composing = true;
@@ -39,6 +39,10 @@
       )
         event.preventDefault();
     });
+    return () => composing;
+  }
+  function bind({ form, field, expanded, submit, refresh }) {
+    const composing = compositionGuard(field);
     field.addEventListener("input", () => {
       expanded.value = field.value;
       refresh();
@@ -48,7 +52,7 @@
     });
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      if (!composing && submit(field.value)) field.value = expanded.value;
+      if (!composing() && submit(field.value)) field.value = expanded.value;
     });
   }
   function activation({
@@ -84,5 +88,5 @@
       },
     };
   }
-  return { geometry, contains, bind, activation };
+  return { geometry, contains, bind, activation, compositionGuard };
 });

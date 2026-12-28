@@ -372,6 +372,11 @@ const enums = {
   reason: [
     "media-context-read",
     "scene-output-busy",
+    "scene-frame-pair",
+    "scene-not-ready",
+    "scene-pose-unsettled",
+    "scene-timeout",
+    "scene-work-cancelled",
     "scene-published",
     "scene-expired",
     "scene-newer-frame",
@@ -1008,6 +1013,7 @@ function fields(value = {}, event = "") {
     "volumeAfter",
     "durationMs",
     "reviewDurationMs",
+    "reviewBudgetMs",
     "queuedAudioMs",
     "queuedVadFrames",
     "emptyRetryCount",
@@ -1200,6 +1206,12 @@ function fields(value = {}, event = "") {
             ? { state: crop.state }
             : {}),
           ...(numericFields(crop, ["x", "y"]) || {}),
+          ...(typeof crop.label === "string" && {
+            label: boundedText(crop.label, 80),
+          }),
+          ...(["navigation", "action"].includes(crop.role) && {
+            role: crop.role,
+          }),
           ...(Number.isFinite(crop.confidence)
             ? {
                 confidence:

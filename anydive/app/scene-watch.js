@@ -147,6 +147,10 @@ class SceneWatch {
         }),
       },
     };
+    this.observationState = "waiting-frame";
+    this.waitReport = null;
+    this.lastInputAt = null;
+    this.lastInputSequence = null;
     this.lastAt = -Infinity;
     this.lastFrameAt = -Infinity;
     this.seen = 0;
@@ -163,6 +167,7 @@ class SceneWatch {
     const goal = this.goal;
     if (goal) this.invalidate(goal.context);
     this.goal = null;
+    this.observationState = "inactive";
     this.sample = null;
     this.signature = null;
     clearTimeout(this.timer);
@@ -175,6 +180,7 @@ class SceneWatch {
       );
   }
   pause() {
+    this.observationState = "paused";
     if (this.goal) this.invalidate(this.goal.context);
     this.job?.abort();
     this.sample = null;
@@ -183,6 +189,32 @@ class SceneWatch {
     this.neutral = 0;
     this.clearQueued();
     this.clearPending();
+  }
+  snapshot() {
+    return {
+      state: this.goal ? this.observationState : "inactive",
+      attempts: this.goal?.requests || 0,
+      ...(this.lastInputSequence && { frame: this.lastInputSequence }),
+      ...(Number.isFinite(this.lastInputAt) && {
+        frameAgeMs: Math.max(0, Math.round(this.clock() - this.lastInputAt)),
+      }),
+    };
+  }
+  wait(reason, frame, state) {
+    this.observationState = state;
+    // Frame-rate retries must not flood diagnostics. Record each transition,
+    // and one reminder per 5 seconds when the same gate remains closed.
+    const at = this.clock();
+    if (this.waitReport?.reason === reason && at - this.waitReport.at < 5000)
+      return;
+    this.waitReport = { reason, at };
+    this.report("waiting", this.goal?.requests || 0, {
+      reason,
+      ...(frame && {
+        frame: frame.sequence,
+        evidenceAgeMs: Math.max(0, Math.round(at - frame.at)),
+      }),
+    });
   }
   clearQueued() {
     clearTimeout(this.frameTimer);
@@ -260,6 +292,7 @@ class SceneWatch {
       return false;
     }
     if (this.clock() >= expiresAt) {
+      this.observationState = "waiting-frame";
       this.report("cancelled", goal.requests, {
         reason: "scene-expired",
         frame: pending.frame,
@@ -271,6 +304,7 @@ class SceneWatch {
       return false;
     }
     if (!this.canPublish()) {
+      this.observationState = "waiting-output";
       if (!pending.waitReported) {
         pending.waitReported = true;
         this.report("waiting", goal.requests, {
@@ -283,6 +317,7 @@ class SceneWatch {
     }
     this.clearPending();
     this.receipt = value.key;
+    this.observationState = "published";
     this.report("completed", goal.requests, {
       reason: "scene-published",
       frame: pending.frame,
@@ -306,7 +341,10 @@ class SceneWatch {
     // Marker-only delivery waits for a renderer receipt, without blocking the
     // next observation. A failed delivery does not consume this visible round.
     const rejected = () => {
-      if (this.goal === goal && this.receipt === value.key) this.receipt = "";
+      if (this.goal === goal && this.receipt === value.key) {
+        this.receipt = "";
+        this.observationState = "waiting-delivery";
+      }
     };
     if (delivery?.then)
       Promise.resolve(delivery).then((ok) => {
@@ -374,7 +412,10 @@ class SceneWatch {
       at - frame.at > 1500
     )
       return false;
+    this.lastInputAt = frame.at;
+    this.lastInputSequence = frame.sequence;
     if (!this.ready()) {
+      this.wait("scene-not-ready", frame, "paused");
       this.evidence = null;
       this.neutral = 0;
       this.clearQueued();
@@ -401,7 +442,10 @@ class SceneWatch {
         this.invalidate(goal.context);
         this.clearPending();
       }
-      if (!previous || frame.at - previous.at > 900) return false;
+      if (!previous || frame.at - previous.at > 900) {
+        this.wait("scene-frame-pair", frame, "waiting-frame-pair");
+        return false;
+      }
       frame = { ...frame, previous };
     }
     if (
@@ -450,6 +494,8 @@ class SceneWatch {
     this.lastAt = at;
     this.signature = frame.signature;
     goal.requests++;
+    this.observationState = "observing";
+    this.waitReport = null;
     this.report("started", goal.requests, {
       frame: frame.sequence,
       imageCount: frame.previous ? 2 : 1,
@@ -457,8 +503,12 @@ class SceneWatch {
     });
     const deadline =
       goal.mode === "rps" ? Math.min(this.timeoutMs, 2200) : this.timeoutMs;
+    let timedOut = false;
     const timer = setTimeout(
-      () => job.abort(),
+      () => {
+        timedOut = true;
+        job.abort();
+      },
       Math.max(1, deadline - (at - frame.at)),
     );
     const abort = new Promise((_, reject) =>
@@ -507,6 +557,7 @@ class SceneWatch {
         motionRevision !== this.motionRevision
       ) {
         if (this.goal === goal && this.job === job) {
+          this.observationState = "waiting-frame";
           this.evidence = null;
           this.neutral = 0;
           this.clearPending();
@@ -527,6 +578,7 @@ class SceneWatch {
         evidenceAgeMs: Math.round(this.clock() - frame.at),
       });
       if (value.phase === "waiting") {
+        this.wait("scene-pose-unsettled", frame, "waiting-pose");
         this.evidence = null;
         this.invalidate(goal.context);
         this.clearPending();
@@ -552,6 +604,12 @@ class SceneWatch {
         this.evidence = { key: value.key, phase: value.phase, count: 0, at };
       this.evidence.count +=
         frame.previous && value.confirmations === 2 ? 2 : 1;
+      this.observationState =
+        value.key === this.receipt
+          ? "waiting-new-round"
+          : this.pending
+            ? "waiting-output"
+            : "confirming";
       if (
         this.evidence.count < 2 ||
         value.key === this.receipt ||
@@ -568,13 +626,25 @@ class SceneWatch {
         this.neutral = 0;
         this.clearPending();
       }
+      if (job.signal.aborted && this.goal === goal) {
+        this.observationState = timedOut ? "waiting-model" : "paused";
+        this.report("cancelled", goal.requests, {
+          reason: timedOut ? "scene-timeout" : "scene-work-cancelled",
+          frame: frame.sequence,
+          durationMs: Math.round(this.clock() - at),
+          evidenceAgeMs: Math.round(this.clock() - frame.at),
+        });
+      }
       if (
         !job.signal.aborted &&
         this.goal === goal &&
         error?.name !== "AbortError" &&
         error?.code !== "HARNESS_QUEUE_FULL"
       ) {
-        this.report("failed", goal.requests);
+        this.report("failed", goal.requests, {
+          frame: frame.sequence,
+          ...require("./diagnostics").errorFields(error),
+        });
         // Avoid an unbounded retry/spend loop on an incompatible VLM route.
         this.stop("failed");
       }

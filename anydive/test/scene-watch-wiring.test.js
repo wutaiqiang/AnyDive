@@ -114,3 +114,182 @@ test("updating judge feedback replaces only the observation Goal and preserves m
   assert.notEqual(f.watch.goal.context.goalToken.goalId, oldGoal.goalId);
   assert.equal(f.harness.intentCurrent(f.scope), next);
 });
+
+test("real camera ingress publishes successive judge rounds with no subsequent text or microphone event", async (t) => {
+  const { CameraCapture } = require("../app/pilot/camera-capture");
+  const { setImmediate: tick } = require("node:timers/promises");
+  let now = 100,
+    right = "paper";
+  const harness = new HarnessBus(),
+    store = new Conversation();
+  const reports = [],
+    replies = [],
+    requests = [];
+  const image = {
+    isEmpty: () => false,
+    getSize: () => ({ width: 640, height: 480 }),
+    resize() {
+      return this;
+    },
+    toBitmap: () => Buffer.alloc(32 * 24 * 4, 128),
+  };
+  const capture = new CameraCapture({
+    nativeImage: { createFromDataURL: () => image },
+    now: () => now,
+  });
+  capture.setEnabled(true);
+  let ingress;
+  const context = vm.createContext({
+    require: createRequire(require.resolve("../app/main")),
+    harness,
+    callMode: true,
+    cameraOn: true,
+    showingSettings: false,
+    busy: false,
+    questions: {},
+    dictation: null,
+    speechTurn: {},
+    replySpeaking: false,
+    locationHint: null,
+    clearLocationHint() {},
+    speakerDirectory: { owner: () => ({ id: "owner", role: "owner" }) },
+    visualRoute: () => "fixture-route",
+    captionRoute: () => ({
+      base: "https://example.test/v1",
+      key: "fixture",
+      model: "fixture",
+    }),
+    conversationFor: () => store,
+    apiKey: () => "fixture",
+    diagnose: (event, data) => reports.push({ event, ...data }),
+    status() {},
+    readReply: (text) => replies.push(text),
+    performance: { now: () => now },
+    DOMException,
+    cameraCaptureInstance: capture,
+    cameraCapture: () => capture,
+    callVisualEpoch: 1,
+    checkBarSender() {},
+    perception: { offer() {} },
+    maybeDetectGesture() {},
+    ipcMain: {
+      handle: (name, fn) => {
+        if (name === "cameraFrame") ingress = fn;
+      },
+    },
+  });
+  const start = source.indexOf("const sceneWatch = new"),
+    end = source.indexOf("async function publishSceneMarker", start);
+  vm.runInContext(source.slice(start, end), context);
+  vm.runInContext(
+    source.slice(
+      source.indexOf("function sceneObservationToken("),
+      source.indexOf("const gestureLane ="),
+    ),
+    context,
+  );
+  vm.runInContext(
+    source.slice(
+      source.indexOf("const cameraFrameAdmission ="),
+      source.indexOf('ipcMain.handle("openDictationSettings"'),
+    ),
+    context,
+  );
+  const watch = vm.runInContext("sceneWatch", context);
+  watch.clock = () => now;
+  vm.runInContext(
+    "cameraFrameAdmission.clock = () => performance.now()",
+    context,
+  );
+  t.after(() => {
+    watch.stop();
+    capture.stop();
+    store.clear();
+  });
+  t.mock.method(global, "fetch", async (_url, options) => {
+    const body = JSON.parse(options.body);
+    requests.push(body);
+    const pose = {
+      settled: true,
+      hands: [
+        { side: "left", gesture: "rock", confidence: 0.95 },
+        { side: "right", gesture: right, confidence: 0.95 },
+      ],
+    };
+    return Response.json({
+      choices: [
+        {
+          message: {
+            content: JSON.stringify({ samples: [pose, pose] }),
+          },
+        },
+      ],
+    });
+  });
+  const intent = harness.intent("两手轮流出拳，持续报结果", {
+    scope: "call:1:owner",
+    source: "text",
+  });
+  context.controlSceneObservation(
+    {
+      action: "start",
+      mode: "rps",
+      objective: intent.text,
+      feedback: "speech",
+    },
+    intent.controller.signal,
+    context.sceneObservationToken(intent, { role: "owner" }),
+  );
+  const frame = async (sequence) => {
+    now += 600;
+    assert.equal(
+      ingress(
+        {},
+        {
+          epoch: 1,
+          sequence,
+          capturedAt: now,
+          image: "data:image/jpeg;base64,YQ==",
+        },
+      ),
+      true,
+    );
+    for (let i = 0; i < 4; i++) await tick();
+  };
+  await frame(1);
+  assert.equal(watch.snapshot().state, "waiting-frame-pair");
+  await frame(2);
+  assert.deepEqual(replies, ["布赢了。"]);
+  await frame(3);
+  assert.equal(
+    replies.length,
+    1,
+    "holding the same round cannot repeat speech",
+  );
+  // An unrelated conversation scope must not cancel the camera subscription.
+  harness.intent("另一个话题", { scope: "call:1:owner", source: "text" });
+  context.busy = true;
+  right = "scissors";
+  await frame(4);
+  assert.equal(replies.length, 1);
+  assert.equal(watch.snapshot().state, "waiting-output");
+  context.busy = false;
+  assert.equal(watch.flush(), true);
+  assert.deepEqual(replies, ["布赢了。", "石头赢了。"]);
+  assert(requests.length >= 2);
+  for (const body of requests) {
+    assert.equal(
+      body.messages[1].content.filter((v) => v.type === "image_url").length,
+      2,
+    );
+    assert.equal(body.tools, undefined);
+  }
+  assert(reports.some((r) => r.reason === "scene-published"));
+  context.cameraOn = false;
+  assert.equal(ingress({}, {}), false);
+  assert.equal(
+    await watch.offer({ url: "old", sequence: 10, at: now }, {}),
+    false,
+  );
+  assert.equal(replies.length, 2);
+});

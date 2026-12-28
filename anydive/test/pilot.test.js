@@ -10368,3 +10368,151 @@ test("step cycle projects verified progress without hiding later receipt-only in
     ["verified", "dispatched-unverified"],
   );
 });
+
+test("long task keeps independently verified progress through a grounding disagreement and resumes only the withheld step", async (t) => {
+  const f = setup([
+    batch(1, 'expect "Paper search results visible"\ntype "paper"'),
+    batch(
+      2,
+      'expect "Contact search field focused"\ntarget "Global search field"\nclick 320,232',
+    ),
+    batch(
+      3,
+      'expect "Contact search field focused"\ntarget "Global search field"\nclick 317,234',
+    ),
+    batch(4, 'expect "Recipient search results visible"\ntype "contact"'),
+    batch(5, 'done "准备好了，未发送"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  let attempts = 0;
+  const reviewStarted = Promise.withResolvers();
+  const nextDraft = Promise.withResolvers();
+  const firstReview = Promise.withResolvers();
+  let reviewed = 0;
+  f.pilot.env.verifyStep = () => {
+    if (++reviewed === 1) {
+      reviewStarted.resolve();
+      return firstReview.promise;
+    }
+    return Promise.resolve({
+      outcome: "verified",
+      evidence: "The intended field/results are visible",
+    });
+  };
+  const send = f.pilot.wire.send;
+  f.pilot.wire.send = async (...args) => {
+    const result = await send(...args);
+    if (f.requests.length === 2) nextDraft.resolve();
+    if (f.requests.length === 3) {
+      const state = checkpointContext(f.requests[2][1]);
+      const failure = state.history.find((r) => r.groundingFeedback);
+      assert.equal(failure.groundingFeedback.reason, "ambiguous-votes");
+      assert.deepEqual(failure.groundingFeedback.candidateLabels, [
+        "Search",
+        "Message composer",
+      ]);
+    }
+    return result;
+  };
+  f.pilot.env.ground = async ({ taskContext, fallback }) => {
+    assert.equal(taskContext.progress[0].status, "verified");
+    assert.equal(
+      taskContext.progress[0].expectation,
+      "Paper search results visible",
+    );
+    if (++attempts === 1)
+      return {
+        ...fallback,
+        source: "planner",
+        votes: 0,
+        confidence: 0,
+        rejection: "ambiguous-votes",
+        found: 2,
+        crops: [
+          { state: "point", label: "Search" },
+          { state: "point", label: "Message composer" },
+        ],
+      };
+    return { ...fallback, source: "consensus", votes: 2, confidence: 0.95 };
+  };
+  const running = f.pilot.ask(
+    "找到论文，然后去聊天软件找到联系人，准备草稿但不要发送",
+  );
+  await reviewStarted.promise;
+  await nextDraft.promise;
+  assert.deepEqual(
+    f.ctx.events,
+    [["type", "paper"]],
+    "new input waits while eyes and brain overlap",
+  );
+  firstReview.resolve({
+    outcome: "verified",
+    evidence: "Paper search results visible",
+  });
+  await running;
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.ctx.events, [
+    ["type", "paper"],
+    ["move", 317, 234, false],
+    ["click", 317, 234, "left", 1],
+    ["type", "contact"],
+  ]);
+  assert.equal(attempts, 2);
+  assert.equal(f.pilot.pending, false);
+  assert.equal(f.messages.at(-1), "准备好了，未发送");
+});
+
+test("uncertain viewport can ask a scoped question instead of discarding the useful draft", async (t) => {
+  const q = assistantCall(
+    { question: "找正文还是目录？", options: ["正文", "目录"] },
+    "viewport-choice",
+  );
+  q.output[0].name = "ask_user";
+  const f = setup([q, batch(2, "scroll 350")]);
+  t.after(() => f.pilot.close());
+  let checks = 0,
+    asks = 0;
+  f.pilot.c.askUser = async () => {
+    asks++;
+    return "正文";
+  };
+  f.pilot.env.verifyViewport = async ({ choices }) => {
+    if (++checks === 1)
+      return {
+        kind: "seek",
+        outcome: "uncertain",
+        evidence: "目录与正文都有同名标题",
+      };
+    assert.equal(choices.at(-1).answer, "正文");
+    return { kind: "seek", outcome: "reached", evidence: "正文实验标题已可见" };
+  };
+  await f.pilot.ask("找到论文的实验部分");
+  assert.deepEqual(f.errors, []);
+  assert.equal(asks, 1);
+  assert.equal(f.ctx.events.length, 0);
+  assert.equal(f.pilot.pending, false);
+  assert.match(f.messages.at(-1), /target is visible/);
+});
+
+test("fresh eye recovery has a larger ceiling without delaying healthy results or replaying scrolling", async (t) => {
+  const f = setup([batch(1, "scroll 350"), batch(2, "scroll 350")]);
+  t.after(() => f.pilot.close());
+  const budgets = [];
+  f.pilot.env.verifyViewport = async ({ timeoutMs }) => {
+    budgets.push(timeoutMs);
+    return budgets.length === 1
+      ? { kind: "seek", outcome: "uncertain", evidence: "loading" }
+      : {
+          kind: "seek",
+          outcome: "reached",
+          evidence: "Fresh section title visible",
+        };
+  };
+  await f.pilot.ask("找到论文的实验部分");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(budgets, [2500, 5000]);
+  assert.equal(f.ctx.events.length, 0);
+  assert.equal(f.pilot.pending, false);
+  assert.match(f.messages.at(-1), /target is visible/);
+});

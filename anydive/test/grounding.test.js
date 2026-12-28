@@ -276,6 +276,7 @@ test("grounding context hides typed values and the planner coordinate", () => {
   assert.deepEqual(context, {
     beforeClick: ['type "[text]"'],
     nextAction: "click",
+    afterClick: ["paste"],
     clickPurpose: "edit-field",
   });
   const text = JSON.stringify(context);
@@ -1041,6 +1042,8 @@ test("selection/edit commands identify the editable field, not a send/delete but
     'type "PRIVATE"',
     'paste "PRIVATE"',
     "hotkey cmd+a",
+    "hotkey cmd+v",
+    "press meta+v",
     "press backspace",
     "press shift+left",
     "keydown shift",

@@ -96,3 +96,52 @@ test("failed application activation never opens Spotlight or sends the speculati
   assert.match(receipt.error, /Could not activate/);
   assert.deepEqual(f.keys, []);
 });
+
+function switchFixture({ known = true, activated = true } = {}) {
+  const source = fs.readFileSync(require.resolve("../app/main"), "utf8");
+  const start = source.indexOf("async function switchProgram(");
+  const end = source.indexOf("async function focusProgram(", start);
+  const calls = [],
+    reports = [];
+  const context = {
+    mac: true,
+    folders: [],
+    process,
+    driver: { active: () => 11, bundlePath: () => "/Applications/Browser.app" },
+    installed: {
+      find: () => (known ? { path: "/Applications/WeChat.app" } : null),
+    },
+    sameBundle: (a, b) => a === b,
+    activateProgram: async (name) => {
+      calls.push(["activate", name]);
+      return activated;
+    },
+    spotlightProgram: async (name) => {
+      calls.push(["spotlight", name]);
+    },
+    awaitFrontmost: async () => true,
+    activeAppName: () => "WeChat",
+    delay: async () => {},
+    scheduleWebPrewarm() {},
+    diagnose: (event, row) => reports.push(row),
+  };
+  vm.runInNewContext(source.slice(start, end), context);
+  return { calls, reports, run: context.switchProgram };
+}
+
+test("named Mac switch directly activates known app instead of opening Spotlight each time", async () => {
+  const f = switchFixture();
+  await f.run("微信", new AbortController().signal);
+  assert.deepEqual(f.calls, [["activate", "微信"]]);
+  assert.equal(f.reports.at(-1).method, "launchservices");
+});
+
+test("unknown aliases retain Spotlight fallback and cancellation sends no key or activation", async () => {
+  const f = switchFixture({ known: false });
+  await f.run("微信", new AbortController().signal);
+  assert.deepEqual(f.calls, [["spotlight", "微信"]]);
+  const stop = new AbortController();
+  stop.abort();
+  await assert.rejects(f.run("微信", stop.signal), /abort/i);
+  assert.equal(f.calls.length, 1);
+});

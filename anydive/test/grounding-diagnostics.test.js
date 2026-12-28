@@ -113,3 +113,44 @@ test("location audit exports bounded geometry but not arbitrary frame data or la
   assert.equal(report.records[1].reason, "target-not-found");
   assert.doesNotMatch(JSON.stringify(report), /PRIVATE/);
 });
+
+test("internal grounding audit retains disputed control labels and review ceilings without raw crop responses", (t) => {
+  const root = fs.mkdtempSync(
+    path.join(os.tmpdir(), "anydive-grounding-labels-"),
+  );
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const d = createDiagnostics({
+    directory: root,
+    build: normalizeBuild({ channel: "internal" }),
+    version: "0.1.0",
+  });
+  d.record("planner", {
+    grounding: {
+      source: "planner",
+      crops: [
+        {
+          state: "point",
+          x: 300,
+          y: 220,
+          label: "搜索",
+          role: "action",
+          output: "PRIVATE_RESPONSE",
+        },
+        { state: "point", x: 500, y: 700, label: "请输入消息", role: "action" },
+      ],
+    },
+  });
+  d.record("viewport-feedback", {
+    reviewBudgetMs: 5000,
+    durationMs: 2700,
+    reason: "viewport-unavailable",
+    raw: "PRIVATE_RESPONSE",
+  });
+  const report = JSON.parse(gunzipSync(sanitizeBundle(d.bundle())));
+  assert.deepEqual(
+    report.records[0].grounding.crops.map((r) => r.label),
+    ["搜索", "请输入消息"],
+  );
+  assert.equal(report.records[1].reviewBudgetMs, 5000);
+  assert.doesNotMatch(JSON.stringify(report), /PRIVATE_RESPONSE/);
+});

@@ -843,6 +843,8 @@ const simplifiedChinese = {
     "校验时播放页面发生变化，已停止操作。",
   "Paused · Could not verify the requested target. No further scrolling was sent.":
     "已暂停 · 暂时无法确认目标位置，未继续滚动。",
+  "Paused · Screen verification is temporarily unavailable. Task progress is retained; no repeated scrolling was sent.":
+    "屏幕复核暂时不可用，任务进度已保留，未重复滚动。",
   "Paused · The target view changed during verification. No further input was sent.":
     "已暂停 · 校验时页面发生变化，未继续操作。",
   "Task token budget reached.": "已达到本次任务的 Token 预算。",

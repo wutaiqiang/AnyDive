@@ -3143,6 +3143,7 @@ class Pilot {
       });
     let progressKind = null,
       progressUncertain = 0,
+      reviewUnavailable = 0,
       progressPending = false;
     let verifiedViewport = null;
     void this.harness
@@ -4356,9 +4357,14 @@ class Pilot {
                 return outcome;
               })
           : null;
+        const reviewTimeoutMs = require("./review-budget").reviewBudget(
+          cycle?.pending?.row.observations ||
+            progressUncertain ||
+            reviewUnavailable,
+        );
         const viewportSignal = AbortSignal.any([
           combined,
-          AbortSignal.timeout(1800),
+          AbortSignal.timeout(reviewTimeoutMs + 250),
         ]);
         const viewportReview =
           !question &&
@@ -4385,6 +4391,7 @@ class Pilot {
                     }).choices,
                     image: frame.images[0],
                     signal: viewportSignal,
+                    timeoutMs: reviewTimeoutMs,
                   }),
                 ),
                 viewportSignal,
@@ -4441,6 +4448,7 @@ class Pilot {
                       before: stepTicket.before,
                       after: frame.images[0],
                       signal: viewportSignal,
+                      timeoutMs: reviewTimeoutMs,
                     });
                   }),
                   viewportSignal,
@@ -4808,6 +4816,7 @@ class Pilot {
                 reviewDurationMs: Math.round(
                   stepReviewCompleted - reviewStarted,
                 ),
+                reviewBudgetMs: reviewTimeoutMs,
               },
             );
             progressPending = false;
@@ -4857,6 +4866,7 @@ class Pilot {
             combined.throwIfAborted();
             work.check();
             if (this.run !== run) return;
+            reviewUnavailable = outcome.unavailable ? reviewUnavailable + 1 : 0;
             progressKind = outcome.kind;
             const discardViewportDraft = async () => {
               draft.abort(
@@ -4875,6 +4885,8 @@ class Pilot {
                 reason,
                 frame: description.frame,
                 plannerPreempted,
+                attempt: progressUncertain + 1,
+                reviewBudgetMs: reviewTimeoutMs,
                 durationMs: Math.round(performance.now() - reviewStarted),
               });
             if (revision !== env.displayRevision?.()) {
@@ -5057,33 +5069,59 @@ class Pilot {
                     : "viewport-uncertain",
                 );
                 cancelSpeech();
+                this.log.push({
+                  observation: {
+                    kind: "seek",
+                    frame: description.frame,
+                    outcome: "uncertain",
+                    unavailable: !!outcome.unavailable,
+                    evidence: String(outcome.evidence || "").slice(0, 240),
+                    instruction: outcome.unavailable
+                      ? "The independent eye did not return evidence; this is not proof the target is absent or ambiguous. Retain progress and review the new image. Do not repeat scrolling or claim arrival."
+                      : "The target is not established on this frame. Use the fresh image and scoped context to resolve it, inspect useful detail, or ask one specific question. Do not blindly repeat scrolling or discard verified progress.",
+                  },
+                });
+                this.log = this.log.slice(-12);
+                // An explicit clarification is useful work, not an input.
+                // Do not throw it away simply because eyes are uncertain.
+                let clarificationDraft = false;
+                try {
+                  clarificationDraft =
+                    !plannerPreempted && !!decision(r).call?.question;
+                } catch {
+                  /* An invalid draft never bypasses the barrier. */
+                }
                 this.wire.previous = null;
                 output = undefined;
                 cap.fence();
-                if (++progressUncertain >= 2) {
+                if (++progressUncertain >= 2 && !clarificationDraft) {
                   this.pause();
                   return c.done(
                     tr(
-                      "Paused · Could not verify the requested target. No further scrolling was sent.",
+                      outcome.unavailable
+                        ? "Paused · Screen verification is temporarily unavailable. Task progress is retained; no repeated scrolling was sent."
+                        : "Paused · Could not verify the requested target. No further scrolling was sent.",
+                    ),
+                    { kind: "status", state: "paused" },
+                  );
+                }
+                if (!clarificationDraft) continue;
+              } else {
+                progressUncertain = 0;
+                if (
+                  taskState.scrollFeedback.misses +
+                    taskState.scrollFeedback.uncertain >=
+                  2
+                ) {
+                  reportViewport("unverified", "viewport-not-reached");
+                  cancelSpeech();
+                  this.pause();
+                  return c.done(
+                    tr(
+                      "Paused · Could not verify page movement. Check the scrollable area or whether it is already at the edge.",
                     ),
                   );
                 }
-                continue;
-              }
-              progressUncertain = 0;
-              if (
-                taskState.scrollFeedback.misses +
-                  taskState.scrollFeedback.uncertain >=
-                2
-              ) {
-                reportViewport("unverified", "viewport-not-reached");
-                cancelSpeech();
-                this.pause();
-                return c.done(
-                  tr(
-                    "Paused · Could not verify page movement. Check the scrollable area or whether it is already at the edge.",
-                  ),
-                );
               }
             }
             reportViewport(
@@ -5699,6 +5737,8 @@ class Pilot {
           // Reclassify with that answer rather than caching an earlier "other".
           progressKind = null;
           progressUncertain = 0;
+          reviewUnavailable = 0;
+          groundingMisses = 0;
           acted = false;
           if (!question) await env.prepare();
           combined.throwIfAborted();
@@ -6018,6 +6058,12 @@ class Pilot {
             "The click target was not verified by grounding. No click was sent. " +
             "Observe the fresh screen and use a deterministic shortcut or a clearly verified target. " +
             "If the target is ambiguous, ask the user to identify it; do not guess another coordinate.";
+          const groundFeedback =
+            require("./grounding-feedback").groundingFeedback(
+              grounding,
+              call.input,
+              description.frame,
+            );
           const pause = ++groundingMisses >= 2;
           unverifiedTarget = true;
           this.harness.blockGoal(
@@ -6031,6 +6077,7 @@ class Pilot {
             interrupted: true,
             blocked: "grounding",
             error: reason,
+            groundingFeedback: groundFeedback,
           });
           // Streaming may have dispatched a move/scroll prefix before the
           // click was rejected. Credit it once; never replay the withheld tail.

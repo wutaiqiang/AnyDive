@@ -90,6 +90,50 @@ function fixture(t, options = {}) {
     advance: (ms) => (now += ms),
   };
 }
+test("a slow visual request is diagnosed and the next fresh frame can recover without speech", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const pending = deferred(),
+    reports = [];
+  const f = fixture(t, {
+    timeoutMs: 100,
+    detect: () => pending.promise,
+    report: (state, attempt, fields) =>
+      reports.push({ state, attempt, ...fields }),
+  });
+  const first = f.watch.offer(f.frame(), {});
+  await tick();
+  f.advance(101);
+  t.mock.timers.tick(101);
+  assert.equal(await first, false);
+  assert.equal(f.watch.snapshot().state, "waiting-model");
+  assert(reports.some((r) => r.reason === "scene-timeout" && r.frame === 1));
+  pending.resolve({ phase: "event", key: "obsolete", message: "late" });
+  f.watch.detect = async () => ({
+    phase: "event",
+    key: "new-round",
+    message: "布赢了。",
+  });
+  await f.watch.offer(f.frame(), {});
+  await f.watch.offer(f.frame(), {});
+  assert.deepEqual(f.outputs, ["布赢了。"]);
+});
+test("missing a frame pair is observable without logging each camera frame", async (t) => {
+  const reports = [];
+  const f = fixture(t, {
+    report: (state, attempt, fields) =>
+      reports.push({ state, attempt, ...fields }),
+  });
+  f.watch.start("裁判", {}, { mode: "rps" });
+  await f.watch.offer(f.frame(), {});
+  f.advance(1100);
+  await f.watch.offer(f.frame(), {});
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.watch.snapshot().state, "waiting-frame-pair");
+  assert.equal(
+    reports.filter((r) => r.reason === "scene-frame-pair").length,
+    1,
+  );
+});
 test("only exact stop bypasses the decision model; starting must preserve semantic feedback and negation", () => {
   assert.equal(command("现在谁赢了"), null);
   assert.equal(command("我想知道持续观察是什么"), null);

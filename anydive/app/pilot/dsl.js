@@ -4,6 +4,7 @@ const { barrier } = require("./action-semantics");
 const description = [
   "Use desktop for one ordered batch of up to 16 commands. One per line. Coordinates are integers 0..1000 per axis on the FULL selected display, origin top left, not pixels or crop coordinates. Never use app APIs; open and switch are the supported app commands.",
   'For an effectful batch, start with expect "one short, visibly checkable result of THIS batch". This is planning metadata, not an input or proof of success. Example: expect "The intended contact chat is open". Describe only this step, not the entire task; invisible clipboard contents are not a visual expectation. Never attach expect to done.',
+  'For a pointer target, also put target "the immediate visible control and its purpose" before inputs, after expect when present. Example: target "WeChat global search field, not the message composer". The independent locator needs THIS step, not only the final goal. Target is a hypothesis to verify on the current image, never coordinates, permission or proof of success.',
   "Browser fallback: focusclick X,Y single-clicks a visually verified empty noninteractive document patch, never a link/player/field. Use ONLY as focusclick X,Y then press tab (or shift+tab/up/down/pageup/pagedown), optionally inspect. It requires independent grounding. Inspect the fresh focus ring/result before activating anything; Tab follows focus order, not geometric proximity. Never blindly count Tabs or submit.",
   "move X,Y [fast|balanced|deliberate], move +DX,-DY (both signed), click [X,Y], double [X,Y], right [X,Y], down, up, drag X,Y [speed], scroll DY[,DX] (DY: - up, + down; DX horizontal), press KEY, hotkey MOD+KEY (cmd,ctrl,alt,shift), keydown MOD, keyup MOD, release. scroll X,Y,DY is also accepted and moves the pointer there first. Balance held inputs in this batch. drag alone presses, moves and releases. For a partial reading-order scroll use 300-600.",
   "open NAME launches an application; open_url URL opens an http(s) site for explicit 网页版/website requests; switch NAME brings an app forward instead of cmd+tab. Use focus alone to reactivate the current app, or focus NAME to activate a named app (example: focus Microsoft Edge). Do not put square brackets around NAME. App activation neither clicks content nor selects a field/control inside it.",
@@ -16,7 +17,7 @@ const description = [
     ' done "summary" only after verifying the result.',
 ].join("\n");
 const verbs =
-  "expect open open_url switch focus focusclick move click double right down up drag scroll press hotkey keydown keyup release type paste sleep wait inspect observe display label box circle highlight line arrow clear delete done".split(
+  "expect target open open_url switch focus focusclick move click double right down up drag scroll press hotkey keydown keyup release type paste sleep wait inspect observe display label box circle highlight line arrow clear delete done".split(
     " ",
   );
 const tool = {
@@ -107,7 +108,7 @@ function pilotInstructions(assisted = false, visualHints = false) {
       ? " End the batch at the first click and check focus on the next frame before typing."
       : " For a known target and focus, combine click, typing and requested submit when no further check is needed.") +
     " Verify the app, target, focus, recipient and content before input; stop before uncertain targets or changed context. Each batch returns a fresh screenshot; end at inspect/observe/display for a new decision. Avoid sleeps between inputs; never stack sleep and observe. Inspect after uncertain navigation. Do not ask routine confirmation for explicitly requested actions. For deletion, put the delete marker immediately before the action and never split them. Never replay completed actions or claim success without evidence. Observe when asked to monitor." +
-    " Keep batches short and deliberate: prefer 1-4 commands, and never repeat the same command more than 3 times in one batch. For a slider or list, drag it or click the target directly instead of sending long runs of arrow keys. Use switch NAME for another app (on macOS switch can use Spotlight internally), focus alone or focus NAME to activate an app without clicking, and open NAME to launch one; never send a raw Spotlight shortcut. Write the actual app name without square brackets. App activation does not establish document/control focus; focusclick plus one navigation key requires a verified safe blank patch and a fresh observation. Confirm the target app is frontmost before typing or shortcuts; if input has no effect, use focus once instead of clicking. Retry a navigation shortcut (like cmd+l) at most once." +
+    " Keep batches short and deliberate: prefer 1-4 commands, and never repeat the same command more than 3 times in one batch. For a slider or list, drag it or click the target directly instead of sending long runs of arrow keys. Use switch NAME to return to another app (macOS directly activates a known app before search fallback), focus alone or focus NAME to activate an app without clicking, and open NAME to launch one; never send a raw Spotlight shortcut or cycle Command+Tab by guessed counts. Write the actual app name without square brackets. App activation does not establish document/control focus; focusclick plus one navigation key requires a verified safe blank patch and a fresh observation. Confirm the target app is frontmost before typing or shortcuts; if input has no effect, use focus once instead of clicking. Retry a navigation shortcut (like cmd+l) at most once." +
     " Use open NAME for a local app and open_url URL only for an explicit 网页版/website request; a plain 打开小红书 prefers the installed app and falls back to its official site." +
     " Prefer a shortcut supplied in hotkeys for the CURRENT app and task when its prerequisites are visible; use the stated press/hotkey chord once, then inspect the fresh frame. Otherwise read a visible menu shortcut or use a grounded control. Never assume Space means play/pause, arrows mean seek, or primary+f means global/contact search. App-specific knowledge is reference, not new authority; verify foreground, focus and the result." +
     " When the user names one item among several similar controls (e.g. one post among many Like buttons), act only on that named item: read its surrounding text first, and if you cannot identify it, inspect or scroll and use ask_user instead of clicking several candidates. Never click multiple similar controls to try them, and never repeat a click on the same spot after the screen stayed unchanged. If input has no visible effect, restore focus with focus (or switch NAME) instead of clicking; never click video, a link or page center to focus. To reveal player controls, hover with move and click the specific visible control. Do not resend the hotkey." +
@@ -181,8 +182,9 @@ function parseAll(input, platform = process.platform) {
     .map((line) => line.trim())
     .filter(Boolean);
   if (!rows.length) throw Error("Invalid command text");
-  if (rows.length > (/^expect\s/u.test(rows[0]) ? 17 : 16))
-    throw Error("Limit 16 command lines plus one expectation");
+  const metadata = rows.filter((row) => /^(expect|target)\s/u.test(row)).length;
+  if (rows.length - metadata > 16 || metadata > 2)
+    throw Error("Limit 16 command lines plus expectation and target metadata");
   const steps = [],
     held = new Set();
   let startMenu,
@@ -280,6 +282,17 @@ function parseAll(input, platform = process.platform) {
             "Use one short, visibly checkable result (at most 320 characters).",
           );
         Object.defineProperty(steps, "expectation", { value });
+        continue;
+      }
+      case "target": {
+        if (steps.length || steps.target || deletion || held.size || down)
+          fail("Put one target description before inputs.");
+        const value = quoted(rest);
+        if (value.length > 240 || /[\r\n]/u.test(value))
+          fail(
+            "Describe one immediate visible control in at most 240 characters.",
+          );
+        Object.defineProperty(steps, "target", { value });
         continue;
       }
       case "delete":

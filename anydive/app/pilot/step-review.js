@@ -32,6 +32,7 @@ async function review(
     after,
     signal,
     transport,
+    timeoutMs,
   },
 ) {
   if (!route || !before || !after) throw Error("Step evidence unavailable.");
@@ -39,7 +40,7 @@ async function review(
     profile: "fast",
     signal,
     request: transport,
-    timeoutMs: 1500,
+    timeoutMs: require("./review-budget").boundedReviewBudget(timeoutMs),
     scheduling: { priority: "P1", key: "step-review" },
     [isModernModel(route.model) ? "max_completion_tokens" : "max_tokens"]: 320,
     messages: [

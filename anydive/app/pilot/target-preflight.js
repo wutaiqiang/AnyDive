@@ -93,6 +93,9 @@ class TargetPreflight {
       step.action !== "click" ||
       step.deletion ||
       step.focusAnchor ||
+      // Early eyes did not know the newly planned semantic target. Reuse only
+      // an exact named match; otherwise do normal independent grounding.
+      (steps.target && steps.target.trim() !== result.label.trim()) ||
       // Independent early localization cannot silently replace a different
       // planned target. A disagreement takes the normal grounding route.
       !(step.x > result.box[0] && step.x < result.box[2]) ||

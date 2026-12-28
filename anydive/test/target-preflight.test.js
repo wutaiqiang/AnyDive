@@ -100,3 +100,18 @@ test("precheck shares the grounding hard budget instead of expiring before the r
   task.close();
   assert.deepEqual(task.take(input), evidence);
 });
+
+test("early evidence cannot substitute a semantically different target in the same region", async () => {
+  for (const target of ["目标新闻", "Other overlapping control"]) {
+    const task = new TargetPreflight(async () => evidence, input);
+    await task.response;
+    task.close();
+    assert.deepEqual(
+      task.take({
+        ...input,
+        commands: `target ${JSON.stringify(target)}\nclick 800,570`,
+      }),
+      target === "目标新闻" ? evidence : null,
+    );
+  }
+});

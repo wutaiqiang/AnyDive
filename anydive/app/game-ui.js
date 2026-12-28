@@ -53,12 +53,9 @@
     active: "Input enabled · Esc pauses. Losing the hand releases input.",
     paused: "Input paused · Preview again before resuming.",
   };
-  function refresh() {
-    const enabled =
-      typeof prefs !== "undefined" && prefs?.platform === "darwin";
-    $("gameButton").hidden = !enabled;
-    $("gameButton").setAttribute("aria-pressed", String(state.phase !== "off"));
-  }
+  // The experimental air-control entry is intentionally absent from the bar.
+  // Keep existing session cleanup/rendering available without reviving an icon.
+  function refresh() {}
   function renderForm() {
     const key = ["key", "hold"].includes($("gameAction").value);
     const edge = key || $("gameAction").value === "click";
@@ -299,10 +296,6 @@
       image: canvas.toDataURL("image/jpeg", 0.7),
     });
   }
-  $("gameButton").onclick = () =>
-    invoke(state.phase === "off" ? "open" : "close", {
-      endCall: typeof callOn !== "undefined" && callOn === true,
-    });
   $("gameSelect").onclick = () => invoke("select");
   $("gamePreview").onclick = async () => {
     try {

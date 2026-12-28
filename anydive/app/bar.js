@@ -341,26 +341,6 @@ function syncResponse() {
     (listeningMessage && voice && !$("identity").hidden);
 }
 let captionTranslateOn = false;
-function showCaptionTranslate() {
-  const button = $("captionTranslate");
-  if (!button) return;
-  button.hidden = prefs?.platform !== "darwin";
-  if (button.hidden) return;
-  button.setAttribute("aria-pressed", String(captionTranslateOn));
-  button.setAttribute(
-    "aria-label",
-    tr(
-      captionTranslateOn
-        ? "Stop live caption translation"
-        : "Start live caption translation",
-    ),
-  );
-  button.title = tr(
-    captionTranslateOn
-      ? "Live caption translation on · Click to stop"
-      : "Live caption translation",
-  );
-}
 function showTranslation(data) {
   const panel = $("translation");
   if (!data) {
@@ -374,23 +354,6 @@ function showTranslation(data) {
   panel.hidden = !data.translation && !data.source;
   panel.scrollTop = panel.scrollHeight;
 }
-$("captionTranslate").onclick = async () => {
-  const button = $("captionTranslate");
-  button.disabled = true;
-  try {
-    captionTranslateOn = await anydive.invoke(
-      "captionTranslate",
-      !captionTranslateOn,
-    );
-    if (!captionTranslateOn) showTranslation(null);
-    showCaptionTranslate();
-  } catch (error) {
-    fail(error);
-  } finally {
-    button.disabled = false;
-    input.focus();
-  }
-};
 function showReplyMode() {
   const button = $("replyAudio");
   button.hidden = !prefs?.replyControl;
@@ -460,14 +423,7 @@ function showCall() {
   $("callCollapse").title = tr("Collapse to orb · Call and camera stay on");
   $("callCollapse").setAttribute("aria-label", $("callCollapse").title);
   // Move, do not duplicate: one preference and handler for each control.
-  for (const id of [
-    "replyAudio",
-    "modeBadge",
-    "gear",
-    "pinPanel",
-    "gameButton",
-    "quit",
-  ]) {
+  for (const id of ["replyAudio", "modeBadge", "gear", "pinPanel", "quit"]) {
     const button = $(id),
       container = callOn
         ? $("callControls")
@@ -483,14 +439,6 @@ function showCall() {
       );
   }
   showPanelPin();
-  $("gameButtonLabel").hidden = !callOn;
-  $("gameButtonLabel").textContent = tr("Switch to air control");
-  $("gameButton").title = tr(
-    callOn
-      ? "End call and open air control setup · No input until enabled"
-      : "Air control · Agree on a mapping first",
-  );
-  $("gameButton").setAttribute("aria-label", $("gameButton").title);
   const callPanel = $("callPanel");
   if (callOn) {
     callPanel.hidden = false;
@@ -564,10 +512,14 @@ function showCall() {
   othersButton.setAttribute("aria-label", othersButton.title);
   const assistButton = $("callAssist");
   const assistLabel = assistButton.querySelector("span");
-  assistLabel.replaceChildren(document.createTextNode(tr("Live screen")));
-  const assistState = document.createElement("small");
-  assistState.textContent = tr(callAssist ? "Enabled" : "Disabled");
-  assistLabel.append(assistState);
+  const assistText = tr("Live screen");
+  const assistStateText = tr(callAssist ? "Enabled" : "Disabled");
+  if (assistLabel.textContent !== assistText + assistStateText) {
+    assistLabel.replaceChildren(document.createTextNode(assistText));
+    const assistState = document.createElement("small");
+    assistState.textContent = assistStateText;
+    assistLabel.append(assistState);
+  }
   assistButton.setAttribute("aria-pressed", String(callAssist));
   assistButton.title = tr(
     callAssist
@@ -1312,19 +1264,32 @@ $("callEnd").onclick = async () => {
     fail(error);
   }
 };
-function refresh() {
-  showOrbActivity();
-  globalThis.GameUI?.refresh();
-  showCall();
-  showTaskStatus();
-  showReplyMode();
-  showCaptionTranslate();
+// Editing a draft must not rebuild the camera panel, move controls or reset focus.
+function refreshEntry() {
   const text = !!input.value.trim();
   const textOnly =
     (prefs?.provider === "deepseek" && !prefs.deepseekRealtime) ||
     (prefs?.platform === "win32" &&
       (prefs.provider === "vercel" ||
         (prefs.provider === "custom" && !prefs.replyControl)));
+  $("go").disabled = (textOnly || callOn) && !text;
+  $("go").classList.toggle("text", text || textOnly || callOn);
+  $("go").classList.toggle("voice", voice);
+  $("go").title =
+    text || textOnly || callOn
+      ? tr("Run command")
+      : voice
+        ? tr("End voice")
+        : tr("Start voice");
+  $("go").setAttribute("aria-label", $("go").title);
+  if (prefs?.platform === "win32") windowsBar.update();
+}
+function refresh() {
+  showOrbActivity();
+  globalThis.GameUI?.refresh();
+  showCall();
+  showTaskStatus();
+  showReplyMode();
   const vision = $("vision");
   if (vision) {
     vision.hidden = callOn || !prefs?.visionProvider;
@@ -1341,16 +1306,7 @@ function refresh() {
     );
     vision.setAttribute("aria-label", vision.title);
   }
-  $("go").disabled = (textOnly || callOn) && !text;
-  $("go").classList.toggle("text", text || textOnly || callOn);
-  $("go").classList.toggle("voice", voice);
-  $("go").title =
-    text || textOnly || callOn
-      ? tr("Run command")
-      : voice
-        ? tr("End voice")
-        : tr("Start voice");
-  $("go").setAttribute("aria-label", $("go").title);
+  refreshEntry();
   $("stop").hidden = !busy && !voice;
   $("state").textContent = narrating
     ? tr("Speaking")
@@ -1364,7 +1320,6 @@ function refresh() {
           ? tr("Working")
           : "";
   $("identity").classList.toggle("listening", voice);
-  if (prefs?.platform === "win32") windowsBar.update();
   syncResponse();
 }
 function status(text) {
@@ -1403,7 +1358,7 @@ window.addEventListener("unhandledrejection", (event) => {
     .catch(() => {});
 });
 input.oninput = (event) => {
-  refresh();
+  refreshEntry();
   if (
     $("settings").hidden &&
     input.value &&
@@ -1451,7 +1406,6 @@ function reset() {
   caption(null);
   showTranslation(null);
   captionTranslateOn = false;
-  showCaptionTranslate();
   release();
   context?.close();
   context = null;
@@ -1561,7 +1515,7 @@ function submitText(value) {
   anydive.send("command", value, activeQuestion);
   input.value = "";
   $("orbPrompt").value = "";
-  refresh();
+  refreshEntry();
   return true;
 }
 OrbComposer.bind({
@@ -1569,13 +1523,14 @@ OrbComposer.bind({
   field: $("orbPrompt"),
   expanded: input,
   submit: submitText,
-  refresh,
+  refresh: refreshEntry,
 });
 for (const [key, value] of Object.entries(OrbComposer.geometry))
   document.documentElement.style.setProperty(`--orb-${key}`, `${value}px`);
+const composingText = OrbComposer.compositionGuard(input);
 $("command").onsubmit = async (e) => {
   e.preventDefault();
-  if (!$("settings").hidden) return;
+  if (composingText() || !$("settings").hidden) return;
   if (submitText(input.value)) return;
   else if (callOn) return;
   else if (voice) {
@@ -1840,7 +1795,6 @@ anydive.on("ui", async (name, data) => {
     case "captionTranslate":
       captionTranslateOn = !!data;
       if (!captionTranslateOn) showTranslation(null);
-      showCaptionTranslate();
       break;
     case "translation":
       showTranslation(data);

@@ -55,7 +55,16 @@ function parse(message, playback) {
 
 async function review(
   route,
-  { request, goal, choices = [], image, signal, transport, playback } = {},
+  {
+    request,
+    goal,
+    choices = [],
+    image,
+    signal,
+    transport,
+    playback,
+    timeoutMs,
+  } = {},
 ) {
   if (!route || !image) throw Error("Viewport evidence unavailable.");
   if (playback && !["paused", "playing"].includes(playback))
@@ -64,7 +73,7 @@ async function review(
     profile: "fast",
     signal,
     request: transport,
-    timeoutMs: 1500,
+    timeoutMs: require("./review-budget").boundedReviewBudget(timeoutMs),
     scheduling: { priority: "P1", key: "viewport-review" },
     [isModernModel(route.model) ? "max_completion_tokens" : "max_tokens"]: 240,
     messages: [
