@@ -9,6 +9,29 @@ const route = {
 };
 const response = (content) =>
   Response.json({ choices: [{ message: { content } }] });
+test("the existing semantic route can request investigation instead of freezing an interrogative on the current page", async () => {
+  for (const host of ["qwen", "deepseek"]) {
+    let prompt;
+    const result = await review(
+      { ...route, host },
+      "这位学者引用最高的论文是哪篇？",
+      { conversation: { previousTurns: [{ request: "看看林明的主页" }] } },
+      {
+        request: async (_url, options) => {
+          const body = JSON.parse(options.body);
+          prompt = body.messages[0].content;
+          assert(!body.tools, "the router cannot itself operate the desktop");
+          return response('{"mode":"action","operation":"new","question":""}');
+        },
+      },
+    );
+    assert.deepEqual(result, { mode: "action", operation: "new" });
+    assert.match(prompt, /delegated lookup\/verification/);
+    assert.match(prompt, /If existing evidence suffices/);
+    assert.match(prompt, /hypothetical\/capability question/);
+    assert.match(prompt, /does not authorize sending, purchasing, deleting/);
+  }
+});
 test("drawing-only capability is a semantic scheduling hint, not a general action shortcut", async () => {
   const result = await review(
     route,

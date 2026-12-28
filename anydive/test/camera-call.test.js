@@ -107,7 +107,9 @@ test("call mode answers from the camera frame without desktop tools", async () =
       "\n\n" +
       require("../app/asr-phonetics").phoneticInstructions +
       "\n" +
-      require("../app/camera-orientation").instructions,
+      require("../app/camera-orientation").instructions +
+      "\n" +
+      require("../app/interaction").requestWorkPolicy,
   );
   assert.deepEqual(f.replies, [
     { text: "这是一只橘猫。", details: { kind: "answer", question: true } },
@@ -567,7 +569,12 @@ test("call assist read-only questions answer from both lanes without tools", asy
   assert.equal(f.requests[0].base.tool_choice, "none");
   assert.ok(f.requests[0].base.instructions.startsWith(callAssistAnswerOnly));
   const context = JSON.parse(f.requests[0].checkpoint[0].content);
-  assert.match(context.instruction, /Answer only from the current desktop/);
+  assert.match(context.instruction, /current frame is not the task boundary/);
+  assert.match(context.instruction, /supplied read-only tools/);
+  assert.match(
+    context.instruction,
+    /Do not operate the desktop or enable disabled sources/,
+  );
   const images = f.requests[0].checkpoint[1].content.filter(
     (part) => part.type === "input_image",
   );

@@ -1817,6 +1817,8 @@ test("Pilot chat sends the upstream gateway instructions and scroll tool across 
         "\n\n" +
         require("../app/asr-phonetics").phoneticInstructions +
         require("../app/interaction").conciseReplies +
+        "\n" +
+        require("../app/interaction").requestWorkPolicy +
         "\nOutput only one desktop tool call for the next batch. No prose, plan, reasoning, or Markdown.",
     );
     assert.equal(chatScreen(request), "frame-" + (i + 1));
@@ -7267,6 +7269,37 @@ test("aborted semantic review cannot authorize a late action or revive speculati
   assert.equal(f.requests.length, 0);
   assert.deepEqual(f.ctx.events, []);
   assert.equal(f.pilot.run, null);
+});
+
+test("an owner question classified as delegated research enters the existing action microcycle without forcing a current-page answer", async () => {
+  const f = setup([
+    batch(1, "hotkey cmd+l"),
+    batch(2, 'type "林明 引用最高 论文"'),
+    batch(3, 'done "已输入检索词，尚未核实结果。"'),
+  ]);
+  f.pilot.c.askUser = async () =>
+    assert.fail("the same-speaker referent is known");
+  f.pilot.env.reviewTurn = async (request) => {
+    assert.equal(request, "他引用最高的论文是哪一篇？");
+    return { mode: "action", operation: "new" };
+  };
+  await f.pilot.ask("他引用最高的论文是哪一篇？");
+  assert.equal(f.bases[0].tool_choice, undefined);
+  assert.match(
+    f.bases[0].instructions,
+    /current view is evidence, not the task boundary/,
+  );
+  assert(
+    f.ctx.events.some(([kind, key]) => kind === "key" && key === "meta+l"),
+  );
+  assert(
+    f.ctx.events.some(
+      ([kind, value]) => kind === "type" && value === "林明 引用最高 论文",
+    ),
+  );
+  assert.deepEqual(f.errors, []);
+  // The tool/semantic responses above are fixtures: this establishes routing
+  // and boundary behavior, not a benchmark of the live model's understanding.
 });
 
 for (const ambiguous of [false, true])

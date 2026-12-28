@@ -200,6 +200,8 @@ macOS [隔空控制初版](docs/game-motion-mode_zh.md)：单手本地位置 + V
 
 [系统声音上下文接入](docs/system-audio-context_zh.md)：同一 Apple ASR 的短期媒体记忆、主人按需读取、与回声准入/连续翻译的隔离，以及空转写和真机验收边界。
 
+[请求驱动的工作与问答边界](docs/request-driven-work_zh.md)：当前画面是证据而非任务边界；区分直接回答、主动查证和有界观察，统一实际工具能力与权限约束。
+
 [相机主动观察与视觉意图复盘](docs/scene-observation-review_zh.md)：自然语言创建持续观察、双帧单请求 RPS、主动标记意图、播报背压与日志边界，以及系统声音实际转写证据；列明未完成的声音事件检测及真机验收项。
 
 [键盘闭环、标记精度与打断后朗读复盘](docs/keyboard-marker-speech-review_zh.md)：选中与删除的进度区分、安全 Tab 回退、滚轮/键盘共同验效、同音标题和细框、原创路径修复及有意义结果的朗读。

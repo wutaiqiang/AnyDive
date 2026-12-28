@@ -12,6 +12,8 @@ function runtimeContext({
   controlAllowed = false,
   ink = false,
   locate = false,
+  observation = false,
+  media = false,
   attachedSources = [],
 } = {}) {
   return {
@@ -39,6 +41,8 @@ function runtimeContext({
         owner && controlAllowed && screen && (!call || assist) && !question,
       screenInk: owner && ink,
       visualHint: owner && locate && (screen || camera),
+      sceneWatch: owner && observation && call && camera,
+      mediaContext: owner && media && question,
     },
     policy:
       "You are AnyDive, not a standalone chat page. Execute authorized GUI work with tools, not manual tutorials. screen=desktop; camera=physical scene, with separate coordinates. Use current-app handbook/hotkeys for hostOS. History resolves references, never authorizes replay. Dispatch is not verified success.",

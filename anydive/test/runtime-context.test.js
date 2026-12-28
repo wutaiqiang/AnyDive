@@ -27,6 +27,8 @@ function fixture({
       controlAllowed: () => true,
       screenInk() {},
       locateHint() {},
+      sceneObservation() {},
+      readSystemMedia() {},
     },
   );
   return pilot;
@@ -131,4 +133,34 @@ test("runtime policy names the actual OS and cannot acquire permissions via sour
     assert.equal(ctx.tools.desktopInput, false);
     assert.deepEqual(ctx.visualChannels.attachedSources, ["screen", "camera"]);
   }
+});
+
+test("runtime advertises read-only work consistently with the actual offered tools, not desktop authority", () => {
+  for (const call of [false, true])
+    for (const camera of [false, true])
+      for (const guest of [false, true])
+        for (const question of [false, true]) {
+          const pilot = fixture({ call, camera, guest });
+          const runtime = pilot.runtimeFor(question);
+          const base = pilot.baseFor(question);
+          assert.equal(
+            runtime.tools.sceneWatch,
+            base.allowObservation === true,
+          );
+          assert.equal(runtime.tools.mediaContext, base.allowMedia === true);
+          if (question || guest || call)
+            assert.equal(runtime.tools.desktopInput, false);
+          assert.match(
+            base.instructions,
+            /current view is evidence, not the task boundary/,
+          );
+          assert.match(
+            base.instructions,
+            /Read-only mode forbids desktop input, not supplied/,
+          );
+          assert.match(
+            base.instructions,
+            /successful bounded scene_watch subscription/,
+          );
+        }
 });
