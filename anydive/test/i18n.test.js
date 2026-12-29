@@ -2,6 +2,19 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { language, translate, translateDocument } = require("../app/i18n");
 
+test("bounded task recovery explains retained progress without internal loop jargon", () => {
+  const key =
+    "Paused · Local recovery could not establish a safe next step. Progress is preserved.";
+  assert.equal(
+    translate("zh-Hans", key),
+    "暂时无法确认下一步，已保留完成的进度。",
+  );
+  assert.equal(
+    translate("zh-Hant", key),
+    "暫時無法確認下一步，已保留完成的進度。",
+  );
+});
+
 test("voice environment guidance translates and distinguishes input from output changes", () => {
   const html = require("node:fs").readFileSync(
     require("node:path").join(__dirname, "../app/bar.html"),

@@ -62,6 +62,12 @@ function groundingContext({ goal, memory, log = [], clarification } = {}) {
       latestInstruction: String(
         goal.latestInstruction || goal.objective || "",
       ).slice(0, 1200),
+      ...(goal.updates?.length && {
+        admittedUpdates: goal.updates.slice(-6).map((row) => ({
+          revision: row.revision,
+          text: String(row.text).slice(0, 1600),
+        })),
+      }),
     }),
     choices: [...unique.values()].slice(-3),
     ...(memory?.steering?.length && {

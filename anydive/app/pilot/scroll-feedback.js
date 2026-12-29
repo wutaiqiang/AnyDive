@@ -120,6 +120,8 @@ class ScrollFeedback {
       this.uncertain = 0;
       this.pending = null;
       this.lastAttempt = null;
+      this.repair = null;
+      this.repairUsed = false;
     }
     if (this.pending) {
       const pending = this.pending;
@@ -142,8 +144,11 @@ class ScrollFeedback {
       // bounded window. No new input or planner round consumes this budget.
       if (result === "moved" || this.elapsedMs >= this.settleMs) {
         this.result = result;
-        if (result === "moved") this.misses = this.uncertain = 0;
-        else if (result === "unchanged") this.misses++;
+        if (result === "moved") {
+          this.misses = this.uncertain = 0;
+          this.repair = null;
+          this.repairUsed = false;
+        } else if (result === "unchanged") this.misses++;
         else this.uncertain++;
         this.pending = null;
         this.lastAttempt = pending;
@@ -156,6 +161,10 @@ class ScrollFeedback {
   }
   sent(step, point) {
     if (this.pending) return; // Never overwrite an unobserved dispatch.
+    if (this.repair) {
+      this.repairUsed = true;
+      this.repair = null;
+    }
     this.pending = {
       ...point,
       dy: step.dy,
@@ -191,6 +200,8 @@ class ScrollFeedback {
     if (outcome === "moved") {
       this.result = "moved";
       this.misses = this.uncertain = 0;
+      this.repair = null;
+      this.repairUsed = false;
       return true;
     }
     // A timeout/ambiguous scene is not proof that the wheel failed.
@@ -213,6 +224,23 @@ class ScrollFeedback {
         )
       : 0;
   }
+  armRepair(frameTime) {
+    if (this.repair) return true;
+    if (
+      this.pending ||
+      this.repairUsed ||
+      !this.lastAttempt ||
+      !["unknown", "unchanged"].includes(this.result) ||
+      !Number.isFinite(frameTime) ||
+      frameTime < this.lastAttempt.sentAt
+    )
+      return false;
+    // One materially changed, moderate probe on the CURRENT surface. This
+    // neither erases failures nor certifies movement. It avoids forcing an
+    // arrow-key fallback in apps where arrows edit text rather than scroll.
+    this.repair = { ...this.lastAttempt };
+    return true;
+  }
   violation(next) {
     if (this.pending)
       return {
@@ -220,6 +248,21 @@ class ScrollFeedback {
         reason:
           "The earlier scroll was dispatched but not observed. Inspect a fresh frame before any further scroll; dispatch is not page movement.",
       };
+    if (
+      this.repair &&
+      next &&
+      Math.sign(next.dy) === Math.sign(this.repair.dy) &&
+      Math.abs(next.dy) <= 500 &&
+      !next.dx &&
+      ((next.keyboard && this.repair.input !== "keyboard") ||
+        (!next.keyboard &&
+          Number.isFinite(next.x) &&
+          Number.isFinite(next.y) &&
+          Number.isFinite(this.repair.x) &&
+          Number.isFinite(this.repair.y) &&
+          Math.hypot(next.x - this.repair.x, next.y - this.repair.y) >= 120))
+    )
+      return null;
     if (this.misses + this.uncertain >= 2)
       return {
         code: "scroll-no-progress",

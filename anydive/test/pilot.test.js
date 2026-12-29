@@ -7629,7 +7629,7 @@ test("a failed wheel followed by keyboard recovery shares the two-attempt pane-f
     f.ctx.events.filter((e) => e[0] === "key" && e[1] === "down").length,
     1,
   );
-  assert.match(f.messages.at(-1), /scrollable area/);
+  assert.match(f.messages.at(-1), /Local recovery/);
   assert.equal(f.pilot.pending, true);
   assert.match(JSON.stringify(f.requests[1]), /No page movement verified/);
 });
@@ -7662,31 +7662,13 @@ const navProof = {
   role: "navigation",
   box: [480, 480, 520, 520],
 };
-test("eyes prepare before the brain finishes, reuse the exact navigation target, then independently verify its effect", async (t) => {
+test("execution does not speculate click crops before a target exists; effect verification still overlaps planning", async (t) => {
   const f = setup([batch(1, "click 500,500"), batch(2, 'done "已打开"')]);
   t.after(() => f.pilot.close());
-  const prepared = Promise.withResolvers();
-  const reports = [];
-  let viewportChecks = 0;
-  f.pilot.env.verifyViewport = async () => {
-    viewportChecks++;
-    return {
-      kind: "other",
-      outcome: "uncertain",
-      evidence: "打开新闻不是滚动寻找",
-    };
-  };
-  f.pilot.env.diagnose = (event, row) => reports.push({ event, ...row });
-  f.pilot.env.prepareTarget = async ({ goal, image }) => {
-    assert.equal(goal, "点开这个新闻");
-    assert.equal(image, "data:image/jpeg;base64,a");
-    assert.equal(f.ctx.events.length, 0);
-    prepared.resolve();
-    return navProof;
-  };
-  let lateGround = 0;
+  f.pilot.env.prepareTarget = () => assert.fail("No unrequested crop fan-out");
+  let grounds = 0;
   f.pilot.env.ground = async () => {
-    lateGround++;
+    grounds++;
     return navProof;
   };
   let reviewed = 0;
@@ -7694,53 +7676,22 @@ test("eyes prepare before the brain finishes, reuse the exact navigation target,
     reviewed++;
     return "opened";
   };
-  const send = f.pilot.wire.send;
-  f.pilot.wire.send = (...args) => {
-    if (f.requests.length) return send(...args);
-    return prepared.promise
-      .then(() => new Promise((resolve) => setImmediate(resolve)))
-      .then(() => send(...args));
-  };
-  await f.pilot.ask("点开这个新闻");
-  assert.deepEqual(f.errors, []);
-  assert.equal(lateGround, 0, "ready precheck removes a serial grounding call");
-  assert.equal(reviewed, 1, "precheck never substitutes for postcheck");
-  assert.equal(
-    viewportChecks,
-    1,
-    "classification never disables ordinary target preheating",
-  );
-  assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 1);
-  assert.equal(f.messages.at(-1), "已打开");
-  assert(
-    reports.some(
-      (r) => r.reason === "target-preflight" && r.state === "prepared",
-    ),
-  );
-});
-test("late precheck adds no waiting and cannot replace normal grounding or certify a click", async (t) => {
-  const f = setup([batch(1, "click 500,500"), batch(2, 'done "已打开"')]);
-  t.after(() => f.pilot.close());
-  const late = Promise.withResolvers();
-  let signal;
-  f.pilot.env.prepareTarget = (input) => {
-    signal = input.signal;
-    return late.promise;
-  };
-  let grounds = 0;
-  f.pilot.env.ground = async () => {
-    grounds++;
-    return navProof;
-  };
-  f.pilot.env.verifyNavigation = async () => "opened";
   await f.pilot.ask("点开这个新闻");
   assert.deepEqual(f.errors, []);
   assert.equal(grounds, 1);
-  assert(signal.aborted);
-  const count = f.ctx.events.length;
-  late.resolve({ ...navProof, x: 900 });
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(f.ctx.events.length, count);
+  assert.equal(reviewed, 1);
+  assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 1);
+  assert.equal(f.messages.at(-1), "已打开");
+});
+test("observe rounds never start speculative click localization", async (t) => {
+  const f = setup([batch(1, "observe"), batch(2, 'done "看到了"')]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.prepareTarget = () =>
+    assert.fail("Observation has no click target");
+  f.pilot.env.ground = () => assert.fail("Observation has no click target");
+  await f.pilot.ask("查看当前页面");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 0);
 });
 test("independent eye overlaps planning and vetoes false done until fresh target-corrected navigation is visible", async () => {
   const f = setup([
@@ -10211,6 +10162,196 @@ function stepCycleFixture(f) {
   return cap;
 }
 
+test("normal execution progresses while slow whole-task supervision is still pending", async (t) => {
+  const f = setup([
+    batch(1, 'expect "First field filled"\ntype "first"'),
+    batch(2, 'expect "Second field filled"\ntype "second"'),
+    batch(3, 'done "两个字段已填好"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  const slow = Promise.withResolvers();
+  let supervised = 0;
+  f.pilot.env.superviseTask = async (input) => {
+    supervised++;
+    assert.equal(input.purpose, "supervision");
+    assert(
+      input.taskContext.executionCycle.steps.some(
+        (row) => row.status === "verified",
+      ),
+    );
+    return slow.promise; // Simulates a provider ignoring AbortSignal.
+  };
+  // Enable the production supervision path; ordinary terminal verification
+  // is independent and may finish before the slow background provider.
+  f.pilot.env.verifyTask = async ({ taskContext }) => {
+    assert(
+      taskContext.executionCycle.steps.every(
+        (row) => row.status === "verified",
+      ),
+    );
+    return {
+      outcome: "complete",
+      evidence: "Both requested fields are visible",
+      obligations: [
+        {
+          id: "fields",
+          description: "Fill both fields",
+          state: "satisfied",
+          evidence: "Both fields visible",
+        },
+      ],
+      remaining: [],
+      proposalDecisions: [],
+    };
+  };
+  await f.pilot.ask("在两个输入框填 first 和 second");
+  assert.deepEqual(f.errors, []);
+  assert.equal(supervised, 1);
+  assert.deepEqual(
+    f.ctx.events.filter(([op]) => op === "type"),
+    [
+      ["type", "first"],
+      ["type", "second"],
+    ],
+  );
+  const completed = structuredClone(f.pilot.harness.goalCurrent());
+  assert.equal(completed.status, "completed");
+  slow.resolve({
+    outcome: "continue",
+    evidence: "Obsolete view",
+    obligations: [],
+    remaining: [],
+    proposalDecisions: [],
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(f.pilot.harness.goalCurrent(), completed);
+});
+
+test("background whole-task advice feeds a later planner checkpoint without replacing verified progress", async (t) => {
+  const f = setup([
+    batch(1, 'expect "First field filled"\ntype "first"'),
+    batch(2, 'expect "Second field filled"\ntype "second"'),
+    batch(3, 'expect "Third field filled"\ntype "third"'),
+    batch(4, 'done "三个字段已填好"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  const advised = Promise.withResolvers();
+  t.after(f.pilot.harness.on("task.assessment", () => advised.resolve()));
+  const advice = {
+    outcome: "continue",
+    evidence: "Only two fields have been independently checked",
+    obligations: [
+      {
+        id: "fields",
+        description: "Fill all three fields",
+        state: "pending",
+        evidence: "Third field still needs checking",
+      },
+    ],
+    remaining: ["Verify the third field without refilling the first two"],
+    proposalDecisions: [],
+  };
+  f.pilot.env.superviseTask = async () => advice;
+  f.pilot.env.verifyTask = async () => ({
+    ...advice,
+    outcome: "complete",
+    evidence: "All three fields are independently checked",
+    obligations: advice.obligations.map((row) => ({
+      ...row,
+      state: "satisfied",
+      evidence: "Three visible field values match",
+    })),
+    remaining: [],
+  });
+  const type = f.ctx.driver.type;
+  f.ctx.driver.type = async (text) => {
+    type(text);
+    // Simulate the native receipt arriving after independent supervision,
+    // not a production wait on the slow loop.
+    if (text === "third") await advised.promise;
+  };
+  await f.pilot.ask("在三个输入框填 first、second 和 third");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.requests.length, 4);
+  const context = checkpointContext(f.requests[3][1]);
+  assert.deepEqual(context.taskContract.assessment.remaining, advice.remaining);
+  assert(context.taskContract.assessment.referenceOnly);
+  assert.equal(
+    context.goal.taskContract.assessment.frame,
+    context.taskContract.assessment.frame,
+  );
+  assert.equal(
+    context.executionCycle.steps.filter((row) => row.status === "verified")
+      .length,
+    2,
+  );
+  assert.equal(f.ctx.events.filter(([op]) => op === "type").length, 3);
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+});
+
+test("two visible failed steps lead to a different local repair instead of pausing the whole task", async (t) => {
+  const f = setup([
+    batch(1, 'expect "Named panel open"\nclick 100,200'),
+    batch(2, 'expect "Unsafe dependent edit"\ntype "must not run"'),
+    batch(3, 'expect "Named panel open"\nclick 600,200'),
+    batch(4, 'expect "Unsafe dependent edit"\ntype "must not run"'),
+    batch(5, 'expect "Named panel open"\npress cmd+f'),
+    batch(6, 'done "已打开面板"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  f.pilot.env.verifyStep = async () => {
+    const repaired = f.ctx.events.some(
+      ([op, key]) => op === "key" && key === "meta+f",
+    );
+    return repaired
+      ? { outcome: "verified", evidence: "Named panel heading now visible" }
+      : {
+          outcome: "not-achieved",
+          evidence:
+            "Named panel heading is absent; the clicked toolbar did not open it",
+        };
+  };
+  await f.pilot.ask("打开指定面板，不要输入内容");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.ctx.events.filter(([op]) => op === "type").length, 0);
+  assert(f.ctx.events.some(([op, key]) => op === "key" && key === "meta+f"));
+  assert.equal(f.messages.at(-1), "已打开面板");
+  assert.equal(
+    checkpointContext(f.requests[4][1]).executionLoop.mode,
+    "recovery",
+  );
+});
+
+test("uncertain microcycle gets one current-state inspection without another planner or repeated input", async (t) => {
+  const f = setup([
+    batch(1, 'expect "Draft visible"\ntype "draft"'),
+    batch(2, 'done "premature"'),
+    batch(3, 'done "premature"'),
+    batch(4, 'done "草稿已确认，未发送"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  const reviewed = [];
+  f.pilot.env.verifyStep = async (input) => {
+    reviewed.push(input.reconciling);
+    return input.reconciling
+      ? {
+          outcome: "verified",
+          evidence: "The requested draft is visible in the current field",
+        }
+      : { outcome: "uncertain", evidence: "Transient overlay hides the draft" };
+  };
+  await f.pilot.ask("填写草稿，不要发送");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(reviewed, [false, false, true]);
+  assert.deepEqual(f.ctx.events, [["type", "draft"]]);
+  assert.equal(f.requests.length, 4);
+  assert.equal(f.messages.at(-1), "草稿已确认，未发送");
+});
+
 test("step cycle overlaps independent eyes and next-step planning, then releases the prepared batch without another request", async (t) => {
   const f = setup([
     batch(1, 'expect "Target contact chat is open"\nclick 100,200'),
@@ -10644,7 +10785,12 @@ test("routine occlusion and unavailable eyes never ask the user to certify execu
     };
     await f.pilot.ask("打开新闻并查看内容");
     assert.deepEqual(f.errors, []);
-    assert.equal(reviews, unavailable ? 3 : 2);
+    assert.equal(reviews, unavailable ? 4 : 3);
+    assert.equal(
+      f.requests.length,
+      unavailable ? 4 : 3,
+      "current-state recovery adds no speculative planner call",
+    );
     assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 1);
     assert.equal(
       f.ctx.events.filter(([op]) => ["key", "scroll"].includes(op)).length,
@@ -10652,8 +10798,9 @@ test("routine occlusion and unavailable eyes never ask the user to certify execu
     );
     assert.equal(f.pilot.harness.goalCurrent().status, "paused");
     const row = f.pilot.taskMemory.executionCycle.rows[0];
-    assert.equal(row.observations, unavailable ? 0 : 2);
-    assert.equal(row.reviewFailures || 0, unavailable ? 3 : 0);
+    assert.equal(row.observations, unavailable ? 0 : 1);
+    assert.equal(row.reconciliations, 1);
+    assert.equal(row.reviewFailures || 0, unavailable ? 1 : 0);
   }
 });
 
@@ -10765,7 +10912,7 @@ test("pending step review skips speculative target fan-out but keeps final groun
   };
   await f.pilot.ask("依次选择两个控件");
   assert.deepEqual(f.errors, []);
-  assert.equal(prepared, 1);
+  assert.equal(prepared, 0);
   assert.equal(grounded, 2, "actual-click grounding is still required");
   assert.equal(reviewed, 2);
   assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 2);
@@ -11443,7 +11590,7 @@ test("queue intake during a delayed eye review retires the old draft and never p
     5,
     "resumed work gets bounded fresh reconciliation; no old dependent draft is released",
   );
-  assert.equal(reconciliations, 3);
+  assert.equal(reconciliations, 4);
 });
 
 test("long task repairs a second grounding disagreement through a scoped question without losing verified progress", async (t) => {

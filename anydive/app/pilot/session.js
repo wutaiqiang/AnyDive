@@ -30,7 +30,11 @@ const { TaskState } = require("./task-state");
 const { StepCycle } = require("./step-cycle");
 const { reconcileForeground, reconcilePage } = require("./effect-observation");
 const { verifiedPoint } = require("./grounding");
-const { TargetPreflight } = require("./target-preflight");
+const {
+  ExecutionRecovery,
+  TaskSupervisor,
+  contractContext,
+} = require("./response-loops");
 const { reviewedPlan } = require("./reviewed-plan");
 const { navigationCorrection } = require("./navigation-correction");
 const { mergeFrames, captureTogether, abortable } = require("../visual-lanes");
@@ -1563,7 +1567,7 @@ class Pilot {
                   ),
                   original: excerpt(harnessGoal.original, 400),
                   ...(harnessGoal.taskContract && {
-                    taskContract: harnessGoal.taskContract,
+                    taskContract: contractContext(harnessGoal.taskContract),
                   }),
                   ...(harnessGoal.updates?.length && {
                     updates: harnessGoal.updates.slice(-3),
@@ -1652,9 +1656,10 @@ class Pilot {
         inputSource: inputSource(extra.inputSource),
         ...(!question && {
           latestInstruction:
-            text && !interaction.resume(text.trim())
+            harnessGoal?.latestInstruction ||
+            (text && !interaction.resume(text.trim())
               ? excerpt(text, 4000)
-              : harnessGoal?.latestInstruction || goal,
+              : goal),
         }),
         ...(require("../system-clock").startupSystemTime() && {
           startupSystemTime: require("../system-clock").startupSystemTime(),
@@ -1734,8 +1739,9 @@ class Pilot {
               ...this.taskMemory,
               // Do not send a stale compatibility contract beside the bus's
               // current one. Both aliases belong to this immutable checkpoint.
-              taskContract:
+              taskContract: contractContext(
                 harnessGoal?.taskContract || this.taskMemory.taskContract,
+              ),
             },
             this.log,
             this.clarification?.answer,
@@ -1759,6 +1765,7 @@ class Pilot {
           verifiedNavigation: extra.verifiedNavigation,
         }),
         ...(extra.executionCycle && { executionCycle: extra.executionCycle }),
+        ...(extra.executionLoop && { executionLoop: extra.executionLoop }),
         ...(extra.repairHint && { repairHint: extra.repairHint }),
         ...(this.run?.work?.context() && {
           taskContext: this.run.work.context(),
@@ -3314,7 +3321,6 @@ class Pilot {
       return staleClicks > 2;
     };
     let groundingMisses = 0;
-    let groundingRepairRounds = 0;
     let groundingReplacementStep = null;
     let unverifiedTarget = this.harness
       .goalCurrent(this.activeScope)
@@ -3327,8 +3333,12 @@ class Pilot {
       );
       if (!resolved) return;
       unverifiedTarget = false;
-      groundingMisses = groundingRepairRounds = 0;
+      groundingMisses = 0;
       groundingReplacementStep = null;
+      recoveryLoop.progress("grounding:" + evidence.frame, {
+        frame: evidence.frame,
+        evidence: evidence.detail,
+      });
     };
     let focusPreparation = false;
     let verifiedNavigation = null;
@@ -3359,7 +3369,7 @@ class Pilot {
     let taskActions = 0;
     let noProgress = 0;
     let roundInput = false;
-    const currentRequest = question
+    let currentRequest = question
       ? prompt
       : this.harness.goalCurrent(this.activeScope)?.latestInstruction ||
         this.goal ||
@@ -3388,6 +3398,45 @@ class Pilot {
         goalRevision: goalToken?.revision,
         ...fields,
       });
+    const recoveryLoop = new ExecutionRecovery(this.taskMemory, goalToken, {
+      report: (state, row) =>
+        env.diagnose?.("task-feedback", {
+          taskPhase: "loop",
+          loopLane: "execution",
+          loopState: state,
+          goalId: goalToken?.goalId,
+          goalRevision: goalToken?.revision,
+          ...row,
+        }),
+    });
+    const supervisor =
+      !question &&
+      !conversationOnly &&
+      !env.preview() &&
+      typeof env.superviseTask === "function"
+        ? new TaskSupervisor({
+            assess: (input) => env.superviseTask(input),
+            signal: combined,
+            publish: (value, input) =>
+              this.harness.recordTaskAssessment(
+                value,
+                {
+                  ...input.taskContract,
+                  frame: input.frame,
+                },
+                goalToken,
+              ),
+            report: (state, row) =>
+              env.diagnose?.("task-feedback", {
+                taskPhase: "loop",
+                loopLane: "supervision",
+                loopState: state,
+                goalId: goalToken?.goalId,
+                goalRevision: goalToken?.revision,
+                ...row,
+              }),
+          })
+        : null;
     let progressKind = null,
       progressUncertain = 0,
       reviewUnavailable = 0,
@@ -3895,6 +3944,11 @@ class Pilot {
       )
         return false;
       const choice = { ...value, userAnswer: reply };
+      const updated = this.harness.recordGoalAnswer(choice, goalToken);
+      if (updated) {
+        currentRequest = updated.latestInstruction;
+        recoveryLoop.admittedUpdate();
+      }
       const answer = this.taskMemory
         ? recordChoice(this.taskMemory, choice, this.sequence)
         : choice;
@@ -4370,21 +4424,6 @@ class Pilot {
           output = undefined;
           cap.fence();
         }
-        // Two independent attempts, then ONE planning-only repair handoff.
-        // An in-flight replacement still gets its eye review; budget expiry
-        // is not permission to discard or replay an unknown dispatched effect.
-        if (
-          groundingMisses >= 2 &&
-          groundingReplacementStep == null &&
-          groundingRepairRounds++ >= 1
-        ) {
-          this.pause();
-          return paused(
-            tr(
-              "Paused · Could not verify the click target. Nothing was clicked.",
-            ),
-          );
-        }
         // A missing dispatch fence is an adapter fault, not a slow model or
         // stale pixels. Another capture/planner fan-out cannot reconstruct it.
         if (cycle?.missingBoundary) {
@@ -4681,6 +4720,11 @@ class Pilot {
             uncertainCount: taskState.scrollFeedback.uncertain,
           });
           if (verifiedScroll) {
+            if (!unverifiedTarget)
+              recoveryLoop.progress("scroll:" + scrollReview.sentAt, {
+                frame: this.sequence,
+                evidence: "Independent eye verified scroll movement.",
+              });
             // Re-capture before finishing or planning. A page/source change
             // while the eye was running must revoke this old-page evidence.
             cap.fence();
@@ -4702,18 +4746,18 @@ class Pilot {
           this.log = this.log.slice(-12);
         }
         if (
-          taskState.scrollFeedback.misses +
-            taskState.scrollFeedback.uncertain >=
-            2 &&
-          progressKind !== "seek"
+          taskState.scrollFeedback.misses ||
+          taskState.scrollFeedback.uncertain
         ) {
-          cancelSpeech();
-          this.pause();
-          return paused(
-            tr(
-              "Paused · Could not verify page movement. Check the scrollable area or whether it is already at the edge.",
-            ),
+          const repairAvailable = taskState.scrollFeedback.armRepair(
+            frame.meta?.frameTime ?? performance.now(),
           );
+          recoveryLoop.enter("scroll-unverified", {
+            frame: this.sequence,
+            evidence: repairAvailable
+              ? "Movement is not established. One moderate same-direction probe may use a visibly different pane (at least 120 normalized units away) or appropriate keyboard method. Do not oscillate or replay the old wheel location. Inspect its result."
+              : "Scroll recovery probe is spent. Inspect the current boundary/focus and remaining goal; do not send more wheel guesses or claim completion.",
+          });
         }
         if (observed?.achieved && taskState.foregroundMatches(currentApp)) {
           this.harness.resolveGoalBlock(
@@ -4913,6 +4957,15 @@ class Pilot {
           rememberedDisplay = displayKey;
           rememberedRevision = dialogue.contextRevision;
         }
+        if (!cycle?.pending && !recoveryLoop.plan()) {
+          cancelSpeech();
+          this.pause();
+          return paused(
+            tr(
+              "Paused · Local recovery could not establish a safe next step. Progress is preserved.",
+            ),
+          );
+        }
         const context = this.checkpointFor(
           question ? prompt : instruction,
           question,
@@ -4935,6 +4988,7 @@ class Pilot {
             keyboardNavigation: taskState.keyboardNavigation.context(),
             ...(verifiedNavigation && { verifiedNavigation }),
             ...(cycle && { executionCycle: cycle.context() }),
+            executionLoop: recoveryLoop.context(),
             ...(readingLane &&
               (readingRequired || readingLane.rows.length) && {
                 readingProgress: readingLane.context(),
@@ -4967,6 +5021,33 @@ class Pilot {
           }
           return preparedCheckpoint;
         };
+        if (supervisor) {
+          const shared = JSON.parse(checkpoint()[0].content);
+          supervisor.observe({
+            goal: this.harness.goalCurrent(this.activeScope),
+            taskContract: this.harness.goalCurrent(this.activeScope)
+              ?.taskContract,
+            frame: description.frame,
+            image: frame.images?.[0],
+            taskContext: {
+              executionCycle: cycle?.context(),
+              history: this.log.slice(-6),
+              observations: shared.observations?.filter(
+                (row) => row.source === "screen",
+              ),
+              visualEvidence: shared.visualEvidence?.filter(
+                (row) => row.source === "screen",
+              ),
+              observationPolicy: shared.observationPolicy,
+              workingContext: remembered?.workingContext,
+              executionLoop: recoveryLoop.context(),
+            },
+            readingProgress: readingLane?.context(),
+            urgent:
+              recoveryLoop.state.mode === "recovery" ||
+              !!this.harness.goalCurrent(this.activeScope)?.updates.length,
+          });
+        }
         if (i % 12 === 0) {
           this.wire.previous = null;
           if (i) times.chain = "periodic";
@@ -5077,6 +5158,7 @@ class Pilot {
               }))
             : null;
         const stepTicket = cycle?.ticket(description, revision);
+        const evidenceOnly = !!stepTicket?.pending.row.reconciliations;
         const stepTimeoutMs = stepTicket
           ? require("./review-budget").stepReviewBudget(stepTicket.pending)
           : 0;
@@ -5179,40 +5261,9 @@ class Pilot {
           media,
           reading;
         let plannerPreempted = false;
-        // Ambient scene reading runs independently. Once there is an admitted
-        // desktop goal, warm its next navigation target on THIS exact frame
-        // while the brain plans. Post-action verification has priority.
-        const targetPreflight =
-          !question &&
-          !conversationOnly &&
-          !preview &&
-          groundingMisses < 2 &&
-          !navigationEffect &&
-          !cycle?.pending &&
-          progressKind !== "seek" &&
-          taskState.intent.kind === "general" &&
-          !env.preview() &&
-          work.authority === "control" &&
-          env.prepareTarget &&
-          frame.images?.[0]
-            ? new TargetPreflight((input) => env.prepareTarget(input), {
-                image: frame.images[0],
-                goal: this.goal || text,
-                taskContext: require("./grounding-context").groundingContext({
-                  goal: this.harness.goalCurrent(this.activeScope),
-                  memory: this.taskMemory,
-                  log: this.log,
-                  clarification: this.clarification,
-                }),
-                signal: stream.signal,
-              })
-            : null;
-        // Keep navigation preheating for unclassified/ordinary tasks. Once
-        // the eye identifies a viewport seek, retire that unrelated locator;
-        // later scroll frames do not fan out into navigation crops again.
-        viewportReview?.then((outcome) => {
-          if (outcome.kind === "seek") targetPreflight?.close();
-        });
+        // Resident eyes continue independently. Click localization starts only
+        // when the planner actually emits a target; never fan out crop requests
+        // for every observe/scroll/output round in anticipation of a click.
         let actionStart, calledAt, returnedAt;
         const fallback = retryInkling;
         retryInkling = false;
@@ -5358,7 +5409,18 @@ class Pilot {
               state: "started",
               observedFrame: description.frame,
             });
-          if (preview) {
+          if (evidenceOnly) {
+            // The next action cannot commit yet. Reconcile the current state
+            // once without spending another speculative planner POST.
+            preview?.controller.abort();
+            plannerPreempted = true;
+            try {
+              await stepReview;
+            } finally {
+              returnedAt = performance.now();
+              watcher?.close();
+            }
+          } else if (preview) {
             const reviewed = await reviewedPlan(
               preview.response,
               outcomeReview,
@@ -5449,7 +5511,6 @@ class Pilot {
               watcher?.close();
             }
           }
-          targetPreflight?.close();
           combined.throwIfAborted();
           if (!plannerPreempted) {
             times.tokens = r.usage?.total_tokens || 0;
@@ -5501,6 +5562,19 @@ class Pilot {
               else if (!cycle.pending) groundingReplacementStep = null;
             }
             this.syncGoalPlan(goalToken);
+            if (result?.status === "verified")
+              supervisor?.observe({
+                goal: this.harness.goalCurrent(this.activeScope),
+                taskContract: this.harness.goalCurrent(this.activeScope)
+                  ?.taskContract,
+                frame: description.frame,
+                image: frame.images?.[0],
+                taskContext: {
+                  executionCycle: cycle.context(),
+                  history: this.log.slice(-6),
+                },
+                readingProgress: readingLane?.context(),
+              });
             diagnoseStep(
               result?.outcome || "uncertain",
               stepTicket.pending.row.id,
@@ -5534,7 +5608,22 @@ class Pilot {
               },
             );
             progressPending = false;
+            if (result?.status === "verified" && !unverifiedTarget)
+              recoveryLoop.progress("step:" + result.id, {
+                frame: description.frame,
+                evidence: result.evidence,
+              });
             if (result?.status !== "verified") {
+              recoveryLoop.enter(
+                result?.status === "not-achieved"
+                  ? "step-not-achieved"
+                  : "step-evidence",
+                {
+                  frame: description.frame,
+                  evidence: result?.evidence,
+                  pendingEffect: !!cycle.pending,
+                },
+              );
               draft.abort(
                 new DOMException(
                   "Step evidence retired this draft.",
@@ -5550,14 +5639,16 @@ class Pilot {
                 plannerPreempted,
               });
               if (
-                (contextChanged && !pageChanged) ||
-                result?.contextRefreshes > 2 ||
-                result?.observations >= 2 ||
-                result?.reviewFailures >= 2 ||
-                cycle.memory.failures >= 2 ||
-                (cycle.pending &&
-                  require("./review-budget").stepReviewBudget(cycle.pending) <=
-                    0)
+                result?.status !== "not-achieved" &&
+                (evidenceOnly ||
+                  (contextChanged && !pageChanged) ||
+                  result?.contextRefreshes > 2 ||
+                  result?.observations >= 2 ||
+                  result?.reviewFailures >= 2 ||
+                  (cycle.pending &&
+                    require("./review-budget").stepReviewBudget(
+                      cycle.pending,
+                    ) <= 0))
               ) {
                 const pending = cycle.pending;
                 const recoveryBudget =
@@ -5601,6 +5692,20 @@ class Pilot {
                   cap.fence();
                   continue;
                 }
+                if (
+                  (!contextChanged || pageChanged) &&
+                  cycle.reconcileCurrent(revision)
+                ) {
+                  diagnoseStep("waiting", pending?.row.id, {
+                    stage: "action",
+                    state: "waiting-evidence",
+                    reason: "step-current-state-reconciliation",
+                  });
+                  this.wire.previous = null;
+                  output = undefined;
+                  cap.fence();
+                  continue;
+                }
                 this.pause();
                 return paused(
                   tr(
@@ -5608,6 +5713,12 @@ class Pilot {
                   ),
                 );
               }
+              this.wire.previous = null;
+              output = undefined;
+              cap.fence();
+              continue;
+            }
+            if (evidenceOnly) {
               this.wire.previous = null;
               output = undefined;
               cap.fence();
@@ -5953,6 +6064,13 @@ class Pilot {
               durationMs: Math.round(reviewCompleted - reviewStarted),
             });
             if (outcome === "opened") {
+              recoveryLoop.progress(
+                "navigation:" + navigationEffect.dispatchedFrame,
+                {
+                  frame: description.frame,
+                  evidence: "Independent eye verified the destination.",
+                },
+              );
               verifiedNavigation = {
                 label: navigationEffect.label,
                 frame: description.frame,
@@ -6450,6 +6568,10 @@ class Pilot {
             credit(stream.receipt);
             stream.receipt.error =
               stream.error.recovery || stream.error.message;
+            recoveryLoop.enter(stream.error.code || "stale-action", {
+              frame: description.frame,
+              evidence: stream.receipt.error,
+            });
             if (reobserveLimit(stream.error, stream.receipt)) {
               trace("interrupted", stream.error);
               throw Error(tr(stream.error.pauseMessage), {
@@ -6493,10 +6615,7 @@ class Pilot {
           ) {
             trace("retry", error);
             corrections++;
-            // An invalid tool envelope did not use the semantic repair
-            // opportunity. Let the existing bounded format retry correct it.
-            if (groundingMisses >= 2 && groundingRepairRounds > 0)
-              groundingRepairRounds--;
+            recoveryLoop.formatRetry();
             this.log.push({
               error:
                 error.recovery ||
@@ -6530,8 +6649,6 @@ class Pilot {
             );
           }
           throw error;
-        } finally {
-          targetPreflight?.close();
         }
         networkRetried = false;
         times.tier = r.service_tier || settings.tier;
@@ -6629,6 +6746,13 @@ class Pilot {
             options: value.options,
             userAnswer: reply,
           };
+          if (!question && goalToken) {
+            const updated = this.harness.recordGoalAnswer(choice, goalToken);
+            if (updated) {
+              currentRequest = updated.latestInstruction;
+              recoveryLoop.admittedUpdate();
+            }
+          }
           locationClarifications.push(choice);
           if (locationClarifications.length > 4) locationClarifications.shift();
           const answer = this.taskMemory
@@ -6650,7 +6774,6 @@ class Pilot {
           progressUncertain = 0;
           reviewUnavailable = 0;
           groundingMisses = 0;
-          groundingRepairRounds = 0;
           acted = false;
           if (!question) await env.prepare();
           combined.throwIfAborted();
@@ -6669,7 +6792,7 @@ class Pilot {
                   answer: reply,
                   instruction: question
                     ? "Use this answer to clarify the original request; inspect a fresh source frame. Display-only tools remain read-only; do not operate the computer."
-                    : "Inspect the current screen and continue the original task from completed actions.",
+                    : "Apply this admitted answer/correction to the latest request. Keep unrelated progress; do not obey superseded choices or replay completed effects.",
                 }),
               }
             : undefined;
@@ -6783,10 +6906,7 @@ class Pilot {
           }
           trace("retry", error);
           corrections++;
-          // A rejected DSL line is not a completed repair decision and sends
-          // no input. Keep one format correction inside the SAME repair turn.
-          if (groundingMisses >= 2 && groundingRepairRounds > 0)
-            groundingRepairRounds--;
+          recoveryLoop.formatRetry();
           const rejected = error.line
             ? call.input.trim().split(/\r?\n/)[error.line - 1]?.slice(0, 200)
             : "";
@@ -6866,12 +6986,15 @@ class Pilot {
           if (targetIndex >= 0) {
             if (groundingMisses >= 2) {
               await stream.cancel();
-              this.pause();
-              return paused(
-                tr(
-                  "Paused · Could not verify the click target. Nothing was clicked.",
-                ),
-              );
+              recoveryLoop.enter("grounding-budget", {
+                frame: description.frame,
+                evidence:
+                  "Two click targets were not verified. Use a different non-coordinate method or inspect; no further guessed click is authorized.",
+              });
+              this.wire.previous = null;
+              output = undefined;
+              cap.fence();
+              continue;
             }
             const original = {
               x: steps[targetIndex].x,
@@ -6895,41 +7018,20 @@ class Pilot {
               preview.ground.y === original.y
                 ? preview.ground
                 : null;
-            const preflight =
-              !stream.receipt.completed &&
-              targetPreflight?.take({
-                image: frame.images[0],
-                goal: groundGoal,
-                taskContext,
-                commands: call.input,
-              });
             const groundStart = preground ? preground.start : performance.now();
             try {
-              const result =
-                preflight ||
-                (preground
-                  ? await preground.response
-                  : await env.ground({
-                      image: frame.images[0],
-                      capture: cap,
-                      goal: groundGoal,
-                      commands: call.input,
-                      taskContext,
-                      fallback: original,
-                      signal: combined,
-                    }));
+              const result = preground
+                ? await preground.response
+                : await env.ground({
+                    image: frame.images[0],
+                    capture: cap,
+                    goal: groundGoal,
+                    commands: call.input,
+                    taskContext,
+                    fallback: original,
+                    signal: combined,
+                  });
               combined.throwIfAborted();
-              if (targetPreflight)
-                env.diagnose?.("action", {
-                  action: "click",
-                  stage: "action",
-                  state: preflight ? "prepared" : "fallback",
-                  reason: "target-preflight",
-                  frame: description.frame,
-                  durationMs: Math.round(
-                    performance.now() - targetPreflight.started,
-                  ),
-                });
               if (preground?.error()) throw preground.error();
               times.grounding = performance.now() - groundStart;
               if (result) {
@@ -6999,6 +7101,10 @@ class Pilot {
               groundingMisses + 1,
             );
           groundingMisses++;
+          recoveryLoop.enter("grounding-unverified", {
+            frame: description.frame,
+            evidence: reason,
+          });
           unverifiedTarget = true;
           this.harness.blockGoal(
             "grounding",
@@ -7295,6 +7401,10 @@ class Pilot {
             guardedBatch = env.firstWindow;
           corrections = 0;
           staleClicks = 0;
+          if (!receipt.error && receipt.focusVerified)
+            recoveryLoop.resolved("focus-unavailable", {
+              frame: description.frame,
+            });
           // A read-only inspect/observe tool is not a desktop effect. Its
           // answer still belongs to the conversational text/TTS output lane.
           acted ||= steps.slice(0, receipt.completed).some(sendsInput);
@@ -7430,6 +7540,10 @@ class Pilot {
           ) {
             // Preserve partial receipts. Never run the remainder on the new screen.
             receipt.error = error.recovery || error.message;
+            recoveryLoop.enter(error.code || "stale-action", {
+              frame: description.frame,
+              evidence: receipt.error,
+            });
             if (reobserveLimit(error, receipt)) {
               trace("interrupted", error);
               throw Error(tr(error.pauseMessage), { cause: error });
@@ -7638,6 +7752,7 @@ class Pilot {
         } else c.fail(message, deadline.aborted ? undefined : e);
       }
     } finally {
+      supervisor?.close();
       if (cycle?.pending)
         diagnoseStep("retired", cycle.pending.row.id, {
           stage: "action",

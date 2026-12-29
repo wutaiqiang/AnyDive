@@ -235,12 +235,14 @@ async function executeOwned(steps, ctx, signal, receipt) {
             s.action,
           )
         ) {
-          if ((await ctx.ensureFocus?.(signal)) === false)
+          const focused = await ctx.ensureFocus?.(signal);
+          if (focused === false)
             throw new Reobserve(
               "Could not focus the target app. No keyboard input was sent.",
               "focus-unavailable",
             );
           signal.throwIfAborted();
+          if (focused === true) receipt.focusVerified = true;
         }
         switch (s.action) {
           case "open":
@@ -439,11 +441,13 @@ async function executeOwned(steps, ctx, signal, receipt) {
                 });
             }
             if (ctx.beforePointer?.(last)) await wait(35);
-            if ((await ctx.ensureFocus?.(signal)) === false)
+            const focused = await ctx.ensureFocus?.(signal);
+            if (focused === false)
               throw new Reobserve(
                 "Could not focus the target app. No scroll was sent.",
                 "focus-unavailable",
               );
+            if (focused === true) receipt.focusVerified = true;
             await check(true);
             if (ctx.beforeScroll) {
               await ctx.beforeScroll(s, signal);

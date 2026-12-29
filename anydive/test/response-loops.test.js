@@ -1,0 +1,403 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const {
+  ExecutionRecovery,
+  TaskSupervisor,
+  contractContext,
+} = require("../app/pilot/response-loops");
+const { HarnessBus } = require("../app/harness/bus");
+const { ScrollFeedback } = require("../app/pilot/scroll-feedback");
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+const token = { scope: "desktop", goalId: 1, revision: 1 };
+const assessment = {
+  outcome: "continue",
+  evidence: "Only the beginning of the requested range is visible.",
+  obligations: [
+    {
+      id: "range",
+      description: "Summarize the entire requested range",
+      state: "pending",
+      evidence: "The ending boundary has not been collected.",
+    },
+  ],
+  remaining: ["Collect the rest of the range before summarizing"],
+  proposalDecisions: [],
+};
+const sample = (progressVersion = 2, frame = 5) => ({
+  goal: { id: 1, scope: "desktop", revision: 1 },
+  taskContract: { ...token, version: 1, progressVersion, outputVersion: 0 },
+  frame,
+  image: "current-frame",
+  taskContext: {
+    executionCycle: { steps: [{ status: "verified" }, { status: "verified" }] },
+  },
+});
+
+test("recovery budgets belong to current progress, not screenshots or repeated guards", () => {
+  const memory = {};
+  const loop = new ExecutionRecovery(memory, token);
+  assert(loop.plan());
+  loop.enter("grounding-unverified", { frame: 1 });
+  assert(loop.plan());
+  loop.enter("scroll-unverified", { frame: 2 });
+  assert(loop.plan());
+  loop.enter("grounding-unverified", { frame: 3 });
+  assert.equal(loop.plan(), false);
+  assert.equal(loop.progress("dispatch:1", {}), false);
+  assert.equal(loop.plan(), false);
+  assert(
+    loop.progress("step:1", {
+      evidence: "Named chat title is visible",
+      frame: 4,
+    }),
+  );
+  assert.equal(loop.context().mode, "working");
+  loop.enter("step-not-achieved", { frame: 5 });
+  assert.equal(loop.progress("step:1", { evidence: "Old proof" }), false);
+  assert.equal(loop.context().mode, "recovery");
+  // Same scoped epoch preserves its recovery budget; an admitted new turn
+  // starts fresh, not a recaptured frame or an unrelated camera observer.
+  assert.equal(new ExecutionRecovery(memory, token).state, loop.state);
+  assert.equal(
+    new ExecutionRecovery(memory, { ...token, revision: 2 }).context().mode,
+    "working",
+  );
+});
+
+test("old pending review is historical after instruction/progress/output changes", () => {
+  const review = {
+    version: 2,
+    progressVersion: 3,
+    outputVersion: 0,
+    remaining: ["Send the old sticker"],
+  };
+  const contract = { version: 2, progressVersion: 3, outputVersion: 0, review };
+  assert.deepEqual(contractContext(contract).review, review);
+  for (const key of ["version", "progressVersion", "outputVersion"]) {
+    const projected = contractContext({
+      ...contract,
+      [key]: contract[key] + 1,
+    });
+    assert.equal(projected.review, undefined);
+    assert(projected.previousReview.referenceOnly);
+    assert.deepEqual(projected.previousReview.remaining, review.remaining);
+  }
+  assert.equal(
+    contract.review,
+    review,
+    "projection never mutates the authority ledger",
+  );
+});
+
+test("native focus feedback resolves only the focus fault, not another failed prerequisite", () => {
+  const loop = new ExecutionRecovery({}, token);
+  loop.enter("focus-unavailable", { frame: 1 });
+  loop.enter("grounding-unverified", { frame: 2 });
+  assert(loop.resolved("focus-unavailable", { frame: 3 }));
+  assert.equal(loop.context().mode, "recovery");
+  assert.equal(loop.context().incidents.length, 1);
+  assert.equal(loop.context().incidents[0].reason, "grounding-unverified");
+});
+
+test("normal progress triggers slow supervision concurrently and coalesces newer observations", async () => {
+  const first = Promise.withResolvers();
+  const calls = [],
+    publications = [];
+  const loop = new TaskSupervisor({
+    interval: 0,
+    assess: async (input) => {
+      calls.push(input);
+      return calls.length === 1 ? first.promise : assessment;
+    },
+    publish: (value, input) => {
+      publications.push(input.frame);
+      return value;
+    },
+  });
+  loop.observe(sample(0));
+  assert.equal(
+    calls.length,
+    0,
+    "no extra whole-task request for short hot-path work",
+  );
+  loop.observe(sample(2, 5));
+  await tick();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].purpose, "supervision");
+  // The execution loop keeps moving while the slow model is pending.
+  loop.observe(sample(4, 6));
+  loop.observe(sample(6, 7));
+  for (let frame = 8; frame < 30; frame++) loop.observe(sample(6, frame));
+  assert.equal(calls.length, 1, "single flight, not one POST per frame");
+  first.resolve(assessment);
+  await tick();
+  await tick();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].taskContract.progressVersion, 6);
+  assert.deepEqual(publications, [5, 29]);
+  loop.close();
+});
+
+test("the latest pending supervision wakes after cooldown without another frame or input", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+  const calls = [];
+  const loop = new TaskSupervisor({
+    clock: () => Date.now(),
+    assess: async (input) => {
+      calls.push(input);
+      return assessment;
+    },
+    publish: () => true,
+  });
+  t.after(() => loop.close());
+  loop.observe(sample(2, 5));
+  await tick();
+  loop.observe(sample(4, 6));
+  for (let frame = 7; frame <= 20; frame++) loop.observe(sample(4, frame));
+  assert.equal(calls.length, 1);
+  t.mock.timers.tick(3999);
+  await tick();
+  assert.equal(calls.length, 1);
+  t.mock.timers.tick(1);
+  await tick();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].frame, 20, "uses the newest coalesced evidence");
+  t.mock.timers.tick(20000);
+  await tick();
+  assert.equal(calls.length, 2, "no polling with an empty mailbox");
+});
+
+test("supervision cooldown is cancelled on source shutdown or close", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+  for (const stop of ["source", "close"]) {
+    const source = new AbortController();
+    let calls = 0;
+    const loop = new TaskSupervisor({
+      signal: source.signal,
+      clock: () => Date.now(),
+      assess: async () => {
+        calls++;
+        return assessment;
+      },
+      publish: () => true,
+    });
+    t.after(() => loop.close());
+    loop.observe(sample(2));
+    await tick();
+    loop.observe(sample(4));
+    assert(loop.pending);
+    if (stop === "source") source.abort();
+    else loop.close();
+    assert.equal(loop.pending, null);
+    assert.equal(loop.timer, null);
+    t.mock.timers.tick(20000);
+    await tick();
+    assert.equal(calls, 1);
+  }
+});
+
+test("delivered output alone drives supervision; queued or interrupted speech does not", async (t) => {
+  const calls = [];
+  const loop = new TaskSupervisor({
+    interval: 0,
+    assess: async (input) => {
+      calls.push(input);
+      return assessment;
+    },
+    publish: () => true,
+  });
+  t.after(() => loop.close());
+  const input = sample(0);
+  input.taskContext.executionCycle.steps = [];
+  input.taskContract.outputs = [
+    { id: 1, state: "queued" },
+    { id: 2, state: "interrupted" },
+  ];
+  input.taskContract.outputVersion = 3;
+  loop.observe(input);
+  await tick();
+  assert.equal(calls.length, 0);
+  input.taskContract.outputs = [
+    { id: 3, state: "delivered" },
+    { id: 4, state: "delivered" },
+  ];
+  input.taskContract.outputVersion = 7;
+  loop.observe(input);
+  await tick();
+  assert.equal(calls.length, 1);
+  input.taskContract.outputs.push({ id: 5, state: "queued" });
+  input.taskContract.outputVersion++;
+  loop.observe(input);
+  input.taskContract.outputs[2].state = "interrupted";
+  input.taskContract.outputVersion++;
+  loop.observe(input);
+  await tick();
+  assert.equal(calls.length, 1, "outputVersion is not proof of delivery");
+  input.taskContract.outputs.push(
+    { id: 6, state: "delivered" },
+    { id: 7, state: "delivered" },
+  );
+  input.taskContract.outputVersion += 2;
+  loop.observe(input);
+  await tick();
+  assert.equal(calls.length, 2);
+});
+
+test("new local feedback wakes supervision after normal progress without one request per error frame", async (t) => {
+  const calls = [];
+  const loop = new TaskSupervisor({
+    assess: async (input) => {
+      calls.push(input);
+      return assessment;
+    },
+    publish: () => true,
+  });
+  t.after(() => loop.close());
+  loop.observe(sample(2));
+  await tick();
+  const input = sample(2, 6);
+  input.urgent = true;
+  input.taskContext.executionLoop = {
+    mode: "recovery",
+    incidents: [{ reason: "step-not-achieved", frame: 6 }],
+  };
+  loop.observe(input);
+  await tick();
+  assert.equal(
+    calls.length,
+    2,
+    "normal supervision does not disable later recovery advice",
+  );
+  for (let frame = 7; frame < 20; frame++) {
+    input.frame = frame;
+    input.taskContext.executionLoop.incidents[0].frame = frame;
+    loop.observe(input);
+  }
+  await tick();
+  assert.equal(calls.length, 2, "recapture is not a new fault");
+});
+
+test("slow supervision cannot publish after stop even when the provider ignores cancellation", async () => {
+  const reply = Promise.withResolvers();
+  const loop = new TaskSupervisor({
+    assess: () => reply.promise,
+    publish: () => assert.fail("Late slow result must not reach the task"),
+  });
+  loop.observe(sample());
+  await tick();
+  loop.close();
+  reply.resolve(assessment);
+  await tick();
+  assert.equal(loop.pending, null);
+});
+
+test("supervision is advisory, revision-fenced, and does not require a blocking final review", () => {
+  const bus = new HarnessBus();
+  bus.beginGoal(
+    "Summarize the range from the identified image to the latest message",
+  );
+  const current = bus.goalToken();
+  bus.updateTaskContract({}, current);
+  const snapshot = { ...bus.goalCurrent().taskContract, frame: 5 };
+  assert.equal(
+    bus.recordTaskAssessment(
+      assessment,
+      { ...snapshot, scope: "camera" },
+      current,
+    ),
+    null,
+  );
+  const result = bus.recordTaskAssessment(assessment, snapshot, current);
+  assert(result.referenceOnly);
+  let goal = bus.goalCurrent();
+  assert.equal(goal.status, "active");
+  assert.equal(goal.taskContract.reviewRequired, undefined);
+  assert.equal(goal.taskContract.review, undefined);
+  assert.equal(goal.taskContract.version, snapshot.version);
+  bus.resumeGoal({
+    instruction: "Stop sending stickers; reply to the incoming message",
+  });
+  assert.equal(bus.recordTaskAssessment(assessment, snapshot, current), null);
+  goal = bus.goalCurrent();
+  assert.equal(goal.updates.at(-1).text, goal.latestInstruction);
+  assert.equal(goal.updates.at(-1).revision, goal.revision);
+});
+
+test("a clarification correction updates the same goal and invalidates older interpretation", () => {
+  const bus = new HarnessBus();
+  bus.beginGoal("Reply to the selected contact");
+  const current = bus.goalToken();
+  bus.updateTaskContract({}, current);
+  const snapshot = { ...bus.goalCurrent().taskContract, frame: 5 };
+  bus.recordGoalAnswer(
+    {
+      question: "Which reply?",
+      userAnswer: "First remove the leftover draft; do not send it",
+    },
+    current,
+  );
+  assert.match(
+    bus.goalCurrent().latestInstruction,
+    /remove the leftover draft/,
+  );
+  assert.equal(bus.goalCurrent().revision, current.revision);
+  assert.equal(bus.recordTaskAssessment(assessment, snapshot, current), null);
+  assert.equal(
+    bus.recordGoalAnswer(
+      { question: "Old question", userAnswer: "yes" },
+      { ...current, revision: 0 },
+    ),
+    null,
+  );
+});
+
+test("background advice keeps its evidence age and cannot replace a newer assessment", () => {
+  const bus = new HarnessBus();
+  bus.beginGoal("Read from this message to the latest reply");
+  const current = bus.goalToken();
+  bus.updateTaskContract({}, current);
+  const old = { ...bus.goalCurrent().taskContract, frame: 5 };
+  bus.setGoalPlan(
+    { steps: [{ text: "range start", status: "verified" }] },
+    current,
+  );
+  // Progress during inference is allowed: advice stays historical, not proof.
+  const accepted = bus.recordTaskAssessment(assessment, old, current);
+  assert.equal(accepted.progressVersion, 0);
+  assert.equal(bus.goalCurrent().taskContract.progressVersion, 1);
+  const fresh = { ...bus.goalCurrent().taskContract, frame: 7 };
+  assert(bus.recordTaskAssessment(assessment, fresh, current));
+  assert.equal(bus.recordTaskAssessment(assessment, old, current), null);
+  assert.equal(bus.goalCurrent().taskContract.assessment.frame, 7);
+});
+
+test("scroll recovery allows one different moderate probe without erasing uncertain evidence", () => {
+  const feedback = new ScrollFeedback();
+  feedback.result = "unknown";
+  feedback.uncertain = 1;
+  feedback.lastInput = "wheel";
+  feedback.lastAttempt = {
+    sentAt: 10,
+    input: "wheel",
+    x: 600,
+    y: 300,
+    dy: 420,
+  };
+  assert.equal(feedback.armRepair(9), false);
+  assert(feedback.armRepair(20));
+  assert(feedback.violation({ action: "scroll", x: 600, y: 300, dy: 400 }));
+  assert(feedback.violation({ action: "scroll", x: 800, y: 600, dy: -400 }));
+  assert(feedback.violation({ action: "scroll", x: 800, y: 600, dy: 900 }));
+  const changed = { action: "scroll", x: 800, y: 600, dy: 400 };
+  assert.equal(feedback.violation(changed), null);
+  feedback.sent(changed, { x: 800, y: 600 });
+  assert.equal(feedback.uncertain, 1);
+  assert(feedback.violation(changed), "pending dispatch cannot be overwritten");
+  feedback.pending = null;
+  feedback.result = "unknown";
+  assert.equal(
+    feedback.armRepair(30),
+    false,
+    "not an unlimited new coordinate allowance",
+  );
+});

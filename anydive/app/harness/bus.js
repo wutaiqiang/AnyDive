@@ -363,6 +363,67 @@ class HarnessBus {
     }).catch(() => {});
     return structuredClone(goal.taskContract);
   }
+  recordTaskAssessment(value, snapshot, token) {
+    const goal = this._guardedGoal(token || {});
+    const contract = goal?.taskContract;
+    if (
+      !token?.scope ||
+      !Number.isSafeInteger(token.goalId) ||
+      !Number.isSafeInteger(token.revision) ||
+      goal?.status !== "active" ||
+      contract?.revision !== token.revision ||
+      snapshot?.scope !== token.scope ||
+      snapshot?.goalId !== token.goalId ||
+      snapshot?.revision !== token.revision ||
+      snapshot?.version !== contract.version ||
+      !Number.isSafeInteger(snapshot.frame) ||
+      snapshot.frame < 1 ||
+      !Number.isSafeInteger(snapshot.progressVersion) ||
+      !Number.isSafeInteger(snapshot.outputVersion) ||
+      snapshot.progressVersion < 0 ||
+      snapshot.outputVersion < 0 ||
+      snapshot.progressVersion > contract.progressVersion ||
+      snapshot.outputVersion > contract.outputVersion
+    )
+      return null;
+    const previous = contract.assessment;
+    if (
+      previous?.version === snapshot.version &&
+      ["frame", "progressVersion", "outputVersion"].some(
+        (key) => snapshot[key] < previous[key],
+      )
+    )
+      return null;
+    const assessment = taskOutcome.validate(value);
+    if (
+      assessment.obligations.some(
+        (row) =>
+          row.state === "superseded" &&
+          !goal.updates.some((update) => update.revision === row.supersededBy),
+      )
+    )
+      return null;
+    // Advisory only: does not revise permissions, settle effects, mark the
+    // task complete, require a blocking review, or cancel a prepared action.
+    // Progress may have advanced while this slower reader was working. Keep
+    // its provenance instead of pretending it describes the latest frame.
+    contract.assessment = {
+      ...assessment,
+      frame: snapshot.frame,
+      version: snapshot.version,
+      progressVersion: snapshot.progressVersion,
+      outputVersion: snapshot.outputVersion,
+      referenceOnly: true,
+      policy:
+        "Background whole-task advice at the recorded frame, not present visual proof or new authority. Apply only where consistent with the latest admitted instruction and newer verified progress. Do not replay effects or announce completion from this assessment.",
+    };
+    void this.publish("task.assessment", structuredClone(contract.assessment), {
+      ...token,
+      lane: "P2",
+      source: "task-supervisor",
+    }).catch(() => {});
+    return structuredClone(contract.assessment);
+  }
   requireTaskReview(token) {
     const goal = this._guardedGoal(token || {});
     if (
@@ -1079,7 +1140,17 @@ class HarnessBus {
     goal.lastIntentId = intent?.id ?? this.current?.id ?? null;
     // A continuation keeps progress, not an obsolete instruction. This is
     // durable task state; transient ASR context may expire independently.
-    if (clean(instruction)) goal.latestInstruction = clean(instruction, 4000);
+    const update = clean(instruction, 4000);
+    if (update) {
+      // "Continue" can carry a new instruction, not just resume a clock.
+      // All admitted changes must be available to outcome reconciliation;
+      // otherwise it cannot retire an obsolete duty using a real revision.
+      if (goal.updates.at(-1)?.text !== update)
+        goal.updates.push({ revision: goal.revision, text: update });
+      if (goal.updates.length > 64)
+        goal.updates.splice(0, goal.updates.length - 64);
+      goal.latestInstruction = update;
+    }
     goal.controller.abort("resumed");
     goal.controller = new AbortController();
     if (intent?.scope === goal.scope) intent.goalId = goal.id;
@@ -1100,6 +1171,39 @@ class HarnessBus {
         scope: goal.scope,
       },
     )?.catch?.(() => {});
+    return goalSummary(goal);
+  }
+  recordGoalAnswer(answer, token) {
+    const goal = this._guardedGoal(token || {});
+    if (
+      !token?.scope ||
+      !Number.isSafeInteger(token.goalId) ||
+      !Number.isSafeInteger(token.revision) ||
+      goal?.status !== "active" ||
+      typeof answer?.question !== "string" ||
+      typeof answer?.userAnswer !== "string" ||
+      !answer.userAnswer.trim()
+    )
+      return null;
+    // The caller has already admitted this answer for its scoped question.
+    // Keep the question with short answers ("the former", "yes"). Answers
+    // can also correct the task; they are not necessarily one of the options.
+    const text = clean(
+      JSON.stringify({
+        question: answer.question.slice(0, 1200),
+        userAnswer: answer.userAnswer.slice(0, 2000),
+      }),
+      4000,
+    );
+    if (goal.updates.at(-1)?.text === text) return goalSummary(goal);
+    goal.updates.push({ revision: goal.revision, text, kind: "answer" });
+    if (goal.updates.length > 64)
+      goal.updates.splice(0, goal.updates.length - 64);
+    goal.latestInstruction = text;
+    goal.updatedAt = this.clock();
+    // Do not cancel the worker that is awaiting this answer. Invalidate its
+    // interpretation proof instead, before it prepares its next checkpoint.
+    if (goal.taskContract) goal.taskContract.version++;
     return goalSummary(goal);
   }
   completeGoal(

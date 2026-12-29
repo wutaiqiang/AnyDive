@@ -173,7 +173,9 @@ function taskContext(memory, log, latest) {
   );
   return {
     ...(memory.taskContract && {
-      taskContract: structuredClone(memory.taskContract),
+      taskContract: require("./response-loops").contractContext(
+        memory.taskContract,
+      ),
     }),
     ...(memory.outputJournal?.rows.length && {
       outputProgress: {

@@ -324,3 +324,38 @@ test("production reviewer receives requested outcomes and source receipts with n
   );
   assert.equal(value.outcome, "continue");
 });
+
+test("background review is ongoing advice and receives stale outcomes only as historical context", async () => {
+  const { bus, token, snapshot } = fixture();
+  bus.recordTaskReview(result("continue"), snapshot(), token);
+  bus.setGoalPlan(
+    { steps: [{ text: "new evidence", status: "verified" }] },
+    token,
+  );
+  const goal = bus.goalCurrent();
+  const value = await review(
+    { host: "ollama", base: "http://localhost:11434/v1", model: "fixture" },
+    {
+      goal,
+      taskContract: goal.taskContract,
+      purpose: "supervision",
+      image: "fresh-image",
+      transport: async (_, options) => {
+        const body = JSON.parse(options.body);
+        assert.equal(body.tools, undefined);
+        assert.match(body.messages[0].content, /ONGOING task/);
+        assert.doesNotMatch(body.messages[0].content, /at a proposed finish/);
+        const context = JSON.parse(body.messages[1].content[0].text);
+        assert.equal(context.purpose, "supervision");
+        assert.equal(context.taskContract.review, undefined);
+        assert(context.taskContract.previousReview.referenceOnly);
+        return Response.json({
+          choices: [
+            { message: { content: JSON.stringify(result("continue")) } },
+          ],
+        });
+      },
+    },
+  );
+  assert.equal(value.outcome, "continue");
+});

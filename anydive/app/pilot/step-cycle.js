@@ -251,6 +251,29 @@ class StepCycle {
     delete row.clarification;
     return { ...row };
   }
+  reconcileCurrent(displayRevision) {
+    const p = this.pending;
+    if (
+      !p ||
+      this.missingBoundary ||
+      p.displayRevision !== displayRevision ||
+      p.row.reconciliations ||
+      require("./review-budget").stepReviewBudget(p) <= 0
+    )
+      return false;
+    // One current-state inspection within the SAME total deadline. Preserve
+    // dispatch/effect receipts and source/display identity; do not replay any
+    // input or pretend a timed-out transport was a negative observation.
+    p.row.reconciliations = 1;
+    p.row.observations = 0;
+    p.row.reviewFailures = 0;
+    p.row.contextRefreshes = 0;
+    delete p.row.clarification;
+    p.reconciling = true;
+    p.resumedAt = performance.now();
+    p.image = undefined;
+    return true;
+  }
   replays(steps, expectation) {
     const last = this.memory.rows.at(-1);
     return !!(

@@ -33,6 +33,18 @@ const spawnCodes = [
 ];
 
 const enums = {
+  loopLane: ["execution", "supervision"],
+  loopState: [
+    "enter",
+    "planning",
+    "exhausted",
+    "recovered",
+    "started",
+    "completed",
+    "discarded",
+    "cancelled",
+    "unavailable",
+  ],
   sceneMode: ["scene", "rps"],
   audioFailure: [
     "end-sequence",
@@ -68,6 +80,7 @@ const enums = {
     "waiting",
   ],
   taskPhase: [
+    "loop",
     "intent",
     "evidence",
     "completed",

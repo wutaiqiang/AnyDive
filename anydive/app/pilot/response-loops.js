@@ -1,0 +1,272 @@
+// Scheduling state, NOT a second goal/permission ledger. The microcycle owns
+// dispatch receipts and fresh step evidence; Harness owns the admitted goal.
+// Recovery uses the next planner turn, never an extra always-on review model.
+class ExecutionRecovery {
+  constructor(memory, token, { report = () => {}, limit = 2 } = {}) {
+    this.token = token;
+    this.report = report;
+    this.limit = limit;
+    const prior = memory?.executionRecovery;
+    this.state =
+      prior &&
+      prior.scope === token?.scope &&
+      prior.goalId === token?.goalId &&
+      prior.revision === token?.revision
+        ? prior
+        : {
+            ...token,
+            mode: "working",
+            rounds: 0,
+            incidents: [],
+            progressKeys: [],
+          };
+    if (memory) memory.executionRecovery = this.state;
+  }
+  enter(reason, { frame, evidence = "", pendingEffect = false } = {}) {
+    const s = this.state;
+    s.mode = "recovery";
+    const row = {
+      reason,
+      frame,
+      evidence: String(evidence).slice(0, 400),
+      pendingEffect,
+    };
+    if (JSON.stringify(s.incidents.at(-1)) !== JSON.stringify(row))
+      s.incidents.push(row);
+    if (s.incidents.length > 4) s.incidents.shift();
+    this.report("enter", { reason, frame, pendingEffect });
+  }
+  plan() {
+    const s = this.state;
+    if (s.mode === "working") return true;
+    if (s.rounds >= this.limit) {
+      this.report("exhausted", { reason: s.incidents.at(-1)?.reason });
+      return false;
+    }
+    s.rounds++;
+    this.report("planning", { reason: s.incidents.at(-1)?.reason });
+    return true;
+  }
+  progress(key, { frame, evidence } = {}) {
+    const s = this.state;
+    // A recaptured frame, request completion or dispatched input is NOT
+    // progress. Call only at accepted microcycle/output evidence boundaries.
+    if (!key || !evidence || s.progressKeys.includes(key)) return false;
+    s.progressKeys.push(key);
+    if (s.progressKeys.length > 24) s.progressKeys.shift();
+    if (s.mode === "recovery") this.report("recovered", { frame });
+    s.mode = "working";
+    s.rounds = 0;
+    s.incidents = [];
+    return true;
+  }
+  admittedUpdate() {
+    // A real owner answer changes available information, not proof of success.
+    this.state.mode = "working";
+    this.state.rounds = 0;
+    this.state.incidents = [];
+  }
+  resolved(reason, { frame } = {}) {
+    const s = this.state;
+    const retained = s.incidents.filter((row) => row.reason !== reason);
+    if (retained.length === s.incidents.length) return false;
+    s.incidents = retained;
+    if (!retained.length) {
+      s.mode = "working";
+      s.rounds = 0;
+      this.report("recovered", { reason, frame });
+    }
+    return true;
+  }
+  formatRetry() {
+    if (this.state.mode === "recovery")
+      this.state.rounds = Math.max(0, this.state.rounds - 1);
+  }
+  context() {
+    const s = this.state;
+    return {
+      mode: s.mode,
+      recoveryRounds: s.rounds,
+      recoveryLimit: this.limit,
+      ...(s.incidents.length && { incidents: structuredClone(s.incidents) }),
+      policy:
+        s.mode === "working"
+          ? "Use the current admitted goal and verified progress. Execute one useful small step while fresh eyes check the preceding step. Do not redo completed effects."
+          : "Local recovery of the SAME admitted task, not a new goal. Use the latest instruction, fresh frame, retained progress and handbook to identify the failed prerequisite. Choose a materially different safe method (focus/switch/keyboard/inspect/correct target), not the same rejected coordinates or repeated waiting. Keep the requested range and accumulated evidence when reading across pages. A changed page or missing location invalidates an old action, not the task. Unknown is not failure or success: never replay a pending external effect. Ask only for genuinely missing user information. Give one concise next step, not an explanation of internal guards.",
+    };
+  }
+}
+
+// Old obligations remain available for reconciliation, but never masquerade
+// as fresh instructions next to a newer user update or newer step evidence.
+function contractContext(contract) {
+  if (!contract) return contract;
+  const result = structuredClone(contract);
+  const review = result.review;
+  if (
+    review &&
+    ["version", "outputVersion", "progressVersion"].some(
+      (key) => review[key] !== result[key],
+    )
+  ) {
+    delete result.review;
+    result.previousReview = {
+      ...review,
+      referenceOnly: true,
+      policy:
+        "Historical outcome checklist, NOT the current plan or permission to repeat it. Reconcile against latest admitted updates and fresh progress. Preserve unrelated unfinished work; never execute a superseded/completed obligation merely because it was pending here.",
+    };
+  }
+  return result;
+}
+// Slow closed loop: collect progress -> assess the whole goal asynchronously
+// -> publish advisory state -> consume subsequent progress. Single-flight,
+// latest-pending mailbox; neither frames nor timers create an unbounded queue.
+// Fast input cancellation and the medium execution loop never await this.
+class TaskSupervisor {
+  constructor({
+    assess,
+    publish,
+    signal,
+    report = () => {},
+    interval = 4000,
+    clock = () => performance.now(),
+  }) {
+    this.assess = assess;
+    this.publish = publish;
+    this.report = report;
+    this.interval = interval;
+    this.clock = clock;
+    this.controller = new AbortController();
+    this.signal = signal
+      ? AbortSignal.any([signal, this.controller.signal])
+      : this.controller.signal;
+    this.lastAt = -Infinity;
+    this.lastProgress = 0;
+    this.lastDelivered = new Set();
+    this.signal.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(this.timer);
+        this.timer = null;
+        this.pending = null;
+      },
+      { once: true },
+    );
+  }
+  observe(input) {
+    if (this.signal.aborted || !input?.goal || !input.taskContract) return;
+    const c = input.taskContract;
+    const recovery = input.taskContext?.executionLoop;
+    // A new local fault is feedback even without verified progress. Its
+    // semantic kind, not repeated frames/errors, can wake supervision once.
+    const fault =
+      recovery?.mode === "recovery"
+        ? [...new Set((recovery.incidents || []).map((row) => row.reason))]
+            .sort()
+            .join(",")
+        : "";
+    const key = [
+      input.goal.scope,
+      input.goal.id,
+      input.goal.revision,
+      c.version,
+      c.progressVersion,
+      c.outputVersion,
+      fault,
+    ].join(":");
+    if (key === this.lastKey) return;
+    const urgent =
+      input.urgent &&
+      (c.version !== this.lastVersion || (!!fault && fault !== this.lastFault));
+    if (key === this.pending?.key) {
+      // Progress may be unchanged while the freshest evidence advances. Keep
+      // the latest snapshot, and do not strand it behind the rate limit.
+      this.pending.input = {
+        ...structuredClone(input),
+        urgent: urgent || this.pending.input.urgent,
+      };
+      this.drain();
+      return;
+    }
+    // Ordinary successful long tasks get supervision too, not only failures.
+    // Short one-step tasks need no extra whole-goal request on their hot path.
+    const delivered = (c.outputs || []).filter(
+      (row) => row.state === "delivered",
+    );
+    const verified =
+      (input.taskContext?.executionCycle?.steps || []).filter(
+        (row) => row.status === "verified",
+      ).length + delivered.length;
+    // Spoken/text delivery is real progress even without mouse/keyboard work.
+    // Queued/interrupted output also increments outputVersion in the ledger,
+    // but must not count as a delivered milestone or start extra requests.
+    const advances =
+      Math.max(0, c.progressVersion - this.lastProgress) +
+      delivered.filter((row) => !this.lastDelivered.has(row.id)).length;
+    if (!urgent && (verified < 2 || advances < 2)) return;
+    this.pending = { key, fault, input: { ...structuredClone(input), urgent } };
+    this.drain();
+  }
+  drain() {
+    if (this.running || !this.pending || this.signal.aborted) return;
+    const remaining = this.interval - (this.clock() - this.lastAt);
+    if (!this.pending.input.urgent && remaining > 0) {
+      // One wake-up for the bounded mailbox, not a polling loop. Otherwise a
+      // final progress event during cooldown could wait forever for new input.
+      if (!this.timer) {
+        this.timer = setTimeout(() => {
+          this.timer = null;
+          this.drain();
+        }, remaining);
+        this.timer.unref?.();
+      }
+      return;
+    }
+    clearTimeout(this.timer);
+    this.timer = null;
+    const { key, fault, input } = this.pending;
+    this.pending = null;
+    this.lastKey = key;
+    this.lastFault = fault;
+    this.lastProgress = input.taskContract.progressVersion;
+    this.lastDelivered = new Set(
+      (input.taskContract.outputs || [])
+        .filter((row) => row.state === "delivered")
+        .map((row) => row.id),
+    );
+    this.lastVersion = input.taskContract.version;
+    this.lastAt = this.clock();
+    const signal = AbortSignal.any([this.signal, AbortSignal.timeout(6500)]);
+    this.report("started", { frame: input.frame });
+    this.running = require("../visual-lanes")
+      .abortable(
+        Promise.resolve().then(() => {
+          signal.throwIfAborted();
+          return this.assess({ ...input, purpose: "supervision", signal });
+        }),
+        signal,
+      )
+      .then((result) => {
+        signal.throwIfAborted();
+        const accepted = this.publish(result, input);
+        this.report(accepted ? "completed" : "discarded", {
+          frame: input.frame,
+        });
+      })
+      .catch(() => {
+        this.report(this.signal.aborted ? "cancelled" : "unavailable", {
+          frame: input.frame,
+        });
+      })
+      .finally(() => {
+        this.running = null;
+        this.drain();
+      });
+  }
+  close() {
+    this.pending = null;
+    this.controller.abort();
+  }
+}
+module.exports = { ExecutionRecovery, TaskSupervisor, contractContext };

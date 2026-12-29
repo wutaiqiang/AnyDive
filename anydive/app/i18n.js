@@ -460,6 +460,8 @@ const korean = {
 };
 
 const simplifiedChinese = {
+  "Paused · Local recovery could not establish a safe next step. Progress is preserved.":
+    "暂时无法确认下一步，已保留完成的进度。",
   "Could not focus the target app. No scroll was sent.":
     "未能聚焦目标应用，没有发送滚动。",
   "Scroll sent at the pointer · Turn on Live screen to verify the page.":
@@ -1671,6 +1673,8 @@ const simplifiedChinese = {
 };
 
 const traditionalChinese = {
+  "Paused · Local recovery could not establish a safe next step. Progress is preserved.":
+    "暫時無法確認下一步，已保留完成的進度。",
   "Paused · Could not verify the click target. Nothing was clicked.":
     "目標未能通過定位校驗，操作已暫停，未執行點擊。請重試或指明螢幕上的目標。",
   "Live screen": "即時看螢幕",

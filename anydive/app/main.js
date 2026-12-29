@@ -8283,6 +8283,8 @@ function pilotEnvironment(prepare) {
       require("./pilot/step-review").review(captionRoute(), context),
     verifyTask: (context) =>
       require("./pilot/task-review").review(captionRoute(), context),
+    superviseTask: (context) =>
+      require("./pilot/task-review").review(captionRoute(), context),
     async assistantControl(control, signal) {
       signal?.throwIfAborted();
       if (!ownerControls())
