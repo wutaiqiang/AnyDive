@@ -1562,6 +1562,9 @@ class Pilot {
                     1200,
                   ),
                   original: excerpt(harnessGoal.original, 400),
+                  ...(harnessGoal.taskContract && {
+                    taskContract: harnessGoal.taskContract,
+                  }),
                   ...(harnessGoal.updates?.length && {
                     updates: harnessGoal.updates.slice(-3),
                   }),
@@ -2691,7 +2694,12 @@ class Pilot {
                   speaker,
                 })
               : this.memory.context(),
-            memory: this.taskMemory,
+            memory: this.taskMemory && {
+              ...this.taskMemory,
+              taskContract:
+                this.harness.goalCurrent(this.activeScope)?.taskContract ||
+                this.taskMemory.taskContract,
+            },
             log: this.log,
             clarification: this.clarification,
             screenDigest: env.screenDigest?.(),
@@ -3142,6 +3150,7 @@ class Pilot {
         intentReview,
         planned.operation,
       );
+      this.harness.updateTaskContract(contract, goalToken);
       if (contract.replyMode || contract.completion)
         intentReview = { ...intentReview, mode: "action", ...contract };
     }
@@ -3204,23 +3213,31 @@ class Pilot {
     let timer = setTimeout(() => budget.abort(), remaining);
     const combined = AbortSignal.any([signal, deadline]);
     const base = this.baseFor(question, assisted, { task, visualHints });
+    let readingRequired = intentReview?.replyMode === "read-aloud";
+    // Output capability is independent of the router's interpretation. The
+    // full planner can recover a missing duty without inventing desktop input
+    // or changing settings. Availability is NOT an instruction to read.
+    if (
+      !question &&
+      !conversationOnly &&
+      typeof c.deliverPassage === "function"
+    ) {
+      base.allowReadPassage = true;
+      base.instructions += "\n" + require("../read-passage-tool").instructions;
+    }
     if (intentReview?.replyMode === "read-aloud") {
       base.max_output_tokens = 8192;
       // Source delivery belongs in the actual planner instructions too; a
       // short-answer preference must not silently turn verbatim reading into
-      // a summary. Only the semantic router enables intermediate passages.
+      // a summary. The router is not the sole owner of output capability.
       base.instructions += "\n" + require("../reply-delivery").readingPolicy;
-      if (!question && typeof c.deliverPassage === "function") {
-        base.allowReadPassage = true;
-        base.instructions +=
-          "\n" + require("../read-passage-tool").instructions;
-      }
     }
     const readingLane = base.allowReadPassage
       ? new (require("../read-passage-tool").ReadingLane)({
           memory: this.taskMemory,
           token: goalToken,
           deliver: (passage, token) => c.deliverPassage(passage, token),
+          report: (row) => this.harness.recordTaskOutput(row, goalToken),
           receipt: ((generation, objective) => (row) => {
             // The same dialogue store as ordinary answers: retain source-bound
             // output progress after taskMemory is retired. It remains a receipt,
@@ -3337,6 +3354,7 @@ class Pilot {
       completion: intentReview?.completion,
       compound: !!intentReview?.replyMode,
     });
+    if (readingRequired) taskState.requireOutput();
     const cycle =
       !question &&
       !conversationOnly &&
@@ -3399,7 +3417,7 @@ class Pilot {
         combined.aborted ||
         this.run !== run ||
         navigationEffect ||
-        readingLane ||
+        readingRequired ||
         cycle?.completionBlocked ||
         progressPending
       )
@@ -3473,6 +3491,40 @@ class Pilot {
       if (!speechStarted) return false;
       speechStarted = false;
       c.finishReply?.(answer, speechToken);
+      return true;
+    };
+    let missingOutputRepairs = 0;
+    const repairMissingOutput = () => {
+      if (
+        !readingRequired ||
+        !readingLane ||
+        readingLane.rows.some(
+          (row) =>
+            row.purpose === "reading" &&
+            ["queued", "delivered"].includes(row.state),
+        )
+      )
+        return false;
+      cancelSpeech();
+      if (++missingOutputRepairs > 1)
+        throw Error(
+          "Requested source reading has not been delivered. Task progress is retained.",
+        );
+      this.log.push({
+        error:
+          "Task output is still outstanding: no source passage was submitted. An empty playback queue or a completed scroll is not completion. Inspect the current source and use read_passage for the requested unread text. If it is inaccessible, explain that limitation without claiming completion.",
+      });
+      this.log = this.log.slice(-12);
+      this.wire.previous = null;
+      output = undefined;
+      cap.fence();
+      env.diagnose?.("task-reconciliation", {
+        stage: "model",
+        state: "replan",
+        reason: "missing-output",
+        goalId: goalToken?.goalId,
+        goalRevision: goalToken?.revision,
+      });
       return true;
     };
     let retryInkling = false,
@@ -3649,7 +3701,7 @@ class Pilot {
           currentGoal?.revision !== goalToken.revision)
       )
         return;
-      if (readingLane) await readingLane.drain();
+      if (readingRequired && readingLane) await readingLane.drain();
       if (
         !question &&
         ["seek", "unknown"].includes(progressKind) &&
@@ -4633,7 +4685,10 @@ class Pilot {
             keyboardNavigation: taskState.keyboardNavigation.context(),
             ...(verifiedNavigation && { verifiedNavigation }),
             ...(cycle && { executionCycle: cycle.context() }),
-            ...(readingLane && { readingProgress: readingLane.context() }),
+            ...(readingLane &&
+              (readingRequired || readingLane.rows.length) && {
+                readingProgress: readingLane.context(),
+              }),
             ...(navigationEffect && {
               navigationFeedback: {
                 ...navigationEffect,
@@ -4725,21 +4780,29 @@ class Pilot {
           combined,
           AbortSignal.timeout(reviewTimeoutMs + 250),
         ]);
+        const observedContract = this.harness.goalCurrent(
+          this.activeScope,
+        )?.taskContract;
         const viewportReview =
           !question &&
           !conversationOnly &&
+          // Arrival can close an atomic seek, not a task which also owes
+          // output. Compound tasks retain step/scroll verification below.
+          !readingRequired &&
           !navigationEffect &&
           !cycle?.pending &&
           !env.preview() &&
           work.authority === "control" &&
           env.verifyViewport &&
           progressKind !== "other" &&
-          ["general", "media"].includes(taskState.intent.kind)
+          (["general", "media"].includes(taskState.intent.kind) ||
+            (base.allowReadPassage && taskState.intent.kind === "scroll"))
             ? abortable(
                 Promise.resolve().then(() =>
                   env.verifyViewport({
                     request: currentRequest,
                     goal: this.goal,
+                    taskContract: observedContract,
                     ...(taskState.intent.kind === "media" && {
                       playback: taskState.intent.state,
                     }),
@@ -4845,8 +4908,9 @@ class Pilot {
             ? outcome?.outcome !== "verified"
             : navigationReview
               ? outcome === "opened" || navigationAttempts >= 2
-              : ["seek", "media"].includes(outcome?.kind) &&
-                outcome.outcome === "reached";
+              : (["seek", "media"].includes(outcome?.kind) &&
+                  outcome.outcome === "reached") ||
+                (!!outcome?.requiredOutput && !readingRequired);
         progressPending = !!(viewportReview || stepReview);
         if (outcomeReview || unverifiedTarget) stream.blocked = true;
         if (task) {
@@ -5316,6 +5380,30 @@ class Pilot {
               }
               continue;
             }
+            if (outcome.requiredOutput && !readingRequired) {
+              const proposal = this.harness.proposeTaskRepair(
+                {
+                  replyMode: outcome.requiredOutput,
+                  frame: description.frame,
+                  evidence: outcome.evidence,
+                  contractVersion: observedContract?.version,
+                },
+                goalToken,
+              );
+              if (proposal) {
+                // Retire only this stale interpretation/draft, not the task,
+                // its delivered effects, or the independent source workers.
+                await discardViewportDraft();
+                this.log.push({ observation: proposal });
+                this.log = this.log.slice(-12);
+                reportViewport("replan", "task-contract-mismatch");
+                progressPending = false;
+                this.wire.previous = null;
+                output = undefined;
+                cap.fence();
+                continue;
+              }
+            }
             if (taskState.intent.kind === "media") {
               // Playback verification overlaps planning, but owns the commit
               // and speech barrier. A changed video is never task completion.
@@ -5720,6 +5808,27 @@ class Pilot {
               throw new DesktopFormatError(
                 "Reading output requires the admitted compound reading task and fresh verified source context.",
               );
+            // A full planner can repair a router omission. This only adopts
+            // a read-only output duty; it cannot grant new computer authority.
+            if (!readingRequired) {
+              if (reading.frame !== description.frame)
+                throw new DesktopFormatError("Read only the current frame.");
+              readingRequired = true;
+              intentReview = { mode: "action", replyMode: "read-aloud" };
+              const contract = require("./task-contract").bindContract(
+                this.taskMemory,
+                goalToken,
+                intentReview,
+                "modify",
+              );
+              this.harness.updateTaskContract(contract, goalToken);
+              taskState.requireOutput();
+              achieved = null;
+              progressKind = "other";
+              base.max_output_tokens = 8192;
+              base.instructions +=
+                "\n" + require("../reply-delivery").readingPolicy;
+            }
             // Start the mouth, then let the next eye/brain/hand round run.
             // submit() applies backpressure only before another passage.
             await readingLane.submit(
@@ -6271,6 +6380,7 @@ class Pilot {
             if (!(await waitForAnswer(followup))) return;
             continue;
           }
+          if (repairMissingOutput()) continue;
           // An action request answered in prose was never executed, so the
           // user only hears the model describe the action it did not take.
           // Give the model one more chance to return the desktop call (or
@@ -6406,6 +6516,7 @@ class Pilot {
             if (!(await waitForAnswer(followup))) return;
             continue;
           }
+          if (repairMissingOutput()) continue;
           trace("answer");
           record();
           return await finish(last.text);

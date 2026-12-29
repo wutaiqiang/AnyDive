@@ -354,6 +354,7 @@ class TaskState {
   setGoal(goal, { app = this.app, completion, compound = false } = {}) {
     this.rawGoal = String(goal || "");
     this.goal = cleanGoal(goal);
+    this.outputRequired = compound;
     this.intent = compound
       ? { kind: "general", goal: this.goal }
       : validCompletion(completion)
@@ -392,6 +393,12 @@ class TaskState {
       replan: seen === 1 && !pause,
       pause: pause || seen >= 2,
     };
+  }
+  requireOutput() {
+    // A substep may still need foreground/scroll/focus verification, but may
+    // no longer terminate a task that also owes output. Keep safety ledgers.
+    this.outputRequired = true;
+    this.achieved = null;
   }
   observe({
     digest,
@@ -585,6 +592,7 @@ class TaskState {
     step = this.scrollProbe(step);
     if (!step) return null;
     if (
+      !this.outputRequired &&
       this.expectations.some(
         (e) => e.kind === "scroll" && e.amount === "one" && e.done,
       )
@@ -971,6 +979,7 @@ class TaskState {
     // Verification can revoke a dispatch-based completion (e.g. wrong app).
     // Never let the cached result survive a failed expectation on the next frame.
     if (
+      this.outputRequired ||
       !this.expectations.length ||
       this.repair ||
       !this.expectations.every((expectation) => expectation.done)

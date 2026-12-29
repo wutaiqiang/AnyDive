@@ -15,7 +15,7 @@ const tool = {
   },
 };
 const instructions =
-  "This task requires BOTH page acquisition and reading output. Use read_passage to deliver each fresh visible/DOM passage verbatim before obtaining the next. The mouth plays independently while you inspect/scroll ONE viewport ahead; a second passage waits for the prior delivery. readingProgress records output delivery, NOT article completeness or current visibility. Skip delivered text, retain paragraph order, and do not summarize or claim unread/offscreen text was read. Stop at the requested end or explain inaccessible remainder briefly. A scroll result alone never completes this task. Normal final replies are for finishing, not intermediate reading; do not toggle reply_voice.";
+  "If the latest admitted request requires BOTH page acquisition and reading output, use read_passage to deliver each fresh visible/DOM passage verbatim before obtaining the next. Router hints may omit output duties: resolve them from the latest request and scoped context, not an old subgoal. Availability of read_passage does not request reading for unrelated tasks. The mouth plays independently while you inspect/scroll ONE viewport ahead; a second passage waits for the prior delivery. readingProgress records output delivery, NOT article completeness or current visibility. Skip delivered text, retain paragraph order, and do not summarize or claim unread/offscreen text was read. Stop at the requested end or explain inaccessible remainder briefly. A scroll result alone never completes this task. Normal final replies are for finishing, not intermediate reading; do not toggle reply_voice.";
 function intent(value) {
   if (
     !value ||

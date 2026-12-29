@@ -9756,6 +9756,160 @@ test("new input during a reading passage retires the old mouth and cannot dispat
   assert.deepEqual(f.errors, []);
 });
 
+test("eye feedback repairs a missing router duty through the bus before stale hand input commits", async (t) => {
+  const passage = (frame, text) => {
+    const call = assistantCall({ frame, text }, "reading-" + frame);
+    call.output[0].name = "read_passage";
+    return call;
+  };
+  const f = setup([
+    batch(1, "scroll 500"), // discarded proposal for an obsolete subgoal
+    passage(2, "首段来源文字。"),
+    batch(3, "scroll 300"),
+    passage(4, "中段来源文字。"),
+    batch(5, "scroll 300"),
+    passage(6, "末段来源文字。"),
+    batch(7, 'done "可见正文已读完。"'),
+  ]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.reviewTurn = async () => ({
+    mode: "action",
+    operation: "continue",
+    completion: { kind: "scroll", direction: "down", amount: "one" },
+  });
+  let eyeCalls = 0;
+  f.pilot.env.verifyViewport = async () => {
+    eyeCalls++;
+    await new Promise(setImmediate);
+    return {
+      kind: "other",
+      outcome: "uncertain",
+      requiredOutput: "read-aloud",
+      evidence: "The latest request includes acquisition AND reading.",
+    };
+  };
+  f.pilot.env.sample = () =>
+    scrollSample(f.ctx.events.filter(([op]) => op === "scroll").length * 5);
+  const playback = Promise.withResolvers(),
+    moved = Promise.withResolvers();
+  const heard = [];
+  f.pilot.c.deliverPassage = async (text) => {
+    heard.push(text);
+    if (heard.length === 1) await playback.promise;
+    return { completed: true, spoken: true };
+  };
+  const scroll = f.ctx.driver.scroll;
+  f.ctx.driver.scroll = (...args) => {
+    scroll(...args);
+    moved.resolve();
+  };
+  const running = f.pilot.ask("逐段读这份文档，需要时翻页");
+  await moved.promise;
+  assert.deepEqual(heard, ["首段来源文字。"]);
+  assert.equal(f.pilot.harness.goalCurrent().status, "active");
+  playback.resolve();
+  await running;
+  assert.deepEqual(f.errors, []);
+  assert.equal(
+    eyeCalls,
+    1,
+    "stable interpretation does not cause repeated VLM reviews",
+  );
+  assert.deepEqual(
+    f.ctx.events.filter(([op]) => op === "scroll"),
+    [
+      ["scroll", 300, 0],
+      ["scroll", 300, 0],
+    ],
+  );
+  assert.deepEqual(heard, [
+    "首段来源文字。",
+    "中段来源文字。",
+    "末段来源文字。",
+  ]);
+  const corrected = checkpointContext(f.requests[1][1]).goal.taskContract;
+  assert.equal(corrected.proposals[0].state, "proposed");
+  const contract = f.pilot.harness.goalCurrent().taskContract;
+  assert.equal(contract.proposals[0].state, "adopted");
+  assert.equal(contract.completion, undefined);
+  assert(contract.outputs.every((row) => row.state === "delivered"));
+});
+
+test("offering an output tool neither creates a reading duty nor suppresses ordinary streamed replies", async (t) => {
+  const text = "已选中地址栏。";
+  const f = setup([
+    batch(1, "hotkey cmd+l"),
+    {
+      status: "completed",
+      output: [{ type: "message", content: [{ type: "output_text", text }] }],
+    },
+  ]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.app = () => "Safari";
+  f.pilot.env.reviewTurn = async () => ({ mode: "action", operation: "new" });
+  f.pilot.c.deliverPassage = async () => {
+    throw Error("Unrequested reading");
+  };
+  const spoken = [];
+  f.pilot.c.streamReply = (value) => {
+    spoken.push(value);
+    return true;
+  };
+  const send = f.pilot.wire.send;
+  f.pilot.wire.send = async (...args) => {
+    const value = await send(...args);
+    if (f.requests.length === 2) args.at(-1).text?.(text);
+    return value;
+  };
+  await f.pilot.ask("选中地址栏");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(spoken, [text]);
+  assert.equal(f.messages.at(-1), text);
+  assert.equal(f.bases[0].allowReadPassage, true);
+  assert.equal(f.pilot.harness.goalCurrent().taskContract.replyMode, undefined);
+  assert.deepEqual(f.pilot.harness.goalCurrent().taskContract.outputs, []);
+});
+
+test("empty output queue is not completion; replan once without narrating a false result", async (t) => {
+  const passage = assistantCall({ frame: 2, text: "来源正文。" }, "reading");
+  passage.output[0].name = "read_passage";
+  const f = setup([
+    batch(1, 'done "完成。"'),
+    passage,
+    batch(3, 'done "已读完当前可见部分。"'),
+  ]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.reviewTurn = async () => ({
+    mode: "action",
+    operation: "new",
+    replyMode: "read-aloud",
+  });
+  let arrivalChecks = 0;
+  f.pilot.env.verifyViewport = async () => {
+    arrivalChecks++;
+    return { kind: "seek", outcome: "reached", evidence: "Text is visible." };
+  };
+  const heard = [];
+  f.pilot.c.deliverPassage = async (text) => (
+    heard.push(text),
+    { completed: true, spoken: false }
+  );
+  await f.pilot.ask("翻页并读正文");
+  assert.deepEqual(f.errors, []);
+  assert.equal(arrivalChecks, 0, "atomic arrival cannot retire an output duty");
+  assert.deepEqual(heard, ["来源正文。"]);
+  assert.equal(f.messages.includes("完成。"), false);
+  assert.match(
+    JSON.stringify(f.requests[1]),
+    /no source passage was submitted/,
+  );
+  assert.equal(
+    f.pilot.harness.goalCurrent().taskContract.outputs[0].channel,
+    "text",
+  );
+});
+
 test("semantic completion contract connects a paraphrased directive to fresh eye evidence and retires extra input", async (t) => {
   for (const command of ["scroll 300", "press down"]) {
     const f = setup([batch(1, command), batch(2, command)]);

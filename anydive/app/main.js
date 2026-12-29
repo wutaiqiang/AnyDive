@@ -2057,6 +2057,9 @@ const harness = new HarnessBus();
 for (const [event, taskPhase] of [
   ["task.intent", "intent"],
   ["task.evidence", "evidence"],
+  ["task.contract", "contract"],
+  ["task.reconcile", "reconcile"],
+  ["task.output", "output"],
   ["goal.completed", "completed"],
   ["goal.completion-blocked", "blocked"],
 ])
@@ -2067,7 +2070,19 @@ for (const [event, taskPhase] of [
       goalId,
       goalRevision: payload.revision ?? revision,
       frame: payload.frame,
-      taskKind: payload.intent || payload.kind,
+      taskKind:
+        payload.intent ||
+        payload.kind ||
+        (payload.replyMode === "read-aloud" || payload.purpose === "reading"
+          ? "reading"
+          : payload.replyMode === "translation"
+            ? "translation"
+            : undefined),
+      contractVersion: payload.version,
+      outputVersion: payload.outputVersion,
+      outputId: taskPhase === "output" ? payload.id : undefined,
+      outputState: taskPhase === "output" ? payload.state : undefined,
+      outputChannel: payload.channel,
       scrollDirection: payload.completion?.direction,
       scrollAmount: payload.completion?.amount,
     });

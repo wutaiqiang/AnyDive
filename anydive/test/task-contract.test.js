@@ -65,3 +65,19 @@ test("a different terminal expectation is new work, not revival of old player/sc
     );
   }
 });
+
+test("steering preserves output but a replacement task may drop it without magic cancellation words", () => {
+  const memory = {};
+  bindContract(memory, token, { replyMode: "read-aloud" }, "new");
+  const review = reconcileTurn(
+    { mode: "action", operation: "modify" },
+    memory.taskContract,
+  );
+  assert.equal(review.replyMode, "read-aloud");
+  assert.equal(
+    bindContract(memory, { ...token, revision: 3 }, {}, "modify").replyMode,
+    "read-aloud",
+  );
+  const replacement = bindContract(memory, { ...token, goalId: 2 }, {}, "new");
+  assert.equal(replacement.replyMode, undefined);
+});

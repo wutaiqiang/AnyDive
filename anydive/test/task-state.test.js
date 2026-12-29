@@ -445,3 +445,29 @@ test("compound/history and target-seeking goals cannot be completed by mere disp
     "edge arrival is not proven by any movement",
   );
 });
+
+test("adopting an output duty retires atomic completion, not scroll evidence or safety", () => {
+  const completion = { kind: "scroll", direction: "down", amount: "one" };
+  const t = new TaskState("Acquire and read the document", { completion });
+  const feedback = t.scrollFeedback;
+  feedback.result = "moved";
+  assert.deepEqual(t.observe({}), { achieved: { kind: "scroll" } });
+  t.requireOutput();
+  assert.equal(t.scrollFeedback, feedback, "keep already measured movement");
+  assert.equal(t.completion(), null);
+  assert.equal(t.scrollViolation({ action: "scroll", dy: 300 }), null);
+  assert.equal(
+    t.scrollViolation({ action: "scroll", dy: 1200 }).code,
+    "scroll-size",
+    "output does not remove safe movement bounds",
+  );
+  t.setGoal("Move down once", { completion });
+  assert.equal(t.outputRequired, false);
+  t.scrollFeedback.result = "moved";
+  assert.deepEqual(t.observe({}), { achieved: { kind: "scroll" } });
+  assert.equal(
+    t.scrollViolation({ action: "scroll", dy: 300 }).code,
+    "scroll-complete",
+    "an unrelated atomic task retains its stopping boundary",
+  );
+});

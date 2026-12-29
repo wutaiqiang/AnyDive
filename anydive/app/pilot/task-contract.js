@@ -4,14 +4,15 @@
 function reconcileTurn(review, prior) {
   if (review?.mode !== "action") return review;
   const value = { ...review };
-  if (value.operation === "continue") {
+  if (["continue", "modify"].includes(value.operation)) {
     const differentOutput =
       value.replyMode && value.replyMode !== prior?.replyMode;
     const differentEnd =
       value.completion &&
       prior?.completion &&
       JSON.stringify(value.completion) !== JSON.stringify(prior.completion);
-    if (differentOutput || differentEnd) value.operation = "new";
+    if (value.operation === "continue" && (differentOutput || differentEnd))
+      value.operation = "new";
     else if (!value.replyMode && prior?.replyMode)
       value.replyMode = prior.replyMode;
   }
@@ -23,7 +24,8 @@ function reconcileTurn(review, prior) {
 function bindContract(memory, token, review = {}, operation) {
   const old = memory.taskContract;
   const same = old?.goalId === token?.goalId && old?.scope === token?.scope;
-  const inherited = same && operation === "continue" ? old : {};
+  const inherited =
+    same && ["continue", "modify"].includes(operation) ? old : {};
   const contract = {
     ...(token || {}),
     ...(inherited.replyMode && { replyMode: inherited.replyMode }),

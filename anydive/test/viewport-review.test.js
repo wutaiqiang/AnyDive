@@ -2,6 +2,26 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { review, parse } = require("../app/pilot/viewport-review");
 
+test("eye can flag a missing output duty but cannot declare it delivered or execute it", () => {
+  const value = {
+    kind: "other",
+    outcome: "uncertain",
+    evidence: "The admitted request includes source reading after navigation.",
+    requiredOutput: "read-aloud",
+  };
+  assert.deepEqual(parse({ content: JSON.stringify(value) }), value);
+  for (const extra of [
+    { requiredOutput: "click" },
+    { kind: "seek" },
+    { outcome: "reached" },
+    { evidence: "" },
+    { delivered: true },
+  ])
+    assert.throws(() =>
+      parse({ content: JSON.stringify({ ...value, ...extra }) }),
+    );
+});
+
 test("viewport eye sees the latest instruction, not an old goal, and has no tools", async () => {
   const result = await review(
     { host: "ollama", base: "http://localhost:11434/v1", model: "fixture" },

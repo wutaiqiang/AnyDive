@@ -25,6 +25,29 @@ function fixture(t, options = {}) {
   });
 }
 const unpack = (d) => JSON.parse(gunzipSync(d.bundle()).toString());
+test("task reconciliation and output receipts survive export without source text", (t) => {
+  const d = fixture(t);
+  d.record("task-feedback", {
+    taskPhase: "output",
+    taskKind: "reading",
+    contractVersion: 3,
+    outputVersion: 2,
+    outputId: 1,
+    outputState: "delivered",
+    outputChannel: "text",
+    evidence: "PRIVATE source content",
+    text: "PRIVATE spoken text",
+  });
+  const row = JSON.parse(gunzipSync(sanitizeBundle(d.bundle()))).records[0];
+  assert.equal(row.taskPhase, "output");
+  assert.equal(row.taskKind, "reading");
+  assert.equal(row.contractVersion, 3);
+  assert.equal(row.outputVersion, 2);
+  assert.equal(row.outputId, 1);
+  assert.equal(row.outputState, "delivered");
+  assert.equal(row.outputChannel, "text");
+  assert.doesNotMatch(JSON.stringify(row), /PRIVATE/);
+});
 test("step recovery, temporary participants and speech coverage survive sanitization without private content", (t) => {
   const d = fixture(t);
   d.record("step-feedback", {

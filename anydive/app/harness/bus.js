@@ -54,6 +54,9 @@ function goalSummary(goal) {
     constraints: goal.constraints.slice(-8),
     notes: goal.notes.slice(-8),
     plan: goal.plan ? structuredClone(goal.plan) : null,
+    ...(goal.taskContract && {
+      taskContract: structuredClone(goal.taskContract),
+    }),
     pendingQuestion: goal.pendingQuestion
       ? structuredClone(goal.pendingQuestion)
       : null,
@@ -88,6 +91,7 @@ class HarnessBus {
     this.questionSerial = 0;
     this.queueSerial = 0;
     this.sideCheckpoints = new WeakMap();
+    this.outputLifetimes = new WeakSet();
     this.current = null;
     this.sequence = 0;
     this.log = [];
@@ -293,6 +297,175 @@ class HarnessBus {
       ? goal
       : null;
   }
+  // Contract revision is separate from user/goal revision: correcting our
+  // interpretation must not cancel source observation or grant input authority.
+  // Only the current scoped producer can publish; late workers cannot repair
+  // a replacement task. The bus owns this state, taskMemory is a checkpoint.
+  updateTaskContract(value, token) {
+    if (
+      !token?.scope ||
+      !Number.isSafeInteger(token.goalId) ||
+      !Number.isSafeInteger(token.revision)
+    )
+      return null;
+    const goal = this._guardedGoal(token);
+    if (!goal) return null;
+    const old = goal.taskContract;
+    const replyMode = ["read-aloud", "translation"].includes(value?.replyMode)
+      ? value.replyMode
+      : undefined;
+    const completion =
+      !replyMode && value?.completion
+        ? structuredClone(value.completion)
+        : undefined;
+    const sameTurn = old?.revision === token.revision;
+    const proposals = (sameTurn ? old?.proposals || [] : []).map((row) => ({
+      ...row,
+      ...(row.replyMode === replyMode && { state: "adopted" }),
+    }));
+    goal.taskContract = {
+      ...token,
+      version: (old?.version || 0) + 1,
+      ...(replyMode && { replyMode }),
+      ...(completion && { completion }),
+      proposals,
+      outputVersion: old?.outputVersion || 0,
+      outputs: (old?.outputs || []).map((row) => ({
+        ...row,
+        ...(!sameTurn && row.state === "queued" && { state: "interrupted" }),
+      })),
+    };
+    if (!this.outputLifetimes.has(goal.controller)) {
+      this.outputLifetimes.add(goal.controller);
+      const revision = token.revision;
+      const retire = () => {
+        if (goal.taskContract?.revision === revision)
+          this._retireTaskOutputs(goal);
+      };
+      if (goal.controller.signal.aborted) retire();
+      else
+        goal.controller.signal.addEventListener("abort", retire, {
+          once: true,
+        });
+    }
+    void this.publish("task.contract", structuredClone(goal.taskContract), {
+      ...token,
+      lane: "P1",
+      source: "task-contract",
+    }).catch(() => {});
+    return structuredClone(goal.taskContract);
+  }
+  proposeTaskRepair(
+    { replyMode, frame, evidence, contractVersion } = {},
+    token,
+  ) {
+    if (
+      !token?.scope ||
+      !Number.isSafeInteger(token.goalId) ||
+      !Number.isSafeInteger(token.revision) ||
+      !["read-aloud", "translation"].includes(replyMode) ||
+      !Number.isSafeInteger(frame) ||
+      frame < 1 ||
+      typeof evidence !== "string" ||
+      !evidence.trim()
+    )
+      return null;
+    const goal = this._guardedGoal(token);
+    if (!goal) return null;
+    const contract = goal.taskContract;
+    if (
+      !contract ||
+      contract.revision !== token.revision ||
+      contract.version !== contractVersion ||
+      contract.replyMode === replyMode ||
+      contract.proposals.some((row) => row.replyMode === replyMode)
+    )
+      return null;
+    const proposal = {
+      replyMode,
+      frame,
+      evidence: clean(evidence, 240),
+      state: "proposed",
+      policy:
+        "Read-only interpretation proposal, not a new user instruction or proof of delivery. Reconcile with the latest admitted request; do not execute or speak solely because the observer suggested it.",
+    };
+    contract.proposals.push(proposal);
+    contract.proposals = contract.proposals.slice(-4);
+    contract.version++;
+    void this.publish(
+      "task.reconcile",
+      { ...proposal, version: contract.version },
+      {
+        ...token,
+        lane: "P1",
+        source: "task-evidence",
+      },
+    ).catch(() => {});
+    return structuredClone(proposal);
+  }
+  recordTaskOutput(row, token) {
+    if (
+      !token?.scope ||
+      !Number.isSafeInteger(token.goalId) ||
+      !Number.isSafeInteger(token.revision)
+    )
+      return false;
+    const goal = this._guardedGoal(token);
+    if (
+      !goal?.taskContract ||
+      goal.status !== "active" ||
+      goal.taskContract.revision !== token.revision ||
+      !Number.isSafeInteger(row?.id) ||
+      !["queued", "delivered", "interrupted"].includes(row.state)
+    )
+      return false;
+    const receipt = {
+      id: row.id,
+      purpose: clean(row.purpose, 40),
+      state: row.state,
+      source: structuredClone(row.source),
+      channel: row.channel,
+    };
+    const rows = goal.taskContract.outputs;
+    const index = rows.findIndex((value) => value.id === row.id);
+    // Delivery is monotonic within this producer; duplicate/late queued events
+    // cannot undo a completed receipt. Never turn an output into goal success.
+    if (index >= 0 && rows[index].state !== "queued") return false;
+    if (index >= 0) rows[index] = receipt;
+    else rows.push(receipt);
+    goal.taskContract.outputs = rows.slice(-8);
+    goal.taskContract.outputVersion++;
+    this._publishTaskOutput(goal, receipt);
+    return true;
+  }
+  _retireTaskOutputs(goal) {
+    // Lifecycle retirement belongs to the bus, not a late playback worker.
+    // Keep delivered history; queued text may only have been partially heard.
+    for (const row of goal.taskContract?.outputs || []) {
+      if (row.state !== "queued") continue;
+      row.state = "interrupted";
+      goal.taskContract.outputVersion++;
+      this._publishTaskOutput(goal, row);
+    }
+  }
+  _publishTaskOutput(goal, receipt) {
+    const { scope, goalId, revision } = goal.taskContract;
+    void this.publish(
+      "task.output",
+      structuredClone({
+        ...receipt,
+        version: goal.taskContract.version,
+        outputVersion: goal.taskContract.outputVersion,
+      }),
+      {
+        scope,
+        goalId,
+        revision,
+        lane: "P1",
+        source: "output-lane",
+      },
+    ).catch(() => {});
+  }
   // Opaque, process-local bookmark for recognizing an assistant-settings
   // side operation *after* the model selects its tool. No model/summary can
   // construct it, and it never restores screenshots or executable queues.
@@ -400,6 +573,7 @@ class HarnessBus {
       controller: new AbortController(),
     });
     // Resuming requires a new explicit instruction and a fresh visual plan.
+    this._retireTaskOutputs(parent);
     parent.controller.abort("paused");
     this._setCurrent(saved.scope, parent);
     if (intent) intent.goalId = parent.id;
