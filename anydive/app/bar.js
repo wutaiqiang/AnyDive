@@ -1,5 +1,6 @@
 const $ = (id) => document.getElementById(id);
 const input = $("prompt");
+const inputHistory = new InputHistory.History();
 const defaultPrompt = input.placeholder;
 let commandDone;
 function applyLanguage(settings) {
@@ -35,6 +36,9 @@ function applyLanguage(settings) {
   const entry = settings.languages.find((l) => l.id === settings.language);
   commandDone = entry?.status?.done;
   input.lang = $("orbPrompt").lang = $("answer").lang = entry?.id || "";
+  input.title = $("orbPrompt").title = tr(
+    "↑ Previous input · ↓ Next input (text and voice)",
+  );
   $("orbPrompt").placeholder = tr(defaultPrompt);
   input.placeholder =
     entry?.examples && entry.id !== "en"
@@ -1384,6 +1388,7 @@ function release() {
   opening = null;
 }
 function caption(data) {
+  inputHistory.caption(data);
   const history = $("spoken"),
     draft = $("draft"),
     panel = $("captions");
@@ -1513,6 +1518,8 @@ async function captureVoice(automatic) {
 function submitText(value) {
   if (!$("settings").hidden || !value.trim()) return false;
   anydive.send("command", value, activeQuestion);
+  inputHistory.record(value);
+  inputHistory.reset();
   input.value = "";
   $("orbPrompt").value = "";
   refreshEntry();
@@ -1528,6 +1535,12 @@ OrbComposer.bind({
 for (const [key, value] of Object.entries(OrbComposer.geometry))
   document.documentElement.style.setProperty(`--orb-${key}`, `${value}px`);
 const composingText = OrbComposer.compositionGuard(input);
+InputHistory.bind({
+  fields: [input, $("orbPrompt")],
+  history: inputHistory,
+  refresh: refreshEntry,
+  enabled: () => $("settings").hidden,
+});
 $("command").onsubmit = async (e) => {
   e.preventDefault();
   if (composingText() || !$("settings").hidden) return;

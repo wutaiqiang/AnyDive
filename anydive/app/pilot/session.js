@@ -3097,6 +3097,12 @@ class Pilot {
           this.seen = new Set();
         }
       }
+      // The bus can retain a paused goal across settings, checkpoint or call
+      // restoration even when its local receipt cache was retired. All task
+      // consumers (contract, eye/hand progress and output lane) must share one
+      // initialized memory object. Do not create a private fallback journal in
+      // the mouth, nor reset surviving progress/receipts on a normal resume.
+      this.taskMemory ??= newTaskMemory();
       if (windows && redirected)
         this.goal = recordUpdate(
           (this.taskMemory ??= newTaskMemory()),

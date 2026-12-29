@@ -10459,7 +10459,7 @@ async function startVoiceSession(_, automatic = false) {
             text: redact(text, speechKey),
             media: mediaSnapshot(),
           });
-          ui("caption", { text, final: true });
+          ui("caption", { text, final: true, source: "microphone" });
           return interruptCurrentTurn();
         }
         // A filler word ("嗯", "OK", "然后", "而且") is not a new goal and
@@ -10560,7 +10560,7 @@ async function startVoiceSession(_, automatic = false) {
               }
             : undefined,
         });
-        ui("caption", { text, final: true });
+        ui("caption", { text, final: true, source: "microphone" });
         if (callMode)
           ui("callSpeakers", {
             active: speaker.id,

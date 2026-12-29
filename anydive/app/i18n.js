@@ -1,4 +1,6 @@
 const korean = {
+  "↑ Previous input · ↓ Next input (text and voice)":
+    "↑ 이전 입력 · ↓ 다음 입력 (텍스트와 음성)",
   "Desktop permissions\u2026": "데스크톱 권한…",
   "Desktop permissions": "데스크톱 권한",
   "Request desktop permissions": "데스크톱 권한 요청",
@@ -460,6 +462,8 @@ const korean = {
 };
 
 const simplifiedChinese = {
+  "↑ Previous input · ↓ Next input (text and voice)":
+    "↑ 上一条输入 · ↓ 下一条输入（含文字和语音）",
   "Paused · A choice is still needed; completed progress is preserved.":
     "还需要你的选择；已完成的进度已保留。",
   "Paused · Local recovery could not establish a safe next step. Progress is preserved.":
@@ -1683,6 +1687,8 @@ const simplifiedChinese = {
 };
 
 const traditionalChinese = {
+  "↑ Previous input · ↓ Next input (text and voice)":
+    "↑ 上一則輸入 · ↓ 下一則輸入（含文字和語音）",
   "Paused · A choice is still needed; completed progress is preserved.":
     "還需要你的選擇；已完成的進度已保留。",
   "Paused · Local recovery could not establish a safe next step. Progress is preserved.":

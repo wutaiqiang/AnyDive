@@ -1067,6 +1067,14 @@ test("partial app instructions never launch outside the final commit path, even 
   assert.deepEqual(f.calls.filter(Array.isArray), [
     ["ask", "打开微信然后找张三"],
   ]);
+  const history = new (require("../app/input-history").History)();
+  for (const [, name, data] of f.ui)
+    if (name === "caption") history.caption(data);
+  assert.deepEqual(history.rows, ["打开微信然后找张三"]);
+  cb.recovered({ segments: 1 });
+  for (const [, name, data] of f.ui)
+    if (name === "caption") history.caption(data);
+  assert.deepEqual(history.rows, ["打开微信然后找张三"]);
 });
 
 test("an unclear transcript during a task does not end the task", async (t) => {
@@ -1645,6 +1653,15 @@ for (const assist of [null, false, true])
     f.harness.setBusy(true);
     cb.caption("别说了");
     await cb.final("别说了", {});
+    assert(
+      f.ui.some(
+        ([, name, data]) =>
+          name === "caption" &&
+          data?.text === "别说了" &&
+          data.final === true &&
+          data.source === "microphone",
+      ),
+    );
     assert.equal(f.harness.state().voice, true);
     assert.equal(f.harness.state().speakReplies, true);
     assert.equal(f.harness.state().busy, false);

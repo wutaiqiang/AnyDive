@@ -9746,6 +9746,103 @@ test("page reading and Chinese-to-English translation deliver plain replies with
     }
 });
 
+for (const recovery of ["bus", "settings", "checkpoint", "call"])
+  test(`resumed ${recovery} task initializes shared memory before the output lane`, async (t) => {
+    const passage = assistantCall(
+      { frame: 1, text: "当前页面的正文。" },
+      "read",
+    );
+    passage.output[0].name = "read_passage";
+    const f = setup([passage, batch(2, 'done "已读完当前正文。"')]);
+    t.after(() => f.pilot.close());
+    f.pilot.env.platform = "darwin";
+    f.pilot.env.visualSession = true;
+    const heard = [];
+    f.pilot.c.deliverPassage = async (text) => {
+      heard.push(text);
+      return { spoken: true };
+    };
+    const bus = f.pilot.harness;
+    if (recovery === "checkpoint") {
+      const { VisualSession } = require("../app/pilot/visual-session");
+      assert(f.pilot.restore(new VisualSession("念当前新闻").snapshot()));
+    } else {
+      bus.beginGoal("念当前新闻");
+      bus.pauseGoal("settings");
+      if (recovery === "settings") {
+        // A resumed authoritative goal may have no matching local snapshot.
+        assert.equal(
+          f.pilot.restoreTask({ goal: "念当前新闻", pending: true }),
+          false,
+        );
+      } else if (recovery === "call") {
+        f.pilot.beginConversationScope(f.pilot.callSpeaker());
+        f.pilot.endConversationScope();
+      }
+    }
+    assert.equal(f.pilot.taskMemory, undefined);
+    await f.pilot.ask("继续");
+    assert.deepEqual(f.errors, []);
+    assert.deepEqual(heard, ["当前页面的正文。"]);
+    assert.equal(f.requests.length, 2);
+    const state = checkpointContext(f.requests[1][1]);
+    assert.equal(state.outputProgress.outputs[0].text, heard[0]);
+    assert.equal(state.outputProgress.outputs[0].state, "delivered");
+    assert.equal(bus.goalCurrent().status, "completed");
+    assert.equal(bus.work.active.size, 0);
+    assert.equal(f.pilot.run, null);
+  });
+
+test("resume retains shared output receipts and progress instead of creating an isolated journal", async (t) => {
+  const passage = assistantCall({ frame: 1, text: "下一段正文。" }, "read");
+  passage.output[0].name = "read_passage";
+  const f = setup([passage, batch(2, 'done "已读完。"')]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.platform = "darwin";
+  const bus = f.pilot.harness;
+  bus.beginGoal("念当前新闻");
+  bus.pauseGoal("settings");
+  f.pilot.goal = "念当前新闻";
+  f.pilot.pending = true;
+  f.pilot.evidenceToken = bus.goalToken();
+  f.pilot.progress = 3;
+  const memory = (f.pilot.taskMemory = {
+    ...require("../app/pilot/task-memory").newTaskMemory(),
+    outputJournal: {
+      owner: bus.goalToken(),
+      serial: 1,
+      rows: [
+        {
+          id: 1,
+          purpose: "reading",
+          text: "已读过的正文。",
+          source: { kind: "screen", frame: 1 },
+          state: "delivered",
+          channel: "speech",
+        },
+      ],
+    },
+  });
+  const heard = [];
+  f.pilot.c.deliverPassage = async (text) => {
+    assert.equal(f.pilot.taskMemory, memory);
+    heard.push(text);
+    return { spoken: true };
+  };
+  await f.pilot.ask("继续");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(heard, ["下一段正文。"]);
+  assert.equal(f.pilot.progress, 3);
+  assert.deepEqual(
+    memory.outputJournal.rows.map((row) => [row.id, row.text, row.state]),
+    [
+      [1, "已读过的正文。", "delivered"],
+      [2, "下一段正文。", "delivered"],
+    ],
+  );
+  assert.equal(bus.goalCurrent().status, "completed");
+});
+
 test("compound reading overlaps speech with one page acquisition and does not finish at a scroll subgoal", async (t) => {
   const passage = (frame, text) => {
     const call = assistantCall({ frame, text }, "read-" + frame);
