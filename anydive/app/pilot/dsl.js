@@ -140,6 +140,12 @@ function normalizeCommands(input) {
   for (let i = 0; i < input.length; i++) {
     const ch = input[i];
     if (quoted) {
+      // A provider may put literal line breaks inside an otherwise complete
+      // JSON string. Preserve them as TEXT; never turn text into commands.
+      if (!escaped && (ch === "\n" || ch === "\r")) {
+        out += ch === "\n" ? "\\n" : "\\r";
+        continue;
+      }
       out += ch;
       if (escaped) escaped = false;
       else if (ch === "\\") escaped = true;
@@ -155,7 +161,32 @@ function normalizeCommands(input) {
         i += 2;
       i++;
     } else if (ch === ";") out += "\n";
-    else if (ch === ",") {
+    else if (
+      ch === "/" &&
+      /\s/u.test(input[i - 1] || "") &&
+      /^\s+[a-z]+(?:\s|$)/u.test(input.slice(i + 1)) &&
+      verbSet.has(
+        input
+          .slice(i + 1)
+          .trimStart()
+          .match(/^[a-z]+/u)?.[0],
+      )
+    )
+      out += "\n";
+    else if (ch === " " && /^[a-z]+(?:\s|$)/u.test(input.slice(i + 1))) {
+      const word = input.slice(i + 1).match(/^[a-z]+/u)?.[0];
+      const prefix = out.slice(out.lastIndexOf("\n") + 1).trim();
+      // Infer a missing separator only AFTER an unambiguously closed quoted
+      // argument or numeric command. Bare app names/URLs remain untouched.
+      const complete =
+        /^(?:expect|target|type|paste|delete|open|switch|focus|open_url|done)\s+"(?:\\.|[^"\\])*"$/u.test(
+          prefix,
+        ) ||
+        /^(?:click|double|right|move|scroll|drag|inspect|sleep|wait|observe)\s+[+\-\d, ]+(?:\s+(?:fast|slow))?$/u.test(
+          prefix,
+        );
+      out += complete && verbSet.has(word) ? "\n" : ch;
+    } else if (ch === ",") {
       let j = i + 1;
       while (input[j] === " ") j++;
       const word = /^[a-z]+/.exec(input.slice(j))?.[0];
