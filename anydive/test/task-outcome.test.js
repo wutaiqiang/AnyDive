@@ -52,6 +52,30 @@ test("task review validates bounded outcomes, not arbitrary prose/tool calls", (
   );
 });
 
+test("slow next-step advice is tied to a pending obligation, not executable commands or new permission", () => {
+  const nextStep = {
+    obligationId: "send",
+    purpose: "Prepare the remaining link",
+    target: "Named conversation composer",
+    expectedResult: "The correct link is visible as an unsent draft",
+  };
+  assert.deepEqual(
+    validate({ ...result("continue"), nextStep }).nextStep,
+    nextStep,
+  );
+  for (const change of [
+    { obligationId: "unrequested" },
+    { purpose: "" },
+    { target: null },
+    { expectedResult: "" },
+    { commands: "press enter" },
+  ])
+    assert.throws(() =>
+      validate({ ...result("continue"), nextStep: { ...nextStep, ...change } }),
+    );
+  assert.throws(() => validate({ ...result(), nextStep }));
+});
+
 test("bus refuses whole-task completion without source output or a terminal review", () => {
   const { bus, token, snapshot } = fixture({ replyMode: "read-aloud" });
   assert.equal(bus.completeGoal("Read", token), null);

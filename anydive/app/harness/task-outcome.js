@@ -19,6 +19,7 @@ function validate(value) {
       "remaining",
       "proposalDecisions",
       "readingCoverage",
+      "nextStep",
     ]) ||
     !["complete", "continue", "blocked", "partial"].includes(value.outcome) ||
     !text(value.evidence, 600) ||
@@ -60,6 +61,21 @@ function validate(value) {
   )
     throw Error("Task outcome contradicts its obligations.");
   const proposals = new Set();
+  if (value.nextStep != null) {
+    const next = value.nextStep;
+    if (
+      value.outcome !== "continue" ||
+      !keys(next, ["obligationId", "purpose", "target", "expectedResult"]) ||
+      !value.obligations.some(
+        (row) => row.id === next.obligationId && row.state === "pending",
+      ) ||
+      !text(next.purpose, 240) ||
+      typeof next.target !== "string" ||
+      next.target.length > 240 ||
+      !text(next.expectedResult, 320)
+    )
+      throw Error("Invalid advisory next step.");
+  }
   for (const row of value.proposalDecisions) {
     if (
       !keys(row, ["replyMode", "decision", "reason"]) ||

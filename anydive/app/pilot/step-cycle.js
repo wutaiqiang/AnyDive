@@ -70,13 +70,17 @@ class StepCycle {
     }
     this.pending = null;
   }
-  begin({ expectation, steps, frame, image, displayRevision, source }) {
+  begin({ expectation, target, steps, frame, image, displayRevision, source }) {
     if (!effectful(steps) || copyOnly(steps)) return null;
     if (this.pending) throw Error("Prior step still needs fresh evidence.");
     const row = {
       id: ++this.memory.serial,
       revision: this.token.revision,
       expectation: trim(expectation),
+      // A proposed semantic target, NOT proof of the current result. Retain
+      // it across the independent review instead of inferring article detail
+      // for every navigation label or reusing the entire goal as this step.
+      ...(trim(target, 240) && { target: trim(target, 240) }),
       actions: steps.map(describeStep).slice(0, 16),
       signature: signature(steps),
       frame: frame.frame,
@@ -201,6 +205,7 @@ class StepCycle {
       fresh,
       before: p.image,
       expectation: p.row.expectation,
+      target: p.row.target,
       // Clipboard mutation has no visual postcondition. In a compound
       // focus/copy/switch batch the eye checks only the visible preparation
       // and app transition. Paste content is checked later before sending.

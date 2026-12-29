@@ -1598,7 +1598,18 @@ class Pilot {
                   ),
                   original: excerpt(harnessGoal.original, 400),
                   ...(harnessGoal.taskContract && {
-                    taskContract: contractContext(harnessGoal.taskContract),
+                    // Identity only here; taskContext carries the full
+                    // contract once, instead of twice in every request.
+                    taskContract: Object.fromEntries(
+                      [
+                        "scope",
+                        "goalId",
+                        "revision",
+                        "version",
+                        "progressVersion",
+                        "outputVersion",
+                      ].map((key) => [key, harnessGoal.taskContract[key]]),
+                    ),
                   }),
                   ...(harnessGoal.updates?.length && {
                     updates: harnessGoal.updates.slice(-3),
@@ -1698,6 +1709,13 @@ class Pilot {
               ? excerpt(text, 4000)
               : goal),
         }),
+        ...(!question &&
+          !conversationOnly && {
+            decisionState: require("./decision-state").decisionState(
+              harnessGoal,
+              extra.executionCycle,
+            ),
+          }),
         ...(require("../system-clock").startupSystemTime() && {
           startupSystemTime: require("../system-clock").startupSystemTime(),
         }),
@@ -5271,6 +5289,10 @@ class Pilot {
               env.platform ?? process.platform,
             ),
             readingProgress: readingLane?.context(),
+            taskSchedule: {
+              suspended: this.harness.goalStack(goalToken.scope),
+              queued: this.harness.queuedGoals(goalToken.scope),
+            },
           });
           if (snapshot) supervisor.observe(snapshot);
         };
@@ -5308,6 +5330,7 @@ class Pilot {
                 env.verifyNavigation({
                   text: currentRequest,
                   label: navigationEffect.label,
+                  expectation: navigationEffect.expectation,
                   image: frame.images[0],
                   signal: combined,
                 }),
@@ -5447,8 +5470,8 @@ class Pilot {
           });
         // FlashCUA's transferable contract: action completion precedes this
         // frame. Review and next-step planning start together; only dependent
-        // input / speech wait. Existing specialized eyes keep ownership of
-        // navigation, scrolling and media instead of adding a duplicate call.
+        // input / speech wait. Navigation shares this semantic step contract;
+        // specialized scroll/media evidence still uses its own signals.
         const stepReview = stepTicket
           ? (nativeStep
               ? Promise.resolve(nativeStep)
@@ -5472,6 +5495,7 @@ class Pilot {
                           },
                         },
                         expectation: stepTicket.expectation,
+                        target: stepTicket.target,
                         actions: stepTicket.actions,
                         receiptOnlyActions: stepTicket.receiptOnlyActions,
                         partial: stepTicket.partial,
@@ -7521,6 +7545,24 @@ class Pilot {
             passiveFrameTime = undefined;
           }
         }
+        if (cycle?.replays(steps, steps.expectation)) {
+          await stream.cancel();
+          const reason =
+            "The preceding step is independently verified. Keep its result and plan ONLY remaining work, not this batch again. Use current progress and applicable background advice to choose the next prerequisite.";
+          trace("replan", Error(reason));
+          record();
+          rejectMethod(reason, "verified-step-replay", description.frame);
+          this.log.push({
+            frame: description.frame,
+            completed: 0,
+            error: reason,
+          });
+          this.log = this.log.slice(-12);
+          this.wire.previous = null;
+          output = undefined;
+          cap.fence();
+          continue;
+        }
         if (stream.started) checkClicks = env.clickLoop?.();
         const loop =
           !stream.started && checkClicks?.(steps, frame.images[0], correction);
@@ -7594,25 +7636,6 @@ class Pilot {
           cap.fence();
           continue;
         }
-        if (cycle?.replays(steps, steps.expectation)) {
-          await stream.cancel();
-          cancelSpeech();
-          this.log.push({
-            error:
-              "The preceding step is independently verified. Plan ONLY its remaining work, not the same batch again.",
-          });
-          this.log = this.log.slice(-12);
-          this.wire.previous = null;
-          output = undefined;
-          cap.fence();
-          if (++corrections > correctionLimit) {
-            this.pause();
-            return paused(
-              tr("Paused · Repeated actions without visible progress"),
-            );
-          }
-          continue;
-        }
         const cycleStep =
           cycle &&
           (taskState.intent.kind === "general" ||
@@ -7621,10 +7644,10 @@ class Pilot {
                 ["open", "switch", "open_url"].includes(step.action),
               ))) &&
           !navigationEffect &&
-          !(grounding?.role === "navigation" && steps.length === 1) &&
           !steps.some((step) => taskState.scrollProbe(step))
             ? cycle.begin({
                 expectation: (call.discarded ? "" : steps.expectation) || "",
+                target: steps.target || grounding?.label || "",
                 steps,
                 frame: description,
                 image: frame.images[0],
@@ -7828,6 +7851,7 @@ class Pilot {
             }
             if (
               env.verifyNavigation &&
+              cycleStep == null &&
               steps.length === 1 &&
               steps[0].action === "click" &&
               receipt.completed === 1 &&
@@ -7836,6 +7860,7 @@ class Pilot {
             ) {
               navigationEffect = {
                 label: grounding.label,
+                expectation: (call.discarded ? "" : steps.expectation) || "",
                 dispatchedFrame: description.frame,
                 outcome: "pending",
               };

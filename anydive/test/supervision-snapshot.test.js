@@ -130,6 +130,49 @@ test("before decision and after verification preserve the same schema without re
   assert.equal(after.goal.pendingQuestion, null);
 });
 
+test("slow planning sees a bounded read-only schedule, not queued tasks as active obligations", () => {
+  const value = input();
+  value.taskSchedule = {
+    suspended: [
+      {
+        id: 1,
+        scope: "desktop",
+        revision: 2,
+        status: "paused",
+        objective: "Earlier task",
+        taskContract: { private: true },
+      },
+      { id: 2, scope: "camera", objective: "Another participant's task" },
+      {
+        id: value.goal.id,
+        scope: "desktop",
+        objective: "Not a suspended goal",
+      },
+    ],
+    queued: Array.from({ length: 10 }, (_, id) => ({
+      id,
+      afterGoalId: value.goal.id,
+      objective: "Later " + id,
+      createdAt: id,
+      commands: ["must not be projected"],
+    })),
+  };
+  const snapshot = supervisionSnapshot(value);
+  const schedule = snapshot.taskContext.taskSchedule;
+  assert(snapshot.bootstrap);
+  assert.equal(schedule.activeGoalId, value.goal.id);
+  assert.equal(schedule.scope, "desktop");
+  assert.equal(schedule.suspended.length, 1);
+  assert.equal(schedule.suspended[0].taskContract, undefined);
+  assert.equal(schedule.queued.length, 8);
+  assert.equal(schedule.queued[0].commands, undefined);
+  assert.match(schedule.policy, /not its obligations or nextStep/);
+  value.taskSchedule.suspended[0].objective = "changed";
+  value.taskSchedule.queued.reverse();
+  assert.equal(schedule.suspended[0].objective, "Earlier task");
+  assert.equal(schedule.queued[0].objective, "Later 0");
+});
+
 test("snapshot refuses another goal/scope/revision or ended task instead of mixing lifetimes", () => {
   for (const edit of [
     (v) => {

@@ -220,9 +220,12 @@ class TaskSupervisor {
       fault,
     ].join(":");
     if (key === this.lastKey) return;
+    const bootstrap = input.bootstrap === true && this.lastKey == null;
     const urgent =
-      input.urgent &&
-      (c.version !== this.lastVersion || (!!fault && fault !== this.lastFault));
+      bootstrap ||
+      (input.urgent &&
+        (c.version !== this.lastVersion ||
+          (!!fault && fault !== this.lastFault)));
     if (key === this.pending?.key) {
       // Progress may be unchanged while the freshest evidence advances. Keep
       // the latest snapshot, and do not strand it behind the rate limit.
@@ -233,8 +236,8 @@ class TaskSupervisor {
       this.drain();
       return;
     }
-    // Ordinary successful long tasks get supervision too, not only failures.
-    // Short one-step tasks need no extra whole-goal request on their hot path.
+    // Initial decomposition is opt-in and concurrent. Subsequent supervision
+    // follows actual milestones/faults, never every frame or queued output.
     const delivered = (c.outputs || []).filter(
       (row) => row.state === "delivered",
     );

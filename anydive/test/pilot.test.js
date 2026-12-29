@@ -5370,8 +5370,8 @@ test("planner checkpoints keep stable task fields ahead of per-frame fields", as
   )
     shared++;
   assert.ok(
-    shared > first.indexOf('"history"'),
-    "the checkpoint prefix up to the per-frame history stayed identical",
+    shared > first.indexOf('"decisionState"'),
+    "the task prefix stays identical before the compact per-frame decision state",
   );
 });
 
@@ -10101,7 +10101,7 @@ test("eye feedback repairs a missing router duty through the bus before stale ha
     "中段来源文字。",
     "末段来源文字。",
   ]);
-  const corrected = checkpointContext(f.requests[1][1]).goal.taskContract;
+  const corrected = checkpointContext(f.requests[1][1]).taskContract;
   assert.equal(corrected.proposals[0].state, "proposed");
   const contract = f.pilot.harness.goalCurrent().taskContract;
   assert.equal(contract.proposals[0].state, "adopted");
@@ -10485,6 +10485,115 @@ function stepCycleFixture(f) {
   return cap;
 }
 
+test("navigation uses the same local expected-result microcycle while slow planning is unresolved", async (t) => {
+  const slow = Promise.withResolvers();
+  const f = setup([
+    batch(
+      1,
+      'expect "Technology category list is visible"\ntarget "Technology category tab"\nclick 250,150',
+    ),
+    batch(
+      2,
+      'expect "Selected article is visible"\ntarget "First uncollected article"\nclick 450,550',
+    ),
+    batch(3, 'done "已打开文章"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  f.pilot.env.verifyNavigation = () =>
+    assert.fail("No second navigation/detail-only gate");
+  f.pilot.env.ground = async ({ fallback, steps }) => ({
+    ...navProof,
+    ...fallback,
+    label: steps?.target || "Navigation target",
+    box: [fallback.x - 20, fallback.y - 20, fallback.x + 20, fallback.y + 20],
+  });
+  let decompositions = 0;
+  let slowSignal;
+  f.pilot.env.superviseTask = async ({ taskContext, goal, signal }) => {
+    decompositions++;
+    slowSignal = signal;
+    assert.equal(taskContext.taskSchedule.activeGoalId, goal.id);
+    assert.deepEqual(taskContext.taskSchedule.queued, []);
+    assert.deepEqual(taskContext.taskSchedule.suspended, []);
+    return slow.promise;
+  };
+  const seen = [];
+  f.pilot.env.verifyStep = async ({ expectation, target, step }) => {
+    seen.push({ expectation, target, requests: f.requests.length });
+    assert.equal(f.requests.length, step.id + 1, "next planning overlaps eyes");
+    return { outcome: "verified", evidence: expectation };
+  };
+  await f.pilot.ask("进入技术栏目，再打开第一篇尚未收集的文章");
+  assert.deepEqual(f.errors, []);
+  assert.equal(decompositions, 1);
+  assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 2);
+  assert.deepEqual(
+    seen.map((row) => row.target),
+    ["Technology category tab", "First uncollected article"],
+  );
+  assert.equal(f.messages.at(-1), "已打开文章");
+  const state = checkpointContext(f.requests.at(-1)[1]).decisionState;
+  assert.equal(state.backgroundPlan.state, "not-ready");
+  assert.equal(
+    state.verifiedProgress[0].expectation,
+    "Technology category list is visible",
+  );
+  const completed = structuredClone(f.pilot.harness.goalCurrent());
+  assert.equal(completed.status, "completed");
+  assert.deepEqual(
+    completed.plan.steps.map((row) => row.status),
+    ["verified", "verified"],
+  );
+  assert.equal(slowSignal.aborted, true);
+  slow.resolve({
+    outcome: "continue",
+    evidence: "Initial frame still showed the homepage",
+    obligations: [
+      {
+        id: "open",
+        description: "Open the article",
+        state: "pending",
+        evidence: "Only the initial frame was provided",
+      },
+    ],
+    remaining: ["Open the article"],
+    proposalDecisions: [],
+    nextStep: {
+      obligationId: "open",
+      purpose: "Open the category",
+      target: "Technology tab",
+      expectedResult: "Technology list visible",
+    },
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(f.pilot.harness.goalCurrent(), completed);
+});
+
+test("verified-step replay enters shared recovery and a different next step continues without replay", async (t) => {
+  const first = 'expect "First field contains one"\ntype "one"';
+  const f = setup([
+    batch(1, first),
+    batch(2, first),
+    batch(3, first),
+    batch(4, 'expect "Next field contains two"\ntype "two"'),
+    batch(5, 'done "完成"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  await f.pilot.ask("依次填写两个字段，不要重复填写第一个");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(
+    f.ctx.events.filter(([op]) => op === "type"),
+    [
+      ["type", "one"],
+      ["type", "two"],
+    ],
+  );
+  assert.equal(f.messages.at(-1), "完成");
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+});
+
 test("more than 24 verified steps renew retry bursts instead of imposing a short-task ceiling", async (t) => {
   const f = setup([
     ...Array.from({ length: 27 }, (_, i) =>
@@ -10683,11 +10792,12 @@ test("a grounded action gives the independent eye same-frame detail while keepin
 });
 
 test("verified keyboard experience reaches subsequent foreground and background checkpoints, then clears on close", async (t) => {
-  const f = setup([
+  const outputs = [
     batch(1, 'expect "Find bar visible"\nhotkey cmd+f'),
     batch(2, 'expect "Next search control focused"\npress tab'),
     batch(3, 'done "已准备查找"'),
-  ]);
+  ];
+  const f = setup(outputs);
   t.after(() => f.pilot.close());
   stepCycleFixture(f);
   f.pilot.env.platform = "darwin";
@@ -10719,7 +10829,16 @@ test("verified keyboard experience reaches subsequent foreground and background 
   assert.equal(observed.length, 1);
   assert(observed[0].taskContext.hotkeys.tips.length);
   assert(observed[0].taskContext.handbook.length);
-  assert.equal(observed[0].taskContext.proceduralExperience.methods.length, 2);
+  assert.equal(observed[0].taskContext.proceduralExperience, undefined);
+  // Initial decomposition precedes the first verified shortcut. The NEXT
+  // task's initial slow snapshot can reuse learned, conditional experience.
+  outputs.push(batch(4, "inspect"), batch(5, 'done "已查看"'));
+  await f.pilot.ask("检查当前查找控件");
+  assert.deepEqual(f.errors, []);
+  assert.equal(
+    observed.at(-1).taskContext.proceduralExperience.methods.length,
+    2,
+  );
   f.pilot.close();
   assert.equal(
     f.pilot.proceduralExperience.context("Safari", "darwin"),
@@ -10854,10 +10973,9 @@ test("background whole-task advice feeds a later planner checkpoint without repl
     advice.remaining,
   );
   assert(context.taskContract.previousAssessment.referenceOnly);
-  assert.equal(
-    context.goal.taskContract.previousAssessment.frame,
-    context.taskContract.previousAssessment.frame,
-  );
+  assert.equal(context.goal.taskContract.version, context.taskContract.version);
+  assert.equal(context.goal.taskContract.previousAssessment, undefined);
+  assert.equal(context.decisionState.backgroundPlan.state, "historical");
   assert.equal(
     context.executionCycle.steps.filter((row) => row.status === "verified")
       .length,
@@ -12960,7 +13078,11 @@ test("whole-task review repairs a verified chat substep into sending, without re
   assert.equal(f.pilot.harness.goalCurrent().status, "completed");
   assert.match(JSON.stringify(f.requests[2][1]), /Only the chat is open/);
   const nextContext = checkpointContext(f.requests[2][1]);
-  assert.deepEqual(nextContext.taskContract, nextContext.goal.taskContract);
+  assert.equal(
+    nextContext.taskContract.version,
+    nextContext.goal.taskContract.version,
+  );
+  assert.equal(nextContext.goal.taskContract.review, undefined);
   assert.equal(nextContext.taskContract.review.outcome, "continue");
 });
 

@@ -293,6 +293,29 @@ test("normal progress triggers slow supervision concurrently and coalesces newer
   loop.close();
 });
 
+test("initial decomposition starts concurrently once; unchanged frames do not restart the slow brain", async (t) => {
+  const reply = Promise.withResolvers();
+  const calls = [];
+  const loop = new TaskSupervisor({
+    assess: (input) => (calls.push(input), reply.promise),
+    publish: () => true,
+  });
+  t.after(() => loop.close());
+  const initial = { ...sample(0, 1), bootstrap: true };
+  initial.taskContext.executionCycle.steps = [];
+  loop.observe(initial);
+  await tick();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].taskContract.progressVersion, 0);
+  for (let frame = 2; frame <= 12; frame++) loop.observe({ ...initial, frame });
+  assert.equal(loop.pending, null);
+  reply.resolve(assessment);
+  await tick();
+  loop.observe({ ...initial, frame: 13 });
+  await tick();
+  assert.equal(calls.length, 1);
+});
+
 test("the latest pending supervision wakes after cooldown without another frame or input", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
   const calls = [];
@@ -524,6 +547,42 @@ test("background advice keeps its evidence age and cannot replace a newer assess
   assert(bus.recordTaskAssessment(assessment, fresh, current));
   assert.equal(bus.recordTaskAssessment(assessment, old, current), null);
   assert.equal(bus.goalCurrent().taskContract.assessment.frame, 7);
+});
+
+test("delayed next-step advice cannot undo progress, consume queued work or survive a steer", () => {
+  const bus = new HarnessBus();
+  bus.beginGoal("Collect the requested range, then summarize it");
+  const current = bus.goalToken();
+  bus.updateTaskContract({}, current);
+  bus.queueGoal("Later, open a different app", current);
+  const queue = bus.queuedGoals();
+  const old = { ...bus.goalCurrent().taskContract, frame: 5 };
+  const plan = {
+    steps: [{ text: "First item collected", status: "verified" }],
+  };
+  bus.setGoalPlan(plan, current);
+  const nextStep = {
+    obligationId: "range",
+    purpose: "Find the remaining boundary",
+    target: "Current document",
+    expectedResult: "The ending boundary is visible",
+  };
+  assert(bus.recordTaskAssessment({ ...assessment, nextStep }, old, current));
+  const goal = bus.goalCurrent();
+  assert.equal(goal.status, "active");
+  assert.deepEqual(goal.plan.steps, plan.steps);
+  assert.deepEqual(bus.queuedGoals(), queue);
+  const state = require("../app/pilot/decision-state").decisionState(goal, {
+    steps: [],
+  });
+  assert.equal(state.backgroundPlan.state, "historical");
+  assert.equal(state.backgroundPlan.nextStep, undefined);
+  bus.updateGoal("Only collect the second paragraph; do not summarize yet");
+  assert.equal(
+    bus.recordTaskAssessment({ ...assessment, nextStep }, old, current),
+    null,
+  );
+  assert.deepEqual(bus.queuedGoals(), queue);
 });
 
 test("scroll recovery allows one different moderate probe without erasing uncertain evidence", () => {

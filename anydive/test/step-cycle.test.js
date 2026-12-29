@@ -355,6 +355,7 @@ test("step reviewer uses the actual model adapter, bounded output, correlation a
   const result = await review(route, {
     step,
     expectation: "Intended chat open",
+    target: "Confirmed contact search result",
     actions: ["click 100,200"],
     partial: false,
     request: "Send to the confirmed contact",
@@ -380,6 +381,19 @@ test("step reviewer uses the actual model adapter, bounded output, correlation a
   assert.equal(payload.tools, undefined);
   const content = payload.messages[1].content;
   assert.deepEqual(JSON.parse(content[0].text).step, step);
+  assert.equal(
+    JSON.parse(content[0].text).target,
+    "Confirmed contact search result",
+  );
+  assert.equal(JSON.parse(content[0].text).expectation, "Intended chat open");
+  assert.match(
+    payload.messages[0].content,
+    /category\/tab can succeed at its corresponding list/,
+  );
+  assert.match(
+    payload.messages[0].content,
+    /target is a proposed immediate control, not proof/,
+  );
   assert.deepEqual(
     content.slice(1).map((part) => part.image_url.url),
     ["before", "after"],

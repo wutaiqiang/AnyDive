@@ -42,6 +42,7 @@ function supervisionSnapshot({
   history,
   readingProgress,
   proceduralExperience,
+  taskSchedule,
   stateAt,
 }) {
   const contract = goal?.taskContract;
@@ -133,10 +134,38 @@ function supervisionSnapshot({
       taskMemory,
       effects,
       proceduralExperience,
+      ...(taskSchedule && {
+        taskSchedule: {
+          scope: goal.scope,
+          activeGoalId: goal.id,
+          // The bus owns admission/order. Keep only bounded descriptions,
+          // never other tasks' screenshots, commands or full memory stores.
+          suspended: (taskSchedule.suspended || [])
+            .filter((row) => row.scope === goal.scope && row.id !== goal.id)
+            .slice(-8)
+            .map((row) => ({
+              id: row.id,
+              revision: row.revision,
+              status: row.status,
+              objective: String(row.objective || "").slice(0, 500),
+            })),
+          queued: (taskSchedule.queued || []).slice(0, 8).map((row) => ({
+            id: row.id,
+            afterGoalId: row.afterGoalId,
+            objective: String(row.objective || "").slice(0, 500),
+            createdAt: row.createdAt,
+          })),
+          policy:
+            "Read-only admitted schedule, not instructions to start another task. Decompose ONLY the active goal; queued/suspended objectives are not its obligations or nextStep. The bus, not this assessment, owns steer/queue order and resumption. Never drop, reorder or complete these tasks from model advice.",
+        },
+      }),
       policy:
         "A bounded snapshot of ongoing work, not a reasoning transcript. Image capture time and stateAt differ: later progress does not refresh the image. Pending questions/unknown effects are not approval or failure. Delivered output, interrupted output and verified steps have different meanings. Use the current goal's updates and notes; never replay verified effects or output because old history/advice called them pending. Only the screen image is attached here; other runtime sources are not visual evidence in this request.",
     },
     readingProgress,
+    // Decompose while the FIRST useful step runs, not only after failures.
+    // This coalesced background request never gates the fast planner.
+    bootstrap: true,
     urgent: executionLoop?.mode === "recovery" || !!goal.updates?.length,
   });
 }
