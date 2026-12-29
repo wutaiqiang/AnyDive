@@ -1820,14 +1820,14 @@ anydive.on("ui", async (name, data) => {
       showCall();
       break;
     case "resumable":
-      windowsBar.setResumable(data);
+      if (prefs?.platform === "win32") windowsBar.setResumable(data);
       break;
     case "trace":
       if (data) traceView.add(data);
       else traceView.clear();
       break;
     case "action":
-      windowsBar.action(data);
+      if (prefs?.platform === "win32") windowsBar.action(data);
       break;
     case "diagnosticUpload":
       if (typeof renderDiagnosticUpload === "function")

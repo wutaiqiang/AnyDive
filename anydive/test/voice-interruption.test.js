@@ -693,7 +693,10 @@ test("Mac settings retain the live task checkpoint across a backend change, but 
   f.ipcMain.emit("stop", f.harness.sender(), "settings");
   assert.equal(f.harness.taskSnapshot()?.progress, 4);
   assert.equal(f.harness.state().live, false);
-  assert(f.ui.some((row) => row[1] === "resumable" && row[2] === true));
+  assert(
+    !f.ui.some((row) => row[1] === "resumable"),
+    "retaining Mac progress must not enable the Windows Run/Entire desktop UI",
+  );
 
   // Saving happens after opening Settings already closed the old client.
   f.handlers.get("save")(f.harness.sender(), {

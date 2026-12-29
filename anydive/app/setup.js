@@ -2724,7 +2724,7 @@ function renderDiagnosticUpload(state) {
     paused: "Uploads paused. Local logs are still recorded.",
     retry: "Logs are queued. Automatic upload will retry.",
     "storage-error":
-      "Could not save upload state. Check the log folder permissions.",
+      "Could not prepare or save the diagnostic upload. Export the diagnostic log for inspection.",
   };
   const problems = {
     "private-required":
@@ -2751,8 +2751,16 @@ function renderDiagnosticUpload(state) {
       "GitHub could not store authorization in Keychain. Plaintext credentials were removed; connect again after unlocking Keychain.",
     "helper-missing":
       "The GitHub authorization helper is missing. Reinstall the internal test build.",
+    "storage-permission":
+      "The log folder is not writable. Check this app's folder permissions before retrying.",
+    "storage-full":
+      "Not enough disk space to prepare the upload. Free some space and retry; existing local logs are kept.",
+    "report-too-large":
+      "The diagnostic snapshot exceeds the upload size limit. This is not a folder-permission error. Export the diagnostic log for inspection.",
+    "invalid-report":
+      "The diagnostic snapshot could not be validated. Nothing was uploaded. Export the diagnostic log for inspection.",
     "storage-error":
-      "Could not save upload state. Check the log folder permissions.",
+      "Could not prepare or save the diagnostic upload. Export the diagnostic log for inspection.",
     network:
       "Could not reach GitHub. Check the network or system proxy, then connect again. Already connected uploads retry automatically.",
     timeout: "GitHub did not respond in time. Try connecting again.",
@@ -2787,7 +2795,10 @@ function renderDiagnosticUpload(state) {
     failed: "Latest-log upload failed. Logs are kept locally; try again.",
   };
   $("diagnosticsManualStatus").textContent = state.manualState
-    ? tr(manualMessages[state.manualState] || "")
+    ? tr(manualMessages[state.manualState] || "") +
+      (state.manualState === "failed" && problems[state.problem]
+        ? " " + tr(problems[state.problem])
+        : "")
     : "";
   $("uploadDiagnosticsNow").hidden = !state.connected;
   $("uploadDiagnosticsNow").disabled = state.manualState === "uploading";

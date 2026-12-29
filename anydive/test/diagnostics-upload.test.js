@@ -6,12 +6,14 @@ const path = require("node:path");
 const { EventEmitter } = require("node:events");
 const { PassThrough } = require("node:stream");
 const { gzipSync, gunzipSync } = require("node:zlib");
+const { randomBytes } = require("node:crypto");
 const { createDiagnostics, sanitizeBundle } = require("../app/diagnostics");
 const {
   DiagnosticUploader,
   digest,
   blobSha,
   maxReports,
+  maxReportBytes,
 } = require("../app/diagnostics-upload");
 const {
   DiagnosticFailure,
@@ -386,6 +388,104 @@ test("manual retry does not claim success offline and does not wait for automati
   assert.equal((await f.uploader.uploadNow()).manualState, "succeeded");
   assert.equal(f.writes().length, 1);
   assert.equal(f.uploader.status().pending, 0);
+});
+
+test("full diagnostic snapshots above one file's 512 KiB budget upload without dropping records or frames", async (t) => {
+  const f = fixture(t);
+  const report = JSON.parse(gunzipSync(f.diagnostics.bundle()));
+  const base = report.records[0];
+  const { sanitizePayload } = require("../app/model-payload");
+  report.records = Array.from({ length: 140 }, (_, i) => ({
+    ...base,
+    event: "model-payload",
+    state: "request",
+    traceId: i + 1,
+    requestBody: sanitizePayload(
+      {
+        messages: [
+          { role: "user", content: randomBytes(4800).toString("base64") },
+        ],
+      },
+      "request",
+    ),
+  }));
+  report.frames = Array.from({ length: 8 }, (_, i) => ({
+    time: base.time,
+    session: base.session,
+    frame: i + 1,
+    image: randomBytes(30000).toString("base64"),
+  }));
+  const buffer = sanitizeBundle(gzipSync(JSON.stringify(report)));
+  assert(buffer.length > 512 * 1024);
+  assert(buffer.length < maxReportBytes);
+  f.diagnostics.bundle = () => buffer;
+  await f.connect();
+  f.control.online = false;
+  assert.equal((await f.uploader.uploadNow()).problem, "network");
+  assert.equal(f.uploader.status().pending, 1);
+  f.restart();
+  assert.equal(
+    f.uploader.status().pending,
+    1,
+    "large queued report survives restart",
+  );
+  f.control.online = true;
+  const state = await f.uploader.uploadNow();
+  assert.equal(state.manualState, "succeeded");
+  assert.equal(state.problem, "");
+  assert.equal(state.pending, 0);
+  assert.equal(f.writes().length, 1);
+  assert.deepEqual([...f.files.values()][0], buffer);
+  const uploaded = JSON.parse(gunzipSync(buffer));
+  assert.equal(uploaded.records.length, report.records.length);
+  assert.deepEqual(uploaded.frames, report.frames);
+});
+
+test("oversize and invalid snapshots are not misreported as folder permissions", async (t) => {
+  for (const [buffer, problem] of [
+    [Buffer.alloc(maxReportBytes + 1), "report-too-large"],
+    [gzipSync(" ".repeat(6 * 1024 * 1024)), "report-too-large"],
+    [Buffer.from("not a gzip report"), "invalid-report"],
+    [gzipSync('{"schema":0}'), "invalid-report"],
+  ]) {
+    const f = fixture(t);
+    await f.connect();
+    f.diagnostics.bundle = () => buffer;
+    const calls = f.calls.length;
+    const state = await f.uploader.uploadNow();
+    assert.equal(state.manualState, "failed");
+    assert.equal(state.problem, problem);
+    assert.equal(state.lastUpload, 0);
+    assert.equal(f.calls.length, calls);
+    assert(fs.statSync(f.uploader.stateFile).isFile());
+  }
+});
+
+test("filesystem failures retain the queue and distinguish permission from disk capacity", async (t) => {
+  for (const [code, problem] of [
+    ["EACCES", "storage-permission"],
+    ["EPERM", "storage-permission"],
+    ["ENOSPC", "storage-full"],
+    ["EDQUOT", "storage-full"],
+    ["EIO", "storage-error"],
+  ]) {
+    const f = fixture(t);
+    await f.connect();
+    f.uploader.enqueue();
+    const save = f.uploader.save.bind(f.uploader);
+    f.uploader.save = () => {
+      throw Object.assign(Error("private filesystem path"), { code });
+    };
+    const state = await f.uploader.uploadNow();
+    assert.equal(state.problem, problem);
+    assert.equal(state.manualState, "failed");
+    assert.equal(state.pending, 1);
+    assert.equal(state.lastUpload, 0);
+    assert(!JSON.stringify(state).includes("private filesystem path"));
+    assert.equal(f.writes().length, 0);
+    f.uploader.save = save;
+    assert.equal((await f.uploader.uploadNow()).manualState, "succeeded");
+  }
 });
 
 test("manual upload joins an active upload, coalesces clicks, and captures intervening records", async (t) => {

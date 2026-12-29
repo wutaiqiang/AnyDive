@@ -81,3 +81,39 @@ test("manual upload button is wired, keeps cancel/pause usable, and ignores stal
     /action === "upload-now"\) return diagnosticUpload\.uploadNow\(\)/,
   );
 });
+
+test("manual failure displays its actual reason beside the retry message and leaves export available", () => {
+  const f = fixture(assert.fail);
+  let revision = 0;
+  for (const [problem, message] of [
+    ["report-too-large", /size limit.*not a folder-permission/],
+    ["invalid-report", /could not be validated/],
+    ["storage-permission", /not writable/],
+    ["storage-full", /disk space/],
+    ["storage-error", /prepare or save/],
+    ["auth-required", /authorization/],
+    ["network", /reach GitHub/],
+  ]) {
+    f.render({
+      enabled: true,
+      connected: true,
+      phase: "retry",
+      manualState: "failed",
+      pending: 3,
+      problem,
+      revision: ++revision,
+    });
+    assert.match(f.$("diagnosticsUploadStatus").textContent, message);
+    assert.match(f.$("diagnosticsManualStatus").textContent, message);
+    assert.match(
+      f.$("diagnosticsManualStatus").textContent,
+      /Logs are kept locally/,
+    );
+    assert.match(
+      f.$("diagnosticsUploadDetail").textContent,
+      /Pending reports: 3/,
+    );
+    assert.equal(f.$("uploadDiagnosticsNow").disabled, false);
+    assert.equal(f.$("exportDiagnostics").disabled, false);
+  }
+});

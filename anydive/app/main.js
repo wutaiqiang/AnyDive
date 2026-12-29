@@ -6756,7 +6756,7 @@ function stop(message = "", settings = false) {
   globalShortcut.unregister("Escape");
   ui("reset");
   if (callMode) ui("call", callState());
-  if (supportsPilot) ui("resumable", !!suspended?.pending);
+  if (windows) ui("resumable", !!suspended?.pending);
   if (suspended?.pending) {
     message = tr("Paused · Resume or add instructions");
     clearIdleTaskTimer();

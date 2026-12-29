@@ -3,7 +3,7 @@ const path = require("node:path");
 const { createHash, randomUUID } = require("node:crypto");
 const { gunzipSync } = require("node:zlib");
 const { normalizeBuild } = require("./build-info");
-const { sanitizeBundle } = require("./diagnostics");
+const { sanitizeBundle, maxBundleBytes } = require("./diagnostics");
 const { DiagnosticFailure } = require("./diagnostics-github");
 
 const digest = (buffer) => createHash("sha256").update(buffer).digest("hex");
@@ -12,8 +12,30 @@ const blobSha = (buffer) =>
     .update("blob " + buffer.length + "\0")
     .update(buffer)
     .digest("hex");
-const maxReportBytes = 512 * 1024;
+const maxReportBytes = maxBundleBytes;
 const maxReports = 8;
+function uploadProblem(error) {
+  if (error instanceof DiagnosticFailure) return error.code;
+  if (["EACCES", "EPERM", "EROFS"].includes(error?.code))
+    return "storage-permission";
+  if (["ENOSPC", "EDQUOT"].includes(error?.code)) return "storage-full";
+  return "storage-error";
+}
+function sanitizedSnapshot(buffer) {
+  try {
+    if (!Buffer.isBuffer(buffer)) throw Error("Invalid diagnostic buffer");
+    if (buffer.length > maxReportBytes)
+      throw new DiagnosticFailure("report-too-large");
+    return sanitizeBundle(buffer);
+  } catch (error) {
+    if (error instanceof DiagnosticFailure) throw error;
+    throw new DiagnosticFailure(
+      error?.code === "ERR_BUFFER_TOO_LARGE"
+        ? "report-too-large"
+        : "invalid-report",
+    );
+  }
+}
 function reportTime(buffer) {
   const report = JSON.parse(gunzipSync(buffer));
   return [...(report.records || []), ...(report.frames || [])].reduce(
@@ -84,8 +106,9 @@ class DiagnosticUploader {
           : "disconnected";
       this.save();
       if (this.state.consent && !this.state.paused) this.schedule(2000);
-    } catch {
+    } catch (error) {
       this.phase = "storage-error";
+      this.problem = uploadProblem(error);
     }
   }
   load() {
@@ -124,7 +147,7 @@ class DiagnosticUploader {
       try {
         const stat = fs.lstatSync(file);
         if (!stat.isFile() || stat.size > maxReportBytes) throw Error();
-        const buffer = sanitizeBundle(fs.readFileSync(file));
+        const buffer = sanitizedSnapshot(fs.readFileSync(file));
         if (digest(buffer) + ".json.gz" !== name) throw Error();
         this.queue.push({ name, time: stat.mtimeMs });
       } catch {
@@ -277,8 +300,7 @@ class DiagnosticUploader {
         this.schedule(0);
       } catch (error) {
         if (generation === this.generation) {
-          this.problem =
-            error instanceof DiagnosticFailure ? error.code : "storage-error";
+          this.problem = uploadProblem(error);
           this.onAuth({ state: "failed", reason: this.problem });
           this.phase = "disconnected";
         }
@@ -359,9 +381,9 @@ class DiagnosticUploader {
   }
   enqueue() {
     if (!this.dirty) return;
-    const buffer = sanitizeBundle(this.diagnostics.bundle());
+    const buffer = sanitizedSnapshot(this.diagnostics.bundle());
     if (buffer.length > maxReportBytes)
-      throw new DiagnosticFailure("storage-error");
+      throw new DiagnosticFailure("report-too-large");
     const hash = digest(buffer);
     const name = hash + ".json.gz";
     if (
@@ -447,7 +469,7 @@ class DiagnosticUploader {
         // substitute an old queued report for the user's latest-log request.
         if (!entry) {
           if (manual && latest !== this.state.lastDigest + ".json.gz")
-            throw new DiagnosticFailure("storage-error");
+            throw new DiagnosticFailure("invalid-report");
           return this.status();
         }
         this.state.nextAttempt = this.now() + 60000;
@@ -458,11 +480,12 @@ class DiagnosticUploader {
         if (!active()) return this.status();
         const file = path.join(this.queueDirectory, entry.name);
         const stat = fs.lstatSync(file);
-        if (!stat.isFile() || stat.size > maxReportBytes)
-          throw new DiagnosticFailure("storage-error");
-        const buffer = sanitizeBundle(fs.readFileSync(file));
+        if (!stat.isFile()) throw new DiagnosticFailure("invalid-report");
+        if (stat.size > maxReportBytes)
+          throw new DiagnosticFailure("report-too-large");
+        const buffer = sanitizedSnapshot(fs.readFileSync(file));
         if (digest(buffer) + ".json.gz" !== entry.name)
-          throw new DiagnosticFailure("storage-error");
+          throw new DiagnosticFailure("invalid-report");
         const endpoint =
           "repos/" +
           this.build.uploadRepository +
@@ -525,8 +548,7 @@ class DiagnosticUploader {
         this.problem = "";
       } catch (error) {
         if (active()) {
-          this.problem =
-            error instanceof DiagnosticFailure ? error.code : "storage-error";
+          this.problem = uploadProblem(error);
           this.phase = "retry";
           this.state.failures = Math.min(10, this.state.failures + 1);
           this.state.nextAttempt =
@@ -534,8 +556,8 @@ class DiagnosticUploader {
             Math.min(15 * 60000, 60000 * 2 ** (this.state.failures - 1));
           try {
             this.save();
-          } catch {
-            this.problem = "storage-error";
+          } catch (error) {
+            this.problem = uploadProblem(error);
           }
         }
       } finally {

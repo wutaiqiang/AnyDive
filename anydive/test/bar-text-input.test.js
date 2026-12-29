@@ -168,6 +168,49 @@ test("lightweight draft refresh still updates the Windows Run/Resume control", (
   $("prompt").emit("input");
   assert.equal(updates, 1);
 });
+
+test("shared task events cannot reveal Windows-only Run/Entire desktop controls on Mac", async () => {
+  const windows = fs.readFileSync(
+    require.resolve("../app/windows/bar"),
+    "utf8",
+  );
+  for (const platform of ["darwin", "linux", undefined, "win32"]) {
+    const { $, ctx } = fixture();
+    ctx.prefs.platform = platform;
+    ctx.uiLanguage = "en";
+    ctx.busy = ctx.waiting = ctx.voice = false;
+    ctx.panel = {
+      dataset: {},
+      classList: { contains: () => platform === "win32" },
+    };
+    ctx.sessionStorage = { getItem: () => "true" };
+    let resized = 0,
+      listener;
+    ctx.resizeBar = () => resized++;
+    ctx.anydive.on = (channel, handler) => {
+      assert.equal(channel, "ui");
+      listener = handler;
+    };
+    vm.runInContext(windows, ctx);
+    vm.runInContext(
+      source.slice(
+        source.indexOf('anydive.on("ui",'),
+        source.indexOf('window.addEventListener("beforeunload"'),
+      ),
+      ctx,
+    );
+    for (const value of [false, true, false])
+      await listener("resumable", value);
+    await listener("action", "click");
+    assert.equal($("targetRow").hidden, platform !== "win32");
+    assert.equal($("runTask").hidden, platform !== "win32");
+    assert.equal(resized, platform === "win32" ? 3 : 0);
+    assert.equal(
+      $("progress").textContent,
+      platform === "win32" ? "Click" : "",
+    );
+  }
+});
 test("submitting a call message keeps focus until an actual desktop input is selected", async () => {
   const main = fs.readFileSync(require.resolve("../app/main"), "utf8");
   const start = main.indexOf(

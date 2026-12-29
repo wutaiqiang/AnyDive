@@ -4,6 +4,11 @@ const { randomUUID } = require("node:crypto");
 const { gzipSync, gunzipSync } = require("node:zlib");
 const { normalizeBuild } = require("./build-info");
 const { safeCode, safeRequestId } = require("./model-error");
+// The complete snapshot includes several bounded event/payload rotations and
+// thumbnails. Use the SAME budget for reading and uploading, not the 512 KiB
+// rotation budget of one individual JSONL file. Allow for gzip framing too.
+const maxBundleJsonBytes = 5 * 1024 * 1024;
+const maxBundleBytes = maxBundleJsonBytes + 64 * 1024;
 // Historical diagnostic schemas remain readable after removing external engines.
 const speechErrorCodes = [
   "LOCAL_SPEECH_DEPENDENCY",
@@ -1683,7 +1688,7 @@ function sanitizeBundle(buffer) {
   const report = JSON.parse(
     // Includes three additional bounded ASR metadata rotations. Keep a hard
     // decompression limit; upload still enforces its compressed-byte budget.
-    gunzipSync(buffer, { maxOutputLength: 5 * 1024 * 1024 }),
+    gunzipSync(buffer, { maxOutputLength: maxBundleJsonBytes }),
   );
   if (report.schema !== 1 || report.build?.channel !== "internal")
     throw Error("Invalid diagnostic report.");
@@ -1931,4 +1936,11 @@ function createDiagnostics({
   };
 }
 
-module.exports = { createDiagnostics, fields, errorFields, sanitizeBundle };
+module.exports = {
+  createDiagnostics,
+  fields,
+  errorFields,
+  sanitizeBundle,
+  maxBundleJsonBytes,
+  maxBundleBytes,
+};

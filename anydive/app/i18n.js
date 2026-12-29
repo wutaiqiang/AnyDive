@@ -1537,6 +1537,16 @@ const simplifiedChinese = {
     "日志已保留，稍后会自动重试上传。",
   "Could not save upload state. Check the log folder permissions.":
     "无法保存上传状态，请检查日志目录权限。",
+  "Could not prepare or save the diagnostic upload. Export the diagnostic log for inspection.":
+    "无法准备日志或保存上传状态，请导出诊断日志以便排查。",
+  "The log folder is not writable. Check this app's folder permissions before retrying.":
+    "日志目录不可写，请检查应用对该目录的写入权限后重试。",
+  "Not enough disk space to prepare the upload. Free some space and retry; existing local logs are kept.":
+    "磁盘空间不足，无法准备上传。请释放一些空间后重试；已有本地日志仍保留。",
+  "The diagnostic snapshot exceeds the upload size limit. This is not a folder-permission error. Export the diagnostic log for inspection.":
+    "日志包超过上传大小限制，并非目录权限错误。请导出诊断日志以便排查。",
+  "The diagnostic snapshot could not be validated. Nothing was uploaded. Export the diagnostic log for inspection.":
+    "日志包校验失败，本次未上传。请导出诊断日志以便排查。",
   "Upload stopped: the destination is not the expected private repository.":
     "已停止上传：目标不是预期的私有仓库。",
   "This GitHub account cannot write to the private log repository. Ask the repository owner for access.":
