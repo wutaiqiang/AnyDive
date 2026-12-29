@@ -29,6 +29,8 @@ REVIEW_FILES = {
     "review-video.js": ("review-video.js", "text/javascript; charset=utf-8"),
     "review-comparison.js": ("review-comparison.js", "text/javascript; charset=utf-8"),
     "review-comparison.css": ("review-comparison.css", "text/css; charset=utf-8"),
+    "review-architecture.js": ("review-architecture.js", "text/javascript; charset=utf-8"),
+    "review-architecture.css": ("review-architecture.css", "text/css; charset=utf-8"),
     "joyvl-figure2.png": ("joyvl-figure2.png", "image/png"),
 }
 

@@ -4,10 +4,12 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="referrer" content="no-referrer" />
-    <title>AnyDive · 真实日志复盘</title>
+    <title>AnyDive · 当前架构与真实日志复盘</title>
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="./review.css" />
     <link rel="stylesheet" href="./review-comparison.css" />
+    <link rel="stylesheet" href="./review-architecture.css" />
+    <script defer src="./review-architecture.js"></script>
     <script defer src="./review-comparison.js"></script>
     <script defer src="./review-streams.js"></script>
     <script defer src="./review-video.js"></script>
@@ -16,11 +18,12 @@
   <body>
     <header>
       <p class="eyebrow">ANYDIVE / PRIVATE EVIDENCE</p>
-      <h1>看当时的请求，不看理想化演示</h1>
+      <h1>当前结构怎么跑，真实日志又发生了什么</h1>
       <p>
-        <a href="#loop-comparison"
-          >先看 Figure 2：论文与 AnyDive 的循环有何不同 ↓</a
-        >
+        <a href="#current-architecture">当前架构 · 动态信息流 ↓</a>
+        · <a href="#case">真实日志 · 原始请求 / 响应 ↓</a>
+        ·
+        <a href="#loop-comparison">历史对照 · 论文 Figure 2 ↓</a>
       </p>
       <p id="status" role="status">正在读取本机私有日志副本…</p>
       <p class="notice">
@@ -32,6 +35,122 @@
         <div id="sources"></div>
       </details>
     </header>
+    <section id="current-architecture" aria-labelledby="architecture-title">
+      <p class="eyebrow">CURRENT HARNESS / CODE 6aa7232 / 2026-12-29</p>
+      <h2 id="architecture-title">快路推进，慢路思考，眼盯着当前这一步</h2>
+      <p class="architecture-lead">
+        <strong>不是「快 → 中 → 慢」排队，而是共享状态的并行闭环。</strong>
+        耳、桌面眼、摄像头眼和文字独立接收；当前决策与后台推理各自发请求，动作后用新证据更新同一个
+        Goal。各路按事件取所需上下文，不是等齐所有输入再发一次请求。点图中节点可看输入、输出和代码边界。
+      </p>
+      <p class="notice">
+        下面是<strong>按当前代码组织的合成机制示意</strong>，不是实时遥测、真实日志或实测延迟；不会调用模型、麦克风或桌面控制。
+        请求编号 F / S / E 仅用于演示。真实历史 POST
+        与播放入口在下方，二者不混用。
+      </p>
+      <div class="architecture-controls">
+        <label
+          >闭环示意
+          <select id="architecture-scenario">
+            <option value="parallel">正常推进：快路与慢推理同时工作</option>
+            <option value="recovery">局部修正：失败不重启整件事</option>
+            <option value="steer">用户插话：duck、改目标、丢弃迟到结果</option>
+          </select>
+        </label>
+        <button id="architecture-play" type="button" aria-pressed="false">
+          播放信息流
+        </button>
+        <button id="architecture-prev" type="button">上一事件</button>
+        <button id="architecture-next" type="button">下一事件</button>
+        <button id="architecture-reset" type="button">重置</button>
+        <label
+          >演示速度
+          <select id="architecture-speed">
+            <option value="0.5">0.5×</option>
+            <option value="1" selected>1×</option>
+            <option value="2">2×</option>
+          </select>
+        </label>
+      </div>
+      <div class="architecture-seek">
+        <label
+          >时间轴
+          <input
+            id="architecture-cursor"
+            type="range"
+            min="0"
+            max="11000"
+            value="0"
+            step="10"
+        /></label>
+        <span id="architecture-clock"></span>
+      </div>
+      <p id="architecture-note" class="architecture-lead"></p>
+      <div
+        class="architecture-map"
+        tabindex="0"
+        role="region"
+        aria-label="可左右滚动的信息流结构图"
+      >
+        <svg
+          id="architecture-graph"
+          viewBox="0 0 1320 685"
+          role="group"
+          aria-label="耳眼输入、共享状态、快慢决策、执行、核验与输出的闭环"
+        ></svg>
+      </div>
+      <div class="architecture-legend">
+        <span data-kind="fast">青色：当前决策 / 执行</span>
+        <span data-kind="slow">金色虚线：后台推理 / 建议</span>
+        <span data-kind="evidence">蓝色：新证据 / 独立核验</span>
+        <span data-kind="memory">紫色虚线：手册 / 经验候选</span>
+        <span data-kind="output">粉色：输出 / 交付回执</span>
+      </div>
+      <p id="architecture-shared"></p>
+      <p id="architecture-current" role="status" aria-live="polite"></p>
+      <p id="architecture-parallel"></p>
+      <div id="architecture-jobs" aria-label="示意请求的独立状态"></div>
+      <div class="architecture-details">
+        <article>
+          <h3 id="architecture-detail-title"></h3>
+          <dl>
+            <dt>输入</dt>
+            <dd id="architecture-detail-input"></dd>
+            <dt>输出</dt>
+            <dd id="architecture-detail-output"></dd>
+            <dt>边界</dt>
+            <dd id="architecture-detail-boundary"></dd>
+          </dl>
+          <code id="architecture-detail-code"></code>
+        </article>
+        <article>
+          <h3>游标之前发生的交换</h3>
+          <ol id="architecture-events"></ol>
+          <details>
+            <summary>
+              当前状态与请求输入 / 返回（示意数据，非实际 prompt）
+            </summary>
+            <pre id="architecture-payload"></pre>
+          </details>
+        </article>
+      </div>
+      <div class="architecture-boundaries">
+        <article>
+          <strong>注意力，不是缩放桌面。</strong><br />局部裁图来自同一张
+          AFTER，完整图一直保留；不改点击坐标。换页面 / 源 /
+          步骤或核验结束就回全景。
+        </article>
+        <article>
+          <strong>慢路，不是串行审批。</strong><br />正常进度也会监督；一在途 +
+          一最新待处理。只有局部恢复耗尽，才有最多 2.5 秒的有限加入等待。
+        </article>
+        <article>
+          <strong>经验，不是复放宏。</strong
+          ><br />新候选按软件隔离，仅当前会话；矛盾会降级。未完成跨会话学习，未宣称
+          Mac 真机提速已验收。
+        </article>
+      </div>
+    </section>
     <section id="loop-comparison" aria-labelledby="comparison-title">
       <p class="eyebrow">FIGURE 2 / 机制对照 / 2026-12-28</p>
       <h2 id="comparison-title">不是多开几个请求，就自动变成闭环</h2>
@@ -62,7 +181,8 @@
             新帧验效。验效时，下一步可以提前准备，但不能提前执行。
           </p>
           <small
-            >当前代码快照 10bbb96；场景订阅不等于任意画面都能自主触发。</small
+            >历史对照快照
+            10bbb96；当前结构见上方。场景订阅不等于任意画面都能自主触发。</small
           >
         </article>
         <article>

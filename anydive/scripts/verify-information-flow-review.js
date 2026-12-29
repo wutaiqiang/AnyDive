@@ -138,6 +138,131 @@ async function verify() {
     await new Promise((r) => setTimeout(r, 100));
   }
   assert.ok(ready, "private page ready");
+  await cdp("Page.bringToFront");
+  assert.equal(
+    await run("document.getElementById('current-architecture').dataset.ready"),
+    "true",
+  );
+  assert.equal(
+    await run(
+      "document.getElementById('current-architecture').dataset.playing",
+    ),
+    "false",
+  );
+  assert.equal(
+    await run("document.querySelectorAll('.architecture-node').length"),
+    11,
+  );
+  const seekArchitecture = (at) =>
+    run(
+      `document.getElementById('architecture-cursor').value=${at}; document.getElementById('architecture-cursor').dispatchEvent(new Event('input'))`,
+    );
+  await seekArchitecture(2500);
+  assert.equal(
+    await run(
+      "document.querySelectorAll('.architecture-node[data-busy=true]').length",
+    ),
+    3,
+    "slow reasoning, independent eye and next-step planning overlap",
+  );
+  assert.equal(
+    await run(
+      "JSON.parse(document.getElementById('architecture-payload').textContent).requests.find(r=>r.id==='S1').output",
+    ),
+    undefined,
+  );
+  await run(
+    "window.archSlow = [...document.querySelectorAll('.architecture-job')].find(n=>n.textContent.startsWith('S1')); document.getElementById('architecture-next').click()",
+  );
+  assert.equal(
+    await run(
+      "window.archSlow.isConnected && window.archSlow.dataset.state==='running'",
+    ),
+    true,
+    "another event preserves the in-flight slow badge",
+  );
+  await run(
+    "document.querySelector('[data-node=verify]').dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true}))",
+  );
+  assert.match(
+    await run(
+      "document.getElementById('architecture-detail-code').textContent",
+    ),
+    /action-attention\.js/,
+  );
+  await run("document.getElementById('architecture-play').click()");
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  await run("document.getElementById('architecture-play').click()");
+  const paused = await run(
+    "document.getElementById('current-architecture').dataset.position",
+  );
+  const particles = await run(
+    "[...document.querySelectorAll('.architecture-packet')].map(p=>[p.getAttribute('cx'),p.getAttribute('cy')])",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  assert.equal(
+    await run(
+      "document.getElementById('current-architecture').dataset.position",
+    ),
+    paused,
+  );
+  assert.deepEqual(
+    await run(
+      "[...document.querySelectorAll('.architecture-packet')].map(p=>[p.getAttribute('cx'),p.getAttribute('cy')])",
+    ),
+    particles,
+    "pause also freezes all flowing packets",
+  );
+  for (const scenario of ["parallel", "recovery", "steer"]) {
+    await run(
+      `document.getElementById('architecture-scenario').value=${JSON.stringify(scenario)}; document.getElementById('architecture-scenario').dispatchEvent(new Event('change'))`,
+    );
+    const duration = await run(
+      "Number(document.getElementById('architecture-cursor').max)",
+    );
+    await seekArchitecture(duration - 80);
+    await run("document.getElementById('architecture-play').click()");
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    assert.equal(
+      await run(
+        "document.getElementById('current-architecture').dataset.playing",
+      ),
+      "false",
+      "mechanism playback stops at its end",
+    );
+    assert.equal(
+      await run(
+        "document.querySelectorAll('.architecture-job[data-state=running]').length",
+      ),
+      0,
+    );
+    await run("document.getElementById('architecture-reset').click()");
+    assert.equal(
+      await run(
+        "document.getElementById('current-architecture').dataset.position",
+      ),
+      "0",
+    );
+  }
+  await run("document.getElementById('architecture-play').click()");
+  await cdp("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+  });
+  // CDP updates the query before its DOM change event reaches the player.
+  await run(
+    "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))",
+  );
+  assert.equal(
+    await run(
+      "document.getElementById('current-architecture').dataset.playing",
+    ),
+    "false",
+  );
+  await cdp("Emulation.setEmulatedMedia", { features: [] });
+  await run(
+    "document.getElementById('architecture-scenario').value='parallel'; document.getElementById('architecture-scenario').dispatchEvent(new Event('change'))",
+  );
+  await seekArchitecture(2500);
   assert.equal(
     await run("location.href"),
     url,
@@ -399,6 +524,30 @@ async function verify() {
       await run("document.documentElement.scrollWidth <= innerWidth + 1"),
       `responsive ${width}`,
     );
+    assert.equal(
+      await run(
+        "document.getElementById('architecture-graph').getBoundingClientRect().width >= 1040",
+      ),
+      true,
+      "small screens scroll the diagram rather than shrinking all labels",
+    );
+    if (process.env.ANYDIVE_ARCHITECTURE_SCREENSHOT && width === 1440) {
+      await run(
+        "document.getElementById('current-architecture').scrollIntoView()",
+      );
+      const box = await run(
+        "(() => {const r=document.querySelector('.architecture-map').getBoundingClientRect(); return {x:r.x+scrollX,y:r.y+scrollY,width:r.width,height:r.height,scale:1};})()",
+      );
+      const shot = await cdp("Page.captureScreenshot", {
+        format: "png",
+        captureBeyondViewport: true,
+        clip: box,
+      });
+      fs.writeFileSync(
+        process.env.ANYDIVE_ARCHITECTURE_SCREENSHOT,
+        Buffer.from(shot.data, "base64"),
+      );
+    }
     if (process.env.ANYDIVE_REVIEW_SCREENSHOT) {
       await run("document.getElementById('loop-comparison').scrollIntoView()");
       const shot = await cdp("Page.captureScreenshot", { format: "png" });
@@ -539,13 +688,15 @@ async function verify() {
         "review.css",
         "review-comparison.js",
         "review-comparison.css",
+        "review-architecture.js",
+        "review-architecture.css",
         "joyvl-figure2.png",
         "data.json",
       ].includes(actual.pathname.split("/").pop()),
     );
   }
   console.log(
-    `PASS: ${expected.cases.length} evidence cases, Figure 2 and two comparison scenarios, exact raw snapshots, concurrent lifetimes, pause/reduced motion, no future responses, timeline selection, event filters, responsive layout, inert text, same-origin isolation.`,
+    `PASS: ${expected.cases.length} evidence cases, current architecture with three dynamic scenarios, Figure 2 and two comparison scenarios, exact raw snapshots, concurrent lifetimes, pause/reduced motion, no future responses, timeline selection, event filters, responsive layout, inert text, same-origin isolation.`,
   );
 }
 
@@ -556,7 +707,7 @@ verify()
       child.kill("SIGTERM");
     },
     (error) => {
-      console.error(error.message);
+      console.error(error.stack || error.message);
       process.exitCode = 1;
       clearTimeout(deadline);
       child.kill("SIGTERM");
