@@ -3,6 +3,47 @@
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.AnyDiveReviewStreams = api;
 })(globalThis, () => {
+  function formatTime(value) {
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime())) return "未知时间";
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Shanghai",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        fractionalSecondDigits: 3,
+        hourCycle: "h23",
+      })
+        .formatToParts(date)
+        .map((p) => [p.type, p.value]),
+    );
+    return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}.${parts.fractionalSecond}`;
+  }
+  function elapsed(start, end) {
+    const sharedClock =
+      start.session &&
+      start.session === end.session &&
+      ((start.clockSession && start.clockSession === end.clockSession) ||
+        (!start.clockSession && !end.clockSession));
+    if (
+      sharedClock &&
+      Number.isFinite(start.monotonicMs) &&
+      Number.isFinite(end.monotonicMs)
+    ) {
+      const ms = end.monotonicMs - start.monotonicMs;
+      return ms >= 0
+        ? { ms, basis: "单调时钟" }
+        : { ms: null, basis: "时钟不一致" };
+    }
+    const ms = Date.parse(end.time) - Date.parse(start.time);
+    return Number.isFinite(ms) && ms >= 0
+      ? { ms, basis: "墙钟差值（无同进程计时）" }
+      : { ms: null, basis: "时间证据不足" };
+  }
   const lanes = [
     ["ear", "耳 · 麦克风 / 声纹"],
     ["system", "耳 · 系统声音"],
@@ -358,6 +399,8 @@
     };
   }
   return {
+    formatTime,
+    elapsed,
     lanes,
     lane,
     rows,

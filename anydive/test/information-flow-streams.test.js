@@ -10,7 +10,35 @@ const {
   visibleResponses,
   motion,
   evidenceNotes,
+  formatTime,
+  elapsed,
 } = require("../docs/information-flow/review-streams");
+
+test("review displays exact milliseconds in Beijing time and measures same-clock intervals", () => {
+  assert.equal(
+    formatTime("2026-12-29T10:11:47.375Z"),
+    "2026-12-29 18:11:47.375",
+  );
+  assert.equal(
+    formatTime("2026-12-29T16:00:00.001Z"),
+    "2026-12-30 00:00:00.001",
+  );
+  assert.equal(formatTime("invalid"), "未知时间");
+  const start = {
+    session: "one",
+    clockSession: "process",
+    monotonicMs: 1234,
+    time: "2026-12-29T10:11:47.375Z",
+  };
+  const end = { ...start, monotonicMs: 1251, time: "2026-12-29T10:11:40.000Z" };
+  assert.deepEqual(elapsed(start, end), { ms: 17, basis: "单调时钟" });
+  assert.equal(elapsed(start, { ...end, monotonicMs: 1000 }).ms, null);
+  assert.equal(elapsed(start, { ...end, clockSession: "other" }).ms, null);
+  assert.equal(elapsed(start, { ...end, session: "other" }).ms, null);
+  const legacy = { time: "2026-12-29T10:11:47.390Z" };
+  assert.equal(elapsed(start, legacy).ms, 15);
+  assert.match(elapsed(start, legacy).basis, /墙钟/);
+});
 
 test("replay uses recorded order, bounded idle compression and no future response bodies", () => {
   const request = row("model-payload", 100, {

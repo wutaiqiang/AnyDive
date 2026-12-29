@@ -152,10 +152,48 @@ function reconcilePage(bus, token, page, ids) {
   return verified;
 }
 
+// Cheap verifier for ONE explicit app transition. Reuses the SAME effect
+// receipt as the hand; never infers success from dispatch, changed pixels or
+// an old foreground label. This is only app focus, not page/content/sending.
+function foregroundStepEvidence(bus, token, { ids, frame, target, app } = {}) {
+  const goal = token && bus.goalCurrent(token.scope);
+  if (
+    token?.scope !== "desktop" ||
+    goal?.id !== token.goalId ||
+    goal.revision !== token.revision ||
+    goal.status !== "active" ||
+    !Number.isSafeInteger(frame) ||
+    !target ||
+    !app ||
+    !Array.isArray(ids) ||
+    ids.length !== 1 ||
+    appMatch(target, app) !== true
+  )
+    return null;
+  const row = bus.effects.get(ids[0]);
+  if (
+    row?.scope !== token.scope ||
+    row.goalId !== token.goalId ||
+    row.revision !== token.revision ||
+    row.frame !== frame ||
+    row.state !== "verified" ||
+    row.expectation?.kind !== "foreground" ||
+    row.expectation.target !== target ||
+    row.evidence?.type !== "observation"
+  )
+    return null;
+  return {
+    outcome: "verified",
+    evidence: row.evidence.detail,
+    evidenceSource: "native-foreground",
+  };
+}
+
 module.exports = {
   foregroundApplication,
   foregroundIdentity,
   reconcileForeground,
   foregroundPage,
   reconcilePage,
+  foregroundStepEvidence,
 };

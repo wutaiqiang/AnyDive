@@ -97,6 +97,7 @@ function desktop(
         isPackaged: false,
         getPath: () => "/tmp",
         getAppPath: () => "/tmp",
+        getVersion: () => "test",
       },
       screen: {
         getDisplayMatching:
@@ -412,6 +413,10 @@ function desktop(
         return { running: screenSemantic?.running, voice };
       },
       observationFlush() { return sceneWatch.flush(); },
+      residentCameraFrame(sequence) {
+        cameraCaptureInstance.latest = { sequence, at: sceneWatch.advanceFrameTime(), url: "data:image/jpeg;base64,AA==" };
+        offerSceneFrame();
+      },
       async observationFrame(sequence) {
         const frame = { sequence, at: sceneWatch.advanceFrameTime(), url:"data:image/jpeg;base64,AA==" };
         cameraCaptureInstance.latest = frame;
@@ -558,6 +563,7 @@ function desktop(
       callbacks: () => dictation?.cb,
       dictation: () => dictation,
       state: () => ({ busy, voice, epoch, live: !!live, speakReplies: config.speakReplies }),
+      taskSnapshot: () => suspended,
       submit,
       seedTranscript(text) { voiceTurnGate.accept(text); },
       recordDiagnostics(rows) { diagnostics = { enabled: true, record: (event, values) => rows.push({event, ...values}) }; },
@@ -654,6 +660,78 @@ function desktop(
     },
   };
 }
+
+test("Mac settings retain the live task checkpoint across a backend change, but Stop discards it", (t) => {
+  const f = desktop(t);
+  const saved = {
+    pending: true,
+    goal: "collect links, then send them to the confirmed chat",
+    goalToken: { scope: "desktop", goalId: 1, revision: 1 },
+    progress: 4,
+    log: [{ commands: "open browser", completed: 1 }],
+    taskMemory: { outputJournal: [{ state: "completed", kind: "text" }] },
+    conversation: {
+      previousTurns: [
+        {
+          id: 1,
+          goal: { scope: "desktop", goalId: 1 },
+          request: "collect links",
+        },
+        {
+          id: 2,
+          goal: { scope: "desktop", goalId: 99 },
+          request: "unrelated private topic",
+        },
+      ],
+      olderExcerpts: [{ quote: "unrelated old memory" }],
+    },
+  };
+  f.fake.pilot.suspendedTask = (includeConversation) => {
+    assert.equal(includeConversation, true);
+    return structuredClone(saved);
+  };
+  f.ipcMain.emit("stop", f.harness.sender(), "settings");
+  assert.equal(f.harness.taskSnapshot()?.progress, 4);
+  assert.equal(f.harness.state().live, false);
+  assert(f.ui.some((row) => row[1] === "resumable" && row[2] === true));
+
+  // Saving happens after opening Settings already closed the old client.
+  f.handlers.get("save")(f.harness.sender(), {
+    provider: "deepseek",
+    pilotVision: { host: "qwen", model: "qwen3-vl-flash" },
+    model: "deepseek-flash",
+    pilotKey: "fixture-not-a-secret",
+    rememberVision: false,
+    preferences: "",
+    gatewayLine: "cdn",
+  });
+  const next = f.harness.taskSnapshot();
+  assert.equal(next?.progress, 4);
+  assert.deepEqual(next.taskMemory, saved.taskMemory);
+  assert.deepEqual(next.log, saved.log);
+  assert.deepEqual(
+    Array.from(next.conversation.previousTurns, (r) => r.id),
+    [1],
+  );
+  assert.equal(next.conversation.olderExcerpts.length, 0);
+  f.ipcMain.emit("stop", f.harness.sender());
+  assert.equal(f.harness.taskSnapshot(), null);
+});
+
+test("removing the backend key discards a retained Mac task", (t) => {
+  const f = desktop(t);
+  f.fake.pilot.suspendedTask = () => ({ pending: true, progress: 4 });
+  f.ipcMain.emit("stop", f.harness.sender(), "settings");
+  f.handlers.get("save")(f.harness.sender(), {
+    provider: "deepseek",
+    pilotVision: { host: "direct", model: "deepseek-flash" },
+    model: "deepseek-flash",
+    remove: true,
+    preferences: "",
+    gatewayLine: "cdn",
+  });
+  assert.equal(f.harness.taskSnapshot(), null);
+});
 
 test("closing ASR preserves a live goal, queued question, TTS and camera observation", async (t) => {
   const f = desktop(t);
@@ -2682,6 +2760,47 @@ test("actual main wiring keeps a camera observation Goal across ordinary chat an
   assert.equal(observed, 2);
   await f.harness.changeCall({ camera: false });
   assert.equal(f.harness.observationState().active, false);
+});
+
+test("resident camera wiring can judge frames without another ASR turn, then follow a different typed game", async (t) => {
+  const f = desktop(t);
+  const inputs = [];
+  f.harness.observationSetup(
+    async (_route, _frame, _objective, _signal, options) => {
+      const text = options.context.latestInput?.text;
+      inputs.push(text);
+      return {
+        phase: "event",
+        key: text?.includes("数手指") ? "fingers-three" : "rock-scissors",
+        message: text?.includes("数手指") ? "三根手指。" : "石头赢了。",
+        confirmations: 2,
+      };
+    },
+  );
+  await f.harness.submit("咱们猜拳，你当裁判");
+  assert.equal(f.harness.state().voice, false);
+  f.harness.residentCameraFrame(1);
+  f.harness.residentCameraFrame(2);
+  await tick();
+  assert(inputs.includes("咱们猜拳，你当裁判"));
+  assert(!f.ui.some((row) => JSON.stringify(row).includes("石头赢了。")));
+  f.harness.setBusy(false); // Foreground acknowledgement finishes, eye did not wait for it.
+  f.harness.observationFlush();
+  await tick();
+  assert(f.ui.some((row) => JSON.stringify(row).includes("石头赢了。")));
+  assert.equal(f.calls.filter((row) => row?.[0] === "ask").length, 1);
+
+  await f.harness.submit("改成数手指，看我伸了几根");
+  f.harness.residentCameraFrame(3);
+  await tick();
+  assert(inputs.includes("改成数手指，看我伸了几根"));
+  f.harness.setBusy(false);
+  f.harness.observationFlush();
+  await tick();
+  assert(f.ui.some((row) => JSON.stringify(row).includes("三根手指。")));
+  assert.equal(f.calls.filter((row) => row?.[0] === "ask").length, 2);
+  assert.equal(f.harness.state().voice, false);
+  assert.equal(f.harness.observationState().active, true);
 });
 
 test("actual main dual perception uses admitted text without ASR and survives microphone opt-out", async (t) => {

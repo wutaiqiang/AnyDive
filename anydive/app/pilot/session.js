@@ -31,7 +31,11 @@ const { TaskState } = require("./task-state");
 const { StepCycle } = require("./step-cycle");
 const { ActionAttention } = require("./action-attention");
 const { ExperienceBook, intuitivePolicy } = require("../handbook/experience");
-const { reconcileForeground, reconcilePage } = require("./effect-observation");
+const {
+  reconcileForeground,
+  reconcilePage,
+  foregroundStepEvidence,
+} = require("./effect-observation");
 const { verifiedPoint } = require("./grounding");
 const {
   ExecutionRecovery,
@@ -3468,6 +3472,60 @@ class Pilot {
           ...row,
         }),
     });
+    const methodBlock = () =>
+      this.harness
+        .goalCurrent(this.activeScope)
+        ?.blockers?.find((row) => row.key === "input-method" && !row.resolved);
+    // A local guard vetoes an INPUT METHOD, not the lifetime of the Goal.
+    // One shared recovery budget owns replanning. Never dispatch the vetoed
+    // batch, but let fresh eyes/handbook suggest a different authorized route.
+    const rejectMethod = (reason, code, frame) => {
+      cancelSpeech();
+      this.harness.blockGoal(
+        "input-method",
+        { kind: code, frame, reason },
+        goalToken || {},
+      );
+      recoveryLoop.enter("input-method", { frame, evidence: reason });
+    };
+    const repairProgress = (key, { frame, dispatchedFrame, evidence }) => {
+      const blocked = methodBlock();
+      if (blocked) {
+        // Late evidence of a PREVIOUS action cannot release a newer veto.
+        // Nor can a new screenshot, prose, or a dispatch receipt alone.
+        if (
+          !Number.isSafeInteger(dispatchedFrame) ||
+          dispatchedFrame < blocked.frame ||
+          !evidence
+        )
+          return false;
+        this.harness.resolveGoalBlock(
+          "input-method",
+          { type: "observation", frame, detail: evidence },
+          goalToken || {},
+        );
+        if (methodBlock()) return false;
+      }
+      return recoveryLoop.progress(key, { frame, evidence });
+    };
+    const retryRejectedCompletion = () => {
+      const blocked = methodBlock();
+      if (!blocked) return false;
+      cancelSpeech();
+      recoveryLoop.enter("input-method", {
+        frame: blocked.frame,
+        evidence: blocked.reason,
+      });
+      this.log.push({
+        error:
+          "The last input method was rejected, not executed. Completion is not established. Keep the SAME goal and verified progress; choose a materially different authorized route using the latest frame and handbook. Do not repeat the rejected input or claim it succeeded.",
+      });
+      this.log = this.log.slice(-12);
+      this.wire.previous = null;
+      output = undefined;
+      cap.fence();
+      return true;
+    };
     const attention = new ActionAttention({
       report: (attentionMode, reason, frame) =>
         env.diagnose?.("task-feedback", {
@@ -3525,6 +3583,7 @@ class Pilot {
       )
       ?.catch?.(() => {});
     let achieved;
+    let scrollDispatchedFrame;
     let passiveBaseline;
     let screenProgress;
     let acted = false,
@@ -3832,6 +3891,19 @@ class Pilot {
         base.instructions += "\n" + require("../reply-delivery").readingPolicy;
       }
       if (reviewed?.review.outcome === "complete") {
+        // A refused redundant method need not force MORE input when the
+        // independent whole-goal eye already sees the requested result.
+        // This is current evidence, not acceptance of the planner's "done".
+        if (methodBlock())
+          this.harness.resolveGoalBlock(
+            "input-method",
+            {
+              type: "observation",
+              frame: reviewed.review.frame,
+              detail: reviewed.review.evidence,
+            },
+            goalToken,
+          );
         heldSpeech = true;
         return { complete: true };
       }
@@ -4788,6 +4860,13 @@ class Pilot {
           cap.fence();
           continue;
         }
+        if (pendingScroll && taskState.scrollFeedback.result === "moved")
+          repairProgress("scroll:" + scrollDispatchedFrame, {
+            frame: this.sequence + 1,
+            dispatchedFrame: scrollDispatchedFrame,
+            evidence:
+              "Fresh same-context local feedback verified page movement.",
+          });
         const scrollReview =
           pendingScroll &&
           env.verifyScroll &&
@@ -4842,8 +4921,9 @@ class Pilot {
           });
           if (verifiedScroll) {
             if (!unverifiedTarget)
-              recoveryLoop.progress("scroll:" + scrollReview.sentAt, {
-                frame: this.sequence,
+              repairProgress("scroll:" + scrollReview.sentAt, {
+                frame: this.sequence + 1,
+                dispatchedFrame: scrollDispatchedFrame,
                 evidence: "Independent eye verified scroll movement.",
               });
             // Re-capture before finishing or planning. A page/source change
@@ -5305,6 +5385,17 @@ class Pilot {
               }))
             : null;
         const stepTicket = cycle?.ticket(description, revision);
+        const nativeStep =
+          stepTicket?.fresh &&
+          !stepTicket.partial &&
+          !stepTicket.reconciling &&
+          stepTicket.pending.row.completed === 1 &&
+          foregroundStepEvidence(this.harness, goalToken, {
+            ids: stepTicket.pending.effectIds,
+            frame: stepTicket.pending.row.frame,
+            target: stepTicket.pending.nativeTarget,
+            app: nativeApp,
+          });
         const attentionWindow = attention.forStep(
           stepTicket,
           description,
@@ -5324,15 +5415,17 @@ class Pilot {
           }
         }
         const evidenceOnly = !!stepTicket?.pending.row.reconciliations;
-        const stepTimeoutMs = stepTicket
-          ? require("./review-budget").stepReviewBudget(stepTicket.pending)
-          : 0;
-        const stepSignal = stepTicket
-          ? AbortSignal.any([
-              combined,
-              AbortSignal.timeout(Math.max(1, stepTimeoutMs)),
-            ])
-          : combined;
+        const stepTimeoutMs =
+          stepTicket && !nativeStep
+            ? require("./review-budget").stepReviewBudget(stepTicket.pending)
+            : 0;
+        const stepSignal =
+          stepTicket && !nativeStep
+            ? AbortSignal.any([
+                combined,
+                AbortSignal.timeout(Math.max(1, stepTimeoutMs)),
+              ])
+            : combined;
         const stepContext = stepTicket
           ? require("./grounding-context").groundingContext({
               goal: this.harness.goalCurrent(goalToken.scope),
@@ -5344,8 +5437,9 @@ class Pilot {
         let stepReviewCompleted;
         if (stepTicket)
           diagnoseStep("reviewing", stepTicket.pending.row.id, {
-            stage: "model",
+            stage: nativeStep ? "action" : "model",
             state: "started",
+            ...(nativeStep && { reason: "native-foreground" }),
             dispatchedFrame: stepTicket.pending.row.frame,
             observedFrame: description.frame,
             dispatchFence: stepTicket.pending.boundary?.sequence,
@@ -5356,51 +5450,54 @@ class Pilot {
         // input / speech wait. Existing specialized eyes keep ownership of
         // navigation, scrolling and media instead of adding a duplicate call.
         const stepReview = stepTicket
-          ? (stepTicket.fresh && stepTimeoutMs > 0
-              ? abortable(
-                  Promise.resolve().then(() => {
-                    combined.throwIfAborted();
-                    work.check();
-                    return env.verifyStep({
-                      step: {
-                        id: stepTicket.pending.row.id,
-                        ...goalToken,
-                        dispatchedFrame: stepTicket.pending.row.frame,
-                        observedFrame: description.frame,
-                        timing: { ...stepTicket.pending.row.timing },
-                        afterTiming: {
-                          clock: "process-monotonic-ms",
-                          clockSession: require("../system-clock").clockSession,
-                          capturedAt: stepTicket.observedAt,
+          ? (nativeStep
+              ? Promise.resolve(nativeStep)
+              : stepTicket.fresh && stepTimeoutMs > 0
+                ? abortable(
+                    Promise.resolve().then(() => {
+                      combined.throwIfAborted();
+                      work.check();
+                      return env.verifyStep({
+                        step: {
+                          id: stepTicket.pending.row.id,
+                          ...goalToken,
+                          dispatchedFrame: stepTicket.pending.row.frame,
+                          observedFrame: description.frame,
+                          timing: { ...stepTicket.pending.row.timing },
+                          afterTiming: {
+                            clock: "process-monotonic-ms",
+                            clockSession:
+                              require("../system-clock").clockSession,
+                            capturedAt: stepTicket.observedAt,
+                          },
                         },
-                      },
-                      expectation: stepTicket.expectation,
-                      actions: stepTicket.actions,
-                      receiptOnlyActions: stepTicket.receiptOnlyActions,
-                      partial: stepTicket.partial,
-                      reconciling: stepTicket.reconciling,
-                      request: currentRequest,
-                      taskContext: stepContext,
-                      before: stepTicket.before,
-                      after: frame.images[0],
-                      attention: stepDetail,
-                      signal: stepSignal,
-                      timeoutMs: stepTimeoutMs,
-                    });
-                  }),
-                  stepSignal,
-                ).catch(() => ({
-                  outcome: "uncertain",
-                  evidence: "",
-                  unavailable: true,
-                  timedOut: stepSignal.aborted && !combined.aborted,
-                }))
-              : Promise.resolve({
-                  outcome: "uncertain",
-                  evidence: "",
-                  unavailable: stepTimeoutMs <= 0,
-                  timedOut: stepTimeoutMs <= 0,
-                })
+                        expectation: stepTicket.expectation,
+                        actions: stepTicket.actions,
+                        receiptOnlyActions: stepTicket.receiptOnlyActions,
+                        partial: stepTicket.partial,
+                        reconciling: stepTicket.reconciling,
+                        request: currentRequest,
+                        taskContext: stepContext,
+                        before: stepTicket.before,
+                        after: frame.images[0],
+                        attention: stepDetail,
+                        signal: stepSignal,
+                        timeoutMs: stepTimeoutMs,
+                      });
+                    }),
+                    stepSignal,
+                  ).catch(() => ({
+                    outcome: "uncertain",
+                    evidence: "",
+                    unavailable: true,
+                    timedOut: stepSignal.aborted && !combined.aborted,
+                  }))
+                : Promise.resolve({
+                    outcome: "uncertain",
+                    evidence: "",
+                    unavailable: stepTimeoutMs <= 0,
+                    timedOut: stepTimeoutMs <= 0,
+                  })
             ).then((outcome) => {
               stepReviewCompleted = performance.now();
               return outcome;
@@ -5416,7 +5513,11 @@ class Pilot {
                   outcome.outcome === "reached") ||
                 (!!outcome?.requiredOutput && !readingRequired);
         progressPending = !!(viewportReview || stepReview);
-        if (outcomeReview || unverifiedTarget) stream.blocked = true;
+        // A recovery prefix must not make stream.started bypass the same
+        // local guard that vetoed the preceding method. Validate the complete
+        // replacement batch before dispatch; ordinary fast prefixes remain.
+        if (outcomeReview || unverifiedTarget || methodBlock())
+          stream.blocked = true;
         if (task) {
           activeBatch = { stream, view };
           // Persist a possible in-flight prefix even if the app exits before EOF.
@@ -5761,13 +5862,15 @@ class Pilot {
                   ? pageChanged
                     ? "step-page-changed"
                     : "step-context-changed"
-                  : !stepTicket.fresh
-                    ? "step-stale-frame"
-                    : outcome.timedOut
-                      ? "step-review-timeout"
-                      : outcome.unavailable
-                        ? "step-review-failed"
-                        : "step-" + (result?.outcome || "uncertain"),
+                  : nativeStep
+                    ? "native-foreground"
+                    : !stepTicket.fresh
+                      ? "step-stale-frame"
+                      : outcome.timedOut
+                        ? "step-review-timeout"
+                        : outcome.unavailable
+                          ? "step-review-failed"
+                          : "step-" + (result?.outcome || "uncertain"),
                 dispatchedFrame: stepTicket.pending.row.frame,
                 observedFrame: description.frame,
                 attempt: result?.observations,
@@ -5784,8 +5887,9 @@ class Pilot {
             );
             progressPending = false;
             if (result?.status === "verified" && !unverifiedTarget)
-              recoveryLoop.progress("step:" + result.id, {
+              repairProgress("step:" + result.id, {
                 frame: description.frame,
+                dispatchedFrame: result.frame,
                 evidence: result.evidence,
               });
             if (result?.status !== "verified") {
@@ -7039,6 +7143,7 @@ class Pilot {
           const terminal = await reviewTerminal(answer);
           if (terminal.stopped) return;
           if (terminal.retry || repairMissingOutput()) continue;
+          if (retryRejectedCompletion()) continue;
           // An action request answered in prose was never executed, so the
           // user only hears the model describe the action it did not take.
           // Give the model one more chance to return the desktop call (or
@@ -7174,6 +7279,7 @@ class Pilot {
           const terminal = await reviewTerminal(last.text);
           if (terminal.stopped) return;
           if (terminal.retry || repairMissingOutput()) continue;
+          if (retryRejectedCompletion()) continue;
           trace("answer");
           record();
           return await finish(last.text);
@@ -7421,14 +7527,9 @@ class Pilot {
         if (loop?.region || loop?.pause) {
           const reason =
             "Repeated clicks on the same control produced no visible progress. This batch was skipped. Do not guess again. Inspect the full screen and use a different visible target; if the target, contact name, or ASR spelling is ambiguous, call ask_user with the exact visible candidate labels instead of trying more candidates.";
-          trace(loop.pause ? "interrupted" : "replan", Error(reason));
+          trace("replan", Error(reason));
           record();
-          if (loop.pause) {
-            this.pause();
-            return paused(
-              tr("Paused · Repeated clicks without visible progress"),
-            );
-          }
+          rejectMethod(reason, "click-loop", description.frame);
           this.log.push({
             frame: description.frame,
             completed: 0,
@@ -7448,18 +7549,9 @@ class Pilot {
           const reason = repeat.nearby
             ? "The same control was already clicked in a recent batch, so this batch was skipped. Do not click that control again. Check the intended app, window focus and target on the screen, choose a different visible route, or call ask_user with exact visible labels."
             : "The same action batch already ran on an unchanged screen. This repeat was skipped. Inspect the current screen and take a different approach. If the target or an ASR-homophone name is still unclear, call ask_user with the exact visible candidate labels instead of repeating or typing more guesses.";
-          trace(repeat.pause ? "interrupted" : "replan", Error(reason));
+          trace("replan", Error(reason));
           record();
-          if (repeat.pause) {
-            this.pause();
-            return paused(
-              tr(
-                repeat.nearby
-                  ? "Paused · The same control was clicked repeatedly without progress"
-                  : "Paused · Repeated actions without visible progress",
-              ),
-            );
-          }
+          rejectMethod(reason, "batch-repeat", description.frame);
           this.log.push({
             frame: description.frame,
             completed: 0,
@@ -7488,14 +7580,9 @@ class Pilot {
               { lane: "P1", source: "task-state" },
             )
             ?.catch?.(() => {});
-          trace(blocked.pause ? "interrupted" : "replan", Error(reason));
+          trace("replan", Error(reason));
           record();
-          if (blocked.pause) {
-            this.pause();
-            return paused(
-              tr("Paused · Repeated actions without visible progress"),
-            );
-          }
+          rejectMethod(reason, blocked.code, description.frame);
           this.log.push({
             frame: description.frame,
             completed: 0,
@@ -7680,6 +7767,8 @@ class Pilot {
           else {
             trace("executed");
             const sent = steps.slice(0, receipt.completed);
+            if (sent.some((step) => taskState.scrollProbe(step)))
+              scrollDispatchedFrame = description.frame;
             if (
               sent.some((s) => s.focusAnchor) &&
               sent.some((s) => ["tab", "shift+tab"].includes(s.text))
@@ -7897,7 +7986,11 @@ class Pilot {
           }
           record();
         }
-        if (achieved || taskState.openDispatched) {
+        if (
+          achieved ||
+          taskState.openDispatched ||
+          (steps.length === 1 && ["open", "switch"].includes(steps[0].action))
+        ) {
           // Only a new native foreground read can validate a just-issued
           // launch. frame.meta.app still describes the pre-action capture.
           const identityNow = env.foregroundIdentity?.();
@@ -7910,6 +8003,24 @@ class Pilot {
             receipt.effectIds,
             identityNow,
           );
+          const nativeEvidence =
+            receipt.completed === steps.length &&
+            !receipt.error &&
+            !receipt.interrupted &&
+            steps.length === 1 &&
+            ["open", "switch"].includes(steps[0].action) &&
+            foregroundStepEvidence(this.harness, goalToken, {
+              ids: receipt.effectIds,
+              frame: description.frame,
+              target: steps[0].text,
+              app: appNow,
+            });
+          if (nativeEvidence)
+            repairProgress("foreground:" + receipt.effectIds[0], {
+              frame: description.frame,
+              dispatchedFrame: description.frame,
+              evidence: nativeEvidence.evidence,
+            });
           const repair = taskState.verifyOpen(appNow);
           if (taskState.intent.url && work.authority === "control") {
             const pageNow = await abortable(

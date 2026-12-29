@@ -23,6 +23,55 @@ const model = "thinkingmachines/Inkling-2-Small";
 const route = (base = external) =>
   resolveVision({ host: "inkling", model, base });
 
+test("auxiliary Inkling SSE lanes use the same strict adapter as the planner", async () => {
+  const packet = (delta, finish_reason) => ({
+    choices: [{ index: 0, delta, finish_reason }],
+  });
+  const response = (...chunks) =>
+    new Response(
+      chunks.map((row) => "data: " + JSON.stringify(row) + "\n\n").join("") +
+        "data: [DONE]\n\n",
+      {
+        headers: { "Content-Type": "text/event-stream" },
+      },
+    );
+  const text = '{"summary":"visible page"}';
+  for (const profile of ["fast", "deliberate", "task"]) {
+    const reply = await chatCompletions(route(), {
+      profile,
+      onUsage() {},
+      messages: [{ role: "user", content: "Observe only" }],
+      request: async () =>
+        response(packet({ content: text }, "stop"), packet({}, "stop"), {
+          usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 },
+        }),
+    });
+    assert.equal(reply.message.content, text);
+  }
+  // Normalization never accepts truncation or content arriving after finish.
+  await assert.rejects(
+    chatCompletions(route(), {
+      messages: [],
+      onUsage() {},
+      request: async () =>
+        response(packet({ content: '{"summary":' }, "length")),
+    }),
+    /output limit/,
+  );
+  await assert.rejects(
+    chatCompletions(route(), {
+      messages: [],
+      onUsage() {},
+      request: async () =>
+        response(
+          packet({ content: text }, "stop"),
+          packet({ content: "extra" }, "stop"),
+        ),
+    }),
+    /invalid response/,
+  );
+});
+
 test("JD Inkling accepts canonical deployment roots, separates public/internal and keeps generic HTTP forbidden", () => {
   for (const root of [internal, external]) {
     for (const suffix of [

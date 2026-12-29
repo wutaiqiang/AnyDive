@@ -101,6 +101,14 @@ class StepCycle {
       displayRevision,
       displayId: frame.displayId,
       source: source ?? frame.lane,
+      // An explicit expectation may ask for more than app focus. Such steps
+      // still use the visual reviewer; only a bare ONE-app transition has a
+      // fully known native postcondition. Never persist this input authority.
+      ...(!trim(expectation) &&
+        steps.length === 1 &&
+        ["open", "switch"].includes(steps[0].action) && {
+          nativeTarget: steps[0].text,
+        }),
     };
     return row.id;
   }
@@ -142,6 +150,7 @@ class StepCycle {
       receipt.partialCharacters ||
       row.completed < row.requested
     );
+    pending.effectIds = [...(receipt.effectIds || [])];
     row.actions = row.actions.slice(
       0,
       row.completed + (receipt.partialCharacters ? 1 : 0),
@@ -250,7 +259,9 @@ class StepCycle {
       row.status = "verified";
       row.evidenceSource = ticket.reconciling
         ? "current-state"
-        : "post-dispatch";
+        : result.evidenceSource === "native-foreground"
+          ? "native-foreground"
+          : "post-dispatch";
       this.memory.failures = 0;
       this.pending = null;
     } else if (outcome === "not-achieved") {

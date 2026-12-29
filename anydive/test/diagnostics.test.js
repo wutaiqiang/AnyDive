@@ -25,6 +25,26 @@ function fixture(t, options = {}) {
   });
 }
 const unpack = (d) => JSON.parse(gunzipSync(d.bundle()).toString());
+test("task handoff telemetry retains provenance and progress counts, not task payloads", (t) => {
+  const d = fixture(t);
+  d.record("task-handoff", {
+    state: "saved",
+    reason: "settings",
+    goalId: 4,
+    goalRevision: 2,
+    completed: 7,
+    count: 3,
+    taskMemory: { secret: "PRIVATE" },
+    conversation: "PRIVATE",
+    key: "PRIVATE",
+  });
+  const row = unpack(d).records.find((r) => r.event === "task-handoff");
+  assert.equal(row?.state, "saved");
+  assert.equal(row.goalId, 4);
+  assert.equal(row.completed, 7);
+  assert.equal(row.count, 3);
+  assert(!JSON.stringify(row).includes("PRIVATE"));
+});
 test("attention and deliberation telemetry survive sanitization without images or handbook content", (t) => {
   const d = fixture(t);
   d.record("task-feedback", {
@@ -1403,6 +1423,9 @@ test("main-process monotonic timestamps survive export and cannot be injected by
     interactionSource: "text",
     state: "started",
     monotonicMs: 999999999999,
+    wallTimeMs: 1,
+    clockSession: "00000000-0000-0000-0000-000000000000",
+    recordSequence: 900000,
   });
   d.record("voice-playback", {
     interactionId: 8,
@@ -1419,6 +1442,12 @@ test("main-process monotonic timestamps survive export and cannot be injected by
     ),
   );
   assert(report.records[1].monotonicMs >= report.records[0].monotonicMs);
+  for (const [i, row] of report.records.entries()) {
+    assert.match(row.time, /\.\d{3}Z$/);
+    assert.equal(row.wallTimeMs, Date.parse(row.time));
+    assert.equal(row.clockSession, require("../app/system-clock").clockSession);
+    assert.equal(row.recordSequence, i + 1);
+  }
   assert.deepEqual(report.records[1].relatedInteractionIds, [9]);
   assert.doesNotMatch(JSON.stringify(report), /PRIVATE/);
 });

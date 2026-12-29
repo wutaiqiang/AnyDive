@@ -378,7 +378,7 @@ const assistantCall = (value, id = "assistant-1") => ({
     },
   ],
 });
-function setup(outputs) {
+function setup(outputs, environment = {}) {
   const requests = [],
     bases = [],
     messages = [],
@@ -419,6 +419,7 @@ function setup(outputs) {
       disarm() {},
       controls: () => ctx,
       preview: () => false,
+      ...environment,
     },
   );
   return {
@@ -2752,9 +2753,14 @@ test("Windows holds streamed and final desktop commands until the draft supersed
 test("Windows rechecks a repeated target with a crop and never clicks unchanged pixels again", async () => {
   const { clickLoop } = require("../app/windows/click-loop");
   const f = setup(
-    ["click 105,104", "click 102,104", "double 99,104", "click 103,104"].map(
-      (cmd, i) => batch(i, cmd),
-    ),
+    [
+      "click 105,104",
+      "click 102,104",
+      "double 99,104",
+      "click 103,104",
+      "click 103,104",
+      "click 103,104",
+    ].map((cmd, i) => batch(i, cmd)),
   );
   const regions = [];
   f.pilot.env.platform = "win32";
@@ -2765,12 +2771,17 @@ test("Windows rechecks a repeated target with a crop and never clicks unchanged 
   };
   await f.pilot.ask("check the accounts");
   assert.equal(f.ctx.events.filter((e) => e[0] === "click").length, 2);
-  assert.deepEqual(regions.at(-1), { x: 0, y: 0, w: 250, h: 250 });
+  assert.deepEqual(regions.find(Boolean), { x: 0, y: 0, w: 250, h: 250 });
+  assert.equal(
+    regions.at(-1),
+    undefined,
+    "recovery zooms out before choosing a new route",
+  );
   assert.match(
     checkpointContext(f.requests[3][1]).history.at(-1).error,
     /batch was skipped/,
   );
-  assert.match(f.messages[0], /Repeated clicks/);
+  assert.match(f.messages[0], /Local recovery/);
   assert(f.pilot.pending);
   assert.deepEqual(f.errors, []);
 });
@@ -4871,12 +4882,13 @@ test("a model that writes a desktop call as text still runs the batch", async ()
   );
   assert.deepEqual(f.messages, ["ok"]);
 });
-test("a repeated batch on an unchanged screen is skipped once and then pauses", async () => {
+test("unchanged repeated batches never replay while bounded recovery seeks a different method", async () => {
   const { batchGuard } = require("../app/pilot/loop-guard");
   const f = setup([
     batch(1, "click 500,500"),
     batch(2, "click 505,495"),
     batch(3, "click 496,503"),
+    batch(4, "click 504,504"),
   ]);
   f.pilot.env.batchGuard = () => batchGuard();
   await f.pilot.ask("open the menu");
@@ -4884,7 +4896,7 @@ test("a repeated batch on an unchanged screen is skipped once and then pauses", 
     f.ctx.events.filter(([name]) => name === "click"),
     [["click", 500, 500, "left", 1]],
   );
-  assert.match(f.messages[0], /Repeated actions/);
+  assert.match(f.messages[0], /Local recovery/);
   assert(f.pilot.pending);
   assert.deepEqual(f.errors, []);
 });
@@ -5112,11 +5124,12 @@ test("the same control clicked inside rewritten multi-step batches is a loop", (
     nearby: true,
   });
 });
-test("a repeated close shortcut is skipped once and then pauses", async () => {
+test("a repeated close shortcut is never replayed during bounded recovery", async () => {
   const f = setup([
     batch(1, "hotkey cmd+w"),
     batch(2, "hotkey cmd+w"),
     batch(3, "hotkey cmd+w"),
+    batch(4, "hotkey cmd+w"),
   ]);
   f.pilot.env.platform = "darwin";
   await f.pilot.ask("关闭当前页面然后整理另一个标签");
@@ -5124,7 +5137,7 @@ test("a repeated close shortcut is skipped once and then pauses", async () => {
     f.ctx.events.filter(([name]) => name === "key"),
     [["key", "meta+w"]],
   );
-  assert.match(f.messages[0], /Repeated actions/);
+  assert.match(f.messages[0], /Local recovery/);
   assert(f.pilot.pending);
   assert.deepEqual(f.errors, []);
 });
@@ -5233,6 +5246,7 @@ test("an address-bar shortcut in a known non-browser app is rejected before exec
   const f = setup([
     batch(1, "hotkey cmd+l\nhotkey cmd+c"),
     batch(2, 'done "skipped"'),
+    batch(3, 'done "skipped"'),
   ]);
   f.pilot.env.platform = "darwin";
   f.pilot.env.app = () => "WeChat";
@@ -5240,7 +5254,8 @@ test("an address-bar shortcut in a known non-browser app is rejected before exec
   assert.deepEqual(f.errors, []);
   assert.deepEqual(f.ctx.events, []);
   assert(f.pilot.log.some((row) => /web browser/.test(row?.error || "")));
-  assert.deepEqual(f.messages, ["skipped"]);
+  assert.match(f.messages.at(-1), /Local recovery/);
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
 });
 
 test("a website open finishes after native tab verification without another model round", async () => {
@@ -6142,6 +6157,75 @@ test("settings restore uses authoritative Goal and discards stale task receipts"
   assert.equal(f.pilot.goalState.id, bus.goalCurrent().id);
   assert.deepEqual(f.pilot.log, []);
   assert.equal(f.pilot.taskMemory, undefined);
+});
+
+test("a new Mac backend resumes the same task with receipts and switches to WeChat instead of restarting the browser", async (t) => {
+  const { HarnessBus } = require("../app/harness/bus");
+  const bus = new HarnessBus();
+  const goal = "收集新闻链接，然后发到已确认的群聊";
+  bus.beginGoal(goal);
+  const before = setup([], { harness: bus, platform: "darwin" });
+  before.pilot.goal = goal;
+  before.pilot.pending = true;
+  before.pilot.evidenceToken = bus.goalToken();
+  before.pilot.progress = 3;
+  before.pilot.taskMemory = {
+    ...require("../app/pilot/task-memory").newTaskMemory(),
+    outputJournal: {
+      owner: bus.goalToken(),
+      serial: 1,
+      rows: [
+        {
+          id: 1,
+          purpose: "answer",
+          text: "https://example.test/news",
+          state: "delivered",
+          channel: "text",
+        },
+      ],
+    },
+  };
+  before.pilot.log = [
+    {
+      frame: 1,
+      commands: 'hotkey cmd+l\ntype "https://example.test/news"\npress enter',
+      completed: 3,
+    },
+  ];
+  const saved = before.pilot.suspendedTask(true);
+  before.pilot.close();
+  assert.equal(bus.goalCurrent().status, "paused");
+
+  const f = setup([batch(2, "switch 微信"), batch(3, 'done "已切到微信。"')], {
+    harness: bus,
+    platform: "darwin",
+  });
+  t.after(() => f.pilot.close());
+  let foreground = "Microsoft Edge";
+  f.pilot.env.app = f.pilot.env.foregroundApp = () => foreground;
+  const switched = [];
+  f.ctx.switchApp = async (name) => {
+    switched.push(name);
+    foreground = "WeChat";
+  };
+  assert.equal(f.pilot.restoreTask(saved), true);
+  assert.equal(f.pilot.session, undefined);
+  assert.equal(f.pilot.progress, 3);
+  await f.pilot.ask("继续");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(switched, ["微信"]);
+  assert.deepEqual(f.ctx.events, []);
+  const sent = checkpointContext(f.requests[0][1]);
+  assert.equal(sent.request, goal);
+  assert.equal(sent.history[0].completed, 3);
+  assert.equal(
+    sent.outputProgress.outputs[0].text,
+    "https://example.test/news",
+  );
+  assert(
+    f.frames() > 0,
+    "resume captures fresh evidence, not an old screenshot",
+  );
 });
 
 test("local parked snapshots cannot resurrect a Goal without an authoritative stack", () => {
@@ -7317,6 +7401,8 @@ test("Pilot dispatches one border correction through both loop guards, then bloc
     batch(2, "click 520,500"),
     batch(3, "click 520,500"),
     batch(4, "click 519,500"),
+    batch(5, "click 519,500"),
+    batch(6, "click 519,500"),
   ]);
   const view = new Uint8Array(96 * 60);
   f.pilot.env.platform = "darwin";
@@ -12455,7 +12541,11 @@ test("foreground and repeat guards also emit resumable control status rather tha
     const f = setup(
       failure === "foreground"
         ? [batch(1, "open Safari"), batch(2, 'done "opened"')]
-        : [batch(1, "click 100,200")],
+        : [
+            batch(1, "click 100,200"),
+            batch(2, "click 100,200"),
+            batch(3, "click 100,200"),
+          ],
     );
     t.after(() => f.pilot.close());
     const completions = [];
@@ -12478,6 +12568,198 @@ test("foreground and repeat guards also emit resumable control status rather tha
       "UI notices are not fabricated assistant answers",
     );
   }
+});
+
+for (const guard of ["click-loop", "batch", "task-state"])
+  test(`${guard} vetoes a failed method without killing the goal before a verified app-switch repair`, async (t) => {
+    const f = setup([
+      ...(guard === "task-state"
+        ? [batch(1, "hotkey cmd+l"), batch(2, "hotkey cmd+l")]
+        : [batch(1, "click 100,200")]),
+      batch(3, "switch 微信"),
+      batch(4, 'done "已切到微信"'),
+    ]);
+    t.after(() => f.pilot.close());
+    let app = "Notes";
+    f.pilot.env.platform = "darwin";
+    f.pilot.env.app = f.pilot.env.foregroundApp = () => app;
+    const switched = [];
+    f.ctx.switchApp = async (name) => {
+      switched.push(name);
+      app = "WeChat";
+    };
+    const refuseClicks = (steps) =>
+      steps.some((s) => s.action === "click") ? { pause: true } : null;
+    if (guard === "click-loop") f.pilot.env.clickLoop = () => refuseClicks;
+    if (guard === "batch") f.pilot.env.batchGuard = () => refuseClicks;
+    f.pilot.c.askUser = () => assert.fail("No missing user information");
+    await f.pilot.ask("切换到微信");
+    assert.deepEqual(f.errors, []);
+    assert.deepEqual(
+      f.ctx.events,
+      [],
+      "rejected click/shortcut never executes",
+    );
+    assert.deepEqual(switched, ["微信"]);
+    assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+    assert.match(f.messages.at(-1), /Opened/);
+  });
+
+test("a streamed move prefix cannot bypass a refused method, but a verified replacement still runs", async (t) => {
+  const f = setup([
+    batch(1, "click 100,200"),
+    batch(2, "move 100,200\nclick 100,200"),
+    batch(3, "switch 微信"),
+  ]);
+  t.after(() => f.pilot.close());
+  let app = "Notes";
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.app = f.pilot.env.foregroundApp = () => app;
+  const switched = [];
+  f.ctx.switchApp = async (name) => {
+    switched.push(name);
+    app = "WeChat";
+  };
+  f.pilot.env.clickLoop = () => (steps) =>
+    steps.some((s) => s.action === "click") ? { pause: true } : null;
+  const send = f.pilot.wire.send;
+  f.pilot.wire.send = async (...args) => {
+    const response = await send(...args);
+    if (f.requests.length === 2)
+      args[6].feed(response.output[0].call_id, "move 100,200\n");
+    return response;
+  };
+  await f.pilot.ask("切换到微信");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.ctx.events, [], "no speculative move or vetoed click");
+  assert.deepEqual(switched, ["微信"]);
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+});
+
+test("a vetoed action cannot become success through observe/prose/done instead of verified repair", async (t) => {
+  const f = setup([
+    batch(1, "click 100,200"),
+    batch(2, "inspect"),
+    batch(3, 'done "已完成"'),
+  ]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.clickLoop = () => (steps) =>
+    steps.some((s) => s.action === "click") ? { pause: true } : null;
+  await f.pilot.ask("点击联系人");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.ctx.events, []);
+  assert.equal(
+    f.requests.length,
+    3,
+    "only bounded recovery, not endless done/replan",
+  );
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+  assert.match(f.messages.at(-1), /Local recovery/);
+  assert(!f.pilot.memory.turns.some((r) => r.answer === "已完成"));
+});
+
+test("a rejected redundant method can finish when independent whole-goal evidence proves the current result", async (t) => {
+  const f = setup([batch(1, "click 100,200"), batch(2, 'done "已在所需页面"')]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.clickLoop = () => () => ({ pause: true });
+  let reviews = 0;
+  f.pilot.env.verifyTask = async () => {
+    reviews++;
+    return taskResult(
+      "complete",
+      "The requested page is already visible in the fresh frame.",
+    );
+  };
+  await f.pilot.ask("显示所需页面");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(
+    f.ctx.events,
+    [],
+    "do not force another input just to clear a method guard",
+  );
+  assert.equal(reviews, 1);
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+});
+
+test("manual mouse takeover stops a recovery switch before it dispatches", async (t) => {
+  const f = setup([batch(1, "click 100,200"), batch(2, "switch 微信")]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.app = f.pilot.env.foregroundApp = () => "Notes";
+  let takeover = false;
+  f.pilot.env.clickLoop = () => (steps) =>
+    steps.some((s) => s.action === "click")
+      ? ((takeover = true), { pause: true })
+      : null;
+  f.ctx.taken = () => (takeover ? "Paused · Pointer moved" : false);
+  f.ctx.switchApp = () =>
+    assert.fail("owner took the mouse; no automatic switch");
+  await f.pilot.ask("切换到微信");
+  assert.deepEqual(f.ctx.events, []);
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+  assert([...f.messages, ...f.errors].some((r) => /Pointer moved/.test(r)));
+});
+
+test("native app proof skips a visual POST while the next independent step still uses fresh eyes", async (t) => {
+  const f = setup([
+    batch(1, "switch Mail"),
+    batch(2, "press tab"),
+    batch(3, 'done "已选中"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  let app = "Notes";
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.app = f.pilot.env.foregroundApp = () => app;
+  f.ctx.switchApp = async () => {
+    app = "Mail";
+  };
+  const reviews = [];
+  f.pilot.env.verifyStep = async (input) => {
+    reviews.push(input.actions);
+    assert(
+      !input.actions.some((action) => /switch/.test(action)),
+      "native focus does not pay for another VLM",
+    );
+    return {
+      outcome: "verified",
+      evidence: "The requested field is visibly focused",
+    };
+  };
+  await f.pilot.ask("切换到邮件，然后用键盘选中输入框");
+  assert.deepEqual(f.errors, []);
+  assert.equal(reviews.length, 1);
+  assert.deepEqual(f.ctx.events, [["key", "tab"]]);
+  const cycle = checkpointContext(f.requests[2][1]).executionCycle;
+  assert.equal(cycle.steps[0].evidenceSource, "native-foreground");
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+});
+
+test("an explicit app-step expectation beyond foreground still requires the visual reviewer", async (t) => {
+  const f = setup([
+    batch(1, 'expect "Draft is visible"\nswitch Mail'),
+    batch(2, 'done "draft checked"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  let app = "Notes",
+    reviews = 0;
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.app = f.pilot.env.foregroundApp = () => app;
+  f.ctx.switchApp = async () => {
+    app = "Mail";
+  };
+  f.pilot.env.verifyStep = async () => {
+    reviews++;
+    return { outcome: "verified", evidence: "The named draft is visible" };
+  };
+  await f.pilot.ask("检查邮件里的草稿");
+  assert.deepEqual(f.errors, []);
+  assert.equal(
+    reviews,
+    1,
+    "foreground alone cannot establish document contents",
+  );
 });
 
 test("pure camera partial prefill never parks the UI or repeatedly snapshots the desktop", async (t) => {

@@ -113,7 +113,12 @@ const enums = {
   scrollInput: ["wheel", "keyboard"],
   recordingProfile: ["balanced", "detail"],
   recordingCodec: ["h264", "vp8", "vp9", "unknown"],
-  evidenceSource: ["endpoint", "post-dispatch", "current-state"],
+  evidenceSource: [
+    "endpoint",
+    "post-dispatch",
+    "current-state",
+    "native-foreground",
+  ],
   scrollResult: ["pending", "moved", "unchanged", "unknown", "context-changed"],
   storageBackend: ["local-vault", "legacy-electron"],
   signatureKind: ["development", "signed", "adhoc", "unsigned", "unknown"],
@@ -418,6 +423,8 @@ const enums = {
     "OperationError",
   ],
   reason: [
+    "input-method",
+    "native-foreground",
     "grounding-unverified",
     "pending-question",
     "goal-blocked",
@@ -813,6 +820,7 @@ const events = new Set([
   "renderer-exit",
   "export",
   "task",
+  "task-handoff",
   "task-route",
   "task-feedback",
   "model-request",
@@ -1000,6 +1008,14 @@ function fields(value = {}, event = "") {
     value.monotonicMs <= 1e12
   )
     out.monotonicMs = value.monotonicMs;
+  if (
+    Number.isSafeInteger(value.wallTimeMs) &&
+    value.wallTimeMs >= 0 &&
+    value.wallTimeMs <= 8640000000000000
+  )
+    out.wallTimeMs = value.wallTimeMs;
+  if (/^[a-f0-9-]{36}$/.test(value.clockSession || ""))
+    out.clockSession = value.clockSession;
   if (event === "model-payload") {
     for (const [key, kind] of [
       ["requestBody", "request"],
@@ -1766,6 +1782,11 @@ function createDiagnostics({
   }
   function record(event, value) {
     if (!available || !events.has(event)) return;
+    // Stamp at ENTRY, before sanitizing a large model payload or writing a
+    // file. This is host receipt time, not a made-up device/provider time.
+    const wallTimeMs = Date.now();
+    const monotonicMs = Math.round(performance.now());
+    const sequence = ++recordSequence;
     try {
       const background = backgroundRecord({ ...value, event });
       const target =
@@ -1796,13 +1817,15 @@ function createDiagnostics({
             : maxBytes;
       const line =
         JSON.stringify({
-          time: new Date().toISOString(),
+          time: new Date(wallTimeMs).toISOString(),
           session,
           event,
           ...fields(value, event),
-          recordSequence: ++recordSequence,
+          recordSequence: sequence,
           // One MAIN-process clock, not renderer/device/provider timestamps.
-          monotonicMs: Math.round(performance.now()),
+          monotonicMs,
+          wallTimeMs,
+          clockSession: require("./system-clock").clockSession,
         }) + "\n";
       if (
         fs.existsSync(target) &&

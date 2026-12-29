@@ -9,18 +9,7 @@
     if (parent) parent.append(node);
     return node;
   };
-  const time = (value) => {
-    const date = new Date(value);
-    if (!Number.isFinite(date.getTime())) return "未知时间";
-    return (
-      date.toLocaleString("zh-CN", {
-        timeZone: "Asia/Shanghai",
-        hour12: false,
-      }) +
-      "." +
-      String(date.getUTCMilliseconds()).padStart(3, "0")
-    );
-  };
+  const time = AnyDiveReviewStreams.formatTime;
   function detail(parent, title, value, open = false) {
     const d = el("details", undefined, parent);
     d.open = open;
@@ -323,7 +312,7 @@
     $("request-title").textContent =
       `trace ${r.traceId} · ${r.requestProfile || "unknown"} · ${r.modelName || body.model || "unknown"}`;
     $("request-meta").textContent =
-      `${time(r.time)} 北京时间 | session ${r.session} | interaction ${r.interactionId ?? "缺失"} | Goal ${r.goalId ?? "缺失"} / rev ${r.goalRevision ?? "缺失"}`;
+      `${time(r.time)} 北京时间 | #${r.recordSequence ?? "?"} · 单调时钟 ${r.monotonicMs ?? "未知"} ms | session ${r.session} | interaction ${r.interactionId ?? "缺失"} | Goal ${r.goalId ?? "缺失"} / rev ${r.goalRevision ?? "缺失"}`;
     $("warnings").textContent = [
       r.requestBody?.truncated
         ? "请求诊断已截断；不能据此断言实际 POST 缺了后半段。"
@@ -374,10 +363,10 @@
     $("output").replaceChildren();
     if (!responses.length) el("p", "截至当前游标未见结束记录。", $("output"));
     responses.forEach((response) => {
-      const ms = Date.parse(response.time) - Date.parse(r.time);
+      const duration = AnyDiveReviewStreams.elapsed(r, response);
       el(
         "p",
-        `${response.state} · HTTP ${response.httpStatus ?? "未记录"} · ${time(response.time)} · ${ms} ms`,
+        `${response.state} · HTTP ${response.httpStatus ?? "未记录"} · ${time(response.time)} · ${duration.ms ?? "未知"} ms · ${duration.basis}`,
         $("output"),
       );
       detail(

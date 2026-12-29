@@ -14,6 +14,7 @@ const {
   repeatKind,
 } = require("./action-semantics");
 const path = require("node:path");
+const { createHash } = require("node:crypto");
 const { ScrollFeedback } = require("./scroll-feedback");
 const { KeyboardNavigation } = require("./keyboard-navigation");
 const { validCompletion } = require("./completion-contract");
@@ -26,6 +27,24 @@ const {
   known,
   website,
 } = require("../applications");
+
+// Address/find shortcuts prepare an input, not a whole navigation/search.
+// Compare their actual typed destination, without retaining it in telemetry.
+// Changing a wait, expectation or comment must not disguise the same retry.
+function preparedTarget(steps, kind) {
+  if (!["address", "find"].includes(kind)) return null;
+  const start = steps.findIndex((step) => repeatKind(step) === kind);
+  if (start < 0) return null;
+  const text = [];
+  for (const step of steps.slice(start + 1)) {
+    if (["type", "paste"].includes(step.action)) text.push(step.text);
+    else if (!text.length && describe(step).chord === "meta+a") continue;
+    else if (describe(step).input) break;
+  }
+  return text.length
+    ? createHash("sha256").update(text.join("")).digest("hex")
+    : null;
+}
 
 const actionVerbs =
   /(?:打开|開啟|开启|启动|啟動|关闭|關閉|点击|點擊|点开|點開|搜索|查找|输入|輸入|发送|發送|发给|複製|复制|切换|切換|选择|選擇|播放|暂停|暫停|刷新|滚动|滾動|open|launch|click|close|search|type|send|copy|switch|play|pause|refresh|reload|scroll)/iu;
@@ -758,7 +777,12 @@ class TaskState {
         );
       }
       const last = this.lastKindAttempt(kind);
-      if (last && last.screenChanged === false)
+      const target = preparedTarget(steps, kind);
+      if (
+        last &&
+        last.screenChanged === false &&
+        (!target || target === last.targets?.[kind])
+      )
         return this.blocked(
           "kind:" + kind,
           "The same shortcut was repeated with no visible change. Inspect the screen before trying it again.",
@@ -870,6 +894,7 @@ class TaskState {
       screenChanged: null,
       keyboardOnly: keyboardBatch(sent),
       kinds: [],
+      targets: {},
       toggle: null,
       at: this.clock(),
     };
@@ -879,6 +904,8 @@ class TaskState {
       if (kind) {
         this.kinds.set(kind, (this.kinds.get(kind) || 0) + 1);
         entry.kinds.push(kind);
+        const target = preparedTarget(sent, kind);
+        if (target) entry.targets[kind] = target;
       }
       const sem = describe(step);
       if (sem.toggle) {

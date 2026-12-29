@@ -529,6 +529,12 @@ async function chatCompletions(
     );
   return readChat({
     response: opened.response,
+    // Eye/review/grounding requests must use the same provider stream contract
+    // as the foreground planner. This adapter only normalizes known empty
+    // tail markers; truncated or malformed content remains an error.
+    ...(require("./inkling").matches(route) && {
+      reader: require("./inkling").read,
+    }),
     signal: opened.signal,
     started: opened.started,
     headersMs: opened.headersMs,

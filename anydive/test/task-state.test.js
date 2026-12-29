@@ -134,6 +134,67 @@ test("a new-tab shortcut may repeat only after a visible change", () => {
   assert.equal(moving.before(tab), null);
 });
 
+test("address-bar recovery compares destinations, not the repeated cmd+l prerequisite", () => {
+  const t = state("找到新闻并分享", "Microsoft Edge");
+  const missing = parse(
+    'hotkey cmd+l\ntype "https://example.test/missing"\npress enter\nwait 2500\ninspect',
+  );
+  t.after(missing, { frame: 1, completed: missing.length });
+  t.observe({ digest: "404", screenChanged: false });
+  const correction = parse(
+    'hotkey cmd+l\ntype "https://example.test/"\npress enter\nwait 3000\ninspect',
+  );
+  assert.equal(t.before(correction), null);
+  assert(!JSON.stringify(t.ledger).includes("https://example.test"));
+  // Cosmetic timing/expectation changes cannot reopen an identical attempt.
+  assert(
+    t.before(
+      parse(
+        'expect "try again"\nhotkey cmd+l\ntype "https://example.test/missing"\npress enter\nwait 3000\ninspect',
+      ),
+    ).block,
+  );
+  t.after(correction, { frame: 2, completed: correction.length });
+  t.observe({ digest: "404", screenChanged: false });
+  assert(t.before(correction).block);
+  assert(
+    t.before(
+      parse(
+        'hotkey cmd+l\nhotkey cmd+a\npaste "https://example.test/"\npress enter',
+      ),
+    ).block,
+  );
+  assert.equal(
+    t.before(
+      parse(
+        'hotkey cmd+l\nhotkey cmd+a\ntype "https://example.test/news"\npress enter',
+      ),
+    ),
+    null,
+  );
+});
+
+test("find corrections use the whole query, while close/new-tab remain single-shot", () => {
+  const t = state("查找不同标题", "Safari");
+  const prefix = "x".repeat(80);
+  const first = parse(`hotkey cmd+f\ntype "${prefix}甲"\npress enter`);
+  t.after(first, { completed: first.length });
+  t.observe({ digest: "same", screenChanged: false });
+  assert.equal(
+    t.before(parse(`hotkey cmd+f\ntype "${prefix}乙"\npress enter`)),
+    null,
+  );
+  assert(t.before(first).block);
+  assert(t.before(parse("hotkey cmd+f")).block);
+  for (const shortcut of ["cmd+w", "cmd+t", "cmd+r", "cmd+q"]) {
+    const t = state("继续整理", "Safari");
+    const first = parse(`hotkey ${shortcut}\ntype "one"`);
+    t.after(first, { completed: first.length });
+    t.observe({ digest: "same", screenChanged: false });
+    assert(t.before(parse(`hotkey ${shortcut}\ntype "two"`)).block);
+  }
+});
+
 test("video motion never completes playback; fresh player state fences all toggle forms", () => {
   const play = state("播放这个视频");
   const space = parse("press space");

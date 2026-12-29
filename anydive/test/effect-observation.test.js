@@ -4,6 +4,7 @@ const { HarnessBus } = require("../app/harness/bus");
 const {
   foregroundApplication,
   reconcileForeground,
+  foregroundStepEvidence,
 } = require("../app/pilot/effect-observation");
 const { UncertainEffect } = require("../app/harness/effect-ledger");
 
@@ -18,6 +19,43 @@ function setup() {
   };
   return { bus, token, prepare };
 }
+
+test("cheap foreground proof is bound to one current step and cannot verify an old/unknown/mixed effect", () => {
+  const { bus, token } = setup();
+  const id = bus.effects.prepare(
+    { action: "switch", text: "邮件" },
+    { token, frame: 4 },
+  );
+  const sample = { ids: [id], frame: 4, target: "邮件", app: "Mail" };
+  const proof = (data = {}, owner = token) =>
+    foregroundStepEvidence(bus, owner, { ...sample, ...data });
+  assert.equal(proof(), null, "prepared is not proof");
+  bus.effects.transition(id, "dispatched");
+  assert.equal(proof(), null, "dispatched is not proof");
+  reconcileForeground(bus, token, "Mail");
+  assert.equal(proof().evidenceSource, "native-foreground");
+  for (const change of [
+    { frame: 5 },
+    { frame: undefined },
+    { app: "Safari" },
+    { target: "Safari" },
+    { ids: [] },
+    { ids: [id, id] },
+    { ids: [999] },
+  ])
+    assert.equal(proof(change), null);
+  assert.equal(proof({}, { ...token, revision: token.revision + 1 }), null);
+  const unknown = bus.effects.prepare(
+    { action: "open", text: "Mail" },
+    { token, frame: 4 },
+  );
+  bus.effects.transition(unknown, "dispatched");
+  bus.effects.transition(unknown, "unknown");
+  reconcileForeground(bus, token, "Mail");
+  assert.equal(proof({ ids: [unknown], target: "Mail" }), null);
+  bus.pauseGoal();
+  assert.equal(proof(), null, "paused owner cannot release a new draft");
+});
 
 test("native foreground requires an external current PID, not a remembered app", () => {
   let pid = 200;

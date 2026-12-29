@@ -6708,10 +6708,22 @@ function stop(message = "", settings = false) {
   closeGame("stop-button");
   driver.endKeyboardWatch?.();
   duck.restore();
+  const previousTask = suspended;
   suspended =
-    windows && settings
+    supportsPilot && settings
       ? (live?.pilot?.suspendedTask(true) ?? suspended)
       : null;
+  if (suspended || previousTask) {
+    const task = suspended || previousTask;
+    diagnose("task-handoff", {
+      state: suspended ? "saved" : "cancelled",
+      reason: settings ? "settings" : "cancelled",
+      goalId: task.goalToken?.goalId,
+      goalRevision: task.goalToken?.revision,
+      completed: task.progress,
+      count: task.log?.length,
+    });
+  }
   cancelBargeIn();
   harness.cancel("stop");
   if (voice || dictation)
@@ -6744,7 +6756,7 @@ function stop(message = "", settings = false) {
   globalShortcut.unregister("Escape");
   ui("reset");
   if (callMode) ui("call", callState());
-  if (windows) ui("resumable", !!suspended?.pending);
+  if (supportsPilot) ui("resumable", !!suspended?.pending);
   if (suspended?.pending) {
     message = tr("Paused · Resume or add instructions");
     clearIdleTaskTimer();
@@ -9039,7 +9051,16 @@ function connect(preparedKey) {
     },
     arm,
   });
-  if (suspended && client.pilot) client.pilot.restoreTask(suspended);
+  if (suspended && client.pilot) {
+    const matched = client.pilot.restoreTask(suspended);
+    diagnose("task-handoff", {
+      state: matched ? "completed" : "cancelled",
+      goalId: suspended.goalToken?.goalId,
+      goalRevision: suspended.goalToken?.revision,
+      completed: client.pilot.progress,
+      count: client.pilot.log?.length,
+    });
+  }
   suspended = null;
   live = client;
   if (mac) syncScreenObservation();
@@ -9472,9 +9493,14 @@ ipcMain.handle("save", (event, prefs) => {
     next.routerAudio = entry?.audio ?? prefs.model === defaults.openrouter;
     if (!next.routerAudio) next.autoListen = false;
   }
+  // Replacing a transport is not replacing the user's task. Retain only
+  // bounded task/conversation state; restoreTask checks it against the live
+  // Harness Goal and never restores screenshots or executable batches.
+  const preserveTask =
+    usingPilot() &&
+    ["deepseek", "custom"].includes(next.provider) &&
+    !prefs.remove;
   const sameConnection =
-    windows &&
-    !!(suspended || live?.pilot?.pending || questions.pending) &&
     next.provider === provider() &&
     !prefs.remove &&
     !prefs.key &&
@@ -9574,7 +9600,21 @@ ipcMain.handle("save", (event, prefs) => {
   sessionKey = nextKey;
   deepSeekSpeechKey = nextSpeechKey;
   gatewaySpeechKey = nextGatewayKey;
-  stop("", sameConnection);
+  stop("", preserveTask);
+  if (suspended && !sameConnection) {
+    // An explicit provider/account change may continue THIS task, not export
+    // unrelated conversations or old summaries to the new recipient.
+    const token = suspended.goalToken;
+    suspended.conversation = {
+      previousTurns: (suspended.conversation?.previousTurns || []).filter(
+        (row) =>
+          token &&
+          row.goal?.scope === token.scope &&
+          row.goal?.goalId === token.goalId,
+      ),
+      olderExcerpts: [],
+    };
+  }
   if (
     mac &&
     (prefs.remove ||
@@ -11214,6 +11254,9 @@ async function submitTurn(input, voiceMetrics, speaker) {
     state: "started",
     provider: provider(),
     model: modelSettings(config)[provider()],
+    modelName: pilotProfile()
+      ? activeVision().model
+      : modelSettings(config)[provider()],
     visual,
     preview: previewing(),
     ...(callMode && {
