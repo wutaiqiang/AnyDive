@@ -1680,11 +1680,7 @@ class Pilot {
           }),
         ...(extra.turn && { turn: extra.turn }),
         ...(extra.intentReview && { intentReview: extra.intentReview }),
-        ...(extra.readingProgress && {
-          readingProgress: extra.readingProgress,
-        }),
         // Per-frame fields: everything below may change on every round.
-        ...(goalInfo && { goal: goalInfo }),
         ...(goalHistory.length && { goalHistory }),
         ...(callOthers.length && { otherGoals: callOthers }),
         ...(callParticipants.length > 1 && { participants: callParticipants }),
@@ -1727,9 +1723,23 @@ class Pilot {
           historyPolicy:
             "Receipts/errors describe their recorded frame, not permanent task state. Current goal.blockers and executionCycle govern unresolved work; goal.recovered records later resolutions, not current visibility. Preserve verified progress, repair only the unmet step using fresh evidence, and do not substitute internal pause/retry notices for a user answer. Unknown effects still require reconciliation; old errors never authorize replay.",
         }),
+        ...(goalInfo && { goal: goalInfo }),
+        ...(extra.readingProgress && {
+          readingProgress: extra.readingProgress,
+        }),
         ...evidence,
         ...(!conversationOnly &&
-          taskContext(this.taskMemory, this.log, this.clarification?.answer)),
+          taskContext(
+            this.taskMemory && {
+              ...this.taskMemory,
+              // Do not send a stale compatibility contract beside the bus's
+              // current one. Both aliases belong to this immutable checkpoint.
+              taskContract:
+                harnessGoal?.taskContract || this.taskMemory.taskContract,
+            },
+            this.log,
+            this.clarification?.answer,
+          )),
         ...(!conversationOnly && working && { workingMemory: working }),
         ...(windows &&
           extra.screenProgress && { screenProgress: extra.screenProgress }),
@@ -3213,6 +3223,11 @@ class Pilot {
     let timer = setTimeout(() => budget.abort(), remaining);
     const combined = AbortSignal.any([signal, deadline]);
     const base = this.baseFor(question, assisted, { task, visualHints });
+    const reviewTaskEnabled =
+      !question &&
+      !conversationOnly &&
+      !env.preview() &&
+      typeof env.verifyTask === "function";
     let readingRequired = intentReview?.replyMode === "read-aloud";
     // Output capability is independent of the router's interpretation. The
     // full planner can recover a missing duty without inventing desktop input
@@ -3461,6 +3476,12 @@ class Pilot {
         heldSpeech = true;
         return;
       }
+      // A planner's terminal prose is provisional until the WHOLE requested
+      // result is checked. Intermediate source output uses its independent lane.
+      if (reviewTaskEnabled) {
+        heldSpeech = true;
+        return;
+      }
       c.streamText?.(partial, speechToken);
       if (!speechTried) {
         speechTried = true;
@@ -3481,6 +3502,12 @@ class Pilot {
       return c.done(message, { kind: "status", state: "paused" });
     };
     const finishSpeech = (answer) => {
+      if (heldSpeech) {
+        // Reconciliation retired the draft's caption token. The committed
+        // answer gets a new producer token; never reopen a cancelled draft.
+        speechToken = Object.freeze({ signal: combined });
+        c.streamText?.(answer, speechToken);
+      }
       c.finishText?.(answer, speechToken);
       textFinished = true;
       if (heldSpeech) {
@@ -3496,6 +3523,7 @@ class Pilot {
     let missingOutputRepairs = 0;
     const repairMissingOutput = () => {
       if (
+        reviewTaskEnabled ||
         !readingRequired ||
         !readingLane ||
         readingLane.rows.some(
@@ -3526,6 +3554,194 @@ class Pilot {
         goalRevision: goalToken?.revision,
       });
       return true;
+    };
+    // A terminal review can return remaining work, not only success/failure.
+    // This budget resets on real verified/output progress, never on another
+    // "done", a new interpretation version or a recaptured unchanged frame.
+    let terminalProgressKey = "",
+      terminalRepairs = 0;
+    const retainTaskResult = (message, reason, spoken = true) => {
+      combined.throwIfAborted();
+      work.check();
+      cancelSpeech();
+      work.signal.removeEventListener("abort", invalidateWork);
+      work.close();
+      if (!this.harness.pauseGoal(reason, { ...goalToken, intent: inkIntent }))
+        return;
+      this.pending = true;
+      this.endedAt = 0;
+      this.answered = false;
+      if (dialogue) remember("paused", message);
+      else
+        this.memory.add(text, message, speaker, {
+          key: c.key,
+          goal: goalToken,
+          status: "paused",
+        });
+      if (this.run === run && this.active === active) this.active = null;
+      this.wire.previous = null;
+      c.done(message, { kind: spoken ? "answer" : "status", state: "paused" });
+    };
+    const reviewTerminal = async (answer, { atomic = false, receipt } = {}) => {
+      if (!reviewTaskEnabled) return { complete: true };
+      // A semantically admitted standalone displacement/player expectation
+      // already has its specialist proof. Do not add another model round to
+      // that fast path, or let it override an outstanding whole-task review.
+      const priorContract = this.harness.goalCurrent(
+        this.activeScope,
+      )?.taskContract;
+      if (
+        atomic &&
+        intentReview?.completion &&
+        !priorContract?.reviewRequired &&
+        !priorContract?.proposals.some((row) => row.state === "proposed")
+      )
+        return { complete: true };
+      if (receipt) {
+        this.log.push({ taskReceipt: receipt });
+        this.log = this.log.slice(-12);
+      }
+      cancelSpeech();
+      if (readingLane) await readingLane.drain();
+      combined.throwIfAborted();
+      work.check();
+      const contract = this.harness.requireTaskReview(goalToken);
+      if (!contract) return { stopped: true };
+      const progressKey = JSON.stringify({
+        delivered: contract.outputs
+          .filter((row) => row.state === "delivered")
+          .map((row) => row.id),
+        verified: cycle?.memory.rows
+          .filter((row) => row.status === "verified")
+          .map((row) => row.id),
+      });
+      if (progressKey !== terminalProgressKey) {
+        terminalProgressKey = progressKey;
+        terminalRepairs = 0;
+      }
+      let reviewed, failure;
+      const taskReviewStarted = performance.now();
+      try {
+        const reviewSignal = AbortSignal.any([
+          combined,
+          AbortSignal.timeout(6500),
+        ]);
+        const displayRevision = env.displayRevision?.();
+        const foreground = env.foregroundIdentity?.();
+        cap.fence();
+        const [fresh, page] = await abortable(
+          Promise.all([
+            cap.frame(undefined, reviewSignal, false),
+            env.foregroundPage?.(reviewSignal),
+          ]),
+          reviewSignal,
+        );
+        work.check();
+        const snapshot = { ...contract, frame: ++this.sequence };
+        const result = await abortable(
+          Promise.resolve().then(() =>
+            env.verifyTask({
+              goal: this.harness.goalCurrent(this.activeScope),
+              taskContract: contract,
+              taskContext: {
+                executionCycle: cycle?.context(),
+                history: this.log.slice(-8),
+                uncertainEffects: this.harness.effects.unresolved(
+                  goalToken.scope,
+                  goalToken.goalId,
+                ),
+              },
+              readingProgress: readingLane?.context(),
+              answer,
+              image: fresh.images?.[0],
+              signal: reviewSignal,
+            }),
+          ),
+          reviewSignal,
+        );
+        combined.throwIfAborted();
+        work.check();
+        if (displayRevision !== env.displayRevision?.())
+          throw Error("Task source changed during review.");
+        await abortable(
+          require("./scroll-context").checkScrollContext(
+            { foreground, page },
+            {
+              signal: reviewSignal,
+              foreground: env.foregroundIdentity,
+              page: () => env.foregroundPage?.(reviewSignal),
+            },
+          ),
+          reviewSignal,
+        );
+        work.check();
+        reviewed = this.harness.recordTaskReview(result, snapshot, goalToken);
+        if (!reviewed) throw Error("Task evidence changed during review.");
+      } catch (error) {
+        combined.throwIfAborted();
+        work.check();
+        failure = String(error?.message || "Task review unavailable.").slice(
+          0,
+          240,
+        );
+      }
+      env.diagnose?.("task-reconciliation", {
+        stage: "model",
+        state: reviewed ? reviewed.review.outcome : "unavailable",
+        goalId: goalToken.goalId,
+        goalRevision: goalToken.revision,
+        reason: failure ? "task-review-unavailable" : "whole-task-review",
+        attempt: terminalRepairs + 1,
+        reviewDurationMs: Math.round(performance.now() - taskReviewStarted),
+        reviewBudgetMs: 6500,
+      });
+      if (reviewed?.replyMode === "read-aloud" && !readingRequired) {
+        readingRequired = true;
+        intentReview = { ...intentReview, replyMode: "read-aloud" };
+        this.taskMemory.taskContract = reviewed;
+        base.max_output_tokens = 8192;
+        base.instructions += "\n" + require("../reply-delivery").readingPolicy;
+      }
+      if (reviewed?.review.outcome === "complete") {
+        heldSpeech = true;
+        return { complete: true };
+      }
+      if (["blocked", "partial"].includes(reviewed?.review.outcome)) {
+        retainTaskResult(
+          reviewed.review.message,
+          "task-" + reviewed.review.outcome,
+        );
+        return { stopped: true };
+      }
+      if (++terminalRepairs > 2) {
+        retainTaskResult(
+          tr(
+            "Paused · The remaining task is not confirmed. Completed progress is retained.",
+          ),
+          "task-review-exhausted",
+          false,
+        );
+        return { stopped: true };
+      }
+      // Keep the goal, effect receipts and source workers. Only the terminal
+      // draft/atomic shortcut is retired; next planning sees remaining outcomes.
+      taskState.requireOutput();
+      achieved = null;
+      progressKind = "other";
+      this.log.push(
+        reviewed
+          ? { taskReview: reviewed.review }
+          : {
+              error:
+                "Whole-task review unavailable; do not claim completion or repeat dispatched input. Reinspect remaining outcomes. " +
+                failure,
+            },
+      );
+      this.log = this.log.slice(-12);
+      this.wire.previous = null;
+      output = undefined;
+      cap.fence();
+      return { retry: true };
     };
     let retryInkling = false,
       networkRetried = false,
@@ -3844,24 +4060,27 @@ class Pilot {
           ? this.goal
           : this.goal || text || prompt;
       if (this.run === run && this.active === active) this.active = null;
-      if (dialogue)
-        remember(env.preview() && !question ? "preview" : "answered", answer);
-      else
-        this.memory.add(request, answer, speaker, {
-          key: c.key,
-          goal: goalToken,
-          uncertain: task?.uncertain,
-          status: env.preview() && !question ? "preview" : "answered",
-        });
+      const rememberAnswer = () => {
+        if (dialogue)
+          remember(env.preview() && !question ? "preview" : "answered", answer);
+        else
+          this.memory.add(request, answer, speaker, {
+            key: c.key,
+            goal: goalToken,
+            uncertain: task?.uncertain,
+            status: env.preview() && !question ? "preview" : "answered",
+          });
+      };
       const kind = delivery.silent
         ? "status"
         : question
           ? "answer"
           : interaction.replyKind(answer, { acted });
-      const streamed = interaction.spokenReply(answer, kind)
-        ? finishSpeech(answer)
-        : (cancelSpeech(), false);
       if (question || aside) {
+        rememberAnswer();
+        const streamed = interaction.spokenReply(answer, kind)
+          ? finishSpeech(answer)
+          : (cancelSpeech(), false);
         if (!conversationOnly && (question || !windows)) this.goal = priorGoal;
         if (question && !conversationOnly) this.answered = true;
         if (conversationOnly && callEntry) {
@@ -3915,6 +4134,13 @@ class Pilot {
         this.pause();
         return paused(tr("Paused · Resume or add instructions"));
       }
+      // Completion can still be rejected by a new scoped proposal, pending
+      // output or effect after the review. Never publish/store "answered"
+      // before that final bus commit wins.
+      rememberAnswer();
+      const streamed = interaction.spokenReply(answer, kind)
+        ? finishSpeech(answer)
+        : (cancelSpeech(), false);
       this.pending = false;
       this.taskMemory = undefined;
       this.clarification = null;
@@ -4031,6 +4257,27 @@ class Pilot {
       if (this.run === run && this.active === active) this.active = null;
       this.wire.previous = null;
       return c.done(message, { kind: "answer", question });
+    };
+    const reviewDisplay = (result, capability = "visual-marker") => {
+      const marker = capability === "visual-marker";
+      if (!(marker ? result?.shown : result?.applied !== false))
+        return { complete: true }; // finishDisplay owns failure delivery.
+      return reviewTerminal(
+        marker
+          ? require("../visual-hint-tool").resultMessage(result, tr)
+          : require("../screen-ink-tool").resultMessage(result, tr),
+        {
+          receipt: {
+            capability,
+            delivered: true,
+            ...(marker
+              ? { source: result.source }
+              : { drawing: env.screenInkState?.() }),
+            policy:
+              "Renderer receipt only, not proof that other requested work is complete.",
+          },
+        },
+      );
     };
     try {
       if (drawingOnly) {
@@ -4493,11 +4740,14 @@ class Pilot {
               { lane: "P1", source: "task-state", ...goalToken },
             )
             ?.catch?.(() => {});
-          return await finish(
+          const answer =
             observed.achieved.kind === "open"
               ? tr("Opened") + " · " + tr(observed.achieved.target || "")
-              : tr("Done"),
-          );
+              : tr("Done");
+          const terminal = await reviewTerminal(answer, { atomic: true });
+          if (terminal.stopped) return;
+          if (terminal.retry) continue;
+          return await finish(answer);
         }
         if (observed?.repair)
           this.noteRepair(observed.repair, this.sequence + 1, goalToken);
@@ -5309,6 +5559,42 @@ class Pilot {
                   require("./review-budget").stepReviewBudget(cycle.pending) <=
                     0)
               ) {
+                const pending = cycle.pending;
+                const recoveryBudget =
+                  pending &&
+                  require("./review-budget").stepReviewBudget(pending);
+                if (
+                  !contextChanged &&
+                  pending &&
+                  (outcome.unavailable || outcome.timedOut) &&
+                  !pending.evidenceRecovery &&
+                  recoveryBudget > 0
+                ) {
+                  pending.evidenceRecovery = true;
+                  diagnoseStep("waiting", pending.row.id, {
+                    stage: "action",
+                    state: "waiting-evidence",
+                    reason: "step-review-unavailable",
+                  });
+                  await require("./evidence-wait").waitForEvidence({
+                    bus: this.harness,
+                    token: goalToken,
+                    signal: combined,
+                    source: pending.source || "screen",
+                    after: description.frameTime ?? performance.now(),
+                    stepId: pending.row.id,
+                    timeoutMs: Math.min(1200, recoveryBudget),
+                  });
+                  combined.throwIfAborted();
+                  work.check();
+                  // The resident event wakes a fresh capture/review, never
+                  // certifies the step. Keep the original review deadline and
+                  // input receipt; no replay and no unbounded budget reset.
+                  this.wire.previous = null;
+                  output = undefined;
+                  cap.fence();
+                  continue;
+                }
                 if ((!contextChanged || pageChanged) && (await clarifyStep())) {
                   this.wire.previous = null;
                   output = undefined;
@@ -5460,13 +5746,15 @@ class Pilot {
                 };
                 this.log.push({ observation: verifiedViewport });
                 this.log = this.log.slice(-12);
-                return await finish(
-                  tr(
-                    mediaState === "paused"
-                      ? "Playback paused."
-                      : "Playback started.",
-                  ),
+                const answer = tr(
+                  mediaState === "paused"
+                    ? "Playback paused."
+                    : "Playback started.",
                 );
+                const terminal = await reviewTerminal(answer, { atomic: true });
+                if (terminal.stopped) return;
+                if (terminal.retry) continue;
+                return await finish(answer);
               }
               if (
                 (mediaState === "uncertain" && ++progressUncertain >= 2) ||
@@ -5552,11 +5840,13 @@ class Pilot {
                 reportViewport("completed", "viewport-reached");
                 this.log.push({ observation: verifiedViewport });
                 this.log = this.log.slice(-12);
-                return await finish(
-                  tr(
-                    "The requested target is visible. No further scrolling was sent.",
-                  ),
+                const answer = tr(
+                  "The requested target is visible. No further scrolling was sent.",
                 );
+                const terminal = await reviewTerminal(answer);
+                if (terminal.stopped) return;
+                if (terminal.retry) continue;
+                return await finish(answer);
               }
               if (outcome.outcome === "uncertain") {
                 await discardViewportDraft();
@@ -5898,6 +6188,14 @@ class Pilot {
             work.check();
             trace("executed");
             this.wire.previous = null;
+            const terminal = await reviewTerminal(result.message, {
+              receipt: {
+                capability: "scene-observation",
+                message: result.message,
+              },
+            });
+            if (terminal.stopped) return;
+            if (terminal.retry) continue;
             return await finish(result.message);
           }
           if (location) {
@@ -5948,6 +6246,9 @@ class Pilot {
               output = undefined;
               continue;
             }
+            const terminal = await reviewDisplay(result);
+            if (terminal.stopped) return;
+            if (terminal.retry) continue;
             return await finishDisplay(result);
           }
           if (ink) {
@@ -5990,10 +6291,16 @@ class Pilot {
               work.check();
               trace(located?.shown ? "executed" : "rejected");
               this.wire.previous = null;
+              const terminal = await reviewDisplay(located);
+              if (terminal.stopped) return;
+              if (terminal.retry) continue;
               return await finishDisplay(located);
             }
             trace(result?.applied === false ? "rejected" : "executed");
             this.wire.previous = null;
+            const terminal = await reviewDisplay(result, "screen-ink");
+            if (terminal.stopped) return;
+            if (terminal.retry) continue;
             return await finishDisplay(result, "screen-ink");
           }
           if (control) {
@@ -6380,7 +6687,9 @@ class Pilot {
             if (!(await waitForAnswer(followup))) return;
             continue;
           }
-          if (repairMissingOutput()) continue;
+          const terminal = await reviewTerminal(answer);
+          if (terminal.stopped) return;
+          if (terminal.retry || repairMissingOutput()) continue;
           // An action request answered in prose was never executed, so the
           // user only hears the model describe the action it did not take.
           // Give the model one more chance to return the desktop call (or
@@ -6516,7 +6825,9 @@ class Pilot {
             if (!(await waitForAnswer(followup))) return;
             continue;
           }
-          if (repairMissingOutput()) continue;
+          const terminal = await reviewTerminal(last.text);
+          if (terminal.stopped) return;
+          if (terminal.retry || repairMissingOutput()) continue;
           trace("answer");
           record();
           return await finish(last.text);
@@ -7272,9 +7583,14 @@ class Pilot {
                 { lane: "P1", source: "task-state", ...goalToken },
               )
               ?.catch?.(() => {});
-            if (achieved.kind === "open")
-              return await finish(tr("Opened") + " · " + tr(achieved.target));
-            return await finish(tr("Done"));
+            const answer =
+              achieved.kind === "open"
+                ? tr("Opened") + " · " + tr(achieved.target)
+                : tr("Done");
+            const terminal = await reviewTerminal(answer, { atomic: true });
+            if (terminal.stopped) return;
+            if (terminal.retry) continue;
+            return await finish(answer);
           }
         }
         const { commands, ...result } = receipt;

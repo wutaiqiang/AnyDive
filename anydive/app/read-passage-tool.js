@@ -41,6 +41,7 @@ class ReadingLane extends OutputLane {
         .filter((r) => r.purpose === "reading")
         .slice(-6)
         .map((row) => ({
+          id: row.id,
           frame: row.source.frame,
           text: row.text,
           state: row.state,

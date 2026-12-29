@@ -436,3 +436,10 @@ test("mergeGoal does not erase A to B to A corrections", () => {
   assert.match(goal, /收件人甲.*收件人乙.*收件人甲/s);
   assert.equal(mergeGoal(goal, "收件人甲"), goal);
 });
+
+test("complete reading verbs are not silently dropped as short object fragments", () => {
+  for (const text of ["把这三段新闻都念完", "把这段念完", "把它念出来"])
+    assert.equal(incomplete(text), false, text);
+  for (const text of ["把这三段", "把这一段", "然后我们"])
+    assert.equal(incomplete(text), true, text);
+});

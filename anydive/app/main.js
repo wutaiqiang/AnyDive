@@ -2060,6 +2060,8 @@ for (const [event, taskPhase] of [
   ["task.contract", "contract"],
   ["task.reconcile", "reconcile"],
   ["task.output", "output"],
+  ["task.review", "review"],
+  ["task.evidence-wait", "evidence-wait"],
   ["goal.completed", "completed"],
   ["goal.completion-blocked", "blocked"],
 ])
@@ -2080,6 +2082,12 @@ for (const [event, taskPhase] of [
             : undefined),
       contractVersion: payload.version,
       outputVersion: payload.outputVersion,
+      progressVersion: payload.progressVersion,
+      reviewOutcome: taskPhase === "review" ? payload.outcome : undefined,
+      remainingCount:
+        taskPhase === "review" ? payload.remaining?.length : undefined,
+      evidenceWaitState:
+        taskPhase === "evidence-wait" ? payload.state : undefined,
       outputId: taskPhase === "output" ? payload.id : undefined,
       outputState: taskPhase === "output" ? payload.state : undefined,
       outputChannel: payload.channel,
@@ -8273,6 +8281,8 @@ function pilotEnvironment(prepare) {
       require("./pilot/scroll-review").review(captionRoute(), context),
     verifyStep: (context) =>
       require("./pilot/step-review").review(captionRoute(), context),
+    verifyTask: (context) =>
+      require("./pilot/task-review").review(captionRoute(), context),
     async assistantControl(control, signal) {
       signal?.throwIfAborted();
       if (!ownerControls())

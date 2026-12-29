@@ -65,6 +65,7 @@ const enums = {
     "discarded",
     "blocked",
     "retired",
+    "waiting",
   ],
   taskPhase: [
     "intent",
@@ -74,7 +75,10 @@ const enums = {
     "contract",
     "reconcile",
     "output",
+    "review",
+    "evidence-wait",
   ],
+  evidenceWaitState: ["waiting", "released"],
   outputState: ["queued", "delivered", "interrupted"],
   outputChannel: ["text", "speech"],
   taskKind: [
@@ -343,6 +347,11 @@ const enums = {
     "detected",
     "headers",
     "ducked",
+    "complete",
+    "continue",
+    "partial",
+    "blocked",
+    "waiting-evidence",
   ],
   intent: ["task", "redirect"],
   speculate: ["partial", "final"],
@@ -390,6 +399,9 @@ const enums = {
     "OperationError",
   ],
   reason: [
+    "whole-task-review",
+    "task-review-unavailable",
+    "step-review-unavailable",
     "snapshot",
     "input",
     "automatic",
@@ -1121,6 +1133,8 @@ function fields(value = {}, event = "") {
     "goalRevision",
     "contractVersion",
     "outputVersion",
+    "progressVersion",
+    "remainingCount",
     "outputId",
     "effectId",
     "recordSequence",
@@ -1142,9 +1156,16 @@ function fields(value = {}, event = "") {
     if (Number.isSafeInteger(value[key]) && Math.abs(value[key]) <= 1e9)
       out[key] = value[key];
   if (
-    ["pending", "opened", "still-list", "uncertain"].includes(
-      value.reviewOutcome,
-    )
+    [
+      "pending",
+      "opened",
+      "still-list",
+      "uncertain",
+      "complete",
+      "continue",
+      "partial",
+      "blocked",
+    ].includes(value.reviewOutcome)
   )
     out.reviewOutcome = value.reviewOutcome;
   const timing = numericFields(value.timing, timingKeys);

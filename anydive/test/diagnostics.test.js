@@ -1634,3 +1634,36 @@ test("schedule routing and handoff reasons survive both sanitizers without task 
     /private request|private objective/,
   );
 });
+
+test("whole-task disposition and waiting-evidence survive upload without raw obligations", (t) => {
+  const d = fixture(t);
+  d.record("task-feedback", {
+    taskPhase: "review",
+    reviewOutcome: "partial",
+    contractVersion: 4,
+    progressVersion: 2,
+    outputVersion: 3,
+    remainingCount: 1,
+    obligations: [{ evidence: "PRIVATE article content" }],
+    remaining: ["PRIVATE name"],
+  });
+  d.record("task-feedback", {
+    taskPhase: "evidence-wait",
+    evidenceWaitState: "waiting",
+  });
+  d.record("step-feedback", {
+    stepPhase: "waiting",
+    state: "waiting-evidence",
+    reason: "step-review-unavailable",
+  });
+  const rows = JSON.parse(gunzipSync(sanitizeBundle(d.bundle()))).records;
+  assert.equal(rows[0].taskPhase, "review");
+  assert.equal(rows[0].reviewOutcome, "partial");
+  assert.equal(rows[0].progressVersion, 2);
+  assert.equal(rows[0].remainingCount, 1);
+  assert.equal(rows[1].taskPhase, "evidence-wait");
+  assert.equal(rows[1].evidenceWaitState, "waiting");
+  assert.equal(rows[2].state, "waiting-evidence");
+  assert.equal(rows[2].reason, "step-review-unavailable");
+  assert.doesNotMatch(JSON.stringify(rows), /PRIVATE/);
+});

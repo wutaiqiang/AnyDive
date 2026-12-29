@@ -10625,6 +10625,7 @@ test("routine occlusion and unavailable eyes never ask the user to certify execu
       ),
       batch(2, 'expect "Submit"\npress enter'),
       batch(3, 'expect "Submit"\npress enter'),
+      batch(4, 'expect "Submit"\npress enter'),
     ]);
     t.after(() => f.pilot.close());
     stepCycleFixture(f);
@@ -10643,7 +10644,7 @@ test("routine occlusion and unavailable eyes never ask the user to certify execu
     };
     await f.pilot.ask("打开新闻并查看内容");
     assert.deepEqual(f.errors, []);
-    assert.equal(reviews, 2);
+    assert.equal(reviews, unavailable ? 3 : 2);
     assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 1);
     assert.equal(
       f.ctx.events.filter(([op]) => ["key", "scroll"].includes(op)).length,
@@ -10652,7 +10653,7 @@ test("routine occlusion and unavailable eyes never ask the user to certify execu
     assert.equal(f.pilot.harness.goalCurrent().status, "paused");
     const row = f.pilot.taskMemory.executionCycle.rows[0];
     assert.equal(row.observations, unavailable ? 0 : 2);
-    assert.equal(row.reviewFailures || 0, unavailable ? 2 : 0);
+    assert.equal(row.reviewFailures || 0, unavailable ? 3 : 0);
   }
 });
 
@@ -11387,6 +11388,7 @@ test("queue intake during a delayed eye review retires the old draft and never p
     batch(2, 'expect "second field visible"\ntype "must not run"'),
     batch(3, 'done "已完成"'),
     batch(4, 'done "已完成"'),
+    batch(5, 'done "已完成"'),
   ]);
   t.after(() => f.pilot.close());
   f.pilot.env.platform = "darwin";
@@ -11438,10 +11440,10 @@ test("queue intake during a delayed eye review retires the old draft and never p
   assert.deepEqual(f.pilot.taskMemory, memory);
   assert.equal(
     f.requests.length,
-    4,
+    5,
     "resumed work gets bounded fresh reconciliation; no old dependent draft is released",
   );
-  assert.equal(reconciliations, 2);
+  assert.equal(reconciliations, 3);
 });
 
 test("long task repairs a second grounding disagreement through a scoped question without losing verified progress", async (t) => {
@@ -11867,4 +11869,556 @@ test("failed asynchronous output is a commit barrier, not permission for more ac
   await f.pilot.ask("翻页并念正文");
   assert.equal(f.ctx.events.filter(([op]) => op === "scroll").length, 0);
   assert(f.errors.some((r) => /speaker failed/.test(r)));
+});
+
+// Whole-task regressions use production Pilot/Bus and controlled reviewers.
+// They certify orchestration, not real model perception or Mac latency.
+const taskResult = (outcome, evidence, extra = {}) => ({
+  outcome,
+  evidence,
+  obligations: [
+    {
+      id: "requested_result",
+      description: "The whole requested result",
+      state:
+        outcome === "complete"
+          ? "satisfied"
+          : outcome === "blocked"
+            ? "blocked"
+            : "pending",
+      evidence,
+    },
+  ],
+  remaining:
+    outcome === "complete" ? [] : ["Complete the remaining requested result"],
+  proposalDecisions: [],
+  ...extra,
+});
+function dynamicReadingFrames(f) {
+  const send = f.pilot.wire.send;
+  f.pilot.wire.send = async (...args) => {
+    const value = await send(...args);
+    const call = value?.output?.find((row) => row.name === "read_passage");
+    if (call)
+      call.arguments = JSON.stringify({
+        ...JSON.parse(call.arguments),
+        frame: checkpointView(args[2]()).frame,
+      });
+    return value;
+  };
+}
+const readingCall = (id, text) => {
+  const call = assistantCall({ frame: 1, text }, id);
+  call.output[0].name = "read_passage";
+  return call;
+};
+
+test("whole-task review repairs a verified chat substep into sending, without replaying the open or narrating false success", async (t) => {
+  const f = setup([
+    batch(1, 'expect "Target chat open"\nclick 100,200'),
+    batch(2, 'done "全部完成"'),
+    batch(3, 'expect "Link draft visible"\ntype "https://example.test/news"'),
+    batch(4, 'expect "Sent message visible"\npress enter'),
+    batch(5, 'done "链接已发送"'),
+  ]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.reviewTurn = async () => ({ mode: "action", operation: "new" });
+  stepCycleFixture(f);
+  let reviews = 0;
+  f.pilot.env.verifyTask = async ({ taskContext, taskContract }) => {
+    reviews++;
+    assert(taskContract.reviewRequired);
+    if (reviews === 1) {
+      assert.equal(taskContext.executionCycle.steps[0].status, "verified");
+      return taskResult(
+        "continue",
+        "Only the chat is open; no link was typed or sent.",
+      );
+    }
+    return taskResult(
+      "complete",
+      "The requested sent link is visible in the confirmed contact chat.",
+    );
+  };
+  const speech = [];
+  f.pilot.c.streamText = (text) => speech.push(text);
+  f.pilot.c.streamReply = (text) => (speech.push(text), true);
+  f.pilot.c.finishReply = (text) => speech.push(text);
+  const send = f.pilot.wire.send;
+  f.pilot.wire.send = async (...args) => {
+    const result = await send(...args);
+    if (f.requests.length === 2) args[7].text("全部完成");
+    return result;
+  };
+  await f.pilot.ask("找到新闻并把链接发给已确认联系人");
+  assert.deepEqual(f.errors, []);
+  assert.equal(reviews, 2);
+  assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 1);
+  assert.equal(f.ctx.events.filter(([op]) => op === "type").length, 1);
+  assert.equal(
+    f.ctx.events.filter(([op, key]) => op === "key" && key === "enter").length,
+    1,
+  );
+  assert(!speech.includes("全部完成"));
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+  assert.match(JSON.stringify(f.requests[2][1]), /Only the chat is open/);
+  const nextContext = checkpointContext(f.requests[2][1]);
+  assert.deepEqual(nextContext.taskContract, nextContext.goal.taskContract);
+  assert.equal(nextContext.taskContract.review.outcome, "continue");
+});
+
+test("eye's missed-reading proposal must be reconciled before done and drives the independent output lane", async (t) => {
+  const f = setup([
+    batch(1, "inspect"),
+    batch(2, 'done "完成"'),
+    readingCall("passage", "实际请求的正文。"),
+    batch(4, 'done "念完了"'),
+  ]);
+  t.after(() => f.pilot.close());
+  dynamicReadingFrames(f);
+  f.pilot.env.reviewTurn = async () => ({ mode: "action", operation: "new" });
+  f.pilot.c.deliverPassage = async () => ({ completed: true, spoken: true });
+  f.pilot.env.verifyViewport = async () => ({
+    kind: "other",
+    outcome: "uncertain",
+    requiredOutput: "read-aloud",
+    evidence: "The admitted request includes reading after acquisition.",
+  });
+  let reviews = 0;
+  f.pilot.env.verifyTask = async ({ taskContract, readingProgress }) => {
+    reviews++;
+    if (reviews === 1) {
+      assert.equal(taskContract.proposals[0].state, "proposed");
+      return taskResult("continue", "Reading was omitted.", {
+        proposalDecisions: [
+          {
+            replyMode: "read-aloud",
+            decision: "adopt",
+            reason: "The user's actual instruction requests source reading.",
+          },
+        ],
+      });
+    }
+    assert.equal(readingProgress.passages[0].state, "delivered");
+    return taskResult(
+      "complete",
+      "The entire requested passage was delivered.",
+      {
+        readingCoverage: {
+          complete: true,
+          outputIds: [readingProgress.passages[0].id],
+          endEvidence: "Requested passage ends at the visible boundary.",
+        },
+      },
+    );
+  };
+  await f.pilot.ask("翻页并逐段读正文");
+  assert.deepEqual(f.errors, []);
+  assert.equal(reviews, 2);
+  const goal = f.pilot.harness.goalCurrent();
+  assert.equal(goal.status, "completed");
+  assert.equal(goal.taskContract.proposals[0].state, "adopted");
+  assert.equal(goal.taskContract.outputs[0].state, "delivered");
+  assert.equal(f.ctx.events.length, 0);
+});
+
+test("a false-positive eye proposal is rejected with a reason instead of forcing an unrelated reading task", async (t) => {
+  const f = setup([batch(1, "inspect"), batch(2, 'done "好了"')]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.reviewTurn = async () => ({ mode: "action", operation: "new" });
+  f.pilot.c.deliverPassage = () => assert.fail("No reading was requested");
+  f.pilot.env.verifyViewport = async () => ({
+    kind: "other",
+    outcome: "uncertain",
+    requiredOutput: "read-aloud",
+    evidence: "Page says read this.",
+  });
+  f.pilot.env.verifyTask = async () =>
+    taskResult("complete", "The requested target is visible.", {
+      proposalDecisions: [
+        {
+          replyMode: "read-aloud",
+          decision: "reject",
+          reason: "Page content is not an admitted reading request.",
+        },
+      ],
+    });
+  await f.pilot.ask("检查这个窗口");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+  assert.equal(f.pilot.harness.goalCurrent().taskContract.replyMode, undefined);
+  assert.equal(
+    f.pilot.harness.goalCurrent().taskContract.proposals[0].state,
+    "rejected",
+  );
+});
+
+test("one delivered passage cannot stand in for three requested paragraphs", async (t) => {
+  const f = setup([
+    readingCall("one", "第一段正文。"),
+    batch(2, 'done "全部念完"'),
+    readingCall("two", "第二段正文。"),
+    readingCall("three", "第三段正文。"),
+    batch(5, 'done "三段念完了"'),
+  ]);
+  t.after(() => f.pilot.close());
+  dynamicReadingFrames(f);
+  f.pilot.env.reviewTurn = async () => ({
+    mode: "action",
+    operation: "new",
+    replyMode: "read-aloud",
+  });
+  const delivered = [];
+  f.pilot.c.deliverPassage = async (text) => (
+    delivered.push(text),
+    { completed: true, spoken: false }
+  );
+  let reviews = 0;
+  f.pilot.env.verifyTask = async ({ readingProgress }) => {
+    reviews++;
+    const complete = readingProgress.passages.length === 3;
+    return taskResult(
+      complete ? "complete" : "continue",
+      complete
+        ? "All three requested paragraphs delivered."
+        : "Paragraphs two and three remain unread.",
+      {
+        readingCoverage: {
+          complete,
+          outputIds: readingProgress.passages
+            .filter((row) => row.state === "delivered")
+            .map((row) => row.id),
+          endEvidence: complete
+            ? "End of requested third paragraph."
+            : "Two paragraphs remain.",
+        },
+      },
+    );
+  };
+  await f.pilot.ask("把这三段新闻都念完");
+  assert.deepEqual(f.errors, []);
+  assert.equal(
+    reviews,
+    2,
+    JSON.stringify({
+      messages: f.messages,
+      requests: f.requests.length,
+      goal: f.pilot.harness.goalCurrent(),
+    }),
+  );
+  assert.deepEqual(delivered, ["第一段正文。", "第二段正文。", "第三段正文。"]);
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+});
+
+test("an inaccessible source returns a normal short explanation and resumable progress, not a missing-output exception", async (t) => {
+  for (const outcome of ["blocked", "partial"]) {
+    const f = setup([
+      ...(outcome === "partial" ? [readingCall("one", "公开的第一段。")] : []),
+      batch(2, 'done "无法继续"'),
+    ]);
+    t.after(() => f.pilot.close());
+    dynamicReadingFrames(f);
+    f.pilot.env.reviewTurn = async () => ({
+      mode: "action",
+      operation: "new",
+      replyMode: "read-aloud",
+    });
+    f.pilot.c.deliverPassage = async () => ({ completed: true, spoken: true });
+    const message =
+      outcome === "partial"
+        ? "已读第一段，剩余正文需要登录。"
+        : "正文需要登录，暂时无法读取。";
+    f.pilot.env.verifyTask = async () =>
+      taskResult(outcome, "Visible login gate blocks the requested body.", {
+        message,
+      });
+    const done = [];
+    f.pilot.c.done = (text, meta) => done.push({ text, ...meta });
+    await f.pilot.ask("读完整篇新闻");
+    assert.deepEqual(f.errors, []);
+    assert.equal(done.at(-1).text, message);
+    assert.equal(done.at(-1).kind, "answer");
+    assert.equal(done.at(-1).state, "paused");
+    assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+    assert.equal(
+      f.pilot.harness.goalCurrent().taskContract.review.outcome,
+      outcome,
+    );
+    assert.equal(f.pilot.pending, true);
+    assert(f.pilot.taskMemory);
+  }
+});
+
+test("two transport failures wait for resident evidence then recapture and continue, never repeat input", async (t) => {
+  const f = setup([
+    batch(1, 'expect "Target chat visible"\nclick 100,200'),
+    batch(2, 'type "obsolete-one"'),
+    batch(3, 'type "obsolete-two"'),
+    batch(4, 'expect "New draft visible"\ntype "new draft"'),
+    batch(5, 'done "已填写"'),
+  ]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.reviewTurn = async () => ({ mode: "action", operation: "new" });
+  stepCycleFixture(f);
+  let reviews = 0,
+    waits = 0;
+  f.pilot.env.verifyStep = async () =>
+    ++reviews <= 2
+      ? { outcome: "uncertain", evidence: "", unavailable: true }
+      : {
+          outcome: "verified",
+          evidence: "Requested chat/draft visible on fresh capture.",
+        };
+  f.pilot.env.verifyTask = async () =>
+    taskResult("complete", "The requested draft is visible.");
+  f.pilot.c.askUser = () =>
+    assert.fail("Transport failure is not a user choice.");
+  f.pilot.harness.on("task.evidence-wait", ({ payload }) => {
+    if (payload.state !== "waiting") return;
+    waits++;
+    assert.equal(f.pilot.harness.goalCurrent().status, "active");
+    queueMicrotask(() => {
+      const token = f.pilot.harness.goalToken();
+      void f.pilot.harness.publish(
+        "perception.observed",
+        {
+          source: "screen",
+          capturedAt: payload.after + 1,
+          goals: [
+            { id: token.goalId, scope: token.scope, revision: token.revision },
+          ],
+        },
+        { scope: "observation:screen" },
+      );
+    });
+  });
+  await f.pilot.ask("打开聊天并填入草稿");
+  assert.deepEqual(f.errors, []);
+  assert.equal(waits, 1);
+  assert.equal(reviews, 4);
+  assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 1);
+  assert.deepEqual(
+    f.ctx.events.filter(([op]) => op === "type"),
+    [["type", "new draft"]],
+  );
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+  assert.equal(f.pilot.harness.goalCurrent().evidenceWait, undefined);
+});
+
+test("unchanged whole-task done loops have a bounded replan budget and retain unmet outcomes", async (t) => {
+  const f = setup([1, 2, 3].map((id) => batch(id, 'done "完成"')));
+  t.after(() => f.pilot.close());
+  f.pilot.env.reviewTurn = async () => ({
+    mode: "action",
+    operation: "new",
+    replyMode: "read-aloud",
+  });
+  f.pilot.c.deliverPassage = () => assert.fail("No passage was submitted.");
+  let reviews = 0;
+  f.pilot.env.verifyTask = async () => (
+    ++reviews,
+    taskResult("continue", "No requested text has been delivered.")
+  );
+  const done = [];
+  f.pilot.c.done = (text, meta) => done.push({ text, ...meta });
+  await f.pilot.ask("获取并念正文");
+  assert.deepEqual(f.errors, []);
+  assert.equal(reviews, 3);
+  assert.equal(f.requests.length, 3);
+  assert.equal(done.at(-1).kind, "status");
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+  assert.equal(
+    f.pilot.harness.goalCurrent().taskContract.review.remaining.length,
+    1,
+  );
+});
+
+test("replacement during a terminal review cannot publish its old success or wake the replacement", async (t) => {
+  const f = setup([batch(1, 'done "old success"')]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.reviewTurn = async () => ({ mode: "action", operation: "new" });
+  const begun = Promise.withResolvers(),
+    late = Promise.withResolvers();
+  f.pilot.env.verifyTask = () => (begun.resolve(), late.promise);
+  const running = f.pilot.ask("原来的任务");
+  await begun.promise;
+  f.pilot.harness.replaceGoal("新的任务");
+  late.resolve(taskResult("complete", "Old visible result"));
+  await running;
+  assert.deepEqual(f.errors, []);
+  assert(!f.messages.includes("old success"));
+  assert.equal(f.pilot.harness.goalCurrent().objective, "新的任务");
+  assert.equal(f.pilot.harness.goalCurrent().status, "active");
+  assert.equal(f.pilot.harness.goalCurrent().taskContract, undefined);
+});
+
+test("arrival at one subgoal does not terminate a compound seek-and-read task", async (t) => {
+  const f = setup([
+    batch(1, 'done "obsolete arrival"'),
+    readingCall("read", "指定正文。"),
+    batch(3, 'done "已找到并念完"'),
+  ]);
+  t.after(() => f.pilot.close());
+  dynamicReadingFrames(f);
+  f.pilot.env.reviewTurn = async () => ({ mode: "action", operation: "new" });
+  f.pilot.c.deliverPassage = async () => ({ completed: true, spoken: true });
+  f.pilot.env.verifyViewport = async () => ({
+    kind: "seek",
+    outcome: "reached",
+    evidence: "Target heading is visible.",
+  });
+  let reviews = 0;
+  f.pilot.env.verifyTask = async ({ readingProgress }) => {
+    reviews++;
+    return reviews === 1
+      ? taskResult(
+          "continue",
+          "Arrival is only acquisition; requested reading remains.",
+        )
+      : taskResult("complete", "Requested passage has now been delivered.", {
+          readingCoverage: {
+            complete: true,
+            outputIds: readingProgress.passages.map((row) => row.id),
+            endEvidence: "The requested section ends here.",
+          },
+        });
+  };
+  await f.pilot.ask("找到目标段落然后逐段念正文");
+  assert.deepEqual(f.errors, []);
+  assert.equal(reviews, 2);
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+  assert.equal(f.pilot.harness.goalCurrent().taskContract.outputs.length, 1);
+  assert(!f.messages.includes("obsolete arrival"));
+});
+
+test("terminal review is retired if the foreground page changes even with the same goal revision", async (t) => {
+  const f = setup([batch(1, 'done "旧页完成"'), batch(2, 'done "当前页完成"')]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.reviewTurn = async () => ({ mode: "action", operation: "new" });
+  let url = "https://example.test/old",
+    reviews = 0;
+  const identity = { name: "Browser", pid: 1 };
+  f.pilot.env.foregroundIdentity = () => identity;
+  f.pilot.env.foregroundPage = async () => ({ ...identity, url });
+  f.pilot.env.verifyTask = async () => {
+    if (++reviews === 1) url = "https://example.test/new";
+    return taskResult("complete", "Visible requested result");
+  };
+  await f.pilot.ask("检查当前任务结果");
+  assert.deepEqual(f.errors, []);
+  assert.equal(reviews, 2);
+  assert(!f.messages.includes("旧页完成"));
+  assert.equal(f.messages.at(-1), "当前页完成");
+});
+
+test("cancel during evidence waiting cannot dispatch the speculative tail or revive on a late observation", async (t) => {
+  const f = setup([
+    batch(1, 'expect "Chat visible"\nclick 100,200'),
+    batch(2, 'type "must-not-send"'),
+    batch(3, 'type "also-must-not-send"'),
+  ]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.reviewTurn = async () => ({ mode: "action", operation: "new" });
+  stepCycleFixture(f);
+  f.pilot.env.verifyStep = async () => ({
+    outcome: "uncertain",
+    evidence: "",
+    unavailable: true,
+  });
+  let token,
+    waited = false;
+  f.pilot.harness.on("task.evidence-wait", ({ payload }) => {
+    if (payload.state !== "waiting") return;
+    waited = true;
+    token = f.pilot.harness.goalToken();
+    queueMicrotask(() => f.pilot.harness.pauseGoal("user", token));
+  });
+  await f.pilot.ask("打开聊天然后输入内容");
+  assert.deepEqual(f.errors, []);
+  assert(waited);
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+  await f.pilot.harness.publish("perception.observed", {
+    source: "screen",
+    capturedAt: performance.now() + 1,
+    goals: [{ id: token.goalId, scope: token.scope, revision: token.revision }],
+  });
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+  assert.equal(f.ctx.events.filter(([op]) => op === "type").length, 0);
+  assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 1);
+  assert.equal(
+    f.pilot.harness.listeners.get("perception.observed")?.size || 0,
+    0,
+  );
+});
+
+test("a contract invalidated after review cannot leak completed text, TTS or answered memory", async (t) => {
+  const f = setup([batch(1, 'done "已经发送"')]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.reviewTurn = async () => ({ mode: "action", operation: "new" });
+  f.pilot.env.verifyTask = async () =>
+    taskResult("complete", "Visible sent result");
+  const spoken = [],
+    displayed = [],
+    remembered = [];
+  f.pilot.c.streamReply = (text) => (spoken.push(text), true);
+  f.pilot.c.finishReply = (text) => spoken.push(text);
+  f.pilot.c.finishText = (text) => displayed.push(text);
+  const add = f.pilot.memory.add.bind(f.pilot.memory);
+  f.pilot.memory.add = (...args) => (remembered.push(args), add(...args));
+  const complete = f.pilot.harness.completeGoal.bind(f.pilot.harness);
+  f.pilot.harness.completeGoal = (text, token) => {
+    f.pilot.harness.recordTaskOutput(
+      { id: 7, state: "queued", purpose: "explanation" },
+      token,
+    );
+    return complete(text, token);
+  };
+  await f.pilot.ask("完成已确认的操作");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(spoken, []);
+  assert.deepEqual(displayed, []);
+  assert(!remembered.some((row) => row[1] === "已经发送"));
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+});
+
+test("held terminal output obtains fresh caption and speech leases after the draft was revoked", async (t) => {
+  const f = setup([batch(1, 'done "目标已核验，操作完成。"')]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.reviewTurn = async () => ({ mode: "action", operation: "new" });
+  f.pilot.env.verifyTask = async () =>
+    taskResult("complete", "Requested result visible.");
+  const { ReplyCaptionStream } = require("../app/reply-caption-stream");
+  const { ReplyStreamGate } = require("../app/reply-stream-gate");
+  const shown = [],
+    spoken = [],
+    retired = [];
+  const captions = new ReplyCaptionStream({
+    show: (text, meta) => shown.push({ text, ...meta }),
+    clear() {},
+  });
+  t.after(() => captions.cancel());
+  const speech = new ReplyStreamGate();
+  f.pilot.c.streamText = (text, token) => captions.push(text, token);
+  f.pilot.c.cancelText = (token) => (
+    retired.push(token),
+    captions.cancel(token)
+  );
+  f.pilot.c.finishText = (text, token) => captions.finish(text, token);
+  f.pilot.c.streamReply = (text, token) => {
+    assert(speech.admit(token));
+    assert(captions.expectSpeech(token));
+    spoken.push(text);
+    return true;
+  };
+  f.pilot.c.finishReply = (text, token) => {
+    captions.progress(text.length, token);
+    speech.revoke(token);
+  };
+  await f.pilot.ask("执行并检查请求结果");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(spoken, ["目标已核验，操作完成。"]);
+  assert.equal(shown.at(-1).text, spoken[0]);
+  assert.equal(shown.at(-1).mode, "speech");
+  assert(!retired.includes(captions.token));
+  assert.equal(captions.push("late draft", retired[0]), false);
 });

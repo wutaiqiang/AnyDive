@@ -1,0 +1,118 @@
+// A task result is not a step receipt. Only the independent, scoped reviewer
+// supplies this shape; neither a planner's "done" nor an observer summary does.
+const modes = ["read-aloud", "translation"];
+const text = (value, max) =>
+  typeof value === "string" && !!value.trim() && value.length <= max;
+const keys = (value, allowed) =>
+  value &&
+  typeof value === "object" &&
+  !Array.isArray(value) &&
+  Object.keys(value).every((key) => allowed.includes(key));
+
+function validate(value) {
+  if (
+    !keys(value, [
+      "outcome",
+      "evidence",
+      "message",
+      "obligations",
+      "remaining",
+      "proposalDecisions",
+      "readingCoverage",
+    ]) ||
+    !["complete", "continue", "blocked", "partial"].includes(value.outcome) ||
+    !text(value.evidence, 600) ||
+    (value.message != null && !text(value.message, 400)) ||
+    !Array.isArray(value.obligations) ||
+    !value.obligations.length ||
+    value.obligations.length > 8 ||
+    !Array.isArray(value.remaining) ||
+    value.remaining.length > 6 ||
+    value.remaining.some((row) => !text(row, 200)) ||
+    !Array.isArray(value.proposalDecisions) ||
+    value.proposalDecisions.length > 4
+  )
+    throw Error("Invalid task outcome.");
+  const ids = new Set();
+  for (const row of value.obligations) {
+    if (
+      !keys(row, ["id", "description", "state", "evidence", "supersededBy"]) ||
+      !/^[a-zA-Z0-9_-]{1,40}$/u.test(row.id || "") ||
+      ids.has(row.id) ||
+      !text(row.description, 200) ||
+      !["satisfied", "pending", "blocked", "superseded"].includes(row.state) ||
+      !text(row.evidence, 300) ||
+      (row.state === "superseded"
+        ? !Number.isSafeInteger(row.supersededBy)
+        : row.supersededBy != null)
+    )
+      throw Error("Invalid task obligation.");
+    ids.add(row.id);
+  }
+  const pending = value.obligations.some((row) =>
+    ["pending", "blocked"].includes(row.state),
+  );
+  if (
+    (value.outcome === "complete" && (pending || value.remaining.length)) ||
+    (value.outcome !== "complete" && (!pending || !value.remaining.length)) ||
+    (["blocked", "partial"].includes(value.outcome) &&
+      !text(value.message, 400))
+  )
+    throw Error("Task outcome contradicts its obligations.");
+  const proposals = new Set();
+  for (const row of value.proposalDecisions) {
+    if (
+      !keys(row, ["replyMode", "decision", "reason"]) ||
+      !modes.includes(row.replyMode) ||
+      proposals.has(row.replyMode) ||
+      !["adopt", "reject"].includes(row.decision) ||
+      !text(row.reason, 300)
+    )
+      throw Error("Invalid task proposal decision.");
+    proposals.add(row.replyMode);
+  }
+  if (value.readingCoverage != null) {
+    const coverage = value.readingCoverage;
+    if (
+      !keys(coverage, ["complete", "outputIds", "endEvidence"]) ||
+      typeof coverage.complete !== "boolean" ||
+      !Array.isArray(coverage.outputIds) ||
+      coverage.outputIds.length > 8 ||
+      coverage.outputIds.some((id) => !Number.isSafeInteger(id) || id < 1) ||
+      new Set(coverage.outputIds).size !== coverage.outputIds.length ||
+      !text(coverage.endEvidence, 400) ||
+      (coverage.complete && !coverage.outputIds.length)
+    )
+      throw Error("Invalid source reading coverage.");
+  }
+  return structuredClone(value);
+}
+
+function completionBlock(contract) {
+  if (!contract) return null;
+  if (contract.proposals.some((row) => row.state === "proposed"))
+    return "task-conflict-unresolved";
+  const review = contract.review;
+  const fresh =
+    review &&
+    review.version === contract.version &&
+    review.outputVersion === contract.outputVersion &&
+    review.progressVersion === contract.progressVersion;
+  if (contract.reviewRequired && (!fresh || review.outcome !== "complete"))
+    return "task-outcome-unverified";
+  if (contract.outputs.some((row) => row.state === "queued"))
+    return "task-output-outstanding";
+  if (contract.replyMode === "read-aloud") {
+    if (
+      !contract.outputs.some(
+        (row) => row.purpose === "reading" && row.state === "delivered",
+      ) ||
+      contract.outputs.some((row) => row.state === "queued")
+    )
+      return "task-output-outstanding";
+    if (contract.reviewRequired && !review.readingCoverage?.complete)
+      return "task-coverage-unverified";
+  }
+  return null;
+}
+module.exports = { validate, completionBlock };

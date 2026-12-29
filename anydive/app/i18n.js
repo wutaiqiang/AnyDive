@@ -840,6 +840,8 @@ const simplifiedChinese = {
   "No OpenAI API key loaded. Connection not started.":
     "AnyDive 未能载入 OpenAI 密钥，连接尚未发起。",
   "Paused · Resume or add instructions": "已暂停 · 可以继续或补充指令",
+  "Paused · The remaining task is not confirmed. Completed progress is retained.":
+    "已暂停 · 剩余任务尚未确认，已完成的进度已保留。",
   "Task cancelled": "任务已取消",
   "No task is paused.": "当前没有暂停的任务",
   "The requested target is visible. No further scrolling was sent.":

@@ -24,6 +24,7 @@ const GOAL_STATUSES = Object.freeze([
 const { WorkRegistry } = require("./work-context");
 const { EffectLedger } = require("./effect-ledger");
 const { InputArbiter } = require("./input-arbiter");
+const taskOutcome = require("./task-outcome");
 
 function normalizeLane(value) {
   return Object.hasOwn(LANES, value) ? value : "P2";
@@ -57,6 +58,7 @@ function goalSummary(goal) {
     ...(goal.taskContract && {
       taskContract: structuredClone(goal.taskContract),
     }),
+    ...(goal.evidenceWait && { evidenceWait: { ...goal.evidenceWait } }),
     pendingQuestion: goal.pendingQuestion
       ? structuredClone(goal.pendingQuestion)
       : null,
@@ -92,6 +94,7 @@ class HarnessBus {
     this.queueSerial = 0;
     this.sideCheckpoints = new WeakMap();
     this.outputLifetimes = new WeakSet();
+    this.evidenceWaitSerial = 0;
     this.current = null;
     this.sequence = 0;
     this.log = [];
@@ -329,6 +332,11 @@ class HarnessBus {
       ...(replyMode && { replyMode }),
       ...(completion && { completion }),
       proposals,
+      progressVersion: old?.progressVersion || 0,
+      ...(old?.reviewRequired && { reviewRequired: true }),
+      // Keep remaining outcomes across steering; the old review is context,
+      // never a fresh certificate for this interpretation/revision.
+      ...(old?.review && { review: structuredClone(old.review) }),
       outputVersion: old?.outputVersion || 0,
       outputs: (old?.outputs || []).map((row) => ({
         ...row,
@@ -354,6 +362,158 @@ class HarnessBus {
       source: "task-contract",
     }).catch(() => {});
     return structuredClone(goal.taskContract);
+  }
+  requireTaskReview(token) {
+    const goal = this._guardedGoal(token || {});
+    if (
+      !token?.scope ||
+      !Number.isSafeInteger(token.goalId) ||
+      !Number.isSafeInteger(token.revision) ||
+      goal?.status !== "active" ||
+      goal.taskContract?.revision !== token.revision
+    )
+      return null;
+    goal.taskContract.reviewRequired = true;
+    return structuredClone(goal.taskContract);
+  }
+  recordTaskReview(value, snapshot, token) {
+    const goal = this._guardedGoal(token || {});
+    const contract = goal?.taskContract;
+    if (
+      !token?.scope ||
+      !Number.isSafeInteger(token.goalId) ||
+      !Number.isSafeInteger(token.revision) ||
+      goal?.status !== "active" ||
+      contract?.revision !== token.revision ||
+      !contract.reviewRequired ||
+      !snapshot ||
+      !Number.isSafeInteger(snapshot.frame) ||
+      snapshot.frame < 1 ||
+      ["version", "outputVersion", "progressVersion"].some(
+        (key) => snapshot[key] !== contract[key],
+      )
+    )
+      return null;
+    const review = taskOutcome.validate(value);
+    const pending = contract.proposals.filter(
+      (row) => row.state === "proposed",
+    );
+    if (
+      pending.length !== review.proposalDecisions.length ||
+      pending.some(
+        (row) =>
+          !review.proposalDecisions.some(
+            (decision) => decision.replyMode === row.replyMode,
+          ),
+      )
+    )
+      throw Error("Task review must resolve every current proposal.");
+    for (const row of review.obligations) {
+      if (
+        row.state === "superseded" &&
+        !goal.updates.some((update) => update.revision === row.supersededBy)
+      )
+        throw Error("Only an admitted goal update can supersede an outcome.");
+    }
+    if (
+      contract.review?.obligations.some(
+        (row) => !review.obligations.some((next) => next.id === row.id),
+      )
+    )
+      throw Error("Task review dropped a retained outcome.");
+    const adopted = review.proposalDecisions.filter(
+      (row) => row.decision === "adopt",
+    );
+    if (adopted.length > 1) throw Error("Conflicting output interpretations.");
+    const replyMode = adopted[0]?.replyMode || contract.replyMode;
+    if (
+      review.readingCoverage?.outputIds.some(
+        (id) =>
+          !contract.outputs.some(
+            (row) =>
+              row.id === id &&
+              row.purpose === "reading" &&
+              row.state === "delivered",
+          ),
+      )
+    )
+      throw Error("Reading coverage cites an undelivered output.");
+    if (
+      review.outcome === "complete" &&
+      replyMode === "read-aloud" &&
+      (!review.readingCoverage?.complete ||
+        contract.outputs.some((row) => row.state === "queued"))
+    )
+      throw Error("Task completion requires delivered source coverage.");
+    // Validate the entire result before resolving anything. A malformed/late
+    // review cannot partially adopt a proposal or discard an obligation.
+    for (const decision of review.proposalDecisions) {
+      Object.assign(
+        pending.find((row) => row.replyMode === decision.replyMode),
+        {
+          state: decision.decision === "adopt" ? "adopted" : "rejected",
+          reason: decision.reason,
+        },
+      );
+    }
+    if (adopted.length) {
+      contract.replyMode = replyMode;
+      delete contract.completion;
+    }
+    contract.version++;
+    contract.review = {
+      ...review,
+      version: contract.version,
+      outputVersion: contract.outputVersion,
+      progressVersion: contract.progressVersion,
+      frame: snapshot.frame,
+    };
+    void this.publish("task.review", structuredClone(contract.review), {
+      ...token,
+      lane: "P1",
+      source: "task-review",
+    }).catch(() => {});
+    return structuredClone(contract);
+  }
+  waitForTaskEvidence({ source, after, stepId }, token) {
+    const goal = this._guardedGoal(token || {});
+    if (
+      !token?.scope ||
+      !Number.isSafeInteger(token.goalId) ||
+      !Number.isSafeInteger(token.revision) ||
+      goal?.status !== "active" ||
+      goal.taskContract?.revision !== token.revision ||
+      !["screen", "camera"].includes(source) ||
+      !Number.isFinite(after)
+    )
+      return null;
+    const lease = { id: ++this.evidenceWaitSerial, source, after, stepId };
+    goal.evidenceWait = lease;
+    void this.publish(
+      "task.evidence-wait",
+      { ...lease, state: "waiting" },
+      {
+        ...token,
+        lane: "P1",
+        source: "task-evidence",
+      },
+    ).catch(() => {});
+    return { ...lease };
+  }
+  clearTaskEvidenceWait(lease, token) {
+    const goal = this._guardedGoal(token || {});
+    if (!lease || goal?.evidenceWait?.id !== lease.id) return false;
+    delete goal.evidenceWait;
+    void this.publish(
+      "task.evidence-wait",
+      { ...lease, state: "released" },
+      {
+        ...token,
+        lane: "P1",
+        source: "task-evidence",
+      },
+    ).catch(() => {});
+    return true;
   }
   proposeTaskRepair(
     { replyMode, frame, evidence, contractVersion } = {},
@@ -439,6 +599,7 @@ class HarnessBus {
     return true;
   }
   _retireTaskOutputs(goal) {
+    delete goal.evidenceWait;
     // Lifecycle retirement belongs to the bus, not a late playback worker.
     // Keep delivered history; queued text may only have been partially heard.
     for (const row of goal.taskContract?.outputs || []) {
@@ -955,7 +1116,10 @@ class HarnessBus {
     if (!goal || ["cancelled", "superseded", "completed"].includes(goal.status))
       return null;
     const uncertainEffects = this.effects.unresolved(scope, goal.id);
+    const taskBlock = taskOutcome.completionBlock(goal.taskContract);
     if (
+      taskBlock ||
+      goal.evidenceWait ||
       goal.pendingQuestion ||
       goal.blockers.some((row) => !row.resolved) ||
       uncertainEffects.length
@@ -966,6 +1130,8 @@ class HarnessBus {
           goalId: goal.id,
           scope,
           pendingQuestion: !!goal.pendingQuestion,
+          taskBlock,
+          waitingEvidence: !!goal.evidenceWait,
           uncertainEffects,
           blockers: goal.blockers
             .filter((row) => !row.resolved)
@@ -1210,6 +1376,10 @@ class HarnessBus {
             }
           : null;
     if (!value) return null;
+    const prior = goal.plan && { ...goal.plan };
+    if (prior) delete prior.updatedAt;
+    if (goal.taskContract && JSON.stringify(prior) !== JSON.stringify(value))
+      goal.taskContract.progressVersion++;
     goal.plan = { ...value, updatedAt: this.clock() };
     goal.updatedAt = this.clock();
     void this.publish(

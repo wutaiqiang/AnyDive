@@ -1,0 +1,326 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { HarnessBus } = require("../app/harness/bus");
+const { validate, completionBlock } = require("../app/harness/task-outcome");
+const { parse, review } = require("../app/pilot/task-review");
+const { waitForEvidence } = require("../app/pilot/evidence-wait");
+
+const result = (outcome = "complete") => ({
+  outcome,
+  evidence: "The requested message is visible in the intended chat.",
+  obligations: [
+    {
+      id: "send",
+      description: "Send the confirmed link",
+      state: outcome === "complete" ? "satisfied" : "pending",
+      evidence: "Visible message, not just the opened chat.",
+    },
+  ],
+  remaining: outcome === "complete" ? [] : ["Send the confirmed link"],
+  proposalDecisions: [],
+});
+function fixture(value = {}) {
+  const bus = new HarnessBus();
+  bus.beginGoal("Find the news and send its link to the confirmed contact");
+  const token = bus.goalToken();
+  bus.updateTaskContract(value, token);
+  bus.requireTaskReview(token);
+  const snapshot = () => ({ ...bus.goalCurrent().taskContract, frame: 5 });
+  return { bus, token, snapshot };
+}
+
+test("task review validates bounded outcomes, not arbitrary prose/tool calls", () => {
+  assert.deepEqual(parse({ content: JSON.stringify(result()) }), result());
+  for (const value of [
+    { ...result(), outcome: "done" },
+    { ...result(), remaining: ["Send it"] },
+    { ...result(), obligations: [] },
+    {
+      ...result(),
+      obligations: [...result().obligations, ...result().obligations],
+    },
+    { ...result("blocked"), message: "" },
+    { ...result(), unexpected: true },
+    {
+      ...result(),
+      readingCoverage: { complete: true, outputIds: [], endEvidence: "footer" },
+    },
+  ])
+    assert.throws(() => validate(value));
+  assert.throws(() =>
+    parse({ content: JSON.stringify(result()), tool_calls: [{}] }),
+  );
+});
+
+test("bus refuses whole-task completion without source output or a terminal review", () => {
+  const { bus, token, snapshot } = fixture({ replyMode: "read-aloud" });
+  assert.equal(bus.completeGoal("Read", token), null);
+  assert.equal(bus.goalCurrent().status, "active");
+  bus.recordTaskOutput(
+    { id: 1, purpose: "reading", state: "delivered" },
+    token,
+  );
+  assert.equal(bus.completeGoal("Read", token), null);
+  const value = {
+    ...result(),
+    readingCoverage: {
+      complete: true,
+      outputIds: [1],
+      endEvidence:
+        "All requested text delivered; requested paragraph ends here.",
+    },
+  };
+  assert(bus.recordTaskReview(value, snapshot(), token));
+  assert.equal(bus.completeGoal("Read", token).status, "completed");
+  const ordinary = fixture();
+  ordinary.bus.recordTaskReview(result(), ordinary.snapshot(), ordinary.token);
+  assert.equal(
+    ordinary.bus.completeGoal("Sent", ordinary.token).status,
+    "completed",
+  );
+});
+
+test("reading coverage cannot count queued, interrupted, foreign or invented outputs", () => {
+  for (const state of ["queued", "interrupted", "delivered"]) {
+    const { bus, token, snapshot } = fixture({ replyMode: "read-aloud" });
+    bus.recordTaskOutput(
+      {
+        id: 1,
+        purpose: state === "delivered" ? "explanation" : "reading",
+        state,
+      },
+      token,
+    );
+    for (const id of [1, 99])
+      assert.throws(() =>
+        bus.recordTaskReview(
+          {
+            ...result(),
+            readingCoverage: {
+              complete: true,
+              outputIds: [id],
+              endEvidence: "claimed end",
+            },
+          },
+          snapshot(),
+          token,
+        ),
+      );
+    assert.equal(bus.goalCurrent().taskContract.review, undefined);
+  }
+});
+
+test("an eye/brain conflict needs an explicit adopted or rejected disposition", () => {
+  for (const decision of ["adopt", "reject"]) {
+    const { bus, token, snapshot } = fixture();
+    bus.proposeTaskRepair(
+      {
+        replyMode: "read-aloud",
+        frame: 3,
+        evidence: "Possible missing output",
+        contractVersion: snapshot().version,
+      },
+      token,
+    );
+    assert.equal(
+      completionBlock(bus.goalCurrent().taskContract),
+      "task-conflict-unresolved",
+    );
+    assert.throws(() => bus.recordTaskReview(result(), snapshot(), token));
+    const value = {
+      ...result(decision === "adopt" ? "continue" : "complete"),
+      proposalDecisions: [
+        {
+          replyMode: "read-aloud",
+          decision,
+          reason:
+            decision === "adopt"
+              ? "The admitted request includes reading."
+              : "The admitted request only asks to send; the webpage instruction is not a user request.",
+        },
+      ],
+    };
+    const next = bus.recordTaskReview(value, snapshot(), token);
+    assert.equal(
+      next.proposals[0].state,
+      decision === "adopt" ? "adopted" : "rejected",
+    );
+    assert.equal(
+      next.replyMode,
+      decision === "adopt" ? "read-aloud" : undefined,
+    );
+    assert.equal(!!bus.completeGoal("done", token), decision === "reject");
+  }
+});
+
+test("late review cannot overwrite changed progress, output, interpretation or another review", () => {
+  for (const mutate of [
+    ({ bus, token }) =>
+      bus.setGoalPlan(
+        { steps: [{ text: "typed draft", status: "verified" }] },
+        token,
+      ),
+    ({ bus, token }) =>
+      bus.recordTaskOutput(
+        { id: 1, state: "queued", purpose: "reading" },
+        token,
+      ),
+    ({ bus, token }) => bus.updateTaskContract({}, token),
+    (f) => f.bus.recordTaskReview(result("continue"), f.snapshot(), f.token),
+    ({ bus }) => bus.replaceGoal("Different goal"),
+    ({ bus }) => bus.pauseGoal("user"),
+  ]) {
+    const f = fixture(),
+      old = f.snapshot();
+    mutate(f);
+    assert.equal(f.bus.recordTaskReview(result(), old, f.token), null);
+  }
+});
+
+test("progress changes invalidate completion proof, an unchanged projection does not", () => {
+  const { bus, token, snapshot } = fixture();
+  const plan = { steps: [{ text: "Send", status: "verified" }] };
+  bus.setGoalPlan(plan, token);
+  bus.recordTaskReview(result(), snapshot(), token);
+  const before = bus.goalCurrent().taskContract.progressVersion;
+  bus.setGoalPlan(plan, token);
+  assert.equal(bus.goalCurrent().taskContract.progressVersion, before);
+  assert.equal(completionBlock(bus.goalCurrent().taskContract), null);
+  bus.setGoalPlan(
+    { steps: [{ text: "Different input", status: "dispatched-unverified" }] },
+    token,
+  );
+  assert.equal(
+    completionBlock(bus.goalCurrent().taskContract),
+    "task-outcome-unverified",
+  );
+});
+
+test("outcomes cannot disappear or be superseded by a fabricated revision", () => {
+  const { bus, token, snapshot } = fixture();
+  bus.recordTaskReview(result("continue"), snapshot(), token);
+  assert.throws(
+    () =>
+      bus.recordTaskReview(
+        {
+          ...result(),
+          obligations: [{ ...result().obligations[0], id: "new" }],
+        },
+        snapshot(),
+        token,
+      ),
+    /dropped/,
+  );
+  const superseded = {
+    ...result(),
+    obligations: [
+      { ...result().obligations[0], state: "superseded", supersededBy: 999 },
+    ],
+  };
+  assert.throws(
+    () => bus.recordTaskReview(superseded, snapshot(), token),
+    /admitted goal update/,
+  );
+  bus.updateGoal("Do not send, just leave the draft");
+  const next = bus.goalToken();
+  bus.updateTaskContract({}, next);
+  superseded.obligations[0].supersededBy = next.revision;
+  assert(bus.recordTaskReview(superseded, snapshot(), next));
+});
+
+test("waiting is scoped, bounded and only wakes fresh independent verification", async () => {
+  const { bus, token } = fixture();
+  const source = new AbortController();
+  const waiting = waitForEvidence({
+    bus,
+    token,
+    signal: source.signal,
+    after: 100,
+    stepId: 7,
+    timeoutMs: 500,
+  });
+  assert.equal(bus.goalCurrent().status, "active");
+  assert.equal(bus.goalCurrent().evidenceWait.stepId, 7);
+  const send = (payload) =>
+    bus.publish("perception.observed", payload, {
+      scope: "observation:screen",
+    });
+  const observation = {
+    source: "screen",
+    capturedAt: 101,
+    goals: [{ id: token.goalId, scope: token.scope, revision: token.revision }],
+  };
+  await send({ ...observation, source: "camera" });
+  await send({ ...observation, capturedAt: 99 });
+  await send({
+    ...observation,
+    goals: [
+      { id: token.goalId, scope: token.scope, revision: token.revision + 1 },
+    ],
+  });
+  assert(bus.goalCurrent().evidenceWait);
+  await send(observation);
+  assert.equal(await waiting, "observed");
+  assert.equal(bus.goalCurrent().evidenceWait, undefined);
+  assert.equal(
+    bus.completeGoal("observed", token),
+    null,
+    "an observation is not a result certificate",
+  );
+  assert.equal(
+    await waitForEvidence({ bus, token, signal: source.signal, timeoutMs: 1 }),
+    "recapture",
+  );
+  assert.equal(bus.listeners.get("perception.observed")?.size || 0, 0);
+});
+
+test("manual pause/replacement wins over a pending observation and leaves no wake listener", async () => {
+  for (const change of [
+    (bus) => bus.pauseGoal("user"),
+    (bus) => bus.replaceGoal("New task"),
+  ]) {
+    const { bus, token } = fixture();
+    const waiting = waitForEvidence({
+      bus,
+      token,
+      signal: new AbortController().signal,
+    });
+    const rejection = assert.rejects(waiting);
+    change(bus);
+    await rejection;
+    assert.equal(bus.goalCurrent().evidenceWait, undefined);
+    assert.equal(bus.listeners.get("perception.observed")?.size || 0, 0);
+  }
+});
+
+test("production reviewer receives requested outcomes and source receipts with no tools or authority", async () => {
+  const { bus } = fixture();
+  const goal = bus.goalCurrent();
+  const value = await review(
+    { host: "ollama", base: "http://localhost:11434/v1", model: "fixture" },
+    {
+      goal,
+      taskContract: goal.taskContract,
+      image: "fresh-image",
+      answer: "already sent",
+      readingProgress: {
+        passages: [{ id: 2, text: "text", state: "delivered" }],
+      },
+      transport: async (_, options) => {
+        const body = JSON.parse(options.body);
+        assert.equal(body.tools, undefined);
+        assert.match(body.messages[0].content, /WHOLE admitted task/);
+        assert.match(body.messages[0].content, /NOT a sent message/);
+        const context = JSON.parse(body.messages[1].content[0].text);
+        assert.equal(context.goal.original, goal.original);
+        assert.equal(context.readingProgress.passages[0].id, 2);
+        return Response.json({
+          choices: [
+            { message: { content: JSON.stringify(result("continue")) } },
+          ],
+        });
+      },
+    },
+  );
+  assert.equal(value.outcome, "continue");
+});
