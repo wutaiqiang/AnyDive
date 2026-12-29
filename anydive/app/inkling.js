@@ -126,6 +126,44 @@ function configure(request, fallback) {
     });
 }
 
+// This gateway can emit reasoning tokens for image requests even with
+// reasoning_effort: none. A 240/512-token JSON ceiling then expires before
+// the answer starts. Reserve headroom ONLY for Inkling's read-only visual
+// helpers, not text classifiers, tools, task budgets or cache warmups.
+function configureAuxiliary(request, profile) {
+  if (
+    profile !== "fast" ||
+    request.tools?.length ||
+    !request.messages?.some(
+      (message) =>
+        Array.isArray(message.content) &&
+        message.content.some((part) => part.type === "image_url"),
+    ) ||
+    !Number.isSafeInteger(request.max_tokens) ||
+    request.max_tokens < 1
+  )
+    return false;
+  request.max_tokens = Math.max(2048, request.max_tokens);
+  // A ceiling is not a request to fill the budget. Keep the visual evidence
+  // small so it can finish inside the caller's existing freshness deadline.
+  request.messages = request.messages.map((message) =>
+    message.role === "system" && typeof message.content === "string"
+      ? {
+          ...message,
+          content:
+            message.content +
+            "\nKeep any internal reasoning brief. Return only the requested JSON. Keep each evidence/summary string under 120 characters and each list to at most three short entries; omit irrelevant detail. Do not add fields or tools.",
+        }
+      : message,
+  );
+  if (request.stream)
+    request.stream_options = {
+      ...request.stream_options,
+      include_usage: true,
+    };
+  return true;
+}
+
 // Static diagnostics only. Never include server text, keys or screenshots.
 class StreamFault extends Error {
   constructor(reason, finishReason) {
@@ -271,6 +309,7 @@ module.exports = {
   sessionKey,
   annotateFrame,
   configure,
+  configureAuxiliary,
   read,
   StreamFault,
 };

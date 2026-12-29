@@ -432,9 +432,16 @@ async function readChat({
         ...(firstTokenMs !== undefined && {
           firstTokenMs: Math.round(firstTokenMs),
         }),
-        ...(firstByteMs !== undefined && {
-          timing: { firstByte: Math.round(firstByteMs) },
-        }),
+        timing: {
+          ...requests.get(response)?.timing,
+          total: Math.round(performance.now() - started),
+          ...(firstTokenMs !== undefined && {
+            firstToken: Math.round(firstTokenMs),
+          }),
+          ...(firstByteMs !== undefined && {
+            firstByte: Math.round(firstByteMs),
+          }),
+        },
       });
       requests.delete(response);
       releaseRequest(response);
@@ -499,16 +506,20 @@ async function chatCompletions(
 ) {
   if (!route?.base || !route?.model)
     throw Error("Choose a model for this request.");
+  const body = {
+    model: route.model,
+    stream,
+    messages,
+    ...completionOptions(route, profile),
+    ...extra,
+  };
+  const inkling = require("./inkling");
+  const inklingAuxiliary =
+    inkling.matches(route) && inkling.configureAuxiliary(body, profile);
   const opened = await startRequest({
     url: chatEndpoint(route),
     headers: chatHeaders(route, headers),
-    body: {
-      model: route.model,
-      stream,
-      messages,
-      ...completionOptions(route, profile),
-      ...extra,
-    },
+    body,
     signal,
     timeoutMs,
     request,
@@ -541,7 +552,10 @@ async function chatCompletions(
     headersMs: opened.headersMs,
     onText,
     onToolDelta,
-    onUsage,
+    // This gateway supplies reasoning usage in its final SSE event. Use the
+    // same bounded tail accounting as its planner; never add another request
+    // or accept a partial JSON answer to recover from an output limit.
+    onUsage: onUsage || (inklingAuxiliary ? () => {} : undefined),
     label,
   });
 }
