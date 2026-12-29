@@ -899,7 +899,7 @@ class Pilot {
   controls(display, input, revision, times, taskState) {
     const ctx = this.env.controls(display);
     const checkWindow = ctx.checkTarget ?? this.env.firstWindow?.check;
-    const keyboard =
+    let keyboard =
       input?.keyboard ??
       (this.env.visualSession ? watchKeyboard(ctx.driver) : undefined);
     const work = this.run?.work;
@@ -917,6 +917,13 @@ class Pilot {
       ...ctx,
       ...input,
       checkWork,
+      acknowledgeReview: () => {
+        // Keystrokes used to answer THIS question aren't a desktop takeover.
+        // Rebase at the admitted confirmation boundary, with lifetime checks.
+        // Input during the subsequent focus handoff still interrupts normally.
+        keyboard = keyboard ? watchKeyboard(ctx.driver) : undefined;
+        ctx.acknowledgeReview?.();
+      },
       acquireInput: (signal) =>
         this.harness.input.acquire({
           signal,
@@ -2421,6 +2428,7 @@ class Pilot {
     );
     const mediaToken = env.systemMediaToken?.(inkIntent, admittedSpeaker);
     const locationClarifications = [];
+    const unansweredQuestions = new Set();
     const previous = this.active;
     const wasRunning = !!this.run;
     if (this.run) {
@@ -3920,9 +3928,17 @@ class Pilot {
       const waiting = this.harness.setGoalQuestion(question, goalToken || {});
       let reply;
       try {
-        reply = await c.askUser(question, combined);
+        reply = await c.askUser(question, combined, { kind: "effect-result" });
         combined.throwIfAborted();
         work.check();
+      } catch (error) {
+        if (!error?.questionExpired || combined.aborted) throw error;
+        this.harness.rememberGoal(
+          "Effect result unanswered; no approval or replay: " +
+            question.question,
+          goalToken || {},
+        );
+        // Unknown remains unknown. Silence cannot mark it failed or verified.
       } finally {
         if (waiting?.pendingQuestion)
           this.harness.clearGoalQuestion({
@@ -3973,6 +3989,14 @@ class Pilot {
         combined.throwIfAborted();
         work.check();
         if (this.run !== run || cycle.pending !== pending) return false;
+      } catch (error) {
+        if (!error?.questionExpired || combined.aborted) throw error;
+        this.harness.rememberGoal(
+          "Step clarification unanswered; inspect new evidence without replaying input: " +
+            value.question,
+          goalToken,
+        );
+        return false; // caller may reconcile CURRENT evidence, not a guessed answer
       } finally {
         if (waiting?.pendingQuestion)
           this.harness.clearGoalQuestion({
@@ -4418,7 +4442,19 @@ class Pilot {
             return;
           if (result.question) {
             if (!c.askUser) return await finish(result.question.question);
-            const answer = await c.askUser(result.question, combined);
+            let answer;
+            try {
+              answer = await c.askUser(result.question, combined);
+            } catch (error) {
+              if (!error?.questionExpired || combined.aborted) throw error;
+              this.pause();
+              return paused(
+                tr(
+                  "Paused · A choice is still needed; completed progress is preserved.",
+                ),
+                "pending-question",
+              );
+            }
             combined.throwIfAborted();
             work.check();
             if (typeof answer !== "string" || !answer.trim()) return;
@@ -6822,6 +6858,18 @@ class Pilot {
           // new approval or replaying an action. A changed choice is new.
           const previous = this.clarification;
           const prompt = JSON.stringify([value.question, value.options]);
+          if (unansweredQuestions.has(prompt)) {
+            // Never ask the same expired question repeatedly. The one fresh
+            // evidence/alternative-path pass below has already been offered.
+            this.pause();
+            paused(
+              tr(
+                "Paused · A choice is still needed; completed progress is preserved.",
+              ),
+              "pending-question",
+            );
+            return false;
+          }
           if (
             !question &&
             previous?.prompt === prompt &&
@@ -6853,11 +6901,16 @@ class Pilot {
           env.disarm?.();
           const waiting =
             goalToken && this.harness.setGoalQuestion(value, goalToken);
-          let reply;
+          let reply,
+            expired = false;
           try {
             reply = await c.askUser(value, combined);
             combined.throwIfAborted();
             work.check();
+          } catch (error) {
+            if (!error?.questionExpired || combined.aborted) throw error;
+            work.check();
+            expired = true;
           } finally {
             if (waiting?.pendingQuestion) {
               this.harness.clearGoalQuestion({
@@ -6865,6 +6918,40 @@ class Pilot {
                 questionId: waiting.pendingQuestion.id,
               });
             }
+          }
+          if (expired) {
+            unansweredQuestions.add(prompt);
+            const note = {
+              state: "unanswered",
+              answer: null,
+              approval: false,
+              question: value.question,
+              options: value.options,
+              instruction:
+                "No answer was received, no option selected and no approval granted. Inspect a NEW frame. Continue only already-authorized work independent of this choice, or use visible evidence to resolve the uncertainty. Preserve the blocked obligation; never guess recipients/content, replay an unknown effect, or report the whole goal complete merely because waiting ended. Do not repeat this unanswered question in the same run.",
+            };
+            this.harness.rememberGoal(JSON.stringify(note), goalToken || {});
+            this.log.push(note);
+            this.log = this.log.slice(-12);
+            if (!question) await env.prepare();
+            combined.throwIfAborted();
+            work.check();
+            activeSince = performance.now();
+            timer = armBudget();
+            output = call
+              ? {
+                  type:
+                    call.type === "function_call"
+                      ? "function_call_output"
+                      : "custom_tool_call_output",
+                  call_id: call.call_id,
+                  output: JSON.stringify(note),
+                }
+              : undefined;
+            if (!call) this.wire.previous = null;
+            cap.fence();
+            record();
+            return true;
           }
           const choice = {
             question: value.question,

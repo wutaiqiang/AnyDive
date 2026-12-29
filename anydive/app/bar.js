@@ -326,7 +326,7 @@ function questionCard(data) {
         if (!waiting || activeQuestion !== data.id) return;
         for (const button of $("clarifyOptions").children)
           button.disabled = true;
-        anydive.send("command", option, data.id);
+        anydive.send("command", option, data.id, "choice");
       };
       $("clarifyOptions").append(btn);
     }

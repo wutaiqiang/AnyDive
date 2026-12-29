@@ -12949,3 +12949,156 @@ test("held terminal output obtains fresh caption and speech leases after the dra
   assert(!retired.includes(captions.token));
   assert.equal(captions.push("late draft", retired[0]), false);
 });
+
+test("unanswered clarification yields a fresh evidence pass, not a fabricated choice or whole-turn cancel", async (t) => {
+  const f = setup([
+    batch(1, 'type "draft"'),
+    questionCall("q-timeout"),
+    batch(3, "press tab"),
+    batch(4, 'done "已整理草稿；接收人尚未选择，未发送。"'),
+  ]);
+  t.after(() => f.pilot.close());
+  const { Questions } = require("../app/questions");
+  let expire;
+  const ready = new Promise((resolve) => (expire = resolve));
+  const q = new Questions((value) => {
+    if (value) expire();
+  });
+  f.pilot.c.askUser = (value, signal) => q.ask(value, signal);
+  const task = f.pilot.ask("先整理草稿，选定联系人后才发送");
+  await ready;
+  const goal = f.pilot.harness.goalCurrent();
+  q.expire();
+  await task;
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.frames(), 4);
+  assert.equal(f.pilot.harness.goalCurrent().id, goal.id);
+  assert.deepEqual(f.ctx.events, [
+    ["type", "draft"],
+    ["key", "tab"],
+  ]);
+  const context = checkpointContext(f.requests[2][1]);
+  assert(
+    context.history.some(
+      (row) => row.state === "unanswered" && row.approval === false,
+    ),
+  );
+  assert(!JSON.stringify(context).includes("userAnswer"));
+  assert.equal(f.pilot.harness.goalCurrent().pendingQuestion, null);
+});
+test("the same expired question is not reopened after the bounded fresh-evidence pass", async (t) => {
+  const f = setup([
+    questionCall("q1"),
+    questionCall("q2"),
+    batch(3, "press enter"),
+  ]);
+  t.after(() => f.pilot.close());
+  let asks = 0;
+  f.pilot.c.askUser = async () => {
+    asks++;
+    throw Object.assign(new DOMException("expired", "AbortError"), {
+      questionExpired: true,
+    });
+  };
+  await f.pilot.ask("先选择保存位置再发送");
+  assert.equal(asks, 1);
+  assert.equal(f.requests.length, 2);
+  assert.deepEqual(f.ctx.events, []);
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+  assert.match(f.messages.at(-1), /choice is still needed/);
+});
+for (const after of [false, true])
+  test(`typed deletion confirmation rebases only its own keyboard input; later takeover=${after}`, async () => {
+    const f = setup([]);
+    let keys = 0;
+    f.pilot.env.visualSession = true;
+    f.ctx.driver.keyCount = () => keys;
+    f.ctx.approve = async (_detail, _ack, { signal, step }) => {
+      assert.equal(signal.aborted, false);
+      assert.equal(step.action, "press");
+      keys++; // the owner typed the confirmation
+      _ack();
+      return true;
+    };
+    if (after)
+      f.ctx.acknowledgeReview = () => {
+        keys++;
+      };
+    const control = f.pilot.controls({ bounds }, null, undefined, {});
+    const running = execute(
+      parse('delete "draft"\npress backspace'),
+      control,
+      new AbortController().signal,
+      { completed: 0 },
+    );
+    if (after) {
+      await assert.rejects(running, /Keyboard input detected/);
+      assert.deepEqual(f.ctx.events, []);
+    } else {
+      await running;
+      assert.deepEqual(f.ctx.events, [["key", "backspace"]]);
+    }
+    f.pilot.close();
+  });
+
+test("unknown effect question timing out does not mark failed, retry or announce completion", async (t) => {
+  const f = setup([batch(1, "switch Mail"), batch(2, 'done "已完成"')]);
+  t.after(() => f.pilot.close());
+  let native = 0;
+  f.ctx.switchApp = async () => {
+    native++;
+    throw Error("native failure");
+  };
+  f.pilot.c.askUser = async () => {
+    throw Object.assign(new DOMException("expired", "AbortError"), {
+      questionExpired: true,
+    });
+  };
+  await f.pilot.ask("切换到 Mail");
+  assert.equal(native, 1);
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.pilot.harness.effects.context()[0].state, "unknown");
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+  assert.equal(f.pilot.harness.goalCurrent().pendingQuestion, null);
+});
+for (const operation of ["modify", "new"])
+  test(`an admitted ${operation} while awaiting a question uses the normal Pilot route and keeps no fake choice`, async (t) => {
+    const f = setup([
+      questionCall("q"),
+      batch(2, "press tab"),
+      batch(3, 'done "已按新要求处理"'),
+    ]);
+    t.after(() => f.pilot.close());
+    const { Questions } = require("../app/questions");
+    const { QuestionInput } = require("../app/question-input");
+    let ready;
+    const waiting = new Promise((r) => (ready = r));
+    const questions = new Questions((q) => {
+      if (q) ready();
+    });
+    f.pilot.c.askUser = (q, signal) => questions.ask(q, signal);
+    let turns = 0;
+    f.pilot.env.reviewTurn = async () => ({
+      mode: "action",
+      operation: ++turns === 1 ? "new" : operation,
+    });
+    const task = f.pilot.ask("整理文件");
+    await waiting;
+    const original = f.pilot.harness.goalCurrent();
+    const router = new QuestionInput(questions);
+    await router.route(operation === "modify" ? "改用邮件查找" : "打开计算器", {
+      classify: async () => "instruction",
+      instruction: async (text) => {
+        f.pilot.pause();
+        await f.pilot.ask(text);
+      },
+    });
+    await task;
+    assert.deepEqual(f.errors, []);
+    const current = f.pilot.harness.goalCurrent();
+    assert.equal(current.id === original.id, operation === "modify");
+    assert.equal(current.pendingQuestion, null);
+    assert(!current.updates.some((row) => row.kind === "answer"));
+    assert.deepEqual(f.ctx.events, [["key", "tab"]]);
+  });

@@ -33,6 +33,7 @@ const spawnCodes = [
 ];
 
 const enums = {
+  questionKind: ["clarification", "deletion", "effect-result"],
   attentionMode: ["detail", "overview"],
   loopLane: ["execution", "supervision"],
   loopState: [
@@ -1156,6 +1157,7 @@ function fields(value = {}, event = "") {
     "remainingCount",
     "outputId",
     "effectId",
+    "questionId",
     "recordSequence",
     "speechId",
     "playbackId",

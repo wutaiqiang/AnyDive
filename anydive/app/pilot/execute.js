@@ -203,11 +203,35 @@ async function executeOwned(steps, ctx, signal, receipt) {
       if (ctx.progress?.(s) === true) await wait(35);
       const started = performance.now();
       if (s.deletion) {
+        effects?.ledger.assertReplaySafe(s, effects.context);
         const prior = last;
-        if (!(await approve(s.deletion, clicks?.acknowledge)))
+        const approval = Object.freeze({
+          signal,
+          step: Object.freeze({ ...s }),
+          token:
+            effects?.context.token &&
+            Object.freeze({ ...effects.context.token }),
+          frame: receipt.frame,
+          check: () => {
+            ctx.checkWork?.();
+            ctx.checkTarget?.();
+          },
+        });
+        let approvedPoint;
+        const acknowledge = () => {
+          signal.throwIfAborted();
+          approval.check();
+          clicks?.acknowledge();
+          ctx.acknowledgeReview?.();
+          approvedPoint = point();
+        };
+        if (!(await approve(s.deletion, acknowledge, approval)))
           throw Error("Deletion cancelled");
         signal.throwIfAborted();
-        last = point();
+        ctx.checkWork?.();
+        // Restore can await native focus. Do not acknowledge input AGAIN at
+        // its end: a second click/key/movement there is a genuine takeover.
+        last = approvedPoint ?? point();
         const previous = await check();
         if (
           (["click", "double", "right"].includes(s.action) &&

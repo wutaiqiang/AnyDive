@@ -26,6 +26,7 @@ function fixture() {
     supportsPilot: true,
     config: { speakReplies: true },
     performance,
+    questionId: 1,
     questions: new Questions(() => {}),
     speechTurn: new SpeechTurn(narrator, { stop() {} }, () => {}),
     captionStream: () => captions,

@@ -23,6 +23,7 @@ function desktop(
     inkRequested = async () => true,
     sameTarget = () => true,
     semanticSnapshot,
+    questionReview,
     readTab,
   } = {},
 ) {
@@ -38,6 +39,12 @@ function desktop(
   const mainPath = require.resolve("../app/main");
   const mainRequire = createRequire(mainPath);
   const stubs = {
+    ...(questionReview && {
+      "./turn-review": {
+        ...mainRequire("./turn-review"),
+        reviewQuestion: questionReview,
+      },
+    }),
     "./pilot/accounts": { ...mainRequire("./pilot/accounts"), write() {} },
     "./screen-ink-admission": {
       review: async (...args) => ({ requested: await inkRequested(...args) }),
@@ -2380,8 +2387,8 @@ test("camera mode switch invalidates an in-flight marker without giving a guest 
   await pending;
   assert(!f.ui.some((r) => r[1] === "locationHint" && r[2]));
 });
-test("unspecified lettering asks for content once, then preserves case without the model", async (t) => {
-  const f = desktop(t);
+test("unspecified lettering routes the answer once, then preserves case without the drawing planner", async (t) => {
+  const f = desktop(t, { questionReview: async () => "reply" });
   await f.harness.submit("写英文字母");
   assert(f.harness.pendingQuestion());
   f.ipcMain.emit("command", f.harness.sender(), "AbCd");
@@ -3528,7 +3535,7 @@ test("a guest or unmatched voice cannot use pause to bypass a newly created ques
   await waiting;
 });
 
-test("question timeout frees the foreground wait, pauses its goal and keeps the same microphone and camera", async (t) => {
+test("question timeout retires only the card/audio and lets its caller recover with sensors intact", async (t) => {
   const f = desktop(t);
   await f.voice();
   f.harness.configureCallContext({ assist: false, camera: true });
@@ -3547,16 +3554,12 @@ test("question timeout frees the foreground wait, pauses its goal and keeps the 
   assert.equal(f.harness.pendingQuestion(), null);
   assert.equal(f.harness.dictation(), recognizer);
   assert.equal(f.harness.state().voice, true);
-  assert.equal(f.harness.state().busy, false);
+  assert.equal(f.harness.state().busy, true);
   assert.equal(f.harness.state().speakReplies, true);
   assert.deepEqual(f.harness.callSnapshot(), call);
   assert.equal(f.harness.currentGoal().id, goal.id);
-  assert.equal(f.harness.currentGoal().status, "paused");
-  assert(
-    f.harness
-      .currentGoal()
-      .notes.some((v) => v.includes("no approval or choice")),
-  );
+  assert.equal(f.harness.currentGoal().status, "active");
+  assert(!f.calls.includes("interrupt"));
   assert(!f.calls.some((v) => Array.isArray(v) && v[0] === "send"));
 });
 
@@ -3774,4 +3777,33 @@ test("missing desktop overlay cannot produce a successful marker receipt", async
   await f.harness.submit("圈出新闻");
   await tick();
   assert(!f.harness.markerConversation());
+});
+
+test("real command IPC retires a question for a new instruction, preserving input rather than inventing a choice", async (t) => {
+  const f = desktop(t, { questionReview: async () => "instruction" });
+  await f.voice();
+  const goal = f.harness.questionGoal("整理新闻发给联系人");
+  const wait = f.harness.question({
+    question: "选择哪个联系人？",
+    options: ["甲", "乙"],
+  });
+  const rejected = assert.rejects(wait, { name: "AbortError" });
+  f.ipcMain.emit("command", f.harness.sender(), "先打开邮件，随后继续整理新闻");
+  await tick();
+  await rejected;
+  assert.equal(f.harness.pendingQuestion(), null);
+  assert(
+    f.calls.some(
+      (row) =>
+        Array.isArray(row) &&
+        row[0] === "ask" &&
+        row[1] === "先打开邮件，随后继续整理新闻",
+    ),
+  );
+  assert.equal(f.harness.currentGoal().id, goal.id);
+  assert(
+    f.harness
+      .currentGoal()
+      .notes.some((note) => note.includes("no choice or approval")),
+  );
 });

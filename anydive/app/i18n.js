@@ -460,6 +460,8 @@ const korean = {
 };
 
 const simplifiedChinese = {
+  "Paused · A choice is still needed; completed progress is preserved.":
+    "还需要你的选择；已完成的进度已保留。",
   "Paused · Local recovery could not establish a safe next step. Progress is preserved.":
     "暂时无法确认下一步，已保留完成的进度。",
   "Could not focus the target app. No scroll was sent.":
@@ -1681,6 +1683,8 @@ const simplifiedChinese = {
 };
 
 const traditionalChinese = {
+  "Paused · A choice is still needed; completed progress is preserved.":
+    "還需要你的選擇；已完成的進度已保留。",
   "Paused · Local recovery could not establish a safe next step. Progress is preserved.":
     "暫時無法確認下一步，已保留完成的進度。",
   "Paused · Could not verify the click target. Nothing was clicked.":

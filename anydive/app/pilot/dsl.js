@@ -14,7 +14,7 @@ const description = [
   'label X,Y "text", box/circle/highlight X,Y,W,H, line/arrow X1,Y1,X2,Y2, clear. Before ANY destructive UI action (including a delete click or confirming deletion) put delete "exact items to delete" on the immediately preceding line.' +
     (process.platform === "win32"
       ? " Never split deletion from its marker."
-      : " This marks the next action for human approval. Never split deletion to avoid approval.") +
+      : " This marks the next action for one bound in-conversation human approval; do not ask_user for the same routine deletion confirmation first. Never split deletion to avoid approval.") +
     ' done "summary" only after verifying the result.',
 ].join("\n");
 const verbs =

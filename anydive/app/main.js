@@ -2835,40 +2835,28 @@ function disposeVoiceWarmup() {
   if (vad) void vad.close();
 }
 let questionId = 0;
-const questions = new (require("./questions").Questions)(
-  (prompt, state, retired) => {
-    ui("question", prompt ? { ...prompt, id: ++questionId } : null);
-    if (prompt) {
-      visibility?.restore();
-      status("");
-      taskStatus?.conversation("Waiting for reply");
-    } else if (state === "timeout") {
-      // Silence is not consent. Retire only the waiting foreground turn, retain
-      // completed progress and leave microphone/camera subscriptions running.
-      duck.restore();
-      cancelBargeIn();
-      live?.interrupt();
-      const scope = live?.pilot?.activeScope || "desktop";
-      const goal = harness.goalCurrent(scope);
-      if (goal && ["active", "paused"].includes(goal.status)) {
-        harness.rememberGoal(
-          `Clarification expired unanswered; no approval or choice: ${retired.question}`,
-          { scope, goalId: goal.id },
-        );
-        harness.pauseGoal("question-timeout", { scope, goalId: goal.id });
-      }
-      cancel();
-      finish(
-        tr(
-          "No answer received · Waiting ended; no choice was made. You can give a new instruction.",
-        ),
-      );
-    }
-    if (callMode) {
-      resetGesture();
-      ui("gesture", gestureView());
-    }
-  },
+const questions = new (require("./questions").Questions)((prompt, state) => {
+  ui("question", prompt ? { ...prompt, id: ++questionId } : null);
+  if (prompt) {
+    visibility?.restore();
+    status("");
+    taskStatus?.conversation("Waiting for reply");
+  } else if (state === "timeout") {
+    // The waiting caller owns recovery. Ending a question is not permission,
+    // task cancellation, or a reason to retire the live input/sensor lanes.
+    duck.restore();
+    cancelBargeIn();
+    if (busy || live?.pilot?.run) taskStatus?.start("Working");
+    else taskStatus?.finish(voice, !!live?.pilot?.pending);
+  }
+
+  if (callMode) {
+    resetGesture();
+    ui("gesture", gestureView());
+  }
+});
+const questionInput = new (require("./question-input").QuestionInput)(
+  questions,
 );
 const voiceTurnGate = new TurnGate({
   romanize: (text) => require("./mac-speech").macSpeechRomanize(text),
@@ -4956,18 +4944,24 @@ function mediaSnapshot() {
     ...(audioCaptions?.snapshot?.() ?? {}),
   };
 }
-async function askUser(value, signal) {
+async function askUser(value, signal, metadata) {
   const started = performance.now();
   const count = Array.isArray(value?.options) ? value.options.length : 0;
-  diagnose("question", { stage: "model", state: "waiting", count });
-  const reply = questions.ask(value, signal);
+  const reply = questions.ask(value, signal, metadata);
+  const fields = {
+    stage: metadata?.kind === "deletion" ? "action" : "model",
+    questionKind: metadata?.kind || "clarification",
+    questionId: reply.speechSignal ? questionId : undefined,
+    count,
+  };
+  diagnose("question", { ...fields, state: "waiting" });
   // Keep option labels off the audio track so a short spoken choice is unambiguous.
   if (reply.speechSignal)
     readReply(value.question, { signal: reply.speechSignal });
   try {
     const answer = await reply;
     diagnose("question", {
-      stage: "model",
+      ...fields,
       state: "answered",
       count,
       durationMs: Math.round(performance.now() - started),
@@ -4975,7 +4969,7 @@ async function askUser(value, signal) {
     return answer;
   } catch (error) {
     diagnose("question", {
-      stage: "model",
+      ...fields,
       state: error?.questionExpired
         ? "timeout"
         : error?.name === "AbortError"
@@ -4987,29 +4981,65 @@ async function askUser(value, signal) {
     throw error;
   }
 }
-async function answerQuestion(input) {
+async function answerQuestion(
+  input,
+  { explicit = false, voiceMetrics, speaker } = {},
+) {
   const pending = questions.pending;
-  if (!pending) return;
+  if (!pending || (speaker && speaker.role !== "owner")) return;
   speechTurn.stop();
   if (
-    turnStopCommand(input) ||
-    /^(?:取消|停止任务|取消任务|cancel|cancel task)[.。!！?？]*$/iu.test(
-      input.trim(),
-    )
+    !explicit &&
+    !(pending.kind === "deletion" && pending.options.includes(input.trim())) &&
+    (turnStopCommand(input) ||
+      /^(?:取消|停止任务|取消任务|cancel|cancel task)[.。!！?？]*$/iu.test(
+        input.trim(),
+      ))
   )
     return interruptCurrentTurn();
   try {
-    if (scoped()) await activateScope(epoch);
-    else await release();
+    return await questionInput.route(input, {
+      explicit,
+      classify: (text, question, signal) =>
+        require("./turn-review").reviewQuestion(
+          captionRoute(),
+          text,
+          question,
+          { signal, goal: live?.pilot?.goal },
+        ),
+      beforeAnswer: async () => {
+        recordPerceptionInput(input, {
+          channel: voiceMetrics ? "microphone" : "text",
+          speaker: speaker || speakerDirectory.owner(),
+        });
+        // A bound deletion owns focus restoration; normal model questions do
+        // not authorize keyboard input either, but preserve the old handoff.
+        if (pending.kind !== "deletion") {
+          if (scoped()) await activateScope(epoch);
+          else await release();
+        }
+        taskStatus?.start();
+      },
+      instruction: (text, old) => {
+        const scope = live?.pilot?.activeScope || "desktop";
+        const goal = harness.goalCurrent(scope);
+        if (goal)
+          harness.rememberGoal(
+            "Unanswered question retired by new input; no choice or approval: " +
+              old.question,
+            { scope, goalId: goal.id, revision: goal.revision },
+          );
+        // submit owns interruption, speaker authority, steer/new/stack/queue
+        // routing and progress preservation. Never record this as an answer.
+        return submit(text, voiceMetrics, speaker);
+      },
+    });
   } catch (e) {
     if (questions.pending === pending && !pauseWindowsTask(e.message))
       stop(e.message);
-    return;
   }
-  if (questions.pending !== pending) return;
-  taskStatus?.start();
-  questions.answer(input);
 }
+
 ipcMain.on("narrationState", (event, value) => {
   if (
     supportsPilot &&
@@ -6465,21 +6495,21 @@ function rememberFrontmost() {
   if (active && active !== process.pid) previous = active;
   return active;
 }
-async function focusPrevious(ms = 240, signal) {
+async function focusPrevious(ms = 240, signal, target = previous) {
   signal?.throwIfAborted();
-  if (windows || linux || !previous || previous === process.pid) return false;
-  driver.focus?.(previous);
+  if (windows || linux || !target || target === process.pid) return false;
+  driver.focus?.(target);
   const end = performance.now() + ms;
   while (performance.now() < end) {
-    if (driver.active?.() === previous) return true;
+    if (driver.active?.() === target) return true;
     await delay(25, null, { signal });
     signal?.throwIfAborted();
   }
-  if (driver.active?.() === previous) return true;
+  if (driver.active?.() === target) return true;
   // Recent macOS versions can ignore NSRunningApplication activation. `open
   // -a` still hands focus to a running app through LaunchServices.
   if (mac) {
-    const path = driver.bundlePath?.(previous);
+    const path = driver.bundlePath?.(target);
     if (path) {
       try {
         await activatePath(path, signal);
@@ -6487,13 +6517,13 @@ async function focusPrevious(ms = 240, signal) {
         if (signal?.aborted) throw error;
       }
       for (let i = 0; i < 12; i++) {
-        if (driver.active?.() === previous) return true;
+        if (driver.active?.() === target) return true;
         await delay(25, null, { signal });
         signal?.throwIfAborted();
       }
     }
   }
-  return driver.active?.() === previous;
+  return driver.active?.() === target;
 }
 // Called right before keyboard or wheel input. If AnyDive still owns the
 // active session, give focus back to the last external app.
@@ -7654,7 +7684,13 @@ async function execute(
       visualInput() &&
       (s.deletion || (a === "press" && destructive(s.text)))
     ) {
-      if (!(await approveDeletion(s.deletion || s.text, clicks?.acknowledge)))
+      if (
+        !(await approveDeletion(s.deletion || s.text, clicks?.acknowledge, {
+          signal,
+          step: s,
+          check: () => inputLease?.check(),
+        }))
+      )
         throw Error("Deletion cancelled");
       last = await cursor();
       await check();
@@ -7901,24 +7937,76 @@ async function execute(
   }
   return result;
 }
-async function approveDeletion(detail, acknowledge) {
+async function approveDeletion(detail, acknowledge, context = {}) {
   const token = epoch;
-  if (!windows) {
-    const { response } = await dialog.showMessageBox({
-      type: "warning",
-      message: tr("Confirm deletion?"),
-      detail: String(detail).slice(0, 500),
-      buttons: [tr("Cancel"), tr("Delete")],
-      defaultId: 0,
-      cancelId: 0,
-    });
-    if (response !== 1 || token !== epoch) return false;
-  }
-  acknowledge?.();
-  await release();
-  await delay(100);
-  return token === epoch;
+  const signal = context.signal;
+  const target = driver.active?.();
+  const expected = target && target !== process.pid ? target : previous;
+  const check = () => {
+    signal?.throwIfAborted();
+    context.check?.();
+    if (token !== epoch)
+      throw new DOMException("Deletion superseded", "AbortError");
+  };
+  check();
+  if (windows) {
+    acknowledge?.();
+    await release();
+    await delay(100, null, { signal });
+    check();
+    return true;
+  } // Windows preview retains its existing reviewed-action flow.
+  return require("./deletion-review").reviewDeletion(detail, {
+    signal,
+    check,
+    ask: async (value, signal, metadata) => {
+      const waiting =
+        context.token && harness.setGoalQuestion(value, context.token);
+      try {
+        return await askUser(value, signal, metadata);
+      } finally {
+        if (waiting?.pendingQuestion)
+          harness.clearGoalQuestion({
+            ...context.token,
+            questionId: waiting.pendingQuestion.id,
+          });
+      }
+    },
+    acknowledge,
+    tr,
+    report: (state) =>
+      diagnose("question", {
+        stage: "action",
+        questionKind: "deletion",
+        state,
+        action: context.step?.action,
+        goalId: context.token?.goalId,
+        goalRevision: context.token?.revision,
+        frame: context.frame,
+      }),
+    restore: async () => {
+      check();
+      const active = driver.active?.();
+      // Do not undo an owner's switch to another application.
+      if (mac && active && active !== process.pid && active !== expected)
+        return false;
+      visibility?.park();
+      if (mac) {
+        if (bar && !bar.isDestroyed() && bar.isFocused()) bar.blur();
+        const active = driver.active?.();
+        if (active && active !== process.pid && active !== expected)
+          return false;
+        if (expected && (!active || active === process.pid))
+          await focusPrevious(240, signal, expected);
+      } else await release();
+      check();
+      await delay(100, null, { signal });
+      check();
+      return !mac || (!!expected && driver.active?.() === expected);
+    },
+  });
 }
+
 function tracePointer(point, effect, dy) {
   const bounds = screen.getDisplayNearestPoint(point).bounds;
   mark(
@@ -10479,8 +10567,7 @@ async function startVoiceSession(_, automatic = false) {
             },
           });
         if (questions.pending) {
-          recordPerceptionInput(text, { channel: "microphone", speaker });
-          return answerQuestion(text);
+          return answerQuestion(text, { voiceMetrics: metrics, speaker });
         }
         void submit(text, metrics, speaker);
       },
@@ -10738,7 +10825,7 @@ ipcMain.on("warm", async (event) => {
     if (/Codex CLI/.test(e.message)) ui("reconnect");
   }
 });
-ipcMain.on("command", (event, input, id) => {
+ipcMain.on("command", (event, input, id, kind) => {
   if (
     activeGame() &&
     (event?.sender !== bar?.webContents ||
@@ -10749,12 +10836,16 @@ ipcMain.on("command", (event, input, id) => {
   if (
     id !== undefined &&
     (event.sender !== bar?.webContents ||
+      event.senderFrame !== bar?.webContents?.mainFrame ||
       !questions.pending ||
       questionId !== id)
   )
     return;
   dictation?.invalidate();
-  if (questions.pending) return answerQuestion(input);
+  if (questions.pending)
+    return answerQuestion(input, {
+      explicit: kind === "choice" && id !== undefined,
+    });
   return submit(input);
 });
 async function submit(input, voiceMetrics, speaker) {

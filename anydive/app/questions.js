@@ -1,7 +1,7 @@
 const tool = {
   name: "ask_user",
   description:
-    "Ask one concise question when a missing user preference or ambiguous target blocks the task. This pauses actions until the user answers; silence may end waiting but never grants approval or selects an option. Preserve the task and completed actions; continue from them after an explicit answer. Do not ask for routine confirmation. Use the user's language. Never request passwords or API keys.",
+    "Ask one concise question when a missing user preference or ambiguous target blocks the task. Only work depending on that answer waits; silence may end waiting but never grants approval or selects an option. Inspect fresh evidence and continue independent authorized work where possible; retain blocked obligations. Preserve the task and completed actions; continue from them after an explicit answer. Do not ask for routine confirmation. Use the user's language. Never request passwords or API keys.",
   parameters: {
     type: "object",
     properties: {
@@ -13,7 +13,7 @@ const tool = {
   },
 };
 const instructions =
-  " Call ask_user before acting when a choice blocks safe progress, especially if several similar controls/results match, an ASR homophone name is ambiguous, two attempts made no progress, or the recipient/account is unclear. Ask one concise question about only the missing information, with zero to four visible candidate labels and output nothing else. Never infer missing lettering, recipients or targets from a completed goal. Partial speech is not a choice: wait for the rest before asking; a completed but ambiguous request needs clarification. Do not teach the user how to operate when they asked you to operate. Send options: [] for a free-text answer. Do not click through candidates or repeat guesses. Never put a pending question in a final answer or done command. Wait for the answer, then inspect the current screen and continue without repeating completed actions. Use the final self-corrected choice (for example 'A, no, B' means B); ask again if unclear.";
+  " Call ask_user before acting when a choice blocks safe progress, especially if several similar controls/results match, an ASR homophone name is ambiguous, two attempts made no progress and fresh evidence/alternative routes cannot resolve the missing information, or the recipient/account is unclear. Ask one concise question about only the missing information, with zero to four visible candidate labels and output nothing else. Never infer missing lettering, recipients or targets from a completed goal. Partial speech is not a choice: wait for the rest before asking; a completed but ambiguous request needs clarification. Do not teach the user how to operate when they asked you to operate. Send options: [] for a free-text answer. Do not click through candidates or repeat guesses. For routine deletion approval, emit the exact delete marker with its next desktop action; the executor asks a single bound confirmation through the conversation, not another model confirmation first. Never put a pending question in a final answer or done command. Wait for the answer, then inspect the current screen and continue without repeating completed actions. Use the final self-corrected choice (for example 'A, no, B' means B); ask again if unclear.";
 
 // Some compatible models ignore ask_user and finish with a direct question.
 // Inspect only the completed assistant reply, never screen text, tool output
@@ -102,7 +102,7 @@ class Questions {
     this.maxWaitMs = maxWaitMs;
     this.clock = clock;
   }
-  ask(value, signal) {
+  ask(value, signal, { kind = "clarification" } = {}) {
     const question = validate(value);
     if (this.pending) return Promise.reject(Error("Question already pending."));
     if (signal?.aborted) return Promise.reject(signal.reason);
@@ -111,6 +111,8 @@ class Questions {
       const abort = () => this.cancel();
       const pending = (this.pending = {
         ...question,
+        kind,
+        signal: speech.signal,
         deadline: this.clock.now() + this.maxWaitMs,
         settle: (error, answer, state = error ? "cancelled" : "answered") => {
           if (this.pending !== pending) return;
@@ -152,13 +154,25 @@ class Questions {
     pending.settle(error, undefined, "timeout");
     return true;
   }
-  answer(text) {
-    if (!this.pending || typeof text !== "string" || !text.trim()) return false;
-    this.pending.settle(null, text.trim().slice(0, 12000));
+  answer(text, pending = this.pending) {
+    if (
+      !pending ||
+      this.pending !== pending ||
+      typeof text !== "string" ||
+      !text.trim()
+    )
+      return false;
+    pending.settle(null, text.trim().slice(0, 12000));
     return true;
   }
-  cancel() {
-    this.pending?.settle(new DOMException("Question cancelled", "AbortError"));
+  cancel(reason = "cancelled", pending = this.pending) {
+    if (!pending || this.pending !== pending) return false;
+    pending.settle(
+      new DOMException("Question " + reason, "AbortError"),
+      undefined,
+      reason,
+    );
+    return true;
   }
 }
 module.exports = { Questions, tool, instructions, validate, spoken, fromReply };

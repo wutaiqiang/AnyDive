@@ -47,12 +47,9 @@ class EffectLedger {
     this.rows = new Map();
     this.serial = 0;
   }
-  prepare(
-    step,
-    { token, app = "", display = "", frame = 0, beforeForeground } = {},
-  ) {
-    if (!token || token.scope !== "desktop")
-      throw Error("Missing desktop effect ownership.");
+  // Check before asking for another confirmation too. Approval cannot make
+  // an unknown deletion safe to replay, and must not become an empty ritual.
+  assertReplaySafe(step, { app = "", display = "" } = {}) {
     const appTarget = ["open", "switch"].includes(step.action);
     const addressed = appTarget || step.action === "open_url";
     const fingerprint = createHash("sha256")
@@ -79,6 +76,15 @@ class EffectLedger {
       );
       if (prior) throw new UncertainEffect(prior.id);
     }
+    return fingerprint;
+  }
+  prepare(
+    step,
+    { token, app = "", display = "", frame = 0, beforeForeground } = {},
+  ) {
+    if (!token || token.scope !== "desktop")
+      throw Error("Missing desktop effect ownership.");
+    const fingerprint = this.assertReplaySafe(step, { app, display });
     if (this.rows.size >= this.maxEntries) {
       const disposable = [...this.rows.values()].find(
         (row) =>
