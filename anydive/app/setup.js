@@ -463,7 +463,7 @@ const visionSelection = () => ({
     visionHost() === "direct"
       ? normalizeBaseUrl($("visionBase").value)
       : visionHost() === "inkling"
-        ? normalizeInklingBase($("visionBase").value)
+        ? normalizeSelfHostedBase($("visionBase").value)
         : $("visionBase").value.trim(),
   line: $("gatewayLine").value,
 });
@@ -691,8 +691,8 @@ function initPilotModels() {
     ? "Qwen 官方 · 百炼"
     : "Qwen official";
   $("visionHost").querySelector('[value="inkling"]').textContent = zh
-    ? "Inkling Small · 京东云"
-    : "Inkling Small · JD Cloud";
+    ? "自部署接口 · OpenAI 兼容"
+    : "Self-hosted · OpenAI-compatible";
   for (const id of ["visionHost", "voiceHost"])
     $(id).querySelector('[value="compatible"]').textContent = zh
       ? "自定义 URL"
@@ -887,8 +887,8 @@ function renderPilotModels() {
     : "Beijing by default. Match the URL to your key's region/workspace; regions never switch automatically. The hosted API model ID is qwen3.8-flash, not the Qwen3.8-Flash-Next repository name.";
   $("inklingRouteHint").hidden = host !== "inkling";
   $("inklingRouteHint").textContent = zh
-    ? "粘贴京东云部署地址，自动补 /v1。内网 HTTP 不加密传输，仅用于可信公司网络；公网请用 HTTPS。地址分别保存密钥，不自动切换。默认不思考；文字、看屏与工具调用复用现有多流管线。"
-    : "Paste the JD Cloud deployment URL; /v1 is added automatically. Internal HTTP is unencrypted: use it only on a trusted company network. Public access requires HTTPS. Keys are scoped to each URL; no automatic switching. Non-think is the default; text, vision and tools reuse the shared pipelines.";
+    ? "填写兼容 Chat Completions 的接口地址和 Token，再点“获取模型”；接口不提供列表时可手填模型 ID，不限 Inkling。可填 API Base URL 或完整 /chat/completions 地址；京东云部署按原规则补 /v1，其他接口保留你填写的路径。远程用 HTTPS，本机可用 HTTP；原京东云内网 HTTP 仍仅限可信公司网络。旧配置和已存 Token 保留；切地址不会携带另一地址的 Token。看屏与动作还需模型支持图片输入和工具调用。"
+    : "Enter a Chat Completions URL and token, then Load models (or enter a model ID if listing is unavailable). Not limited to Inkling. Accepts an API base or full /chat/completions URL; JD deployments retain their /v1 rule, other paths remain exact. Remote HTTPS or local HTTP; legacy JD internal HTTP is only for trusted networks. Existing settings and saved tokens remain; tokens never follow an endpoint change. Desktop tasks also require images and tool calls.";
   $("visionManualRow").hidden = $("visionChoice").value !== "*";
   $("customVoiceFields").hidden = !customSpeech();
   $("voiceCheckRow").hidden = !realtimeSpeech();

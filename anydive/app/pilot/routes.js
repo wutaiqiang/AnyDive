@@ -1,7 +1,7 @@
 const {
   normalizeBaseUrl,
   normalizeQwenBase,
-  normalizeInklingBase,
+  normalizeSelfHostedBase,
   openAIBase,
 } = require("../gateway-url");
 const {
@@ -63,7 +63,8 @@ const presets = {
   },
   ollama: { name: "Ollama", base: endpoint("ollama") + "/v1", models: [] },
   inkling: {
-    name: "Inkling Small · JD Cloud",
+    // Preserve the stored host ID so existing encrypted accounts still match.
+    name: "Self-hosted · OpenAI-compatible",
     models: ["thinkingmachines/Inkling-2-Small", "Inkling-2-Small"],
   },
   compatible: { name: "OpenAI-compatible", models: [] },
@@ -91,7 +92,7 @@ function resolveVision(
       : host === "qwen"
         ? normalizeQwenBase(base || p.base)
         : host === "inkling"
-          ? normalizeInklingBase(base)
+          ? normalizeSelfHostedBase(base)
           : host === "compatible" || host === "direct"
             ? normalizeBaseUrl(base || p.base)
             : p.base;

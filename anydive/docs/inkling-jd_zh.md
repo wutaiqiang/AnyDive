@@ -1,12 +1,12 @@
 # Inkling Small · 京东云后端
 
-2026-12-29。设置 → 模型 → **Inkling Small · 京东云**。
+2026-12-29。原 **Inkling Small · 京东云** 入口现更名为 **自部署接口 · OpenAI 兼容**，位置：设置 → 连接 → 视觉与操作。旧配置和已存 Token 保留；也能填写其他兼容服务。参见 `self-hosted_zh.md`。
 
 - 填写自己的部署根地址；自动补 `/v1`，不要重复拼 `/chat/completions`。
 - 模型优先选 `thinkingmachines/Inkling-2-Small`；部署的 models 列表也提供 `Inkling-2-Small`。
 - 复用现有 Chat Completions、Inkling 流解析、工具调用及多流请求；不是另一个执行器。默认 none，但服务仍可能返回 reasoning tokens，不能宣称完全不思考。
 - Token 沿用应用本地加密账户存储，可以保存、替换、删除。公网/内网/不同部署分别隔离，不自动跨地址携带 Token。测试的是加密存储契约，Mac Keychain 授权体验待同事实测。
-- 只允许 `inference-jdaip-cn-north-1.jdcloud.com` 的 HTTPS，以及 `inference-jdaip-inner-cn-north-1.jdcloud.com` 的 HTTPS/HTTP。HTTP 明文传输，**仅限可信公司网络**。这项例外不放宽普通自定义 URL 的规则。
+- 京东云专用规则仍允许 `inference-jdaip-cn-north-1.jdcloud.com` 的 HTTPS，以及 `inference-jdaip-inner-cn-north-1.jdcloud.com` 的 HTTPS/HTTP。HTTP 明文传输，**仅限可信公司网络**。其他自部署地址使用 HTTPS 或本机 loopback HTTP；这项例外不放宽普通自定义 URL 的规则。
 - 本仓库不内置用户部署路径或 Token；也没有把 Token 写入测试机器的应用配置。
 
 ## 实际 POST（开发容器，不代表 Mac 网络）

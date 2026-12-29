@@ -49,11 +49,11 @@ const pilotReasoning = (() => {
     if (host === "qwen" && /^qwen3\.8(?:-|$)/.test(id))
       return rule(["low", "medium", "xhigh"], true, "none", "qwen38");
     if (
-      (host === "qwen" || host === "compatible") &&
+      ["qwen", "compatible", "inkling"].includes(host) &&
       /^qwen3(?:-vl|\.[56])/.test(id)
     )
       return rule(standard, true, "auto", "qwen");
-    if (host === "compatible" || host === "gateway")
+    if (["compatible", "gateway", "inkling"].includes(host))
       return rule(standard, true, "auto", "compatible");
     return unsupported;
   }

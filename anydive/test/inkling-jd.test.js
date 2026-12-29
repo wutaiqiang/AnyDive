@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   normalizeInklingBase,
+  normalizeSelfHostedBase,
   normalizeBaseUrl,
 } = require("../app/gateway-url");
 const {
@@ -236,109 +237,114 @@ test("Inkling keys encrypt, replace and delete independently by deployment and n
   assert.equal(accounts.get(config, b, storage), "");
 });
 
-test("renderer restores Inkling routes, hides foreign accounts and deletes only the selected key", async () => {
-  const vm = require("node:vm");
-  const fs = require("node:fs");
-  const nodes = new Map();
-  const element = (id) => {
-    if (!nodes.has(id))
-      nodes.set(id, {
-        value: "",
-        dataset: {},
-        options: [],
-        hidden: false,
-        setAttribute() {},
-        replaceChildren(...items) {
-          this.options = items;
-        },
-      });
-    return nodes.get(id);
-  };
-  const a = { ...route(internal), role: "vision", saved: true, remember: true };
-  const b = { ...route(external), role: "vision", saved: true, remember: true };
-  const other = {
-    ...a,
-    host: "compatible",
-    base: "https://example.invalid/v1",
-  };
-  const calls = [];
-  const context = vm.createContext({
-    URL,
-    $: element,
-    pilotZh: () => true,
-    visionHost: () => element("visionHost").value,
-    customSpeech: () => false,
-    gatewaySelected: () => false,
-    normalizeInklingBase,
-    normalizeBaseUrl,
-    Option: class {
-      constructor(text, value) {
-        Object.assign(this, { text, value, dataset: {} });
-      }
-    },
-    prefs: {
-      platform: "darwin",
-      pilotAccounts: [a, b, other],
-      pilotVision: a,
-      pilotKeyReady: true,
-      credentials: { deepseek: {} },
-    },
-    fillVision(id) {
-      element("visionChoice").value = id;
-    },
-    fillVoice() {},
-    renderPilotModels() {},
-    refresh() {},
-    message: (e) => e.message,
-    warning: (text) => {
-      throw Error(text);
-    },
-    anydive: {
-      async invoke(name, id) {
-        calls.push({ name, id });
-        return {
-          ...context.prefs,
-          pilotAccounts: context.prefs.pilotAccounts.map((row) =>
-            accounts.id(row) === id
-              ? { ...row, saved: false, remember: false }
-              : row,
-          ),
-        };
+for (const [first, second] of [
+  [internal, external],
+  ["http://localhost:8000/v1", "https://models.example.invalid/v1"],
+])
+  test(`renderer restores self-hosted routes (${first.startsWith("http://localhost") ? "generic" : "legacy JD"}), isolates tokens and deletes only the selected key`, async () => {
+    const vm = require("node:vm");
+    const fs = require("node:fs");
+    const nodes = new Map();
+    const element = (id) => {
+      if (!nodes.has(id))
+        nodes.set(id, {
+          value: "",
+          dataset: {},
+          options: [],
+          hidden: false,
+          setAttribute() {},
+          replaceChildren(...items) {
+            this.options = items;
+          },
+        });
+      return nodes.get(id);
+    };
+    const a = { ...route(first), role: "vision", saved: true, remember: true };
+    const b = { ...route(second), role: "vision", saved: true, remember: true };
+    const other = {
+      ...a,
+      host: "compatible",
+      base: "https://example.invalid/v1",
+    };
+    const calls = [];
+    const context = vm.createContext({
+      URL,
+      $: element,
+      pilotZh: () => true,
+      visionHost: () => element("visionHost").value,
+      customSpeech: () => false,
+      gatewaySelected: () => false,
+      normalizeInklingBase,
+      normalizeSelfHostedBase,
+      normalizeBaseUrl,
+      Option: class {
+        constructor(text, value) {
+          Object.assign(this, { text, value, dataset: {} });
+        }
       },
-    },
+      prefs: {
+        platform: "darwin",
+        pilotAccounts: [a, b, other],
+        pilotVision: a,
+        pilotKeyReady: true,
+        credentials: { deepseek: {} },
+      },
+      fillVision(id) {
+        element("visionChoice").value = id;
+      },
+      fillVoice() {},
+      renderPilotModels() {},
+      refresh() {},
+      message: (e) => e.message,
+      warning: (text) => {
+        throw Error(text);
+      },
+      anydive: {
+        async invoke(name, id) {
+          calls.push({ name, id });
+          return {
+            ...context.prefs,
+            pilotAccounts: context.prefs.pilotAccounts.map((row) =>
+              accounts.id(row) === id
+                ? { ...row, saved: false, remember: false }
+                : row,
+            ),
+          };
+        },
+      },
+    });
+    const ui = vm.runInContext(
+      fs.readFileSync(require.resolve("../app/pilot/account-ui"), "utf8") +
+        "\npilotAccountsUI",
+      context,
+    );
+    element("visionHost").value = "inkling";
+    ui.reset();
+    ui.restore("vision");
+    ui.render("vision");
+    assert.equal(element("visionBase").value, a.base);
+    assert.equal(element("visionChoice").value, model);
+    assert.equal(ui.has("vision"), true);
+    assert.equal(element("visionForget").hidden, false);
+    assert.equal(
+      element("visionSaved").options.find((o) => o.value === other.base).hidden,
+      true,
+    );
+    element("pilotKey").value = "unsaved-placeholder";
+    element("visionSaved").value = b.base;
+    element("visionSaved").onchange();
+    assert.equal(element("visionBase").value, b.base);
+    assert.equal(element("pilotKey").value, "");
+    element("visionSaved").value = other.base;
+    element("visionSaved").onchange();
+    assert.equal(element("visionBase").value, b.base);
+    await element("visionForget").onclick();
+    assert.equal(calls.length, 0, "first click asks to confirm removal");
+    await element("visionForget").onclick();
+    assert.deepEqual(calls, [{ name: "forgetPilotKey", id: accounts.id(b) }]);
+    assert.equal(
+      context.prefs.pilotAccounts.find((r) => r.base === a.base).saved,
+      true,
+    );
+    assert.equal(element("visionForget").hidden, true);
   });
-  const ui = vm.runInContext(
-    fs.readFileSync(require.resolve("../app/pilot/account-ui"), "utf8") +
-      "\npilotAccountsUI",
-    context,
-  );
-  element("visionHost").value = "inkling";
-  ui.reset();
-  ui.restore("vision");
-  ui.render("vision");
-  assert.equal(element("visionBase").value, a.base);
-  assert.equal(element("visionChoice").value, model);
-  assert.equal(ui.has("vision"), true);
-  assert.equal(element("visionForget").hidden, false);
-  assert.equal(
-    element("visionSaved").options.find((o) => o.value === other.base).hidden,
-    true,
-  );
-  element("pilotKey").value = "unsaved-placeholder";
-  element("visionSaved").value = b.base;
-  element("visionSaved").onchange();
-  assert.equal(element("visionBase").value, b.base);
-  assert.equal(element("pilotKey").value, "");
-  element("visionSaved").value = other.base;
-  element("visionSaved").onchange();
-  assert.equal(element("visionBase").value, b.base);
-  await element("visionForget").onclick();
-  assert.equal(calls.length, 0, "first click asks to confirm removal");
-  await element("visionForget").onclick();
-  assert.deepEqual(calls, [{ name: "forgetPilotKey", id: accounts.id(b) }]);
-  assert.equal(
-    context.prefs.pilotAccounts.find((r) => r.base === a.base).saved,
-    true,
-  );
-  assert.equal(element("visionForget").hidden, true);
-});

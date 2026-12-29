@@ -9,7 +9,7 @@ function sessionKey(route, input) {
     if (
       !route.base.startsWith("https://") &&
       (route.host !== "inkling" ||
-        require("./gateway-url").normalizeInklingBase(route.base) !==
+        require("./gateway-url").normalizeSelfHostedBase(route.base) !==
           route.base)
     )
       return "";

@@ -81,6 +81,25 @@ function normalizeInklingBase(value) {
   return url.origin + path + "/v1";
 }
 
+// The former Inkling picker is now a general self-hosted Chat Completions
+// connection. Keep the old JD normalization (and credential scope) intact;
+// ordinary endpoints use the same HTTPS/loopback policy as Custom URL.
+function normalizeSelfHostedBase(value) {
+  const input = typeof value === "string" ? value.trim() : "";
+  const url = URL.parse(input);
+  if (
+    url &&
+    [
+      "inference-jdaip-inner-cn-north-1.jdcloud.com",
+      "inference-jdaip-cn-north-1.jdcloud.com",
+    ].includes(url.hostname)
+  )
+    return normalizeInklingBase(input);
+  // Preserve explicit API paths exactly, including servers without /v1.
+  // Guessing a prefix here would also change a normalized account on restart.
+  return normalizeBaseUrl(input);
+}
+
 const openAIBase = "https://api.openai.com/v1";
 // The main process and Settings must agree on which connection owns speech.
 // Only the official Responses connection may reuse its vision key for voice.
@@ -94,6 +113,7 @@ if (typeof module !== "undefined")
     normalizeBaseUrl,
     normalizeQwenBase,
     normalizeInklingBase,
+    normalizeSelfHostedBase,
     openAIBase,
     realtimeCredential,
   };

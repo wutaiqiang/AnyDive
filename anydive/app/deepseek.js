@@ -26,7 +26,7 @@ class DeepSeekTransport extends require("./windows/chat").ChatTransport {
       route?.host === "ollama" ? "" : key,
       request,
       route?.host === "inkling"
-        ? require("./gateway-url").normalizeInklingBase
+        ? require("./gateway-url").normalizeSelfHostedBase
         : undefined,
     );
     if (route) {

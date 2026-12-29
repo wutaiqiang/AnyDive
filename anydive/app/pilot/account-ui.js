@@ -32,7 +32,7 @@ const pilotAccountsUI = (() => {
     try {
       if (role === "vision" && h === "qwen") return normalizeQwenBase(value);
       if (role === "vision" && h === "inkling")
-        return normalizeInklingBase(value);
+        return normalizeSelfHostedBase(value);
       if (role === "voice")
         return normalizeBaseUrl(
           value.replace(/^wss:/i, "https:").replace(/^ws:/i, "http:"),
