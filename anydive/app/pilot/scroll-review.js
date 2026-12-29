@@ -8,7 +8,7 @@ async function review(route, { before, after, dy, point, signal, request }) {
     profile: "fast",
     signal,
     request,
-    timeoutMs: 1500,
+    timeoutMs: require("../model-timeouts").visualMs(1500),
     scheduling: { priority: "P1", key: "scroll-review" },
     [isModernModel(route.model) ? "max_completion_tokens" : "max_tokens"]: 160,
     messages: [

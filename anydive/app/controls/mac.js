@@ -124,10 +124,15 @@ function createAdapter(lib) {
     saved = undefined;
   }
 
-  function run(target, press, signal) {
+  function run(target, press, signal, detailed = false) {
     const reading = target === null;
     const editing = target === "focused-editable";
-    const fail = reading ? null : false;
+    const fail = reading
+      ? null
+      : detailed
+        ? { status: "not-dispatched" }
+        : false;
+    let posted = false;
     const previousSnapshot = saved;
     const deadline = performance.now() + (reading ? 160 : 240);
     const owned = [],
@@ -369,21 +374,22 @@ function createAdapter(lib) {
       }
 
       if (!reading) {
-        if (!current || saved.used || target?.window !== saved.id) return false;
+        if (!current || saved.used || target?.window !== saved.id) return fail;
         const item = saved.items.find(({ control }) =>
           same(control, target.control),
         );
-        if (!item || (press && item.control.role !== "button")) return false;
+        if (!item || (press && !detailed && item.control.role !== "button"))
+          return fail;
         const { el, control } = item;
         const action = key("AXPress");
-        if (control.role === "button") {
+        if (control.role === "button" || (detailed && press)) {
           const list = copy(actions, el);
           if (!list || type(list) !== arrayType || count(list) > 64)
-            return false;
+            return fail;
           let supported = false;
           for (let i = 0; i < count(list); i++)
             if (equal(at(list, i), action)) supported = true;
-          if (!supported) return false;
+          if (!supported) return fail;
         }
         const live = inspect(el);
         if (
@@ -391,10 +397,13 @@ function createAdapter(lib) {
           !same({ id: control.id, ...live }, control) ||
           !stillFocused()
         )
-          return false;
+          return fail;
         if (press) saved.used = true;
         check();
-        return !press || perform(el, action) === 0;
+        if (!press) return true;
+        posted = true;
+        const ok = perform(el, action) === 0;
+        return detailed ? { status: ok ? "dispatched" : "unknown" } : ok;
       }
 
       const queue = [],
@@ -433,7 +442,7 @@ function createAdapter(lib) {
         controls: items.map(({ control }) => ({ ...control })),
       };
     } catch {
-      return fail;
+      return detailed && posted ? { status: "unknown" } : fail;
     } finally {
       if (reading && saved === previousSnapshot) dispose();
       while (owned.length) release(owned.pop());
@@ -444,6 +453,7 @@ function createAdapter(lib) {
     snapshot: ({ signal } = {}) => run(null, false, signal),
     matches: (target) => run(target ?? {}, false, target?.signal),
     press: (target) => run(target ?? {}, true, target?.signal),
+    activate: (target) => run(target ?? {}, true, target?.signal, true),
     dispose,
   };
 }

@@ -44,6 +44,11 @@ function describeStep(step) {
     case "keyup":
       text = action + " " + step.text;
       break;
+    case "activate":
+    case "media_pause":
+    case "media_play":
+    case "media_seek":
+    case "media_volume":
     case "open":
     case "switch":
     case "focus":

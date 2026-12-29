@@ -662,7 +662,11 @@ class TaskState {
           "The requested player state is verified. Finish; do not toggle it again.",
           { pause: true },
         );
-      if (inputs.length && this.mediaState === "uncertain")
+      const explicit =
+        inputs.length === 1 &&
+        inputs[0].action ===
+          (this.intent.state === "paused" ? "media_pause" : "media_play");
+      if (inputs.length && this.mediaState === "uncertain" && !explicit)
         return this.blocked(
           "media-unverified",
           "The player state is unknown. Reveal controls with one hover (move), then inspect; do not click or press a toggle to test its state.",
@@ -676,6 +680,7 @@ class TaskState {
         inputs.some(
           (step) =>
             step.action !== "click" &&
+            !explicit &&
             !(
               ["press", "hotkey"].includes(step.action) &&
               ["k", "space"].includes(describe(step).chord)
@@ -687,7 +692,7 @@ class TaskState {
           "For this player-state goal use a grounded visible play/pause control or the verified player toggle with safe focus. Do not type, navigate away or change volume instead.",
         );
       if (
-        (inputs.length && this.mediaAttempts >= 2) ||
+        (inputs.length && !explicit && this.mediaAttempts >= 2) ||
         (!inputs.length && this.mediaPreparations >= 2)
       )
         return this.blocked(
@@ -999,7 +1004,7 @@ class TaskState {
       attempts: this.mediaAttempts,
       preparations: this.mediaPreparations,
       policy:
-        "Operate the requested player only. Hover once to reveal hidden controls; never click its center merely to focus. Prefer the verified app/player shortcut when focus is safe, otherwise a freshly grounded visible control. One input per batch, then inspect. Play/Pause buttons name their NEXT action. Moving video pixels are not playback evidence. Independent eyes retire the task when the desired state is visible. Never alternate k/Space/click to evade the retry budget.",
+        "Operate the requested player only. Hover once to reveal hidden controls; never click its center merely to focus. Prefer an advertised explicit media_pause/media_play interface; otherwise the verified app/player shortcut when focus is safe or a freshly grounded visible control. One input per batch, then inspect. Play/Pause buttons name their NEXT action. Moving video pixels are not playback evidence. Independent eyes retire the task when the desired state is visible. Never alternate k/Space/click to evade the retry budget.",
     };
   }
   completion() {

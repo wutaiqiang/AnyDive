@@ -525,7 +525,7 @@ class ChatTransport {
       headers: this.key ? { Authorization: "Bearer " + this.key } : {},
       body: request,
       signal,
-      timeoutMs: 90000,
+      timeoutMs: require("../model-timeouts").requestMs(),
       request: this.request,
       diagnosticProfile: "prefill",
     });
@@ -579,7 +579,7 @@ class ChatTransport {
         headers: this.key ? { Authorization: "Bearer " + this.key } : {},
         body,
         signal,
-        timeoutMs: 90000,
+        timeoutMs: require("../model-timeouts").requestMs(),
         request: this.request,
         diagnosticBody: request,
         diagnosticProfile: base.memoryOnly ? "summary" : "task",

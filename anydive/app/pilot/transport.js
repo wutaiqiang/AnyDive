@@ -324,7 +324,10 @@ class Transport {
   // token. It never advances the interactive response chain.
   async prefill(base, checkpoint, signal, times = {}) {
     const start = performance.now();
-    const timeout = AbortSignal.any([signal, AbortSignal.timeout(90000)]);
+    const timeout = AbortSignal.any([
+      signal,
+      AbortSignal.timeout(require("../model-timeouts").requestMs()),
+    ]);
     const options = this.requestOptions(base, { cache: true });
     const body = {
       ...options,
@@ -365,7 +368,10 @@ class Transport {
   }
   async send(base, input, checkpoint, signal, times, status, stream, hooks) {
     const start = performance.now();
-    const timeout = AbortSignal.any([signal, AbortSignal.timeout(90000)]);
+    const timeout = AbortSignal.any([
+      signal,
+      AbortSignal.timeout(require("../model-timeouts").requestMs()),
+    ]);
     for (let i = 0; i < 4; i++) {
       timeout.throwIfAborted();
       times.attempts = (times.attempts || 0) + 1;

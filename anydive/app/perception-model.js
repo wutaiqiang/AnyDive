@@ -65,7 +65,7 @@ async function observe(route, frame, context, signal) {
     [isModernModel(route.model) ? "max_completion_tokens" : "max_tokens"]: 1024,
     scheduling: { priority: "P3", key: "perception:" + context.source },
     signal,
-    timeoutMs: 4500,
+    timeoutMs: require("./model-timeouts").visualMs(4500),
     // Do not require response_format: some otherwise compatible VLM routes
     // reject it. Validate the bounded JSON locally instead.
     messages: [

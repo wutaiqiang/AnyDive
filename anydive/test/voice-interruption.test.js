@@ -199,8 +199,12 @@ function desktop(
     "./controls/platform": {
       platformAccess: () => ({
         close() {},
-        run: async () => [],
-        snapshot: semanticSnapshot || (async () => null),
+        run: async (method, options) =>
+          method === "snapshot"
+            ? semanticSnapshot
+              ? semanticSnapshot(options)
+              : null
+            : [],
       }),
     },
     "./controls/review": {
@@ -734,6 +738,42 @@ test("removing the backend key discards a retained Mac task", (t) => {
     gatewayLine: "cdn",
   });
   assert.equal(f.harness.taskSnapshot(), null);
+});
+
+test("Mac settings IPC saves timeout preferences and rejects invalid edits without changing the active values", (t) => {
+  const f = desktop(t);
+  f.fake.pilot.suspendedTask = () => null;
+  f.ipcMain.emit("stop", f.harness.sender(), "settings");
+  const prefs = {
+    provider: "deepseek",
+    pilotVision: { host: "qwen", model: "qwen3-vl-flash" },
+    model: "deepseek-flash",
+    pilotKey: "fixture-not-a-secret",
+    rememberVision: false,
+    preferences: "",
+    gatewayLine: "cdn",
+  };
+  const values = { requestSeconds: 120, visualSeconds: 8 };
+  const saved = f.handlers.get("save")(f.harness.sender(), {
+    ...prefs,
+    modelTimeouts: values,
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(saved.modelTimeouts)), values);
+  assert.equal(require("../app/model-timeouts").visualMs(4500), 8000);
+  assert.throws(() =>
+    f.handlers.get("save")(f.harness.sender(), {
+      ...prefs,
+      modelTimeouts: { ...values, visualSeconds: 0.5 },
+    }),
+  );
+  const retained = f.handlers.get("save")(f.harness.sender(), prefs);
+  assert.deepEqual(JSON.parse(JSON.stringify(retained.modelTimeouts)), values);
+  const restored = f.handlers.get("save")(f.harness.sender(), {
+    ...prefs,
+    modelTimeouts: { requestSeconds: 90, visualSeconds: 0 },
+  });
+  assert.equal(restored.modelTimeouts.visualSeconds, 0);
+  assert.equal(require("../app/model-timeouts").visualMs(4500), 4500);
 });
 
 test("closing ASR preserves a live goal, queued question, TTS and camera observation", async (t) => {

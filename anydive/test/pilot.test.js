@@ -11258,7 +11258,10 @@ test("exhausted local recovery keeps fresh-frame keyboard repair independent of 
   const pending = Promise.withResolvers();
   f.pilot.env.superviseTask = () => pending.promise;
   f.pilot.env.diagnose = (event, row) => {
-    if (event === "task-feedback" && row.loopState === "exhausted") {
+    if (
+      event === "task-feedback" &&
+      ["exhausted", "method-exhausted"].includes(row.loopState)
+    ) {
       exhaustedAt = captures;
     }
   };
@@ -14326,4 +14329,103 @@ test("24 identical bad proposals consume a bounded number of requests, then keep
   assert(states.some((row) => row.loopState === "waiting-evidence"));
   assert.deepEqual(f.errors, []);
   assert.deepEqual(f.messages, []);
+});
+
+test("two structured no-dispatch failures switch to a keyboard route without dropping the goal", async (t) => {
+  const f = setup([
+    batch(1, 'activate "button:Search"'),
+    batch(2, 'activate "button:Search"'),
+    batch(3, 'expect "Search input open"\nhotkey cmd+f'),
+    batch(4, 'done "查找框已打开"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  f.pilot.env.batchGuard = require("../app/pilot/loop-guard").batchGuard;
+  let attempts = 0;
+  f.ctx.structuredAction = async (_step, { dispatch }) => {
+    await dispatch();
+    attempts++;
+    return {
+      status: "not-dispatched",
+      route: "accessibility",
+      reason: "No exposed Search control",
+    };
+  };
+  f.pilot.env.verifyStep = async () => ({
+    outcome: "verified",
+    evidence: "Find input is visible",
+  });
+  await f.pilot.ask("打开查找框");
+  assert.deepEqual(f.errors, []);
+  assert.equal(attempts, 2);
+  assert.deepEqual(f.ctx.events, [["key", "meta+f"]]);
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+  const beforeRepair = checkpointContext(f.requests[2][1]);
+  assert.equal(beforeRepair.executionLoop.methodAttempts[0].failures, 2);
+  assert.equal(beforeRepair.goal.status, "active");
+});
+
+test("scoped media state settles pause without an additional visual model request", async (t) => {
+  const f = setup([batch(1, "media_pause"), batch(2, 'done "paused"')]);
+  t.after(() => f.pilot.close());
+  let paused = false,
+    sent = 0;
+  const capture = f.pilot.env.capture.frame.bind(f.pilot.env.capture);
+  f.pilot.env.capture.frame = async (...args) => ({
+    ...(await capture(...args)),
+    browserPage: {
+      source: "browser-dom",
+      interfaces: ["media_pause"],
+      stateEvidence: { source: "browser-dom", capturedAt: performance.now() },
+      media: [{ paused, seeking: false, ended: false }],
+    },
+  });
+  f.pilot.env.verifyViewport = () =>
+    assert.fail("DOM state should avoid the playback VLM request");
+  f.ctx.structuredAction = async (_step, { dispatch }) => {
+    await dispatch();
+    sent++;
+    paused = true;
+    return { status: "verified", route: "browser-dom" };
+  };
+  await f.pilot.ask("暂停视频");
+  assert.deepEqual(f.errors, []);
+  assert.equal(sent, 1);
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+  assert.equal(f.pilot.harness.effects.context()[0].state, "verified");
+});
+
+test("a stale structured target may be retried twice before the planner changes interface", async (t) => {
+  const f = setup([
+    batch(1, 'activate "button:Search"'),
+    batch(2, 'activate "button:Search"'),
+    batch(3, 'activate "button:Search"'),
+    batch(4, 'expect "Search input open"\nhotkey cmd+f'),
+    batch(5, 'done "查找框已打开"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  f.pilot.env.batchGuard = require("../app/pilot/loop-guard").batchGuard;
+  let attempts = 0;
+  f.ctx.structuredAction = async () => {
+    attempts++;
+    return {
+      status: "not-dispatched",
+      route: "accessibility",
+      failureKind: "stale-target",
+      reason: "Control changed before dispatch",
+    };
+  };
+  f.pilot.env.verifyStep = async () => ({
+    outcome: "verified",
+    evidence: "Find input is visible",
+  });
+  await f.pilot.ask("打开查找框");
+  assert.deepEqual(f.errors, []);
+  assert.equal(attempts, 3);
+  assert.deepEqual(f.ctx.events, [["key", "meta+f"]]);
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+  const context = checkpointContext(f.requests[3][1]);
+  assert.equal(context.executionLoop.methodAttempts[0].failures, 3);
+  assert.equal(context.executionLoop.methodAttempts[0].attemptLimit, 3);
 });

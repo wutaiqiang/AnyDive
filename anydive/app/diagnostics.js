@@ -38,6 +38,8 @@ const spawnCodes = [
 ];
 
 const enums = {
+  requestStage: ["queue", "headers", "body"],
+  abortSource: ["request-deadline", "caller", "scheduler"],
   finishReason: [
     "stop",
     "length",
@@ -57,6 +59,14 @@ const enums = {
   attentionMode: ["detail", "overview"],
   loopLane: ["execution", "supervision"],
   loopState: [
+    "method-excluded",
+    "method-exhausted",
+    "retry-available",
+    "corrected-retry",
+    "alternate-method",
+    "waiting-evidence",
+    "observation-wake",
+    "new-evidence",
     "enter",
     "planning",
     "exhausted",
@@ -1131,6 +1141,9 @@ function fields(value = {}, event = "") {
     "volumeBefore",
     "volumeAfter",
     "durationMs",
+    "timeoutMs",
+    "attemptLimit",
+    "failures",
     "reviewDurationMs",
     "reviewBudgetMs",
     "contextRefreshes",

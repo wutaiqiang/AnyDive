@@ -6,11 +6,14 @@ const run = promisify(execFile);
 
 function scriptFor(bundlePath) {
   const browser = browserFor("", bundlePath);
-  // Start with Chrome only. Other AppleScript dialects are not assumed equal.
-  if (browser?.key !== "chrome") return null;
-  const id = /canary/i.test(bundlePath)
-    ? "com.google.Chrome.canary"
-    : "com.google.Chrome";
+  // Explicit adapters only; do not assume Safari/other dialects are identical.
+  if (!["chrome", "edge"].includes(browser?.key)) return null;
+  const id =
+    browser.key === "edge"
+      ? browser.bundleIds[0]
+      : /canary/i.test(bundlePath)
+        ? "com.google.Chrome.canary"
+        : "com.google.Chrome";
   const script = `(${collectBrowserDom.toString()})()`;
   return [
     `if application id ${JSON.stringify(id)} is not running then return ""`,
@@ -26,7 +29,7 @@ function scriptFor(bundlePath) {
     '  if (id of front window) is not winId then return ""',
     '  if (id of active tab of front window) is not tabId then return ""',
     '  if (URL of active tab of front window) is not beforeUrl then return ""',
-    "  return resultText",
+    '  return "anydive-tab-v1" & linefeed & (winId as text) & linefeed & (tabId as text) & linefeed & beforeUrl & linefeed & resultText',
     "end tell",
   ].join("\n");
 }
@@ -143,6 +146,7 @@ class BrowserReference {
     exec = run,
     clock = () => performance.now(),
     timeoutMs = 350,
+    actionTimeoutMs = 1200,
     report = () => {},
   } = {}) {
     Object.assign(this, {
@@ -152,11 +156,13 @@ class BrowserReference {
       exec,
       clock,
       timeoutMs,
+      actionTimeoutMs,
       report,
     });
     this.retryAt = 0;
   }
   reset() {
+    this.binding = null;
     if (this.pending) {
       this.pending.invalidated = true;
       this.pending.controller.abort();
@@ -209,9 +215,28 @@ class BrowserReference {
         context !== this.context()
       )
         return null;
-      const page = controller.signal.aborted
-        ? null
-        : parseReference(result?.stdout);
+      let raw = result?.stdout;
+      let binding;
+      if (typeof raw === "string" && raw.startsWith("anydive-tab-v1\n")) {
+        const [, win, tab, url, ...body] = raw.split("\n");
+        if (/^\d{1,16}$/u.test(win) && /^\d{1,16}$/u.test(tab) && safeUrl(url))
+          binding = { win, tab, url, bundle, context, at: this.clock() };
+        raw = body.join("\n");
+      }
+      const page = controller.signal.aborted ? null : parseReference(raw);
+      this.binding = page && binding ? binding : null;
+      if (page && binding)
+        page.stateEvidence = {
+          source: "browser-dom",
+          capturedAt: this.clock(),
+        };
+      if (page && binding)
+        page.interfaces = [
+          "media_pause",
+          "media_play",
+          "media_seek",
+          "media_volume",
+        ];
       if (!page) this.retryAt = this.clock() + 15000;
       try {
         this.report(page ? "ready" : "missing");
@@ -221,6 +246,121 @@ class BrowserReference {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
       if (this.pending === job) this.pending = null;
+    }
+  }
+  async act(step, { signal, check, dispatch }) {
+    const binding = this.binding;
+    const unsupported = (reason, failureKind = "unavailable") => ({
+      status: "not-dispatched",
+      route: "browser-dom",
+      reason,
+      failureKind,
+    });
+    if (
+      !binding ||
+      !this.enabled() ||
+      binding.bundle !== this.target() ||
+      binding.context !== this.context() ||
+      this.clock() - binding.at > 5000
+    )
+      return unsupported(
+        "No current browser binding; inspect the active tab or use a visible control.",
+        this.enabled() ? "stale-context" : "unavailable",
+      );
+    const browser = browserFor("", binding.bundle);
+    if (!["chrome", "edge"].includes(browser?.key))
+      return unsupported("Browser interface unavailable.");
+    if (!require("./pilot/structured-actions").mediaActions.has(step.action))
+      return unsupported("Unsupported typed browser action.");
+    const numeric = ["media_seek", "media_volume"].includes(step.action);
+    const value = numeric ? Number(step.text) : null;
+    if (
+      numeric &&
+      (!Number.isFinite(value) ||
+        value < 0 ||
+        value > (step.action === "media_volume" ? 1 : 2592000))
+    )
+      return unsupported("Invalid media value.");
+    const id =
+      browser.key === "chrome" && /canary/i.test(binding.bundle)
+        ? "com.google.Chrome.canary"
+        : browser.bundleIds[0];
+    const js = `(${require("./browser-media").operateMedia.toString()})(${JSON.stringify(step.action)},${JSON.stringify(value)})`;
+    const script = [
+      `if application id ${JSON.stringify(id)} is not running then return ""`,
+      `tell application id ${JSON.stringify(id)}`,
+      'if frontmost is false then return ""',
+      'if (count of windows) is 0 then return ""',
+      'if (mode of front window as text) is not "normal" then return ""',
+      `if (id of front window as text) is not ${JSON.stringify(binding.win)} then return ""`,
+      `if (id of active tab of front window as text) is not ${JSON.stringify(binding.tab)} then return ""`,
+      `if URL of active tab of front window is not ${JSON.stringify(binding.url)} then return ""`,
+      `set resultText to execute active tab of front window javascript ${JSON.stringify(js)}`,
+      'if frontmost is false then return "unknown"',
+      `if (id of front window as text) is not ${JSON.stringify(binding.win)} then return "unknown"`,
+      `if (id of active tab of front window as text) is not ${JSON.stringify(binding.tab)} then return "unknown"`,
+      `if URL of active tab of front window is not ${JSON.stringify(binding.url)} then return "unknown"`,
+      "return resultText",
+      "end tell",
+    ].join("\n");
+    signal.throwIfAborted();
+    check();
+    await dispatch();
+    this.binding = null; // no second operation from the same sample
+    try {
+      const bounded = AbortSignal.any([
+        signal,
+        AbortSignal.timeout(this.actionTimeoutMs),
+      ]);
+      const result = await require("./visual-lanes").abortable(
+        this.exec("/usr/bin/osascript", ["-e", script], {
+          signal: bounded,
+          timeout: this.actionTimeoutMs,
+          maxBuffer: 4096,
+        }),
+        bounded,
+      );
+      signal.throwIfAborted();
+      check();
+      if (
+        !this.enabled() ||
+        binding.bundle !== this.target() ||
+        binding.context !== this.context()
+      )
+        return {
+          status: "unknown",
+          route: "browser-dom",
+          reason: "Context changed after dispatch.",
+        };
+      if (String(result?.stdout || "").trim() === "")
+        return unsupported(
+          "Tab changed before dispatch; recapture.",
+          "stale-context",
+        );
+      const row = JSON.parse(result.stdout);
+      if (
+        !["not-dispatched", "unknown", "dispatched", "verified"].includes(
+          row?.status,
+        )
+      )
+        throw Error("Invalid result");
+      return {
+        status: row.status,
+        route: "browser-dom",
+        reason: String(row.reason || "").slice(0, 240),
+        state: row.state,
+        ...(["unavailable", "ambiguous"].includes(row.failureKind) && {
+          failureKind: row.failureKind,
+        }),
+      };
+    } catch (error) {
+      signal.throwIfAborted();
+      return {
+        status: "unknown",
+        route: "browser-dom",
+        reason:
+          "Browser response unavailable; inspect actual playback before replay.",
+      };
     }
   }
 }

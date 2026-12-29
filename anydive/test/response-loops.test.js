@@ -789,3 +789,251 @@ test("a focus repair never certifies progress by activating the already frontmos
   loop.reject([{ action: "click", x: 200, y: 200 }], { frame: 2 });
   assert.equal(loop.route({ focus: true, app: "WeChat" }), null);
 });
+
+test("one definite failed attempt permits one corrected retry across handoff; the second requires a different method", () => {
+  const memory = {};
+  let loop = new ExecutionRecovery(memory, token);
+  const steps = [{ action: "activate", text: "button:Search" }];
+  assert(
+    loop.failed(steps, {
+      frame: 1,
+      attempt: "a",
+      evidence: "No input dispatched",
+      retryable: true,
+    }),
+  );
+  loop.handoff(2);
+  loop = new ExecutionRecovery(memory, token);
+  assert.equal(loop.excluded(steps), undefined);
+  assert(loop.retry(steps));
+  assert.equal(loop.retry(steps), false);
+  assert.equal(
+    loop.failed(steps, {
+      frame: 2,
+      attempt: "a",
+      evidence: "Same receipt",
+      retryable: true,
+    }),
+    false,
+  );
+  assert.equal(loop.state.attempts[0].failures, 1);
+  assert.equal(
+    loop.failed(steps, {
+      frame: 3,
+      attempt: "b",
+      evidence: "Still unsupported",
+      retryable: true,
+    }),
+    false,
+  );
+  loop.handoff(4);
+  loop.admittedUpdate();
+  assert(loop.excluded([{ action: "inspect" }, ...steps]));
+  assert.equal(loop.retry(steps), false);
+  assert.equal(loop.state.attempts[0].failures, 2);
+  assert.equal(
+    loop.excluded([{ action: "hotkey", text: "meta+f" }]),
+    undefined,
+  );
+});
+
+test("semantic target groups coordinate changes; unrelated progress does not reset another obstacle", () => {
+  const loop = new ExecutionRecovery({}, token);
+  const a = [{ action: "click", x: 100, y: 100 }];
+  a.target = "Named search control";
+  const b = [{ action: "click", x: 300, y: 400 }];
+  b.target = a.target;
+  loop.failed(a, {
+    frame: 1,
+    attempt: "a",
+    target: a.target,
+    evidence: "missed",
+    retryable: true,
+  });
+  assert(loop.retry(b));
+  loop.failed(b, {
+    frame: 2,
+    attempt: "b",
+    target: b.target,
+    evidence: "missed again",
+    retryable: true,
+  });
+  loop.progress("other", {
+    frame: 3,
+    evidence: "Independent draft complete",
+    steps: [{ action: "type", text: "draft" }],
+  });
+  assert(loop.excluded(a));
+  loop.observeForeground("Browser");
+  loop.observeForeground("Notes");
+  assert(loop.excluded(a));
+});
+
+test("transient pre-dispatch failures let the model choose two retries, with a cross-handoff cap", () => {
+  const memory = {};
+  const steps = [{ action: "activate", text: "button:Search" }];
+  let loop = new ExecutionRecovery(memory, token);
+  for (let n = 1; n <= 3; n++) {
+    assert.equal(
+      loop.failed(steps, {
+        frame: n,
+        attempt: `attempt:${n}`,
+        evidence: "Control changed before input",
+        retryable: true,
+        failureKind: "stale-target",
+      }),
+      n < 3,
+    );
+    loop.handoff(n);
+    loop = new ExecutionRecovery(memory, token);
+    assert.equal(loop.retry(steps), n < 3);
+    assert.equal(
+      loop.retry(steps),
+      false,
+      "one failure cannot grant two dispatched retries",
+    );
+  }
+  assert(loop.excluded(steps));
+  assert.equal(loop.context().methodAttempts[0].attemptLimit, 3);
+  assert.equal(loop.context().methodAttempts[0].retriesRemaining, 0);
+  assert.equal(
+    loop.excluded([{ action: "hotkey", text: "meta+f" }]),
+    undefined,
+  );
+});
+
+test("unsupported and ambiguous interfaces switch routes immediately; unknown effects grant no retries", () => {
+  for (const failureKind of [
+    "unavailable",
+    "ambiguous",
+    "invalid",
+    "unknown",
+  ]) {
+    const loop = new ExecutionRecovery({}, token);
+    const steps = [{ action: "activate", text: "button:Send" }];
+    assert.equal(
+      loop.failed(steps, {
+        frame: 1,
+        attempt: "first",
+        evidence: "Adapter result",
+        retryable: true,
+        failureKind,
+      }),
+      false,
+    );
+    assert.equal(loop.retry(steps), false);
+    if (failureKind === "unknown") assert.deepEqual(loop.state.attempts, []);
+    else assert(loop.excluded(steps));
+    assert.equal(
+      loop.state.mode,
+      failureKind === "unknown" ? "working" : "recovery",
+    );
+  }
+});
+
+test("verified relevant focus repair permits a fourth attempt, never resets failures or grants a fifth", () => {
+  const memory = {},
+    steps = [{ action: "activate", text: "button:Search" }];
+  let loop = new ExecutionRecovery(memory, token);
+  loop.observeForeground("Browser");
+  loop.observeSurface({ app: "Browser", page: "https://example.test" });
+  for (let n = 1; n <= 3; n++) {
+    loop.failed(steps, {
+      frame: n,
+      attempt: String(n),
+      evidence: "Foreground changed before dispatch",
+      retryable: true,
+      failureKind: "stale-context",
+    });
+    if (n < 3) assert(loop.retry(steps));
+  }
+  assert(loop.excluded(steps));
+  loop.progress("wrong-app", {
+    frame: 4,
+    evidence: "Notes focused",
+    steps: [{ action: "focus", text: "Notes" }],
+  });
+  assert(loop.excluded(steps));
+  loop.progress("correct-app", {
+    frame: 5,
+    evidence: "Browser focused",
+    steps: [{ action: "focus", text: "Browser" }],
+  });
+  assert.equal(loop.excluded(steps), undefined);
+  loop = new ExecutionRecovery(memory, token);
+  assert(loop.retry(steps));
+  loop.failed(steps, {
+    frame: 6,
+    attempt: "4",
+    evidence: "Still no input",
+    retryable: true,
+    failureKind: "stale-context",
+  });
+  loop.progress("focus-again", {
+    frame: 7,
+    evidence: "Browser focused",
+    steps: [{ action: "focus", text: "Browser" }],
+  });
+  loop.handoff(8);
+  loop.admittedUpdate();
+  assert(loop.excluded(steps));
+  assert.equal(loop.retry(steps), false);
+  assert.equal(loop.state.attempts[0].failures, 4);
+});
+
+test("a newer asynchronous scene wakes planning without matching the screenshot or certifying an effect", () => {
+  const loop = new ExecutionRecovery({}, token, { clock: () => 200 });
+  const click = [{ action: "click", x: 300, y: 300 }];
+  loop.enter("input-method", { frame: 1 });
+  loop.reject(click, { frame: 1 });
+  loop.plan();
+  loop.plan();
+  const row = {
+    source: "screen",
+    contextMatched: true,
+    imageMatched: false,
+    capturedAt: 101,
+    frameHash: "different-from-attached-image",
+    sceneFacts: ["New panel visible"],
+    goals: [{ id: token.goalId, scope: token.scope, revision: token.revision }],
+  };
+  assert.equal(loop.wakeObservation({ ...row, capturedAt: 99 }, 100), false);
+  assert.equal(loop.wakeObservation({ ...row, goals: [] }, 100), false);
+  assert(loop.wakeObservation(row, 100));
+  assert(loop.plan());
+  assert(loop.excluded(click));
+  assert.equal(loop.wakeObservation(row, 100), false);
+});
+
+test("failed methods are scoped to the measured surface, not arbitrary screenshot hashes", () => {
+  const loop = new ExecutionRecovery({}, token);
+  const click = [{ action: "click", x: 100, y: 200 }];
+  loop.observeSurface({
+    app: "Browser",
+    page: "https://example.test/one",
+    display: 1,
+  });
+  loop.reject(click, { frame: 1 });
+  assert(loop.excluded(click));
+  loop.observeSurface({
+    app: "Browser",
+    page: "https://example.test/two",
+    display: 1,
+  });
+  assert.equal(loop.excluded(click), undefined);
+  loop.observeSurface({
+    app: "Browser",
+    page: "https://example.test/one",
+    display: 1,
+  });
+  assert(
+    loop.excluded(click),
+    "visiting another app/page does not erase unresolved history",
+  );
+  loop.progress("new-page", {
+    frame: 4,
+    evidence: "Independent eye verified destination",
+    newSurface: true,
+  });
+  assert.equal(loop.excluded(click), undefined);
+});

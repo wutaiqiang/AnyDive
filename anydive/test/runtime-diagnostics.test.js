@@ -73,6 +73,71 @@ test("model queue latency survives diagnostic sanitization without endpoint or k
   assert.doesNotMatch(JSON.stringify(rows), /SECRET|PRIVATE|https:/);
 });
 
+test("timeouts distinguish local queue, waiting for headers and reading body without automatic resubmission", async (t) => {
+  const records = fixture(t);
+  for (const phase of ["queue", "headers", "body"]) {
+    const scheduler = new WorkScheduler({ capacity: 1 });
+    const held = phase === "queue" ? await scheduler.acquire() : null;
+    let posts = 0;
+    const alive = setTimeout(() => {}, 200);
+    try {
+      await assert.rejects(
+        chatCompletions(route, {
+          messages,
+          scheduler,
+          timeoutMs: 20,
+          request: () => {
+            posts++;
+            return phase === "headers"
+              ? new Promise(() => {})
+              : new Response(new ReadableStream({ start() {} }), {
+                  headers: { "content-type": "text/event-stream" },
+                });
+          },
+        }),
+        { name: "TimeoutError" },
+      );
+      const row = records().findLast(
+        (r) => r.event === "model-request" && r.state === "failed",
+      );
+      assert.equal(row.requestStage, phase);
+      assert.equal(row.abortSource, "request-deadline");
+      assert.equal(row.timeoutMs, 20);
+      assert.equal(row.reason, "timeout");
+      assert(Number.isFinite(row.timing.queue));
+      assert(Number.isFinite(row.timing.total));
+      assert.equal(posts, phase === "queue" ? 0 : 1);
+      if (phase === "body") assert.equal(row.httpStatus, 200);
+    } finally {
+      held?.release();
+      clearTimeout(alive);
+    }
+    assert.equal(scheduler.snapshot().active, 0);
+  }
+  assert.doesNotMatch(JSON.stringify(records()), /SECRET|PRIVATE|https:/);
+});
+
+test("caller freshness cancellation is distinct from the HTTP deadline", async (t) => {
+  const records = fixture(t);
+  const caller = new AbortController();
+  await assert.rejects(
+    chatCompletions(route, {
+      messages,
+      signal: caller.signal,
+      timeoutMs: 90000,
+      request: () => {
+        caller.abort(new DOMException("Freshness expired", "TimeoutError"));
+        return new Promise(() => {});
+      },
+    }),
+    { name: "TimeoutError" },
+  );
+  const row = records().findLast((r) => r.state === "failed");
+  assert.equal(row.requestStage, "headers");
+  assert.equal(row.abortSource, "caller");
+  assert.equal(row.timeoutMs, 90000);
+});
+
 test("read-only output truncation retains finish reason and reasoning usage through the uploaded log", async (t) => {
   const records = fixture(t);
   const usage = {

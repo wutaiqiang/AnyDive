@@ -462,6 +462,8 @@ const korean = {
 };
 
 const simplifiedChinese = {
+  "Use 5–300 seconds for model requests and 0 (Auto) or 1–60 seconds for visual requests.":
+    "主请求请填 5–300 秒；视觉请求请填 0（自动）或 1–60 秒。",
   "↑ Previous input · ↓ Next input (text and voice)":
     "↑ 上一条输入 · ↓ 下一条输入（含文字和语音）",
   "Paused · A choice is still needed; completed progress is preserved.":
@@ -2419,6 +2421,10 @@ Object.assign(simplifiedChinese, {
 });
 
 Object.assign(simplifiedChinese, {
+  "Chrome / Edge structured controls · Experimental":
+    "Chrome / Edge 结构化操作 · 实验性",
+  "Off by default. Visible page text and control labels may be sent to your configured model. Supports normal Chrome / Edge windows; skips input values, editable areas and private windows. Requires Automation permission and Allow JavaScript from Apple Events, enabled by you. For your commands, fixed adapters can pause/play, seek and set video volume. No cookies, storage, arbitrary scripts or private request replay. Unsupported controls use screenshots.":
+    "默认关闭。可见网页文字和控件名称可能发送给配置的模型。支持 Chrome / Edge 普通窗口；跳过输入值、编辑区和无痕窗口。需要您授予自动化权限并开启「允许来自 Apple 事件的 JavaScript」。收到您的指令后，固定适配器可暂停/播放视频、定位进度和设置音量。不读取 Cookie、浏览器存储，不运行任意脚本或重放私有请求。不支持的控件回退截图操作。",
   "Read Chrome page structure · Experimental": "读取 Chrome 页面结构 · 实验性",
   "Off by default. Visible page text and control labels may be sent to your configured model. Reads normal Chrome windows only; skips input values, editable areas and private windows. Requires Automation permission and Chrome's Allow JavaScript from Apple Events setting, which you must enable yourself. No cookies, browser storage or page actions are read or replayed. Failure falls back to screenshots.":
     "默认关闭。可见页面文字和控件名称可能发送给你配置的模型。只读取 Chrome 普通窗口，跳过输入值、可编辑区域和无痕窗口。需要自动化权限，并由你自行开启 Chrome 的“允许来自 Apple 事件的 JavaScript”。不读取 Cookie 或浏览器存储，不重放页面操作；失败时退回截图。",

@@ -19,6 +19,11 @@ function risky(step) {
   return (
     step.deletion ||
     [
+      "activate",
+      "media_pause",
+      "media_play",
+      "media_seek",
+      "media_volume",
       "click",
       "double",
       "right",
@@ -76,6 +81,28 @@ class EffectLedger {
       )
       .digest("hex");
     if (risky(step)) {
+      // Changing AX/DOM into pointer/typing is not evidence that an unknown
+      // operation failed. Keep harmless navigation/other-app work available,
+      // but reconcile this surface before another potentially dependent edit.
+      const prerequisite =
+        appTarget ||
+        step.action === "open_url" ||
+        (["press", "hotkey"].includes(step.action) &&
+          /^(?:(?:meta|ctrl)\+(?:f|l|tab)|(?:shift\+)?tab|esc|escape)$/u.test(
+            step.text || "",
+          ));
+      const pendingInterface =
+        !prerequisite &&
+        [...this.rows.values()].find(
+          (row) =>
+            row.state === "unknown" &&
+            row.app === String(app).slice(0, 100) &&
+            row.display === String(display).slice(0, 100) &&
+            /^(?:activate |media_(?:pause|play|seek|volume)(?: |$))/u.test(
+              row.action,
+            ),
+        );
+      if (pendingInterface) throw new UncertainEffect(pendingInterface.id);
       const prior = [...this.rows.values()].find(
         (row) => row.fingerprint === fingerprint && row.state === "unknown",
       );

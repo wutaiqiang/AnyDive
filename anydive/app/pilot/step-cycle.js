@@ -105,6 +105,7 @@ class StepCycle {
     if (this.memory.rows.length > 12) this.memory.rows.splice(1, 1);
     this.pending = {
       row,
+      steps,
       image,
       displayRevision,
       displayId: frame.displayId,
@@ -146,7 +147,10 @@ class StepCycle {
     const row = pending.row;
     row.completed = receipt.completed || 0;
     row.requested = receipt.requested;
-    if (!row.completed && !receipt.partialCharacters) {
+    const unknown = receipt.effects?.some(
+      (effect) => effect.state === "unknown",
+    );
+    if (!row.completed && !receipt.partialCharacters && !unknown) {
       row.status = "not-dispatched";
       this.pending = null;
       return;
@@ -156,12 +160,22 @@ class StepCycle {
       receipt.error ||
       receipt.interrupted ||
       receipt.partialCharacters ||
+      unknown ||
       row.completed < row.requested
     );
     pending.effectIds = [...(receipt.effectIds || [])];
+    // Only executor-produced, effect-bound readback. The model's expectation
+    // may include more than this setter, so it still goes through visual review.
+    if (
+      !row.expectation &&
+      row.completed === 1 &&
+      !row.partial &&
+      receipt.structuredEvidence
+    )
+      pending.structuredEvidence = { ...receipt.structuredEvidence };
     row.actions = row.actions.slice(
       0,
-      row.completed + (receipt.partialCharacters ? 1 : 0),
+      row.completed + (receipt.partialCharacters || unknown ? 1 : 0),
     );
     pending.boundary = boundary && {
       sequence: boundary.sequence,
@@ -268,8 +282,10 @@ class StepCycle {
       row.status = "verified";
       row.evidenceSource = ticket.reconciling
         ? "current-state"
-        : result.evidenceSource === "native-foreground"
-          ? "native-foreground"
+        : ["native-foreground", "structured-state"].includes(
+              result.evidenceSource,
+            )
+          ? result.evidenceSource
           : "post-dispatch";
       this.memory.failures = 0;
       this.pending = null;

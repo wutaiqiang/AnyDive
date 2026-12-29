@@ -4,12 +4,30 @@
 const { keys, same } = require("./loop-guard");
 const preparatory = (steps) =>
   steps.length === 1 && ["switch", "open", "focus"].includes(steps[0].action);
+const methodAttemptCap = 4;
+const terminalFailure = new Set(["unavailable", "ambiguous", "invalid"]);
+const transientFailure = new Set([
+  "transient",
+  "stale-target",
+  "stale-context",
+]);
+const matchesMethod = (row, method, target) =>
+  same(row.method, method) ||
+  (!!target &&
+    row.target === target &&
+    row.method.map((v) => v.action).join() ===
+      method.map((v) => v.action).join());
 
 class ExecutionRecovery {
-  constructor(memory, token, { report = () => {}, limit = 2 } = {}) {
+  constructor(
+    memory,
+    token,
+    { report = () => {}, limit = 2, clock = () => performance.now() } = {},
+  ) {
     this.token = token;
     this.report = report;
     this.limit = limit;
+    this.clock = clock;
     const prior = memory?.executionRecovery;
     this.state =
       prior &&
@@ -29,6 +47,112 @@ class ExecutionRecovery {
     this.state.routes ||= [];
     this.state.obstacleVersion ||= 0;
     this.state.faults ||= [];
+    this.state.attempts ||= [];
+  }
+  activeMethod(row) {
+    return preparatory(row.method) || row.surface === this.state.surface;
+  }
+  observeSurface({ app, page, display } = {}) {
+    if (!app) return false;
+    const base = require("node:crypto")
+      .createHash("sha256")
+      .update(JSON.stringify([app, page?.url || page || "", display ?? ""]))
+      .digest("hex")
+      .slice(0, 16);
+    const s = this.state;
+    if (s.surfaceBase === base) return false;
+    s.surfaceBase = base;
+    s.surface = base;
+    s.rounds = Math.min(s.rounds, this.limit - 1);
+    return true;
+  }
+  failed(
+    steps,
+    {
+      frame,
+      evidence = "",
+      attempt,
+      retryable = false,
+      target = "",
+      failureKind = "definite",
+    } = {},
+  ) {
+    const method = keys(steps);
+    // Only settled failures enter this lane. An unknown effect is reconciled
+    // separately, including when an adapter claims it could be retried.
+    if (!method.length || !evidence || !attempt || failureKind === "unknown")
+      return false;
+    const s = this.state;
+    target ||= steps.target || "";
+    let row = s.attempts.find(
+      (r) => this.activeMethod(r) && matchesMethod(r, method, target),
+    );
+    if (!row) {
+      row = {
+        method,
+        target,
+        surface: s.surface,
+        app: s.foreground,
+        failures: 0,
+        attempts: [],
+        attemptLimit: 2,
+      };
+      s.attempts.push(row);
+    }
+    if (row.attempts.includes(attempt)) return false;
+    row.attempts.push(attempt);
+    row.failures++;
+    row.frame = frame;
+    row.evidence = evidence.slice(0, 240);
+    row.failureKind =
+      terminalFailure.has(failureKind) || transientFailure.has(failureKind)
+        ? failureKind
+        : "definite";
+    // Default: one correction. Measured transient/stale pre-dispatch state:
+    // up to two. A verified, relevant prerequisite repair may add a bounded
+    // opportunity later. Model prose/hand-offs cannot grant attempts.
+    row.attemptLimit = terminalFailure.has(row.failureKind)
+      ? row.failures
+      : Math.min(
+          methodAttemptCap,
+          Math.max(
+            row.attemptLimit || 2,
+            transientFailure.has(row.failureKind) ? 3 : 2,
+          ),
+        );
+    row.retryable = retryable && row.failures < row.attemptLimit;
+    this.enter("method-failed", { frame, evidence });
+    if (!row.retryable) this.reject(steps, { frame, evidence });
+    // A newly settled attempt is information that can justify ONE next
+    // route decision. Re-proposing an excluded input/handoff is not.
+    s.rounds = Math.min(s.rounds, this.limit - 1);
+    this.report(row.retryable ? "retry-available" : "method-exhausted", {
+      frame,
+      failures: row.failures,
+      attemptLimit: row.attemptLimit,
+    });
+    return row.retryable;
+  }
+  retry(steps) {
+    if (this.excluded(steps)) return false;
+    const method = keys(steps);
+    const row = this.state.attempts.find(
+      (r) => this.activeMethod(r) && matchesMethod(r, method, steps.target),
+    );
+    const attempt = row?.attempts.at(-1);
+    if (
+      !row?.retryable ||
+      row.failures >= (row.attemptLimit || 2) ||
+      row.retryUsedFor === attempt
+    )
+      return false;
+    row.retryUsedFor = attempt;
+    this.report("corrected-retry", {
+      frame: row.frame,
+      failures: row.failures,
+      attemptLimit: row.attemptLimit,
+    });
+    return true;
   }
   observeScene(row) {
     const s = this.state;
@@ -63,17 +187,57 @@ class ExecutionRecovery {
     this.report("new-evidence", { frame: row.frame });
     return true;
   }
+  wakeObservation(row, after) {
+    const s = this.state;
+    if (
+      s.mode !== "recovery" ||
+      (s.sceneWakes || 0) >= this.limit ||
+      row?.source !== "screen" ||
+      !(row.capturedAt > after) ||
+      !(row.capturedAt <= this.clock()) ||
+      row.contextMatched !== true ||
+      !row.goals?.some(
+        (goal) =>
+          goal.id === s.goalId &&
+          goal.scope === s.scope &&
+          goal.revision === s.revision,
+      ) ||
+      !row.frameHash ||
+      !Array.isArray(row.sceneFacts)
+    )
+      return false;
+    const facts = JSON.stringify(
+      row.sceneFacts.filter((v) => typeof v === "string" && v.trim()).sort(),
+    );
+    if (
+      facts === "[]" ||
+      facts === s.scene?.facts ||
+      row.frameHash === s.scene?.hash
+    )
+      return false;
+    s.scene = { facts, hash: row.frameHash };
+    s.sceneWakes = (s.sceneWakes || 0) + 1;
+    s.rounds = Math.min(s.rounds, this.limit - 1);
+    s.obstacleVersion++;
+    this.report("observation-wake", { capturedAt: row.capturedAt });
+    // Async frame identity need not equal the next screenshot. This is only
+    // scheduling evidence: no action verification or failed-method release.
+    return true;
+  }
   reject(steps, { frame, evidence = "" } = {}) {
     const method = keys(steps);
     if (!method.length) return;
     const s = this.state;
-    const previous = s.methods.find((row) => same(row.method, method));
+    const previous = s.methods.find(
+      (row) => this.activeMethod(row) && same(row.method, method),
+    );
     if (previous) {
       previous.rejections++;
       return;
     }
     s.methods.push({
       method,
+      surface: s.surface,
       frame,
       evidence: evidence.slice(0, 240),
       rejections: 1,
@@ -88,8 +252,26 @@ class ExecutionRecovery {
     const next = keys(steps);
     // A passive prefix or wrapping the failed batch in more commands must
     // not re-admit it. Match the rejected contiguous input subsequence.
-    return this.state.methods.find(({ method }) =>
-      next.some((_, i) => same(method, next.slice(i, i + method.length))),
+    return (
+      this.state.methods.find(
+        (row) =>
+          this.activeMethod(row) &&
+          next.some((_, i) =>
+            same(row.method, next.slice(i, i + row.method.length)),
+          ),
+      ) ||
+      this.state.attempts.find(
+        (row) =>
+          this.activeMethod(row) &&
+          !row.retryable &&
+          next.some((_, i) =>
+            matchesMethod(
+              row,
+              next.slice(i, i + row.method.length),
+              steps.target,
+            ),
+          ),
+      )
     );
   }
   observeForeground(app) {
@@ -100,8 +282,12 @@ class ExecutionRecovery {
     if (!changed) return false;
     // Native foreground transitions release ONLY preparation routes. Old
     // send/delete/click receipts and unrelated failures survive an app visit.
-    s.methods = s.methods.filter((row) => !preparatory(row.method));
-    s.routes = s.routes.filter((row) => !preparatory(row));
+    const arrived = (method) =>
+      preparatory(method) &&
+      require("./task-state").appMatch(method[0].text, app) === true;
+    s.methods = s.methods.filter((row) => !arrived(row.method));
+    s.routes = s.routes.filter((row) => !arrived(row));
+    s.attempts = s.attempts.filter((row) => !arrived(row.method));
     s.rounds = 0;
     s.obstacleVersion++;
     return true;
@@ -185,7 +371,7 @@ class ExecutionRecovery {
     this.report("handoff", { frame, reason: s.incidents.at(-1)?.reason });
     return true;
   }
-  progress(key, { frame, evidence } = {}) {
+  progress(key, { frame, evidence, steps, newSurface = false } = {}) {
     const s = this.state;
     // A recaptured frame, request completion or dispatched input is NOT
     // progress. Call only at accepted microcycle/output evidence boundaries.
@@ -199,8 +385,49 @@ class ExecutionRecovery {
     s.advised = false;
     s.faults = [];
     s.sceneWakes = 0;
-    s.methods = [];
-    s.routes = [];
+    // Unrelated progress must not refill another obstacle's method budget.
+    if (steps) {
+      const method = keys(steps);
+      // Actual focus restoration can change a failed prerequisite. It does
+      // not erase the failure ledger, and unrelated progress cannot refill it.
+      // Keep this allowance tied to typed evidence from progress(), not to a
+      // model asking for more retries or an arbitrary fresh screenshot.
+      if (method.length === 1 && method[0].action === "focus") {
+        for (const row of s.attempts) {
+          if (
+            !this.activeMethod(row) ||
+            row.failureKind !== "stale-context" ||
+            row.frame > frame ||
+            row.failures >= methodAttemptCap ||
+            require("./task-state").appMatch(method[0].text, row.app) !== true
+          )
+            continue;
+          row.attemptLimit = Math.min(
+            methodAttemptCap,
+            Math.max(row.attemptLimit || 2, row.failures + 1),
+          );
+          row.retryable = true;
+          row.retryUsedFor = undefined;
+          row.repair = { key, frame, evidence: evidence.slice(0, 240) };
+          s.methods = s.methods.filter(
+            (r) => !this.activeMethod(r) || !same(r.method, row.method),
+          );
+          this.report("retry-available", {
+            frame,
+            failures: row.failures,
+            attemptLimit: row.attemptLimit,
+          });
+        }
+      }
+      s.methods = s.methods.filter(
+        (row) => !this.activeMethod(row) || !same(row.method, method),
+      );
+      s.attempts = s.attempts.filter(
+        (row) => !this.activeMethod(row) || !same(row.method, method),
+      );
+      s.routes = s.routes.filter((row) => !same(row, method));
+    }
+    if (newSurface) s.surface = `${s.surfaceBase || "screen"}:${key}`;
     s.obstacleVersion++;
     return true;
   }
@@ -273,10 +500,23 @@ class ExecutionRecovery {
       recoveryLimit: this.limit,
       handoffVersion: s.handoffVersion || 0,
       ...(s.incidents.length && { incidents: structuredClone(s.incidents) }),
-      ...(s.methods.length && { excludedMethods: structuredClone(s.methods) }),
+      ...(s.methods.some((r) => this.activeMethod(r)) && {
+        excludedMethods: structuredClone(
+          s.methods.filter((r) => this.activeMethod(r)),
+        ),
+      }),
       ...(s.routes.length && { attemptedRepairs: structuredClone(s.routes) }),
+      ...(s.attempts.length && {
+        methodAttempts: s.attempts.map((row) => ({
+          ...structuredClone(row),
+          retriesRemaining: row.retryable
+            ? Math.max(0, (row.attemptLimit || 2) - row.failures)
+            : 0,
+        })),
+      }),
+      methodAttemptCap,
       methodPolicy:
-        "excludedMethods are dispatch exclusions, not suggestions. Handoffs, advice and recaptures never restore them. Native prerequisite transitions release preparation routes; verified progress reconciles the obstacle. A fresh scene can wake a new decision without certifying any effect.",
+        "Choose whether a corrected retry is useful from the actual failure and fresh evidence; retryable is permission, never an instruction to exhaust the budget. Ordinary failures allow up to 2 attempts; measured transient/stale pre-dispatch failures up to 3; a verified relevant prerequisite repair can reopen the related method, never beyond 4 total attempts on the same obstacle. Unsupported/ambiguous interfaces require another route, not waiting. Unknown effects must be inspected, not retried. excludedMethods are dispatch exclusions. Handoffs, advice, model changes, recaptures and unrelated progress never reset methodAttempts. Exhaustion excludes a method, not the Goal: change interface/route or advance independent work, retaining completed work.",
       policy:
         s.mode === "working"
           ? "Use the current admitted goal and verified progress. Execute one useful small step while fresh eyes check the preceding step. Do not redo completed effects."
@@ -454,7 +694,10 @@ class TaskSupervisor {
     );
     this.lastVersion = input.taskContract.version;
     this.lastAt = this.clock();
-    const signal = AbortSignal.any([this.signal, AbortSignal.timeout(12000)]);
+    const signal = AbortSignal.any([
+      this.signal,
+      AbortSignal.timeout(require("../model-timeouts").visualMs(11000) + 1000),
+    ]);
     this.report("started", { frame: input.frame });
     this.running = require("../visual-lanes")
       .abortable(

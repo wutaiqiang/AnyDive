@@ -1,0 +1,105 @@
+// Typed execution interfaces. No model-supplied JS, selectors or shell code.
+const mediaActions = new Set([
+  "media_pause",
+  "media_play",
+  "media_seek",
+  "media_volume",
+]);
+const isStructured = (step) =>
+  step?.action === "activate" || mediaActions.has(step?.action);
+function controlTarget(text) {
+  if (typeof text !== "string" || text.length > 180) return null;
+  const match =
+    /^(button|link|tab|menuitem|checkbox|radio|switch|row):(.+)$/u.exec(text);
+  if (!match || /[\p{Cc}\p{Cf}]/u.test(match[2])) return null;
+  return { role: match[1], name: match[2].trim() };
+}
+class StructuredActions {
+  constructor({
+    access,
+    browser,
+    foreground,
+    context,
+    clock = () => performance.now(),
+  }) {
+    Object.assign(this, { access, browser, foreground, context, clock });
+  }
+  async run(step, { signal, check, dispatch }) {
+    signal.throwIfAborted();
+    check();
+    if (mediaActions.has(step.action)) {
+      return (
+        this.browser?.act(step, { signal, check, dispatch }) ?? {
+          status: "not-dispatched",
+          route: "browser-dom",
+          failureKind: "unavailable",
+          reason:
+            "Browser interface unavailable; use a visible player control.",
+        }
+      );
+    }
+    const target = controlTarget(step.text);
+    if (!target) throw Error("Invalid structured control target.");
+    const identity = JSON.stringify(this.foreground?.()),
+      scope = this.context?.();
+    const current = () => {
+      signal.throwIfAborted();
+      check();
+      return (
+        identity === JSON.stringify(this.foreground?.()) &&
+        scope === this.context?.()
+      );
+    };
+    const unavailable = (reason, failureKind) => ({
+      status: "not-dispatched",
+      route: "accessibility",
+      reason,
+      failureKind,
+    });
+    const snapshot = await this.access?.run("snapshot", { signal });
+    if (!current())
+      return unavailable(
+        "Foreground/context changed; inspect the current target.",
+        "stale-context",
+      );
+    const matches =
+      snapshot?.controls?.filter(
+        (row) => row.role === target.role && row.name === target.name,
+      ) || [];
+    if (matches.length !== 1)
+      return unavailable(
+        matches.length
+          ? "Control name is ambiguous; use its visible context."
+          : "Control not exposed by this app; use keyboard or visual targeting.",
+        matches.length ? "ambiguous" : "unavailable",
+      );
+    const request = { window: snapshot.window, control: matches[0], signal };
+    if (!(await this.access.run("matches", request)) || !current())
+      return unavailable(
+        "Control changed before dispatch; obtain a fresh target.",
+        "stale-target",
+      );
+    await dispatch();
+    const result = await this.access.run("activate", request);
+    current();
+    return {
+      route: "accessibility",
+      status: result?.status || "unknown",
+      ...(result?.status === "not-dispatched" && {
+        failureKind: "unavailable",
+      }),
+      reason:
+        result?.status === "dispatched"
+          ? "AX action dispatched; verify the resulting application state."
+          : result?.status === "not-dispatched"
+            ? "The control does not support AXPress; use a different interface."
+            : "AX result is unknown; inspect before any replay.",
+    };
+  }
+}
+module.exports = {
+  StructuredActions,
+  mediaActions,
+  isStructured,
+  controlTarget,
+};

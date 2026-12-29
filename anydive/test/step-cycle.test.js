@@ -45,6 +45,38 @@ function setup() {
   return { memory, cycle, token };
 }
 
+test("an unknown structured dispatch stays pending even with completed=0", () => {
+  const cycle = new StepCycle({}, { goalId: 1, revision: 1, scope: "desktop" });
+  const id = cycle.begin({
+    steps: parse('activate "button:Send"'),
+    frame: { frame: 1 },
+    displayRevision: 0,
+  });
+  cycle.dispatched(
+    id,
+    {
+      completed: 0,
+      requested: 1,
+      error: "Native result unavailable",
+      effectIds: [9],
+      effects: [{ id: 9, state: "unknown" }],
+    },
+    { sequence: 3, at: 100 },
+  );
+  assert.equal(cycle.pending.row.status, "pending");
+  assert.equal(cycle.pending.row.actions.length, 1);
+  assert.deepEqual(cycle.pending.effectIds, [9]);
+  const ticket = cycle.ticket({ frame: 2, captureFence: 3, frameTime: 101 }, 0);
+  assert(ticket.fresh);
+  assert.equal(
+    cycle.settle(ticket, {
+      outcome: "verified",
+      evidence: "Sent message visible",
+    }).status,
+    "verified",
+  );
+});
+
 test("post-dispatch frame identity, not changed pixels, gates step verification", () => {
   for (const [frame, revision] of [
     [{ frame: 1, captureFence: 3, frameTime: 101 }, 0],

@@ -10,7 +10,7 @@ async function review(
     profile: "fast",
     signal,
     request,
-    timeoutMs: 1500,
+    timeoutMs: require("../model-timeouts").visualMs(1500),
     [isModernModel(route.model) ? "max_completion_tokens" : "max_tokens"]: 160,
     messages: [
       {

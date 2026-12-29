@@ -48,6 +48,7 @@ function macAdapter() {
     snapshot: (options) => invoke("snapshot", options),
     matches: (options) => invoke("matches", options),
     press: (options) => invoke("press", options),
+    activate: (options) => invoke("activate", options),
   };
 }
 
@@ -64,12 +65,15 @@ class Access {
     if (!this.adapter || (this.pending && method !== "snapshot")) return null;
     this.pending?.abort();
     const controller = (this.pending = new AbortController());
-    const { signal } = controller;
+    const signal = target.signal
+      ? AbortSignal.any([controller.signal, target.signal])
+      : controller.signal;
     const timer = setTimeout(
       () => controller.abort(),
       this.limit ?? (method === "snapshot" ? 310 : 520),
     );
     try {
+      signal.throwIfAborted();
       const result = await this.adapter[method]({ ...target, signal });
       return signal.aborted ? null : result;
     } catch {

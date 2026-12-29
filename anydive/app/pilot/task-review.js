@@ -30,7 +30,9 @@ async function review(
     profile: purpose === "supervision" ? "deliberate" : "fast",
     signal,
     request: transport,
-    timeoutMs: purpose === "supervision" ? 11000 : 6000,
+    timeoutMs: require("../model-timeouts").visualMs(
+      purpose === "supervision" ? 11000 : 6000,
+    ),
     scheduling: {
       priority: purpose === "supervision" ? "P2" : "P1",
       key: purpose === "supervision" ? "task-supervision" : "task-review",

@@ -713,7 +713,7 @@ async function groundRefine({
   minConfidence = 0.6,
   maxShift = size * 0.5,
   edgeMargin = 90,
-  timeoutMs = 5000,
+  timeoutMs = require("../model-timeouts").visualMs(5000),
 }) {
   if (!fallback || !Number.isFinite(fallback.x) || !Number.isFinite(fallback.y))
     return null;
@@ -893,8 +893,11 @@ async function groundLocalFirst(options) {
     : limit.signal;
   signal.throwIfAborted();
   const timeout = Math.min(
-    15000,
-    Math.max(1, Number(options.recoveryMs) || 4500),
+    60000,
+    Math.max(
+      1,
+      Number(options.recoveryMs) || require("../model-timeouts").visualMs(4500),
+    ),
   );
   const hedge = Math.min(timeout, Math.max(0, Number(options.hedgeMs ?? 180)));
   const timer = setTimeout(() => limit.abort(), timeout);
@@ -969,11 +972,14 @@ async function groundWithRecovery(options, localRequest) {
     ? AbortSignal.any([options.signal, recovery.signal])
     : recovery.signal;
   const timeout = Math.min(
-    15000,
+    60000,
     Math.max(
       1,
       Number(options.recoveryMs) ||
-        Number(options.deadlineMs || 800) + Number(options.emptyGraceMs || 250),
+        require("../model-timeouts").visualMs(
+          Number(options.deadlineMs || 800) +
+            Number(options.emptyGraceMs || 250),
+        ),
     ),
   );
   const timer = setTimeout(() => recovery.abort(), timeout);
@@ -1069,7 +1075,7 @@ function createCropAsk(
   route,
   {
     request = fetch,
-    timeoutMs = 12000,
+    timeoutMs = require("../model-timeouts").visualMs(12000),
     scheduling,
     navigationOnly = false,
   } = {},

@@ -9,13 +9,15 @@ class TargetPreflight {
   constructor(
     prepare,
     { image, goal, taskContext, signal },
-    timeoutMs = BUDGETS.groundHardMs,
+    timeoutMs = require("../model-timeouts").visualMs(BUDGETS.groundHardMs),
   ) {
     this.parent = signal;
     this.image = image;
     this.goal = goal;
     this.contextKey = JSON.stringify(taskContext);
-    this.maxAgeMs = Math.min(5000, timeoutMs + 500);
+    this.maxAgeMs = require("../model-timeouts").visualMs(0)
+      ? timeoutMs + 500
+      : Math.min(5000, timeoutMs + 500);
     this.controller = new AbortController();
     this.signal = signal
       ? AbortSignal.any([signal, this.controller.signal])

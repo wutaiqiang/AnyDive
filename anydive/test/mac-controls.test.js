@@ -392,3 +392,27 @@ test("macOS limits traversal and never presses non-buttons", (t) => {
   assert.equal(ax.press(request), false);
   assert.deepEqual(ax.performed, []);
 });
+
+test("typed native activation supports exposed AXPress links and reports dispatch, not outcome", (t) => {
+  const ax = fixture(t);
+  const link = ax.add({ AXRole: "AXLink", AXTitle: "Next" });
+  const snapshot = ax.snapshot();
+  const request = {
+    window: snapshot.window,
+    control: snapshot.controls.find((c) => c.name === "Next"),
+  };
+  assert.deepEqual(ax.activate(request), { status: "dispatched" });
+  assert.deepEqual(ax.performed, [[link, "AXPress"]]);
+  assert.deepEqual(ax.activate(request), { status: "not-dispatched" });
+});
+
+test("typed AX activation distinguishes unsupported actions from uncertain native results", (t) => {
+  const ax = fixture(t);
+  ax.button.actions = [];
+  assert.deepEqual(ax.activate(target(ax)), { status: "not-dispatched" });
+  assert.equal(ax.performed.length, 0);
+  ax.button.actions = ["AXPress"];
+  ax.result = -25202;
+  assert.deepEqual(ax.activate(target(ax)), { status: "unknown" });
+  assert.equal(ax.performed.length, 1);
+});

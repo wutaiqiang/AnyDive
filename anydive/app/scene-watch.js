@@ -66,7 +66,7 @@ async function observe(route, frame, objective, signal, options = {}) {
     [isModernModel(route.model) ? "max_completion_tokens" : "max_tokens"]: 1024,
     scheduling: { priority: "P2" },
     signal,
-    timeoutMs: 4000,
+    timeoutMs: require("./model-timeouts").visualMs(4000),
     response_format: { type: "json_object" },
     messages: [
       {
@@ -163,6 +163,11 @@ async function observe(route, frame, objective, signal, options = {}) {
   return { ...result, ...(observation && { observation }) };
 }
 class SceneWatch {
+  deadline(goal) {
+    return require("./model-timeouts").visualMs(
+      goal.mode === "rps" ? Math.min(this.timeoutMs, 2200) : this.timeoutMs,
+    );
+  }
   constructor({
     harness,
     detect = observe,
@@ -531,10 +536,7 @@ class SceneWatch {
       sourceFrame: { url: frame.url, width: frame.width, height: frame.height },
       sources: this.sourceRevision(),
       expiresAt: Math.min(
-        at +
-          (goal.mode === "rps"
-            ? Math.min(this.timeoutMs, 2200)
-            : this.timeoutMs),
+        at + this.deadline(goal),
         this.clock() + this.pendingMaxAgeMs,
       ),
     };
@@ -681,8 +683,7 @@ class SceneWatch {
       imageCount: frame.previous ? 2 : 1,
       evidenceAgeMs: Math.round(at - frame.at),
     });
-    const deadline =
-      goal.mode === "rps" ? Math.min(this.timeoutMs, 2200) : this.timeoutMs;
+    const deadline = this.deadline(goal);
     let timedOut = false;
     const timer = setTimeout(
       () => {
@@ -738,7 +739,7 @@ class SceneWatch {
         !job.signal.aborted &&
         this.ready() &&
         this.sourceCurrent(goal.context) &&
-        this.clock() - frame.at <= this.timeoutMs
+        this.clock() - frame.at <= this.deadline(goal)
       ) {
         try {
           this.observed(value.observation, observationContext, frame);
@@ -772,10 +773,7 @@ class SceneWatch {
         job.signal.aborted ||
         !this.current(goal.context) ||
         !this.ready() ||
-        this.clock() - frame.at >
-          (goal.mode === "rps"
-            ? Math.min(this.timeoutMs, 2200)
-            : this.timeoutMs) ||
+        this.clock() - frame.at > this.deadline(goal) ||
         motionRevision !== this.motionRevision
       ) {
         if (this.goal === goal && this.job === job) {

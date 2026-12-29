@@ -2015,6 +2015,8 @@ let bar,
 let config = {},
   configPath,
   shortcut;
+const modelTimeouts = require("./model-timeouts");
+modelTimeouts.configure(() => config.modelTimeouts);
 let captions = null,
   captionGate = null,
   audioCaptions = null,
@@ -2258,6 +2260,16 @@ const browserReference = new (require("./browser-reference").BrowserReference)({
   context: browserReferenceContext,
   report: (state) => diagnose("web", { stage: "browser-dom", state }),
 });
+// Separate from the resident semantic reader: observation must not cancel a
+// live control operation or replace the AX snapshot used to address it.
+const structuredAccess = mac ? platformAccess() : null;
+const structuredActions =
+  new (require("./pilot/structured-actions").StructuredActions)({
+    access: structuredAccess,
+    browser: browserReference,
+    foreground: () => driver.foregroundIdentity?.() || { app: activeAppName() },
+    context: browserReferenceContext,
+  });
 let webWarmTimer = null,
   webWarmAt = 0,
   webWarmWork = null,
@@ -2469,7 +2481,7 @@ async function analyzeScreen(image, description = {}, options = {}) {
     if (mac) {
       try {
         const snapshot = await require("./visual-lanes").abortable(
-          semanticAccess()?.snapshot({ signal }),
+          semanticAccess()?.run("snapshot", { signal }),
           signal,
         );
         check();
@@ -5689,6 +5701,7 @@ function settings() {
     pilotPresets: routes.presets,
     pilotLines: routes.lines,
     pilotVision: activeVision(),
+    modelTimeouts: modelTimeouts.normalize(config.modelTimeouts),
     gatewayLine: config.gatewayLine || "cdn",
     pilotKeyReady: !!otherVisionKey,
     pilotAccounts: mac ? accounts.metadata(config) : [],
@@ -8466,6 +8479,8 @@ function pilotEnvironment(prepare) {
           ensureFocus: (signal) => ensureTargetFocus(signal),
           editableFocus: (signal) =>
             require("./controls/mac").editableFocus({ signal }),
+          structuredAction: (step, options) =>
+            structuredActions.run(step, options),
           switchApp: (name, open, signal) =>
             open
               ? openProgram(name, undefined, signal)
@@ -8747,6 +8762,9 @@ function connect(preparedKey) {
                     },
                   );
                   const imageSize = [size.width, size.height];
+                  const hardDeadline =
+                    modelTimeouts.visualMs(groundHardDeadline);
+                  const softDeadline = Math.min(groundDeadline, hardDeadline);
                   if (input.preflight) {
                     // Overview plus four crops, no guessed planner point
                     // and no serial recovery. This low-priority work overlaps
@@ -8757,11 +8775,12 @@ function connect(preparedKey) {
                       columns: 2,
                       rows: 2,
                       includeOverview: true,
-                      deadlineMs: Math.min(800, groundDeadline),
+                      deadlineMs: Math.min(800, softDeadline),
                       emptyGraceMs: Math.max(
                         0,
-                        Math.min(groundHardDeadline, BUDGETS.groundHardMs) -
-                          Math.min(800, groundDeadline),
+                        modelTimeouts.visualMs(
+                          Math.min(groundHardDeadline, BUDGETS.groundHardMs),
+                        ) - Math.min(800, softDeadline),
                       ),
                       crop,
                       ask,
@@ -8814,9 +8833,9 @@ function connect(preparedKey) {
                     overlap: 0.2,
                     quorum: groundQuorum,
                     graceMs: groundGrace,
-                    deadlineMs: groundDeadline,
-                    emptyGraceMs: groundHardDeadline - groundDeadline,
-                    recoveryMs: groundHardDeadline,
+                    deadlineMs: softDeadline,
+                    emptyGraceMs: hardDeadline - softDeadline,
+                    recoveryMs: hardDeadline,
                     crop,
                     ask,
                   });
@@ -9293,6 +9312,10 @@ ipcMain.handle("getKey", (_, id) => {
 });
 ipcMain.handle("save", (event, prefs) => {
   if (mac) checkBarSender(event);
+  const timeoutPreferences =
+    prefs.modelTimeouts === undefined
+      ? modelTimeouts.normalize(config.modelTimeouts)
+      : modelTimeouts.validate(prefs.modelTimeouts);
   const previousRoute = mac && usingPilot() ? visualRoute() : null;
   if (
     !supported(prefs.provider) ||
@@ -9307,6 +9330,7 @@ ipcMain.handle("save", (event, prefs) => {
     macPilot ? { ...prefs, key: "", requireKey: false } : prefs,
     safeStorage,
   );
+  next.modelTimeouts = timeoutPreferences;
   if (windows) {
     delete next.dryRun;
     next.shareControls = false;
@@ -11460,6 +11484,7 @@ function cleanup() {
   cameraCaptureInstance?.setEnabled(false);
   screenInk?.close();
   semanticAccessInstance?.close?.();
+  structuredAccess?.close?.();
   stopCaptions();
   stopSystemAudio();
   auth?.close();

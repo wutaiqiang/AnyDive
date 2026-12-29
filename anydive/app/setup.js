@@ -302,6 +302,49 @@ const pilotID = () =>
     ? $("visionManual").value.trim()
     : $("visionChoice").value;
 const thinkingDrafts = new Map();
+function renderModelTimeouts() {
+  const zh = pilotZh();
+  $("modelTimeoutTitle").textContent = zh ? "请求超时" : "Request timeouts";
+  $("modelRequestTimeoutLabel").textContent = zh
+    ? "主模型请求 · 秒（5–300）"
+    : "Main model request · seconds (5–300)";
+  $("modelVisualTimeoutLabel").textContent = zh
+    ? "视觉辅助请求 · 秒（0 自动；1–60）"
+    : "Visual request · seconds (0 = Auto; 1–60)";
+  $("resetModelTimeouts").textContent = zh ? "恢复默认" : "Restore defaults";
+  $("modelTimeoutHint").textContent = zh
+    ? "单次请求的等待上限，不是任务总时限；保存后新请求生效，提前返回不会额外等待。主请求默认 90 秒；视觉默认自动按用途分配（含 4.5 秒常驻观测），自定义值同步用于画面观测、定位和复核。调大会增加最坏等待时间，不会让模型变快；过时画面、用户打断和服务端限制仍可能提前结束请求。"
+    : "Per-request ceilings, not a task time limit. Applies to new requests after saving; fast replies never wait out the timer. Default: main 90 s; visual Auto uses role-specific budgets (including 4.5 s observation). A custom visual value also updates observation, grounding and review deadlines. Larger values allow longer waits, not faster models. Stale scenes, user interruption and server limits may still end requests earlier.";
+  $("modelRequestSeconds").value = String(
+    prefs.modelTimeouts?.requestSeconds ?? 90,
+  );
+  $("modelVisualSeconds").value = String(
+    prefs.modelTimeouts?.visualSeconds ?? 0,
+  );
+}
+function selectedModelTimeouts() {
+  const requestSeconds = Number($("modelRequestSeconds").value);
+  const visualSeconds = Number($("modelVisualSeconds").value);
+  if (
+    !String($("modelRequestSeconds").value).trim() ||
+    !String($("modelVisualSeconds").value).trim() ||
+    !Number.isFinite(requestSeconds) ||
+    requestSeconds < 5 ||
+    requestSeconds > 300 ||
+    !Number.isFinite(visualSeconds) ||
+    (visualSeconds !== 0 && (visualSeconds < 1 || visualSeconds > 60))
+  )
+    throw Error(
+      tr(
+        "Use 5–300 seconds for model requests and 0 (Auto) or 1–60 seconds for visual requests.",
+      ),
+    );
+  return { requestSeconds, visualSeconds };
+}
+$("resetModelTimeouts").onclick = () => {
+  $("modelRequestSeconds").value = "90";
+  $("modelVisualSeconds").value = "0";
+};
 const effortLabels = {
   minimal: ["最少", "Minimal"],
   low: ["低", "Low"],
@@ -623,6 +666,7 @@ function fillVoice() {
   }
 }
 function initPilotModels() {
+  renderModelTimeouts();
   thinkingDrafts.clear();
   if (macPilot()) pilotAccountsUI.reset();
   else $("gatewayVoiceField").append($("gatewayVoiceKeyRow"));
@@ -2500,6 +2544,7 @@ async function save(listen) {
       localVoice: chatWhisper(),
       realtimeSpeech: realtimeSpeech(),
       ...(pilotProfile() && {
+        modelTimeouts: selectedModelTimeouts(),
         pilotVision: visionSelection(),
         rememberVision: $("visionRemember").checked,
         rememberVoice: $("voiceRemember").checked,

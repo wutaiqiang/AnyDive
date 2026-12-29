@@ -99,13 +99,15 @@ function requestSummary(url, body, profile) {
     includeUsage: body?.stream_options?.include_usage === true,
   };
 }
-function beginRequest(url, body, profile, started, headers) {
+function beginRequest(url, body, profile, started, headers, timeoutMs) {
   if (!observation.enabled()) return null;
   const base = {
     ...require("./interaction-trace").current(),
     traceId: ++requestSequence,
     stage: "model",
     ...requestSummary(url, body, profile),
+    requestStage: "queue",
+    ...(timeoutMs > 0 && { timeoutMs }),
   };
   let finished = false;
   const details = observation.detailsEnabled();
@@ -222,12 +224,6 @@ function chatHeaders(route, extra = {}) {
   };
 }
 
-function limitSignal(signal, timeoutMs) {
-  if (!timeoutMs) return signal;
-  const timeout = AbortSignal.timeout(timeoutMs);
-  return signal ? AbortSignal.any([signal, timeout]) : timeout;
-}
-
 // POST one JSON request. The caller keeps the response so it can inspect
 // protocol-level retries (for example a gateway rejecting tools) or use a
 // different response decoder such as the Responses API.
@@ -236,14 +232,18 @@ async function startRequest({
   headers = {},
   body,
   signal,
-  timeoutMs = 90000,
+  timeoutMs = require("./model-timeouts").requestMs(),
   request = fetch,
   diagnosticBody = body,
   diagnosticProfile = "task",
   scheduling = {},
   scheduler = modelScheduler,
 }) {
-  let limit = limitSignal(signal, timeoutMs);
+  const deadline = timeoutMs ? AbortSignal.timeout(timeoutMs) : null;
+  let limit =
+    deadline && signal
+      ? AbortSignal.any([signal, deadline])
+      : deadline || signal;
   limit?.throwIfAborted?.();
   const started = performance.now();
   const trace = beginRequest(
@@ -252,7 +252,17 @@ async function startRequest({
     diagnosticProfile,
     started,
     headers,
+    timeoutMs,
   );
+  if (trace)
+    trace.abortSource = () =>
+      limit?.aborted
+        ? deadline?.aborted && limit.reason === deadline.reason
+          ? "request-deadline"
+          : signal?.aborted && limit.reason === signal.reason
+            ? "caller"
+            : "scheduler"
+        : undefined;
   let response;
   let lease;
   try {
@@ -264,6 +274,10 @@ async function startRequest({
     });
     limit = lease.signal;
     limit.throwIfAborted();
+    if (trace) {
+      trace.base.requestStage = "headers";
+      trace.timing = { queue: Math.round(lease.queueMs) };
+    }
     // A noncooperative adapter must not hold the caller or publish its late
     // response after cancellation. Native fetch also receives the same signal.
     response = await abortable(
@@ -293,10 +307,15 @@ async function startRequest({
     trace?.payload(requestState(error, limit), {
       error: require("./diagnostics").errorFields(error),
     });
-    trace?.report(
-      requestState(error, limit),
-      require("./diagnostics").errorFields(error),
-    );
+    trace?.report(requestState(error, limit), {
+      ...require("./diagnostics").errorFields(error),
+      abortSource: trace?.abortSource(),
+      timing: {
+        ...trace?.timing,
+        ...(!lease && { queue: Math.round(performance.now() - started) }),
+        total: Math.round(performance.now() - started),
+      },
+    });
     throw describeNetworkError(url, error);
   }
   leases.set(response, lease);
@@ -319,6 +338,7 @@ async function startRequest({
         queue: Math.round(lease.queueMs),
       },
     });
+    trace.base.requestStage = "body";
     if (response.ok) requests.set(response, trace);
   }
   if (!response.ok) {
@@ -428,6 +448,7 @@ async function readChat({
       });
       requests.get(response)?.report(requestState(error, signal), {
         ...require("./diagnostics").errorFields(error),
+        abortSource: requests.get(response)?.abortSource?.(),
         usage: usageMetrics(usage),
         ...(firstTokenMs !== undefined && {
           firstTokenMs: Math.round(firstTokenMs),
@@ -490,7 +511,7 @@ async function chatCompletions(
     messages,
     profile = "task",
     signal,
-    timeoutMs = 90000,
+    timeoutMs = require("./model-timeouts").requestMs(),
     request = fetch,
     headers,
     stream = route?.host !== "ollama",

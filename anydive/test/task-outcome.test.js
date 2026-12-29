@@ -479,3 +479,62 @@ test("background review is ongoing advice and receives stale outcomes only as hi
   );
   assert.equal(value.outcome, "continue");
 });
+
+test("slow assessment and eyes share one wait; prepublished advice is not lost", async () => {
+  for (const prepublished of [true, false]) {
+    const { bus, token } = fixture();
+    let ready = prepublished;
+    const waiting = waitForEvidence({
+      bus,
+      token,
+      timeoutMs: 1000,
+      assessmentReady: () => ready,
+    });
+    if (!prepublished) {
+      await bus.publish(
+        "task.assessment",
+        {},
+        { ...token, revision: token.revision + 1 },
+      );
+      assert(bus.goalCurrent().evidenceWait);
+      ready = true;
+      await bus.publish("task.assessment", {}, token);
+    }
+    assert.equal(await waiting, "advice");
+    assert.equal(bus.listeners.get("task.assessment")?.size || 0, 0);
+    assert.equal(bus.listeners.get("perception.observed")?.size || 0, 0);
+    assert.equal(bus.goalCurrent().evidenceWait, undefined);
+    assert.equal(bus.goalCurrent().status, "active");
+  }
+});
+
+test("recovery catches an eye event published before subscribing; cancellation removes both listeners", async () => {
+  const { bus, token } = fixture();
+  await bus.publish("perception.observed", {
+    source: "screen",
+    capturedAt: 101,
+    goals: [{ id: token.goalId, scope: token.scope, revision: token.revision }],
+  });
+  assert.equal(
+    await waitForEvidence({
+      bus,
+      token,
+      after: 100,
+      onObservation: () => true,
+      assessmentReady: () => false,
+    }),
+    "observed",
+  );
+  const abort = new AbortController();
+  const waiting = waitForEvidence({
+    bus,
+    token,
+    signal: abort.signal,
+    after: 102,
+    assessmentReady: () => false,
+  });
+  abort.abort();
+  await assert.rejects(waiting);
+  assert.equal(bus.listeners.get("perception.observed")?.size || 0, 0);
+  assert.equal(bus.listeners.get("task.assessment")?.size || 0, 0);
+});

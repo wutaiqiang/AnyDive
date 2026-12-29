@@ -100,7 +100,8 @@ class VisualPerception {
       this.enabled(source) &&
       frame.sourceKey === this.sourceKey(source) &&
       this.clock() >= frame.at &&
-      this.clock() - frame.at <= this.maxAgeMs
+      this.clock() - frame.at <=
+        require("../model-timeouts").visualAgeMs(this.maxAgeMs)
     );
   }
   offer(source, frame) {
@@ -195,7 +196,8 @@ class VisualPerception {
       lane.result?.frameHash === frame.hash &&
       lane.result.contextKey === context.key &&
       this.clock() - lane.result.capturedAt <
-        this.maxAgeMs - this.interval(lane.source)
+        require("../model-timeouts").visualAgeMs(this.maxAgeMs) -
+          this.interval(lane.source)
     )
       return;
     if (!route) return;
@@ -211,7 +213,9 @@ class VisualPerception {
         controller.abort(
           new DOMException("Perception deadline.", "TimeoutError"),
         ),
-      this.timeoutMs,
+      require("../model-timeouts").visualMs(0)
+        ? require("../model-timeouts").visualMs(0) + 300
+        : this.timeoutMs,
     );
     let work;
     const origin = trace.create(lane.source);
@@ -416,7 +420,8 @@ class VisualPerception {
         !this.enabled(source) ||
         result.sourceKey !== this.sourceKey(source) ||
         this.clock() < result.capturedAt ||
-        this.clock() - result.capturedAt > this.maxAgeMs
+        this.clock() - result.capturedAt >
+          require("../model-timeouts").visualAgeMs(this.maxAgeMs)
       )
         return [];
       const { sourceKey, ...row } = result;

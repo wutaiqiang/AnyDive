@@ -8,6 +8,8 @@ async function waitForEvidence({
   after = 0,
   stepId,
   timeoutMs = 1200,
+  assessmentReady,
+  onObservation,
 }) {
   signal = AbortSignal.any(
     [signal, bus.goalSignal(token.scope)].filter(Boolean),
@@ -15,18 +17,26 @@ async function waitForEvidence({
   signal.throwIfAborted();
   const lease = bus.waitForTaskEvidence({ source, after, stepId }, token);
   if (!lease) return "stale";
-  let timer, off, abort;
+  let timer, off, offAssessment, abort;
   try {
     return await new Promise((resolve, reject) => {
-      abort = () => reject(signal.reason);
+      let settled = false;
+      abort = () => {
+        if (settled) return;
+        settled = true;
+        reject(signal.reason);
+      };
       const finish = (value) => {
+        if (settled) return;
+        settled = true;
         signal.removeEventListener("abort", abort);
         resolve(value);
       };
       signal.addEventListener("abort", abort, { once: true });
       signal.throwIfAborted();
-      off = bus.on("perception.observed", ({ payload }) => {
+      const observed = ({ payload }) => {
         if (
+          settled ||
           payload?.source !== source ||
           !(payload.capturedAt > after) ||
           !payload.goals?.some(
@@ -37,8 +47,30 @@ async function waitForEvidence({
           )
         )
           return;
+        if (onObservation && onObservation(payload) !== true) return;
         finish("observed");
-      });
+      };
+      off = bus.on("perception.observed", observed);
+      if (assessmentReady) {
+        offAssessment = bus.on("task.assessment", (event) => {
+          if (
+            !settled &&
+            event.scope === token.scope &&
+            event.goalId === token.goalId &&
+            event.revision === token.revision &&
+            assessmentReady()
+          )
+            finish("advice");
+        });
+        // Close the publish-before-subscribe race using the existing ledger.
+        if (assessmentReady()) finish("advice");
+      }
+      if (onObservation && !settled) {
+        for (const event of [...(bus.log || [])].reverse()) {
+          if (event.type === "perception.observed") observed(event);
+          if (settled) break;
+        }
+      }
       timer = setTimeout(
         () => finish("recapture"),
         Math.max(1, Math.min(timeoutMs, 5000)),
@@ -47,6 +79,7 @@ async function waitForEvidence({
   } finally {
     clearTimeout(timer);
     off?.();
+    offAssessment?.();
     if (abort) signal.removeEventListener("abort", abort);
     bus.clearTaskEvidenceWait(lease, token);
   }

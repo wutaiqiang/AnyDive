@@ -284,6 +284,77 @@ async function executeOwned(steps, ctx, signal, receipt) {
           if (focused === true) receipt.focusVerified = true;
         }
         switch (s.action) {
+          case "activate":
+          case "media_pause":
+          case "media_play":
+          case "media_seek":
+          case "media_volume": {
+            const began = performance.now();
+            const result = ctx.structuredAction
+              ? await ctx.structuredAction(s, {
+                  signal,
+                  check: () => {
+                    ctx.checkWork?.();
+                    ctx.checkTarget?.();
+                  },
+                  dispatch: async () => {
+                    await check();
+                    dispatch(s);
+                  },
+                })
+              : {
+                  status: "not-dispatched",
+                  failureKind: "unavailable",
+                  reason:
+                    "Structured interface unavailable; choose keyboard or visual targeting.",
+                };
+            signal.throwIfAborted();
+            ctx.checkWork?.();
+            (receipt.interfaces ??= []).push({
+              action: s.action,
+              route: result.route,
+              status: result.status,
+              durationMs: Math.round(performance.now() - began),
+            });
+            if (
+              effectId != null &&
+              ["not-dispatched", "verified"].includes(result.status)
+            ) {
+              effects.ledger.reconcile(effectId, {
+                state: result.status === "verified" ? "verified" : "failed",
+                evidence: {
+                  type:
+                    result.status === "verified" ? "observation" : "receipt",
+                  effectId,
+                  at: effects.ledger.clock(),
+                  detail:
+                    result.status === "verified"
+                      ? "Scoped browser adapter read back the requested player state."
+                      : "Structured adapter confirmed no operation was dispatched.",
+                },
+              });
+              if (result.status === "verified")
+                receipt.structuredEvidence = {
+                  action: s.action,
+                  evidenceSource: "structured-state",
+                  evidence:
+                    "Scoped browser adapter read back the requested player state.",
+                  outcome: "verified",
+                  effectId,
+                };
+            }
+            if (!["dispatched", "verified"].includes(result.status)) {
+              receipt.error =
+                result.reason ||
+                "Structured result unavailable; inspect before choosing another route.";
+              receipt.failed = s.action;
+              receipt.notDispatched = result.status === "not-dispatched";
+              receipt.failureKind = result.failureKind;
+              return;
+            }
+            keySent();
+            break;
+          }
           case "open":
           case "switch": {
             if (!ctx.switchApp)

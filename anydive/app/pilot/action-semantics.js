@@ -16,7 +16,15 @@ const MARKERS = new Set([
   "clear",
 ]);
 const PASSIVE = new Set(["observe", "inspect", "sleep", "wait", "display"]);
-const POINTER = new Set(["click", "double", "right", "drag", "down", "up"]);
+const POINTER = new Set([
+  "click",
+  "double",
+  "right",
+  "drag",
+  "down",
+  "up",
+  "activate",
+]);
 const TEXT = new Set(["type", "paste"]);
 const APP_SWITCH = new Set(["open", "switch", "open_url"]);
 const TOGGLE_KEYS = new Set(["space", "volumeup", "volumedown", "mute"]);
@@ -202,6 +210,18 @@ function barrier(steps) {
   for (let i = 0; i < steps.length; i++) {
     const sem = describe(steps[i]);
     const releasing = ["keyup", "release"].includes(sem.action);
+    if (
+      i > 0 &&
+      require("./structured-actions").isStructured(steps[i]) &&
+      steps.slice(0, i).some((s) => describe(s).input)
+    )
+      return { index: i, reason: "structured-target" };
+    if (
+      i > 0 &&
+      steps.slice(0, i).some(require("./structured-actions").isStructured) &&
+      sem.input
+    )
+      return { index: i, reason: "structured-result" };
     if (i > 0) {
       if (
         navigationPending &&

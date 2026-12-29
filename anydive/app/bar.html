@@ -800,6 +800,39 @@
                 ></select>
               </div>
               <p id="thinkNote" hidden></p>
+              <details id="modelTimeoutControls">
+                <summary id="modelTimeoutTitle">Request timeouts</summary>
+                <label class="pilotKey" for="modelRequestSeconds"
+                  ><span id="modelRequestTimeoutLabel"
+                    >Main model request · seconds</span
+                  ><input
+                    id="modelRequestSeconds"
+                    type="number"
+                    min="5"
+                    max="300"
+                    step="0.5"
+                    value="90"
+                    required
+                    aria-describedby="modelTimeoutHint"
+                /></label>
+                <label class="pilotKey" for="modelVisualSeconds"
+                  ><span id="modelVisualTimeoutLabel"
+                    >Visual request · seconds (0 = Auto)</span
+                  ><input
+                    id="modelVisualSeconds"
+                    type="number"
+                    min="0"
+                    max="60"
+                    step="0.5"
+                    value="0"
+                    required
+                    aria-describedby="modelTimeoutHint"
+                /></label>
+                <p id="modelTimeoutHint"></p>
+                <button id="resetModelTimeouts" type="button">
+                  Restore defaults
+                </button>
+              </details>
               <div id="visionCredential"></div>
               <label class="pilotKey" id="pilotKeyRow"
                 ><span>API key</span
@@ -1366,7 +1399,7 @@
           </div>
           <div id="browserDomRow" hidden>
             <label class="row" for="browserDom">
-              Read Chrome page structure · Experimental
+              Chrome / Edge structured controls · Experimental
               <input
                 type="checkbox"
                 id="browserDom"
@@ -1375,12 +1408,12 @@
             </label>
             <p id="browserDomHint">
               Off by default. Visible page text and control labels may be sent
-              to your configured model. Reads normal Chrome windows only; skips
-              input values, editable areas and private windows. Requires
-              Automation permission and Chrome's Allow JavaScript from Apple
-              Events setting, which you must enable yourself. No cookies,
-              browser storage or page actions are read or replayed. Failure
-              falls back to screenshots.
+              to your configured model. Supports normal Chrome / Edge windows;
+              skips input values, editable areas and private windows. Requires
+              Automation permission and Allow JavaScript from Apple Events,
+              enabled by you. For your commands, fixed adapters can pause/play,
+              seek and set video volume. No cookies, storage, arbitrary scripts
+              or private request replay. Unsupported controls use screenshots.
             </p>
           </div>
           <p id="appVersion"></p>
