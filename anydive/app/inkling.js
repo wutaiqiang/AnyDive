@@ -4,8 +4,15 @@ function matches(route) {
 
 // Only accept the launch credential for the exact destination it came with.
 function sessionKey(route, input) {
-  if (!matches(route) || !route.base.startsWith("https://")) return "";
+  if (!matches(route)) return "";
   try {
+    if (
+      !route.base.startsWith("https://") &&
+      (route.host !== "inkling" ||
+        require("./gateway-url").normalizeInklingBase(route.base) !==
+          route.base)
+    )
+      return "";
     const { base, model, key } = JSON.parse(input);
     if (
       base === route.base &&
@@ -135,13 +142,24 @@ async function read(
   onToolDelta,
   normalizeUnused,
   onBytes,
+  observeUsage,
 ) {
   if (
     !/^\s*text\/event-stream\s*(?:;|$)/i.test(
       res.headers?.get?.("content-type") ?? "",
     )
   )
-    return readMessage(res, signal, onText, label, onUsage, onToolDelta);
+    return readMessage(
+      res,
+      signal,
+      onText,
+      label,
+      onUsage,
+      onToolDelta,
+      undefined,
+      onBytes,
+      observeUsage,
+    );
   let finish,
     stage = "event format",
     blocked = false;
@@ -215,6 +233,7 @@ async function read(
       onToolDelta,
       normalize,
       onBytes,
+      observeUsage,
     );
   } catch (error) {
     signal.throwIfAborted();

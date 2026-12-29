@@ -92,7 +92,13 @@ function summarize(records) {
     };
     if (r.event === "interaction" && r.state === "started") put("submitted");
     if (r.event === "voice-final" && r.state === "completed") put("asrFinal");
-    if (r.event === "model-request" && r.state === "streaming")
+    // Old streaming events measured first byte (possibly SSE heartbeat or
+    // reasoning), not content. Never silently label those as first answer.
+    if (
+      r.event === "model-request" &&
+      r.state === "streaming" &&
+      ["text", "tool"].includes(r.modelStreamPhase)
+    )
       put("modelToken");
     if (
       r.event === "narration" &&

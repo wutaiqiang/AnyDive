@@ -10539,6 +10539,79 @@ test("verified keyboard experience reaches subsequent foreground and background 
   );
 });
 
+test("decision and verified-step supervision share bound observations, live effects and output policy", async (t) => {
+  const f = setup([
+    batch(1, 'expect "Find bar visible"\nhotkey cmd+f'),
+    batch(2, 'expect "Next control focused"\npress tab'),
+    batch(3, 'done "已准备查找"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.app = () => "Safari";
+  f.pilot.env.outputChannels = () => ({ speech: true });
+  f.pilot.env.observations = () => [
+    { source: "screen", summary: "查找栏", capturedAt: 10, facts: [] },
+  ];
+  f.pilot.env.superviseTask = async () => ({
+    outcome: "continue",
+    evidence: "Find bar visible",
+    obligations: [
+      {
+        id: "find",
+        description: "Prepare find",
+        state: "pending",
+        evidence: "Check focus",
+      },
+    ],
+    remaining: ["Check focus"],
+    proposalDecisions: [],
+  });
+  const { TaskSupervisor } = require("../app/pilot/response-loops");
+  const original = TaskSupervisor.prototype.observe;
+  const snapshots = [];
+  t.mock.method(TaskSupervisor.prototype, "observe", function (snapshot) {
+    snapshots.push(structuredClone(snapshot));
+    return original.call(this, snapshot);
+  });
+  await f.pilot.ask("打开查找栏，再选中下一个控件，不要输入文本");
+  assert.deepEqual(f.errors, []);
+  assert(snapshots.length >= 5);
+  const pending = snapshots.find((row) =>
+    row.taskContext.executionCycle.steps.some((s) => s.status === "pending"),
+  );
+  assert(pending);
+  const verified = snapshots.find(
+    (row) =>
+      row.frame === pending.frame &&
+      row.taskContext.executionCycle.steps.every(
+        (s) => s.status === "verified",
+      ),
+  );
+  assert(verified);
+  for (const row of [pending, verified]) {
+    assert.equal(row.taskContext.observations[0].summary, "查找栏");
+    assert.equal(row.taskContext.outputContract.speech, true);
+    assert.equal(row.taskContext.runtime.hostOS, "macOS");
+    assert(row.taskContext.handbook.length);
+    assert(row.taskContext.hotkeys.tips.length);
+    assert.equal(row.taskContext.snapshot.frame, row.frame);
+    assert.equal(
+      row.taskContext.snapshot.progressVersion,
+      row.taskContract.progressVersion,
+    );
+    assert(Array.isArray(row.taskContext.effects));
+  }
+  assert.deepEqual(
+    verified.taskContext.visualEvidence,
+    pending.taskContext.visualEvidence,
+  );
+  assert(
+    verified.taskContract.progressVersion >
+      pending.taskContract.progressVersion,
+  );
+});
+
 test("background whole-task advice feeds a later planner checkpoint without replacing verified progress", async (t) => {
   const f = setup([
     batch(1, 'expect "First field filled"\ntype "first"'),
@@ -10587,11 +10660,15 @@ test("background whole-task advice feeds a later planner checkpoint without repl
   assert.deepEqual(f.errors, []);
   assert.equal(f.requests.length, 4);
   const context = checkpointContext(f.requests[3][1]);
-  assert.deepEqual(context.taskContract.assessment.remaining, advice.remaining);
-  assert(context.taskContract.assessment.referenceOnly);
+  assert.equal(context.taskContract.assessment, undefined);
+  assert.deepEqual(
+    context.taskContract.previousAssessment.remaining,
+    advice.remaining,
+  );
+  assert(context.taskContract.previousAssessment.referenceOnly);
   assert.equal(
-    context.goal.taskContract.assessment.frame,
-    context.taskContract.assessment.frame,
+    context.goal.taskContract.previousAssessment.frame,
+    context.taskContract.previousAssessment.frame,
   );
   assert.equal(
     context.executionCycle.steps.filter((row) => row.status === "verified")
@@ -10702,7 +10779,16 @@ test("exhausted local recovery joins scoped slow advice then recaptures before o
   assert.equal(f.messages.at(-1), "面板已打开");
   const context = checkpointContext(f.requests[6][1]);
   assert.equal(context.executionLoop.mode, "recovery");
-  assert.match(context.taskContract.assessment.remaining[0], /Find shortcut/);
+  assert.equal(context.taskContract.assessment, undefined);
+  const advice = context.taskContract.previousAssessment;
+  assert.equal(advice.referenceOnly, true);
+  assert.match(advice.remaining[0], /Find shortcut/);
+  assert(
+    ["version", "progressVersion", "outputVersion"].some(
+      (key) => advice[key] !== context.taskContract[key],
+    ),
+    "advice predating later progress must remain historical, not a new action duty",
+  );
 });
 
 test("uncertain microcycle gets one current-state inspection without another planner or repeated input", async (t) => {

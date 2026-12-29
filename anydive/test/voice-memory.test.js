@@ -14,7 +14,12 @@ async function simulate(host, model, mic) {
     : resolveVision({
         host,
         model,
-        base: host === "compatible" ? "https://mock.invalid/v1" : undefined,
+        base:
+          host === "compatible"
+            ? "https://mock.invalid/v1"
+            : host === "inkling"
+              ? "http://inference-jdaip-inner-cn-north-1.jdcloud.com/queue-00000000000000000000000000000000/api/predict/mock"
+              : undefined,
       });
   const dialogue = new Conversation();
   const memory = [],

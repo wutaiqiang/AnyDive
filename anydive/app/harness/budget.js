@@ -1,5 +1,6 @@
-// Latency budgets shared by the live paths. Target: answer within 1 s of the
-// user finishing, ideally under 0.5 s. Targets are not measured latencies.
+// Latency budgets shared by the live paths. Target: first useful response
+// within 200 ms of the user finishing, not a spinner/filler acknowledgement.
+// This is an acceptance target, NOT a measured latency or task timeout.
 // Grounding has a soft target and a separate bounded cold/provider deadline.
 const BUDGETS = Object.freeze({
   // Extra wait allowed for the local voiceprint verdict at transcript end.
@@ -34,8 +35,9 @@ const BUDGETS = Object.freeze({
   maxRoundsPerTask: 24,
   maxActionsPerTask: 48,
   noProgressBatches: 4,
-  // Acceptable end-of-speech to action window; reported by eval replay.
-  responseTargetMs: 500,
+  // Report misses honestly. Do not shorten natural-pause protection merely
+  // to make this value achievable; endpointing alone currently exceeds it.
+  responseTargetMs: 200,
   responseLimitMs: 1000,
 });
 

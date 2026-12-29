@@ -18,7 +18,10 @@ test("program stages correlate within each interaction, retain failures and neve
     row("interaction", "started", 10),
     row("model-request", "started", 11, { traceId: 10 }),
     row("model-request", "failed", 30, { traceId: 10 }),
-    row("model-request", "streaming", 80, { traceId: 11 }),
+    row("model-request", "streaming", 80, {
+      traceId: 11,
+      modelStreamPhase: "text",
+    }),
     row("model-request", "completed", 90, { traceId: 11 }),
     row("narration", "started", 85, { audioPhase: "narration" }),
     row("voice-playback", "playing", 110),
@@ -44,7 +47,10 @@ test("program stages correlate within each interaction, retain failures and neve
 });
 test("missing/old clocks stay missing; precomputed tokens are counted rather than clamped to zero", () => {
   const report = summarize([
-    row("model-request", "streaming", 80, { traceId: 1 }),
+    row("model-request", "streaming", 80, {
+      traceId: 1,
+      modelStreamPhase: "text",
+    }),
     row("interaction", "started", 100),
     row("voice-playback", "playing", undefined, {
       time: "2026-12-26T00:00:00Z",
@@ -93,4 +99,21 @@ test("metadata-only result deduplicates repeated exports without echoing text/im
   assert.equal(report.duplicateRecords, 1);
   assert.doesNotMatch(JSON.stringify(report), /PRIVATE|KEY|IMAGE/);
   assert.match(report.scope, /not acoustic/);
+});
+
+test("bytes, legacy stream events and progress cues are not first model content", () => {
+  const report = summarize([
+    row("interaction", "started", 10),
+    row("model-request", "streaming", 20, {
+      traceId: 1,
+      modelStreamPhase: "bytes",
+    }),
+    row("model-request", "streaming", 25, { traceId: 1 }),
+    row("task-feedback", "started", 30, { taskPhase: "loop" }),
+    row("model-request", "streaming", 90, {
+      traceId: 1,
+      modelStreamPhase: "text",
+    }),
+  ]);
+  assert.equal(report.groups[0].metrics.submitToModelToken.p50Ms, 80);
 });

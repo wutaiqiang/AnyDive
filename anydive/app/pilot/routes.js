@@ -1,6 +1,7 @@
 const {
   normalizeBaseUrl,
   normalizeQwenBase,
+  normalizeInklingBase,
   openAIBase,
 } = require("../gateway-url");
 const {
@@ -61,6 +62,10 @@ const presets = {
     ],
   },
   ollama: { name: "Ollama", base: endpoint("ollama") + "/v1", models: [] },
+  inkling: {
+    name: "Inkling Small · JD Cloud",
+    models: ["thinkingmachines/Inkling-2-Small", "Inkling-2-Small"],
+  },
   compatible: { name: "OpenAI-compatible", models: [] },
 };
 function gatewayLine(line) {
@@ -85,9 +90,11 @@ function resolveVision(
       ? gatewayLine(line)
       : host === "qwen"
         ? normalizeQwenBase(base || p.base)
-        : host === "compatible" || host === "direct"
-          ? normalizeBaseUrl(base || p.base)
-          : p.base;
+        : host === "inkling"
+          ? normalizeInklingBase(base)
+          : host === "compatible" || host === "direct"
+            ? normalizeBaseUrl(base || p.base)
+            : p.base;
   if (!catalog && host === "qwen" && /^Qwen\/Qwen3\.8-Flash-Next$/i.test(model))
     throw Error(
       "Choose qwen3.8-flash for the official Qwen API. Qwen/Qwen3.8-Flash-Next is the open-weight model ID.",

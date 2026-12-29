@@ -12,6 +12,40 @@ const {
   turnStopCommand,
 } = require("../app/interaction");
 
+test("one shared terse reply policy excludes internal status without truncating requested reading/translation", () => {
+  const {
+    composeInstructions,
+    answerOnly,
+    conciseReplies,
+    callAssistAnswerOnly,
+  } = require("../app/interaction");
+  for (const blocks of [
+    [answerOnly],
+    [callAssistAnswerOnly],
+    [answerOnly, conciseReplies, callAssistAnswerOnly],
+  ]) {
+    const prompt = composeInstructions(...blocks);
+    assert.equal(prompt.split("Default to ONE short sentence").length - 1, 1);
+    assert.match(
+      prompt,
+      /Internal verification, retry and slow-loop status are not user-facing answers/,
+    );
+    assert.match(
+      prompt,
+      /do not summarize or truncate an explicitly requested reading or translation/,
+    );
+    assert.match(
+      prompt,
+      /Never omit necessary uncertainty, safety checks or clarification/,
+    );
+    assert.match(
+      prompt,
+      /When the user explicitly asks to see intermediate steps/,
+    );
+    assert.match(prompt, /A marker is not execution or success/);
+  }
+});
+
 test("clarifying a lookup target does not turn its factual answer into an operation notice", () => {
   const text = "邵文琪目前的任教城市是**上海**。";
   assert.equal(replyKind(text), "answer");

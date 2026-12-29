@@ -44,6 +44,10 @@ test("deliberative requests use bounded supported reasoning without mutating the
       { reasoning_effort: "low", max_completion_tokens: 4096 },
     ],
     [{ host: "qwen", model: "qwen-vl-max" }, { max_tokens: 4096 }],
+    [
+      { host: "inkling", model: "thinkingmachines/Inkling-2-Small" },
+      { reasoning_effort: "low", max_tokens: 4096 },
+    ],
     [{ host: "compatible", model: "unknown-local" }, { max_tokens: 4096 }],
     [{ host: "ollama", model: "local-model" }, { max_tokens: 4096 }],
   ];
@@ -193,6 +197,112 @@ test("calls that do not request usage release a finished stream immediately", as
   const result = await pending;
   assert.equal(result.message.content, "done");
   assert.equal(cancelled, 1);
+});
+
+test("stream timing works without logging or callbacks and excludes empty/reasoning deltas", async () => {
+  const diagnostics = require("../app/runtime-diagnostics");
+  assert.equal(diagnostics.enabled(), false);
+  const sse = (deltas, finish = "stop") =>
+    new Response(
+      deltas
+        .map(
+          (delta, i) =>
+            "data: " +
+            JSON.stringify({
+              choices: [
+                {
+                  delta,
+                  ...(i === deltas.length - 1 && { finish_reason: finish }),
+                },
+              ],
+            }) +
+            "\n\n",
+        )
+        .join(""),
+      { headers: { "content-type": "text/event-stream" } },
+    );
+  for (const [deltas, finish, contentExpected] of [
+    [
+      [{ role: "assistant" }, { content: " " }, { content: "ok" }],
+      "stop",
+      true,
+    ],
+    [[{ reasoning_content: "thinking" }, { content: "" }], "stop", false],
+    [
+      [
+        {
+          tool_calls: [
+            {
+              index: 0,
+              id: "a",
+              type: "function",
+              function: { name: "desktop", arguments: "" },
+            },
+          ],
+        },
+        {
+          tool_calls: [
+            { index: 0, function: { arguments: '{"commands":"click 1,2"}' } },
+          ],
+        },
+      ],
+      "tool_calls",
+      true,
+    ],
+  ]) {
+    const result = await chatCompletions(route, {
+      messages: [],
+      request: async () => sse(deltas, finish),
+    });
+    assert.equal(result.timing.firstTokenMs !== undefined, contentExpected);
+    assert.ok(result.timing.firstByteMs >= 0);
+    assert.ok(result.timing.firstByteMs <= result.timing.totalMs);
+    if (contentExpected)
+      assert.ok(result.timing.firstTokenMs >= result.timing.firstByteMs);
+  }
+});
+
+test("shared timing accepts the Inkling reader, duplicate finish and usage-only tail", async (t) => {
+  const diagnostics = require("../app/runtime-diagnostics");
+  const events = [];
+  diagnostics.configure((event, value) => events.push({ event, ...value }));
+  t.after(() => diagnostics.configure());
+  const opened = await startRequest({
+    url: "https://example.invalid/v1/chat/completions",
+    body: {},
+    request: async () =>
+      new Response(
+        [
+          { choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] },
+          { choices: [{ delta: {}, finish_reason: "stop" }] },
+          {
+            usage: { prompt_tokens: 4, completion_tokens: 1, total_tokens: 5 },
+          },
+        ]
+          .map((x) => "data: " + JSON.stringify(x) + "\n\n")
+          .join("") + "data: [DONE]\n\n",
+        { headers: { "content-type": "text/event-stream" } },
+      ),
+  });
+  let received = 0;
+  const result = await readChat({
+    ...opened,
+    reader: require("../app/inkling").read,
+    onUsage() {},
+    onBytes() {
+      received++;
+    },
+  });
+  assert.equal(result.message.content, "ok");
+  assert.equal(result.usage.total_tokens, 5);
+  assert.ok(received > 0);
+  assert.ok(result.timing.firstTokenMs >= result.timing.firstByteMs);
+  const final = events.filter(
+    (r) => r.event === "model-request" && r.state === "completed",
+  );
+  assert.equal(final.length, 1);
+  assert.equal(final[0].timing.firstByte, result.timing.firstByteMs);
+  assert.equal(final[0].timing.firstToken, result.timing.firstTokenMs);
 });
 
 test("passive cache metrics do not wait for a stream tail or change the request", async (t) => {

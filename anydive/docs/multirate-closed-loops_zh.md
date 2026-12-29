@@ -100,3 +100,17 @@
 ## 7. 问题等待与删除确认的接续
 
 2026-12-29 补充：[询问、授权、执行、复核生命周期](question-action-lifecycle_zh.md)。问题超时不再由 UI 回调抢先取消整轮；等待方区分未回答与授权，允许在现有预算内获取新证据、推进独立部分。等待中的新指令进入正常 steer/new/stack/queue 路由。删除确认改用对话通路，绑定当前步骤；确认输入与之后的人工接管必须有不同的时间边界，结果仍由眼和效果账本核验。
+
+## 8. 同一检查点的慢环中间状态
+
+2026-12-29：`supervision-snapshot.js` 将决策前与动作核验后的监督输入统一。
+
+- 使用同一检查点已绑定的截图、observations、visualEvidence；不为监督再拍一张“全局眼”。
+- 同时带 Goal 的原要求/更新/计划/待答问题/障碍、taskContract、执行微循环、效果账本、输出交付进度、工作记忆和软件手册。
+- `capturedAt` 与 `stateAt` 分开；新的进度不会刷新旧截图的时间。快照复制后不受在途状态修改影响。
+- Goal/scope/revision 不一致则不提交。契约解释版本变化时清掉旧的 query-specific facts，保留标为历史的 sceneFacts。
+- `assessment` 的 progress/output/version 已落后时投影为 `previousAssessment`，只作路径参考，不能要求重复已完成动作或朗读。
+
+这不是增加一个前置审批：监督仍在后台单飞，当前决策不等待它。
+
+性能与 FlashCUA 的借鉴边界见 `latency-200ms_zh.md`。目前只是目标与计量修正，不是 200 ms 达标声明。

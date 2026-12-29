@@ -186,6 +186,8 @@ const enums = {
   replyKind: ["answer", "result", "status"],
   mode: ["action", "answer"],
   endpointFamily: [
+    "jdcloud-internal",
+    "jdcloud-public",
     "qwen-beijing",
     "qwen-overseas",
     "deepseek",
@@ -193,6 +195,7 @@ const enums = {
     "other",
   ],
   requestProfile: ["task", "fast", "prefill", "summary", "deliberate"],
+  modelStreamPhase: ["bytes", "text", "tool"],
   reasoningMode: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
   responseFormat: ["json_object", "json_schema", "text"],
   audioPhase: [

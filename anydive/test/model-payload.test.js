@@ -51,6 +51,45 @@ const response = (content = "圈好了") =>
     ],
   });
 
+test("JD Cloud latency metadata separates internal/public without exposing bearer tokens or deployment URLs", async (t) => {
+  const f = fixture(t);
+  const key = "FAKE_PRIVATE_JD_CREDENTIAL";
+  for (const [family, base] of [
+    ["jdcloud-internal", "http://inference-jdaip-inner-cn-north-1.jdcloud.com"],
+    ["jdcloud-public", "https://inference-jdaip-cn-north-1.jdcloud.com"],
+  ]) {
+    await chatCompletions(
+      {
+        host: "inkling",
+        base:
+          base +
+          "/queue-00000000000000000000000000000000/api/predict/private-test/v1",
+        model: "thinkingmachines/Inkling-2-Small",
+        key,
+      },
+      {
+        messages: [{ role: "user", content: "test " + key }],
+        request: async (_, options) => {
+          assert.equal(options.headers.Authorization, "Bearer " + key);
+          return response("ready " + key);
+        },
+      },
+    );
+    const rows = f.records();
+    assert(
+      rows.some(
+        (r) =>
+          r.event === "model-request" &&
+          r.state === "completed" &&
+          r.endpointFamily === family,
+      ),
+    );
+    const serialized = JSON.stringify(rows);
+    assert(!serialized.includes(key));
+    assert(!serialized.includes("private-test"));
+  }
+});
+
 test("internal request and response snapshots share the metadata trace and do not change the actual POST", async (t) => {
   const f = fixture(t);
   const messages = [

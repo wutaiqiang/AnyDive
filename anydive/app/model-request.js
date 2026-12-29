@@ -64,6 +64,10 @@ function requestSummary(url, body, profile) {
       endpointFamily = "qwen-overseas";
     else if (host === "api.deepseek.com") endpointFamily = "deepseek";
     else if (host === "api.openai.com") endpointFamily = "openai";
+    else if (host === "inference-jdaip-inner-cn-north-1.jdcloud.com")
+      endpointFamily = "jdcloud-internal";
+    else if (host === "inference-jdaip-cn-north-1.jdcloud.com")
+      endpointFamily = "jdcloud-public";
   } catch {}
   let imageCount = 0;
   const messages = body?.messages ?? body?.input;
@@ -165,7 +169,7 @@ function completionOptions(route, profile = "task") {
     const known =
       ["direct", "qwen"].includes(host) ||
       modern ||
-      ["deepseek", "qwen", "qwen38"].includes(rule.format);
+      ["deepseek", "qwen", "qwen38", "inkling"].includes(rule.format);
     const effort = known
       ? rule.levels.includes("low")
         ? "low"
@@ -349,6 +353,8 @@ async function readChat({
   onText,
   onToolDelta,
   onUsage,
+  onBytes,
+  reader = readMessage,
   label = "the model",
 }) {
   let usage;
@@ -356,21 +362,24 @@ async function readChat({
   let firstByteMs;
   let partialText, partialTool;
   const detailed = requests.get(response)?.details === true;
-  const mark = () => {
-    if (firstTokenMs === undefined) firstTokenMs = performance.now() - started;
+  const mark = (modelStreamPhase) => {
+    if (firstTokenMs !== undefined) return;
+    firstTokenMs = performance.now() - started;
+    requests.get(response)?.report("streaming", {
+      modelStreamPhase,
+      timing: { firstToken: Math.round(firstTokenMs) },
+    });
   };
   const message = await abortable(
-    readMessage(
+    reader(
       response,
       signal,
-      onText || requests.has(response)
-        ? (text) => {
-            signal?.throwIfAborted();
-            mark();
-            if (detailed) partialText = text;
-            onText?.(text);
-          }
-        : null,
+      (text) => {
+        signal?.throwIfAborted();
+        if (text?.trim()) mark("text");
+        if (detailed) partialText = text;
+        onText?.(text);
+      },
       label,
       onUsage
         ? (value) => {
@@ -379,19 +388,21 @@ async function readChat({
             onUsage(value);
           }
         : undefined,
-      onToolDelta || requests.has(response)
-        ? (call) => {
-            signal?.throwIfAborted();
-            mark();
-            if (detailed) partialTool = call;
-            onToolDelta?.(call);
-          }
-        : undefined,
+      (call) => {
+        signal?.throwIfAborted();
+        // A tool header/ID is not an action. Measure the first substantive
+        // arguments even with diagnostics and user callbacks disabled.
+        if (call.function?.arguments?.trim()) mark("tool");
+        if (detailed) partialTool = call;
+        onToolDelta?.(call);
+      },
       undefined,
       () => {
+        onBytes?.();
         if (firstByteMs !== undefined) return;
         firstByteMs = performance.now() - started;
         requests.get(response)?.report("streaming", {
+          modelStreamPhase: "bytes",
           timing: { firstByte: Math.round(firstByteMs) },
         });
       },
@@ -420,6 +431,9 @@ async function readChat({
         ...(firstTokenMs !== undefined && {
           firstTokenMs: Math.round(firstTokenMs),
         }),
+        ...(firstByteMs !== undefined && {
+          timing: { firstByte: Math.round(firstByteMs) },
+        }),
       });
       requests.delete(response);
       releaseRequest(response);
@@ -434,6 +448,9 @@ async function readChat({
       total: Math.round(total),
       ...(firstTokenMs !== undefined && {
         firstToken: Math.round(firstTokenMs),
+      }),
+      ...(firstByteMs !== undefined && {
+        firstByte: Math.round(firstByteMs),
       }),
     },
   });
@@ -450,6 +467,9 @@ async function readChat({
       ...(firstTokenMs === undefined
         ? {}
         : { firstTokenMs: Math.round(firstTokenMs) }),
+      ...(firstByteMs === undefined
+        ? {}
+        : { firstByteMs: Math.round(firstByteMs) }),
       totalMs: Math.round(total),
     },
   };

@@ -145,6 +145,21 @@ function contractContext(contract) {
         "Historical outcome checklist, NOT the current plan or permission to repeat it. Reconcile against latest admitted updates and fresh progress. Preserve unrelated unfinished work; never execute a superseded/completed obligation merely because it was pending here.",
     };
   }
+  const assessment = result.assessment;
+  if (
+    assessment &&
+    ["version", "outputVersion", "progressVersion"].some(
+      (key) => assessment[key] !== result[key],
+    )
+  ) {
+    delete result.assessment;
+    result.previousAssessment = {
+      ...assessment,
+      referenceOnly: true,
+      policy:
+        "Background advice from BEFORE the current progress/output version, not a remaining-work command or current evidence. Reconcile with current verified steps, delivered output and admitted corrections. Retain only still-applicable route suggestions; never redo a completed step or narration to satisfy this old checklist.",
+    };
+  }
   return result;
 }
 // Slow closed loop: collect progress -> assess the whole goal asynchronously

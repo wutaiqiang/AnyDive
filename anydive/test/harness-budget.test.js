@@ -19,14 +19,15 @@ test("withBudget keeps a result that arrives inside the budget", async () => {
   assert.equal(value, "ok");
 });
 
-test("fixed speech waits keep the end-of-speech floor under 0.5 s", () => {
+test("200 ms target is not claimed achieved by changing endpointing or soft budgets", () => {
   // One VAD frame is 32 ms. Endpoint silence plus the merge window is the
   // floor before a model result can be committed.
   const floor = BUDGETS.endpointFrames * 32 + BUDGETS.mergeMs;
-  assert.ok(floor <= BUDGETS.responseTargetMs, `floor ${floor} ms`);
+  assert.equal(BUDGETS.responseTargetMs, 200);
+  assert.ok(floor > BUDGETS.responseTargetMs, `floor ${floor} ms`);
   assert.ok(floor <= 400);
   // Grounding plus the voiceprint budget must still fit the 1 s ceiling.
   assert.ok(BUDGETS.groundMs + BUDGETS.voiceprintMs <= BUDGETS.responseLimitMs);
   assert.ok(BUDGETS.bargeInMs <= 150);
-  assert.ok(BUDGETS.preselectMs <= BUDGETS.responseTargetMs);
+  assert.ok(BUDGETS.preselectMs <= 500);
 });

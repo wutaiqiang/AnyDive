@@ -43,9 +43,9 @@ test("evaluate reports hit rate, false clicks, duplicates and latency", () => {
   assert.equal(report.latency.p50, 400);
   assert.equal(report.latency.p95, 600);
   assert.equal(report.latency.limitMs, 1000);
-  assert.equal(report.latency.targetMs, 500);
+  assert.equal(report.latency.targetMs, 200);
   assert.equal(report.latency.underLimit, 5);
-  assert.equal(report.latency.underTarget, 4);
+  assert.equal(report.latency.underTarget, 1);
 });
 
 test("parseJsonl skips comments and reports bad lines", () => {

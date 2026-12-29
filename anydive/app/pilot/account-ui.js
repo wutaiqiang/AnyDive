@@ -22,7 +22,7 @@ const pilotAccountsUI = (() => {
   function base(role) {
     const h = host(role);
     if (h === "gateway") return prefs.pilotLines[$("gatewayLine").value];
-    if (!["compatible", "direct", "qwen"].includes(h))
+    if (!["compatible", "direct", "qwen", "inkling"].includes(h))
       return role === "vision"
         ? prefs.pilotPresets[h]?.base
         : h === "official"
@@ -31,6 +31,8 @@ const pilotAccountsUI = (() => {
     let value = $(role + "Base").value.trim();
     try {
       if (role === "vision" && h === "qwen") return normalizeQwenBase(value);
+      if (role === "vision" && h === "inkling")
+        return normalizeInklingBase(value);
       if (role === "voice")
         return normalizeBaseUrl(
           value.replace(/^wss:/i, "https:").replace(/^ws:/i, "http:"),
@@ -80,7 +82,9 @@ const pilotAccountsUI = (() => {
         label = word("已存接口", "Saved endpoints");
       select.setAttribute("aria-label", label);
       const options = saved()
-        .filter((r) => r.role === role && r.host === "compatible")
+        .filter(
+          (r) => r.role === role && ["compatible", "inkling"].includes(r.host),
+        )
         .map((r) => {
           const option = new Option(
             r.model +
@@ -91,6 +95,7 @@ const pilotAccountsUI = (() => {
             r.base,
           );
           option.title = r.base;
+          option.dataset.host = r.host;
           return option;
         });
       select.replaceChildren(new Option(label + "…", ""), ...options);
@@ -98,6 +103,13 @@ const pilotAccountsUI = (() => {
         if (!select.value) return;
         const target = select.value;
         select.value = "";
+        if (
+          !saved().some(
+            (r) =>
+              r.role === role && r.host === host(role) && r.base === target,
+          )
+        )
+          return;
         $(role + "Base").value = target;
         changed(role);
         restore(role);
@@ -110,7 +122,10 @@ const pilotAccountsUI = (() => {
   }
   function restore(role) {
     const h = host(role);
-    if (h === "compatible" && !$(role + "Base").value.trim()) {
+    if (
+      ["compatible", "inkling"].includes(h) &&
+      !$(role + "Base").value.trim()
+    ) {
       const first = saved().find((r) => r.host === h && r.role === role);
       if (first) $(role + "Base").value = first.base;
     }
@@ -139,13 +154,16 @@ const pilotAccountsUI = (() => {
           variable: "DEEPSEEK_API_KEY",
         });
     }
-    if (["compatible", "direct", "qwen"].includes(h))
+    if (["compatible", "direct", "qwen", "inkling"].includes(h))
       $(role + "Base").dataset.endpoint = base(role);
     const active =
       !["apple", "local", "off", "ollama"].includes(h) &&
       !(role === "vision" && h === "direct" && directEnv());
+    for (const option of $(role + "Saved").options)
+      option.hidden = !!option.dataset.host && option.dataset.host !== h;
     $(role + "Saved").hidden =
-      h !== "compatible" || $(role + "Saved").options.length < 2;
+      !["compatible", "inkling"].includes(h) ||
+      !saved().some((r) => r.role === role && r.host === h);
     $(role + "KeyOptions").hidden = !active;
     notice.hidden = true;
     if (!active) return;

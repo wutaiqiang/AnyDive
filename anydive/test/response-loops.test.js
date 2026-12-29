@@ -212,6 +212,38 @@ test("old pending review is historical after instruction/progress/output changes
   );
 });
 
+test("late slow advice becomes historical after newer progress/output without losing its route suggestion", () => {
+  const advice = {
+    ...assessment,
+    version: 2,
+    progressVersion: 3,
+    outputVersion: 4,
+    frame: 5,
+    referenceOnly: true,
+  };
+  const contract = {
+    version: 2,
+    progressVersion: 3,
+    outputVersion: 4,
+    assessment: advice,
+  };
+  assert.deepEqual(contractContext(contract).assessment, advice);
+  for (const key of ["version", "progressVersion", "outputVersion"]) {
+    const projected = contractContext({
+      ...contract,
+      [key]: contract[key] + 1,
+    });
+    assert.equal(projected.assessment, undefined);
+    assert(projected.previousAssessment.referenceOnly);
+    assert.deepEqual(projected.previousAssessment.remaining, advice.remaining);
+    assert.match(
+      projected.previousAssessment.policy,
+      /never redo a completed step/,
+    );
+  }
+  assert.deepEqual(contract.assessment, advice);
+});
+
 test("native focus feedback resolves only the focus fault, not another failed prerequisite", () => {
   const loop = new ExecutionRecovery({}, token);
   loop.enter("focus-unavailable", { frame: 1 });

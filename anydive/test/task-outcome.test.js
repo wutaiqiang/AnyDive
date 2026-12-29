@@ -333,6 +333,9 @@ test("background review is ongoing advice and receives stale outcomes only as hi
     token,
   );
   const goal = bus.goalCurrent();
+  goal.pendingQuestion = { id: 9, text: "是否删除草稿？", askedAt: 40 };
+  goal.notes = [{ text: '{"state":"unanswered","approval":false}' }];
+  goal.blockers = [{ key: "focus", resolved: false }];
   const value = await review(
     {
       host: "direct",
@@ -368,6 +371,13 @@ test("background review is ongoing advice and receives stale outcomes only as hi
         assert(context.taskContext.proceduralExperience.referenceOnly);
         assert.equal(context.taskContract.review, undefined);
         assert(context.taskContract.previousReview.referenceOnly);
+        assert.deepEqual(context.goal.pendingQuestion, goal.pendingQuestion);
+        assert.deepEqual(context.goal.notes, goal.notes);
+        assert.deepEqual(context.goal.blockers, goal.blockers);
+        assert.match(
+          body.messages[0].content,
+          /Pending\/unanswered questions do not grant approval/,
+        );
         return Response.json({
           choices: [
             { message: { content: JSON.stringify(result("continue")) } },

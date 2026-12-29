@@ -449,8 +449,8 @@ function taskEnvelope(base, history, tools, observe) {
 // Use the Pilot checkpoint with recent receipts and image context. Only an
 // explicit provider adapter can forward tool deltas to CommandStream.
 class ChatTransport {
-  constructor(base, key, request = fetch) {
-    this.url = normalizeBaseUrl(base) + "/chat/completions";
+  constructor(base, key, request = fetch, normalize = normalizeBaseUrl) {
+    this.url = normalize(base) + "/chat/completions";
     this.key = key;
     this.request = request;
     // Opening the TLS connection while the user is still speaking hides DNS
@@ -662,51 +662,32 @@ class ChatTransport {
         }
       }
     };
-    let usage,
-      timing = {};
-    let message;
-    if (this.inkling) {
-      message = await this.inkling
-        .read(
-          opened.response,
-          opened.signal,
-          onText,
-          this.label ?? "custom gateway",
-          onUsage,
-          onToolDelta,
-          undefined,
-          times.received,
-        )
-        .then((value) => {
-          finishRequest(opened.response, null, value);
-          return value;
-        })
-        .catch((error) => {
-          finishRequest(opened.response, error);
-          throw error;
-        });
-    } else {
-      const read = await readChat({
-        response: opened.response,
-        signal: opened.signal,
-        started: opened.started,
-        headersMs: opened.headersMs,
-        label: this.label ?? "custom gateway",
-        onText,
-        // Chat transport reports token usage, so it waits for the final usage
-        // event before releasing the stream.
-        onUsage,
-        onToolDelta,
-      });
-      message = read.message;
-      usage = read.usage;
-      timing = read.timing;
-    }
+    let usage;
+    // Inkling keeps its protocol normalization, but not a separate timing,
+    // payload or cancellation path. All backends expose the same first-byte /
+    // first-content / total metrics; an absent timestamp is never zero latency.
+    const read = await readChat({
+      response: opened.response,
+      signal: opened.signal,
+      started: opened.started,
+      headersMs: opened.headersMs,
+      label: this.label ?? "custom gateway",
+      onText,
+      // Chat transport reports token usage, so it waits for the final usage
+      // event before releasing the stream.
+      onUsage,
+      onToolDelta,
+      onBytes: times.received,
+      reader: this.inkling?.read,
+    });
+    const { message, timing } = read;
+    usage = read.usage;
     opened.signal?.throwIfAborted?.();
     times.network = performance.now() - start;
     if (timing.headersMs !== undefined) times.headers = timing.headersMs;
     if (timing.firstTokenMs !== undefined)
       times.firstToken = timing.firstTokenMs;
+    if (timing.firstByteMs !== undefined) times.firstByte = timing.firstByteMs;
     const counts =
       times.inklingUsage && this.inkling
         ? times.inklingUsage

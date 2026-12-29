@@ -38,6 +38,7 @@ const {
   contractContext,
 } = require("./response-loops");
 const { reviewedPlan } = require("./reviewed-plan");
+const { supervisionSnapshot } = require("./supervision-snapshot");
 const { navigationCorrection } = require("./navigation-correction");
 const { mergeFrames, captureTogether, abortable } = require("../visual-lanes");
 const { bindObservations } = require("../harness/visual-evidence");
@@ -5137,36 +5138,36 @@ class Pilot {
           }
           return preparedCheckpoint;
         };
-        if (supervisor) {
+        const observeSupervision = () => {
+          if (!supervisor) return;
           const shared = JSON.parse(checkpoint()[0].content);
-          supervisor.observe({
+          const snapshot = supervisionSnapshot({
             goal: this.harness.goalCurrent(this.activeScope),
-            taskContract: this.harness.goalCurrent(this.activeScope)
-              ?.taskContract,
-            frame: description.frame,
+            token: goalToken,
+            shared,
+            description,
             image: frame.images?.[0],
-            taskContext: {
-              executionCycle: cycle?.context(),
-              history: this.log.slice(-6),
-              observations: shared.observations?.filter(
-                (row) => row.source === "screen",
-              ),
-              visualEvidence: shared.visualEvidence?.filter(
-                (row) => row.source === "screen",
-              ),
-              observationPolicy: shared.observationPolicy,
-              workingContext: remembered?.workingContext,
-              handbook: shared.handbook,
-              hotkeys: shared.hotkeys,
-              proceduralExperience: shared.proceduralExperience,
-              executionLoop: recoveryLoop.context(),
-            },
+            executionCycle: cycle?.context(),
+            executionLoop: recoveryLoop.context(),
+            memory: taskContext(
+              this.taskMemory,
+              this.log,
+              this.clarification?.answer,
+            ),
+            effects: this.harness.effects.context(
+              goalToken.scope,
+              goalToken.goalId,
+            ),
+            history: this.log,
+            proceduralExperience: this.proceduralExperience.context(
+              description.app,
+              env.platform ?? process.platform,
+            ),
             readingProgress: readingLane?.context(),
-            urgent:
-              recoveryLoop.state.mode === "recovery" ||
-              !!this.harness.goalCurrent(this.activeScope)?.updates.length,
           });
-        }
+          if (snapshot) supervisor.observe(snapshot);
+        };
+        observeSupervision();
         if (i % 12 === 0) {
           this.wire.previous = null;
           if (i) times.chain = "periodic";
@@ -5715,27 +5716,7 @@ class Pilot {
               else if (!cycle.pending) groundingReplacementStep = null;
             }
             this.syncGoalPlan(goalToken);
-            if (result?.status === "verified" && supervisor) {
-              const shared = JSON.parse(checkpoint()[0].content);
-              supervisor?.observe({
-                goal: this.harness.goalCurrent(this.activeScope),
-                taskContract: this.harness.goalCurrent(this.activeScope)
-                  ?.taskContract,
-                frame: description.frame,
-                image: frame.images?.[0],
-                taskContext: {
-                  executionCycle: cycle.context(),
-                  history: this.log.slice(-6),
-                  handbook: shared.handbook,
-                  hotkeys: shared.hotkeys,
-                  proceduralExperience: this.proceduralExperience.context(
-                    description.app,
-                    env.platform ?? process.platform,
-                  ),
-                },
-                readingProgress: readingLane?.context(),
-              });
-            }
+            if (result?.status === "verified") observeSupervision();
             diagnoseStep(
               result?.outcome || "uncertain",
               stepTicket.pending.row.id,

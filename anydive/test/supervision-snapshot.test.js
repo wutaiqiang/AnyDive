@@ -1,0 +1,177 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { supervisionSnapshot } = require("../app/pilot/supervision-snapshot");
+
+function input() {
+  const token = { scope: "desktop", goalId: 3, revision: 2 };
+  const goal = {
+    id: 3,
+    scope: "desktop",
+    revision: 2,
+    status: "active",
+    original: "打开新闻，读正文，再发给已确认的联系人",
+    latestInstruction: "先别发，读到第二段就好",
+    updates: [{ revision: 2, text: "先别发，读到第二段就好" }],
+    notes: [{ text: '{"state":"unanswered","approval":false}' }],
+    pendingQuestion: { id: 8, text: "删掉草稿吗？", askedAt: 98 },
+    blockers: [{ key: "focus", resolved: true }],
+    evidenceWait: { frame: 9 },
+    taskContract: {
+      ...token,
+      version: 4,
+      progressVersion: 2,
+      outputVersion: 3,
+      outputs: [
+        { id: 1, state: "delivered", text: "第一段" },
+        { id: 2, state: "interrupted", text: "第二段" },
+      ],
+    },
+  };
+  return {
+    token,
+    goal,
+    shared: {
+      goal: structuredClone(goal),
+      runtime: { platform: "darwin" },
+      outputContract: { text: true, speech: true },
+      inputSource: "voice",
+      speechPhonetics: { compact: "xinwen" },
+      handbook: ["Safari"],
+      hotkeys: { tips: ["cmd+f"] },
+      observations: [
+        { source: "camera", summary: "not attached" },
+        {
+          source: "screen",
+          capturedAt: 80,
+          contextMatched: true,
+          facts: ["第二段可见"],
+          sceneFacts: ["新闻标题"],
+        },
+      ],
+      visualEvidence: [
+        { source: "screen", capturedAt: 90, imageMatched: true },
+        { source: "camera", attached: true },
+      ],
+      conversation: { workingContext: { topic: "这篇新闻" } },
+      observationPolicy: "reference only",
+      historyPolicy: "receipts are not permanent state",
+    },
+    description: { frame: 10, capturedAt: 90, app: "Safari" },
+    image: "current-screen",
+    stateAt: 110,
+    executionCycle: { steps: [{ id: 1, status: "verified" }] },
+    executionLoop: { mode: "working" },
+    memory: {
+      taskContract: { version: 1 },
+      earlierChoices: [{ userAnswer: "前者" }],
+      outputProgress: { outputs: [{ id: 2, state: "interrupted" }] },
+    },
+    effects: [{ id: 6, state: "unknown", action: "delete" }],
+    history: [{ frame: 9, state: "executed" }],
+    readingProgress: { outputs: [{ id: 1, state: "delivered" }] },
+    proceduralExperience: { methods: [{ keys: ["meta+f"] }] },
+  };
+}
+
+test("one immutable supervision projection preserves questions, effects, delivery and bound screen evidence", () => {
+  const value = input();
+  const snapshot = supervisionSnapshot(value);
+  assert.deepEqual(snapshot.goal.notes, value.goal.notes);
+  assert.deepEqual(snapshot.goal.pendingQuestion, value.goal.pendingQuestion);
+  assert.deepEqual(snapshot.goal.evidenceWait, value.goal.evidenceWait);
+  assert.deepEqual(snapshot.goal.blockers, value.goal.blockers);
+  assert.deepEqual(snapshot.taskContext.effects, value.effects);
+  assert.equal(snapshot.taskContext.taskMemory.taskContract, undefined);
+  assert.equal(snapshot.taskContract.outputs[1].state, "interrupted");
+  assert.equal(
+    snapshot.taskContext.taskMemory.outputProgress.outputs[0].state,
+    "interrupted",
+  );
+  assert.equal(snapshot.taskContext.observations.length, 1);
+  assert.equal(snapshot.taskContext.visualEvidence.length, 1);
+  assert.equal(snapshot.taskContext.snapshot.capturedAt, 90);
+  assert.equal(snapshot.taskContext.snapshot.stateAt, 110);
+  assert.equal(snapshot.taskContext.snapshot.outputVersion, 3);
+  assert.equal(snapshot.taskContext.workingContext.topic, "这篇新闻");
+  assert.equal(snapshot.taskContext.runtime.platform, "darwin");
+  value.goal.pendingQuestion.text = "new question";
+  value.goal.taskContract.outputs[1].state = "delivered";
+  value.executionCycle.steps[0].status = "pending";
+  value.shared.observations[1].facts[0] = "new observation";
+  assert.equal(snapshot.goal.pendingQuestion.text, "删掉草稿吗？");
+  assert.equal(snapshot.taskContract.outputs[1].state, "interrupted");
+  assert.equal(snapshot.taskContext.executionCycle.steps[0].status, "verified");
+  assert.equal(snapshot.taskContext.observations[0].facts[0], "第二段可见");
+});
+
+test("before decision and after verification preserve the same schema without recapturing eyes", () => {
+  const value = input();
+  value.executionCycle.steps[0].status = "pending";
+  const before = supervisionSnapshot(value);
+  value.executionCycle.steps[0].status = "verified";
+  value.goal.taskContract.progressVersion++;
+  value.effects[0].state = "verified";
+  value.goal.pendingQuestion = null;
+  value.stateAt = 200;
+  const after = supervisionSnapshot(value);
+  assert.deepEqual(
+    Object.keys(after.taskContext),
+    Object.keys(before.taskContext),
+  );
+  assert.deepEqual(
+    after.taskContext.observations,
+    before.taskContext.observations,
+  );
+  assert.equal(after.taskContext.snapshot.capturedAt, 90);
+  assert.equal(after.taskContext.snapshot.stateAt, 200);
+  assert.equal(after.taskContext.snapshot.progressVersion, 3);
+  assert.equal(before.taskContext.effects[0].state, "unknown");
+  assert.equal(after.taskContext.effects[0].state, "verified");
+  assert.equal(after.goal.pendingQuestion, null);
+});
+
+test("snapshot refuses another goal/scope/revision or ended task instead of mixing lifetimes", () => {
+  for (const edit of [
+    (v) => {
+      v.goal.revision++;
+    },
+    (v) => {
+      v.goal.id++;
+    },
+    (v) => {
+      v.goal.scope = "camera";
+    },
+    (v) => {
+      v.goal.status = "completed";
+    },
+    (v) => {
+      v.shared.goal.revision--;
+    },
+    (v) => {
+      v.goal.taskContract.revision++;
+    },
+    (v) => {
+      v.description.frame = 0;
+    },
+    (v) => {
+      v.image = null;
+    },
+  ]) {
+    const value = input();
+    edit(value);
+    assert.equal(supervisionSnapshot(value), null);
+  }
+});
+
+test("a new interpretation keeps old scene evidence but removes old query-specific facts", () => {
+  const value = input();
+  value.goal.taskContract.version++;
+  const snapshot = supervisionSnapshot(value);
+  assert.deepEqual(snapshot.taskContext.observations[0].facts, []);
+  assert.equal(snapshot.taskContext.observations[0].contextMatched, false);
+  assert.deepEqual(snapshot.taskContext.observations[0].sceneFacts, [
+    "新闻标题",
+  ]);
+  assert.equal(snapshot.taskContext.observations[0].capturedAt, 80);
+  assert.equal(value.shared.observations[1].contextMatched, true);
+});

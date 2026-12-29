@@ -315,7 +315,7 @@ const thinkingKey = () =>
   JSON.stringify([
     visionHost(),
     pilotID(),
-    ["compatible", "direct", "qwen"].includes(visionHost())
+    ["compatible", "direct", "qwen", "inkling"].includes(visionHost())
       ? $("visionBase").value.trim()
       : "",
   ]);
@@ -349,7 +349,7 @@ function renderThinking() {
   const saved =
     old.host === host &&
     old.model === id &&
-    (!["compatible", "direct", "qwen"].includes(host) ||
+    (!["compatible", "direct", "qwen", "inkling"].includes(host) ||
       $("visionBase").value.trim() ===
         (old.base || prefs.credentials.deepseek.baseUrl))
       ? old.effort
@@ -419,7 +419,9 @@ const visionSelection = () => ({
   base:
     visionHost() === "direct"
       ? normalizeBaseUrl($("visionBase").value)
-      : $("visionBase").value.trim(),
+      : visionHost() === "inkling"
+        ? normalizeInklingBase($("visionBase").value)
+        : $("visionBase").value.trim(),
   line: $("gatewayLine").value,
 });
 const customSpeechSelection = () => ({
@@ -477,7 +479,7 @@ function fillVision(preferred) {
   const selected =
     preferred ??
     (host === old.host &&
-    (!["compatible", "qwen"].includes(host) ||
+    (!["compatible", "qwen", "inkling"].includes(host) ||
       $("visionBase").value.trim() === old.base)
       ? old.model
       : "");
@@ -644,6 +646,9 @@ function initPilotModels() {
   $("visionHost").querySelector('[value="qwen"]').textContent = zh
     ? "Qwen 官方 · 百炼"
     : "Qwen official";
+  $("visionHost").querySelector('[value="inkling"]').textContent = zh
+    ? "Inkling Small · 京东云"
+    : "Inkling Small · JD Cloud";
   for (const id of ["visionHost", "voiceHost"])
     $(id).querySelector('[value="compatible"]').textContent = zh
       ? "自定义 URL"
@@ -692,7 +697,8 @@ function restoreVisionBase() {
             (r) => r.role === "vision" && r.host === host,
           )?.base ||
           prefs.pilotPresets.qwen.base
-        : host === "compatible" && prefs.pilotVision.host === host
+        : ["compatible", "inkling"].includes(host) &&
+            prefs.pilotVision.host === host
           ? prefs.pilotVision.base || ""
           : "";
 }
@@ -813,7 +819,12 @@ function renderPilotModels() {
     preset = prefs.pilotPresets[host];
   $("api").hidden = host !== "direct";
   $("pilotKeyRow").hidden = !isOtherVision();
-  $("visionBaseRow").hidden = !["compatible", "direct", "qwen"].includes(host);
+  $("visionBaseRow").hidden = ![
+    "compatible",
+    "direct",
+    "qwen",
+    "inkling",
+  ].includes(host);
   $("visionBaseLabel").textContent =
     host === "direct"
       ? zh
@@ -830,6 +841,10 @@ function renderPilotModels() {
   $("qwenRouteHint").textContent = zh
     ? "默认北京。地址须与 Key 的地域/工作空间一致；不自动换区。Qwen3.8-Flash-Next 的官方托管模型 ID 为 qwen3.8-flash，不是开源仓库名。"
     : "Beijing by default. Match the URL to your key's region/workspace; regions never switch automatically. The hosted API model ID is qwen3.8-flash, not the Qwen3.8-Flash-Next repository name.";
+  $("inklingRouteHint").hidden = host !== "inkling";
+  $("inklingRouteHint").textContent = zh
+    ? "粘贴京东云部署地址，自动补 /v1。内网 HTTP 不加密传输，仅用于可信公司网络；公网请用 HTTPS。地址分别保存密钥，不自动切换。默认不思考；文字、看屏与工具调用复用现有多流管线。"
+    : "Paste the JD Cloud deployment URL; /v1 is added automatically. Internal HTTP is unencrypted: use it only on a trusted company network. Public access requires HTTPS. Keys are scoped to each URL; no automatic switching. Non-think is the default; text, vision and tools reuse the shared pipelines.";
   $("visionManualRow").hidden = $("visionChoice").value !== "*";
   $("customVoiceFields").hidden = !customSpeech();
   $("voiceCheckRow").hidden = !realtimeSpeech();
@@ -860,7 +875,7 @@ function renderPilotModels() {
       : host === "direct" || host === "qwen"
         ? $("visionBase").value.trim() ||
           (host === "direct" ? prefs.credentials.deepseek.baseUrl : preset.base)
-        : host === "compatible"
+        : ["compatible", "inkling"].includes(host)
           ? "Chat Completions"
           : preset.base;
   $("visionURL").title = $("visionURL").textContent;
@@ -900,7 +915,7 @@ function renderPilotModels() {
     optionalText = zh ? "可选，仅本次有效" : "Optional for this session";
   const same =
     prefs.pilotVision.host === host &&
-    (!["compatible", "direct", "qwen"].includes(host) ||
+    (!["compatible", "direct", "qwen", "inkling"].includes(host) ||
       $("visionBase").value.trim() ===
         (prefs.pilotVision.base || prefs.credentials.deepseek.baseUrl));
   const deepseekCredential = prefs.credentials.deepseek;

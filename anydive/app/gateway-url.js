@@ -50,6 +50,37 @@ function normalizeQwenBase(value) {
   return root;
 }
 
+// An explicit JD Cloud provider may use the user's trusted internal HTTP
+// gateway. This is NOT an exception for arbitrary Custom URL endpoints.
+// Public/internal roots remain different credential scopes; no auto-fallback.
+function normalizeInklingBase(value) {
+  const input = typeof value === "string" ? value.trim() : "";
+  const url = URL.parse(input);
+  const internal = "inference-jdaip-inner-cn-north-1.jdcloud.com";
+  const external = "inference-jdaip-cn-north-1.jdcloud.com";
+  if (
+    !url ||
+    /[\s\\?#%]/.test(input) ||
+    url.username ||
+    url.password ||
+    url.port ||
+    ![internal, external].includes(url.hostname) ||
+    !["http:", "https:"].includes(url.protocol) ||
+    (url.protocol === "http:" && url.hostname !== internal) ||
+    !/^\/queue-[0-9a-f]{32}\/api\/predict\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}(?:\/v1)?(?:\/chat\/completions)?\/?$/.test(
+      url.pathname,
+    )
+  )
+    throw Error(
+      "Enter the JD Cloud Inkling deployment URL. HTTP is allowed only for its trusted internal gateway; public URLs require HTTPS.",
+    );
+  const path = url.pathname
+    .replace(/\/$/, "")
+    .replace(/\/chat\/completions$/, "")
+    .replace(/\/v1$/, "");
+  return url.origin + path + "/v1";
+}
+
 const openAIBase = "https://api.openai.com/v1";
 // The main process and Settings must agree on which connection owns speech.
 // Only the official Responses connection may reuse its vision key for voice.
@@ -62,6 +93,7 @@ if (typeof module !== "undefined")
   module.exports = {
     normalizeBaseUrl,
     normalizeQwenBase,
+    normalizeInklingBase,
     openAIBase,
     realtimeCredential,
   };

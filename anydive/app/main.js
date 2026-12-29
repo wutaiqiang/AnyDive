@@ -9374,7 +9374,9 @@ ipcMain.handle("save", (event, prefs) => {
       host: newRoute.host,
       model: newRoute.model,
       effort: newRoute.effort,
-      ...(["compatible", "direct", "qwen"].includes(newRoute.host) && {
+      ...(["compatible", "direct", "qwen", "inkling"].includes(
+        newRoute.host,
+      ) && {
         base: newRoute.base,
       }),
     };

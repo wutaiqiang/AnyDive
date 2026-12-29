@@ -2,7 +2,8 @@
 // choice so an old level cannot override a later Non-think selection.
 const pilotReasoning = (() => {
   const isInkling = (host, model) =>
-    host === "compatible" && model === "thinkingmachines/Inkling-2-Small";
+    ["compatible", "inkling"].includes(host) &&
+    ["thinkingmachines/Inkling-2-Small", "Inkling-2-Small"].includes(model);
   const standard = ["low", "medium", "high"];
   const extended = [...standard, "xhigh"];
   const budgets = { low: 1024, medium: 4096, high: 8192 };
@@ -19,7 +20,12 @@ const pilotReasoning = (() => {
     const unsupported = rule([], false);
     if (!id) return unsupported;
     if (isInkling(host, model))
-      return rule(["minimal", ...standard], true, "minimal", "inkling");
+      return rule(
+        ["minimal", ...standard],
+        true,
+        host === "inkling" ? "none" : "minimal",
+        "inkling",
+      );
     if (host === "ollama") {
       if (local === false) return unsupported;
       if (/^gpt-oss/.test(id)) return rule(standard, false);
