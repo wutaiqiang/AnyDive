@@ -1289,3 +1289,24 @@ test("failed recognizers are retired rather than returned to the warm cache", ()
   d.close();
   assert.equal(released.length, 1);
 });
+
+test("recognition timestamps distinguish actual events from partial reporting fallback", (t) => {
+  const { adapter } = fixture(t);
+  const partial = adapter.metricsFor({ start: 1 }, { partial: true });
+  assert.equal(partial.speechEndAt, undefined);
+  assert.equal(partial.finalAt, undefined);
+  assert.equal(partial.firstCaptionAt, undefined);
+  assert.equal(partial.partial, true);
+  const final = adapter.metricsFor({
+    start: 1,
+    end: 20,
+    firstCaption: 10,
+    final: 30,
+  });
+  assert.equal(final.speechEndAt, 20);
+  assert.equal(final.firstCaptionAt, 10);
+  assert.equal(final.finalAt, 30);
+  assert.equal(final.finalMs, 10);
+  assert(final.reportedAt >= 30);
+  assert.equal(final.clockSession, require("../app/system-clock").clockSession);
+});

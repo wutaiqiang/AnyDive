@@ -175,3 +175,34 @@ test("a new interpretation keeps old scene evidence but removes old query-specif
   assert.equal(snapshot.taskContext.observations[0].capturedAt, 80);
   assert.equal(value.shared.observations[1].contextMatched, true);
 });
+
+test("supervision keeps request/ASR timestamps and original capture separate from later state projection", () => {
+  const value = input();
+  value.shared.timeContext = require("../app/system-clock").decisionTime();
+  value.shared.inputTiming = {
+    clock: "process-monotonic-ms",
+    speechStartAt: 1,
+    recognitionFinalAt: 60,
+  };
+  value.goal.createdAt = 20;
+  value.goal.updatedAt = 70;
+  const out = supervisionSnapshot(value);
+  assert.equal(out.goal.createdAt, 20);
+  assert.equal(out.goal.updatedAt, 70);
+  assert.deepEqual(out.taskContext.inputTiming, value.shared.inputTiming);
+  assert.deepEqual(out.taskContext.timeContext, value.shared.timeContext);
+  assert.equal(out.taskContext.snapshot.capturedAt, 90);
+  assert.equal(out.taskContext.snapshot.stateAt, 110);
+  assert.equal(
+    out.taskContext.snapshot.clockSession,
+    value.shared.timeContext.clockSession,
+  );
+  assert(Number.isFinite(out.taskContext.snapshot.stateWallTimeMs));
+  value.shared.inputTiming.recognitionFinalAt = 900;
+  assert.equal(out.taskContext.inputTiming.recognitionFinalAt, 60);
+  delete value.description.capturedAt;
+  assert.equal(
+    supervisionSnapshot(value).taskContext.snapshot.capturedAt,
+    undefined,
+  );
+});

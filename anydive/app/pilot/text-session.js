@@ -17,6 +17,7 @@ async function askText(pilot, text, decision) {
   pilot.cancelPrefill();
   pilot.abortPreview();
   const source = env.voiceMetrics ? "voice" : "text";
+  const inputTiming = require("../system-clock").inputTiming(env.voiceMetrics);
   env.voiceMetrics = env.submitted = env.clientWait = undefined;
   const run = (pilot.run = new AbortController());
   run.speaker = Object.freeze(speaker);
@@ -117,6 +118,9 @@ async function askText(pilot, text, decision) {
       audioRuntime: env.audioRuntime?.(speaker),
       startupSystemTime: require("../system-clock").startupSystemTime(),
       ...(base.allowInk && { screenDrawingState: env.screenInkState?.() }),
+      inputSource: require("../asr-phonetics").inputSource(source),
+      ...(inputTiming && { inputTiming }),
+      timeContext: require("../system-clock").decisionTime(),
     };
     pilot.wire.previous = null;
     pilot.wire.warm?.();

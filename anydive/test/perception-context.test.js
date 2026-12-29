@@ -234,3 +234,94 @@ test("automatic handoff yields only to a fresh admitted same-owner partial", () 
   context.record({ ...input, value: "等等", phase: "final" });
   assert.equal(context.hasOwnerPartial("desktop", "owner"), false);
 });
+
+test("observer history preserves original event time; context clock does not invent acoustic timing or new cache keys", () => {
+  const { observationHistory } = require("../app/harness/perception-context");
+  const context = new PerceptionContext({
+    clock: () => 100,
+    wall: () => 1700000000000,
+  });
+  context.record({
+    admitted: true,
+    channel: "microphone",
+    phase: "final",
+    value: "往右边写",
+    sources: ["camera"],
+  });
+  const history = observationHistory(
+    [
+      {
+        id: 1,
+        status: "answered",
+        goal: { scope: "call:owner" },
+        speakerIdentity: { id: "owner", role: "owner" },
+        time: 1699999999000,
+        request: "画鸟",
+        answer: "renderer confirmed",
+      },
+    ],
+    { source: "camera", scopes: ["call:owner"] },
+  );
+  const a = context.snapshot("camera", { history });
+  const b = context.snapshot("camera", { history });
+  assert.equal(a.key, b.key);
+  assert.equal(a.clockSession, b.clockSession);
+  assert.equal(a.inputs[0].at, 100);
+  assert.equal(a.inputs[0].wallTime, 1700000000000);
+  assert.equal(a.inputs[0].speechEndAt, undefined);
+  assert.equal(JSON.parse(a.history).previousTurns[0].time, 1699999999000);
+  assert.match(a.policy, /not speech onset/);
+});
+
+test("admitted voice timing reaches the eyes separately from arrival and stays bounded", () => {
+  const context = new PerceptionContext({
+    clock: () => 100,
+    wall: () => 1700000000000,
+  });
+  const source = {
+    start: 1,
+    speechEndAt: 20,
+    finalAt: 60,
+    reportedAt: 80,
+    rawAudio: "private",
+  };
+  context.record({
+    admitted: true,
+    channel: "microphone",
+    phase: "final",
+    value: "现在框出它",
+    sources: ["screen", "camera"],
+    voiceMetrics: source,
+  });
+  source.finalAt = 900;
+  const input = context.snapshot("screen").inputs[0];
+  assert.equal(input.at, 100);
+  assert.equal(input.inputTiming.recognitionFinalAt, 60);
+  assert.equal(input.inputTiming.reportedAt, 80);
+  assert.equal(input.inputTiming.rawAudio, undefined);
+  assert.deepEqual(
+    context.snapshot("camera").inputs[0].inputTiming,
+    input.inputTiming,
+  );
+});
+
+test("bounded observer history never truncates a serialized timestamp mid-record", () => {
+  const { observationHistory } = require("../app/harness/perception-context");
+  const history = observationHistory(
+    Array.from({ length: 6 }, (_, i) => ({
+      id: i + 1,
+      time: 1700000000000 + i,
+      status: "answered",
+      goal: { scope: "desktop" },
+      speakerIdentity: { id: "owner", role: "owner" },
+      request: "用户纠正".repeat(100),
+      answer: "之前回答".repeat(100),
+    })),
+    { source: "screen", scopes: ["desktop"], limit: 6 },
+  );
+  assert(history.length <= 600);
+  const context = new PerceptionContext().snapshot("screen", { history });
+  const last = JSON.parse(context.history).previousTurns.at(-1);
+  assert.equal(last.time, 1700000000005);
+  assert.equal(last.id, 6);
+});

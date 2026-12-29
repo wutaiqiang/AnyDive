@@ -397,3 +397,40 @@ test("step reviewer uses the actual model adapter, bounded output, correlation a
     { name: "AbortError" },
   );
 });
+
+test("microcycle preserves preparation, real dispatch, capture and review times without fabricating success", () => {
+  const { cycle } = setup();
+  const before = cycle.context().steps[0];
+  const preparedAt = before.timing.preparedAt;
+  assert.equal(before.timing.dispatchedAt, 100);
+  assert.equal(
+    before.timing.clockSession,
+    require("../app/system-clock").clockSession,
+  );
+  assert.equal(before.reviewTiming, undefined);
+  const ticket = cycle.ticket({ frame: 2, captureFence: 3, frameTime: 101 }, 0);
+  const row = cycle.settle(ticket, {
+    outcome: "verified",
+    evidence: "Target header visible",
+  });
+  assert.equal(row.timing.preparedAt, preparedAt);
+  assert.equal(row.timing.dispatchedAt, 100);
+  assert.equal(row.reviewTiming.capturedAt, 101);
+  assert(row.reviewTiming.reviewedAt >= preparedAt);
+  assert.equal(row.reviewTiming.clockSession, row.timing.clockSession);
+  assert.equal(row.status, "verified");
+  const missing = new StepCycle(
+    {},
+    { goalId: 2, revision: 1, scope: "desktop" },
+  );
+  const id = missing.begin({ steps: parse("click 1,2"), frame: { frame: 1 } });
+  missing.dispatched(id, { requested: 1, completed: 1 });
+  const result = missing.settle(missing.ticket({ frame: 2 }, undefined), {
+    outcome: "verified",
+    evidence: "cannot prove a fresh sample",
+  });
+  assert.equal(result.timing.dispatchedAt, undefined);
+  assert.equal(result.reviewTiming.capturedAt, undefined);
+  assert.equal(result.status, "pending");
+  assert.equal(result.evidence, "");
+});

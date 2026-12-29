@@ -1,4 +1,5 @@
 const { contractContext } = require("./response-loops");
+const { decisionTime } = require("../system-clock");
 
 // Both decision and post-action supervision read the SAME bounded stores.
 // This is a projection, not a second memory/goal ledger or a new observer.
@@ -9,6 +10,8 @@ function goalContext(goal) {
       "id",
       "scope",
       "revision",
+      "createdAt",
+      "updatedAt",
       "status",
       "original",
       "objective",
@@ -39,7 +42,7 @@ function supervisionSnapshot({
   history,
   readingProgress,
   proceduralExperience,
-  stateAt = performance.now(),
+  stateAt,
 }) {
   const contract = goal?.taskContract;
   if (
@@ -64,6 +67,7 @@ function supervisionSnapshot({
 
   // Keep the image's capture clock distinct from the later state projection.
   // Never query resident eyes again here: their result may be for another frame.
+  const stateTime = decisionTime();
   const snapshot = {
     scope: goal.scope,
     goalId: goal.id,
@@ -73,7 +77,10 @@ function supervisionSnapshot({
     outputVersion: contract.outputVersion,
     frame: description.frame,
     source: "screen",
-    stateAt,
+    stateAt: stateAt ?? stateTime.monotonicMs,
+    stateWallTimeMs: stateTime.wallTimeMs,
+    clockSession: stateTime.clockSession,
+    clock: "process-monotonic-ms",
     ...Object.fromEntries(
       ["app", "capturedAt", "frameTime", "captureSequence", "displayRevision"]
         .filter((key) => description[key] !== undefined)
@@ -89,6 +96,8 @@ function supervisionSnapshot({
     "historyPolicy",
     "handbook",
     "hotkeys",
+    "timeContext",
+    "inputTiming",
   ];
   // The task contract has one authority. Do not carry a stale compatibility
   // copy from taskMemory beside the current goal's contract.

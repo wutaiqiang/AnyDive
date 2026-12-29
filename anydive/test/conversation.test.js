@@ -473,13 +473,19 @@ test("working references are selected from redacted source spans only; transient
   );
   assert.equal(passed.turns.length, 1);
   const ctx = c.context("把它整理一下", "A").workingContext;
-  assert.deepEqual(ctx.references, [app, fact, rule]);
+  assert.deepEqual(
+    ctx.references,
+    [app, fact, rule].map((row) => ({ ...row, time: now })),
+  );
   assert.deepEqual(ctx.lastSeen, { app: "笔记", secondsAgo: 0 });
   assert.match(ctx.receipt, /unverified/);
   assert(!c.context("把它整理一下", "B").workingContext.lastSeen);
   time += 46000;
   assert(!c.context("把它整理一下", "A").workingContext.lastSeen);
-  assert.deepEqual(c.context().workingContext.references, [app, fact, rule]);
+  assert.deepEqual(
+    c.context().workingContext.references,
+    [app, fact, rule].map((row) => ({ ...row, time: now })),
+  );
   assert.equal(c.info().tokens, 18);
   c.clear();
 });
@@ -538,7 +544,7 @@ test("working references persist only with opted-in encrypted restore, last seen
   const restarted = new Conversation(args);
   await restarted.ready;
   assert.deepEqual(restarted.context("继续", "A").workingContext.references, [
-    ref,
+    { ...ref, time: c.turns[0].time },
   ]);
   assert(!restarted.context("继续", "A").workingContext.lastSeen);
   restarted.configure({ summarize: false, restore: true });
@@ -1123,10 +1129,16 @@ test("background references retain the dialogue anchor across effect traffic and
   assert(packet.turns.some((row) => row.id === anchor));
   assert.equal(packet.turns.filter((row) => row.effectReceipt).length, 2);
   assert.equal(c.context().workingContext.priorTurn, anchor);
-  assert.deepEqual(c.context().workingContext.references, refs);
+  assert.deepEqual(
+    c.context().workingContext.references,
+    refs.map((row) => ({ ...row, time: c.turns[0].time })),
+  );
   await c.writing;
   const restored = new Conversation(args);
   t.after(() => restored.clear());
   await restored.ready;
-  assert.deepEqual(restored.context().workingContext.references, refs);
+  assert.deepEqual(
+    restored.context().workingContext.references,
+    refs.map((row) => ({ ...row, time: c.turns[0].time })),
+  );
 });

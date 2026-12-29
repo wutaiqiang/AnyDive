@@ -25,6 +25,7 @@ function sources(turns, previous) {
     )
     .map((t) => ({
       id: t.id,
+      ...(Number.isFinite(t.time) && { time: t.time }),
       status: t.status,
       ...(t.effectReceipt && { effectReceipt: true }),
       ...(t.speaker && { speaker: t.speaker }),
@@ -80,6 +81,7 @@ function validate(items, rows) {
       continue;
     const entry = {
       id,
+      ...(Number.isFinite(row.time) && { time: row.time }),
       field,
       kind,
       quote,

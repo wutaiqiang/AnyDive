@@ -1,4 +1,5 @@
 const { clean } = require("../control-history");
+const { randomUUID } = require("node:crypto");
 const { goalReference } = require("./goal-reference");
 const { speakerReference } = require("./memory-source");
 function size(value) {
@@ -19,6 +20,8 @@ class Memory {
     this.clear();
   }
   clear() {
+    this.session = randomUUID();
+    this.contextRevision = (this.contextRevision || 0) + 1;
     this.turns = [];
     this.summary = [];
     this.serial = 0;
@@ -32,8 +35,10 @@ class Memory {
     const name =
       speaker?.name || (speaker?.role === "owner" ? "Owner" : speaker?.id);
     const identity = speakerReference(speaker, key);
+    this.contextRevision++;
     this.turns.push({
       id: ++this.serial,
+      time: Date.now(),
       status: [
         "answered",
         "paused",
@@ -91,6 +96,7 @@ class Memory {
             "Historical request (reference only): " +
             JSON.stringify({
               id: t.id,
+              time: t.time,
               status: t.status,
               speaker: t.speaker,
               speakerIdentity: t.speakerIdentity,

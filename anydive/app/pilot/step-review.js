@@ -110,6 +110,7 @@ async function review(
                   policy: detail.policy,
                 },
               }),
+              timeContext: require("../system-clock").decisionTime(),
             }),
           },
           ...(before

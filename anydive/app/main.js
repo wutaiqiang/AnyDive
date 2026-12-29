@@ -3202,6 +3202,7 @@ function recordPerceptionInput(
     phase = "final",
     speaker = speakerDirectory.owner(),
     utterance,
+    voiceMetrics,
   } = {},
 ) {
   const owner = speaker.role === "owner";
@@ -3217,6 +3218,7 @@ function recordPerceptionInput(
     speaker,
     scope,
     utterance,
+    voiceMetrics,
     sources: [
       ...(owner && (callMode ? callAssist : visionEnabled()) ? ["screen"] : []),
       ...(callMode && cameraOn ? ["camera"] : []),
@@ -5010,6 +5012,7 @@ async function answerQuestion(
       beforeAnswer: async () => {
         recordPerceptionInput(input, {
           channel: voiceMetrics ? "microphone" : "text",
+          voiceMetrics,
           speaker: speaker || speakerDirectory.owner(),
         });
         // A bound deletion owns focus restoration; normal model questions do
@@ -10882,6 +10885,7 @@ async function submitTurn(input, voiceMetrics, speaker) {
     return;
   recordPerceptionInput(input, {
     channel: voiceMetrics ? "microphone" : "text",
+    voiceMetrics,
     speaker: who,
   });
   if (!guest) {

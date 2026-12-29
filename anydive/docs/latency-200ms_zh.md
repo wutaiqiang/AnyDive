@@ -12,9 +12,9 @@
 
 ## 2. FlashCUA 的 Ahead of Time Compaction
 
-来源：用户提供的 CMU-L3 FlashCUA 工程文章 **Ahead of Time Compaction**，及官方仓库 `live/session.py` / `tests/test_live_compact.py`。原方案在 GPU 空闲间隙降低旧截图分辨率、执行 ViT 和压缩前缀的 prefill，准备好新的 KV 后在下一轮切换；不是等上下文满了才同步重建，也不只是文本摘要。
+来源：用户提供的 CMU-L3 FlashCUA 工程文章 **Ahead of Time Compaction**，；本轮依据该工程文章，不宣称已逐行审查其服务端实现。原方案在 GPU 空闲间隙降低旧截图分辨率、执行 ViT 和压缩前缀的 prefill，准备好新的 KV 后在下一轮切换；不是等上下文满了才同步重建，也不只是文本摘要。
 
-普通 Chat API 未给我们显式 KV 导入/切换能力，不能声称完整复刻。应用侧可借鉴设计如下（**下述完整双缓冲压实尚未实现**）：
+普通 Chat API 未给我们显式 KV 导入/切换能力，不能声称完整复刻。应用侧已实现有界的历史候选双缓冲，见 [提前压缩历史与决策时间](ahead-compaction-time_zh.md)。不是完整的服务端图像/KV 压实：
 
 ```
 当前循环：稳定指令/手册 + 历史快照 A + 最近增量 + 当前证据 → 一小步
@@ -27,7 +27,7 @@
 3. 当前/动作 AFTER 帧保持清晰，旧图才降清或转文字。旧观测不能用于当前定位或假装动作成功；网页导航的关键状态不能被当冗余全部扔掉。
 4. 不 await 后台压实；失败继续现有上下文，不另发一次“重建”卡住用户。后台请求服从现有 P3 调度和抢占，不与耳/嘴争前台资源。
 5. 稳定前缀放指令/工具/相关手册/已冻结历史；动态目标、指令、增量、当前帧靠后。不能冻结实时字段伪造 KV 命中。命中只认 provider usage。
-6. 已有基础：`Conversation.schedule/updateMemory` 是可取消的后台文本记忆；`WorkingMemory` 有本地确定性压缩；`checkpoint` 有稳定到动态排序；`idlePrefill` 用于缓存预热。这些并不等于 FlashCUA 的服务端图像 KV 重建。
+6. 本轮实现：`ahead-compaction` 在溢出前选取受限的旧 answered 对话；`Conversation` 后台准备、下一次消费原子采用。prefill/投机按 session + contextRevision 区分历史版本，时间戳只放动态尾部。现有 `WorkingMemory` 本地压缩、`checkpoint` 排序和 `idlePrefill` 继续复用。这些不等于 FlashCUA 的服务端图像 KV 重建，也不代表真实 cache 命中。
 
 收益优先看压缩带来的尖峰是否消失、前缀 cache 命中和总任务轮数是否改善。pipeline overlap 缩短动作间隔，不等于降低单帧的完整路径耗时。
 
@@ -50,4 +50,4 @@
 - 新输入、有效内容、开始派发、等待用户确认、取消或出错立即撤掉；旧提示不得盖住新输出。
 - 视觉轻动画应绑定等待状态，不改变面板大小或抢焦点；成功状态只绑定核验回执。
 
-以上完整提前压实/自动等待提示不能被报告成已实现或已加速。
+客户端历史提前压缩已落地；服务端图像 KV 压实与自动等待提示未实现。尚不能报告真机加速或 200 ms 达标。

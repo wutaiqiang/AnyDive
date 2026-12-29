@@ -354,6 +354,7 @@ class VisualPerception {
       contextKey: context.key,
       contextMatched,
       capturedAt: frame.at,
+      clockSession: require("../system-clock").clockSession,
       wallTime: frame.wallTime,
       analyzedAt: this.clock(),
       inputIds: context.inputs.map((row) => row.id),

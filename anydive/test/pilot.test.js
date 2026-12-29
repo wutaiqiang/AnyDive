@@ -10468,6 +10468,11 @@ test("a grounded action gives the independent eye same-frame detail while keepin
     };
     f.pilot.env.verifyStep = async ({ attention, before, after, step }) => {
       reviewed++;
+      assert(Number.isFinite(step.timing.preparedAt));
+      assert(Number.isFinite(step.timing.dispatchedAt));
+      assert(Number.isFinite(step.afterTiming.capturedAt));
+      assert(step.afterTiming.capturedAt >= step.timing.dispatchedAt);
+      assert.equal(step.afterTiming.clockSession, step.timing.clockSession);
       assert.equal(before, "data:image/jpeg;base64,unchanged");
       assert.equal(after, before);
       if (brokenCrop) assert.equal(attention, undefined);
@@ -13188,3 +13193,164 @@ for (const operation of ["modify", "new"])
     assert(!current.updates.some((row) => row.kind === "answer"));
     assert.deepEqual(f.ctx.events, [["key", "tab"]]);
   });
+
+test("decision timestamps are a dynamic tail, not changing prefill identity; voice boundaries survive visual/text modes", async (t) => {
+  const { clockSession } = require("../app/system-clock");
+  for (const visual of [true, false]) {
+    const f = setup([
+      {
+        status: "completed",
+        output: [{ type: "message", content: [{ text: "看到标题了。" }] }],
+      },
+    ]);
+    t.after(() => f.pilot.close());
+    f.pilot.env.visualEnabled = () => visual;
+    f.pilot.env.voiceMetrics = {
+      start: 10,
+      speechEndAt: 20,
+      finalAt: 40,
+      reportedAt: 55,
+      clockSession,
+    };
+    const key = f.pilot.prefillContext();
+    const a = checkpointContext(
+      f.pilot.checkpointFor("read", true, { role: "user", content: [] })(),
+    );
+    const b = checkpointContext(
+      f.pilot.checkpointFor("read", true, { role: "user", content: [] })(),
+    );
+    assert(b.timeContext.monotonicMs >= a.timeContext.monotonicMs);
+    assert.equal(f.pilot.prefillContext(), key);
+    assert.equal(Object.keys(a).at(-1), "timeContext");
+    await f.pilot.ask("标题是什么");
+    assert.deepEqual(f.errors, []);
+    const sent = checkpointContext(f.requests[0][1]);
+    assert.equal(sent.inputSource, "voice");
+    assert.equal(sent.inputTiming.speechStartAt, 10);
+    assert.equal(sent.inputTiming.speechEndAt, 20);
+    assert.equal(sent.inputTiming.recognitionFinalAt, 40);
+    assert.equal(sent.inputTiming.clockSession, sent.timeContext.clockSession);
+  }
+});
+
+test("an in-flight prefill cannot publish across memory revision even when raw turn count stays unchanged", async (t) => {
+  const { Conversation } = require("../app/pilot/conversation");
+  const f = setup([]),
+    late = Promise.withResolvers(),
+    started = Promise.withResolvers();
+  const dialogue = (f.pilot.dialogue = f.pilot.memory = new Conversation());
+  t.after(() => {
+    f.pilot.close();
+    dialogue.clear();
+  });
+  dialogue.finish(dialogue.start(), "打开新闻", "首页", "answered");
+  f.pilot.env.prefill = () => true;
+  f.pilot.wire.prefill = (_base, checkpoint) => {
+    started.resolve(checkpoint());
+    return late.promise;
+  };
+  f.pilot.listen();
+  const warm = f.pilot.prefillNow();
+  await started.promise;
+  const count = dialogue.turns.length;
+  await dialogue.maintain(
+    {
+      summarize: async () => ({
+        text: '[{"id":1,"field":"request","kind":"topic","quote":"新闻"}]',
+      }),
+    },
+    "fixture",
+  );
+  assert.equal(dialogue.turns.length, count);
+  late.resolve({});
+  assert.equal(await warm, null);
+  assert.equal(f.pilot.lastPrefill, null);
+});
+
+test("prefill adopts ready history before building its version key and warming the candidate prefix", async (t) => {
+  const { Conversation } = require("../app/pilot/conversation");
+  const f = setup([]),
+    dialogue = (f.pilot.dialogue = f.pilot.memory = new Conversation());
+  t.after(() => {
+    f.pilot.close();
+    dialogue.clear();
+  });
+  for (let i = 0; i < 18; i++)
+    dialogue.finish(dialogue.start(), `context ${i}`, "ok", "answered");
+  await dialogue.prepareCompaction(
+    {
+      summarize: async (_m, _p, data) => ({
+        text: JSON.stringify(
+          JSON.parse(data).turns.map((row) => ({
+            id: row.id,
+            text: row.request,
+          })),
+        ),
+      }),
+    },
+    "fixture",
+  );
+  assert(dialogue.preparedCompaction);
+  let snapshot;
+  f.pilot.env.prefill = () => true;
+  f.pilot.wire.prefill = async (_base, checkpoint) => {
+    snapshot = checkpointContext(checkpoint());
+    return {};
+  };
+  f.pilot.listen();
+  const warm = await f.pilot.prefillNow();
+  assert(warm?.ok);
+  assert.equal(dialogue.preparedCompaction, null);
+  assert.equal(snapshot.conversation.earlierNotes.length, 6);
+  assert.equal(f.pilot.prefillMatches(warm.digest), true);
+  dialogue.clear();
+  assert.equal(f.pilot.prefillMatches(warm.digest), false);
+});
+
+test("a speculative decision cannot execute after same-length reference publication changes its memory snapshot", async (t) => {
+  const { Conversation } = require("../app/pilot/conversation");
+  const f = setup([batch(1, "click 1,2"), batch(2, 'done "current"')]);
+  const dialogue = (f.pilot.dialogue = f.pilot.memory = new Conversation());
+  f.pilot.memorySession = dialogue.session;
+  t.after(() => {
+    f.pilot.close();
+    dialogue.clear();
+  });
+  dialogue.finish(dialogue.start(), "打开新闻", "首页", "answered");
+  const record = f.pilot.speculate("打开设置", { partial: true });
+  await record.response;
+  const count = dialogue.turns.length;
+  await dialogue.maintain(
+    {
+      summarize: async () => ({
+        text: '[{"id":1,"field":"request","kind":"topic","quote":"新闻"}]',
+      }),
+    },
+    "fixture",
+  );
+  assert.equal(dialogue.turns.length, count);
+  await f.pilot.ask("打开设置");
+  assert.deepEqual(f.ctx.events, []);
+  assert(record.controller.signal.aborted);
+  assert.deepEqual(f.messages, ["current"]);
+  assert.equal(f.requests.length, 2);
+});
+
+test("settings/task restore changes the memory version even with the same history length", async (t) => {
+  const f = setup([]);
+  t.after(() => f.pilot.close());
+  f.pilot.memory.add("old request", "old answer");
+  const saved = f.pilot.suspendedTask(true);
+  f.pilot.env.prefill = () => true;
+  f.pilot.wire.prefill = async () => ({});
+  f.pilot.listen();
+  const warm = await f.pilot.prefillNow();
+  assert(warm?.ok);
+  const version = f.pilot.memoryVersion(),
+    count = f.pilot.memory.turns.length;
+  saved.conversation.previousTurns[0].answer = "restored answer";
+  f.pilot.restoreTask(saved);
+  assert.equal(f.pilot.memory.turns.length, count);
+  assert.notEqual(f.pilot.memoryVersion(), version);
+  assert.equal(f.pilot.prefillMatches(warm.digest), false);
+});

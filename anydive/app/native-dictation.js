@@ -513,6 +513,13 @@ class NativeDictation {
       }),
       start: group.start,
       end,
+      clockSession: require("./system-clock").clockSession,
+      reportedAt: now,
+      ...(Number.isFinite(group.end) && { speechEndAt: group.end }),
+      ...(Number.isFinite(group.firstCaption) && {
+        firstCaptionAt: group.firstCaption,
+      }),
+      ...(Number.isFinite(group.final) && { finalAt: group.final }),
       segments: this.parts.length,
       speechMs: end - group.start,
       endpointMs: group.endpointMs ?? 0,

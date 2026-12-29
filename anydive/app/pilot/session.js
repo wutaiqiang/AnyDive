@@ -1,4 +1,5 @@
 const { createHash } = require("node:crypto");
+const { decisionTime, inputTiming } = require("../system-clock");
 const { VisualSession, policy, settle } = require("./visual-session");
 const { watch, recovery, counts } = require("./recovery");
 const { setTimeout: delay } = require("node:timers/promises");
@@ -1114,6 +1115,7 @@ class Pilot {
       task;
     this.memory.turns = conversation?.previousTurns ?? [];
     this.memory.summary = conversation?.olderExcerpts ?? [];
+    this.memory.contextRevision++;
     let current = this.harness.goalCurrent("desktop");
     if (!current && task.goal)
       current = this.seedGoal("desktop", task.goal, {
@@ -1483,7 +1485,8 @@ class Pilot {
                   referenceOnly:
                     "Past screen near speech onset. Resolve references here, act only on the latest screen.",
                   speechStart: voice?.start,
-                  speechEnd: voice?.end,
+                  speechEnd: voice?.speechEndAt,
+                  inputTiming: inputTiming(voice),
                   ...onset.meta,
                 }),
               },
@@ -1582,6 +1585,8 @@ class Pilot {
                   scope: harnessGoal.scope,
                   status: harnessGoal.status,
                   revision: harnessGoal.revision,
+                  createdAt: harnessGoal.createdAt,
+                  updatedAt: harnessGoal.updatedAt,
                   objective: excerpt(harnessGoal.objective, 800),
                   latestInstruction: excerpt(
                     harnessGoal.latestInstruction || harnessGoal.objective,
@@ -1803,6 +1808,10 @@ class Pilot {
         ...(this.run?.work?.context() && {
           taskContext: this.run.work.context(),
         }),
+        // Volatile time belongs at the dynamic tail, not in the stable prefix
+        // or prefill identity. It records projection time, not capture time.
+        ...(extra.inputTiming && { inputTiming: extra.inputTiming }),
+        timeContext: decisionTime(),
       });
       return [{ role: "user", content: context }, image];
     };
@@ -1921,6 +1930,7 @@ class Pilot {
     if (!this.run) this.env.restoreVisibility?.();
   }
   takePreview(text, question, wasPending, speakerId = "owner") {
+    this.dialogue?.commitCompaction();
     const current = this.previewTurn;
     if (!current) return null;
     this.previewTurn = null;
@@ -1934,6 +1944,7 @@ class Pilot {
       current.wasPending === wasPending &&
       this.log.length === current.logLength &&
       this.memory.turns.length === current.memoryLength &&
+      this.memoryVersion() === current.memoryVersion &&
       this.screen === current.screen &&
       this.env.displayRevision?.() === current.revision &&
       (!this.harness ||
@@ -2031,11 +2042,15 @@ class Pilot {
       voice ? onset : null,
       voice,
     );
-    const checkpoint = this.checkpointFor(text, question, image, goal, {
+    const preparedCheckpoint = this.checkpointFor(text, question, image, goal, {
       inputSource: inputSource(voice ? "voice" : undefined, "text"),
+      inputTiming: inputTiming(voice),
       browserPage: frame.browserPage,
       speaker: record.speakerInfo,
-    });
+    })();
+    record.memoryVersion = this.memoryVersion();
+    record.memoryLength = this.memory.turns.length;
+    const checkpoint = () => preparedCheckpoint;
     const times = {};
     // ask() resets the response chain on its first request too.
     this.wire.previous = null;
@@ -2174,6 +2189,9 @@ class Pilot {
     controller?.abort();
     this.cancelPrefill();
   }
+  memoryVersion() {
+    return JSON.stringify([this.memory.session, this.memory.contextRevision]);
+  }
   prefillContext() {
     return imageDigest(
       JSON.stringify([
@@ -2185,6 +2203,7 @@ class Pilot {
         this.desktopAssist() === true,
         this.env.camera?.() === true,
         this.env.app?.(),
+        this.memoryVersion(),
       ]),
     );
   }
@@ -2226,6 +2245,7 @@ class Pilot {
       return null;
     const request = new AbortController();
     this.prefillRequest = request;
+    this.dialogue?.commitCompaction();
     const context = this.prefillContext();
     const timeoutMs = Number(this.env.prefillTimeoutMs?.()) || 5000;
     const timer = setTimeout(() => request.abort(), timeoutMs);
@@ -5090,6 +5110,7 @@ class Pilot {
           this.goal,
           {
             inputSource: inputSource(voice ? "voice" : undefined, "text"),
+            inputTiming: inputTiming(voice),
             ...(mediaContext && { mediaContext }),
             ...(markerFeedback && { markerFeedback }),
             browserPage: frame.browserPage,
@@ -5340,6 +5361,12 @@ class Pilot {
                         ...goalToken,
                         dispatchedFrame: stepTicket.pending.row.frame,
                         observedFrame: description.frame,
+                        timing: { ...stepTicket.pending.row.timing },
+                        afterTiming: {
+                          clock: "process-monotonic-ms",
+                          clockSession: require("../system-clock").clockSession,
+                          capturedAt: stepTicket.observedAt,
+                        },
                       },
                       expectation: stepTicket.expectation,
                       actions: stepTicket.actions,

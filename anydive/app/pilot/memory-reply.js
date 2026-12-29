@@ -27,8 +27,16 @@ function memoryReply(message, usage) {
   };
 }
 
-function memoryList(text) {
-  if (typeof text !== "string" || text.length > 5000)
+function memoryList(text, maxChars = 5000) {
+  // Model replies stay at 5k by default. Encrypted local snapshots may contain
+  // more structured provenance, but even those have a fixed upper bound.
+  if (
+    !Number.isSafeInteger(maxChars) ||
+    maxChars < 1 ||
+    maxChars > 65536 ||
+    typeof text !== "string" ||
+    text.length > maxChars
+  )
     throw Error("Invalid memory text");
   const list = JSON.parse(
     text.trim().replace(/^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$/gi, ""),
