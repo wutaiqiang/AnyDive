@@ -157,7 +157,50 @@ async function verify() {
     run(
       `document.getElementById('architecture-cursor').value=${at}; document.getElementById('architecture-cursor').dispatchEvent(new Event('input'))`,
     );
+  assert.equal(
+    await run("document.querySelectorAll('.architecture-loop').length"),
+    2,
+  );
   await seekArchitecture(2500);
+  assert.equal(
+    await run(
+      "document.querySelectorAll('.architecture-loop[data-running=true]').length",
+    ),
+    2,
+    "both closed loops run on the same cursor",
+  );
+  assert.deepEqual(
+    await run(
+      "[...document.querySelectorAll('.architecture-loop[data-loop=fast] .architecture-loop-step[data-active=true]')].map(n=>n.dataset.stage)",
+    ),
+    ["1", "3"],
+    "fast planning and independent evidence overlap within the loop",
+  );
+  await run("document.querySelector('[data-loop-focus=slow]').click()");
+  assert.equal(
+    await run(
+      "document.getElementById('current-architecture').dataset.position",
+    ),
+    "2500",
+  );
+  assert.equal(
+    await run(
+      "document.getElementById('current-architecture').dataset.loopFocus",
+    ),
+    "slow",
+  );
+  assert.equal(
+    await run("document.querySelector('[data-node=hand]').dataset.dimmed"),
+    "true",
+  );
+  assert.equal(
+    await run(
+      "document.querySelectorAll('.architecture-loop[data-running=true]').length",
+    ),
+    2,
+    "focus changes styling, not the running lanes",
+  );
+  await run("document.querySelector('[data-loop-focus=all]').click()");
   assert.equal(
     await run(
       "document.querySelectorAll('.architecture-node[data-busy=true]').length",
@@ -197,7 +240,10 @@ async function verify() {
     "document.getElementById('current-architecture').dataset.position",
   );
   const particles = await run(
-    "[...document.querySelectorAll('.architecture-packet')].map(p=>[p.getAttribute('cx'),p.getAttribute('cy')])",
+    "[...document.querySelectorAll('.architecture-packet, .architecture-loop-packet')].map(p=>[p.getAttribute('cx'),p.getAttribute('cy')])",
+  );
+  const loopPulse = await run(
+    "[...document.querySelectorAll('.architecture-loop-step')].map(n=>n.style.getPropertyValue('--pulse'))",
   );
   await new Promise((resolve) => setTimeout(resolve, 180));
   assert.equal(
@@ -208,10 +254,52 @@ async function verify() {
   );
   assert.deepEqual(
     await run(
-      "[...document.querySelectorAll('.architecture-packet')].map(p=>[p.getAttribute('cx'),p.getAttribute('cy')])",
+      "[...document.querySelectorAll('.architecture-packet, .architecture-loop-packet')].map(p=>[p.getAttribute('cx'),p.getAttribute('cy')])",
     ),
     particles,
     "pause also freezes all flowing packets",
+  );
+  assert.deepEqual(
+    await run(
+      "[...document.querySelectorAll('.architecture-loop-step')].map(n=>n.style.getPropertyValue('--pulse'))",
+    ),
+    loopPulse,
+    "pause freezes loop pulses as well as packets",
+  );
+  await run(
+    "document.getElementById('architecture-scenario').value='recovery'; document.getElementById('architecture-scenario').dispatchEvent(new Event('change'))",
+  );
+  await seekArchitecture(2500);
+  assert.match(
+    await run(
+      "document.querySelector('.architecture-loop[data-loop=slow] .architecture-loop-status').textContent",
+    ),
+    /已被快循环读取/,
+  );
+  await seekArchitecture(500);
+  assert.doesNotMatch(
+    await run(
+      "document.querySelector('.architecture-loop[data-loop=slow] .architecture-loop-status').textContent",
+    ),
+    /已被快循环读取/,
+    "rewinding does not leak later advice consumption",
+  );
+  await run(
+    "document.getElementById('architecture-scenario').value='steer'; document.getElementById('architecture-scenario').dispatchEvent(new Event('change'))",
+  );
+  await seekArchitecture(4800);
+  assert.equal(
+    await run(
+      "document.querySelectorAll('.architecture-loop[data-loop=slow] .architecture-loop-packet[data-rejected=true]').length",
+    ),
+    1,
+  );
+  assert.equal(
+    await run(
+      "document.querySelectorAll('.architecture-loop[data-loop=slow] .architecture-loop-step[data-stage=\"4\"][data-active=true]').length",
+    ),
+    0,
+    "late result never reaches advice uptake",
   );
   for (const scenario of ["parallel", "recovery", "steer"]) {
     await run(
@@ -531,12 +619,19 @@ async function verify() {
       true,
       "small screens scroll the diagram rather than shrinking all labels",
     );
+    assert.equal(
+      await run(
+        "[...document.querySelectorAll('.architecture-loop-scroll')].every(n => n.getBoundingClientRect().width <= innerWidth)",
+      ),
+      true,
+      "loop strips keep overflow inside each card",
+    );
     if (process.env.ANYDIVE_ARCHITECTURE_SCREENSHOT && width === 1440) {
       await run(
         "document.getElementById('current-architecture').scrollIntoView()",
       );
       const box = await run(
-        "(() => {const r=document.querySelector('.architecture-map').getBoundingClientRect(); return {x:r.x+scrollX,y:r.y+scrollY,width:r.width,height:r.height,scale:1};})()",
+        "(() => {const r=document.querySelector('.architecture-map').getBoundingClientRect(), t=document.getElementById('architecture-loops').getBoundingClientRect(); return {x:r.x+scrollX,y:t.y+scrollY,width:r.width,height:r.bottom-t.top,scale:1};})()",
       );
       const shot = await cdp("Page.captureScreenshot", {
         format: "png",
@@ -696,7 +791,7 @@ async function verify() {
     );
   }
   console.log(
-    `PASS: ${expected.cases.length} evidence cases, current architecture with three dynamic scenarios, Figure 2 and two comparison scenarios, exact raw snapshots, concurrent lifetimes, pause/reduced motion, no future responses, timeline selection, event filters, responsive layout, inert text, same-origin isolation.`,
+    `PASS: ${expected.cases.length} evidence cases, current architecture with three dynamic scenarios and synchronized fast/slow closed loops, Figure 2 and two comparison scenarios, exact raw snapshots, concurrent lifetimes, focus without stopping lanes, pause/reduced motion, no future responses, timeline selection, event filters, responsive layout, inert text, same-origin isolation.`,
   );
 }
 

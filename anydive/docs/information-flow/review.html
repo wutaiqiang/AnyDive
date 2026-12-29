@@ -87,6 +87,67 @@
       </div>
       <p id="architecture-note" class="architecture-lead"></p>
       <div
+        class="architecture-loop-focus"
+        role="group"
+        aria-label="突出显示闭环路径"
+      >
+        <span>看哪条闭环：</span>
+        <button type="button" data-loop-focus="all" aria-pressed="true">
+          全部并行
+        </button>
+        <button type="button" data-loop-focus="fast" aria-pressed="false">
+          突出快循环
+        </button>
+        <button type="button" data-loop-focus="slow" aria-pressed="false">
+          突出慢循环
+        </button>
+      </div>
+      <div id="architecture-loops" aria-label="共享时间轴上的快慢闭环"></div>
+      <p id="architecture-loop-exchange" class="architecture-lead"></p>
+      <p class="architecture-loop-hint">
+        两条回路共用下面的 Harness
+        状态，不是先快后慢。流点只随已发生的事件移动；节点发亮表示在途或流向，不代表成功。
+        突出一路只改变显示，不暂停另一条。动作微循环位于快循环的「执行 → 新证据
+        → 更新进度」之间。
+      </p>
+      <details class="architecture-latency">
+        <summary>速度怎么看：并行关键路径与当前超时预算（不是实测）</summary>
+        <p>
+          手执行后，眼核验与下一步规划可以重叠。无返工时，依赖动作结果的回复等待约为：
+          取新帧 + max（独立眼核验，下一步规划）+ TTS 起播。
+          慢循环通常不在这条等待路径上；有矛盾要修正草稿时则会增加工作，不能保证总是这个最短路径。
+        </p>
+        <ul>
+          <li>
+            网格定位软目标默认 0.8 秒；常规定位硬预算默认 4.5
+            秒，不是每次固定等满。
+          </li>
+          <li>
+            动作眼：单次核验最多 8 秒；从首次核验建立预算起，同一步复核共用 12
+            秒截止。
+          </li>
+          <li>
+            慢监督：模型请求 11 秒，外层截止 12 秒；局部恢复耗尽才最多加入等待
+            2.5 秒。
+          </li>
+          <li>整任务最终核验：请求预算 6 秒。</li>
+          <li>
+            当前决策的 ChatTransport：请求超时仍是 90
+            秒，可能被更早的取消或任务预算截断。这是偏宽的传输上限，不是快循环的速度承诺。
+          </li>
+        </ul>
+        <p>
+          一个任务可能经历多个小步、定位和修正，因此不存在把上述数字简单相加就得到的统一最慢完成时间。
+          本页演示时钟不用于测速，实际首动作 / 首音及 p50、p95
+          要按真实日志分别统计。
+        </p>
+        <p>
+          局部优先定位是可改进方向：复用新鲜全景与注意力范围，再交给定位器；失败再扩大范围。
+          目前动作微循环的 DETAIL
+          只辅助验效，不输出坐标，不能当成这条新定位链已经接通。
+        </p>
+      </details>
+      <div
         class="architecture-map"
         tabindex="0"
         role="region"
@@ -100,8 +161,8 @@
         ></svg>
       </div>
       <div class="architecture-legend">
-        <span data-kind="fast">青色：当前决策 / 执行</span>
-        <span data-kind="slow">金色虚线：后台推理 / 建议</span>
+        <span data-kind="fast">青色：快循环 / 当前决策 / 执行</span>
+        <span data-kind="slow">金色虚线：慢循环 / 后台推理 / 建议</span>
         <span data-kind="evidence">蓝色：新证据 / 独立核验</span>
         <span data-kind="memory">紫色虚线：手册 / 经验候选</span>
         <span data-kind="output">粉色：输出 / 交付回执</span>

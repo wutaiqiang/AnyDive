@@ -46,6 +46,119 @@
   color: #9aabc4;
   font-size: 13px;
 }
+.architecture-loop-focus {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+}
+.architecture-loop-focus button[aria-pressed="true"] {
+  border-color: #89d3cc;
+  background: #173b42;
+}
+#architecture-loops {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.architecture-loop {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid #35445c;
+  border-top: 3px solid var(--lane);
+  border-radius: 12px;
+  background: #101e30;
+}
+.architecture-loop[data-focused="false"] {
+  opacity: 0.55;
+}
+.architecture-loop h3 {
+  margin: 0 0 10px;
+  color: var(--lane);
+  font-size: 17px;
+}
+.architecture-loop-scroll {
+  overflow-x: auto;
+}
+.architecture-loop-scroll svg {
+  display: block;
+  width: 100%;
+  min-width: 510px;
+}
+.architecture-loop-path {
+  fill: none;
+  stroke: var(--lane);
+  stroke-width: 2;
+  opacity: 0.4;
+}
+.architecture-loop[data-loop="slow"] .architecture-loop-path {
+  stroke-dasharray: 6 4;
+}
+.architecture-loop-step rect {
+  fill: #17263b;
+  stroke: #43556b;
+  stroke-width: 1.5;
+}
+.architecture-loop-step text {
+  fill: #c2d2e8;
+  font-size: 13px;
+}
+.architecture-loop-step[data-active="true"] rect {
+  fill: #263b48;
+  stroke: var(--lane);
+  stroke-width: 2.5;
+  stroke-opacity: var(--pulse, 1);
+}
+.architecture-loop-step[data-active="true"] text {
+  fill: #f1f7ff;
+}
+.architecture-loop-packet {
+  fill: var(--lane);
+  stroke: #f2f6ff;
+  stroke-width: 1;
+}
+.architecture-loop-packet[data-rejected="true"],
+.architecture-packet[data-rejected="true"] {
+  fill: #ff9292;
+}
+.architecture-loop-return {
+  fill: var(--lane);
+  font-size: 12px;
+}
+.architecture-loop-status {
+  color: var(--lane);
+  font-weight: 650;
+  margin: 8px 0;
+  min-height: 24px;
+}
+.architecture-loop-note,
+.architecture-loop-hint {
+  color: #aabdd4;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.architecture-loop-note {
+  margin-bottom: 0;
+}
+.architecture-latency {
+  margin: 12px 0 18px;
+  padding: 12px 16px;
+  border: 1px solid #35445c;
+  border-radius: 10px;
+  color: #b8cbe1;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.architecture-latency summary {
+  cursor: pointer;
+  color: #d5e5f5;
+}
+.architecture-node[data-dimmed="true"],
+.architecture-edge[data-dimmed="true"],
+.architecture-packet[data-dimmed="true"] {
+  opacity: 0.16;
+}
 .architecture-map {
   overflow: auto;
   border: 1px solid #31435e;
@@ -270,7 +383,8 @@
     padding: 12px 16px 24px;
   }
   .architecture-details,
-  .architecture-boundaries {
+  .architecture-boundaries,
+  #architecture-loops {
     grid-template-columns: minmax(0, 1fr);
   }
   .architecture-controls label {

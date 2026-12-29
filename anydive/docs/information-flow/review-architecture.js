@@ -100,7 +100,7 @@
     },
     {
       id: "fast",
-      title: "脑 · 当前决策",
+      title: "脑 · 快循环决策",
       sub: "明确下一步；不等慢路批准",
       x: 620,
       y: 50,
@@ -115,7 +115,7 @@
     },
     {
       id: "slow",
-      title: "脑 · 后台有限推理",
+      title: "脑 · 慢循环推理",
       sub: "整任务 / 依赖 / 偏航分析",
       x: 620,
       y: 365,
@@ -234,6 +234,56 @@
       "output",
     ],
   ].map(([id, from, to, path, kind]) => ({ id, from, to, path, kind }));
+  const loops = {
+    fast: {
+      title: "快循环 · 当前小步闭环",
+      stages: ["共享状态", "快速决策", "执行 / 输出", "独立新证据", "更新进度"],
+      note: "手后取新证据，确认后更新同一目标；下一步规划可与核验重叠，不等慢循环批准。",
+      returnLabel: "↩ 同一 Goal · 下一小步",
+      nodes: ["bus", "book", "fast", "hand", "screen", "verify", "mouth"],
+      edges: [
+        "bus-fast",
+        "book-fast",
+        "fast-hand",
+        "hand-bus",
+        "hand-verify",
+        "screen-verify",
+        "verify-bus",
+        "fast-mouth",
+        "mouth-bus",
+      ],
+      routes: {
+        "bus-fast": [0, 1],
+        "fast-hand": [1, 2],
+        "fast-mouth": [1, 2],
+        "hand-verify": [2, 3],
+        "screen-verify": [2, 3],
+        "verify-bus": [3, 4, 0],
+        "mouth-bus": [2, 3, 4, 0],
+      },
+    },
+    slow: {
+      title: "慢循环 · 整任务思考闭环",
+      stages: ["目标 / 进度", "较深推理", "版本校验", "短建议", "回填 / 取用"],
+      note: "读取目标与进度 → 异步推理 → 有效建议回填 → 快路取用 → 新证据再反馈；不直接操控手。",
+      returnLabel: "↩ 新进度触发后续监督 · 不是定时空转",
+      nodes: ["bus", "book", "slow", "fast", "verify", "mouth"],
+      edges: [
+        "bus-slow",
+        "book-slow",
+        "slow-bus",
+        "bus-fast",
+        "verify-bus",
+        "mouth-bus",
+      ],
+      routes: {
+        "bus-slow": [0, 1],
+        "slow-bus": [1, 2, 3, 4],
+        "verify-bus": [4, 0],
+        "mouth-bus": [4, 0],
+      },
+    },
+  };
   const event = (at, title, links, patch = {}, extra = {}) => ({
     at,
     title,
@@ -499,6 +549,7 @@
                 recoveryRounds: "保留",
                 extraDecision: 1,
                 advice: "参考，不是命令",
+                adviceFrom: "S1",
               }),
             ],
           },
@@ -733,7 +784,7 @@
           Object.assign(job, structuredClone(result), { finished: item.at });
       }
     }
-    return {
+    const view = {
       at,
       index,
       state,
@@ -742,9 +793,100 @@
       packets: scene.events
         .filter((item) => at >= item.at && at < item.at + 950)
         .flatMap((item) =>
-          item.links.map((edge) => ({ edge, progress: (at - item.at) / 950 })),
+          item.links.map((edge) => ({
+            edge,
+            progress: (at - item.at) / 950,
+            rejected: item.payload?.accepted === false,
+            cancelled:
+              item.finish?.some((job) => job.state === "cancelled") || false,
+          })),
         ),
     };
+    view.loops = loopSnapshot(view);
+    return view;
+  }
+  // Both loop diagrams are projections of this same clock and request ledger.
+  // No independent timer, synthetic heartbeat, or automatic replay of a lap.
+  function loopSnapshot(view) {
+    const pending = view.requests.filter((job) => job.state === "running");
+    const slow = view.requests.filter((job) => job.lane === "slow").at(-1);
+    const newerProgress =
+      slow?.state === "running" &&
+      Number.isFinite(slow.input.snapshotProgress) &&
+      view.state.progress > slow.input.snapshotProgress;
+    const used =
+      slow?.state === "completed" &&
+      view.requests.some(
+        (job) => job.lane === "fast" && job.input.adviceFrom === slow.id,
+      );
+    return Object.fromEntries(
+      Object.entries(loops).map(([id, spec]) => {
+        const running = pending.filter((job) =>
+          id === "fast"
+            ? ["fast", "verify"].includes(job.lane)
+            : job.lane === "slow",
+        );
+        const active = new Set(
+          running.map((job) => (job.lane === "verify" ? 3 : 1)),
+        );
+        if (id === "slow" && newerProgress) active.add(0);
+        const packets = view.packets.flatMap((packet) => {
+          const route = spec.routes[packet.edge];
+          if (!route || packet.cancelled) return [];
+          // Evidence returns to the slow loop only after an accepted suggestion.
+          if (
+            id === "slow" &&
+            ["verify-bus", "mouth-bus"].includes(packet.edge) &&
+            slow?.state !== "completed"
+          )
+            return [];
+          const path = packet.rejected ? [1, 2] : route;
+          const position = Math.min(
+            path.length - 1,
+            packet.progress * (path.length - 1),
+          );
+          const segment = Math.min(path.length - 2, Math.floor(position));
+          active.add(path[segment + 1]);
+          return [
+            {
+              edge: packet.edge,
+              from: path[segment],
+              to: path[segment + 1],
+              progress: position - segment,
+              rejected: packet.rejected,
+            },
+          ];
+        });
+        if (id === "slow" && used) active.add(4);
+        const status =
+          id === "fast"
+            ? running.length
+              ? `${running.map((job) => job.id).join(" + ")} 在途${running.length > 1 ? " · 规划与核验重叠" : ""}`
+              : view.state.goal === "completed"
+                ? "当前目标完成 · 本轮停止"
+                : view.state.fast || "等待准入输入 / 新证据"
+            : slow?.state === "running"
+              ? `${slow.id} 推理中 · ${newerProgress ? `共享状态已有进度 ${view.state.progress}，不覆盖在途快照` : "快循环继续"}`
+              : slow?.state === "cancelled"
+                ? "旧慢循环已取消 · 迟到结果不回填"
+                : used
+                  ? `${slow.id} 建议已被快循环读取 · 等新证据`
+                  : slow?.state === "completed"
+                    ? `${slow.id} 建议已回填 · 不是成功证明`
+                    : "等待触发 · 不是每帧都推理";
+        return [
+          id,
+          {
+            active: [...active],
+            packets,
+            status,
+            running: running.map((job) => job.id),
+            adviceUsed: id === "slow" && Boolean(used),
+            latestProgressWaiting: id === "slow" && Boolean(newerProgress),
+          },
+        ];
+      }),
+    );
   }
   function adjacent(id, position, direction) {
     const times = scenarios[id].events.map((item) => item.at);
@@ -774,12 +916,14 @@
       tick = null,
       previousTime = 0,
       selected = "bus",
+      focus = "all",
       rendered = "";
     const reduced = win.matchMedia("(prefers-reduced-motion: reduce)");
     const graph = $("graph"),
       nodeEls = new Map(),
       edgeEls = new Map(),
-      jobEls = new Map();
+      jobEls = new Map(),
+      loopEls = new Map();
     const defs = create("defs", {}, graph, null, true);
     const arrow = create(
       "marker",
@@ -803,6 +947,110 @@
       null,
       true,
     );
+    for (const [key, spec] of Object.entries(loops)) {
+      const card = create(
+        "article",
+        { class: "architecture-loop", "data-loop": key, "data-kind": key },
+        $("loops"),
+      );
+      create("h3", {}, card, spec.title);
+      const scroll = create(
+        "div",
+        {
+          class: "architecture-loop-scroll",
+          tabindex: 0,
+          role: "region",
+          "aria-label": spec.title + "路径，可左右滚动",
+        },
+        card,
+      );
+      const svg = create(
+        "svg",
+        {
+          viewBox: "0 0 550 130",
+          role: "img",
+          "aria-label": spec.stages.join(" → ") + " → " + spec.stages[0],
+        },
+        scroll,
+        null,
+        true,
+      );
+      const returnPath =
+        "M495 35 L527 35 Q540 35 540 48 L540 86 Q540 99 527 99 L23 99 Q10 99 10 86 L10 48 Q10 35 23 35 L55 35";
+      const paths = new Map();
+      for (let i = 0; i < spec.stages.length; i++) {
+        const target = (i + 1) % spec.stages.length;
+        const path = create(
+          "path",
+          {
+            d:
+              i === spec.stages.length - 1
+                ? returnPath
+                : `M${55 + i * 110} 35 L${55 + target * 110} 35`,
+            class: "architecture-loop-path",
+            "marker-end": "url(#architecture-arrow)",
+          },
+          svg,
+          null,
+          true,
+        );
+        paths.set(`${i}-${target}`, path);
+      }
+      const steps = spec.stages.map((title, i) => {
+        const node = create(
+          "g",
+          { class: "architecture-loop-step", "data-stage": i },
+          svg,
+          null,
+          true,
+        );
+        create(
+          "rect",
+          { x: 5 + i * 110, y: 14, width: 100, height: 42, rx: 9 },
+          node,
+          null,
+          true,
+        );
+        create(
+          "text",
+          { x: 55 + i * 110, y: 40, "text-anchor": "middle" },
+          node,
+          title,
+          true,
+        );
+        return node;
+      });
+      create(
+        "text",
+        {
+          x: 275,
+          y: 122,
+          "text-anchor": "middle",
+          class: "architecture-loop-return",
+        },
+        svg,
+        spec.returnLabel,
+        true,
+      );
+      const packets = create(
+        "g",
+        { class: "architecture-loop-packets", "aria-hidden": "true" },
+        svg,
+        null,
+        true,
+      );
+      const status = create("p", { class: "architecture-loop-status" }, card);
+      create("p", { class: "architecture-loop-note" }, card, spec.note);
+      loopEls.set(key, {
+        card,
+        svg,
+        steps,
+        paths,
+        packets,
+        status,
+        markers: new Map(),
+      });
+    }
     for (const edge of edges) {
       const path = create(
         "path",
@@ -896,10 +1144,20 @@
       root.dataset.scenario = id;
       root.dataset.position = String(Math.round(at));
       root.dataset.event = String(view.index);
+      root.dataset.loopFocus = focus;
+      for (const button of root.querySelectorAll("[data-loop-focus]"))
+        button.setAttribute(
+          "aria-pressed",
+          String(button.dataset.loopFocus === focus),
+        );
       for (const [key, ui] of edgeEls) {
         const packet = activeEdges.get(key);
+        const dimmed = focus !== "all" && !loops[focus].edges.includes(key);
+        ui.path.dataset.dimmed = String(dimmed);
+        ui.packet.dataset.dimmed = String(dimmed);
         ui.path.dataset.active = String(!!packet);
         ui.packet.setAttribute("display", packet ? "inline" : "none");
+        ui.packet.dataset.rejected = String(Boolean(packet?.rejected));
         if (packet) {
           const point = ui.path.getPointAtLength(
             ui.path.getTotalLength() *
@@ -912,6 +1170,9 @@
       const pending = view.requests.filter((job) => job.state === "running");
       for (const [key, ui] of nodeEls) {
         const count = pending.filter((job) => job.lane === key).length;
+        ui.g.dataset.dimmed = String(
+          focus !== "all" && !loops[focus].nodes.includes(key),
+        );
         ui.g.dataset.busy = String(count > 0);
         ui.g.setAttribute("aria-pressed", String(key === selected));
         ui.status.textContent = count
@@ -926,6 +1187,49 @@
               bus: "接收各路带版本回执",
             }[key] ||
             "就绪";
+      }
+      for (const [key, ui] of loopEls) {
+        const loop = view.loops[key];
+        ui.card.dataset.focused = String(focus === "all" || focus === key);
+        ui.card.dataset.running = String(loop.running.length > 0);
+        ui.status.textContent = loop.status;
+        ui.steps.forEach((step, i) => {
+          step.dataset.active = String(loop.active.includes(i));
+          step.style.setProperty(
+            "--pulse",
+            reduced.matches
+              ? "1"
+              : String(0.72 + 0.28 * Math.sin(view.at / 240)),
+          );
+        });
+        const live = new Set();
+        loop.packets.forEach((packet, i) => {
+          const markerId = `${packet.edge}-${i}`;
+          live.add(markerId);
+          let marker = ui.markers.get(markerId);
+          if (!marker) {
+            marker = create(
+              "circle",
+              { r: 5, class: "architecture-loop-packet" },
+              ui.packets,
+              null,
+              true,
+            );
+            ui.markers.set(markerId, marker);
+          }
+          const path = ui.paths.get(`${packet.from}-${packet.to}`);
+          const point = path.getPointAtLength(
+            path.getTotalLength() * (reduced.matches ? 0.5 : packet.progress),
+          );
+          marker.setAttribute("cx", point.x);
+          marker.setAttribute("cy", point.y);
+          marker.dataset.rejected = String(packet.rejected);
+        });
+        for (const [markerId, marker] of ui.markers)
+          if (!live.has(markerId)) {
+            marker.remove();
+            ui.markers.delete(markerId);
+          }
       }
       $("cursor").value = String(Math.round(at));
       $("clock").textContent =
@@ -964,6 +1268,15 @@
           : pending.length
             ? `在途：${pending[0].id}；其余通路仍可接收输入。`
             : "当前示意时点无在途请求；不代表耳眼停止采集。";
+      $("loop-exchange").textContent = view.loops.slow.adviceUsed
+        ? "交汇点：慢循环建议已随新画面进入快循环；执行后仍由独立眼验效，新进度再反馈给慢循环。"
+        : view.loops.slow.running.length
+          ? "交汇点：慢循环仍在推理，快循环不等它返回；两条回路使用同一目标版本，各自保留在途请求。"
+          : view.requests.some(
+                (job) => job.lane === "slow" && job.state === "cancelled",
+              )
+            ? "交汇点：新指令更新 revision；旧慢循环取消，迟到结果在版本校验处丢弃，不污染快循环。"
+            : "交汇点：Harness 合并新证据与有效建议；慢建议是参考，不能冒充执行成功，也不能绕过快循环直接驱动手。";
       $("shared").textContent =
         `DEMO Goal · revision ${view.state.revision} · progress ${view.state.progress} · frame ${view.state.frame} · delivered ${view.state.delivered} · ${view.state.goal}`;
       const spec = nodes.find((node) => node.id === selected);
@@ -981,6 +1294,7 @@
           ...(view.event?.payload && { exchange: view.event.payload }),
           state: view.state,
           requests: view.requests,
+          loops: view.loops,
         },
         null,
         2,
@@ -1038,6 +1352,12 @@
       rendered = "";
       render();
     });
+    for (const button of root.querySelectorAll("[data-loop-focus]"))
+      button.addEventListener("click", () => {
+        focus = button.dataset.loopFocus;
+        rendered = "";
+        render();
+      });
     $("play").addEventListener("click", () => (playing ? pause() : play()));
     $("reset").addEventListener("click", () => seek(0));
     $("prev").addEventListener("click", () => seek(adjacent(id, at, -1)));
@@ -1059,5 +1379,5 @@
     root.dataset.ready = "true";
     // Explicit opt-in keeps a mechanism demo separate from live telemetry.
   }
-  return { version, nodes, edges, scenarios, snapshot, adjacent, mount };
+  return { version, nodes, edges, loops, scenarios, snapshot, adjacent, mount };
 });

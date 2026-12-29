@@ -6,6 +6,7 @@ const {
   version,
   nodes,
   edges,
+  loops,
   scenarios,
   snapshot,
   adjacent,
@@ -24,6 +25,60 @@ test("the current diagram names real modules and separates sources, shared state
   }
   assert(edges.some((edge) => edge.from === "slow" && edge.to === "bus"));
   assert(!edges.some((edge) => edge.from === "slow" && edge.to === "hand"));
+});
+
+test("fast and slow loop routes use existing edges and close back to shared state", () => {
+  for (const spec of Object.values(loops)) {
+    assert.equal(spec.stages.length, 5);
+    for (const edge of spec.edges)
+      assert(edges.some((item) => item.id === edge));
+    for (const route of Object.values(spec.routes)) {
+      for (let i = 1; i < route.length; i++)
+        assert.equal(route[i], (route[i - 1] + 1) % spec.stages.length);
+    }
+    assert(Object.values(spec.routes).some((route) => route.at(-1) === 0));
+  }
+  assert(!loops.slow.edges.includes("fast-hand"));
+});
+
+test("loop projections show concurrent stages, return flow and fresh pending progress without inventing a response", () => {
+  const parallel = snapshot("parallel", 2500).loops;
+  assert.deepEqual(new Set(parallel.fast.running), new Set(["F2", "E1"]));
+  assert.deepEqual(parallel.slow.running, ["S1"]);
+  assert(parallel.fast.active.includes(1));
+  assert(parallel.fast.active.includes(3));
+  assert.equal(parallel.slow.adviceUsed, false);
+  const returning = snapshot("parallel", 4250);
+  assert(returning.loops.fast.packets.some((p) => p.from === 4 && p.to === 0));
+  assert.equal(returning.loops.slow.latestProgressWaiting, true);
+  assert.equal(returning.requests.find((r) => r.id === "S1").output, undefined);
+  assert.equal(snapshot("parallel", 9700).loops.slow.packets[0].to, 0);
+});
+
+test("slow advice consumption and cancelled results remain distinct in both loop diagrams", () => {
+  assert.equal(snapshot("recovery", 1800).loops.slow.adviceUsed, false);
+  assert.equal(snapshot("recovery", 2500).loops.slow.adviceUsed, true);
+  const late = snapshot("steer", 4800).loops.slow;
+  assert.equal(late.adviceUsed, false);
+  assert.deepEqual(late.running, []);
+  assert(late.packets.every((p) => p.rejected && p.to === 2));
+  assert(!late.active.includes(3) && !late.active.includes(4));
+  assert.match(late.status, /取消/);
+  assert.equal(snapshot("steer", 3100).loops.slow.packets.length, 0);
+});
+
+test("loop highlights rewind with the cursor and never spin after the scenario ends", () => {
+  const future = snapshot("recovery", 5600);
+  future.loops.slow.active.push(999);
+  const past = snapshot("recovery", 500).loops;
+  assert.equal(past.slow.adviceUsed, false);
+  assert(!past.slow.active.includes(999));
+  for (const [id, scene] of Object.entries(scenarios)) {
+    for (const loop of Object.values(snapshot(id, scene.duration).loops)) {
+      assert.equal(loop.running.length, 0);
+      assert.equal(loop.packets.length, 0);
+    }
+  }
 });
 
 test("all demonstrations have ordered events, independent request identities and finite terminal states", () => {
