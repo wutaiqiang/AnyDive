@@ -1,6 +1,10 @@
 // Scheduling state, NOT a second goal/permission ledger. The microcycle owns
 // dispatch receipts and fresh step evidence; Harness owns the admitted goal.
 // Recovery uses the next planner turn, never an extra always-on review model.
+const { keys, same } = require("./loop-guard");
+const preparatory = (steps) =>
+  steps.length === 1 && ["switch", "open", "focus"].includes(steps[0].action);
+
 class ExecutionRecovery {
   constructor(memory, token, { report = () => {}, limit = 2 } = {}) {
     this.token = token;
@@ -21,6 +25,118 @@ class ExecutionRecovery {
             progressKeys: [],
           };
     if (memory) memory.executionRecovery = this.state;
+    this.state.methods ||= [];
+    this.state.routes ||= [];
+    this.state.obstacleVersion ||= 0;
+    this.state.faults ||= [];
+  }
+  observeScene(row) {
+    const s = this.state;
+    if (
+      row?.source !== "screen" ||
+      row.imageMatched !== true ||
+      row.contextMatched !== true ||
+      !row.frameHash ||
+      !Array.isArray(row.sceneFacts) ||
+      !row.sceneFacts.length
+    )
+      return false;
+    const facts = JSON.stringify(
+      row.sceneFacts.filter((value) => typeof value === "string").sort(),
+    );
+    const previous = s.scene;
+    s.scene = { facts, hash: row.frameHash };
+    if (
+      !previous ||
+      previous.facts === facts ||
+      previous.hash === row.frameHash ||
+      s.mode !== "recovery" ||
+      (s.sceneWakes || 0) >= this.limit
+    )
+      return false;
+    // Fresh semantic change allows a new decision, not replay or success.
+    // Bound observer-only wakes so paraphrase/cursor noise cannot manufacture
+    // an unlimited budget. Real verified progress starts the next obstacle.
+    s.sceneWakes = (s.sceneWakes || 0) + 1;
+    s.rounds = Math.min(s.rounds, this.limit - 1);
+    s.obstacleVersion++;
+    this.report("new-evidence", { frame: row.frame });
+    return true;
+  }
+  reject(steps, { frame, evidence = "" } = {}) {
+    const method = keys(steps);
+    if (!method.length) return;
+    const s = this.state;
+    const previous = s.methods.find((row) => same(row.method, method));
+    if (previous) {
+      previous.rejections++;
+      return;
+    }
+    s.methods.push({
+      method,
+      frame,
+      evidence: evidence.slice(0, 240),
+      rejections: 1,
+    });
+    s.obstacleVersion++;
+    this.report("method-excluded", {
+      frame,
+      method: method.map((row) => row.action).join(","),
+    });
+  }
+  excluded(steps) {
+    const next = keys(steps);
+    // A passive prefix or wrapping the failed batch in more commands must
+    // not re-admit it. Match the rejected contiguous input subsequence.
+    return this.state.methods.find(({ method }) =>
+      next.some((_, i) => same(method, next.slice(i, i + method.length))),
+    );
+  }
+  observeForeground(app) {
+    if (typeof app !== "string" || !app.trim()) return false;
+    const s = this.state;
+    const changed = s.foreground && s.foreground !== app;
+    s.foreground = app;
+    if (!changed) return false;
+    // Native foreground transitions release ONLY preparation routes. Old
+    // send/delete/click receipts and unrelated failures survive an app visit.
+    s.methods = s.methods.filter((row) => !preparatory(row.method));
+    s.routes = s.routes.filter((row) => !preparatory(row));
+    s.rounds = 0;
+    s.obstacleVersion++;
+    return true;
+  }
+  route({ focus = false, switchApp = false, app } = {}) {
+    const s = this.state;
+    if (s.mode !== "recovery" || s.incidents.some((row) => row.pendingEffect))
+      return null;
+    for (const row of [...s.methods].reverse()) {
+      const step = row.method[0];
+      // Only reversible prerequisite repair. Never invent a click, typed
+      // search, submission or deletion from a generic failure.
+      if (!preparatory(row.method)) continue;
+      const target = step.text;
+      if (!target || /[\r\n]/u.test(target)) continue;
+      if (app && require("./task-state").appMatch(target, app) === true)
+        continue;
+      const candidates = [
+        ...(focus ? [[{ action: "focus", text: target }]] : []),
+        ...(switchApp && preparatory(row.method)
+          ? [[{ action: "switch", text: target }]]
+          : []),
+      ];
+      for (const candidate of candidates) {
+        if (
+          this.excluded(candidate) ||
+          s.routes.some((used) => same(used, candidate))
+        )
+          continue;
+        s.routes.push(candidate);
+        this.report("alternate-method", { method: candidate[0].action });
+        return `${candidate[0].action} ${JSON.stringify(target)}`;
+      }
+    }
+    return null;
   }
   enter(reason, { frame, evidence = "", pendingEffect = false } = {}) {
     const s = this.state;
@@ -31,8 +147,18 @@ class ExecutionRecovery {
       evidence: String(evidence).slice(0, 400),
       pendingEffect,
     };
-    if (JSON.stringify(s.incidents.at(-1)) !== JSON.stringify(row))
-      s.incidents.push(row);
+    if (!s.faults.includes(reason)) {
+      s.faults.push(reason);
+      s.obstacleVersion++;
+    }
+    const prior = s.incidents.find((incident) => incident.reason === reason);
+    if (prior)
+      Object.assign(prior, {
+        evidence: row.evidence,
+        lastFrame: frame,
+        pendingEffect: prior.pendingEffect || pendingEffect,
+      });
+    else s.incidents.push(row);
     if (s.incidents.length > 4) s.incidents.shift();
     this.report("enter", { reason, frame, pendingEffect });
   }
@@ -53,10 +179,11 @@ class ExecutionRecovery {
     // Exhausting fast decisions requests another slow assessment, NOT task
     // cancellation. Retain every unresolved method/effect and all progress;
     // neither this handoff nor slow advice certifies a desktop action.
+    if (s.handedObstacle === s.obstacleVersion) return false;
+    s.handedObstacle = s.obstacleVersion;
     s.handoffVersion = (s.handoffVersion || 0) + 1;
-    s.rounds = 1;
-    s.advised = false;
     this.report("handoff", { frame, reason: s.incidents.at(-1)?.reason });
+    return true;
   }
   progress(key, { frame, evidence } = {}) {
     const s = this.state;
@@ -70,6 +197,11 @@ class ExecutionRecovery {
     s.rounds = 0;
     s.incidents = [];
     s.advised = false;
+    s.faults = [];
+    s.sceneWakes = 0;
+    s.methods = [];
+    s.routes = [];
+    s.obstacleVersion++;
     return true;
   }
   admittedUpdate() {
@@ -78,6 +210,11 @@ class ExecutionRecovery {
     this.state.rounds = 0;
     this.state.incidents = [];
     this.state.advised = false;
+    this.state.faults = [];
+    this.state.sceneWakes = 0;
+    // Owner-supplied information permits a new decision, but does not prove
+    // a previously rejected method now works. Keep exclusions and receipts.
+    this.state.obstacleVersion++;
   }
   advice(assessment, contract) {
     const s = this.state;
@@ -95,7 +232,14 @@ class ExecutionRecovery {
       !Number.isSafeInteger(assessment.frame) ||
       assessment.frame < firstFault ||
       assessment.outcome !== "continue" ||
-      !assessment.remaining?.length
+      !assessment.remaining?.length ||
+      !assessment.nextStep?.purpose ||
+      !assessment.nextStep?.target ||
+      !assessment.nextStep?.expectedResult ||
+      (assessment.progressVersion != null &&
+        assessment.progressVersion !== contract.progressVersion) ||
+      (assessment.outputVersion != null &&
+        assessment.outputVersion !== contract.outputVersion)
     )
       return false;
     // One bounded handback, not progress or permission. A periodic slow
@@ -129,6 +273,10 @@ class ExecutionRecovery {
       recoveryLimit: this.limit,
       handoffVersion: s.handoffVersion || 0,
       ...(s.incidents.length && { incidents: structuredClone(s.incidents) }),
+      ...(s.methods.length && { excludedMethods: structuredClone(s.methods) }),
+      ...(s.routes.length && { attemptedRepairs: structuredClone(s.routes) }),
+      methodPolicy:
+        "excludedMethods are dispatch exclusions, not suggestions. Handoffs, advice and recaptures never restore them. Native prerequisite transitions release preparation routes; verified progress reconciles the obstacle. A fresh scene can wake a new decision without certifying any effect.",
       policy:
         s.mode === "working"
           ? "Use the current admitted goal and verified progress. Execute one useful small step while fresh eyes check the preceding step. Do not redo completed effects."

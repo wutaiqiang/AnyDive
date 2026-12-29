@@ -937,7 +937,7 @@ class Pilot {
           source: "pilot",
         }),
       verifyEffect: (step, id) => {
-        if (!["open", "switch"].includes(step.action)) return;
+        if (!["open", "switch", "focus"].includes(step.action)) return;
         checkWork();
         // Read the actual current foreground, not a pre-action screenshot or
         // cached page title. No extra model request or fixed wait is added.
@@ -3499,7 +3499,7 @@ class Pilot {
     // A local guard vetoes an INPUT METHOD, not the lifetime of the Goal.
     // One shared recovery budget owns replanning. Never dispatch the vetoed
     // batch, but let fresh eyes/handbook suggest a different authorized route.
-    const rejectMethod = (reason, code, frame) => {
+    const rejectMethod = (reason, code, frame, steps) => {
       cancelSpeech();
       this.harness.blockGoal(
         "input-method",
@@ -3507,6 +3507,7 @@ class Pilot {
         goalToken || {},
       );
       recoveryLoop.enter("input-method", { frame, evidence: reason });
+      if (steps) recoveryLoop.reject(steps, { frame, evidence: reason });
     };
     const repairProgress = (key, { frame, dispatchedFrame, evidence }) => {
       const blocked = methodBlock();
@@ -4826,6 +4827,10 @@ class Pilot {
         const nativeIdentity = env.foregroundIdentity?.();
         const nativeApp = nativeIdentity?.name || env.foregroundApp?.() || null;
         const currentApp = nativeApp || env.app?.() || frame.meta?.app || null;
+        // Only a measured foreground transition, not planner prose or a
+        // returning screenshot hash, scopes a new app preparation attempt.
+        guard?.observeForeground?.(nativeApp);
+        recoveryLoop.observeForeground(nativeApp);
         let currentPage = null;
         if (!conversationOnly) {
           work.check();
@@ -5215,11 +5220,35 @@ class Pilot {
           rememberedDisplay = displayKey;
           rememberedRevision = dialogue.contextRevision;
         }
-        if (!cycle?.pending && !recoveryLoop.plan()) {
+        const canRepairMethod =
+          !question &&
+          !conversationOnly &&
+          !env.preview() &&
+          work.authority === "control";
+        const recoveryControls =
+          canRepairMethod && recoveryLoop.state.methods.length
+            ? env.controls?.(cap.display)
+            : null;
+        const recoveryRoute =
+          canRepairMethod &&
+          !cycle?.pending &&
+          recoveryLoop.route({
+            focus:
+              env.platform === "darwin" &&
+              typeof recoveryControls?.focusApp === "function",
+            switchApp: typeof recoveryControls?.switchApp === "function",
+            app: nativeApp,
+          });
+        let recoveryReady =
+          !canRepairMethod ||
+          cycle?.pending ||
+          recoveryRoute ||
+          recoveryLoop.plan();
+        if (!recoveryReady) {
           // Do not promote a local method budget into a whole-task stop.
-          // The shared snapshot below wakes coalesced slow reassessment while
-          // the fast planner chooses another route on THIS fresh frame. All
-          // input vetoes, pending effects and approval checks remain intact.
+          // The shared snapshot wakes coalesced slow reassessment. Without
+          // new evidence/a route, keep eyes alive rather than buying another
+          // identical decision. Input/effect checks remain intact.
           recoveryLoop.handoff(description.frame);
         }
         const context = this.checkpointFor(
@@ -5311,7 +5340,57 @@ class Pilot {
           });
           if (snapshot) supervisor.observe(snapshot);
         };
+        const recoverySnapshot = JSON.parse(checkpoint()[0].content);
+        if (
+          recoveryLoop.observeScene(
+            recoverySnapshot.observations?.find(
+              (row) => row.source === "screen",
+            ),
+          )
+        ) {
+          recoveryReady = recoveryLoop.plan();
+          // Finalize the shared projection before either planner starts. Do
+          // not resample eyes or mix this frame with another observation.
+          preparedCheckpoint[0] = {
+            ...preparedCheckpoint[0],
+            content: JSON.stringify({
+              ...recoverySnapshot,
+              executionLoop: recoveryLoop.context(),
+            }),
+          };
+        }
         observeSupervision();
+        if (!recoveryReady && recoveryLoop.state.methods.length) {
+          // Spend no more main-model requests on the unchanged obstacle.
+          // Keep the goal and eyes alive; a concrete new slow route, native
+          // prerequisite change, verified result or owner update can wake it.
+          await supervisor?.waitForAdvice();
+          const contract = this.harness.goalCurrent(
+            this.activeScope,
+          )?.taskContract;
+          if (!recoveryLoop.advice(contract?.assessment, contract)) {
+            env.diagnose?.("task-feedback", {
+              taskPhase: "loop",
+              loopLane: "execution",
+              loopState: "waiting-evidence",
+              frame: description.frame,
+              goalId: goalToken?.goalId,
+            });
+            await require("./evidence-wait").waitForEvidence({
+              bus: this.harness,
+              token: goalToken,
+              signal: combined,
+              after: description.frameTime ?? performance.now(),
+              timeoutMs: 1200,
+            });
+          }
+          combined.throwIfAborted();
+          work.check();
+          this.wire.previous = null;
+          output = undefined;
+          cap.fence();
+          continue;
+        }
         if (i % 12 === 0) {
           this.wire.previous = null;
           if (i) times.chain = "periodic";
@@ -5688,7 +5767,7 @@ class Pilot {
         };
         try {
           audit?.({
-            state: "request",
+            state: recoveryRoute ? "local-recovery" : "request",
             frame: description.frame,
             model: c.model,
             detail: question ? prompt : this.goal,
@@ -5727,7 +5806,22 @@ class Pilot {
               state: "started",
               observedFrame: description.frame,
             });
-          if (evidenceOnly) {
+          if (recoveryRoute) {
+            preview?.controller.abort();
+            r = {
+              status: "completed",
+              output: [
+                {
+                  type: "custom_tool_call",
+                  name: "desktop",
+                  call_id: `recovery-${description.frame}`,
+                  input: recoveryRoute,
+                },
+              ],
+            };
+            returnedAt = performance.now();
+            watcher?.close();
+          } else if (evidenceOnly) {
             // The next action cannot commit yet. Reconcile the current state
             // once without spending another speculative planner POST.
             preview?.controller.abort();
@@ -7654,7 +7748,12 @@ class Pilot {
             "The preceding step is independently verified. Keep its result and plan ONLY remaining work, not this batch again. Use current progress and applicable background advice to choose the next prerequisite.";
           trace("replan", Error(reason));
           record();
-          rejectMethod(reason, "verified-step-replay", description.frame);
+          rejectMethod(
+            reason,
+            "verified-step-replay",
+            description.frame,
+            steps,
+          );
           this.log.push({
             frame: description.frame,
             completed: 0,
@@ -7674,7 +7773,7 @@ class Pilot {
             "Repeated clicks on the same control produced no visible progress. This batch was skipped. Do not guess again. Inspect the full screen and use a different visible target; if the target, contact name, or ASR spelling is ambiguous, call ask_user with the exact visible candidate labels instead of trying more candidates.";
           trace("replan", Error(reason));
           record();
-          rejectMethod(reason, "click-loop", description.frame);
+          rejectMethod(reason, "click-loop", description.frame, steps);
           this.log.push({
             frame: description.frame,
             completed: 0,
@@ -7689,14 +7788,24 @@ class Pilot {
         }
         const repeat =
           !stream.started &&
-          guard?.(steps, digest, view || scrollSample, grounding, correction);
+          // The independent navigation eye owns a one-use, evidence-bound
+          // same-target correction. Keep that path through the guard; generic
+          // replanning or a fresh timestamp cannot lift a method exclusion.
+          ((!correction && recoveryLoop.excluded(steps)) ||
+            guard?.(
+              steps,
+              digest,
+              view || scrollSample,
+              grounding,
+              correction,
+            ));
         if (repeat) {
           const reason = repeat.nearby
             ? "The same control was already clicked in a recent batch, so this batch was skipped. Do not click that control again. Check the intended app, window focus and target on the screen, choose a different visible route, or call ask_user with exact visible labels."
             : "The same action batch already ran on an unchanged screen. This repeat was skipped. Inspect the current screen and take a different approach. If the target or an ASR-homophone name is still unclear, call ask_user with the exact visible candidate labels instead of repeating or typing more guesses.";
           trace("replan", Error(reason));
           record();
-          rejectMethod(reason, "batch-repeat", description.frame);
+          rejectMethod(reason, "batch-repeat", description.frame, steps);
           this.log.push({
             frame: description.frame,
             completed: 0,
@@ -7727,7 +7836,7 @@ class Pilot {
             ?.catch?.(() => {});
           trace("replan", Error(reason));
           record();
-          rejectMethod(reason, blocked.code, description.frame);
+          rejectMethod(reason, blocked.code, description.frame, steps);
           this.log.push({
             frame: description.frame,
             completed: 0,
@@ -7897,8 +8006,19 @@ class Pilot {
           // opened) is returned to the model as a tool result instead of
           // aborting the whole task. Log it as a replan so diagnostics show
           // which step stopped the batch.
-          if (receipt.error) trace("replan", Error(receipt.error));
-          else {
+          if (receipt.error) {
+            trace("replan", Error(receipt.error));
+            // Unknown dispatches belong to the effect-reconciliation lane,
+            // not method retry. Keep its fresh-evidence/owner-confirmation
+            // path reachable and never substitute another send or delete.
+            if (!receipt.effects?.some((row) => row.state === "unknown"))
+              rejectMethod(
+                receipt.error,
+                "dispatch-failed",
+                description.frame,
+                steps,
+              );
+          } else {
             trace("executed");
             const sent = steps.slice(0, receipt.completed);
             if (sent.some((step) => taskState.scrollProbe(step)))
@@ -8140,7 +8260,8 @@ class Pilot {
         if (
           achieved ||
           taskState.openDispatched ||
-          (steps.length === 1 && ["open", "switch"].includes(steps[0].action))
+          (steps.length === 1 &&
+            ["open", "switch", "focus"].includes(steps[0].action))
         ) {
           // Only a new native foreground read can validate a just-issued
           // launch. frame.meta.app still describes the pre-action capture.
@@ -8159,7 +8280,7 @@ class Pilot {
             !receipt.error &&
             !receipt.interrupted &&
             steps.length === 1 &&
-            ["open", "switch"].includes(steps[0].action) &&
+            ["open", "switch", "focus"].includes(steps[0].action) &&
             foregroundStepEvidence(this.harness, goalToken, {
               ids: receipt.effectIds,
               frame: description.frame,

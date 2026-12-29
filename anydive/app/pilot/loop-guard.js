@@ -1,6 +1,6 @@
 // The planner chooses one batch per screenshot. When it repeats the same
 // batch on an unchanged screen, the previous attempt had no visible effect:
-// skip the repeat once with a hint, then pause instead of looping.
+// exclude the method and hand recovery its evidence (not a task-stop signal).
 const { diffScore } = require("../freefall/change");
 const passive = new Set(["observe", "inspect", "sleep", "wait", "display"]);
 
@@ -53,7 +53,8 @@ function batchGuard() {
   let last = null;
   const history = [];
   const corrected = new Set();
-  return (steps, digest, view, grounding, correction) => {
+  let foreground;
+  const guard = (steps, digest, view, grounding, correction) => {
     const next = keys(steps);
     if (!next.length) return null;
     const click = pointer(next);
@@ -213,6 +214,19 @@ function batchGuard() {
     });
     return null;
   };
+  guard.observeForeground = (app) => {
+    if (typeof app !== "string" || !app.trim()) return;
+    if (foreground && foreground !== app) {
+      const preparation = (entry) =>
+        entry?.keys.length === 1 &&
+        ["switch", "open", "focus"].includes(entry.keys[0].action);
+      for (let i = history.length - 1; i >= 0; i--)
+        if (preparation(history[i])) history.splice(i, 1);
+      if (preparation(last)) last = null;
+    }
+    foreground = app;
+  };
+  return guard;
 }
 
 module.exports = { batchGuard, keys, same, nearClick };

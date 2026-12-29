@@ -114,7 +114,7 @@ class StepCycle {
       // fully known native postcondition. Never persist this input authority.
       ...(!trim(expectation) &&
         steps.length === 1 &&
-        ["open", "switch"].includes(steps[0].action) && {
+        ["open", "switch", "focus"].includes(steps[0].action) && {
           nativeTarget: steps[0].text,
         }),
     };

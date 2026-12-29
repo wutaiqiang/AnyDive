@@ -436,6 +436,16 @@ function setup(outputs, environment = {}) {
 // recovery-round timeout. They must keep refusing unsafe input without
 // claiming success while the real loop remains available for another route.
 function ownerStopsWhenRepliesEnd(f) {
+  const diagnose = f.pilot.env.diagnose;
+  f.pilot.env.diagnose = (event, row) => {
+    diagnose?.(event, row);
+    // A correctly exhausted recovery no longer asks for endless identical
+    // model replies. Simulate the owner's stop while eyes remain active.
+    if (row.loopState === "waiting-evidence") {
+      assert.equal(f.pilot.harness.goalCurrent().status, "active");
+      f.pilot.pause();
+    }
+  };
   const send = f.pilot.wire.send;
   f.pilot.wire.send = async (...args) => {
     const result = await send(...args);
@@ -10636,9 +10646,9 @@ test("declining one deletion preserves task progress and resumes without replayi
   assert.equal(f.pilot.harness.goalCurrent().status, "completed");
 });
 
-test("fast recovery exhaustion hands off to slow assessment without stopping an independent alternative", async (t) => {
+test("fast recovery exhaustion consumes a concrete slow route without replenishing the rejected method", async (t) => {
   const f = setup([
-    ...Array.from({ length: 4 }, (_, i) =>
+    ...Array.from({ length: 3 }, (_, i) =>
       batch(i + 1, `click ${100 + i},200`),
     ),
     batch(5, "switch 微信"),
@@ -10656,10 +10666,27 @@ test("fast recovery exhaustion hands off to slow assessment without stopping an 
   f.pilot.env.clickLoop = () => (steps) =>
     steps.some((s) => s.action === "click") ? { pause: true } : null;
   f.pilot.env.diagnose = (event, value) => feedback.push({ event, ...value });
-  const slow = Promise.withResolvers();
-  f.pilot.env.superviseTask = () => slow.promise;
+  f.pilot.env.superviseTask = async () => ({
+    outcome: "continue",
+    evidence: "The failed clicks did not activate the requested app.",
+    obligations: [
+      {
+        id: "app",
+        description: "Activate the requested app",
+        state: "pending",
+        evidence: "Notes is still frontmost",
+      },
+    ],
+    remaining: ["Use native app switching, not coordinates"],
+    proposalDecisions: [],
+    nextStep: {
+      obligationId: "app",
+      purpose: "Activate the app",
+      target: "微信",
+      expectedResult: "WeChat is frontmost",
+    },
+  });
   await f.pilot.ask("切换到微信");
-  slow.resolve({});
   assert.deepEqual(f.errors, []);
   assert.deepEqual(
     f.ctx.events,
@@ -10668,7 +10695,7 @@ test("fast recovery exhaustion hands off to slow assessment without stopping an 
   );
   assert.deepEqual(switched, ["微信"]);
   assert(feedback.some((row) => row.loopState === "handoff"));
-  assert(f.requests.length >= 5);
+  assert.equal(f.requests.length, 4);
   assert(!f.messages.some((message) => /Local recovery/.test(message)));
   assert.equal(f.pilot.harness.goalCurrent().status, "completed");
 });
@@ -12951,8 +12978,8 @@ test("a vetoed action cannot become success through observe/prose/done instead o
   assert.deepEqual(f.ctx.events, []);
   assert.equal(
     f.requests.length,
-    4,
-    "false done does not finish; the owner can stop the continuing recovery",
+    3,
+    "false done does not finish or buy another POST; the owner can stop evidence waiting",
   );
   assert.equal(f.pilot.harness.goalCurrent().status, "paused");
   assert.deepEqual(f.messages, []);
@@ -14225,4 +14252,78 @@ test("a premature foreground completion gets another route without losing the sa
   assert.equal(f.pilot.harness.goalCurrent().status, "completed");
   assert(!f.messages.includes("opened"));
   assert.equal(checkpointContext(f.requests[2][1]).goal.status, "active");
+});
+
+test("repeated app switching uses native focus without another planner request and continues the same goal", async () => {
+  const f = setup([]);
+  let app = "Browser",
+    calls = 0;
+  const actions = [],
+    states = [];
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.app = f.pilot.env.foregroundApp = () => app;
+  f.pilot.env.batchGuard = require("../app/pilot/loop-guard").batchGuard;
+  f.ctx.switchApp = async (name) => actions.push(["switch", name]);
+  f.ctx.focusApp = async (name) => {
+    actions.push(["focus", name]);
+    app = name;
+  };
+  f.pilot.env.diagnose = (_, row) => states.push(row);
+  f.pilot.wire.send = async (base, items, snapshot) => {
+    calls++;
+    assert(calls <= 4, "recovery must not keep asking for the same switch");
+    if (app === "ChatApp") {
+      assert.equal(checkpointContext(snapshot()).executionLoop.mode, "working");
+      return batch(calls, 'done "ready"');
+    }
+    return batch(calls, 'switch "ChatApp"');
+  };
+  await f.pilot.ask("Prepare the selected draft in ChatApp");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(actions, [
+    ["switch", "ChatApp"],
+    ["focus", "ChatApp"],
+  ]);
+  assert.equal(calls, 3);
+  assert.deepEqual(f.messages, ["ready"]);
+  assert(states.some((row) => row.loopState === "alternate-method"));
+});
+
+test("observed Browser to ChatApp to Browser to ChatApp visits do not count as failed retries", async () => {
+  const f = setup([
+    batch(1, 'switch "ChatApp"'),
+    batch(2, 'switch "Browser"'),
+    batch(3, 'switch "ChatApp"'),
+    batch(4, 'done "ready"'),
+  ]);
+  let app = "Browser";
+  const actions = [];
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.app = f.pilot.env.foregroundApp = () => app;
+  f.pilot.env.batchGuard = require("../app/pilot/loop-guard").batchGuard;
+  f.ctx.switchApp = async (name) => {
+    actions.push(name);
+    app = name;
+  };
+  await f.pilot.ask("Collect the selected information and prepare the draft");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(actions, ["ChatApp", "Browser", "ChatApp"]);
+  assert.deepEqual(f.messages, ["ready"]);
+});
+
+test("24 identical bad proposals consume a bounded number of requests, then keep eyes and goal active", async () => {
+  const f = setup(
+    Array.from({ length: 24 }, (_, i) => batch(i, "click 500,500")),
+  );
+  f.pilot.env.batchGuard = require("../app/pilot/loop-guard").batchGuard;
+  const states = [];
+  f.pilot.env.diagnose = (_, row) => states.push(row);
+  ownerStopsWhenRepliesEnd(f);
+  await f.pilot.ask("Open the selected panel");
+  assert(f.requests.length <= 4);
+  assert.equal(f.ctx.events.filter(([kind]) => kind === "click").length, 1);
+  assert.equal(states.filter((row) => row.loopState === "handoff").length, 1);
+  assert(states.some((row) => row.loopState === "waiting-evidence"));
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.messages, []);
 });

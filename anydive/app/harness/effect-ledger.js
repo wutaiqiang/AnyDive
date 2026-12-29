@@ -50,7 +50,7 @@ class EffectLedger {
   // Check before asking for another confirmation too. Approval cannot make
   // an unknown deletion safe to replay, and must not become an empty ritual.
   assertReplaySafe(step, { app = "", display = "" } = {}) {
-    const appTarget = ["open", "switch"].includes(step.action);
+    const appTarget = ["open", "switch", "focus"].includes(step.action);
     const addressed = appTarget || step.action === "open_url";
     const fingerprint = createHash("sha256")
       .update(
@@ -110,7 +110,7 @@ class EffectLedger {
       app: String(app).slice(0, 100),
       display: String(display).slice(0, 100),
       action: describeStep(step),
-      ...(["open", "switch"].includes(step.action) && {
+      ...(["open", "switch", "focus"].includes(step.action) && {
         expectation: {
           kind: "foreground",
           target: String(step.text || "").slice(0, 120),
@@ -128,7 +128,7 @@ class EffectLedger {
       risky: !!risky(step),
       state: "prepared",
       at: this.clock(),
-      ...(["open", "switch"].includes(step.action) &&
+      ...(["open", "switch", "focus"].includes(step.action) &&
       validIdentity(beforeForeground)
         ? { restore: { kind: "foreground", before: { ...beforeForeground } } }
         : {}),

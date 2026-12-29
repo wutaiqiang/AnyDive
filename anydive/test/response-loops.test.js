@@ -36,7 +36,16 @@ const sample = (progressVersion = 2, frame = 5) => ({
 test("current scoped advice returns only one recovery decision, not proof or unlimited retries", () => {
   const loop = new ExecutionRecovery({}, token);
   const contract = { ...token, version: 3 };
-  const value = { ...assessment, version: 3, frame: 8 };
+  const value = {
+    ...assessment,
+    version: 3,
+    frame: 8,
+    nextStep: {
+      purpose: "Repair app activation",
+      target: "native app focus",
+      expectedResult: "Requested app becomes frontmost",
+    },
+  };
   loop.enter("grounding-unverified", { frame: 7 });
   assert(loop.plan());
   assert(loop.plan());
@@ -203,7 +212,9 @@ test("handoff preserves unresolved methods and progress without certifying or fi
   assert.equal(loop.context().handoffVersion, 1);
   assert.deepEqual(loop.state.incidents, incidents);
   assert.deepEqual(loop.state.progressKeys, []);
-  assert.equal(loop.plan(), true);
+  assert.equal(loop.plan(), false);
+  assert.equal(loop.handoff(5), false);
+  assert.equal(loop.context().handoffVersion, 1);
 });
 
 test("same-fault recovery handoffs refresh slow supervision without treating every frame as a new request", async (t) => {
@@ -661,4 +672,120 @@ test("scroll recovery allows one different moderate probe without erasing uncert
     false,
     "not an unlimited new coordinate allowance",
   );
+});
+
+test("24 repeated decisions and handoffs retain the same exclusion and do not replenish retries", () => {
+  const memory = {};
+  const loop = new ExecutionRecovery(memory, token);
+  const steps = [{ action: "switch", text: "WeChat" }];
+  loop.enter("input-method", { frame: 1, evidence: "Foreground unchanged" });
+  loop.reject(steps, { frame: 1, evidence: "Foreground unchanged" });
+  loop.plan();
+  loop.plan();
+  for (let frame = 2; frame <= 25; frame++) {
+    loop.reject(steps, { frame, evidence: "Foreground unchanged" });
+    loop.enter("input-method", { frame });
+    loop.handoff(frame);
+    assert.equal(loop.plan(), false);
+    assert(loop.excluded([{ action: "inspect" }, ...steps]));
+    assert.equal(
+      loop.advice(
+        { ...assessment, frame, version: 1 },
+        { ...token, version: 1 },
+      ),
+      false,
+    );
+  }
+  assert.equal(loop.state.methods.length, 1);
+  assert.equal(loop.state.methods[0].rejections, 25);
+  assert.equal(loop.context().handoffVersion, 1);
+  const resumed = new ExecutionRecovery(memory, token);
+  assert(resumed.excluded(steps));
+  assert.equal(resumed.plan(), false);
+});
+
+test("recovery selects a different native interface once without manufacturing external effects", () => {
+  const loop = new ExecutionRecovery({}, token);
+  loop.enter("input-method", { frame: 1 });
+  loop.reject([{ action: "switch", text: "WeChat" }], { frame: 1 });
+  assert.equal(loop.route({ focus: true }), 'focus "WeChat"');
+  loop.handoff(2);
+  assert.equal(loop.route({ focus: true }), null);
+  loop.reject([{ action: "focus", text: "WeChat" }], { frame: 2 });
+  assert.equal(loop.route({ focus: true, switchApp: true }), null);
+  assert.equal(loop.context().excludedMethods.length, 2);
+  loop.enter("step-evidence", { frame: 3, pendingEffect: true });
+  assert.equal(loop.route({ focus: true, app: "Safari" }), null);
+});
+
+test("native app visits release only preparation exclusions, not unknown submission methods", () => {
+  const loop = new ExecutionRecovery({}, token);
+  loop.observeForeground("Safari");
+  loop.enter("input-method", { frame: 1 });
+  const prep = [{ action: "switch", text: "WeChat" }];
+  const send = [{ action: "press", text: "enter" }];
+  loop.reject(prep, { frame: 1 });
+  loop.reject(send, { frame: 2 });
+  loop.handoff(3);
+  assert.equal(loop.observeForeground("Safari"), false);
+  assert(loop.excluded(prep));
+  assert(loop.observeForeground("WeChat"));
+  assert.equal(loop.excluded(prep), undefined);
+  assert(loop.excluded(send));
+  loop.admittedUpdate();
+  assert(loop.excluded(send), "an answer is not delivery evidence");
+});
+
+test("only bound changed scene evidence wakes a decision; it never clears a failed method", () => {
+  const loop = new ExecutionRecovery({}, token);
+  const row = {
+    source: "screen",
+    imageMatched: true,
+    contextMatched: true,
+    frameHash: "before",
+    frame: 1,
+    sceneFacts: ["List page"],
+  };
+  loop.observeScene(row);
+  loop.enter("input-method", { frame: 1 });
+  const click = [{ action: "click", x: 200, y: 300 }];
+  loop.reject(click, { frame: 1 });
+  loop.plan();
+  loop.plan();
+  loop.handoff(2);
+  assert.equal(loop.observeScene({ ...row, frame: 2 }), false);
+  assert.equal(
+    loop.observeScene({ ...row, frameHash: "cursor-only", frame: 2 }),
+    false,
+  );
+  assert.equal(
+    loop.observeScene({
+      ...row,
+      imageMatched: false,
+      sceneFacts: ["Article page"],
+      frameHash: "new",
+    }),
+    false,
+  );
+  assert.equal(loop.plan(), false);
+  assert(
+    loop.observeScene({
+      ...row,
+      sceneFacts: ["Article page"],
+      frameHash: "new",
+      frame: 3,
+    }),
+  );
+  assert(loop.plan());
+  assert.equal(loop.plan(), false);
+  assert(loop.excluded(click));
+});
+
+test("a focus repair never certifies progress by activating the already frontmost app", () => {
+  const loop = new ExecutionRecovery({}, token);
+  loop.enter("input-method", { frame: 1 });
+  loop.reject([{ action: "switch", text: "WeChat" }], { frame: 1 });
+  assert.equal(loop.route({ focus: true, app: "WeChat" }), null);
+  loop.reject([{ action: "click", x: 200, y: 200 }], { frame: 2 });
+  assert.equal(loop.route({ focus: true, app: "WeChat" }), null);
 });
