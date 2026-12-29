@@ -399,15 +399,18 @@ class ExecutionRecovery {
       remaining: Math.max(0, Math.ceil(s.waitUntil - this.clock())),
     };
   }
-  waitExpired() {
+  fallbackDecision(reason = "recovery-fallback-ready") {
     const s = this.state;
-    if (s.waitFallbackUsed) return false;
+    if (s.mode !== "recovery" || s.waitFallbackUsed) return false;
     s.waitFallbackUsed = true;
     s.rounds = Math.min(s.rounds, this.limit - 1);
-    this.report("fallback-decision", { reason: "recovery-wait-expired" });
+    this.report("fallback-decision", { reason });
     // A fresh decision may choose an untried route, but NONE of the failed
     // inputs/effect receipts is released. A second empty wait cannot spin.
     return true;
+  }
+  waitExpired() {
+    return this.fallbackDecision("recovery-wait-expired");
   }
   resetScheduling() {
     const s = this.state;

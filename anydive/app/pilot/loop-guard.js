@@ -226,6 +226,27 @@ function batchGuard() {
     }
     foreground = app;
   };
+  guard.verified = (result, steps) => {
+    const next = keys(steps);
+    if (
+      result?.status !== "verified" ||
+      !result.evidence ||
+      !(result.observedFrame > result.frame) ||
+      !next.length
+    )
+      return;
+    // A successful click is not a failed method. Keep it guarded immediately
+    // afterwards; retire it only when a DIFFERENT input has independently
+    // advanced the task (e.g. another draft is now visibly prepared). This
+    // permits reusing Send for new content without letting an uncertain send,
+    // changed pixels, an observe, or rephrased expectation erase its receipt.
+    for (let i = history.length - 1; i >= 0; i--) {
+      const entry = history[i];
+      if (entry.verified && !same(entry.keys, next)) history.splice(i, 1);
+      else if (same(entry.keys, next)) entry.verified = true;
+    }
+    if (last && !history.includes(last)) last = history.at(-1) || null;
+  };
   return guard;
 }
 

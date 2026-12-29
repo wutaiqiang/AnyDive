@@ -5396,6 +5396,16 @@ class Pilot {
             const waiting = recoveryLoop.waitBudget(
               require("../model-timeouts").visualMs(11000) + 1000,
             );
+            if (recoveryLoop.fallbackDecision()) {
+              // Spend the existing ONE fallback decision now, while slow
+              // supervision/eyes are still working, not after an unconditional
+              // 12 s join. Keep the same wait deadline and method exclusions;
+              // an unsuccessful fallback cannot buy another decision.
+              this.wire.previous = null;
+              output = undefined;
+              cap.fence();
+              continue;
+            }
             env.diagnose?.("task-feedback", {
               taskPhase: "loop",
               loopLane: "execution",
@@ -5641,7 +5651,8 @@ class Pilot {
         // frame. Review and next-step planning start together; only dependent
         // input / speech wait. Navigation shares this semantic step contract;
         // specialized scroll/media evidence still uses its own signals.
-        const stepReview = stepTicket
+        let settledStep;
+        const rawStepReview = stepTicket
           ? (nativeStep
               ? Promise.resolve(nativeStep)
               : stepTicket.fresh && stepTimeoutMs > 0
@@ -5694,6 +5705,158 @@ class Pilot {
             ).then((outcome) => {
               stepReviewCompleted = performance.now();
               return outcome;
+            })
+          : null;
+        // Publish fresh evidence as soon as it arrives. Planning and review
+        // are independent producers; waiting for decoder EOF here stranded
+        // verified native/visual progress behind the next model request.
+        const stepReview = rawStepReview
+          ? rawStepReview.then(async (outcome) => {
+              combined.throwIfAborted();
+              work.check();
+              if (this.run !== run)
+                throw new DOMException("Step review superseded", "AbortError");
+              let contextChanged = revision !== env.displayRevision?.();
+              let pageChanged = false;
+              if (!contextChanged) {
+                try {
+                  await require("./scroll-context").checkScrollContext(
+                    { ...times.scrollContext, sample: undefined },
+                    {
+                      signal: combined,
+                      foreground: env.foregroundIdentity,
+                      page: () => env.foregroundPage?.(combined),
+                    },
+                  );
+                  work.check();
+                  contextChanged = revision !== env.displayRevision?.();
+                } catch (error) {
+                  combined.throwIfAborted();
+                  work.check();
+                  if (!(error instanceof Reobserve)) throw error;
+                  contextChanged = true;
+                  pageChanged =
+                    error.contextChange === "page" &&
+                    revision === env.displayRevision?.();
+                }
+              }
+              if (contextChanged)
+                outcome = { outcome: "uncertain", evidence: "" };
+              const result = pageChanged
+                ? cycle.defer(stepTicket)
+                : cycle.settle(stepTicket, outcome);
+              // These are bounded NO-PROGRESS bursts, not a lifetime task cap.
+              // Only independent same-step visual verification renews them;
+              // changed pixels, dispatch receipts and model prose do not.
+              if (result?.status === "verified") {
+                taskRounds = 0;
+                taskActions = 0;
+                noProgress = 0;
+                guard?.verified?.(result, stepTicket.pending.steps);
+              }
+              attention.clear(result?.status || "uncertain", description.frame);
+              if (!stepTicket.reconciling)
+                this.proceduralExperience.record(result, {
+                  app: result?.app,
+                  token: goalToken,
+                  platform: env.platform ?? process.platform,
+                });
+              if (result && groundingReplacementStep === result.id) {
+                if (result.status === "verified")
+                  resolveGrounding({
+                    type: "observation",
+                    frame: description.frame,
+                    detail: result.evidence,
+                  });
+                // A first negative AFTER may precede a late UI update. Keep
+                // this replacement's identity for fresh reinspection; the
+                // negative result is not task completion, but neither may it
+                // orphan a blocker after THIS replacement later verifies.
+              }
+              this.syncGoalPlan(goalToken);
+              diagnoseStep(
+                result?.outcome || "uncertain",
+                stepTicket.pending.row.id,
+                {
+                  stage: "action",
+                  state:
+                    result?.status === "verified" ? "completed" : "unverified",
+                  reason: contextChanged
+                    ? pageChanged
+                      ? "step-page-changed"
+                      : "step-context-changed"
+                    : nativeStep
+                      ? nativeStep.evidenceSource || "native-foreground"
+                      : !stepTicket.fresh
+                        ? "step-stale-frame"
+                        : outcome.timedOut
+                          ? "step-review-timeout"
+                          : outcome.unavailable
+                            ? "step-review-failed"
+                            : "step-" + (result?.outcome || "uncertain"),
+                  dispatchedFrame: stepTicket.pending.row.frame,
+                  observedFrame: description.frame,
+                  attempt: result?.observations,
+                  contextRefreshes: result?.contextRefreshes,
+                  reviewFailures: result?.reviewFailures,
+                  evidenceSource: result?.evidenceSource,
+                  durationMs: Math.round(performance.now() - reviewStarted),
+                  reviewDurationMs: Math.round(
+                    stepReviewCompleted - reviewStarted,
+                  ),
+                  reviewBudgetMs: stepTimeoutMs,
+                },
+              );
+              progressPending = result?.status !== "verified";
+              if (result?.status === "verified" && !unverifiedTarget)
+                repairProgress("step:" + result.id, {
+                  frame: description.frame,
+                  dispatchedFrame: result.frame,
+                  evidence: result.evidence,
+                  steps: stepTicket.pending.steps,
+                });
+              if (result?.status === "not-achieved" && stepTicket.pending.steps)
+                recoveryLoop.failed(stepTicket.pending.steps, {
+                  frame: description.frame,
+                  attempt: `step:${result.id}`,
+                  target: stepTicket.pending.row.target,
+                  evidence: result.evidence,
+                  retryable:
+                    !stepTicket.partial &&
+                    stepTicket.pending.steps.every(
+                      (s) =>
+                        !s.deletion &&
+                        (["open", "switch", "focus"].includes(s.action) ||
+                          require("./structured-actions").mediaActions.has(
+                            s.action,
+                          )),
+                    ),
+                });
+              if (result?.status !== "verified") {
+                recoveryLoop.enter(
+                  result?.status === "not-achieved"
+                    ? "step-not-achieved"
+                    : "step-evidence",
+                  {
+                    frame: description.frame,
+                    evidence: result?.evidence,
+                    pendingEffect: !!cycle.pending,
+                  },
+                );
+              } else if (
+                !evidenceOnly &&
+                !unverifiedTarget &&
+                !methodBlock() &&
+                !unansweredQuestions.size &&
+                !cycle.needsRepair
+              ) {
+                // Release only the review prerequisite. CommandStream still
+                // enforces its own syntax, action boundaries and input leases.
+                stream.blocked = false;
+              }
+              settledStep = { outcome, result, contextChanged, pageChanged };
+              if (result?.status === "verified") observeSupervision();
+              return { ...outcome, outcome: result?.outcome || "uncertain" };
             })
           : null;
         const outcomeReview = stepReview || navigationReview || viewportReview;
@@ -6006,14 +6169,19 @@ class Pilot {
             plannerRounds++;
           }
           if (stepReview) {
-            let outcome = await stepReview;
+            await stepReview;
             combined.throwIfAborted();
             work.check();
             if (this.run !== run) return;
-            let contextChanged = revision !== env.displayRevision?.();
-            let pageChanged = false;
-            if (!contextChanged) {
+            const { outcome, result, contextChanged, pageChanged } =
+              settledStep;
+            if (result?.status === "verified") {
+              // Publishing evidence early does not lease the screen until
+              // decoder EOF. Keep the verified historical result, but retire
+              // a prepared next action if its app/page changed meanwhile.
               try {
+                if (revision !== env.displayRevision?.())
+                  throw new Reobserve("Display changed after step review");
                 await require("./scroll-context").checkScrollContext(
                   { ...times.scrollContext, sample: undefined },
                   {
@@ -6023,118 +6191,25 @@ class Pilot {
                   },
                 );
                 work.check();
-                contextChanged = revision !== env.displayRevision?.();
               } catch (error) {
                 combined.throwIfAborted();
                 work.check();
                 if (!(error instanceof Reobserve)) throw error;
-                contextChanged = true;
-                pageChanged =
-                  error.contextChange === "page" &&
-                  revision === env.displayRevision?.();
+                await stream.cancel();
+                cancelSpeech();
+                diagnoseStep("discarded", stepTicket.pending.row.id, {
+                  stage: "model",
+                  state: "cancelled",
+                  reason: "step-plan-context-changed",
+                  observedFrame: description.frame,
+                });
+                this.wire.previous = null;
+                output = undefined;
+                cap.fence();
+                continue;
               }
             }
-            if (contextChanged)
-              outcome = { outcome: "uncertain", evidence: "" };
-            const result = pageChanged
-              ? cycle.defer(stepTicket)
-              : cycle.settle(stepTicket, outcome);
-            // These are bounded NO-PROGRESS bursts, not a lifetime task cap.
-            // Only independent same-step visual verification renews them;
-            // changed pixels, dispatch receipts and model prose do not.
-            if (result?.status === "verified") {
-              taskRounds = 0;
-              taskActions = 0;
-              noProgress = 0;
-            }
-            attention.clear(result?.status || "uncertain", description.frame);
-            if (!stepTicket.reconciling)
-              this.proceduralExperience.record(result, {
-                app: result?.app,
-                token: goalToken,
-                platform: env.platform ?? process.platform,
-              });
-            if (result && groundingReplacementStep === result.id) {
-              if (result.status === "verified")
-                resolveGrounding({
-                  type: "observation",
-                  frame: description.frame,
-                  detail: result.evidence,
-                });
-              else if (!cycle.pending) groundingReplacementStep = null;
-            }
-            this.syncGoalPlan(goalToken);
-            if (result?.status === "verified") observeSupervision();
-            diagnoseStep(
-              result?.outcome || "uncertain",
-              stepTicket.pending.row.id,
-              {
-                stage: "action",
-                state:
-                  result?.status === "verified" ? "completed" : "unverified",
-                reason: contextChanged
-                  ? pageChanged
-                    ? "step-page-changed"
-                    : "step-context-changed"
-                  : nativeStep
-                    ? nativeStep.evidenceSource || "native-foreground"
-                    : !stepTicket.fresh
-                      ? "step-stale-frame"
-                      : outcome.timedOut
-                        ? "step-review-timeout"
-                        : outcome.unavailable
-                          ? "step-review-failed"
-                          : "step-" + (result?.outcome || "uncertain"),
-                dispatchedFrame: stepTicket.pending.row.frame,
-                observedFrame: description.frame,
-                attempt: result?.observations,
-                contextRefreshes: result?.contextRefreshes,
-                reviewFailures: result?.reviewFailures,
-                evidenceSource: result?.evidenceSource,
-                plannerPreempted,
-                durationMs: Math.round(performance.now() - reviewStarted),
-                reviewDurationMs: Math.round(
-                  stepReviewCompleted - reviewStarted,
-                ),
-                reviewBudgetMs: stepTimeoutMs,
-              },
-            );
-            progressPending = false;
-            if (result?.status === "verified" && !unverifiedTarget)
-              repairProgress("step:" + result.id, {
-                frame: description.frame,
-                dispatchedFrame: result.frame,
-                evidence: result.evidence,
-                steps: stepTicket.pending.steps,
-              });
-            if (result?.status === "not-achieved" && stepTicket.pending.steps)
-              recoveryLoop.failed(stepTicket.pending.steps, {
-                frame: description.frame,
-                attempt: `step:${result.id}`,
-                target: stepTicket.pending.row.target,
-                evidence: result.evidence,
-                retryable:
-                  !stepTicket.partial &&
-                  stepTicket.pending.steps.every(
-                    (s) =>
-                      !s.deletion &&
-                      (["open", "switch", "focus"].includes(s.action) ||
-                        require("./structured-actions").mediaActions.has(
-                          s.action,
-                        )),
-                  ),
-              });
             if (result?.status !== "verified") {
-              recoveryLoop.enter(
-                result?.status === "not-achieved"
-                  ? "step-not-achieved"
-                  : "step-evidence",
-                {
-                  frame: description.frame,
-                  evidence: result?.evidence,
-                  pendingEffect: !!cycle.pending,
-                },
-              );
               draft.abort(
                 new DOMException(
                   "Step evidence retired this draft.",
@@ -7731,6 +7806,9 @@ class Pilot {
               groundingMisses + 1,
             );
           groundingMisses++;
+          // A newly rejected target supersedes the earlier replacement link;
+          // late evidence for that old step cannot clear this newer blocker.
+          groundingReplacementStep = null;
           recoveryLoop.enter("grounding-unverified", {
             frame: description.frame,
             evidence: reason,

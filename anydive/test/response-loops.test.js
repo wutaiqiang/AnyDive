@@ -1170,3 +1170,30 @@ test("one obstacle retains its evidence watermark and wait deadline across captu
   );
   assert(loop.excluded(blocked));
 });
+
+test("fallback can plan before slow advice arrives without increasing the obstacle budget", () => {
+  let now = 100;
+  const memory = {};
+  const loop = new ExecutionRecovery(memory, token, { clock: () => now });
+  const failed = [{ action: "click", x: 500, y: 500 }];
+  assert.equal(loop.fallbackDecision(), false);
+  loop.enter("input-method", { frame: 1 });
+  loop.reject(failed, { frame: 1 });
+  loop.plan();
+  loop.plan();
+  const waiting = loop.waitBudget(12000);
+  assert(loop.fallbackDecision());
+  assert(loop.plan());
+  assert.equal(loop.plan(), false);
+  assert(loop.excluded(failed));
+  now += 500;
+  const resumed = new ExecutionRecovery(memory, token, { clock: () => now });
+  assert.equal(resumed.fallbackDecision(), false);
+  assert.equal(resumed.waitBudget(12000).remaining, waiting.remaining - 500);
+  now += 12000;
+  assert.equal(
+    resumed.waitExpired(),
+    false,
+    "timeout cannot refill the already used fallback",
+  );
+});

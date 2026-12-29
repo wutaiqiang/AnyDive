@@ -476,6 +476,8 @@ const enums = {
     "recovery-exhausted",
     "recovery-current-state",
     "recovery-wait-expired",
+    "recovery-fallback-ready",
+    "step-plan-context-changed",
     "recovery-no-new-route",
     "dependent-input-unverified",
     "whole-task-review",

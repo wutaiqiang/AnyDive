@@ -1725,6 +1725,8 @@ test("recovery scheduling and dependent-input reasons survive sanitized diagnost
   for (const reason of [
     "recovery-current-state",
     "recovery-wait-expired",
+    "recovery-fallback-ready",
+    "step-plan-context-changed",
     "recovery-no-new-route",
     "dependent-input-unverified",
   ]) {
@@ -1738,7 +1740,7 @@ test("recovery scheduling and dependent-input reasons survive sanitized diagnost
     });
   }
   const rows = unpack(d).records.filter((row) => row.event === "task-feedback");
-  assert.equal(rows.length, 4);
+  assert.equal(rows.length, 6);
   assert(
     rows.every((row) => row.reason && row.loopState === "fallback-decision"),
   );

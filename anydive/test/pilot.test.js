@@ -12981,8 +12981,8 @@ test("a vetoed action cannot become success through observe/prose/done instead o
   assert.deepEqual(f.ctx.events, []);
   assert.equal(
     f.requests.length,
-    3,
-    "false done does not finish or buy another POST; the owner can stop evidence waiting",
+    4,
+    "false done cannot finish; the one bounded fallback is now attempted before evidence waiting",
   );
   assert.equal(f.pilot.harness.goalCurrent().status, "paused");
   assert.deepEqual(f.messages, []);
@@ -14323,7 +14323,7 @@ test("24 identical bad proposals consume a bounded number of requests, then keep
   f.pilot.env.diagnose = (_, row) => states.push(row);
   ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("Open the selected panel");
-  assert(f.requests.length <= 4);
+  assert(f.requests.length <= 5);
   assert.equal(f.ctx.events.filter(([kind]) => kind === "click").length, 1);
   assert.equal(states.filter((row) => row.loopState === "handoff").length, 1);
   assert(states.some((row) => row.loopState === "waiting-evidence"));
@@ -14533,7 +14533,7 @@ test("unchanged obstacle gets one fallback decision then reports unfinished inst
   );
   assert.equal(
     states.filter((row) => row.loopState === "waiting-evidence").length,
-    2,
+    1,
   );
   assert(states.some((row) => row.reason === "recovery-no-new-route"));
   assert.equal(f.pilot.harness.goalCurrent().status, "paused");
@@ -14608,3 +14608,251 @@ test(
     assert.equal(f.pilot.harness.goalCurrent().status, "completed");
   },
 );
+
+for (const source of ["visual", "native"]) {
+  test(`${source} step evidence updates shared progress while the next decoder is still pending`, async (t) => {
+    const f = setup([
+      batch(
+        1,
+        source === "native"
+          ? "switch Mail"
+          : 'expect "Draft visible"\ntype "first"',
+      ),
+      batch(2, 'done "准备好了"'),
+    ]);
+    t.after(() => f.pilot.close());
+    stepCycleFixture(f);
+    let app = "Notes";
+    f.pilot.env.platform = "darwin";
+    f.pilot.env.app = f.pilot.env.foregroundApp = () => app;
+    f.ctx.switchApp = async () => {
+      app = "Mail";
+    };
+    if (source === "native")
+      f.pilot.env.verifyStep = () =>
+        assert.fail("native evidence needs no VLM");
+    const started = Promise.withResolvers(),
+      published = Promise.withResolvers(),
+      decoder = Promise.withResolvers();
+    const reports = [];
+    f.pilot.env.diagnose = (event, row) => {
+      reports.push({ event, ...row });
+      if (event === "step-feedback" && row.stepPhase === "verified")
+        published.resolve();
+    };
+    const send = f.pilot.wire.send;
+    f.pilot.wire.send = async (...args) => {
+      const result = await send(...args);
+      if (f.requests.length === 2) {
+        started.resolve();
+        await decoder.promise;
+      }
+      return result;
+    };
+    const running = f.pilot.ask("准备当前应用的内容");
+    await started.promise;
+    await published.promise;
+    assert.equal(f.pilot.taskMemory.executionCycle.rows[0].status, "verified");
+    assert.equal(
+      f.pilot.harness.goalCurrent().plan.steps[0].status,
+      "verified",
+    );
+    assert.equal(f.requests.length, 2);
+    assert.deepEqual(
+      f.messages,
+      [],
+      "a verified step is not yet whole-task completion",
+    );
+    decoder.resolve();
+    await running;
+    assert.deepEqual(f.errors, []);
+    assert.equal(reports.filter((r) => r.stepPhase === "verified").length, 1);
+    assert.equal(
+      f.requests.length,
+      2,
+      "publishing evidence adds no planner turn",
+    );
+  });
+}
+
+test("a foreground change after early evidence retires the decoding draft but preserves verified progress", async (t) => {
+  const f = setup([
+    batch(1, 'expect "Draft visible"\ntype "first"'),
+    batch(2, 'expect "Message sent"\npress enter'),
+    batch(3, 'done "草稿已保存"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  let foreground = { name: "WeChat", pid: 1, bundle: "chat" };
+  f.pilot.env.foregroundIdentity = () => foreground;
+  const published = Promise.withResolvers(),
+    decoder = Promise.withResolvers();
+  f.pilot.env.diagnose = (event, row) => {
+    if (event === "step-feedback" && row.stepPhase === "verified")
+      published.resolve();
+  };
+  const send = f.pilot.wire.send;
+  f.pilot.wire.send = async (...args) => {
+    const result = await send(...args);
+    if (f.requests.length === 2) await decoder.promise;
+    return result;
+  };
+  const running = f.pilot.ask("准备草稿，不要重复输入");
+  await published.promise;
+  foreground = { name: "Mail", pid: 2, bundle: "mail" };
+  decoder.resolve();
+  await running;
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.ctx.events, [["type", "first"]]);
+  assert.equal(
+    checkpointContext(f.requests[2][1]).executionCycle.steps[0].status,
+    "verified",
+  );
+});
+
+test("verified distinct drafts reuse one Send control without a repair turn", async (t) => {
+  const f = setup([
+    batch(1, 'expect "First message sent"\nclick 800,900'),
+    batch(2, 'expect "Second draft visible"\ntype "second item"'),
+    batch(3, 'expect "Second message sent"\nclick 800,900'),
+    batch(4, 'done "已发送两条"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  f.pilot.env.batchGuard = require("../app/pilot/loop-guard").batchGuard;
+  f.pilot.env.sample = () => new Uint8Array(5760);
+  await f.pilot.ask("发送当前草稿，再发第二条内容");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 2);
+  assert.equal(f.requests.length, 4);
+  assert.equal(f.messages.at(-1), "已发送两条");
+});
+
+test("a known focused query runs typing and submit in one batch with one outcome review", async (t) => {
+  const f = setup([
+    batch(
+      1,
+      'expect "Search results visible"\ntype "requested article"\npress enter',
+    ),
+    batch(2, 'done "已找到"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  let reviews = 0;
+  f.pilot.env.verifyStep = async ({ actions }) => {
+    reviews++;
+    assert.equal(actions.length, 2);
+    return { outcome: "verified", evidence: "Matching results visible" };
+  };
+  await f.pilot.ask("在当前已聚焦的搜索框查找文章");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.ctx.events, [
+    ["type", "requested article"],
+    ["key", "enter"],
+  ]);
+  assert.equal(reviews, 1);
+  assert.equal(f.requests.length, 2);
+});
+
+test("an available fallback route executes before waiting on slow supervision", async (t) => {
+  const f = setup([
+    ...Array.from({ length: 4 }, (_, i) => batch(i + 1, "click 500,500")),
+    batch(5, 'expect "Find visible"\nhotkey cmd+f'),
+    batch(6, 'done "查找框已打开"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  f.pilot.env.batchGuard = require("../app/pilot/loop-guard").batchGuard;
+  const reports = [];
+  f.pilot.env.diagnose = (event, row) => {
+    reports.push({ event, ...row });
+    assert.notEqual(
+      row.loopState,
+      "waiting-evidence",
+      "do not join slow advice before spending the available alternative decision",
+    );
+  };
+  await f.pilot.ask("打开查询面板");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.requests.length, 6);
+  assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 1);
+  assert.equal(f.ctx.events.filter(([op]) => op === "key").length, 1);
+  assert.equal(
+    reports.filter((r) => r.loopState === "fallback-decision").length,
+    1,
+  );
+  assert.equal(f.messages.at(-1), "查找框已打开");
+});
+
+test("late verification of the grounded replacement clears its blocker without another user continue", async (t) => {
+  const f = setup([
+    batch(1, 'expect "Requested panel open"\nclick 100,200'),
+    batch(2, 'expect "Requested panel open"\nclick 100,200'),
+    batch(3, 'done "discarded early completion"'),
+    batch(4, 'done "premature"'),
+    batch(5, 'done "premature"'),
+    batch(6, 'done "面板已打开"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  let locations = 0,
+    reviews = 0;
+  f.pilot.env.ground = async () =>
+    ++locations === 1
+      ? { confidence: 0, votes: 0, source: "planner" }
+      : { x: 100, y: 200, confidence: 0.99, votes: 2, source: "consensus" };
+  f.pilot.env.verifyStep = async () =>
+    ++reviews === 1
+      ? { outcome: "not-achieved", evidence: "Still loading" }
+      : {
+          outcome: "verified",
+          evidence: "Requested panel has finished loading",
+        };
+  await f.pilot.ask("打开选定的面板");
+  assert.deepEqual(f.errors, []);
+  assert.equal(locations, 2);
+  assert.equal(reviews, 2);
+  assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 1);
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+  assert(
+    f.pilot.harness.goalCurrent().blockers.find((r) => r.key === "grounding")
+      .resolved,
+  );
+});
+
+test("late verification of an old replacement cannot clear a newer target blocker", async (t) => {
+  const f = setup([
+    batch(1, 'expect "First panel open"\nclick 100,200'),
+    batch(2, 'expect "First panel open"\nclick 100,200'),
+    batch(3, 'done "discarded"'),
+    batch(4, 'expect "Second panel open"\nclick 700,800'),
+    batch(5, 'done "premature"'),
+    batch(6, 'done "premature"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  let locations = 0,
+    reviews = 0;
+  f.pilot.env.ground = async () =>
+    ++locations === 2
+      ? { x: 100, y: 200, confidence: 0.99, votes: 2, source: "consensus" }
+      : { confidence: 0, votes: 0, source: "planner" };
+  f.pilot.env.verifyStep = async () =>
+    ++reviews === 1
+      ? { outcome: "not-achieved", evidence: "First panel loading" }
+      : {
+          outcome: "verified",
+          evidence: "First panel has appeared; not the second panel",
+        };
+  ownerStopsWhenRepliesEnd(f);
+  await f.pilot.ask("打开两个面板");
+  assert.deepEqual(f.errors, []);
+  assert.equal(reviews, 2);
+  assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 1);
+  assert(
+    f.pilot.harness
+      .goalCurrent()
+      .blockers.some((r) => r.key === "grounding" && !r.resolved),
+  );
+  assert.deepEqual(f.messages, []);
+});
