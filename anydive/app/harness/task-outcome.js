@@ -20,6 +20,7 @@ function validate(value) {
       "proposalDecisions",
       "readingCoverage",
       "nextStep",
+      "externalBlocker",
     ]) ||
     !["complete", "continue", "blocked", "partial"].includes(value.outcome) ||
     !text(value.evidence, 600) ||
@@ -61,6 +62,28 @@ function validate(value) {
   )
     throw Error("Task outcome contradicts its obligations.");
   const proposals = new Set();
+  if (value.externalBlocker != null) {
+    const blocker = value.externalBlocker;
+    if (
+      value.outcome === "complete" ||
+      !keys(blocker, ["kind", "obligationIds", "evidence"]) ||
+      !["authentication", "permission", "payment", "user-choice"].includes(
+        blocker.kind,
+      ) ||
+      !text(blocker.evidence, 400) ||
+      !Array.isArray(blocker.obligationIds) ||
+      !blocker.obligationIds.length ||
+      blocker.obligationIds.length > 8 ||
+      new Set(blocker.obligationIds).size !== blocker.obligationIds.length ||
+      blocker.obligationIds.some(
+        (id) =>
+          !value.obligations.some(
+            (row) => row.id === id && row.state === "blocked",
+          ),
+      )
+    )
+      throw Error("Invalid external task blocker.");
+  }
   if (value.nextStep != null) {
     const next = value.nextStep;
     if (
@@ -104,6 +127,31 @@ function validate(value) {
   return structuredClone(value);
 }
 
+// A negative model verdict is evidence for replanning, not authority to stop
+// the entire Goal. Only a specific external prerequisite covering ALL remaining
+// outcomes can yield to the user. An independent pending outcome stays runnable.
+// This consumes the fresh, version-bound review; it does not certify success or
+// clear any uncertain input receipt.
+function requiresUserIntervention(review, { pendingQuestion } = {}) {
+  const blocker = review?.externalBlocker;
+  if (
+    !["blocked", "partial"].includes(review?.outcome) ||
+    !blocker ||
+    (blocker.kind === "user-choice" && !pendingQuestion)
+  )
+    return false;
+  const remaining = review.obligations.filter((row) =>
+    ["pending", "blocked"].includes(row.state),
+  );
+  return (
+    remaining.length > 0 &&
+    remaining.every(
+      (row) =>
+        row.state === "blocked" && blocker.obligationIds.includes(row.id),
+    )
+  );
+}
+
 function completionBlock(contract) {
   if (!contract) return null;
   if (contract.proposals.some((row) => row.state === "proposed"))
@@ -131,4 +179,4 @@ function completionBlock(contract) {
   }
   return null;
 }
-module.exports = { validate, completionBlock };
+module.exports = { validate, completionBlock, requiresUserIntervention };

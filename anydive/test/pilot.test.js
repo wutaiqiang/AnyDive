@@ -6095,7 +6095,7 @@ test("uncertain repeated input asks the owner and retries only after a fresh cap
     const f = setup([
       batch(1, "press enter"),
       batch(2, "press enter"),
-      batch(3, "press enter"),
+      ...(reply === 0 ? [] : [batch(3, "press enter")]),
       batch(4, 'done "submitted"'),
     ]);
     let inputs = 0;
@@ -6128,9 +6128,10 @@ test("uncertain repeated input asks the owner and retries only after a fresh cap
       effects[0].state,
       reply === 0 ? "verified" : reply === 1 ? "failed" : "unknown",
     );
-    if (reply === 1) {
+    if (reply === 0 || reply === 1) {
       assert(f.frames() > questionFrame);
       assert.equal(f.messages.at(-1), "submitted");
+      assert.equal(f.pilot.harness.goalCurrent().status, "completed");
     } else assert.match(f.messages.at(-1), /No repeated input/);
     assert.equal(f.pilot.harness.goalCurrent().pendingQuestion, null);
     assert.equal(f.pilot.harness.work.active.size, 0);
@@ -6160,25 +6161,44 @@ test("an uncertain effect confirmation is cancelled with its owning source; late
   assert.equal(f.pilot.harness.work.active.size, 0);
 });
 
-test("unknown native effect cannot be completed or narrated by a model's done reply", async () => {
-  const f = setup([batch(1, "switch Mail"), batch(2, 'done "已完成"')]);
+test("a confirmed unknown effect retires the stale done draft and continues from fresh evidence", async (t) => {
+  const f = setup([
+    batch(1, "switch Mail"),
+    batch(2, 'done "旧的完成声明"'),
+    batch(3, "press tab"),
+    batch(4, 'done "已完成"'),
+  ]);
+  t.after(() => f.pilot.close());
+  let switched = 0;
   f.ctx.switchApp = async () => {
+    switched++;
     throw Error("native failure");
   };
   let finished = 0;
   f.pilot.c.finishReply = () => finished++;
-  let asked = 0;
+  let asked = 0,
+    confirmedFrame;
   f.pilot.c.askUser = async (question) => {
     asked++;
+    confirmedFrame = f.frames();
     assert.match(question.question, /switch/);
+    f.pilot.env.foregroundApp = () => "Mail";
     return question.options[0];
   };
-  await f.pilot.ask("切换到 Mail");
+  await f.pilot.ask("切到邮件并选中下一项");
   assert.equal(asked, 1);
+  assert.equal(switched, 1);
   assert.equal(finished, 0);
+  assert.deepEqual(f.errors, []);
   assert.equal(f.pilot.harness.effects.context()[0].state, "verified");
-  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
-  assert.match(f.messages.at(-1), /No repeated input/);
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+  assert(f.frames() > confirmedFrame);
+  assert.equal(f.messages.at(-1), "已完成");
+  assert(!f.messages.includes("旧的完成声明"));
+  assert.equal(
+    f.ctx.events.filter(([op, key]) => op === "key" && key === "tab").length,
+    1,
+  );
 });
 
 test("settings restore uses authoritative Goal and discards stale task receipts", () => {
@@ -13362,6 +13382,117 @@ test("one delivered passage cannot stand in for three requested paragraphs", asy
   assert.equal(f.pilot.harness.goalCurrent().status, "completed");
 });
 
+test("a negative whole-task verdict repairs the method without pausing or replaying verified work", async (t) => {
+  for (const outcome of ["blocked", "partial"]) {
+    const f = setup([
+      batch(1, 'expect "Panel open"\nclick 100,200'),
+      batch(2, 'done "旧路径完成"'),
+      batch(3, 'expect "Find box focused"\nhotkey cmd+f'),
+      batch(4, 'done "已经找到"'),
+    ]);
+    t.after(() => f.pilot.close());
+    f.pilot.env.reviewTurn = async () => ({ mode: "action", operation: "new" });
+    stepCycleFixture(f);
+    const goalIds = new Set();
+    let reviews = 0;
+    f.pilot.env.verifyTask = async ({ goal, taskContext }) => {
+      goalIds.add(goal.id);
+      assert.equal(taskContext.executionCycle.steps[0].status, "verified");
+      if (++reviews === 1)
+        return taskResult(
+          outcome,
+          "Target location has not yet been verified.",
+          {
+            message: "暂时无法确认下一步，已保留完成的进度。",
+          },
+        );
+      return taskResult(
+        "complete",
+        "The requested target is visible after search.",
+      );
+    };
+    const done = [];
+    f.pilot.c.done = (text, meta) => done.push({ text, ...meta });
+    await f.pilot.ask("打开面板后找到指定标题");
+    assert.deepEqual(f.errors, []);
+    assert.equal(reviews, 2);
+    assert.equal(goalIds.size, 1);
+    assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 1);
+    assert.equal(
+      f.ctx.events.filter(([op, key]) => op === "key" && key === "meta+f")
+        .length,
+      1,
+    );
+    assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+    assert(
+      !done.some(
+        (row) => row.state === "paused" || /旧路径|暂时无法/.test(row.text),
+      ),
+    );
+    assert.match(JSON.stringify(f.requests[2][1]), /task-review-replan/);
+  }
+});
+
+test("an external blocker for one obligation leaves independent work running", async (t) => {
+  const f = setup([
+    batch(1, "inspect"),
+    batch(2, 'done "暂时无法继续"'),
+    batch(3, 'expect "Public search focused"\nhotkey cmd+f'),
+    batch(4, 'done "公开资料已整理"'),
+  ]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.reviewTurn = async () => ({ mode: "action", operation: "new" });
+  stepCycleFixture(f);
+  let reviews = 0;
+  f.pilot.env.verifyTask = async () => {
+    const collected = ++reviews > 1;
+    return {
+      outcome: "partial",
+      evidence:
+        "The destination requires sign-in; public sources are available.",
+      message: collected ? "资料已整理，发送前需要登录。" : "发送前需要登录。",
+      obligations: [
+        {
+          id: "collect",
+          description: "Collect public material",
+          state: collected ? "satisfied" : "pending",
+          evidence: collected
+            ? "Public material collected"
+            : "Public source is available",
+        },
+        {
+          id: "send",
+          description: "Send material",
+          state: "blocked",
+          evidence: "Destination shows sign-in page",
+        },
+      ],
+      remaining: collected
+        ? ["Send material"]
+        : ["Collect public material", "Send material"],
+      proposalDecisions: [],
+      externalBlocker: {
+        kind: "authentication",
+        obligationIds: ["send"],
+        evidence: "Destination shows sign-in page",
+      },
+    };
+  };
+  await f.pilot.ask("整理公开资料，然后发到指定会话");
+  assert.deepEqual(f.errors, []);
+  assert.equal(reviews, 2);
+  assert.equal(
+    f.ctx.events.filter(([op, key]) => op === "key" && key === "meta+f").length,
+    1,
+  );
+  assert.equal(f.messages.at(-1), "资料已整理，发送前需要登录。");
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+  assert.equal(
+    f.pilot.harness.goalCurrent().taskContract.review.obligations[0].state,
+    "satisfied",
+  );
+});
+
 test("an inaccessible source returns a normal short explanation and resumable progress, not a missing-output exception", async (t) => {
   for (const outcome of ["blocked", "partial"]) {
     const f = setup([
@@ -13383,6 +13514,19 @@ test("an inaccessible source returns a normal short explanation and resumable pr
     f.pilot.env.verifyTask = async () =>
       taskResult(outcome, "Visible login gate blocks the requested body.", {
         message,
+        obligations: [
+          {
+            id: "requested_result",
+            description: "Read the requested source",
+            state: "blocked",
+            evidence: "Visible login gate blocks the requested body.",
+          },
+        ],
+        externalBlocker: {
+          kind: "authentication",
+          obligationIds: ["requested_result"],
+          evidence: "The article body shows a sign-in form.",
+        },
       });
     const done = [];
     f.pilot.c.done = (text, meta) => done.push({ text, ...meta });

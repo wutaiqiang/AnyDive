@@ -1,7 +1,11 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { HarnessBus } = require("../app/harness/bus");
-const { validate, completionBlock } = require("../app/harness/task-outcome");
+const {
+  validate,
+  completionBlock,
+  requiresUserIntervention,
+} = require("../app/harness/task-outcome");
 const { parse, review } = require("../app/pilot/task-review");
 const { waitForEvidence } = require("../app/pilot/evidence-wait");
 
@@ -74,6 +78,69 @@ test("slow next-step advice is tied to a pending obligation, not executable comm
       validate({ ...result("continue"), nextStep: { ...nextStep, ...change } }),
     );
   assert.throws(() => validate({ ...result(), nextStep }));
+});
+
+test("negative task verdicts do not stop work without a scoped external prerequisite", () => {
+  for (const outcome of ["blocked", "partial"]) {
+    const value = {
+      ...result(outcome),
+      message: "Could not confirm the target",
+    };
+    assert.equal(requiresUserIntervention(validate(value)), false);
+    const blocked = {
+      ...value,
+      obligations: value.obligations.map((row) => ({
+        ...row,
+        state: "blocked",
+      })),
+      externalBlocker: {
+        kind: "authentication",
+        obligationIds: ["send"],
+        evidence: "The current application displays its sign-in page.",
+      },
+    };
+    assert.equal(requiresUserIntervention(validate(blocked)), true);
+    assert.equal(
+      requiresUserIntervention(
+        validate({
+          ...blocked,
+          obligations: [
+            ...blocked.obligations,
+            {
+              id: "collect",
+              description: "Collect the public links",
+              state: "pending",
+              evidence: "Public source remains available without signing in",
+            },
+          ],
+          remaining: ["Sign in", "Collect the public links"],
+        }),
+      ),
+      false,
+      "a blocked send cannot prevent independent collection",
+    );
+    const choice = validate({
+      ...blocked,
+      externalBlocker: { ...blocked.externalBlocker, kind: "user-choice" },
+    });
+    assert.equal(requiresUserIntervention(choice), false);
+    assert.equal(
+      requiresUserIntervention(choice, { pendingQuestion: { id: 1 } }),
+      true,
+    );
+    for (const externalBlocker of [
+      { ...blocked.externalBlocker, kind: "timeout" },
+      { ...blocked.externalBlocker, evidence: "" },
+      { ...blocked.externalBlocker, obligationIds: [] },
+      { ...blocked.externalBlocker, obligationIds: ["foreign"] },
+      { ...blocked.externalBlocker, obligationIds: ["send", "send"] },
+      { ...blocked.externalBlocker, commands: "press enter" },
+    ])
+      assert.throws(() => validate({ ...blocked, externalBlocker }));
+    assert.throws(() =>
+      validate({ ...result(), externalBlocker: blocked.externalBlocker }),
+    );
+  }
 });
 
 test("bus refuses whole-task completion without source output or a terminal review", () => {

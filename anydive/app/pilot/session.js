@@ -3968,11 +3968,30 @@ class Pilot {
         return { complete: true };
       }
       if (["blocked", "partial"].includes(reviewed?.review.outcome)) {
-        retainTaskResult(
-          reviewed.review.message,
-          "task-" + reviewed.review.outcome,
+        if (
+          require("../harness/task-outcome").requiresUserIntervention(
+            reviewed.review,
+            this.harness.goalCurrent(this.activeScope),
+          )
+        ) {
+          retainTaskResult(
+            reviewed.review.message,
+            "task-" + reviewed.review.outcome,
+          );
+          return { stopped: true };
+        }
+        // "Could not locate/verify" and partial progress are not terminal
+        // states. Preserve this review for both planners; choose another route
+        // or work on an independent obligation, without replaying effects.
+        recoverTask(
+          "task-review-replan",
+          `The whole-task reviewer reports ${reviewed.review.outcome}, not completion: ${reviewed.review.evidence}. Remaining outcomes: ${reviewed.review.remaining.join("; ")}. A negative verdict alone cannot stop the Goal. Keep any specific external prerequisite scoped to its obligation, continue independent authorized work, or use a different method. Ask only for genuinely missing user information, not an internal timeout.`,
         );
-        return { stopped: true };
+        if (++terminalRepairs > 2) {
+          recoveryLoop.handoff(this.sequence);
+          terminalRepairs = 0;
+        }
+        return { retry: true };
       }
       if (++terminalRepairs > 2) {
         recoverTask(
@@ -4221,9 +4240,17 @@ class Pilot {
       if (!question && unresolved?.length) {
         cancelSpeech();
         // The model cannot clear an uncertain side effect by saying "done".
-        // Even after confirmation, pause here: a fresh owner continuation
-        // must inspect the current app rather than accepting an old plan.
-        await reconcileEffect(unresolved[0]);
+        // But once the owner resolves it, the SAME active task can take a
+        // fresh observation. No second "continue" or stale draft is needed.
+        const choice = await reconcileEffect(unresolved[0]);
+        if (choice === 0 || choice === 1)
+          return recoverTask(
+            "effect-reconciled",
+            choice === 0
+              ? "The owner confirmed that the earlier effect already happened. Do not repeat it. Inspect the current state and continue only the remaining work."
+              : "The owner confirmed that the earlier effect did not happen. Inspect the current state and choose a fresh authorized action, never replay the old batch.",
+            { releaseStep: true },
+          );
         this.pause();
         return paused(
           tr(
@@ -7982,15 +8009,18 @@ class Pilot {
           ) {
             const choice = await reconcileEffect(error.effectId);
             receipt.error = error.message;
-            if (choice !== 1) {
+            if (choice !== 0 && choice !== 1) {
               this.pause();
               return paused(tr("Paused · No repeated input was sent."));
             }
             // A confirmation never replays a stored queue or old coordinates.
             // Re-capture and ask the planner for a new batch under this goal.
-            cap.fence();
-            this.wire.previous = null;
-            output = undefined;
+            recoverTask(
+              "effect-reconciled",
+              choice === 0
+                ? "The owner confirmed that this effect already happened. Preserve it as verified; do not repeat it. Inspect the current state and continue the remaining work."
+                : "The owner confirmed this effect did not happen. Inspect the current state before selecting a new authorized method; do not replay the stored batch.",
+            );
             continue;
           }
           if (
