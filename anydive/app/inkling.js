@@ -128,8 +128,10 @@ function configure(request, fallback) {
 
 // Static diagnostics only. Never include server text, keys or screenshots.
 class StreamFault extends Error {
-  constructor(reason) {
+  constructor(reason, finishReason) {
     super("Inkling stream · " + reason);
+    this.protocolStage = reason.replaceAll(" ", "-");
+    this.finishReason = finishReason;
   }
 }
 
@@ -242,12 +244,12 @@ async function read(
         error.message === "The model response ended early." ||
         error.cause?.code === "UND_ERR_SOCKET"
       )
-        throw new StreamFault("incomplete stream");
+        throw new StreamFault("incomplete stream", finish);
       if (
         error.message === "The model sent an invalid response." ||
         (finish === "length" && error.message === "Unsupported tool request.")
       )
-        throw new StreamFault(stage);
+        throw new StreamFault(stage, finish);
     }
     throw error;
   }

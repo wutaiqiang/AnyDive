@@ -55,6 +55,9 @@ function createAdapter(lib) {
   );
   const actions = bind("int AXUIElementCopyActionNames(void *, _Out_ void **)");
   const perform = bind("int AXUIElementPerformAction(void *, void *)");
+  const settable = bind(
+    "int AXUIElementIsAttributeSettable(void *, void *, _Out_ uint8_t *)",
+  );
   const unbox = bind("bool AXValueGetValue(void *, uint32_t, void *)");
   const retain = bind("void *CFRetain(void *)");
   const release = bind("void CFRelease(void *)");
@@ -123,6 +126,7 @@ function createAdapter(lib) {
 
   function run(target, press, signal) {
     const reading = target === null;
+    const editing = target === "focused-editable";
     const fail = reading ? null : false;
     const previousSnapshot = saved;
     const deadline = performance.now() + (reading ? 160 : 240);
@@ -206,6 +210,38 @@ function createAdapter(lib) {
           equal(latest.win, win) &&
           Object.keys(rect).every((key) => rect[key] === latest.rect[key])
         );
+      }
+      if (editing) {
+        // This is a dispatch-time fact, not a cached screenshot or the
+        // planner's claim about focus. Never read or export the field value.
+        const focused = copy(attribute, desktop, key("AXFocusedUIElement"));
+        if (!focused || pid(focused) !== owner || timeout(focused, 0.04))
+          return false;
+        const [role, subrole, enabled, hidden, parent] = read(
+          focused,
+          "AXRole",
+          "AXSubrole",
+          "AXEnabled",
+          "AXHidden",
+          "AXWindow",
+        );
+        if (
+          !["AXTextField", "AXTextArea"].includes(string(role)) ||
+          string(subrole) === "AXSecureTextField" ||
+          flag(enabled) !== true ||
+          flag(hidden) === true ||
+          pid(parent) !== owner ||
+          !equal(parent, win)
+        )
+          return false;
+        const writable = [0];
+        check();
+        if (settable(focused, key("AXValue"), writable) || writable[0] !== 1)
+          return false;
+        if (!stillFocused()) return false;
+        const latest = copy(attribute, desktop, key("AXFocusedUIElement"));
+        check();
+        return !!latest && equal(focused, latest);
       }
       function hitControl(el, x, y, allowDescendant = false) {
         const top = copy(hit, desktop, x, y);
@@ -321,14 +357,7 @@ function createAdapter(lib) {
           }
         }
         if (!name) return null;
-        if (
-          !hitControl(
-            el,
-            box.x + box.width / 2,
-            box.y + box.height / 2,
-            row,
-          )
-        )
+        if (!hitControl(el, box.x + box.width / 2, box.y + box.height / 2, row))
           return null;
         const canonical =
           subrole === "AXSwitch"
@@ -411,6 +440,7 @@ function createAdapter(lib) {
     }
   }
   return {
+    editableFocus: ({ signal } = {}) => run("focused-editable", false, signal),
     snapshot: ({ signal } = {}) => run(null, false, signal),
     matches: (target) => run(target ?? {}, false, target?.signal),
     press: (target) => run(target ?? {}, true, target?.signal),

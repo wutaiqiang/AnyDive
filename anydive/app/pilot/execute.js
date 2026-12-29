@@ -198,10 +198,25 @@ async function executeOwned(steps, ctx, signal, receipt) {
   }
   signal.addEventListener("abort", release, { once: true });
   try {
-    for (const s of steps) {
+    for (const proposed of steps) {
+      let s = proposed;
+      let textEdit = false;
       await check();
       if (ctx.progress?.(s) === true) await wait(35);
       const started = performance.now();
+      if (s.implicitDeletion && ctx.editableFocus) {
+        // A bare Delete can edit a field or remove an object. The key name
+        // and a model-written target cannot tell which. Use fresh native
+        // focus, and never bypass an explicit deletion marker/modifier.
+        const focused = await ctx.ensureFocus?.(signal);
+        signal.throwIfAborted();
+        ctx.checkWork?.();
+        if (focused !== false && ctx.editableFocus(signal) === true) {
+          s = { ...s };
+          delete s.deletion;
+          textEdit = true;
+        }
+      }
       if (s.deletion) {
         effects?.ledger.assertReplaySafe(s, effects.context);
         const prior = last;
@@ -518,6 +533,13 @@ async function executeOwned(steps, ctx, signal, receipt) {
               await ctx.beforeScroll(s, signal);
               await check();
             }
+            // Focus can change while ensureFocus/beforeScroll awaits. Do
+            // not carry editable permission across that asynchronous gap.
+            if (textEdit && ctx.editableFocus(signal) !== true)
+              throw new Reobserve(
+                "Editable focus changed. No Delete key was sent. Inspect the current control before editing.",
+                "focus-changed",
+              );
             try {
               dispatch(s);
               driver.press(s.text);

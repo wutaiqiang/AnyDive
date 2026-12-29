@@ -3083,6 +3083,36 @@ test("stream runs complete independent lines before final, never repeats or spli
   );
   assert.equal(pilot.log[0].completed, 3);
 });
+
+test("full pilot dispatches only the observed prefix of repeated Tab or streamed scroll predictions", async () => {
+  for (const command of ["press tab", "scroll 400"]) {
+    const f = setup([]);
+    const prediction = Array(8).fill(command).join("\n");
+    f.pilot.env.sample = () =>
+      scrollSample(f.ctx.events.some(([kind]) => kind === "scroll") ? 5 : 0);
+    let round = 0;
+    f.pilot.env.wire.send = async (_b, _i, _c, _s, _t, _u, stream) => {
+      if (round++) return batch(2, 'done "ok"');
+      stream.feed("id1", prediction + "\n");
+      await stream.queue;
+      assert.equal(f.ctx.events.length, command.startsWith("scroll") ? 1 : 0);
+      return batch(1, prediction);
+    };
+    await f.pilot.ask("task");
+    assert.deepEqual(
+      f.errors,
+      [],
+      JSON.stringify({ command, log: f.pilot.log, messages: f.messages }),
+    );
+    assert.equal(f.ctx.events.length, 1);
+    assert.equal(
+      f.ctx.events[0][0],
+      command.startsWith("scroll") ? "scroll" : "key",
+    );
+    assert.equal(f.pilot.log[0].completed, 1);
+    assert.deepEqual(f.messages, ["ok"]);
+  }
+});
 test("preview, changed prefix and interrupted streams cannot replay or continue", async () => {
   for (const preview of [false, true]) {
     const { pilot, ctx, messages } = setup([]);

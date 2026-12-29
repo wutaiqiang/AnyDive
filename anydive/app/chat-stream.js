@@ -1,8 +1,21 @@
 class DesktopFormatError extends Error {}
 const maxBytes = 1024 * 1024;
 
-function invalid() {
-  throw Error("The model sent an invalid response.");
+function invalid(finishReason) {
+  const error = Error("The model sent an invalid response.");
+  // Preserve protocol facts, never arbitrary provider text. A truncated
+  // auxiliary JSON response is different from an HTTP or schema failure.
+  if (
+    [
+      "stop",
+      "length",
+      "tool_calls",
+      "function_call",
+      "content_filter",
+    ].includes(finishReason)
+  )
+    error.finishReason = finishReason;
+  throw error;
 }
 
 function parse(text) {
@@ -133,6 +146,8 @@ async function readMessage(
     const choice = result?.choices?.[0];
     const message = choice?.message;
     if (!message) return message;
+    observeUsage?.(result.usage);
+    onUsage?.(result.usage);
     const expected = message.tool_calls?.length ? "tool_calls" : "stop";
     if (
       !Array.isArray(result.choices) ||
@@ -149,9 +164,7 @@ async function readMessage(
       message.function_call != null ||
       (message.tool_calls != null && !Array.isArray(message.tool_calls))
     )
-      invalid();
-    observeUsage?.(result.usage);
-    onUsage?.(result.usage);
+      invalid(choice.finish_reason);
     return message;
   }
 
@@ -249,7 +262,7 @@ async function readMessage(
         throw error;
       }
       message.tool_calls = [call];
-    } else if (choice.finish_reason !== "stop") invalid();
+    } else if (choice.finish_reason !== "stop") invalid(choice.finish_reason);
     // Some gateways send usage in a final event with an empty choices array.
     if (!onUsage) return message;
     finished = true;

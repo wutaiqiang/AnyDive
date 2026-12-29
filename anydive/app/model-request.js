@@ -428,6 +428,7 @@ async function readChat({
       });
       requests.get(response)?.report(requestState(error, signal), {
         ...require("./diagnostics").errorFields(error),
+        usage: usageMetrics(usage),
         ...(firstTokenMs !== undefined && {
           firstTokenMs: Math.round(firstTokenMs),
         }),

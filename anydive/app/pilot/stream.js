@@ -1,5 +1,6 @@
 const { parse } = require("./dsl");
 const { execute } = require("./execute");
+const { barrier } = require("./action-semantics");
 
 const early = new Set([
   "move",
@@ -55,6 +56,13 @@ class CommandStream {
       let steps;
       try {
         const parsed = parse(this.prefix + line);
+        // Streaming is not a separate authority to run past an observation
+        // boundary. Otherwise several scrolls can already be sent before
+        // planBatch discards their predicted tail at finalization.
+        if (barrier(parsed)) {
+          this.blocked = true;
+          break;
+        }
         steps = parsed.slice(this.parsedSteps);
         this.parsedSteps = parsed.length;
       } catch {

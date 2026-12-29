@@ -16,7 +16,15 @@ function fixture(t) {
   };
   const app = { pid, AXFrontmost: true, AXHidden: false, AXFocusedWindow: win };
   const desktop = { AXFocusedApplication: app };
-  const state = { trusted: true, app, win, performed: [], reads: [], hits: [] };
+  const state = {
+    trusted: true,
+    app,
+    win,
+    desktop,
+    performed: [],
+    reads: [],
+    hits: [],
+  };
   function add(overrides = {}) {
     const el = {
       pid,
@@ -109,6 +117,11 @@ function fixture(t) {
       state.performed.push([el, name]);
       return state.result || 0;
     },
+    AXUIElementIsAttributeSettable(el, key, out) {
+      assert.equal(key, "AXValue");
+      out[0] = el.writable === true ? 1 : 0;
+      return el.settableError || 0;
+    },
   };
   const adapter = createAdapter({
     func: (proto) => api[proto.match(/(\w+)\(/)[1]],
@@ -124,6 +137,62 @@ function target(ax) {
   const { window, controls } = ax.snapshot();
   return { window, control: controls[0] };
 }
+
+test("editable focus is native, writable, same-window and never reads field contents", (t) => {
+  const ax = fixture(t);
+  const field = ax.add({
+    AXRole: "AXTextField",
+    writable: true,
+    AXValue: "private draft",
+  });
+  ax.desktop.AXFocusedUIElement = field;
+  assert.equal(ax.editableFocus(), true);
+  assert.equal(ax.performed.length, 0);
+  assert(ax.reads.every(({ keys }) => !keys.includes("AXValue")));
+  const earlier = ax.snapshot();
+  assert.equal(ax.editableFocus(), true);
+  assert.deepEqual(
+    ax.snapshot(),
+    earlier,
+    "focus reads must not invalidate AX control snapshots",
+  );
+});
+
+test("editable proof rejects non-text, secure, read-only, hidden, wrong-window and changing focus", (t) => {
+  const ax = fixture(t);
+  const field = ax.add({ AXRole: "AXTextArea", writable: true });
+  ax.desktop.AXFocusedUIElement = field;
+  for (const patch of [
+    { AXRole: "AXRow" },
+    { AXSubrole: "AXSecureTextField" },
+    { AXEnabled: false },
+    { AXHidden: true },
+    { writable: false },
+    { settableError: -1 },
+    { pid: -1 },
+    { AXWindow: { pid: field.pid } },
+  ]) {
+    const original = { ...field };
+    Object.assign(field, patch);
+    assert.equal(ax.editableFocus(), false, JSON.stringify(patch));
+    for (const k of Object.keys(patch)) {
+      if (k in original) field[k] = original[k];
+      else delete field[k];
+    }
+  }
+  let probes = 0;
+  ax.onFocus = () => {
+    if (++probes === 4) ax.desktop.AXFocusedUIElement = ax.button;
+  };
+  assert.equal(ax.editableFocus(), false);
+  ax.onFocus = undefined;
+  ax.desktop.AXFocusedUIElement = field;
+  const control = new AbortController();
+  control.abort();
+  assert.equal(ax.editableFocus({ signal: control.signal }), false);
+  ax.trusted = false;
+  assert.equal(ax.editableFocus(), false);
+});
 
 test("macOS returns stable opaque IDs and absolute logical coordinates", (t) => {
   const ax = fixture(t);

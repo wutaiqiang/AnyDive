@@ -62,7 +62,12 @@ class EffectLedger {
           x: step.x,
           y: step.y,
           relative: step.relative,
-          deletion: !!step.deletion,
+          // Approval metadata does not change the OS key that was sent.
+          // A new editable-focus classification (or a new delete marker)
+          // must not make an unknown key effect eligible for replay.
+          deletion: ["press", "hotkey"].includes(step.action)
+            ? undefined
+            : !!step.deletion,
           // Launches target an explicit app/URL. A changed foreground or
           // monitor does not make a possibly completed launch safe to repeat.
           app: addressed ? "" : app,

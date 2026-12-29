@@ -16,6 +16,7 @@ const description = [
       ? " Never split deletion from its marker."
       : " This marks the next action for one bound in-conversation human approval; do not ask_user for the same routine deletion confirmation first. Never split deletion to avoid approval.") +
     ' done "summary" only after verifying the result.',
+  "Editing text in a visibly focused address/search/draft field is not deleting a file, message or record: use backspace for selected text (delete is forward-delete), or type/paste replacement text. Reserve the delete marker for destructive object removal. Do not claim field focus merely because a focus shortcut was sent; check its result.",
 ].join("\n");
 const verbs =
   "expect target open open_url switch focus focusclick move click double right down up drag scroll press hotkey keydown keyup release type paste sleep wait inspect observe display label box circle highlight line arrow clear delete done".split(
@@ -173,7 +174,7 @@ function normalizeCommands(input) {
   }
   return out;
 }
-function parseAll(input, platform = process.platform) {
+function parseAll(input, platform = process.platform, deferRepeats = false) {
   if (typeof input !== "string" || !input.trim() || input.length > 16000)
     throw Error("Invalid command text");
   input = normalizeCommands(input);
@@ -196,7 +197,7 @@ function parseAll(input, platform = process.platform) {
   for (const [i, line] of rows.entries()) {
     repeats = line === previousLine ? repeats + 1 : 0;
     previousLine = line;
-    if (repeats >= 3)
+    if (repeats >= 3 && !deferRepeats)
       throw Object.assign(Error("Invalid command on line " + (i + 1)), {
         line: i + 1,
         hint: "Do not repeat the same command more than 3 times. Use click, drag or scroll instead.",
@@ -406,7 +407,16 @@ function parseAll(input, platform = process.platform) {
         }
         s.text = normalizeChord(rest);
         if (!s.text) fail("Use a supported key or shortcut such as ctrl+a.");
-        if (destructive([...held, s.text].join("+"))) s.deletion = rest;
+        if (destructive([...held, s.text].join("+"))) {
+          s.deletion = rest;
+          // Only the executor may disambiguate a bare Delete from native
+          // editable focus. An explicit deletion marker always wins.
+          if (s.text === "delete" && !held.size)
+            Object.defineProperty(s, "implicitDeletion", {
+              value: true,
+              configurable: true,
+            });
+        }
         break;
       case "keydown":
       case "keyup": {
@@ -497,6 +507,7 @@ function parseAll(input, platform = process.platform) {
       )
         fail();
       s.deletion = deletion;
+      delete s.implicitDeletion;
       deletion = "";
     }
     if (s.deletion && (held.size || down)) fail();
@@ -565,7 +576,10 @@ function parse(input, platform = process.platform) {
 }
 function planBatch(input, platform = process.platform, verifyClick = false) {
   input = normalizeCommands(input);
-  const result = parseAll(input, platform);
+  // Validate syntax, unsafe input and held-state for the WHOLE prediction,
+  // but apply repetition limits only to the prefix actually dispatched.
+  // A discarded run of Tabs/scrolls must not block its first observed step.
+  const result = parseAll(input, platform, true);
   if (!result.steps.length)
     throw Error("Expectation needs an executable batch.");
   if (verifyClick && platform === "win32") {
@@ -631,7 +645,7 @@ function planBatch(input, platform = process.platform, verifyClick = false) {
       }
     }
   }
-  return { steps: result.steps };
+  return { steps: parse(input, platform) };
 }
 module.exports = {
   planBatch,

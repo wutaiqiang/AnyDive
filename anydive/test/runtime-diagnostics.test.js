@@ -73,6 +73,73 @@ test("model queue latency survives diagnostic sanitization without endpoint or k
   assert.doesNotMatch(JSON.stringify(rows), /SECRET|PRIVATE|https:/);
 });
 
+test("read-only output truncation retains finish reason and reasoning usage through the uploaded log", async (t) => {
+  const records = fixture(t);
+  const usage = {
+    prompt_tokens: 100,
+    completion_tokens: 240,
+    completion_tokens_details: { reasoning_tokens: 235 },
+  };
+  for (const streamed of [false, true]) {
+    const choice = {
+      index: 0,
+      [streamed ? "delta" : "message"]: {
+        role: "assistant",
+        content: '{"summary":',
+      },
+      finish_reason: "length",
+    };
+    const body = { choices: [choice], usage };
+    await assert.rejects(
+      chatCompletions(
+        { ...route, host: "inkling", model: "Inkling-2-Small" },
+        {
+          profile: "fast",
+          messages,
+          stream: streamed,
+          max_tokens: 240,
+          request: async () =>
+            streamed
+              ? new Response(
+                  "data: " + JSON.stringify(body) + "\n\ndata: [DONE]\n\n",
+                  { headers: { "content-type": "text/event-stream" } },
+                )
+              : Response.json(body),
+        },
+      ),
+    );
+  }
+  const failures = records().filter(
+    (row) => row.event === "model-request" && row.state === "failed",
+  );
+  assert.equal(failures.length, 2);
+  for (const row of failures) {
+    assert.equal(row.httpStatus, 200);
+    assert.equal(row.reason, "output-limit");
+    assert.equal(row.finishReason, "length");
+    assert.equal(row.usage.output, 240);
+    assert.equal(row.usage.reasoning, 235);
+  }
+  assert.equal(failures[1].protocolStage, "output-limit");
+  assert.doesNotMatch(
+    JSON.stringify(records()),
+    /SECRET|PRIVATE|https:|summary/,
+  );
+});
+
+test("protocol diagnostic fields are allowlisted and never accept vendor-controlled free text", () => {
+  const { errorFields } = require("../app/diagnostics");
+  const fields = errorFields(
+    Object.assign(Error("The model sent an invalid response."), {
+      finishReason: "SECRET_KEY",
+      protocolStage: "PRIVATE_PROMPT",
+    }),
+  );
+  assert.equal(fields.reason, "invalid-response");
+  assert.equal(fields.finishReason, undefined);
+  assert.equal(fields.protocolStage, undefined);
+});
+
 test("HTTP failure keeps code, request identity and safe request shape through upload, without retrying", async (t) => {
   const records = fixture(t);
   const response = new Response(

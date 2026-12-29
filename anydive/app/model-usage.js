@@ -24,6 +24,11 @@ function usageMetrics(value) {
     )
       out[key] = n;
   }
+  const reasoning =
+    value?.completion_tokens_details?.reasoning_tokens ??
+    value?.reasoning_tokens;
+  if (count(reasoning) && out.output !== undefined && reasoning <= out.output)
+    out.reasoning = reasoning;
   return { ...out, cacheReported: out.cached !== undefined };
 }
 function cleanUsage(value) {
@@ -31,6 +36,12 @@ function cleanUsage(value) {
   const out = {};
   for (const key of ["input", "output", "cached", "cacheMiss", "cacheWrite"])
     if (count(value[key])) out[key] = value[key];
+  if (
+    count(value.reasoning) &&
+    out.output !== undefined &&
+    value.reasoning <= out.output
+  )
+    out.reasoning = value.reasoning;
   out.cacheReported = value.cacheReported === true && out.cached !== undefined;
   return out;
 }

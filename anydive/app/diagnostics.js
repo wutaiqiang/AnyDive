@@ -38,6 +38,21 @@ const spawnCodes = [
 ];
 
 const enums = {
+  finishReason: [
+    "stop",
+    "length",
+    "tool_calls",
+    "function_call",
+    "content_filter",
+  ],
+  protocolStage: [
+    "event-format",
+    "output-limit",
+    "finish-event",
+    "tool-delta",
+    "message-delta",
+    "incomplete-stream",
+  ],
   questionKind: ["clarification", "deletion", "effect-result"],
   attentionMode: ["detail", "overview"],
   loopLane: ["execution", "supervision"],
@@ -566,6 +581,8 @@ const enums = {
     "voice-missing",
     "stream-error",
     "invalid-response",
+    "output-limit",
+    "incomplete-stream",
     "synthesis-failed",
     "playback-failed",
     "voice-discovery-failed",
@@ -1588,13 +1605,21 @@ function errorFields(error) {
                     ? "voice-discovery-failed"
                     : /^Speech playback/.test(message)
                       ? "playback-failed"
-                      : /^The model sent an invalid response/.test(message)
-                        ? "invalid-response"
-                        : /^(?:Invalid |Unsupported action|Expected |Use a complete HTTP|Use a website address|Use only the exact fields|The open steps)/.test(
+                      : error?.finishReason === "length"
+                        ? "output-limit"
+                        : /^(?:The model response ended early\.|Inkling stream · incomplete stream)/.test(
                               message,
                             )
-                          ? "invalid-plan"
-                          : undefined;
+                          ? "incomplete-stream"
+                          : /^(?:The model sent an invalid response|Inkling stream ·)/.test(
+                                message,
+                              )
+                            ? "invalid-response"
+                            : /^(?:Invalid |Unsupported action|Expected |Use a complete HTTP|Use a website address|Use only the exact fields|The open steps)/.test(
+                                  message,
+                                )
+                              ? "invalid-plan"
+                              : undefined;
   return fields({
     localSpeechCode: error?.code,
     localSpeechMode: error?.localSpeechMode,
@@ -1605,6 +1630,8 @@ function errorFields(error) {
     networkCode,
     providerCode,
     requestId,
+    finishReason: error?.finishReason,
+    protocolStage: error?.protocolStage,
     audioReason: error?.audioReason,
     audioFailure: error?.audioFailure,
     audioContextState: error?.audioContextState,

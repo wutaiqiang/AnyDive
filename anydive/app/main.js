@@ -8464,6 +8464,8 @@ function pilotEnvironment(prepare) {
           },
           beforePointer: (point) => visibility.park(point),
           ensureFocus: (signal) => ensureTargetFocus(signal),
+          editableFocus: (signal) =>
+            require("./controls/mac").editableFocus({ signal }),
           switchApp: (name, open, signal) =>
             open
               ? openProgram(name, undefined, signal)
