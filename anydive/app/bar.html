@@ -1506,10 +1506,10 @@
               </select></label
             >
             <label class="row"
-              >Time limit (minutes)<input
+              >Task time limit (minutes; 0 = unlimited)<input
                 type="number"
                 id="pilotMinutes"
-                min="1"
+                min="0"
                 max="180"
             /></label>
             <label class="row"
@@ -1519,6 +1519,10 @@
                 min="1"
                 max="5000000"
             /></label>
+            <p>
+              Zero removes only the whole-task time limit. Individual request
+              deadlines, no-progress checks and manual stop still apply.
+            </p>
             <p>
               Budgets are checked after each turn. Statistics cover the last 200
               turns in this session.

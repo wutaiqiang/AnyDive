@@ -70,8 +70,8 @@ class DeepSeekTransport extends require("./windows/chat").ChatTransport {
       delete request.stream_options;
     } else this.inkling?.configure(request, base?.inklingFallback);
   }
-  configurePrefill(request) {
-    this.configureRequest(request);
+  configurePrefill(request, base) {
+    this.configureRequest(request, base);
     request.stream = false;
     delete request.stream_options;
     Object.assign(request, parameters(this.model, this.route, "prefill"));

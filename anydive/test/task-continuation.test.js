@@ -56,6 +56,17 @@ test("handoff is single use, bounded and enters a fresh ordinary continuation", 
   assert.equal(f.harness.intentCurrent("desktop").source, "continuation");
 });
 
+test("no whole-task deadline still preserves bounded, permission-checked handoff tickets", async () => {
+  const f = fixture();
+  f.budget.until = Infinity;
+  const ticket = f.ticket();
+  assert(ticket);
+  assert.equal(await follow(f.pilot, ticket), true);
+  assert.equal(f.calls[0][1].continuationBudget.until, Infinity);
+  assert.equal(f.calls[0][1].continuationBudget.remaining, 2);
+  assert.equal(await follow(f.pilot, ticket), false);
+});
+
 for (const reason of [
   "pending-review",
   "interrupted",

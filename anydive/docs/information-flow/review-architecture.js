@@ -7,7 +7,7 @@
   }
 })(globalThis, () => {
   "use strict";
-  const version = "6aa7232";
+  const version = "2026-12-29 · local-first";
   const nodes = [
     {
       id: "ear",
@@ -96,7 +96,7 @@
       input: "现有软件手册、快捷键；独立核验过的安全键盘方法。",
       output: "快慢两路都读取的适用建议。成功候选遇到矛盾降为待复核。",
       boundary:
-        "新经验只在当前 Pilot 内存中，按软件隔离；未做跨会话自动写入正式手册。",
+        "知识问题改手册；已有知识没取到改检索。闭环/版本/证据问题改 Harness，不能藏进手册。新经验只在当前 Pilot 内存中，未自动写入正式手册。",
     },
     {
       id: "fast",
@@ -155,7 +155,7 @@
       input: "预期结果、已派发步骤、BEFORE、新 AFTER、可选局部细节。",
       output: "verified / not-achieved / uncertain → 更新同一任务进度。",
       boundary:
-        "先看全景。裁图不改坐标、不另加定位 POST；换页面/源/步骤/过期或核验结束即回全景。",
+        "先看全景；DETAIL 只验效。同帧有效范围可供独立定位局部先查，miss 立即扩展、慢请求 180ms 后并发扩展，共用 4.5s 硬截止。新页/源/帧不用旧窗口。",
     },
     {
       id: "mouth",

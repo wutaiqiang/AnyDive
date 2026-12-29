@@ -3,6 +3,27 @@ const assert = require("node:assert/strict");
 const { groundingFeedback } = require("../app/pilot/grounding-feedback");
 const { parse, planBatch } = require("../app/pilot/dsl");
 
+test("disputed keyboard focus returns the missing immediate target, not just another coordinate retry", () => {
+  const feedback = groundingFeedback(
+    { rejection: "conflicting-lanes" },
+    "click 968,414\npress pagedown",
+    33,
+  );
+  assert.equal(feedback.reason, "conflicting-lanes");
+  assert.equal(feedback.clickPurpose, "keyboard-navigation");
+  assert.equal(feedback.missingStepTarget, true);
+  assert.match(feedback.policy, /Supply target and expect metadata/);
+  assert.match(feedback.policy, /omit the preparatory click/);
+  assert.doesNotMatch(JSON.stringify(feedback), /968|414/);
+  const explicit = groundingFeedback(
+    {},
+    'target "Chat history pane"\nclick 968,414\npress pagedown',
+    34,
+  );
+  assert.equal(explicit.missingStepTarget, undefined);
+  assert.equal(explicit.target, "Chat history pane");
+});
+
 test("grounding disagreement returns semantic evidence to the brain, not rejected coordinates", () => {
   const feedback = groundingFeedback(
     {

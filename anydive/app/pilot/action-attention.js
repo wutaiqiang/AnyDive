@@ -85,6 +85,13 @@ class ActionAttention {
       stepId: f.stepId,
       frame: frame.frame,
       region: { ...f.region },
+      surface: {
+        displayRevision,
+        displayId: frame.displayId,
+        app: frame.app,
+        lane: frame.lane,
+        page,
+      },
       coordinate_system: "normalized_1000",
       policy:
         "Attention window from a prior grounded target, NOT proof the target stayed there. Inspect full AFTER first for page/dialog/recipient changes. Detail only helps read the SAME fresh frame; it cannot certify off-crop effects or authorize input.",
@@ -94,6 +101,45 @@ class ActionAttention {
     if (this.focus) this.report("overview", reason, frame);
     this.focus = null;
   }
+}
+// Reuse the scope, never the old pixels/coordinates. The caller passes its
+// current AFTER frame; navigation, another display or a new target outside
+// the window immediately zooms out to ordinary target-centered grounding.
+function groundingAttentionRegion(
+  window,
+  frame,
+  displayRevision,
+  page,
+  target,
+) {
+  const surface = window?.surface,
+    region = window?.region;
+  if (
+    !surface ||
+    !Number.isSafeInteger(frame?.frame) ||
+    window.frame !== frame.frame ||
+    surface.displayRevision !== displayRevision ||
+    surface.displayId !== frame.displayId ||
+    surface.app !== frame.app ||
+    surface.lane !== frame.lane ||
+    surface.page !== page ||
+    !region ||
+    ![region.x, region.y, region.w, region.h].every(Number.isFinite) ||
+    region.x < 0 ||
+    region.y < 0 ||
+    region.w <= 0 ||
+    region.h <= 0 ||
+    region.x + region.w > 1000 ||
+    region.y + region.h > 1000 ||
+    !Number.isFinite(target?.x) ||
+    !Number.isFinite(target?.y) ||
+    target.x < region.x ||
+    target.x > region.x + region.w ||
+    target.y < region.y ||
+    target.y > region.y + region.h
+  )
+    return undefined;
+  return { ...region };
 }
 function detailImage(image, region, nativeImage) {
   try {
@@ -138,4 +184,4 @@ function detailImage(image, region, nativeImage) {
     return null;
   } // A missing optional crop cannot block the full review.
 }
-module.exports = { ActionAttention, detailImage };
+module.exports = { ActionAttention, detailImage, groundingAttentionRegion };

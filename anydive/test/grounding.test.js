@@ -1052,12 +1052,42 @@ test("selection/edit commands identify the editable field, not a send/delete but
     assert.equal(context.clickPurpose, "edit-field");
     assert.doesNotMatch(JSON.stringify(context), /PRIVATE|800|965/);
   }
-  for (const tail of ["inspect", "press enter", "press tab"]) {
+  for (const tail of ["inspect", "press enter"]) {
     assert.equal(
       commandContext("click 800,965\n" + tail).clickPurpose,
       undefined,
     );
   }
+});
+
+test("click before a navigation key carries its immediate purpose without guessing a goal landmark", () => {
+  for (const key of [
+    "pageup",
+    "pagedown",
+    "home",
+    "end",
+    "up",
+    "down",
+    "tab",
+    "shift+tab",
+  ]) {
+    const context = commandContext(`click 968,414\npress ${key}`);
+    assert.equal(context.clickPurpose, "keyboard-navigation");
+    assert.equal(context.target, undefined);
+    assert.doesNotMatch(JSON.stringify(context), /968|414/);
+  }
+  const named = commandContext(
+    'target "Safe blank area of the conversation history pane"\nclick 968,414\npress pagedown',
+  );
+  assert.equal(
+    named.target,
+    "Safe blank area of the conversation history pane",
+  );
+  // Browser focusclick retains its existing stricter execution contract.
+  assert.equal(
+    commandContext("focusclick 968,414\npress tab").clickPurpose,
+    undefined,
+  );
 });
 
 test("anticipatory overview corroborates a sidebar target even when only one crop contains it", async () => {

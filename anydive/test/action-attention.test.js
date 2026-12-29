@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const {
   ActionAttention,
   detailImage,
+  groundingAttentionRegion,
 } = require("../app/pilot/action-attention");
 const { review } = require("../app/pilot/step-review");
 const target = {
@@ -14,6 +15,28 @@ const target = {
 };
 const frame = { frame: 1, displayId: 9, lane: "screen", app: "Editor" };
 const ticket = { fresh: true, pending: { row: { id: 3 } } };
+test("grounding reuses only the same-frame same-surface attention, never old target pixels", () => {
+  const loop = armed();
+  const after = { ...frame, frame: 2 };
+  const window = loop.forStep(ticket, after, 2, "same");
+  assert.deepEqual(
+    groundingAttentionRegion(window, after, 2, "same", target),
+    window.region,
+  );
+  for (const [input, revision, page, point] of [
+    [{ ...after, frame: 3 }, 2, "same", target],
+    [{ ...after, displayId: 10 }, 2, "same", target],
+    [{ ...after, app: "Browser" }, 2, "same", target],
+    [{ ...after, lane: "camera" }, 2, "same", target],
+    [after, 3, "same", target],
+    [after, 2, "different page", target],
+    [after, 2, "same", { x: 20, y: 20 }],
+  ])
+    assert.equal(
+      groundingAttentionRegion(window, input, revision, page, point),
+      undefined,
+    );
+});
 function armed(clock) {
   const loop = new ActionAttention({ clock });
   assert(

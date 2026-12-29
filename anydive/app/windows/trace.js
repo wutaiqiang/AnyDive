@@ -85,6 +85,17 @@ function traceEntry(row, key) {
         : undefined,
       recovery:
         typeof value.recovery === "boolean" ? value.recovery : undefined,
+      path: ["local", "expanded", "timeout"].includes(value.path)
+        ? value.path
+        : undefined,
+      localSource: ["attention", "planner"].includes(value.localSource)
+        ? value.localSource
+        : undefined,
+      wideningReason: ["slow-local", "local-shift", "local-miss"].includes(
+        value.wideningReason,
+      )
+        ? value.wideningReason
+        : undefined,
       x: coordinate(value.x),
       y: coordinate(value.y),
       confidence: confidence(value.confidence),

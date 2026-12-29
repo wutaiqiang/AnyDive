@@ -15,8 +15,9 @@ taskContext contains current progress and answered choices: locate the NEXT targ
 If taskContext.unmetStep reports a failed prerequisite, use the CURRENT full-screen reference to establish that prerequisite before locating a dependent field/send control. For a composer in a named chat/document, verify its visible parent title matches the intended destination; an editable field in a different chat is NOT the target. Never treat context.target's claimed title as visible evidence. If it cannot be established, return found:false; this still permits locating the correct search result/tab to repair the prerequisite.
 context.target names the immediate proposed control; context.expectation describes the intended result of this step. Resolve them against the authorized goal, latest correction and CURRENT image, never treat them as observed facts. For a long task, the search field, search result, recipient chat, composer and Send are different targets. Prior verified steps describe past progress, not current coordinates. context.afterClick describes the operation following the click, with private typed text omitted.
 When context.clickPurpose is edit-field, the click prepares text editing: locate the intended visibly editable field, NOT Send/Submit/Delete or a matching text label outside it. The later key commands do not prove field focus; return found:false if the editable target is unclear.
+When context.clickPurpose is keyboard-navigation, the following key needs the immediate pane/control named by context.target, not a landmark mentioned in the overall goal. A request to read from a photo onward does NOT mean click that photo to prepare PageDown/Home. If context.target is missing, do not invent the click's purpose from the overall goal: return found:false. If it names a noninteractive focus patch, verify that patch belongs to the intended pane and excludes images, links, fields and controls; never silently replace an explicit target with a blank patch. For an explicitly requested safe pane patch return a small box wholly inside it, role action and label "safe pane background". A navigation key is not evidence of focus or movement.
 Speech transcripts can slightly mishear names and titles. Use a unique visible label that fits both the sound and current request; keep explicit spelling/corrections authoritative. Do not insist on a misheard literal spelling or substitute a merely related item. If multiple candidates fit, return found:false.
-Exception ONLY when context.nextAction is focusclick: locate a plainly empty NONINTERACTIVE document patch near the goal target, NOT the target control. Exclude links/cards, images, media, fields, tabs, menus and scrollbars. Return a small box entirely inside this blank patch with role action and label "safe document background". If no visibly safe patch exists return found:false. This prepares one keyboard navigation step; it does not activate the requested target.
+For the browser-guarded context.nextAction focusclick: locate a plainly empty NONINTERACTIVE document patch near the goal target, NOT the target control. Exclude links/cards, images, media, fields, tabs, menus and scrollbars. Return a small box entirely inside this blank patch with role action and label "safe document background". If no visibly safe patch exists return found:false. This prepares one keyboard navigation step; it does not activate the requested target.
 Return one JSON object only, in that field order, with no Markdown or commentary.`;
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
@@ -318,6 +319,11 @@ function commandContext(commands) {
       /^(?:(?:type|paste)\s|(?:press|hotkey)\s+(?:(?:cmd|meta|primary|ctrl)\+[av]|backspace|delete|shift\+(?:left|right|home|end))(?:\s|$)|keydown\s+shift(?:\s|$))/i.test(
         lines[at + 1] || "",
       ) && { clickPurpose: "edit-field" }),
+    ...(at >= 0 &&
+      lines[at].startsWith("click ") &&
+      /^(?:press|hotkey)\s+(?:pageup|pagedown|home|end|up|down|left|right|tab|shift\+tab)(?:\s|$)/i.test(
+        lines[at + 1] || "",
+      ) && { clickPurpose: "keyboard-navigation" }),
   };
 }
 
@@ -681,10 +687,8 @@ async function groundScreenshot({
   };
 }
 
-// Coarse-to-fine grounding: the planner already proposed the click point, so
-// read one zoomed crop around it and let the model place the exact point in
-// that crop. A miss keeps the planner coordinate: there is no second widening
-// request, so grounding costs one parallel call instead of N.
+// Coarse-to-fine grounding: read one crop from the current frame. A prior
+// action's attention window is only a crop hint, never reusable coordinates.
 function zoomRegion(point, size = 400) {
   const side = clamp(Math.round(Number(size) || 400), 100, 1000);
   return {
@@ -704,6 +708,7 @@ async function groundRefine({
   signal,
   crop,
   ask,
+  region: attentionRegion,
   size = 400,
   minConfidence = 0.6,
   maxShift = size * 0.5,
@@ -716,7 +721,9 @@ async function groundRefine({
     x: Math.round(clamp(fallback.x, 0, 1000)),
     y: Math.round(clamp(fallback.y, 0, 1000)),
   };
-  const region = zoomRegion(planner, size);
+  const region = validRegion(attentionRegion, planner)
+    ? { ...attentionRegion }
+    : zoomRegion(planner, size);
   const base = {
     cropCount: 1,
     settled: 0,
@@ -857,9 +864,106 @@ async function groundRefine({
   };
 }
 
+function validRegion(region, point) {
+  return (
+    region &&
+    [region.x, region.y, region.w, region.h].every(Number.isFinite) &&
+    region.x >= 0 &&
+    region.y >= 0 &&
+    region.w > 0 &&
+    region.h > 0 &&
+    region.x + region.w <= 1000 &&
+    region.y + region.h <= 1000 &&
+    point?.x >= region.x &&
+    point.x <= region.x + region.w &&
+    point.y >= region.y &&
+    point.y <= region.y + region.h
+  );
+}
+
+// Start small, hedge to the existing independent grid while a slow local
+// request is still in flight. ALL paths share one hard deadline and one local
+// request; a miss/large shift widens immediately. Once widening has started,
+// retain the grid/zoom disagreement checks instead of racing a lone vote past
+// conflicting evidence. Late or noncooperative workers cannot commit input.
+async function groundLocalFirst(options) {
+  const limit = new AbortController();
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, limit.signal])
+    : limit.signal;
+  signal.throwIfAborted();
+  const timeout = Math.min(
+    15000,
+    Math.max(1, Number(options.recoveryMs) || 4500),
+  );
+  const hedge = Math.min(timeout, Math.max(0, Number(options.hedgeMs ?? 180)));
+  const timer = setTimeout(() => limit.abort(), timeout);
+  let hedgeTimer;
+  const localSource = validRegion(options.region, options.fallback)
+    ? "attention"
+    : "planner";
+  const local = groundRefine({ ...options, signal, timeoutMs: timeout });
+  const annotate = (result, path, reason) =>
+    result && {
+      ...result,
+      path,
+      localSource,
+      ...(reason && { wideningReason: reason }),
+    };
+  try {
+    const first = await abortable(
+      Promise.race([
+        local.then((result) => ({ result })),
+        new Promise((resolve) => {
+          hedgeTimer = setTimeout(() => resolve({ slow: true }), hedge);
+        }),
+      ]),
+      signal,
+    );
+    clearTimeout(hedgeTimer);
+    if (
+      !first.slow &&
+      verifiedPoint(first.result) &&
+      distance(first.result, options.fallback) <= 45
+    )
+      return annotate(first.result, "local");
+    const reason = first.slow
+      ? "slow-local"
+      : verifiedPoint(first.result)
+        ? "local-shift"
+        : "local-miss";
+    const result = await abortable(
+      groundWithRecovery({ ...options, signal }, local),
+      signal,
+    );
+    signal.throwIfAborted();
+    return annotate(result, "expanded", reason);
+  } catch (error) {
+    options.signal?.throwIfAborted();
+    if (!limit.signal.aborted) throw error;
+    return {
+      ...options.fallback,
+      source: "planner",
+      confidence: 0,
+      votes: 0,
+      failed: 1,
+      budgetReason: "deadline",
+      rejection: "grounding-timeout",
+      path: "timeout",
+      localSource,
+    };
+  } finally {
+    clearTimeout(timer);
+    clearTimeout(hedgeTimer);
+    limit.abort();
+    // Observe rejection even when cancellation wins before the local settles.
+    void local.catch(() => {});
+  }
+}
+
 // Warm one target-centered lane concurrently: a grid deadline must not cause
 // endless identical fan-outs or allow an unverified planner coordinate.
-async function groundWithRecovery(options) {
+async function groundWithRecovery(options, localRequest) {
   const recovery = new AbortController();
   const signal = options.signal
     ? AbortSignal.any([options.signal, recovery.signal])
@@ -874,7 +978,7 @@ async function groundWithRecovery(options) {
   );
   const timer = setTimeout(() => recovery.abort(), timeout);
   const zoom = abortable(
-    groundRefine({ ...options, signal, timeoutMs: timeout }),
+    localRequest || groundRefine({ ...options, signal, timeoutMs: timeout }),
     signal,
   ).catch(() => null);
   try {
@@ -1049,6 +1153,7 @@ module.exports = {
   fuse,
   groundScreenshot,
   groundWithRecovery,
+  groundLocalFirst,
   zoomRegion,
   groundRefine,
   createCropAsk,

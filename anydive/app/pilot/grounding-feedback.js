@@ -28,10 +28,16 @@ function groundingFeedback(result, commands, frame, attempt = 1) {
     recovery: attempt >= 2 ? "clarify-or-alternative" : "fresh-evidence",
     ...(context.target && { target: context.target }),
     ...(context.expectation && { expectation: context.expectation }),
+    ...(context.clickPurpose && { clickPurpose: context.clickPurpose }),
+    ...(context.clickPurpose === "keyboard-navigation" &&
+      !context.target && { missingStepTarget: true }),
     ...(labels.length && { candidateLabels: labels }),
     policy:
       (unavailable
         ? "The observer was unavailable, NOT evidence that the target is absent. "
+        : "") +
+      (context.clickPurpose === "keyboard-navigation" && !context.target
+        ? "The click before keyboard navigation did not name its immediate pane/control. Supply target and expect metadata for THIS prerequisite, not the overall task landmark. Do not click a photo/link merely because the goal mentions reading from it. If focus is already established, omit the preparatory click; otherwise inspect the intended pane and choose a visibly safe supported focus method. "
         : "") +
       (attempt >= 2
         ? "The independent click retry budget is exhausted. Use this repair turn to ask one specific target question or choose a deterministic non-click route with its prerequisites checked; do not propose more coordinates. "

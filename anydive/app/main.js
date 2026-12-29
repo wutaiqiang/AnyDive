@@ -1962,6 +1962,7 @@ function groundingKey({
   fallback,
   mode,
   size,
+  region,
 }) {
   const hash = require("node:crypto").createHash("sha256");
   hash.update(
@@ -1973,6 +1974,7 @@ function groundingKey({
       String(goal || ""),
       String(commands || ""),
       taskContext,
+      region,
     ]),
   );
   hash.update("\n");
@@ -8620,7 +8622,7 @@ function connect(preparedKey) {
                   const {
                     groundWithRecovery,
                     groundScreenshot,
-                    groundRefine,
+                    groundLocalFirst,
                     createCropAsk,
                     gridForRoutes,
                     normalizeRoutes,
@@ -8668,6 +8670,7 @@ function connect(preparedKey) {
                     fallback: input.fallback,
                     mode,
                     size: imageSize,
+                    region: input.region,
                   });
                   const cached = groundCache.get(cacheKey);
                   if (cached && performance.now() - cached.at < 15000) {
@@ -8691,20 +8694,14 @@ function connect(preparedKey) {
                       groundCache.delete(groundCache.keys().next().value);
                     return value;
                   };
-                  if (mode === "refine" && !groundGrid) {
-                    const refined = await groundRefine({
-                      ...input,
-                      image,
-                      crop,
-                      ask,
-                      timeoutMs: groundHardDeadline,
-                    });
-                    return remember(refined ? { ...refined, imageSize } : null);
-                  }
                   const grid = groundGrid
                     ? { columns: groundGrid, rows: groundGrid }
                     : gridForRoutes(mode, size.width, size.height);
-                  const result = await groundWithRecovery({
+                  const ground =
+                    mode === "refine" && !groundGrid
+                      ? groundLocalFirst
+                      : groundWithRecovery;
+                  const result = await ground({
                     ...input,
                     image,
                     columns: grid.columns,
@@ -8722,7 +8719,9 @@ function connect(preparedKey) {
                     result
                       ? {
                           ...result,
-                          grid: [grid.columns, grid.rows],
+                          ...((!result.path || result.path === "expanded") && {
+                            grid: [grid.columns, grid.rows],
+                          }),
                           imageSize,
                         }
                       : null,

@@ -129,6 +129,9 @@ const traceView = (() => {
         }[g.source] || "",
       );
       const parts = [tr("Grounding"), source];
+      if (g.path) parts.push(g.path);
+      if (g.localSource) parts.push(g.localSource);
+      if (g.wideningReason) parts.push(g.wideningReason);
       if (g.x != null && g.y != null) parts.push(g.x + "," + g.y);
       if (g.original) parts.push("was " + g.original.x + "," + g.original.y);
       if (g.confidence != null)

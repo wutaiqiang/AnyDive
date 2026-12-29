@@ -13,7 +13,7 @@ const {
 } = require("../docs/information-flow/review-architecture");
 
 test("the current diagram names real modules and separates sources, shared state, reasoning and output", () => {
-  assert.equal(version, "6aa7232");
+  assert.equal(version, "2026-12-29 · local-first");
   const ids = new Set(nodes.map((node) => node.id));
   assert.equal(ids.size, nodes.length);
   for (const node of nodes)

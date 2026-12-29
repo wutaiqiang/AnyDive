@@ -742,6 +742,10 @@ const simplifiedChinese = {
   Balanced: "平衡",
   Deliberate: "精细",
   "Time limit (minutes)": "任务分钟上限",
+  "Task time limit (minutes; 0 = unlimited)":
+    "任务时间上限（分钟；0 为不限时）",
+  "Zero removes only the whole-task time limit. Individual request deadlines, no-progress checks and manual stop still apply.":
+    "0 仅取消整项任务的时间上限；单次请求超时、无进展检查和手动停止仍有效。",
   "Task token budget": "任务 Token 上限",
   "Budgets are checked after each turn. Statistics cover the last 200 turns in this session.":
     "每轮结束时检查预算。对比最近 200 轮，统计仅在本次运行中保留。",
@@ -953,6 +957,10 @@ const simplifiedChinese = {
   "Auto vision": "自动看屏",
   "Paused · The target changed. Ask again.":
     "目标已变化，操作已暂停。请确认画面稳定后重试。",
+  "Paused · Waiting for your answer. Task progress is preserved.":
+    "正在等待你的回答，任务进度已保留。",
+  "Paused · An earlier prerequisite is still unresolved. Task progress is preserved.":
+    "前一步的阻塞尚未解决，任务进度已保留。",
   "Paused · Could not verify the click target. Nothing was clicked.":
     "目标未能通过定位校验，操作已暂停，未执行点击。请重试或指明屏幕上的目标。",
   "Drag to resize · Arrow keys adjust width": "拖动调整宽度 · 方向键微调",

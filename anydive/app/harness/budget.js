@@ -28,8 +28,9 @@ const BUDGETS = Object.freeze({
   settleQuestionMs: 450,
   mergeMs: 120,
   partialSpeculateMs: 200,
-  // Action governance: a task cannot spend its whole turn retrying. These
-  // caps stop a planning loop before the screen fills with repeated inputs.
+  // Action governance: bounded bursts without independently verified progress.
+  // A verified step renews the burst, not the token budget or repeat guards;
+  // a progressing long task is not capped merely because it has many steps.
   maxRoundsPerTask: 24,
   maxActionsPerTask: 48,
   noProgressBatches: 4,

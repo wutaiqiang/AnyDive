@@ -414,6 +414,10 @@ const enums = {
     "OperationError",
   ],
   reason: [
+    "grounding-unverified",
+    "pending-question",
+    "goal-blocked",
+    "recovery-exhausted",
     "whole-task-review",
     "task-review-unavailable",
     "step-review-unavailable",
@@ -1221,6 +1225,13 @@ function fields(value = {}, event = "") {
         100;
     if (enums.groundSource.includes(value.grounding.source))
       g.source = value.grounding.source;
+    for (const [field, allowed] of Object.entries({
+      path: ["local", "expanded", "timeout"],
+      localSource: ["attention", "planner"],
+      wideningReason: ["slow-local", "local-shift", "local-miss"],
+    }))
+      if (allowed.includes(value.grounding[field]))
+        g[field] = value.grounding[field];
     if (
       Array.isArray(value.grounding.box) &&
       value.grounding.box.length === 4 &&

@@ -8,6 +8,44 @@ const { traceEntry } = require("../app/windows/trace");
 const { createDiagnostics, sanitizeBundle } = require("../app/diagnostics");
 const { normalizeBuild } = require("../app/build-info");
 
+test("typed completion stop reasons survive export without private blocker text", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "anydive-stop-audit-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const diagnostics = createDiagnostics({
+    directory: root,
+    version: "0.1.0",
+    build: normalizeBuild({ channel: "internal" }),
+  });
+  const reasons = [
+    "grounding-unverified",
+    "pending-question",
+    "goal-blocked",
+    "recovery-exhausted",
+  ];
+  for (const reason of reasons)
+    diagnostics.record("task", {
+      state: "paused",
+      stage: "action",
+      reason,
+      goalId: 1,
+      goalRevision: 9,
+      count: 1,
+      blockerText: "PRIVATE chat body",
+    });
+  diagnostics.record("task", {
+    reason: "PRIVATE provider body",
+    blockerText: "PRIVATE key",
+  });
+  const report = JSON.parse(gunzipSync(sanitizeBundle(diagnostics.bundle())));
+  assert.deepEqual(
+    report.records.slice(0, 4).map((row) => row.reason),
+    reasons,
+  );
+  assert.equal(report.records[0].goalRevision, 9);
+  assert.equal(report.records[0].count, 1);
+  assert.doesNotMatch(JSON.stringify(report), /PRIVATE/);
+});
+
 test("grounding audit retains geometry, rejection and actual dispatch through sanitization", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "anydive-ground-audit-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -39,6 +77,9 @@ test("grounding audit retains geometry, rejection and actual dispatch through sa
       votes: 3,
       targetVotes: 2,
       recovery: true,
+      path: "expanded",
+      localSource: "attention",
+      wideningReason: "slow-local",
       rejection: "uncorroborated-shift",
       original: { x: 69, y: 720 },
       x: 70,
@@ -62,6 +103,9 @@ test("grounding audit retains geometry, rejection and actual dispatch through sa
   assert.equal(row.timing.grounding, 821);
   assert.equal(row.grounding.rejection, "uncorroborated-shift");
   assert.equal(row.grounding.recovery, true);
+  assert.equal(row.grounding.path, "expanded");
+  assert.equal(row.grounding.localSource, "attention");
+  assert.equal(row.grounding.wideningReason, "slow-local");
   assert.equal(row.grounding.votes, 3);
   assert.equal(row.grounding.targetVotes, 2);
   assert.deepEqual(row.grounding.grid, [2, 2]);

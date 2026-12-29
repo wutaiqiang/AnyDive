@@ -5,6 +5,41 @@ const fs = require("node:fs"),
 const { groundingContext } = require("../app/pilot/grounding-context");
 const { createCropAsk } = require("../app/pilot/grounding");
 
+test("actual crop requests distinguish keyboard focus from a reading landmark", async () => {
+  let body;
+  const ask = createCropAsk(
+    {
+      host: "qwen",
+      base: "https://fixture.test/v1",
+      model: "fixture",
+      key: "fixture",
+    },
+    {
+      request: async (_, options) => {
+        body = JSON.parse(options.body);
+        return Response.json({
+          choices: [{ message: { content: '{"found":false}' } }],
+        });
+      },
+    },
+  );
+  await ask({
+    crop: "frame",
+    index: 1,
+    total: 4,
+    goal: "Read from the photo onward",
+    commands: "click 968,414\npress pagedown",
+  });
+  const input = JSON.parse(body.messages[1].content[0].text);
+  assert.equal(input.context.clickPurpose, "keyboard-navigation");
+  assert.equal(input.context.target, undefined);
+  assert.match(
+    body.messages[0].content,
+    /do not invent the click's purpose from the overall goal/,
+  );
+  assert.doesNotMatch(JSON.stringify(input), /968|414/);
+});
+
 test("grounding cache keys track answered choices, not only the unchanged screenshot", () => {
   const source = fs.readFileSync(require.resolve("../app/main"), "utf8");
   const start = source.indexOf("function groundingKey(");

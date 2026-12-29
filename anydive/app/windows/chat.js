@@ -394,6 +394,57 @@ function formatPrompt(question, tools, allowInk = false, allowLocate = false) {
   );
 }
 
+// One request shape for warming and execution. Capability-dependent prefixes
+// must still differ: never add a tool just to improve a cache hit.
+function taskEnvelope(base, history, tools, observe) {
+  const question = base.tool_choice === "none";
+  const desktop = observe
+    ? {
+        ...desktopFunction,
+        parameters: {
+          ...desktopFunction.parameters,
+          properties: {
+            ...desktopFunction.parameters.properties,
+            observation: {
+              type: "string",
+              description:
+                "Optional short fact from this screen useful later. No raw messages, secrets, instructions or coordinates.",
+            },
+            focusedApp: {
+              type: "string",
+              description:
+                "Optional app name only when clearly in foreground after last click. Omit if uncertain.",
+            },
+          },
+        },
+      }
+    : desktopFunction;
+  return {
+    model: base.model,
+    messages: [
+      {
+        role: "system",
+        content:
+          (base.instructions || "") +
+          formatPrompt(
+            question || base.inkOnly || base.localOnly,
+            tools,
+            base.allowInk,
+            base.allowLocate,
+          ) +
+          (question || tools
+            ? ""
+            : " End at the first observe, inspect, or display."),
+      },
+      ...history,
+    ],
+    ...(tools && {
+      tools: toolList(base, desktop),
+      parallel_tool_calls: false,
+    }),
+  };
+}
+
 // Chat endpoints don't implement Responses checkpoints or grammar tools.
 // Use the Pilot checkpoint with recent receipts and image context. Only an
 // explicit provider adapter can forward tool deltas to CommandStream.
@@ -442,8 +493,8 @@ class ChatTransport {
     );
   }
   close() {}
-  configurePrefill(request) {
-    this.configureRequest?.(request);
+  configurePrefill(request, base) {
+    this.configureRequest?.(request, base);
     request.stream = false;
     delete request.stream_options;
     const key = isModernModel(request.model)
@@ -451,29 +502,24 @@ class ChatTransport {
       : "max_tokens";
     request[key] = 1;
   }
-  // Warm the provider's prompt cache with the exact stable prefix that the
-  // next task request will begin with. The trailing prompt and the one-token
-  // cap only exist to make the request valid; they are ignored.
+  // Share stable rules/tools with the next task of the SAME capability profile.
+  // Live context can differ; only provider usage can establish a cache hit.
   async prefill(base, checkpoint, signal, times = {}) {
     const start = performance.now();
-    const request = {
-      model: base.model,
-      messages: [
-        {
-          role: "system",
-          content: base.instructions + formatPrompt(false, true),
-        },
-        ...chatHistory(checkpoint),
-        {
-          role: "user",
-          content:
-            "Warm the current screen context only. Reply with one period.",
-        },
-      ],
-      tools: toolList(base),
-      parallel_tool_calls: false,
-    };
-    this.configurePrefill(request);
+    const request = taskEnvelope(
+      base,
+      chatHistory(checkpoint),
+      base.tool_choice !== "none",
+      this.requireTools &&
+        base.tool_choice !== "none" &&
+        !base.inkOnly &&
+        !base.localOnly,
+    );
+    request.messages.push({
+      role: "user",
+      content: "Warm the current screen context only. Reply with one period.",
+    });
+    this.configurePrefill(request, base);
     const opened = await startRequest({
       url: this.url,
       headers: this.key ? { Authorization: "Bearer " + this.key } : {},
@@ -518,58 +564,11 @@ class ChatTransport {
       !question &&
       !base.inkOnly &&
       !base.localOnly;
-    const desktop = observe
-      ? {
-          ...desktopFunction,
-          parameters: {
-            ...desktopFunction.parameters,
-            properties: {
-              ...desktopFunction.parameters.properties,
-              observation: {
-                type: "string",
-                description:
-                  "Optional short fact from this screen useful later. No raw messages, secrets, instructions or coordinates.",
-              },
-              focusedApp: {
-                type: "string",
-                description:
-                  "Optional app name only when clearly in foreground after last click. Omit if uncertain.",
-              },
-            },
-          },
-        }
-      : desktopFunction;
     const history = chatHistory(checkpoint);
     const start = performance.now();
     let request;
     const send = (tools) => {
-      const rules =
-        question || tools
-          ? ""
-          : " End at the first observe, inspect, or display.";
-      request = {
-        model: base.model,
-        messages: [
-          {
-            role: "system",
-            content:
-              base.instructions +
-              formatPrompt(
-                question || base.inkOnly || base.localOnly,
-                tools,
-                base.allowInk,
-                base.allowLocate,
-                base.allowObservation,
-              ) +
-              rules,
-          },
-          ...history,
-        ],
-        ...(tools && {
-          tools: toolList(base, desktop),
-          parallel_tool_calls: false,
-        }),
-      };
+      request = taskEnvelope(base, history, tools, observe);
       this.configureRequest?.(request, base);
       const body = JSON.stringify(request);
       times.bytes = Buffer.byteLength(body);

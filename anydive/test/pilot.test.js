@@ -4046,6 +4046,58 @@ test("resume retains the unmet grounding barrier until an action actually runs",
   assert.deepEqual(f.ctx.events, []);
 });
 
+test("unresolved prerequisites and pending questions are not reported as a changed goal", async (t) => {
+  for (const kind of ["blocker", "question", "grounding"]) {
+    await t.test(kind, async () => {
+      const f = setup([batch(1, 'done "finished"')]);
+      const reports = [];
+      f.pilot.env.diagnose = (event, row) => reports.push({ event, ...row });
+      const send = f.pilot.wire.send;
+      let admitted;
+      f.pilot.wire.send = async (...args) => {
+        admitted = f.pilot.harness.goalToken();
+        if (kind === "question")
+          f.pilot.harness.setGoalQuestion(
+            { question: "Which pane?", options: ["Left", "Right"] },
+            admitted,
+          );
+        else
+          f.pilot.harness.blockGoal(
+            kind === "grounding" ? "grounding" : "prerequisite",
+            { frame: 1, reason: "Unresolved prerequisite" },
+            admitted,
+          );
+        return send(...args);
+      };
+      await f.pilot.ask("continue the current task");
+      assert.deepEqual(f.errors, []);
+      assert.deepEqual(f.ctx.events, []);
+      assert.equal(f.pilot.pending, true);
+      assert.doesNotMatch(f.messages.at(-1), /target changed/i);
+      assert.notEqual(f.messages.at(-1), "finished");
+      const reason =
+        kind === "question"
+          ? "pending-question"
+          : kind === "grounding"
+            ? "grounding-unverified"
+            : "goal-blocked";
+      const status = reports.find(
+        (row) => row.event === "task" && row.reason === reason,
+      );
+      assert(status);
+      assert.equal(status.goalId, admitted.goalId);
+      assert.equal(status.goalRevision, admitted.revision);
+      // Pausing retires the active work revision; it is not a new objective.
+      assert.equal(f.pilot.harness.goalCurrent().id, admitted.goalId);
+      assert.equal(
+        f.pilot.harness.goalCurrent().objective,
+        "continue the current task",
+      );
+      assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+    });
+  }
+});
+
 test("a wrong foreground stays a recovery obligation even if the model says done", async () => {
   const f = setup([batch(1, "open Safari"), batch(2, 'done "opened"')]);
   f.pilot.env.platform = "darwin";
@@ -5342,6 +5394,94 @@ test("changing drawing receipts or dialogue working context cannot break the tas
   );
   assert.equal(JSON.parse(second).screenDrawingState.revision, 2);
   assert.equal(JSON.parse(second).conversation.workingContext.priorTurn, 2);
+});
+
+test("software knowledge precedes the changing query without freezing requests or frames", (t) => {
+  const f = setup([]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.app = () => "WeChat";
+  const checkpoints = ["A", "B"].map((text) =>
+    f.pilot.checkpointFor(
+      "在微信输入 " + text,
+      false,
+      {
+        role: "user",
+        content: [{ type: "input_image", image_url: "frame-" + text }],
+      },
+      "在微信输入 " + text,
+    )(),
+  );
+  const [a, b] = checkpoints.map((c) => c[0].content);
+  assert.equal(a.split(',"runtime":')[0], b.split(',"runtime":')[0]);
+  assert(a.indexOf('"handbook"') < a.indexOf('"request"'));
+  assert(a.indexOf('"hotkeys"') < a.indexOf('"request"'));
+  assert.equal(JSON.parse(b).request, "在微信输入 B");
+  assert.equal(checkpoints[1][1].content[0].image_url, "frame-B");
+});
+
+test("actual idle prefill and visual task share capability/policy prefixes without a read-only desktop leak", async (t) => {
+  const f = setup([batch(1, 'done "ready"')]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.visualSession = true;
+  f.pilot.env.prefill = () => true;
+  f.pilot.c.deliverPassage = () => assert.fail("Warmup cannot read or speak");
+  let warmed;
+  f.pilot.wire.prefill = async (base) => {
+    warmed = base;
+    return {};
+  };
+  f.pilot.listen();
+  assert((await f.pilot.prefillNow())?.ok);
+  await f.pilot.ask("整理当前内容");
+  assert.deepEqual(f.errors, []);
+  assert.equal(warmed.instructions, f.bases[0].instructions);
+  assert.equal(warmed.allowReadPassage, true);
+  assert.equal(warmed.allowReadPassage, f.bases[0].allowReadPassage);
+  assert.equal(f.pilot.baseFor(true).allowReadPassage, undefined);
+  f.pilot.env.call = () => true;
+  f.pilot.env.callAssist = () => false;
+  assert.equal(f.pilot.baseFor(false).allowReadPassage, undefined);
+});
+
+test("whole-task timeout is opt-in; default does not schedule Infinity as a one-ms timer", async (t) => {
+  const { options } = require("../app/pilot/session");
+  for (const value of [undefined, 0, -1, NaN, Infinity, 181])
+    assert.equal(options({ minutes: value }).minutes, 0);
+  assert.equal(options({ minutes: 15 }).minutes, 15);
+  const timers = [];
+  const schedule = setTimeout;
+  t.mock.method(global, "setTimeout", (fn, ms, ...args) => {
+    timers.push(ms);
+    return schedule(fn, ms, ...args);
+  });
+  const f = setup([batch(1, 'done "ready"')]);
+  t.after(() => f.pilot.close());
+  await f.pilot.ask("整理当前内容");
+  assert.deepEqual(f.errors, []);
+  assert(!timers.includes(15 * 60000));
+  assert(timers.every(Number.isFinite));
+});
+
+test("an explicit task time budget still stops a stalled run without erasing its goal", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = setup([]);
+  t.after(() => f.pilot.close());
+  f.pilot.settings.minutes = 1;
+  const started = Promise.withResolvers();
+  f.pilot.wire.send = async (...args) => {
+    started.resolve();
+    await new Promise((resolve) =>
+      args[3].addEventListener("abort", resolve, { once: true }),
+    );
+    args[3].throwIfAborted();
+  };
+  const running = f.pilot.ask("整理当前内容");
+  await started.promise;
+  t.mock.timers.tick(60000);
+  await running;
+  assert.deepEqual(f.errors, ["Task time limit reached."]);
+  assert(f.pilot.harness.goalCurrent().objective);
 });
 
 test("prefill is single-flight and a cancelled noncooperative adapter cannot warm a new mode", async () => {
@@ -10161,6 +10301,83 @@ function stepCycleFixture(f) {
   });
   return cap;
 }
+
+test("more than 24 verified steps renew retry bursts instead of imposing a short-task ceiling", async (t) => {
+  const f = setup([
+    ...Array.from({ length: 27 }, (_, i) =>
+      batch(i + 1, `expect "Field ${i + 1} visible"\ntype "field-${i + 1}"`),
+    ),
+    batch(28, 'done "填写完成"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  f.pilot.env.visualSession = true;
+  f.pilot.env.verifyStep = async ({ actions }) => ({
+    outcome: "verified",
+    evidence: "Visible field matches " + actions[0],
+  });
+  await f.pilot.ask("按顺序填写所有字段");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.ctx.events.filter(([op]) => op === "type").length, 27);
+  assert.equal(f.messages.at(-1), "填写完成");
+});
+
+test("Pilot hands the independent locator same-AFTER attention after review, not the previous screenshot", async (t) => {
+  const f = setup([
+    batch(1, 'expect "First control focused"\nclick 400,500'),
+    batch(2, 'expect "Neighbour focused"\nclick 410,510'),
+    batch(3, 'done "完成"'),
+  ]);
+  t.after(() => f.pilot.close());
+  const cap = stepCycleFixture(f);
+  const frame = cap.frame;
+  let sequence = 0;
+  cap.frame = async () => ({
+    ...(await frame()),
+    images: ["after-" + ++sequence],
+  });
+  const located = [];
+  f.pilot.env.ground = async (payload) => {
+    located.push(payload);
+    const { x, y } = payload.fallback;
+    return {
+      x,
+      y,
+      source: "zoom",
+      confidence: 0.96,
+      box: [x - 20, y - 20, x + 20, y + 20],
+      label: "control",
+      role: "action",
+    };
+  };
+  await f.pilot.ask("依次聚焦这两个控件");
+  assert.deepEqual(f.errors, []);
+  assert.equal(located.length, 2);
+  assert.equal(located[0].region, undefined);
+  assert.notEqual(located[0].image, located[1].image);
+  assert.deepEqual(located[1].region, { x: 240, y: 380, w: 320, h: 240 });
+});
+
+test("a missing eye verdict cannot renew the long-task burst or authorize the next input", async (t) => {
+  const f = setup([
+    batch(1, 'expect "Field visible"\ntype "first"'),
+    ...Array.from({ length: 16 }, (_, i) =>
+      batch(i + 2, `type "forbidden-${i}"`),
+    ),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  f.pilot.env.visualSession = true;
+  f.pilot.env.verifyStep = async () => ({ outcome: "uncertain", evidence: "" });
+  await f.pilot.ask("填写两个字段");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(
+    f.ctx.events.filter(([op]) => op === "type"),
+    [["type", "first"]],
+  );
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+  assert(f.requests.length < 16);
+});
 
 test("normal execution progresses while slow whole-task supervision is still pending", async (t) => {
   const f = setup([
