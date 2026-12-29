@@ -636,7 +636,12 @@ function parseAll(input, platform = process.platform, deferRepeats = false) {
 function parse(input, platform = process.platform) {
   return parseAll(input, platform).steps;
 }
-function planBatch(input, platform = process.platform, verifyClick = false) {
+function planBatch(
+  input,
+  platform = process.platform,
+  verifyClick = false,
+  recoveryPreparation = false,
+) {
   input = normalizeCommands(input);
   // Validate syntax, unsafe input and held-state for the WHOLE prediction,
   // but apply repetition limits only to the prefix actually dispatched.
@@ -644,6 +649,35 @@ function planBatch(input, platform = process.platform, verifyClick = false) {
   const result = parseAll(input, platform, true);
   if (!result.steps.length)
     throw Error("Expectation needs an executable batch.");
+  if (
+    recoveryPreparation &&
+    result.steps.length > 1 &&
+    ["hotkey", "press"].includes(result.steps[0].action) &&
+    ["meta+f", "ctrl+f", "meta+l", "ctrl+l"].includes(result.steps[0].text) &&
+    result.steps
+      .slice(1)
+      .some(
+        (step) =>
+          !["observe", "inspect", "sleep", "wait"].includes(step.action),
+      )
+  ) {
+    const rows = input.trim().split(/\r?\n/);
+    const line = result.steps[1].line;
+    // Repair the prerequisite first rather than vetoing Find+type as one
+    // mutation. Discard (never queue) its dependent tail; the next fresh frame
+    // must verify focus before any text input. Old tail expectations do not
+    // belong to the preparation step either.
+    const commands = rows
+      .slice(0, line - 1)
+      .filter((row) => !/^(expect|target)\s/u.test(row.trim()))
+      .join("\n");
+    return {
+      steps: parse(commands, platform),
+      commands,
+      discarded: rows.slice(line - 1).join("\n"),
+      barrier: "recovery-preparation",
+    };
+  }
   if (verifyClick && platform === "win32") {
     const rows = input.trim().split(/\r?\n/);
     const index = result.steps.findIndex((s) =>

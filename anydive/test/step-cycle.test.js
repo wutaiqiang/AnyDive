@@ -527,3 +527,77 @@ test("verified recovery ends a local replay veto without erasing the old uncerta
   assert.equal(cycle.repeatsUnverified(parse("click 100,200")), false);
   assert.equal(cycle.context().steps[0].status, "unverified");
 });
+
+test("a settled early negative can be reinspected once against a later frame without replay", () => {
+  const { cycle } = setup();
+  cycle.settle(cycle.ticket({ frame: 2, captureFence: 3, frameTime: 101 }, 0), {
+    outcome: "not-achieved",
+    evidence: "Loading page still visible",
+  });
+  assert(cycle.needsRepair);
+  assert.equal(cycle.reinspect({ frame: 2, frameTime: 101 }, 0), false);
+  const frame = { frame: 3, frameTime: 150, captureFence: 3 };
+  assert(cycle.reinspect(frame, 0));
+  const ticket = cycle.ticket(frame, 0);
+  assert(ticket.fresh);
+  assert(ticket.reconciling);
+  assert.equal(ticket.before, undefined);
+  assert.equal(
+    cycle.pending.steps,
+    undefined,
+    "old input authority is not restored",
+  );
+  const result = cycle.settle(ticket, {
+    outcome: "verified",
+    evidence: "Requested page has finished loading",
+  });
+  assert.equal(result.evidenceSource, "current-state");
+  assert.equal(cycle.needsRepair, false);
+  assert.equal(
+    cycle.reinspect({ frame: 4, frameTime: 200, captureFence: 3 }, 0),
+    false,
+  );
+});
+
+test("current-state reinspection does not turn uncertainty into success or repeat on every capture", () => {
+  const { cycle } = setup();
+  cycle.settle(cycle.ticket({ frame: 2, captureFence: 3, frameTime: 101 }, 0), {
+    outcome: "not-achieved",
+    evidence: "Not open",
+  });
+  const frame = { frame: 3, frameTime: 150, captureFence: 3 };
+  assert(cycle.reinspect(frame, 0));
+  cycle.settle(cycle.ticket(frame, 0), {
+    outcome: "not-achieved",
+    evidence: "Still not open",
+  });
+  assert.equal(
+    cycle.reinspect({ frame: 4, frameTime: 200, captureFence: 3 }, 0),
+    false,
+  );
+  assert(cycle.completionBlocked);
+});
+
+test("recovery splits browser preparation from dependent typing without weakening syntax or deletion checks", () => {
+  const plan = planBatch(
+    'expect "Open selected article"\ntarget "Article title"\nhotkey cmd+f\ntype "Second article"\npress enter',
+    "darwin",
+    false,
+    true,
+  );
+  assert.equal(plan.commands, "hotkey cmd+f");
+  assert.equal(plan.steps.expectation, undefined);
+  assert.deepEqual(plan.steps, [{ action: "hotkey", text: "meta+f" }]);
+  assert.match(plan.discarded, /type/);
+  assert.equal(plan.barrier, "recovery-preparation");
+  assert.throws(() =>
+    planBatch("hotkey cmd+f\ntype invalid", "darwin", false, true),
+  );
+  assert.throws(() =>
+    planBatch("hotkey cmd+f\nkeydown cmd", "darwin", false, true),
+  );
+  assert.equal(
+    planBatch('type "not a focus repair"', "darwin", false, true).commands,
+    undefined,
+  );
+});

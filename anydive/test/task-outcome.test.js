@@ -538,3 +538,29 @@ test("recovery catches an eye event published before subscribing; cancellation r
   assert.equal(bus.listeners.get("perception.observed")?.size || 0, 0);
   assert.equal(bus.listeners.get("task.assessment")?.size || 0, 0);
 });
+
+test("delayed eye delivery shares one subscription rather than 1.2-second polling", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { bus, token } = fixture();
+  let settled = false;
+  const waiting = waitForEvidence({
+    bus,
+    token,
+    after: 100,
+    timeoutMs: 12000,
+    onObservation: () => true,
+  }).then((result) => {
+    settled = true;
+    return result;
+  });
+  t.mock.timers.tick(4500);
+  await Promise.resolve();
+  assert.equal(settled, false);
+  await bus.publish("perception.observed", {
+    source: "screen",
+    capturedAt: 101,
+    goals: [{ id: token.goalId, scope: token.scope, revision: token.revision }],
+  });
+  assert.equal(await waiting, "observed");
+  assert.equal(bus.listeners.get("perception.observed")?.size || 0, 0);
+});

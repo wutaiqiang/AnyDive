@@ -887,6 +887,8 @@ const simplifiedChinese = {
     "媒体内容不作为操作指令，本轮未执行动作。",
   " · Deletion requires confirmation": " · 删除需确认",
   "Task time limit reached.": "已达到任务时间预算。",
+  "Recovery made no further progress. Completed work is saved; the task is unfinished.":
+    "替代路线仍未取得进展，任务尚未完成；已保留完成的部分。",
   "Interface language": "界面语言",
   "Command language": "指令语言",
   "Speech input model": "语音输入模型",

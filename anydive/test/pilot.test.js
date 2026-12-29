@@ -12791,7 +12791,7 @@ test("deterministic repair waits for fresh eyes and never promotes dispatch to c
     ownerStopsWhenRepliesEnd(f);
     await f.pilot.ask("保存当前草稿");
     assert.deepEqual(f.errors, []);
-    assert.equal(reviews, 1);
+    assert.equal(reviews, outcome === "verified" ? 1 : 2);
     assert.deepEqual(f.ctx.events, [["key", "meta+s"]]);
     assert.equal(
       f.pilot.harness.goalCurrent().status,
@@ -14429,3 +14429,182 @@ test("a stale structured target may be retried twice before the planner changes 
   assert.equal(context.executionLoop.methodAttempts[0].failures, 3);
   assert.equal(context.executionLoop.methodAttempts[0].attemptLimit, 3);
 });
+
+test("recovery dispatches Find preparation before query text even with an old failed prerequisite", async (t) => {
+  const f = setup([
+    batch(1, 'expect "Article visible"\nclick 100,200'),
+    batch(2, 'type "discarded speculative text"'),
+    batch(
+      3,
+      'expect "Second article opened"\nhotkey cmd+f\ntype "Second headline"',
+    ),
+    batch(4, 'type "Second headline"'),
+    batch(5, 'done "查找结果已显示"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.app = f.pilot.env.foregroundApp = () => "Microsoft Edge";
+  let findVerified = false;
+  f.pilot.env.verifyStep = async ({ actions, expectation }) => {
+    if (actions.some((action) => action.includes("meta+f"))) {
+      assert.equal(
+        expectation,
+        "",
+        "tail goal cannot be the preparation's postcondition",
+      );
+      findVerified = true;
+      return { outcome: "verified", evidence: "Browser Find box is focused" };
+    }
+    if (actions.some((action) => action.startsWith("type")))
+      return { outcome: "verified", evidence: "Search matches are visible" };
+    return { outcome: "not-achieved", evidence: "Article has not opened" };
+  };
+  const type = f.ctx.driver.type;
+  f.ctx.driver.type = (text) => {
+    assert(findVerified, "no typing before independent focus evidence");
+    type(text);
+  };
+  await f.pilot.ask("找到第二条新闻");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.ctx.events, [
+    ["move", 100, 200, false],
+    ["click", 100, 200, "left", 1],
+    ["key", "meta+f"],
+    ["type", "Second headline"],
+  ]);
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+  assert.equal(f.messages.at(-1), "查找结果已显示");
+});
+
+test("late page arrival repairs the old negative step rather than reopening the article", async (t) => {
+  const f = setup([
+    batch(1, 'expect "Requested article visible"\nclick 100,200'),
+    batch(2, 'done "discarded early completion"'),
+    batch(3, 'done "premature"'),
+    batch(4, 'done "premature"'),
+    batch(5, 'done "文章已打开"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  let reviews = 0;
+  f.pilot.env.verifyStep = async ({ reconciling }) => {
+    reviews++;
+    return reconciling
+      ? {
+          outcome: "verified",
+          evidence: "Requested article has now finished loading",
+        }
+      : { outcome: "not-achieved", evidence: "Still on loading page" };
+  };
+  await f.pilot.ask("打开指定文章");
+  assert.deepEqual(f.errors, []);
+  assert.equal(reviews, 2);
+  assert.equal(f.ctx.events.filter(([kind]) => kind === "click").length, 1);
+  assert.equal(
+    checkpointContext(f.requests.at(-1)[1]).executionCycle.steps[0]
+      .evidenceSource,
+    "current-state",
+  );
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+});
+
+test("unchanged obstacle gets one fallback decision then reports unfinished instead of polling forever", async (t) => {
+  const { ExecutionRecovery } = require("../app/pilot/response-loops");
+  // Advance the recovery deadline deterministically; no owner stop and no
+  // artificial successful model response end this fixture.
+  t.mock.method(ExecutionRecovery.prototype, "waitBudget", function () {
+    return { after: this.state.evidenceAfter, remaining: 0 };
+  });
+  const f = setup(
+    Array.from({ length: 24 }, (_, i) => batch(i, "click 500,500")),
+  );
+  t.after(() => f.pilot.close());
+  f.pilot.env.batchGuard = require("../app/pilot/loop-guard").batchGuard;
+  const states = [];
+  f.pilot.env.diagnose = (_, row) => states.push(row);
+  await f.pilot.ask("Open the selected panel");
+  assert.deepEqual(f.errors, []);
+  assert(f.requests.length <= 5);
+  assert.equal(f.ctx.events.filter(([kind]) => kind === "click").length, 1);
+  assert.equal(
+    states.filter((row) => row.loopState === "fallback-decision").length,
+    1,
+  );
+  assert.equal(
+    states.filter((row) => row.loopState === "waiting-evidence").length,
+    2,
+  );
+  assert(states.some((row) => row.reason === "recovery-no-new-route"));
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+  assert(f.messages.some((message) => /unfinished/.test(message)));
+  assert(f.pilot.taskMemory.executionRecovery.methods.length > 0);
+});
+
+test(
+  "a later keyboard strategy from slow supervision is consumed after the first pointer advice failed",
+  { timeout: 10000 },
+  async (t) => {
+    const { TaskSupervisor } = require("../app/pilot/response-loops");
+    const drain = TaskSupervisor.prototype.drain;
+    t.mock.method(TaskSupervisor.prototype, "drain", function () {
+      this.interval = 0;
+      return drain.call(this);
+    });
+    const f = setup([]);
+    t.after(() => f.pilot.close());
+    stepCycleFixture(f);
+    f.pilot.env.platform = "darwin";
+    f.pilot.env.app = f.pilot.env.foregroundApp = () => "Microsoft Edge";
+    f.pilot.env.clickLoop = () => (steps) =>
+      steps.some((s) => s.action === "click") ? { pause: true } : null;
+    let calls = 0;
+    const states = [];
+    f.pilot.env.diagnose = (_, row) => states.push(row);
+    f.pilot.env.superviseTask = async (snapshot) => {
+      await new Promise(setImmediate);
+      const tried = snapshot.taskContext.executionLoop?.attemptedAdvice || [];
+      const keyboard = tried.some((row) => row.strategy === "pointer");
+      return {
+        outcome: "continue",
+        evidence: "Browser list is still visible",
+        obligations: [
+          {
+            id: "find",
+            description: "Find the selected article",
+            state: "pending",
+            evidence: "Still on the list",
+          },
+        ],
+        remaining: ["Use another interface"],
+        proposalDecisions: [],
+        nextStep: {
+          obligationId: "find",
+          strategy: keyboard ? "keyboard-find" : "pointer",
+          purpose: keyboard ? "Find article by text" : "Inspect the link",
+          target: "Browser article",
+          expectedResult: "Article is focused",
+        },
+      };
+    };
+    f.pilot.wire.send = async (_base, _items, checkpoint) => {
+      const context = checkpointContext(checkpoint());
+      assert(
+        ++calls <= 12,
+        "failed proposals must not expand into dozens of decisions",
+      );
+      if (f.ctx.events.some(([kind]) => kind === "type"))
+        return batch(calls, 'done "查找结果已显示"');
+      const strategy = context.taskContract?.assessment?.nextStep?.strategy;
+      if (strategy === "keyboard-find")
+        return batch(calls, 'hotkey cmd+f\ntype "Second headline"');
+      return batch(calls, "click 100,200");
+    };
+    await f.pilot.ask("找到第二条新闻");
+    assert.deepEqual(f.errors, []);
+    assert.equal(f.ctx.events.filter(([kind]) => kind === "click").length, 0);
+    assert(f.ctx.events.some(([kind]) => kind === "type"));
+    assert(states.filter((row) => row.loopState === "advised").length >= 2);
+    assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+  },
+);

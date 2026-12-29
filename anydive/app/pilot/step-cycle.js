@@ -373,6 +373,38 @@ class StepCycle {
         ))
     );
   }
+  reinspect(frame, displayRevision) {
+    const row = this.memory.rows.at(-1);
+    if (
+      this.pending ||
+      !row ||
+      row.revision !== this.token.revision ||
+      !["not-achieved", "unverified"].includes(row.status) ||
+      row.reinspectedAt != null ||
+      !(frame.frame > (row.observedFrame ?? row.frame)) ||
+      !Number.isFinite(frame.frameTime) ||
+      (Number.isFinite(row.reviewTiming?.capturedAt) &&
+        frame.frameTime <= row.reviewTiming.capturedAt) ||
+      (row.displayId != null && frame.displayId !== row.displayId) ||
+      (row.source != null && frame.lane !== row.source)
+    )
+      return false;
+    // A negative early AFTER may precede a delayed navigation. Inspect the
+    // current postcondition ONCE when recovery stalls. Do not replay input,
+    // restore an old image, or promote a slow planner's prose to success.
+    row.reinspectedAt = frame.frameTime;
+    row.status = "pending";
+    row.reconciliations = 1;
+    this.pending = {
+      row,
+      displayRevision,
+      displayId: row.displayId,
+      source: row.source,
+      reconciling: true,
+      resumedAt: frame.frameTime,
+    };
+    return true;
+  }
   replays(steps, expectation) {
     const last = this.memory.rows.at(-1);
     return !!(

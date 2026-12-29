@@ -5,6 +5,21 @@ const { keys, same } = require("./loop-guard");
 const preparatory = (steps) =>
   steps.length === 1 && ["switch", "open", "focus"].includes(steps[0].action);
 const methodAttemptCap = 4;
+const adviceRouteCap = 4;
+const normalizeRouteText = (value) =>
+  String(value || "")
+    .normalize("NFKC")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/gu, " ");
+const adviceRouteKey = (next) =>
+  JSON.stringify([
+    normalizeRouteText(next.obligationId),
+    // A typed strategy survives paraphrased reasoning. Older backends may
+    // omit it; their full proposal is deduplicated with the same bounded cap.
+    normalizeRouteText(next.strategy || next.purpose),
+    normalizeRouteText(next.target),
+  ]);
 const terminalFailure = new Set(["unavailable", "ambiguous", "invalid"]);
 const transientFailure = new Set([
   "transient",
@@ -48,6 +63,7 @@ class ExecutionRecovery {
     this.state.obstacleVersion ||= 0;
     this.state.faults ||= [];
     this.state.attempts ||= [];
+    this.state.adviceRoutes ||= [];
   }
   activeMethod(row) {
     return preparatory(row.method) || row.surface === this.state.surface;
@@ -326,6 +342,7 @@ class ExecutionRecovery {
   }
   enter(reason, { frame, evidence = "", pendingEffect = false } = {}) {
     const s = this.state;
+    s.evidenceAfter ??= this.clock();
     s.mode = "recovery";
     const row = {
       reason,
@@ -371,6 +388,35 @@ class ExecutionRecovery {
     this.report("handoff", { frame, reason: s.incidents.at(-1)?.reason });
     return true;
   }
+  waitBudget(timeoutMs) {
+    const s = this.state;
+    // ONE evidence window per unresolved obstacle, not one per screenshot.
+    // A late VLM result must be compared with the fault, not a moving capture
+    // watermark. Neither advice nor handoff refills this wall-clock budget.
+    s.waitUntil ??= this.clock() + timeoutMs;
+    return {
+      after: s.evidenceAfter ?? this.clock(),
+      remaining: Math.max(0, Math.ceil(s.waitUntil - this.clock())),
+    };
+  }
+  waitExpired() {
+    const s = this.state;
+    if (s.waitFallbackUsed) return false;
+    s.waitFallbackUsed = true;
+    s.rounds = Math.min(s.rounds, this.limit - 1);
+    this.report("fallback-decision", { reason: "recovery-wait-expired" });
+    // A fresh decision may choose an untried route, but NONE of the failed
+    // inputs/effect receipts is released. A second empty wait cannot spin.
+    return true;
+  }
+  resetScheduling() {
+    const s = this.state;
+    s.adviceRoutes = [];
+    delete s.advised; // migrate the former task-wide one-shot latch
+    delete s.evidenceAfter;
+    delete s.waitUntil;
+    delete s.waitFallbackUsed;
+  }
   progress(key, { frame, evidence, steps, newSurface = false } = {}) {
     const s = this.state;
     // A recaptured frame, request completion or dispatched input is NOT
@@ -382,7 +428,7 @@ class ExecutionRecovery {
     s.mode = "working";
     s.rounds = 0;
     s.incidents = [];
-    s.advised = false;
+    this.resetScheduling();
     s.faults = [];
     s.sceneWakes = 0;
     // Unrelated progress must not refill another obstacle's method budget.
@@ -436,7 +482,7 @@ class ExecutionRecovery {
     this.state.mode = "working";
     this.state.rounds = 0;
     this.state.incidents = [];
-    this.state.advised = false;
+    this.resetScheduling();
     this.state.faults = [];
     this.state.sceneWakes = 0;
     // Owner-supplied information permits a new decision, but does not prove
@@ -448,7 +494,6 @@ class ExecutionRecovery {
     const firstFault = s.incidents[0]?.frame;
     if (
       s.mode !== "recovery" ||
-      s.advised ||
       !assessment ||
       contract?.scope !== s.scope ||
       contract?.goalId !== s.goalId ||
@@ -469,11 +514,27 @@ class ExecutionRecovery {
         assessment.outputVersion !== contract.outputVersion)
     )
       return false;
-    // One bounded handback, not progress or permission. A periodic slow
-    // answer must not refill retries forever. Only real progress resets it.
-    s.advised = true;
+    const key = adviceRouteKey(assessment.nextStep);
+    if (
+      s.adviceRoutes.some((row) => row.key === key) ||
+      s.adviceRoutes.length >= adviceRouteCap
+    )
+      return false;
+    // Bound each distinct route, NOT the task's first slow-model response.
+    // A later keyboard/structured route remains eligible after a failed
+    // pointer proposal. These are scheduling permits, never retry permits.
+    s.adviceRoutes.push({
+      key,
+      frame: assessment.frame,
+      ...structuredClone(assessment.nextStep),
+    });
+    s.obstacleVersion++;
     s.rounds = Math.min(s.rounds, this.limit - 1);
-    this.report("advised", { frame: assessment.frame });
+    this.report("advised", {
+      frame: assessment.frame,
+      count: s.adviceRoutes.length,
+      recoveryStrategy: assessment.nextStep.strategy,
+    });
     return true;
   }
   resolved(reason, { frame } = {}) {
@@ -515,6 +576,11 @@ class ExecutionRecovery {
         })),
       }),
       methodAttemptCap,
+      adviceRouteCap,
+      ...(s.adviceRoutes.length && {
+        attemptedAdvice: s.adviceRoutes.map(({ key, ...row }) => row),
+      }),
+      ...(s.waitFallbackUsed && { evidenceWaitExpired: true }),
       methodPolicy:
         "Choose whether a corrected retry is useful from the actual failure and fresh evidence; retryable is permission, never an instruction to exhaust the budget. Ordinary failures allow up to 2 attempts; measured transient/stale pre-dispatch failures up to 3; a verified relevant prerequisite repair can reopen the related method, never beyond 4 total attempts on the same obstacle. Unsupported/ambiguous interfaces require another route, not waiting. Unknown effects must be inspected, not retried. excludedMethods are dispatch exclusions. Handoffs, advice, model changes, recaptures and unrelated progress never reset methodAttempts. Exhaustion excludes a method, not the Goal: change interface/route or advance independent work, retaining completed work.",
       policy:

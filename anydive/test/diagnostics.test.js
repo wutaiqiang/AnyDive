@@ -1719,3 +1719,28 @@ test("whole-task disposition and waiting-evidence survive upload without raw obl
   assert.equal(rows[2].reason, "step-review-unavailable");
   assert.doesNotMatch(JSON.stringify(rows), /PRIVATE/);
 });
+
+test("recovery scheduling and dependent-input reasons survive sanitized diagnostics", (t) => {
+  const d = fixture(t);
+  for (const reason of [
+    "recovery-current-state",
+    "recovery-wait-expired",
+    "recovery-no-new-route",
+    "dependent-input-unverified",
+  ]) {
+    d.record("task-feedback", {
+      loopLane: "execution",
+      loopState: "fallback-decision",
+      reason,
+      goalId: 1,
+      goalRevision: 2,
+      evidence: "PRIVATE screenshot text",
+    });
+  }
+  const rows = unpack(d).records.filter((row) => row.event === "task-feedback");
+  assert.equal(rows.length, 4);
+  assert(
+    rows.every((row) => row.reason && row.loopState === "fallback-decision"),
+  );
+  assert(!JSON.stringify(rows).includes("PRIVATE"));
+});

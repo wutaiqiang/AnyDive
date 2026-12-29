@@ -5235,6 +5235,18 @@ class Pilot {
           !conversationOnly &&
           !env.preview() &&
           work.authority === "control";
+        if (
+          canRepairMethod &&
+          recoveryLoop.state.mode === "recovery" &&
+          recoveryLoop.state.rounds >= recoveryLoop.limit &&
+          cycle?.reinspect(description, revision)
+        )
+          diagnoseStep("reviewing", cycle.pending.row.id, {
+            stage: "action",
+            state: "replan",
+            reason: "recovery-current-state",
+            observedFrame: description.frame,
+          });
         const recoveryControls =
           canRepairMethod && recoveryLoop.state.methods.length
             ? env.controls?.(cap.display)
@@ -5381,7 +5393,9 @@ class Pilot {
             return recoveryLoop.advice(contract?.assessment, contract);
           };
           if (!assessmentReady()) {
-            const evidenceAfter = description.frameTime ?? performance.now();
+            const waiting = recoveryLoop.waitBudget(
+              require("../model-timeouts").visualMs(11000) + 1000,
+            );
             env.diagnose?.("task-feedback", {
               taskPhase: "loop",
               loopLane: "execution",
@@ -5389,16 +5403,33 @@ class Pilot {
               frame: description.frame,
               goalId: goalToken?.goalId,
             });
-            await require("./evidence-wait").waitForEvidence({
-              bus: this.harness,
-              token: goalToken,
-              signal: combined,
-              after: evidenceAfter,
-              timeoutMs: 1200,
-              assessmentReady,
-              onObservation: (row) =>
-                recoveryLoop.wakeObservation(row, evidenceAfter),
-            });
+            const wake =
+              waiting.remaining > 0
+                ? await require("./evidence-wait").waitForEvidence({
+                    bus: this.harness,
+                    token: goalToken,
+                    signal: combined,
+                    after: waiting.after,
+                    timeoutMs: waiting.remaining,
+                    assessmentReady,
+                    onObservation: (row) =>
+                      recoveryLoop.wakeObservation(row, waiting.after),
+                  })
+                : "recapture";
+            combined.throwIfAborted();
+            work.check();
+            if (wake === "recapture" && !recoveryLoop.waitExpired()) {
+              // No novel route/evidence after the bounded fallback. Preserve
+              // the goal and receipts, but do not pretend hundreds of empty
+              // polls are productive work or claim the task was completed.
+              this.pause();
+              return paused(
+                tr(
+                  "Recovery made no further progress. Completed work is saved; the task is unfinished.",
+                ),
+                "recovery-no-new-route",
+              );
+            }
           }
           combined.throwIfAborted();
           work.check();
@@ -7430,7 +7461,15 @@ class Pilot {
         let steps;
         const rawInput = call.input;
         try {
-          const plan = planBatch(call.input, env.platform, assisted);
+          const plan = planBatch(
+            call.input,
+            env.platform,
+            assisted,
+            !!(
+              (cycle?.needsRepair || unansweredQuestions.size) &&
+              require("./action-semantics").capabilities(currentApp).browser
+            ),
+          );
           steps = plan.steps;
           if (plan.commands) {
             call = {
@@ -7443,7 +7482,9 @@ class Pilot {
             stream.receipt.screenCheck = plan.verifyClick
               ? "Stopped after the click. No following input was sent. Check the target and focus before continuing."
               : plan.barrier
-                ? "Stopped at an observation boundary. The later commands were not sent. Check the new screen before continuing."
+                ? plan.barrier === "recovery-preparation"
+                  ? "Only browser Find/address focus was prepared. No query text or later input was sent. Verify the current focused control, then plan the remaining input."
+                  : "Stopped at an observation boundary. The later commands were not sent. Check the new screen before continuing."
                 : "The batch ends at the Windows key. Verify the visible target on the new screen before typing. No later input was sent.";
           }
         } catch (error) {

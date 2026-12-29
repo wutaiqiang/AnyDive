@@ -1037,3 +1037,136 @@ test("failed methods are scoped to the measured surface, not arbitrary screensho
   });
   assert.equal(loop.excluded(click), undefined);
 });
+
+test("a second distinct slow route wakes recovery without refilling failed inputs", () => {
+  const memory = {};
+  const loop = new ExecutionRecovery(memory, token);
+  const contract = {
+    ...token,
+    version: 2,
+    progressVersion: 3,
+    outputVersion: 0,
+  };
+  const advice = (strategy, purpose = strategy, frame = 10) => ({
+    ...assessment,
+    version: 2,
+    progressVersion: 3,
+    outputVersion: 0,
+    frame,
+    nextStep: {
+      obligationId: "range",
+      strategy,
+      purpose,
+      target: "Current browser article",
+      expectedResult: "Next article visible",
+    },
+  });
+  const failed = [{ action: "click", x: 200, y: 300 }];
+  loop.failed(failed, {
+    frame: 4,
+    attempt: "step:1",
+    evidence: "Wrong panel opened",
+    retryable: false,
+  });
+  loop.plan();
+  loop.plan();
+  assert(loop.advice(advice("pointer"), contract));
+  assert(loop.plan());
+  assert.equal(loop.plan(), false);
+  assert.equal(
+    loop.advice(
+      advice("pointer", "Same route phrased differently", 11),
+      contract,
+    ),
+    false,
+  );
+  assert(
+    loop.advice(
+      advice("keyboard-find", "Find title without coordinates", 12),
+      contract,
+    ),
+  );
+  assert(loop.plan());
+  assert(loop.excluded(failed));
+  assert.equal(loop.state.attempts[0].failures, 1);
+  assert.equal(loop.state.progressKeys.length, 0);
+  const resumed = new ExecutionRecovery(memory, token);
+  assert.equal(
+    resumed.advice(advice("keyboard-find", "Paraphrase", 13), contract),
+    false,
+  );
+  assert.equal(
+    resumed.advice(advice("structured-ui", "Read control", 3), contract),
+    false,
+  );
+});
+
+test("advice route diversity is bounded even when a model changes words and targets", () => {
+  const loop = new ExecutionRecovery({}, token);
+  loop.enter("input-method", { frame: 1 });
+  let accepted = 0;
+  for (let n = 0; n < 30; n++) {
+    accepted += Number(
+      loop.advice(
+        {
+          ...assessment,
+          version: 1,
+          frame: n + 2,
+          nextStep: {
+            purpose: `proposal ${n}`,
+            target: `target ${n}`,
+            expectedResult: "Panel opens",
+          },
+        },
+        { ...token, version: 1 },
+      ),
+    );
+    loop.handoff(n + 2);
+  }
+  assert.equal(accepted, loop.context().adviceRouteCap);
+  assert.equal(loop.state.progressKeys.length, 0);
+});
+
+test("one obstacle retains its evidence watermark and wait deadline across captures and handoffs", () => {
+  let now = 100;
+  const memory = {};
+  let loop = new ExecutionRecovery(memory, token, { clock: () => now });
+  loop.enter("input-method", { frame: 1 });
+  const blocked = [{ action: "press", text: "enter" }];
+  loop.reject(blocked, { frame: 1 });
+  loop.plan();
+  loop.plan();
+  assert.deepEqual(loop.waitBudget(12000), { after: 100, remaining: 12000 });
+  now = 5000;
+  loop.handoff(9);
+  loop = new ExecutionRecovery(memory, token, { clock: () => now });
+  assert.deepEqual(loop.waitBudget(12000), { after: 100, remaining: 7100 });
+  const row = {
+    source: "screen",
+    contextMatched: true,
+    capturedAt: 101,
+    frameHash: "new-scene",
+    sceneFacts: ["Find panel visible"],
+    goals: [{ id: token.goalId, scope: token.scope, revision: token.revision }],
+  };
+  assert(
+    loop.wakeObservation(row, loop.waitBudget(12000).after),
+    "delayed eye captured after the fault is not rejected by a newer screenshot watermark",
+  );
+  assert(
+    loop.excluded(blocked),
+    "ambient evidence is not permission to resend",
+  );
+  now = 12101;
+  assert(loop.plan()); // consume the changed-scene decision first
+  assert.equal(loop.waitBudget(12000).remaining, 0);
+  assert(loop.waitExpired());
+  assert(loop.plan());
+  assert.equal(loop.plan(), false);
+  assert.equal(
+    loop.waitExpired(),
+    false,
+    "empty waits cannot refill planning indefinitely",
+  );
+  assert(loop.excluded(blocked));
+});

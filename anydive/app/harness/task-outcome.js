@@ -88,7 +88,23 @@ function validate(value) {
     const next = value.nextStep;
     if (
       value.outcome !== "continue" ||
-      !keys(next, ["obligationId", "purpose", "target", "expectedResult"]) ||
+      !keys(next, [
+        "obligationId",
+        "purpose",
+        "target",
+        "expectedResult",
+        "strategy",
+      ]) ||
+      (next.strategy != null &&
+        ![
+          "pointer",
+          "keyboard-find",
+          "keyboard-navigation",
+          "structured-ui",
+          "direct-navigation",
+          "focus",
+          "inspect",
+        ].includes(next.strategy)) ||
       !value.obligations.some(
         (row) => row.id === next.obligationId && row.state === "pending",
       ) ||

@@ -73,7 +73,7 @@ async function waitForEvidence({
       }
       timer = setTimeout(
         () => finish("recapture"),
-        Math.max(1, Math.min(timeoutMs, 5000)),
+        Math.max(1, Math.min(timeoutMs, 65000)),
       );
     });
   } finally {
