@@ -2774,7 +2774,23 @@ function renderDiagnosticUpload(state) {
     ": " +
     (state.lastUpload
       ? new Date(state.lastUpload).toLocaleString()
+      : tr("Not yet uploaded")) +
+    " · " +
+    tr("Latest uploaded log time") +
+    ": " +
+    (state.lastReportTime
+      ? new Date(state.lastReportTime).toLocaleString()
       : tr("Not yet uploaded"));
+  const manualMessages = {
+    uploading: "Uploading latest logs; waiting for any active upload…",
+    succeeded: "Latest logs uploaded. Automatic upload settings are unchanged.",
+    failed: "Latest-log upload failed. Logs are kept locally; try again.",
+  };
+  $("diagnosticsManualStatus").textContent = state.manualState
+    ? tr(manualMessages[state.manualState] || "")
+    : "";
+  $("uploadDiagnosticsNow").hidden = !state.connected;
+  $("uploadDiagnosticsNow").disabled = state.manualState === "uploading";
   const authorizing = ["authorizing", "checking"].includes(state.phase);
   const needsAuthorization = state.phase === "authorizing" && !!state.code;
   $("diagnosticsAuthLink").hidden = !needsAuthorization;
@@ -2820,12 +2836,16 @@ async function refreshDiagnosticUpload() {
   } catch {}
 }
 async function uploadDiagnosticAction(action) {
-  const buttons = [
-    "connectDiagnostics",
-    "browserDiagnostics",
-    "pauseDiagnostics",
-    "disconnectDiagnostics",
-  ];
+  const buttons =
+    action === "now"
+      ? ["uploadDiagnosticsNow"]
+      : [
+          "connectDiagnostics",
+          "browserDiagnostics",
+          "pauseDiagnostics",
+          "uploadDiagnosticsNow",
+          "disconnectDiagnostics",
+        ];
   for (const id of buttons) $(id).disabled = true;
   try {
     renderDiagnosticUpload(
@@ -2840,6 +2860,7 @@ async function uploadDiagnosticAction(action) {
   }
 }
 $("connectDiagnostics").onclick = () => uploadDiagnosticAction("connect");
+$("uploadDiagnosticsNow").onclick = () => uploadDiagnosticAction("now");
 $("diagnosticsAuthCode").onclick = () => $("diagnosticsAuthCode").select();
 $("browserDiagnostics").onclick = () => uploadDiagnosticAction("browser");
 $("pauseDiagnostics").onclick = () =>

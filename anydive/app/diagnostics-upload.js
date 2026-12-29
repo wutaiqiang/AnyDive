@@ -1,6 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { createHash, randomUUID } = require("node:crypto");
+const { gunzipSync } = require("node:zlib");
 const { normalizeBuild } = require("./build-info");
 const { sanitizeBundle } = require("./diagnostics");
 const { DiagnosticFailure } = require("./diagnostics-github");
@@ -13,6 +14,13 @@ const blobSha = (buffer) =>
     .digest("hex");
 const maxReportBytes = 512 * 1024;
 const maxReports = 8;
+function reportTime(buffer) {
+  const report = JSON.parse(gunzipSync(buffer));
+  return [...(report.records || []), ...(report.frames || [])].reduce(
+    (latest, row) => Math.max(latest, Date.parse(row.time) || 0),
+    0,
+  );
+}
 
 class DiagnosticUploader {
   constructor({
@@ -48,6 +56,7 @@ class DiagnosticUploader {
       consent: false,
       paused: false,
       lastUpload: 0,
+      lastReportTime: 0,
       lastDigest: "",
       nextAttempt: 0,
       failures: 0,
@@ -58,6 +67,7 @@ class DiagnosticUploader {
     this.code = "";
     this.queue = [];
     this.dirty = true;
+    this.manualState = "";
     this.generation = 0;
     this.revision = 0;
     if (!this.enabled) return;
@@ -87,7 +97,7 @@ class DiagnosticUploader {
     if (/^[a-f0-9-]{36}$/.test(s.installation))
       this.state.installation = s.installation;
     for (const key of ["consent", "paused"]) this.state[key] = s[key] === true;
-    for (const key of ["lastUpload", "nextAttempt"])
+    for (const key of ["lastUpload", "lastReportTime", "nextAttempt"])
       if (
         Number.isSafeInteger(s[key]) &&
         s[key] >= 0 &&
@@ -106,7 +116,7 @@ class DiagnosticUploader {
     fs.renameSync(this.stateFile + ".tmp", this.stateFile);
     fs.chmodSync(this.stateFile, 0o600);
   }
-  readQueue() {
+  readQueue(keep) {
     this.queue = [];
     for (const name of fs.readdirSync(this.queueDirectory)) {
       if (!/^[a-f0-9]{64}\.json\.gz$/.test(name)) continue;
@@ -122,10 +132,11 @@ class DiagnosticUploader {
       }
     }
     this.queue.sort((a, b) => a.time - b.time);
-    while (this.queue.length > maxReports)
-      fs.rmSync(path.join(this.queueDirectory, this.queue.shift().name), {
-        force: true,
-      });
+    while (this.queue.length > maxReports) {
+      const index = this.queue.findIndex((entry) => entry.name !== keep);
+      const [entry] = this.queue.splice(index, 1);
+      fs.rmSync(path.join(this.queueDirectory, entry.name), { force: true });
+    }
   }
   status() {
     return {
@@ -136,6 +147,8 @@ class DiagnosticUploader {
       paused: this.state.paused,
       pending: this.queue.length,
       lastUpload: this.state.lastUpload,
+      lastReportTime: this.state.lastReportTime,
+      manualState: this.manualState,
       problem: this.problem,
       code: this.code,
       browser: this.browser,
@@ -308,6 +321,7 @@ class DiagnosticUploader {
     this.clearTimer(this.timer);
     this.timer = undefined;
     this.state.paused = paused;
+    this.manualState = "";
     this.save();
     this.phase = paused ? "paused" : "ready";
     this.problem = "";
@@ -330,6 +344,7 @@ class DiagnosticUploader {
     this.code = "";
     this.browser = "";
     this.phase = "disconnected";
+    this.manualState = "";
     this.problem = "";
     this.save();
     this.emit();
@@ -357,21 +372,61 @@ class DiagnosticUploader {
         mode: 0o600,
         flag: "wx",
       });
-      this.readQueue();
+      this.readQueue(name);
     }
     this.dirty = false;
+    return name;
   }
-  flush() {
+  uploadNow() {
     if (
       !this.enabled ||
       this.disposed ||
       !this.state.consent ||
-      this.state.paused ||
+      this.disconnecting ||
+      this.auth
+    )
+      return Promise.resolve(this.status());
+    if (this.manualJob) return this.manualJob;
+    const generation = this.generation;
+    this.manualState = "uploading";
+    this.emit();
+    // Do not reorder an automatic request already on the wire. Snapshot the
+    // CURRENT logs once it settles, then upload that snapshot ahead of backlog.
+    // Repeated clicks join this one job; pause/disconnect revoke it.
+    this.manualJob = Promise.resolve(this.job)
+      .then(() => {
+        if (
+          generation !== this.generation ||
+          this.disposed ||
+          !this.state.consent
+        )
+          return this.status();
+        this.dirty = true;
+        return this.flush({ manual: true });
+      })
+      .then(() => {
+        if (generation === this.generation && !this.disposed) {
+          this.manualState = this.problem ? "failed" : "succeeded";
+          this.emit();
+        }
+        return this.status();
+      })
+      .finally(() => {
+        this.manualJob = undefined;
+      });
+    return this.manualJob;
+  }
+  flush({ manual = false } = {}) {
+    if (
+      !this.enabled ||
+      this.disposed ||
+      !this.state.consent ||
+      (this.state.paused && !manual) ||
       this.auth
     )
       return Promise.resolve(this.status());
     if (this.job) return this.job;
-    if (this.now() < this.state.nextAttempt) {
+    if (!manual && this.now() < this.state.nextAttempt) {
       this.schedule(0);
       return Promise.resolve(this.status());
     }
@@ -383,15 +438,24 @@ class DiagnosticUploader {
     const active = () => !signal.aborted && generation === this.generation;
     this.job = (async () => {
       try {
-        this.enqueue();
-        if (!this.queue.length) return this.status();
+        const latest = this.enqueue();
+        this.problem = "";
+        const entry = manual
+          ? this.queue.find((q) => q.name === latest)
+          : this.queue[0];
+        // An unchanged snapshot may already be uploaded. Do not silently
+        // substitute an old queued report for the user's latest-log request.
+        if (!entry) {
+          if (manual && latest !== this.state.lastDigest + ".json.gz")
+            throw new DiagnosticFailure("storage-error");
+          return this.status();
+        }
         this.state.nextAttempt = this.now() + 60000;
         this.save();
         this.phase = "uploading";
         this.emit();
         await this.verify(signal);
         if (!active()) return this.status();
-        const entry = this.queue[0];
         const file = path.join(this.queueDirectory, entry.name);
         const stat = fs.lstatSync(file);
         if (!stat.isFile() || stat.size > maxReportBytes)
@@ -448,12 +512,16 @@ class DiagnosticUploader {
         if (!active()) return this.status();
         if (!uploaded) throw new DiagnosticFailure("network");
         this.state.lastUpload = this.now();
+        this.state.lastReportTime = Math.max(
+          this.state.lastReportTime || 0,
+          reportTime(buffer),
+        );
         this.state.lastDigest = entry.name.slice(0, 64);
         this.state.failures = 0;
         this.save();
         fs.rmSync(file, { force: true });
-        this.queue.shift();
-        this.phase = "ready";
+        this.queue = this.queue.filter((q) => q.name !== entry.name);
+        this.phase = this.state.paused ? "paused" : "ready";
         this.problem = "";
       } catch (error) {
         if (active()) {

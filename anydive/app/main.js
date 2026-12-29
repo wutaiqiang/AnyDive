@@ -9099,6 +9099,7 @@ ipcMain.handle("diagnostics", async (event, action) => {
     if (action === "upload-resume") return diagnosticUpload.pause(false);
     if (action === "upload-disconnect") return diagnosticUpload.disconnect();
     if (action === "upload-status") return diagnosticUpload.status();
+    if (action === "upload-now") return diagnosticUpload.uploadNow();
     if (action === "upload-browser")
       return diagnosticUpload.openAuthorization();
     throw Error("Unknown diagnostic action.");

@@ -1572,6 +1572,14 @@ const simplifiedChinese = {
   "Getting code…": "正在获取授权码…",
   "Pending reports": "待上传",
   "Last upload": "最近上传",
+  "Upload latest logs now": "立即上传最新日志",
+  "Latest uploaded log time": "已上传日志截止时间",
+  "Uploading latest logs; waiting for any active upload…":
+    "正在上传最新日志；如有上传正在进行，会先等它结束…",
+  "Latest logs uploaded. Automatic upload settings are unchanged.":
+    "最新日志已上传，自动上传设置未改变。",
+  "Latest-log upload failed. Logs are kept locally; try again.":
+    "最新日志上传失败，日志仍保留在本地，可重试。",
   "Not yet uploaded": "尚未上传",
   "The browser could not be opened. Copy the address below into your browser and enter the one-time code above.":
     "未能打开浏览器，请复制下方地址到浏览器，并输入上方的一次性授权码。",

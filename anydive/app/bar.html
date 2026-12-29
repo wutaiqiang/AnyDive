@@ -1414,6 +1414,7 @@
               <p id="diagnosticsRepository"></p>
               <p id="diagnosticsUploadStatus" role="status"></p>
               <p id="diagnosticsUploadDetail"></p>
+              <p id="diagnosticsManualStatus" role="status"></p>
               <div id="diagnosticsAuthCodePanel" hidden>
                 <label for="diagnosticsAuthCode">One-time code</label>
                 <input
@@ -1445,6 +1446,9 @@
                 </button>
                 <button type="button" id="pauseDiagnostics" hidden>
                   Pause uploads
+                </button>
+                <button type="button" id="uploadDiagnosticsNow" hidden>
+                  Upload latest logs now
                 </button>
                 <button type="button" id="disconnectDiagnostics" hidden>
                   Disconnect

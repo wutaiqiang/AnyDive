@@ -341,6 +341,93 @@ test("offline reports survive restarts, back off, and resume without another aut
   assert.equal(f.codes.length, 1);
 });
 
+test("manual upload snapshots current logs ahead of old reports without resuming automatic uploads", async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  await f.uploader.flush();
+  await f.uploader.pause(true);
+  f.diagnostics.record("task", { state: "paused", durationMs: 101 });
+  f.uploader.dirty = true;
+  const old = f.uploader.enqueue();
+  assert.equal(f.uploader.queue[0].name, old);
+  f.diagnostics.record("task", { state: "paused", durationMs: 107 });
+  // No advance: manual upload bypasses the ordinary one-minute cadence.
+  const result = await f.uploader.uploadNow();
+  assert.equal(result.manualState, "succeeded");
+  assert.equal(result.paused, true);
+  assert.equal(result.phase, "paused");
+  assert.equal(result.pending, 1);
+  assert.equal(f.uploader.queue[0].name, old);
+  const report = JSON.parse(gunzipSync([...f.files.values()].at(-1)));
+  assert(report.records.some((row) => row.durationMs === 107));
+  assert(result.lastReportTime >= Date.parse(report.records.at(-1).time));
+  const writes = f.writes().length;
+  await f.uploader.uploadNow();
+  assert.equal(
+    f.writes().length,
+    writes,
+    "unchanged latest logs do not upload old backlog instead",
+  );
+  assert.equal(f.uploader.status().pending, 1);
+  f.restart();
+  assert.equal(f.uploader.status().lastReportTime, result.lastReportTime);
+  assert.equal(f.uploader.status().paused, true);
+});
+
+test("manual retry does not claim success offline and does not wait for automatic backoff", async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  f.control.online = false;
+  assert.equal((await f.uploader.uploadNow()).manualState, "failed");
+  assert.equal(f.uploader.status().problem, "network");
+  assert.equal(f.uploader.status().lastReportTime, 0);
+  assert.equal(f.uploader.status().pending, 1);
+  f.control.online = true;
+  assert.equal((await f.uploader.uploadNow()).manualState, "succeeded");
+  assert.equal(f.writes().length, 1);
+  assert.equal(f.uploader.status().pending, 0);
+});
+
+test("manual upload joins an active upload, coalesces clicks, and captures intervening records", async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  const blocked = Promise.withResolvers();
+  f.control.hook = async () => blocked.promise;
+  const automatic = f.uploader.flush();
+  const manual = f.uploader.uploadNow();
+  assert.equal(f.uploader.uploadNow(), manual);
+  assert.equal(f.uploader.status().manualState, "uploading");
+  f.diagnostics.record("task", { state: "paused", durationMs: 117 });
+  blocked.resolve();
+  await automatic;
+  assert.equal((await manual).manualState, "succeeded");
+  assert.equal(f.writes().length, 2);
+  const report = JSON.parse(gunzipSync([...f.files.values()].at(-1)));
+  assert(report.records.some((row) => row.durationMs === 117));
+});
+
+test("manual upload retains private-repository consent and is revoked while waiting", async (t) => {
+  const f = fixture(t);
+  await f.uploader.uploadNow();
+  assert.equal(f.calls.length, 0);
+  await f.connect();
+  f.repository.private = false;
+  assert.equal((await f.uploader.uploadNow()).manualState, "failed");
+  assert.equal(f.writes().length, 0);
+  f.repository.private = true;
+  f.advance();
+  const blocked = Promise.withResolvers();
+  f.control.hook = async () => blocked.promise;
+  const automatic = f.uploader.flush();
+  const manual = f.uploader.uploadNow();
+  const disconnecting = f.uploader.disconnect();
+  blocked.resolve();
+  await Promise.all([automatic, manual, disconnecting]);
+  assert.equal(f.writes().length, 0);
+  assert.equal(f.uploader.status().manualState, "");
+  assert.equal(f.uploader.status().connected, false);
+});
+
 test("lost upload responses reconcile the content hash without duplicate commits", async (t) => {
   const f = fixture(t);
   await f.connect();
