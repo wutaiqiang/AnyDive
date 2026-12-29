@@ -334,19 +334,38 @@ test("background review is ongoing advice and receives stale outcomes only as hi
   );
   const goal = bus.goalCurrent();
   const value = await review(
-    { host: "ollama", base: "http://localhost:11434/v1", model: "fixture" },
+    {
+      host: "direct",
+      base: "https://example.invalid/v1",
+      model: "deepseek-flash",
+      effort: "none",
+    },
     {
       goal,
       taskContract: goal.taskContract,
       purpose: "supervision",
+      taskContext: {
+        handbook: ["Fixture app handbook"],
+        hotkeys: { tips: ["find: cmd+f"] },
+        proceduralExperience: {
+          referenceOnly: true,
+          methods: [{ keys: ["press meta+f"], state: "candidate" }],
+        },
+      },
       image: "fresh-image",
       transport: async (_, options) => {
         const body = JSON.parse(options.body);
         assert.equal(body.tools, undefined);
+        assert.deepEqual(body.thinking, { type: "enabled" });
+        assert.equal(body.reasoning_effort, "low");
+        assert.equal(body.max_tokens, 4096);
         assert.match(body.messages[0].content, /ONGOING task/);
         assert.doesNotMatch(body.messages[0].content, /at a proposed finish/);
         const context = JSON.parse(body.messages[1].content[0].text);
         assert.equal(context.purpose, "supervision");
+        assert.equal(context.taskContext.handbook[0], "Fixture app handbook");
+        assert.equal(context.taskContext.hotkeys.tips[0], "find: cmd+f");
+        assert(context.taskContext.proceduralExperience.referenceOnly);
         assert.equal(context.taskContract.review, undefined);
         assert(context.taskContract.previousReview.referenceOnly);
         return Response.json({

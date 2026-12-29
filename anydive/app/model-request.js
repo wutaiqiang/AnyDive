@@ -153,10 +153,29 @@ function isModernModel(id) {
 //            quick spoken answers).
 //   "prefill" — same prompt prefix as a task request, capped to one output
 //               token so an idle screen can warm provider-side prefix caching.
+//   "deliberate" — bounded background reasoning, leaving task settings intact.
 function completionOptions(route, profile = "task") {
   const host = route?.host || "compatible";
   const model = String(route?.model || "");
   const modern = isModernModel(model);
+  if (profile === "deliberate") {
+    const rule = reasoning.describe(host, model);
+    // Use the adapter's supported levels, not a new provider-specific body.
+    // Unknown models get structured analysis without invented thinking flags.
+    const known =
+      ["direct", "qwen"].includes(host) ||
+      modern ||
+      ["deepseek", "qwen", "qwen38"].includes(rule.format);
+    const effort = known
+      ? rule.levels.includes("low")
+        ? "low"
+        : rule.levels[0]
+      : null;
+    return {
+      ...(effort ? reasoning.fields({ host, model, effort }) : {}),
+      [modern ? "max_completion_tokens" : "max_tokens"]: 4096,
+    };
+  }
   if (profile === "fast") {
     const rule = reasoning.describe(host, model);
     const effort = reasoning.allowed(rule, "none")

@@ -17,6 +17,45 @@ const route = {
   key: "secret",
 };
 
+test("deliberative requests use bounded supported reasoning without mutating the foreground route", () => {
+  const examples = [
+    [
+      { host: "direct", model: "deepseek-flash" },
+      {
+        thinking: { type: "enabled" },
+        reasoning_effort: "low",
+        max_tokens: 4096,
+      },
+    ],
+    [
+      { host: "qwen", model: "qwen3.8-flash" },
+      { enable_thinking: true, reasoning_effort: "low", max_tokens: 4096 },
+    ],
+    [
+      { host: "qwen", model: "qwen3-vl-plus" },
+      { enable_thinking: true, thinking_budget: 1024, max_tokens: 4096 },
+    ],
+    [
+      { host: "compatible", model: "qwen/qwen3-vl-plus" },
+      { enable_thinking: true, thinking_budget: 1024, max_tokens: 4096 },
+    ],
+    [
+      { host: "gateway", model: "openai/gpt-5.1" },
+      { reasoning_effort: "low", max_completion_tokens: 4096 },
+    ],
+    [{ host: "qwen", model: "qwen-vl-max" }, { max_tokens: 4096 }],
+    [{ host: "compatible", model: "unknown-local" }, { max_tokens: 4096 }],
+    [{ host: "ollama", model: "local-model" }, { max_tokens: 4096 }],
+  ];
+  for (const [config, expected] of examples) {
+    const original = Object.freeze({ ...config, effort: "none" });
+    const fastBefore = completionOptions(original, "fast");
+    assert.deepEqual(completionOptions(original, "deliberate"), expected);
+    assert.deepEqual(completionOptions(original, "fast"), fastBefore);
+    assert.equal(original.effort, "none");
+  }
+});
+
 test("model request profiles centralize reasoning and output limits", () => {
   assert.equal(isModernModel("openai/gpt-6.1-terra"), true);
   assert.equal(isModernModel("deepseek-flash"), false);

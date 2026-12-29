@@ -9,7 +9,7 @@
     ["screen", "眼 · 桌面观测 / 网页预读"],
     ["camera", "眼 · 摄像头观测"],
     ["verify", "眼 · 定位 / 动作复核"],
-    ["brain", "脑 · 规划 / 记忆整理"],
+    ["brain", "脑 · 规划 / 推理 / 记忆整理"],
     ["hand", "手 · 动作 / 效果回执"],
     ["mouth", "嘴 · 合成 / 播放"],
     ["bus", "总线 · Goal / 准入 / 调度"],
@@ -37,8 +37,13 @@
     if (e === "voiceprint") return "ear";
     if (e.startsWith("voice-")) return system ? "system" : "ear";
     if (e === "web") return "screen";
-    if (e === "task-feedback")
-      return record.taskPhase === "evidence" ? "verify" : "bus";
+    if (e === "task-feedback") {
+      if (record.loopLane === "supervision") return "brain";
+      return record.taskPhase === "evidence" || record.attentionMode
+        ? "verify"
+        : "bus";
+    }
+    if (e === "step-feedback") return "verify";
     if (e === "sensor-input")
       return record.channel === "system" ? "system" : "ear";
     if (["viewport-feedback", "navigation-feedback"].includes(e))
@@ -57,7 +62,8 @@
     if (["model-payload", "model-request"].includes(e)) {
       const source = request.interactionSource;
       if (["system", "system-audio"].includes(source)) return "system";
-      if (["task", "summary"].includes(request.requestProfile)) return "brain";
+      if (["task", "summary", "deliberate"].includes(request.requestProfile))
+        return "brain";
       const prompt = JSON.stringify(
         request.requestBody?.body?.messages?.[0]?.content || "",
       );
@@ -69,7 +75,7 @@
         return "bus";
       if (/You are in the screen drawing skill/u.test(prompt)) return "brain";
       if (
-        /arrival check|dispatched navigation|locate one click target|Locate exactly one requested visible object|scroll|grounding/iu.test(
+        /arrival check|dispatched navigation|Independently verify ONE dispatched desktop step|Independently review the WHOLE admitted task|locate one click target|Locate exactly one requested visible object|scroll|grounding/iu.test(
           prompt,
         )
       )
@@ -161,7 +167,7 @@
     notes.push({
       title: "未归类记录不是一条实际执行管线",
       text:
-        "声纹归入麦克风，网页预读归入桌面眼，summary 请求归入记忆整理。" +
+        "声纹归入麦克风，网页预读归入桌面眼，summary 请求归入记忆整理，deliberate 请求归入后台推理。" +
         (unknown.length
           ? `本案例仍未归类的事件：${unknown.join("、")}。保留未知，不猜测其职责。`
           : "本案例没有剩余未归类事件。"),

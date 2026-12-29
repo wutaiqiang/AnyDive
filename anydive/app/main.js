@@ -8281,6 +8281,12 @@ function pilotEnvironment(prepare) {
       require("./pilot/scroll-review").review(captionRoute(), context),
     verifyStep: (context) =>
       require("./pilot/step-review").review(captionRoute(), context),
+    attentionDetail: (image, region) =>
+      require("./pilot/action-attention").detailImage(
+        image,
+        region,
+        nativeImage,
+      ),
     verifyTask: (context) =>
       require("./pilot/task-review").review(captionRoute(), context),
     superviseTask: (context) =>

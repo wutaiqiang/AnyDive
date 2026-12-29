@@ -28,6 +28,8 @@ const { HarnessBus } = require("../harness/bus");
 const { UncertainEffect } = require("../harness/effect-ledger");
 const { TaskState } = require("./task-state");
 const { StepCycle } = require("./step-cycle");
+const { ActionAttention } = require("./action-attention");
+const { ExperienceBook, intuitivePolicy } = require("../handbook/experience");
 const { reconcileForeground, reconcilePage } = require("./effect-observation");
 const { verifiedPoint } = require("./grounding");
 const {
@@ -548,6 +550,7 @@ class Pilot {
     this.prefillFailures = 0;
     this.prefillRetryAt = 0;
     this.activeScope = "desktop";
+    this.proceduralExperience = new ExperienceBook();
   }
   callScope(speakerId = "owner") {
     return `call:${this.callEpoch}:${String(speakerId || "owner")}`;
@@ -1292,6 +1295,7 @@ class Pilot {
     this.workingMemory.clear();
     this.abortPreview();
     this.pause();
+    this.proceduralExperience.clear();
     if (!this.env.dialogue) this.memory.clear();
     this.session = undefined;
     this.taskMemory = this.activeBatch = undefined;
@@ -1678,6 +1682,14 @@ class Pilot {
         }),
         ...(handbook.length && { handbook }),
         ...(hotkeys && { hotkeys }),
+        ...(!question &&
+          !conversationOnly && {
+            decisionPolicy: { mode: "intuitive", policy: intuitivePolicy },
+            proceduralExperience: this.proceduralExperience.context(
+              app,
+              this.env.platform ?? process.platform,
+            ),
+          }),
         ...(speechPhonetics && { speechPhonetics }),
         ...(!conversationOnly &&
           this.clarification?.answer && {
@@ -3409,6 +3421,18 @@ class Pilot {
           ...row,
         }),
     });
+    const attention = new ActionAttention({
+      report: (attentionMode, reason, frame) =>
+        env.diagnose?.("task-feedback", {
+          taskPhase: "loop",
+          loopLane: "execution",
+          attentionMode,
+          reason,
+          frame,
+          goalId: goalToken?.goalId,
+          goalRevision: goalToken?.revision,
+        }),
+    });
     const supervisor =
       !question &&
       !conversationOnly &&
@@ -4958,13 +4982,34 @@ class Pilot {
           rememberedRevision = dialogue.contextRevision;
         }
         if (!cycle?.pending && !recoveryLoop.plan()) {
-          cancelSpeech();
-          this.pause();
-          return paused(
-            tr(
-              "Paused · Local recovery could not establish a safe next step. Progress is preserved.",
-            ),
-          );
+          const adoptAdvice = () => {
+            const contract = this.harness.goalCurrent(
+              this.activeScope,
+            )?.taskContract;
+            return recoveryLoop.advice(contract?.assessment, contract);
+          };
+          let advised = adoptAdvice();
+          if (!advised && !recoveryLoop.state.advised) {
+            await supervisor?.waitForAdvice();
+            combined.throwIfAborted();
+            work.check();
+            advised = adoptAdvice();
+          }
+          if (!advised) {
+            cancelSpeech();
+            this.pause();
+            return paused(
+              tr(
+                "Paused · Local recovery could not establish a safe next step. Progress is preserved.",
+              ),
+            );
+          }
+          // Advice is not fresh visual proof. Re-capture after any wait before
+          // spending the one extra decision; never act on the pre-wait image.
+          this.wire.previous = null;
+          output = undefined;
+          cap.fence();
+          continue;
         }
         const context = this.checkpointFor(
           question ? prompt : instruction,
@@ -5040,6 +5085,9 @@ class Pilot {
               ),
               observationPolicy: shared.observationPolicy,
               workingContext: remembered?.workingContext,
+              handbook: shared.handbook,
+              hotkeys: shared.hotkeys,
+              proceduralExperience: shared.proceduralExperience,
               executionLoop: recoveryLoop.context(),
             },
             readingProgress: readingLane?.context(),
@@ -5158,6 +5206,24 @@ class Pilot {
               }))
             : null;
         const stepTicket = cycle?.ticket(description, revision);
+        const attentionWindow = attention.forStep(
+          stepTicket,
+          description,
+          revision,
+          frame.browserPage?.url,
+        );
+        let stepDetail;
+        if (attentionWindow && typeof env.attentionDetail === "function") {
+          try {
+            const detail = env.attentionDetail(
+              frame.images[0],
+              attentionWindow.region,
+            );
+            if (detail?.image) stepDetail = { ...attentionWindow, ...detail };
+          } catch {
+            /* Optional detail must never block the full-frame eye. */
+          }
+        }
         const evidenceOnly = !!stepTicket?.pending.row.reconciliations;
         const stepTimeoutMs = stepTicket
           ? require("./review-budget").stepReviewBudget(stepTicket.pending)
@@ -5212,6 +5278,7 @@ class Pilot {
                       taskContext: stepContext,
                       before: stepTicket.before,
                       after: frame.images[0],
+                      attention: stepDetail,
                       signal: stepSignal,
                       timeoutMs: stepTimeoutMs,
                     });
@@ -5552,6 +5619,13 @@ class Pilot {
             const result = pageChanged
               ? cycle.defer(stepTicket)
               : cycle.settle(stepTicket, outcome);
+            attention.clear(result?.status || "uncertain", description.frame);
+            if (!stepTicket.reconciling)
+              this.proceduralExperience.record(result, {
+                app: result?.app,
+                token: goalToken,
+                platform: env.platform ?? process.platform,
+              });
             if (result && groundingReplacementStep === result.id) {
               if (result.status === "verified")
                 resolveGrounding({
@@ -5562,7 +5636,8 @@ class Pilot {
               else if (!cycle.pending) groundingReplacementStep = null;
             }
             this.syncGoalPlan(goalToken);
-            if (result?.status === "verified")
+            if (result?.status === "verified" && supervisor) {
+              const shared = JSON.parse(checkpoint()[0].content);
               supervisor?.observe({
                 goal: this.harness.goalCurrent(this.activeScope),
                 taskContract: this.harness.goalCurrent(this.activeScope)
@@ -5572,9 +5647,16 @@ class Pilot {
                 taskContext: {
                   executionCycle: cycle.context(),
                   history: this.log.slice(-6),
+                  handbook: shared.handbook,
+                  hotkeys: shared.hotkeys,
+                  proceduralExperience: this.proceduralExperience.context(
+                    description.app,
+                    env.platform ?? process.platform,
+                  ),
                 },
                 readingProgress: readingLane?.context(),
               });
+            }
             diagnoseStep(
               result?.outcome || "uncertain",
               stepTicket.pending.row.id,
@@ -7396,6 +7478,27 @@ class Pilot {
             this.screen = last.index;
           }
           if (!receipt.error && last.action === "inspect") region = last;
+          if (
+            !receipt.error &&
+            cycleStep != null &&
+            grounding &&
+            steps
+              .slice(0, receipt.completed)
+              .some(
+                (s) =>
+                  ["click", "double", "right"].includes(s.action) &&
+                  Math.abs(s.x - grounding.x) <= 1 &&
+                  Math.abs(s.y - grounding.y) <= 1,
+              )
+          ) {
+            attention.arm({
+              stepId: cycleStep,
+              target: grounding,
+              frame: description,
+              displayRevision: revision,
+              page: frame.browserPage?.url,
+            });
+          }
           cap.fence();
           if (env.firstWindow && steps.some(sendsInput))
             guardedBatch = env.firstWindow;
@@ -7753,6 +7856,7 @@ class Pilot {
       }
     } finally {
       supervisor?.close();
+      attention.clear("closed");
       if (cycle?.pending)
         diagnoseStep("retired", cycle.pending.row.id, {
           stage: "action",

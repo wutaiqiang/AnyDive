@@ -10228,6 +10228,100 @@ test("normal execution progresses while slow whole-task supervision is still pen
   assert.deepEqual(f.pilot.harness.goalCurrent(), completed);
 });
 
+test("a grounded action gives the independent eye same-frame detail while keeping the full overview", async (t) => {
+  for (const brokenCrop of [false, true]) {
+    const f = setup([
+      batch(1, 'expect "Panel visible"\nclick 500,500'),
+      batch(2, 'done "面板已打开"'),
+    ]);
+    t.after(() => f.pilot.close());
+    stepCycleFixture(f);
+    f.pilot.env.app = () => "FixtureEditor";
+    f.pilot.env.ground = async () => ({ ...navProof, role: "action" });
+    const feedback = [];
+    f.pilot.env.diagnose = (event, value) => feedback.push({ event, ...value });
+    let crops = 0,
+      reviewed = 0;
+    f.pilot.env.attentionDetail = (after, region) => {
+      crops++;
+      assert.equal(after, "data:image/jpeg;base64,unchanged");
+      assert.equal(region.w, 320);
+      if (brokenCrop) throw Error("native crop unavailable");
+      return { image: "DETAIL", viewport: [0, 0, 1000, 1000] };
+    };
+    f.pilot.env.verifyStep = async ({ attention, before, after, step }) => {
+      reviewed++;
+      assert.equal(before, "data:image/jpeg;base64,unchanged");
+      assert.equal(after, before);
+      if (brokenCrop) assert.equal(attention, undefined);
+      else {
+        assert.equal(attention.image, "DETAIL");
+        assert.equal(attention.frame, step.observedFrame);
+        assert.equal(attention.stepId, step.id);
+      }
+      return {
+        outcome: "verified",
+        evidence: "Named panel heading visible in full AFTER",
+      };
+    };
+    await f.pilot.ask("打开指定面板");
+    assert.deepEqual(f.errors, []);
+    assert.equal(crops, 1);
+    assert.equal(reviewed, 1);
+    assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 1);
+    assert.deepEqual(
+      feedback.filter((r) => r.attentionMode).map((r) => r.attentionMode),
+      ["detail", "overview"],
+    );
+    assert.equal(f.messages.at(-1), "面板已打开");
+  }
+});
+
+test("verified keyboard experience reaches subsequent foreground and background checkpoints, then clears on close", async (t) => {
+  const f = setup([
+    batch(1, 'expect "Find bar visible"\nhotkey cmd+f'),
+    batch(2, 'expect "Next search control focused"\npress tab'),
+    batch(3, 'done "已准备查找"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.app = () => "Safari";
+  const observed = [];
+  f.pilot.env.superviseTask = async (input) => {
+    observed.push(input);
+    return {
+      outcome: "continue",
+      evidence: "Search UI visible",
+      obligations: [
+        {
+          id: "search",
+          description: "Prepare search",
+          state: "pending",
+          evidence: "Focused search control needs checking",
+        },
+      ],
+      remaining: ["Check requested search control"],
+      proposalDecisions: [],
+    };
+  };
+  await f.pilot.ask("打开查找栏，再选中下一个查找控件，不要输入文本");
+  assert.deepEqual(f.errors, []);
+  const context = checkpointContext(f.requests[2][1]);
+  assert.equal(context.decisionPolicy.mode, "intuitive");
+  assert.equal(context.proceduralExperience.methods[0].keys[0], "meta+f");
+  assert.equal(context.proceduralExperience.methods[0].state, "candidate");
+  assert.equal(observed.length, 1);
+  assert(observed[0].taskContext.hotkeys.tips.length);
+  assert(observed[0].taskContext.handbook.length);
+  assert.equal(observed[0].taskContext.proceduralExperience.methods.length, 2);
+  f.pilot.close();
+  assert.equal(
+    f.pilot.proceduralExperience.context("Safari", "darwin"),
+    undefined,
+  );
+});
+
 test("background whole-task advice feeds a later planner checkpoint without replacing verified progress", async (t) => {
   const f = setup([
     batch(1, 'expect "First field filled"\ntype "first"'),
@@ -10323,6 +10417,75 @@ test("two visible failed steps lead to a different local repair instead of pausi
     checkpointContext(f.requests[4][1]).executionLoop.mode,
     "recovery",
   );
+});
+
+test("exhausted local recovery joins scoped slow advice then recaptures before one different keyboard repair", async (t) => {
+  const f = setup([
+    batch(1, 'expect "Named panel visible"\nclick 100,200'),
+    batch(2, 'type "must not run"'),
+    batch(3, 'expect "Named panel visible"\nclick 500,200'),
+    batch(4, 'type "must not run"'),
+    batch(5, 'expect "Named panel visible"\nclick 800,200'),
+    batch(6, 'type "must not run"'),
+    batch(7, 'expect "Named panel visible"\nhotkey cmd+f'),
+    batch(8, 'done "面板已打开"'),
+  ]);
+  t.after(() => f.pilot.close());
+  const cap = stepCycleFixture(f);
+  const originalFrame = cap.frame;
+  let captures = 0,
+    exhaustedAt = 0;
+  cap.frame = async (...args) => {
+    captures++;
+    return originalFrame(...args);
+  };
+  const pending = Promise.withResolvers();
+  f.pilot.env.superviseTask = () => pending.promise;
+  f.pilot.env.diagnose = (event, row) => {
+    if (event === "task-feedback" && row.loopState === "exhausted") {
+      exhaustedAt = captures;
+      queueMicrotask(() =>
+        pending.resolve({
+          outcome: "continue",
+          evidence: "The named panel is not visible after pointer attempts",
+          obligations: [
+            {
+              id: "panel",
+              description: "Open the named panel",
+              state: "pending",
+              evidence: "Panel heading absent",
+            },
+          ],
+          remaining: [
+            "Try the applicable Find shortcut and verify the named panel",
+          ],
+          proposalDecisions: [],
+        }),
+      );
+    }
+  };
+  f.pilot.env.verifyStep = async () =>
+    f.ctx.events.some(([op]) => op === "key")
+      ? { outcome: "verified", evidence: "Named Find panel now visible" }
+      : { outcome: "not-achieved", evidence: "Named panel absent" };
+  const press = f.ctx.driver.press;
+  f.ctx.driver.press = (key) => {
+    assert(exhaustedAt > 0);
+    assert(
+      captures > exhaustedAt,
+      "a fresh capture is required after joining advice",
+    );
+    press(key);
+  };
+  await f.pilot.ask("打开指定面板");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 3);
+  assert.equal(f.ctx.events.filter(([op]) => op === "key").length, 1);
+  assert.equal(f.ctx.events.filter(([op]) => op === "type").length, 0);
+  assert.equal(f.messages.at(-1), "面板已打开");
+  const context = checkpointContext(f.requests[6][1]);
+  assert.equal(context.executionLoop.mode, "recovery");
+  assert.match(context.taskContract.assessment.remaining[0], /Find shortcut/);
 });
 
 test("uncertain microcycle gets one current-state inspection without another planner or repeated input", async (t) => {

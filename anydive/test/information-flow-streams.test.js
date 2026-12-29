@@ -194,6 +194,44 @@ test("voiceprint, webpage prewarm and memory requests have explicit owners", () 
     "brain",
   );
   assert.equal(lane(row("never-recorded-role", 0)), "unknown");
+  assert.equal(
+    lane(
+      row("model-request", 0, {
+        requestProfile: "fast",
+        requestBody: {
+          body: {
+            messages: [
+              {
+                content:
+                  "Images include same-frame detail. Independently verify ONE dispatched desktop step.",
+              },
+            ],
+          },
+        },
+      }),
+    ),
+    "verify",
+  );
+  assert.equal(
+    lane(row("model-request", 0, { requestProfile: "deliberate" })),
+    "brain",
+  );
+  assert.equal(
+    lane(
+      row("task-feedback", 0, { taskPhase: "loop", loopLane: "supervision" }),
+    ),
+    "brain",
+  );
+  assert.equal(
+    lane(
+      row("task-feedback", 0, { taskPhase: "loop", attentionMode: "detail" }),
+    ),
+    "verify",
+  );
+  assert.equal(
+    lane(row("step-feedback", 0, { stepPhase: "reviewing" })),
+    "verify",
+  );
 });
 
 test("system speech, translation and ASR events do not masquerade as microphone commands", () => {

@@ -80,6 +80,7 @@ class StepCycle {
       signature: signature(steps),
       frame: frame.frame,
       displayId: frame.displayId,
+      ...(frame.app && { app: frame.app }),
       source: source ?? frame.lane,
       status: "prepared",
       observations: 0,

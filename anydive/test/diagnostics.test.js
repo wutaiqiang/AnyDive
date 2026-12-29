@@ -25,6 +25,29 @@ function fixture(t, options = {}) {
   });
 }
 const unpack = (d) => JSON.parse(gunzipSync(d.bundle()).toString());
+test("attention and deliberation telemetry survive sanitization without images or handbook content", (t) => {
+  const d = fixture(t);
+  d.record("task-feedback", {
+    taskPhase: "loop",
+    loopLane: "execution",
+    loopState: "advised",
+    attentionMode: "detail",
+    frame: 9,
+    image: "PRIVATE",
+    handbook: ["PRIVATE"],
+  });
+  d.record("model-request", {
+    requestProfile: "deliberate",
+    state: "started",
+    messages: [{ content: "PRIVATE" }],
+  });
+  const rows = JSON.parse(gunzipSync(sanitizeBundle(d.bundle()))).records;
+  assert.equal(rows[0].attentionMode, "detail");
+  assert.equal(rows[0].loopState, "advised");
+  assert.equal(rows[0].frame, 9);
+  assert.equal(rows[1].requestProfile, "deliberate");
+  assert.doesNotMatch(JSON.stringify(rows), /PRIVATE/);
+});
 test("task reconciliation and output receipts survive export without source text", (t) => {
   const d = fixture(t);
   d.record("task-feedback", {

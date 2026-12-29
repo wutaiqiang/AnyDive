@@ -33,12 +33,14 @@ const spawnCodes = [
 ];
 
 const enums = {
+  attentionMode: ["detail", "overview"],
   loopLane: ["execution", "supervision"],
   loopState: [
     "enter",
     "planning",
     "exhausted",
     "recovered",
+    "advised",
     "started",
     "completed",
     "discarded",
@@ -189,7 +191,7 @@ const enums = {
     "openai",
     "other",
   ],
-  requestProfile: ["task", "fast", "prefill", "summary"],
+  requestProfile: ["task", "fast", "prefill", "summary", "deliberate"],
   reasoningMode: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
   responseFormat: ["json_object", "json_schema", "text"],
   audioPhase: [

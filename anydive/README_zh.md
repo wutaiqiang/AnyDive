@@ -166,6 +166,8 @@ npm run demo -- "scroll up by 4 notches"
 
 [多时标异步闭环](docs/multirate-closed-loops_zh.md)：快速响应、中速执行/动作微循环与正常运行期间的后台任务监督，共享 Goal 与进度；说明局部恢复、迟到结果边界、验证方法及真机未验项。
 
+[局部注意力与快慢思考原型](docs/attention-deliberation_zh.md)：同帧全景+局部核验、后台有限推理、handbook 经验候选，以及明确的实现边界与对照验收方法。
+
 当前多路调度可查看 [可交互信息流页面](docs/information-flow/index.html)（浏览器打开；源码与运行方法见 [说明](docs/information-flow/README.md)）。它按代码快照演示独立请求、打断、定位、观察、绘制与记忆，明确区分已实现边界和未接通的远程媒体会话；动画不是实时日志或延迟验收。
 
 多路常驻管线、dpsk 分工和 12 组需求的实现机制见 [多流实施设计](docs/aua-multistream-implementation-plan_zh.md)；早期增量另存于 [历史实现边界](docs/multistream-phase1_zh.md)，不是当前整体交付状态。

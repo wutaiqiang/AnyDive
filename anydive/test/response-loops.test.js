@@ -33,6 +33,129 @@ const sample = (progressVersion = 2, frame = 5) => ({
   },
 });
 
+test("current scoped advice returns only one recovery decision, not proof or unlimited retries", () => {
+  const loop = new ExecutionRecovery({}, token);
+  const contract = { ...token, version: 3 };
+  const value = { ...assessment, version: 3, frame: 8 };
+  loop.enter("grounding-unverified", { frame: 7 });
+  assert(loop.plan());
+  assert(loop.plan());
+  assert.equal(loop.plan(), false);
+  for (const change of [
+    { frame: 6 },
+    { frame: undefined },
+    { frame: NaN },
+    { version: 2 },
+    { outcome: "complete" },
+    { remaining: [] },
+  ])
+    assert.equal(loop.advice({ ...value, ...change }, contract), false);
+  for (const change of [{ scope: "camera" }, { goalId: 2 }, { revision: 2 }])
+    assert.equal(loop.advice(value, { ...contract, ...change }), false);
+  assert(loop.advice(value, contract));
+  assert.equal(loop.state.mode, "recovery");
+  assert.equal(loop.state.progressKeys.length, 0);
+  assert(loop.plan());
+  assert.equal(loop.plan(), false);
+  loop.enter("step-not-achieved", { frame: 10 });
+  assert.equal(loop.advice({ ...value, frame: 11 }, contract), false);
+  assert.equal(loop.plan(), false);
+  loop.progress("step:3", { frame: 12, evidence: "Named panel now visible" });
+  loop.enter("grounding-unverified", { frame: 13 });
+  assert(
+    loop.advice({ ...value, frame: 14 }, contract),
+    "real progress permits a later bounded recovery",
+  );
+});
+
+test("recovery can join the latest urgent advice after an obsolete in-flight snapshot", async (t) => {
+  const old = Promise.withResolvers(),
+    latest = Promise.withResolvers();
+  const frames = [];
+  const loop = new TaskSupervisor({
+    interval: 0,
+    assess: ({ frame }) => (frame === 5 ? old.promise : latest.promise),
+    publish: (_, input) => {
+      frames.push(input.frame);
+      return true;
+    },
+  });
+  t.after(() => loop.close());
+  loop.observe(sample(2, 5));
+  await tick();
+  const current = sample(2, 8);
+  current.urgent = true;
+  current.taskContext.executionLoop = {
+    mode: "recovery",
+    incidents: [{ reason: "grounding-unverified", frame: 8 }],
+  };
+  loop.observe(current);
+  let done = false;
+  const joining = loop.waitForAdvice().then(() => {
+    done = true;
+  });
+  old.resolve(assessment);
+  await tick();
+  assert.equal(
+    done,
+    false,
+    "old advice must not hide the newer active request",
+  );
+  latest.resolve(assessment);
+  await joining;
+  assert.deepEqual(frames, [5, 8]);
+});
+
+test("cancellation releases recovery joining and prevents late advice publication", async () => {
+  const pending = Promise.withResolvers();
+  const loop = new TaskSupervisor({
+    assess: () => pending.promise,
+    publish: () => assert.fail("late advice"),
+  });
+  loop.observe(sample());
+  await tick();
+  const waiting = loop.waitForAdvice();
+  loop.close();
+  await waiting;
+  pending.resolve(assessment);
+  await tick();
+});
+
+test("joining old and new advice shares one deadline rather than refilling its wait budget", async (t) => {
+  const old = Promise.withResolvers(),
+    latest = Promise.withResolvers();
+  const deadline = new AbortController();
+  const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+  let waitBudgets = 0;
+  t.mock.method(AbortSignal, "timeout", (ms) => {
+    if (ms !== 2500) return nativeTimeout(ms);
+    waitBudgets++;
+    return deadline.signal;
+  });
+  const loop = new TaskSupervisor({
+    interval: 0,
+    assess: ({ frame }) => (frame === 5 ? old.promise : latest.promise),
+    publish: () => true,
+  });
+  t.after(() => loop.close());
+  loop.observe(sample(2, 5));
+  await tick();
+  loop.observe(sample(4, 8));
+  const waiting = loop.waitForAdvice();
+  old.resolve(assessment);
+  await tick();
+  deadline.abort(new DOMException("Budget spent", "TimeoutError"));
+  await waiting;
+  assert.equal(waitBudgets, 1);
+  assert(
+    loop.running,
+    "ending the join alone does not cancel independent ongoing supervision",
+  );
+  loop.close();
+  latest.resolve(assessment);
+  await tick();
+});
+
 test("recovery budgets belong to current progress, not screenshots or repeated guards", () => {
   const memory = {};
   const loop = new ExecutionRecovery(memory, token);

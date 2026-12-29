@@ -58,6 +58,7 @@ class ExecutionRecovery {
     s.mode = "working";
     s.rounds = 0;
     s.incidents = [];
+    s.advised = false;
     return true;
   }
   admittedUpdate() {
@@ -65,6 +66,33 @@ class ExecutionRecovery {
     this.state.mode = "working";
     this.state.rounds = 0;
     this.state.incidents = [];
+    this.state.advised = false;
+  }
+  advice(assessment, contract) {
+    const s = this.state;
+    const firstFault = s.incidents[0]?.frame;
+    if (
+      s.mode !== "recovery" ||
+      s.advised ||
+      !assessment ||
+      contract?.scope !== s.scope ||
+      contract?.goalId !== s.goalId ||
+      contract?.revision !== s.revision ||
+      !Number.isSafeInteger(assessment.version) ||
+      assessment.version !== contract?.version ||
+      !Number.isSafeInteger(firstFault) ||
+      !Number.isSafeInteger(assessment.frame) ||
+      assessment.frame < firstFault ||
+      assessment.outcome !== "continue" ||
+      !assessment.remaining?.length
+    )
+      return false;
+    // One bounded handback, not progress or permission. A periodic slow
+    // answer must not refill retries forever. Only real progress resets it.
+    s.advised = true;
+    s.rounds = Math.min(s.rounds, this.limit - 1);
+    this.report("advised", { frame: assessment.frame });
+    return true;
   }
   resolved(reason, { frame } = {}) {
     const s = this.state;
@@ -122,7 +150,8 @@ function contractContext(contract) {
 // Slow closed loop: collect progress -> assess the whole goal asynchronously
 // -> publish advisory state -> consume subsequent progress. Single-flight,
 // latest-pending mailbox; neither frames nor timers create an unbounded queue.
-// Fast input cancellation and the medium execution loop never await this.
+// Normal input/execution never await this. Exhausted local recovery may join
+// the active advice for a bounded interval, without restarting the task.
 class TaskSupervisor {
   constructor({
     assess,
@@ -237,7 +266,7 @@ class TaskSupervisor {
     );
     this.lastVersion = input.taskContract.version;
     this.lastAt = this.clock();
-    const signal = AbortSignal.any([this.signal, AbortSignal.timeout(6500)]);
+    const signal = AbortSignal.any([this.signal, AbortSignal.timeout(12000)]);
     this.report("started", { frame: input.frame });
     this.running = require("../visual-lanes")
       .abortable(
@@ -267,6 +296,18 @@ class TaskSupervisor {
   close() {
     this.pending = null;
     this.controller.abort();
+  }
+  async waitForAdvice() {
+    if (!this.running || this.signal.aborted) return;
+    const signal = AbortSignal.any([this.signal, AbortSignal.timeout(2500)]);
+    try {
+      // An old in-flight snapshot can finish and drain the latest urgent
+      // mailbox. Join that newer request too, but within ONE total budget.
+      while (this.running) {
+        signal.throwIfAborted();
+        await require("../visual-lanes").abortable(this.running, signal);
+      }
+    } catch {} // A slow model never gets an unbounded recovery veto.
   }
 }
 module.exports = { ExecutionRecovery, TaskSupervisor, contractContext };

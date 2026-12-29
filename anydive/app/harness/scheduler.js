@@ -175,6 +175,7 @@ class WorkScheduler {
 // provider capacity, so the caller groups work by endpoint, not by model.
 const modelScheduler = new WorkScheduler();
 function modelPriority(profile) {
+  if (profile === "deliberate") return "P2";
   return ["summary", "prefill"].includes(profile) ? "P3" : "P1";
 }
 

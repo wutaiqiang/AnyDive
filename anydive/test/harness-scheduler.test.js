@@ -136,5 +136,6 @@ test("invalid limits/priorities fail, request profile does not choose a model", 
   assert.equal(modelPriority("summary"), "P3");
   assert.equal(modelPriority("prefill"), "P3");
   assert.equal(modelPriority("fast"), "P1");
+  assert.equal(modelPriority("deliberate"), "P2");
   assert.equal(modelPriority("task"), "P1");
 });
