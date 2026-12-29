@@ -3426,11 +3426,11 @@ class Pilot {
     let navigationEffect = null,
       navigationAttempts = 0,
       navigationReplans = 0;
-    const pauseNavigation = () => {
+    const recoverNavigation = () => {
       cancelSpeech();
       env.diagnose?.("navigation-feedback", {
         stage: "action",
-        state: "paused",
+        state: "replan",
         reason: "navigation-unconfirmed",
         reviewOutcome: navigationEffect?.outcome || "pending",
         attempt: navigationAttempts,
@@ -3438,11 +3438,13 @@ class Pilot {
         dispatchedFrame: navigationEffect?.dispatchedFrame,
         observedFrame: navigationEffect?.observedFrame,
       });
-      this.pause();
-      return paused(
-        tr(
-          "Paused · The requested page is not confirmed open. No further clicks were sent.",
-        ),
+      const previous = navigationEffect;
+      navigationEffect = null;
+      // Retire this failed navigation METHOD, not the objective. Keeping the
+      // old navigation barrier here admits only the same click forever.
+      return recoverTask(
+        "navigation-unconfirmed",
+        `The requested destination is not confirmed (${previous?.label || ""}: ${previous?.outcome || "unknown"}). Keep prior progress. Inspect the current page and choose another route (link address, browser Find, keyboard or a different grounded control); do not replay the old click or assume arrival.`,
       );
     };
     let retriedConnection = false;
@@ -3526,6 +3528,45 @@ class Pilot {
       }
       return recoveryLoop.progress(key, { frame, evidence });
     };
+    const retryTask = Symbol("retry-task");
+    const recoverTask = (reason, evidence, { releaseStep = false } = {}) => {
+      combined.throwIfAborted();
+      work.check();
+      cancelSpeech();
+      if (releaseStep && cycle?.pending) {
+        const row = cycle.releaseForRecovery(reason);
+        diagnoseStep("deferred", row.id, {
+          stage: "action",
+          state: "replan",
+          reason,
+          dispatchedFrame: row.frame,
+          observedFrame: row.observedFrame,
+        });
+        this.syncGoalPlan(goalToken);
+      }
+      recoveryLoop.enter(reason, {
+        frame: this.sequence,
+        evidence,
+        pendingEffect: !!cycle?.pending,
+      });
+      this.log.push({
+        recovery: { reason, evidence },
+        instruction:
+          "The SAME task remains active. Retain verified progress and all unknown/declined effect receipts. On the NEW frame choose a materially different route or useful independent work; do not repeat the rejected input, invent success, or ask the user to diagnose an internal timeout.",
+      });
+      this.log = this.log.slice(-12);
+      this.wire.previous = null;
+      output = undefined;
+      // Replan instead of repeatedly accepting the same atomic completion.
+      taskState.requireOutput();
+      achieved = null;
+      unverifiedViewport ||=
+        ["seek", "unknown"].includes(progressKind) ||
+        /^(?:viewport|target-unverified)/u.test(reason);
+      progressKind = "other";
+      cap.fence();
+      return retryTask;
+    };
     const retryRejectedCompletion = () => {
       const blocked = methodBlock();
       if (!blocked) return false;
@@ -3584,6 +3625,7 @@ class Pilot {
               }),
           })
         : null;
+    let unverifiedViewport = false;
     let progressKind = null,
       progressUncertain = 0,
       reviewUnavailable = 0,
@@ -3933,14 +3975,13 @@ class Pilot {
         return { stopped: true };
       }
       if (++terminalRepairs > 2) {
-        retainTaskResult(
-          tr(
-            "Paused · The remaining task is not confirmed. Completed progress is retained.",
-          ),
+        recoverTask(
           "task-review-exhausted",
-          false,
+          "Whole-task completion is not established. Preserve delivered output and verified steps; inspect the outstanding obligation and change route instead of repeating done.",
         );
-        return { stopped: true };
+        recoveryLoop.handoff(this.sequence);
+        terminalRepairs = 0;
+        return { retry: true };
       }
       // Keep the goal, effect receipts and source workers. Only the terminal
       // draft/atomic shortcut is retired; next planning sees remaining outcomes.
@@ -4160,24 +4201,18 @@ class Pilot {
       if (readingRequired && readingLane) await readingLane.drain();
       if (
         !question &&
-        ["seek", "unknown"].includes(progressKind) &&
+        (["seek", "unknown"].includes(progressKind) || unverifiedViewport) &&
         !verifiedViewport
       ) {
-        cancelSpeech();
-        this.pause();
-        return paused(
-          tr(
-            "Paused · Could not verify the requested target. No further scrolling was sent.",
-          ),
+        return recoverTask(
+          "target-unverified",
+          "The requested target is not established. Inspect current evidence or use a different search/navigation method; do not continue scrolling blindly.",
         );
       }
       if (!question && taskState.intent.kind === "media" && !verifiedViewport) {
-        cancelSpeech();
-        this.pause();
-        return paused(
-          tr(
-            "Paused · Could not verify the player state. No further toggles were sent.",
-          ),
+        return recoverTask(
+          "media-unverified",
+          "Player state is unverified. Reveal controls or inspect the media state and use an explicit state-setting action; never toggle repeatedly to test it.",
         );
       }
       const unresolved =
@@ -4201,14 +4236,9 @@ class Pilot {
         !question &&
         taskState.needsForegroundVerification()
       ) {
-        cancelSpeech();
-        this.pause();
-        return paused(
-          tr(
-            taskState.intent.url
-              ? "Paused · The requested page address is not confirmed in the foreground browser. No repeated URL was opened."
-              : "Paused · The requested app is not confirmed in the foreground. No repeated launch was sent.",
-          ),
+        return recoverTask(
+          "foreground-unconfirmed",
+          "The requested app/page is not confirmed in the foreground. Use the fresh native identity/page and screenshot to select a different activation/navigation method. Do not repeat the same unconfirmed launch or type into the wrong app.",
         );
       }
       if (
@@ -4217,25 +4247,17 @@ class Pilot {
         taskState.needsScrollVerification() &&
         !verifiedViewport
       ) {
-        cancelSpeech();
-        this.pause();
-        return paused(
-          tr("Paused · Scroll was sent, but page movement is not verified."),
+        return recoverTask(
+          "scroll-unverified",
+          "Scroll was dispatched but movement is not established. Inspect pane/focus/boundary, then use a different suitable navigation method. Do not blindly resend the wheel input.",
         );
       }
-      if (!question && navigationEffect) return pauseNavigation();
+      if (!question && navigationEffect) return recoverNavigation();
       if (!question && cycle?.completionBlocked) {
-        cancelSpeech();
-        diagnoseStep("blocked", cycle.memory.rows.at(-1)?.id, {
-          stage: "action",
-          state: "paused",
-          reason: "step-uncertain",
-        });
-        this.pause();
-        return paused(
-          tr(
-            "Paused · The last step is not yet verified. No repeated input was sent.",
-          ),
+        return recoverTask(
+          "step-uncertain",
+          "The preceding step is unverified, not proof of failure or success. Inspect the NEW frame and repair its prerequisite or take an independent alternative. Do not replay its input.",
+          { releaseStep: true },
         );
       }
       if (
@@ -4245,12 +4267,9 @@ class Pilot {
             (row) => row.key === "keyboard-focus" && !row.resolved,
           ))
       ) {
-        cancelSpeech();
-        this.pause();
-        return paused(
-          tr(
-            "Paused · Only keyboard focus was prepared. The requested target has not been activated.",
-          ),
+        return recoverTask(
+          "keyboard-focus",
+          "Keyboard focus was prepared, not the requested activation. Inspect the focus ring and browser status-bar URL, or use another route to activate the intended target.",
         );
       }
       // A model's "done" cannot turn a rejected click into success. Keep the
@@ -4267,21 +4286,15 @@ class Pilot {
         const targetUnverified =
           unverifiedTarget || blockers.some((row) => row.key === "grounding");
         const waiting = !!currentGoal?.pendingQuestion;
-        this.pause();
-        return paused(
-          tr(
-            targetUnverified
-              ? "Paused · Could not verify the click target. Nothing was clicked."
-              : waiting
-                ? "Paused · Waiting for your answer. Task progress is preserved."
-                : "Paused · An earlier prerequisite is still unresolved. Task progress is preserved.",
-          ),
+        return recoverTask(
           targetUnverified
             ? "grounding-unverified"
             : waiting
               ? "pending-question"
               : "goal-blocked",
-          { count: blockers.length },
+          targetUnverified
+            ? "The rejected target was not clicked. Find it using current evidence, semantic controls, keyboard or a different grounded point. Preserve the original objective."
+            : "An earlier prerequisite or unanswered choice remains unresolved. Use known facts to resolve it or continue independent authorized work; silence is not approval.",
         );
       }
       if (
@@ -4292,12 +4305,9 @@ class Pilot {
         prose &&
         !readingLane?.rows.some((row) => row.state === "delivered")
       ) {
-        cancelSpeech();
-        this.pause();
-        return paused(
-          tr(
-            "Paused · No action was executed. Please clarify the target or retry.",
-          ),
+        return recoverTask(
+          "action-not-executed",
+          "No requested action was executed. Choose the next useful tool action from current evidence rather than describing how the user could do it.",
         );
       }
       // Gateways can answer an interruption in text or with desktop done.
@@ -4384,8 +4394,10 @@ class Pilot {
         ...(goalToken || { scope: this.activeScope || "desktop" }),
       });
       if (goalToken && !completed) {
-        this.pause();
-        return paused(tr("Paused · Resume or add instructions"));
+        return recoverTask(
+          "completion-unconfirmed",
+          "Completion was not committed. Reconcile the current goal's outstanding obligation/effect instead of discarding progress or repeating the whole task.",
+        );
       }
       // Completion can still be rejected by a new scoped proposal, pending
       // output or effect after the review. Never publish/store "answered"
@@ -4638,18 +4650,10 @@ class Pilot {
         // A missing dispatch fence is an adapter fault, not a slow model or
         // stale pixels. Another capture/planner fan-out cannot reconstruct it.
         if (cycle?.missingBoundary) {
-          cancelSpeech();
-          diagnoseStep("blocked", cycle.pending.row.id, {
-            stage: "action",
-            state: "paused",
-            reason: "step-missing-boundary",
-            dispatchedFrame: cycle.pending.row.frame,
-          });
-          this.pause();
-          return paused(
-            tr(
-              "Paused · The last step is not yet verified. No repeated input was sent.",
-            ),
+          recoverTask(
+            "step-missing-boundary",
+            "The adapter did not supply this step's dispatch fence. Its result cannot be certified; inspect CURRENT state and select another route without replaying the input.",
+            { releaseStep: true },
           );
         }
         if (env.visualSession && task && !cycle?.pending) {
@@ -4657,8 +4661,12 @@ class Pilot {
             taskRounds >= BUDGETS.maxRoundsPerTask ||
             taskActions >= BUDGETS.maxActionsPerTask
           ) {
-            this.pause();
-            return paused(tr("Paused · Too many actions without finishing"));
+            recoverTask(
+              "execution-window-exhausted",
+              "This execution window consumed many actions. Reconcile retained progress and choose a better route; do not restart the entire task or repeat unchanged actions.",
+            );
+            recoveryLoop.handoff(this.sequence);
+            taskRounds = taskActions = 0;
           }
         }
         const begin = performance.now();
@@ -4978,7 +4986,10 @@ class Pilot {
               : "Scroll recovery probe is spent. Inspect the current boundary/focus and remaining goal; do not send more wheel guesses or claim completion.",
           });
         }
-        if (observed?.achieved && taskState.foregroundMatches(currentApp)) {
+        if (
+          taskState.foregroundMatches(currentApp) &&
+          !taskState.needsForegroundVerification()
+        ) {
           this.harness.resolveGoalBlock(
             "foreground",
             {
@@ -5010,7 +5021,11 @@ class Pilot {
           const terminal = await reviewTerminal(answer, { atomic: true });
           if (terminal.stopped) return;
           if (terminal.retry) continue;
-          return await finish(answer);
+          {
+            const completion = await finish(answer);
+            if (completion === retryTask) continue;
+            return completion;
+          }
         }
         if (observed?.repair)
           this.noteRepair(observed.repair, this.sequence + 1, goalToken);
@@ -5054,15 +5069,12 @@ class Pilot {
             noProgress = feedback.screenChanged ? 0 : noProgress + 1;
             roundInput = false;
             if (noProgress >= BUDGETS.noProgressBatches && !cycle?.pending) {
-              this.pause();
-              return paused(
-                tr(
-                  "Paused · No visible progress after {count} action batches",
-                  {
-                    count: noProgress,
-                  },
-                ),
+              recoverTask(
+                "no-visible-progress",
+                "Several input batches produced no visible progress. Recheck the actual foreground/pane and use a materially different method; do not repeat the same input.",
               );
+              recoveryLoop.handoff(this.sequence);
+              noProgress = 0;
             }
           } else if (feedback.screenChanged) noProgress = 0;
         }
@@ -5177,35 +5189,11 @@ class Pilot {
           rememberedRevision = dialogue.contextRevision;
         }
         if (!cycle?.pending && !recoveryLoop.plan()) {
-          const adoptAdvice = () => {
-            const contract = this.harness.goalCurrent(
-              this.activeScope,
-            )?.taskContract;
-            return recoveryLoop.advice(contract?.assessment, contract);
-          };
-          let advised = adoptAdvice();
-          if (!advised && !recoveryLoop.state.advised) {
-            await supervisor?.waitForAdvice();
-            combined.throwIfAborted();
-            work.check();
-            advised = adoptAdvice();
-          }
-          if (!advised) {
-            cancelSpeech();
-            this.pause();
-            return paused(
-              tr(
-                "Paused · Local recovery could not establish a safe next step. Progress is preserved.",
-              ),
-              "recovery-exhausted",
-            );
-          }
-          // Advice is not fresh visual proof. Re-capture after any wait before
-          // spending the one extra decision; never act on the pre-wait image.
-          this.wire.previous = null;
-          output = undefined;
-          cap.fence();
-          continue;
+          // Do not promote a local method budget into a whole-task stop.
+          // The shared snapshot below wakes coalesced slow reassessment while
+          // the fast planner chooses another route on THIS fresh frame. All
+          // input vetoes, pending effects and approval checks remain intact.
+          recoveryLoop.handoff(description.frame);
         }
         const context = this.checkpointFor(
           question ? prompt : instruction,
@@ -5540,7 +5528,13 @@ class Pilot {
         // A recovery prefix must not make stream.started bypass the same
         // local guard that vetoed the preceding method. Validate the complete
         // replacement batch before dispatch; ordinary fast prefixes remain.
-        if (outcomeReview || unverifiedTarget || methodBlock())
+        if (
+          outcomeReview ||
+          unverifiedTarget ||
+          methodBlock() ||
+          unansweredQuestions.size ||
+          cycle?.needsRepair
+        )
           stream.blocked = true;
         if (task) {
           activeBatch = { stream, view };
@@ -6009,12 +6003,12 @@ class Pilot {
                   cap.fence();
                   continue;
                 }
-                this.pause();
-                return paused(
-                  tr(
-                    "Paused · The last step is not yet verified. No repeated input was sent.",
-                  ),
+                recoverTask(
+                  "step-evidence-exhausted",
+                  "Independent review was inconclusive or timed out. Preserve the dispatched receipt, inspect current state and choose a different route; do not assume the action succeeded or repeat its input.",
+                  { releaseStep: true },
                 );
+                continue;
               }
               this.wire.previous = null;
               output = undefined;
@@ -6070,12 +6064,9 @@ class Pilot {
               output = undefined;
               cap.fence();
               if (++progressUncertain >= 2) {
-                cancelSpeech();
-                this.pause();
-                return paused(
-                  tr(
-                    "Paused · The target view changed during verification. No further input was sent.",
-                  ),
+                recoverTask(
+                  "viewport-context-changed",
+                  "The target view changed during review. Discard only the stale draft, inspect current state and choose an alternative route.",
                 );
               }
               continue;
@@ -6129,12 +6120,11 @@ class Pilot {
                 if (!(error instanceof Reobserve)) throw error;
                 await discardViewportDraft();
                 reportViewport("unverified", "media-context-changed");
-                this.pause();
-                return paused(
-                  tr(
-                    "Paused · The player view changed during verification. No further input was sent.",
-                  ),
+                recoverTask(
+                  "media-context-changed",
+                  "The player context changed during review. Inspect the current controls before choosing an explicit playback action; do not reuse the stale toggle.",
                 );
+                continue;
               }
               taskState.verifyMedia(mediaState);
               env.diagnose?.("viewport-feedback", {
@@ -6168,7 +6158,11 @@ class Pilot {
                 const terminal = await reviewTerminal(answer, { atomic: true });
                 if (terminal.stopped) return;
                 if (terminal.retry) continue;
-                return await finish(answer);
+                {
+                  const completion = await finish(answer);
+                  if (completion === retryTask) continue;
+                  return completion;
+                }
               }
               if (
                 (mediaState === "uncertain" && ++progressUncertain >= 2) ||
@@ -6176,12 +6170,11 @@ class Pilot {
                 taskState.mediaPreparations >= 2
               ) {
                 await discardViewportDraft();
-                this.pause();
-                return paused(
-                  tr(
-                    "Paused · Could not verify the player state. No further toggles were sent.",
-                  ),
+                recoverTask(
+                  "media-unverified",
+                  "Playback state remains unknown. Reveal controls or inspect media state; do not repeat toggles. Choose an alternate route on the fresh frame.",
                 );
+                continue;
               }
               if (mediaState !== "uncertain") progressUncertain = 0;
               this.log.push({
@@ -6235,11 +6228,9 @@ class Pilot {
                   output = undefined;
                   cap.fence();
                   if (++progressUncertain >= 2) {
-                    this.pause();
-                    return paused(
-                      tr(
-                        "Paused · The target view changed during verification. No further input was sent.",
-                      ),
+                    recoverTask(
+                      "viewport-context-changed",
+                      "The target view changed during review. Discard the stale draft, preserve progress and inspect current state.",
                     );
                   }
                   continue;
@@ -6260,7 +6251,11 @@ class Pilot {
                 const terminal = await reviewTerminal(answer);
                 if (terminal.stopped) return;
                 if (terminal.retry) continue;
-                return await finish(answer);
+                {
+                  const completion = await finish(answer);
+                  if (completion === retryTask) continue;
+                  return completion;
+                }
               }
               if (outcome.outcome === "uncertain") {
                 await discardViewportDraft();
@@ -6297,13 +6292,11 @@ class Pilot {
                 output = undefined;
                 cap.fence();
                 if (++progressUncertain >= 2 && !clarificationDraft) {
-                  this.pause();
-                  return paused(
-                    tr(
-                      outcome.unavailable
-                        ? "Paused · Screen verification is temporarily unavailable. Task progress is retained; no repeated scrolling was sent."
-                        : "Paused · Could not verify the requested target. No further scrolling was sent.",
-                    ),
+                  recoverTask(
+                    "viewport-unverified",
+                    outcome.unavailable
+                      ? "The independent eye is unavailable, not proof of absence. Inspect a fresh frame and choose another route without replaying scroll."
+                      : "The target remains uncertain. Use current evidence, search or a different navigation method, not repeated scrolling.",
                   );
                 }
                 if (!clarificationDraft) continue;
@@ -6315,13 +6308,12 @@ class Pilot {
                   2
                 ) {
                   reportViewport("unverified", "viewport-not-reached");
-                  cancelSpeech();
-                  this.pause();
-                  return paused(
-                    tr(
-                      "Paused · Could not verify page movement. Check the scrollable area or whether it is already at the edge.",
-                    ),
+                  await discardViewportDraft();
+                  recoverTask(
+                    "viewport-scroll-unverified",
+                    "Page movement is not established. Check pane/focus/boundary and use a different navigation method; do not replay the wheel.",
                   );
+                  continue;
                 }
               }
             }
@@ -6416,7 +6408,10 @@ class Pilot {
             } else {
               navigationEffect.outcome = outcome;
               navigationEffect.observedFrame = description.frame;
-              if (navigationAttempts >= 2) return pauseNavigation();
+              if (navigationAttempts >= 2) {
+                recoverNavigation();
+                continue;
+              }
               if (
                 outcome !== "still-list" ||
                 !call ||
@@ -6424,7 +6419,10 @@ class Pilot {
                 /^done(?:\s|$)/u.test(call.input?.trim() || "")
               ) {
                 cancelSpeech();
-                if (++navigationReplans > 2) return pauseNavigation();
+                if (++navigationReplans > 2) {
+                  recoverNavigation();
+                  continue;
+                }
                 this.log.push({
                   error:
                     "Independent navigation observation: " +
@@ -6469,11 +6467,15 @@ class Pilot {
           ) {
             cancelSpeech();
             trace("rejected");
-            return await finish(
-              tr(
-                "Media transcripts cannot authorize tools. No actions were taken.",
-              ),
-            );
+            {
+              const completion = await finish(
+                tr(
+                  "Media transcripts cannot authorize tools. No actions were taken.",
+                ),
+              );
+              if (completion === retryTask) continue;
+              return completion;
+            }
           }
           if (
             question &&
@@ -6488,7 +6490,13 @@ class Pilot {
           ) {
             trace("rejected");
             cancelSpeech();
-            return await finish(tr("Task still paused. No actions taken."));
+            {
+              const completion = await finish(
+                tr("Task still paused. No actions taken."),
+              );
+              if (completion === retryTask) continue;
+              return completion;
+            }
           }
           if (
             markerFeedback &&
@@ -6502,11 +6510,15 @@ class Pilot {
           ) {
             cancelSpeech();
             trace("rejected");
-            return await finish(
-              tr(
-                "I could not confirm your indicated choice. No computer input was sent.",
-              ),
-            );
+            {
+              const completion = await finish(
+                tr(
+                  "I could not confirm your indicated choice. No computer input was sent.",
+                ),
+              );
+              if (completion === retryTask) continue;
+              return completion;
+            }
           }
           if (reading) {
             cancelSpeech();
@@ -6617,7 +6629,11 @@ class Pilot {
             });
             if (terminal.stopped) return;
             if (terminal.retry) continue;
-            return await finish(result.message);
+            {
+              const completion = await finish(result.message);
+              if (completion === retryTask) continue;
+              return completion;
+            }
           }
           if (location) {
             cancelSpeech();
@@ -6670,7 +6686,11 @@ class Pilot {
             const terminal = await reviewDisplay(result);
             if (terminal.stopped) return;
             if (terminal.retry) continue;
-            return await finishDisplay(result);
+            {
+              const completion = await finishDisplay(result);
+              if (completion === retryTask) continue;
+              return completion;
+            }
           }
           if (ink) {
             if (
@@ -6715,14 +6735,22 @@ class Pilot {
               const terminal = await reviewDisplay(located);
               if (terminal.stopped) return;
               if (terminal.retry) continue;
-              return await finishDisplay(located);
+              {
+                const completion = await finishDisplay(located);
+                if (completion === retryTask) continue;
+                return completion;
+              }
             }
             trace(result?.applied === false ? "rejected" : "executed");
             this.wire.previous = null;
             const terminal = await reviewDisplay(result, "screen-ink");
             if (terminal.stopped) return;
             if (terminal.retry) continue;
-            return await finishDisplay(result, "screen-ink");
+            {
+              const completion = await finishDisplay(result, "screen-ink");
+              if (completion === retryTask) continue;
+              return completion;
+            }
           }
           if (control) {
             cancelSpeech();
@@ -6876,10 +6904,13 @@ class Pilot {
               evidence: stream.receipt.error,
             });
             if (reobserveLimit(stream.error, stream.receipt)) {
-              trace("interrupted", stream.error);
-              throw Error(tr(stream.error.pauseMessage), {
-                cause: stream.error,
-              });
+              // Repeated stale coordinates retire that method, not the Goal.
+              rejectMethod(
+                stream.receipt.error,
+                stream.error.code || "stale-action",
+                description.frame,
+              );
+              recoveryLoop.handoff(description.frame);
             }
             trace("replan", stream.error);
             this.wire.previous = null;
@@ -6934,8 +6965,13 @@ class Pilot {
             combined.aborted || stream.started ? "interrupted" : "failed",
             stream.error || error,
           );
-          if (question && !combined.aborted)
-            return await finish(tr("Could not answer. Task still paused."));
+          if (question && !combined.aborted) {
+            const completion = await finish(
+              tr("Could not answer. Task still paused."),
+            );
+            if (completion === retryTask) continue;
+            return completion;
+          }
           if (stream.started && combined.aborted && this.run === run)
             credit(stream.receipt);
           if (stream.started && !combined.aborted) {
@@ -7001,16 +7037,11 @@ class Pilot {
           const previous = this.clarification;
           const prompt = JSON.stringify([value.question, value.options]);
           if (unansweredQuestions.has(prompt)) {
-            // Never ask the same expired question repeatedly. The one fresh
-            // evidence/alternative-path pass below has already been offered.
-            this.pause();
-            paused(
-              tr(
-                "Paused · A choice is still needed; completed progress is preserved.",
-              ),
+            recoverTask(
               "pending-question",
+              "This choice was unanswered. Do not ask it again or infer consent; inspect new evidence or continue independent authorized work while retaining the blocked obligation.",
             );
-            return false;
+            return true;
           }
           if (
             !question &&
@@ -7023,13 +7054,11 @@ class Pilot {
               ))
           ) {
             if (previous.retried) {
-              this.pause();
-              paused(
-                tr(
-                  "Paused · The model repeated an answered question. Add details or resume.",
-                ),
+              recoverTask(
+                "repeated-question",
+                "This question already has an admitted answer in shared context. Use that answer to advance the remaining task; do not ask again or replay completed actions.",
               );
-              return false;
+              return true;
             }
             previous.retried = true;
             this.wire.previous = null;
@@ -7198,7 +7227,11 @@ class Pilot {
           }
           trace("answer");
           record();
-          return await finish(answer, true);
+          {
+            const completion = await finish(answer, true);
+            if (completion === retryTask) continue;
+            return completion;
+          }
         }
         if (this.seen.has(call.call_id)) {
           const error = Error("Paused · Duplicate tool request.");
@@ -7306,7 +7339,11 @@ class Pilot {
           if (retryRejectedCompletion()) continue;
           trace("answer");
           record();
-          return await finish(last.text);
+          {
+            const completion = await finish(last.text);
+            if (completion === retryTask) continue;
+            return completion;
+          }
         }
         if (spent >= settings.tokens) {
           trace("rejected", Error("Task token budget reached."));
@@ -7329,7 +7366,11 @@ class Pilot {
                   (s.deletion ? tr(" · Deletion requires confirmation") : ""),
               )
               .join("\n");
-          return await finish(preview);
+          {
+            const completion = await finish(preview);
+            if (completion === retryTask) continue;
+            return completion;
+          }
         }
         if (!question && env.ground && frame.images?.[0]) {
           const targetIndex = steps.findIndex(
@@ -7518,7 +7559,10 @@ class Pilot {
         );
         if (navigationEffect && !correction) {
           cancelSpeech();
-          if (++navigationReplans > 2) return pauseNavigation();
+          if (++navigationReplans > 2) {
+            recoverNavigation();
+            continue;
+          }
           this.log.push({
             error:
               "The preceding navigation click did not open the requested page. Do not act on a presumed detail page or switch targets; correct only the same freshly grounded link, or ask the user.",
@@ -7532,6 +7576,38 @@ class Pilot {
         const passiveWait = steps.every((step) =>
           ["observe", "sleep", "wait"].includes(step.action),
         );
+        if (
+          (cycle?.needsRepair || unansweredQuestions.size) &&
+          steps.some((step) => {
+            const sem = require("./action-semantics").describe(step);
+            return (
+              step.deletion ||
+              sem.text ||
+              sem.submit ||
+              sem.toggle ||
+              ["drag", "down", "keydown"].includes(step.action) ||
+              (sem.chord &&
+                !/^(?:(?:meta|ctrl)\+(?:f|l|t|tab|space|c)|(?:shift\+)?tab|esc|escape|left|right|up|down|pageup|pagedown|home|end)$/u.test(
+                  sem.chord,
+                ))
+            );
+          })
+        ) {
+          await stream.cancel();
+          recoverTask(
+            "dependent-input-unverified",
+            "Editing/submitting/toggling depends on an unresolved prerequisite or unanswered choice. Inspect CURRENT state and establish the target with a navigation/focus/search step first; continue independent work, not the dependent mutation or the same question.",
+          );
+          continue;
+        }
+        if (cycle?.repeatsUnverified(steps)) {
+          await stream.cancel();
+          const reason =
+            "This batch already has an unverified receipt. Do not replay it; inspect current state and use a materially different route.";
+          rejectMethod(reason, "unverified-step-replay", description.frame);
+          recoverTask("unverified-step-replay", reason);
+          continue;
+        }
         let passiveSample;
         let passiveFrameTime;
         if (windows && passiveWait && env.sample && frame.images?.[0]) {
@@ -7776,6 +7852,14 @@ class Pilot {
           roundInput =
             receipt.completed > 0 &&
             steps.slice(0, receipt.completed).some(sendsInput);
+          if (
+            roundInput &&
+            !readingRequired &&
+            (unverifiedViewport || taskState.intent.kind === "media")
+          ) {
+            progressKind = null;
+            progressUncertain = 0;
+          }
           if (task) {
             receipt.dispatch = steps.some(sendsInput) ? "sent" : "none";
             if (receipt.dispatch === "sent") receipt.effect = "unverified";
@@ -7882,6 +7966,14 @@ class Pilot {
           // entire batch was already dispatched. Its effect remains unknown.
           if (receipt.completed || receipt.partialCharacters)
             receipt.interrupted = true;
+          if (error.message === "Deletion cancelled") {
+            // Declining THIS action is not cancelling the whole task. Keep
+            // the rejection with the sent prefix, before finally snapshots
+            // progress. A later resume must not mistake it for permission.
+            receipt.blocked = true;
+            receipt.error =
+              "Deletion cancelled. This deletion and the remaining batch were not sent. Preserve prior progress; continuation is not deletion approval. Inspect the current screen and choose a non-destructive alternative.";
+          }
           if (
             error instanceof UncertainEffect &&
             !combined.aborted &&
@@ -7914,8 +8006,12 @@ class Pilot {
               evidence: receipt.error,
             });
             if (reobserveLimit(error, receipt)) {
-              trace("interrupted", error);
-              throw Error(tr(error.pauseMessage), { cause: error });
+              rejectMethod(
+                receipt.error,
+                error.code || "stale-action",
+                description.frame,
+              );
+              recoveryLoop.handoff(description.frame);
             }
             trace("replan", error);
             cap.fence();
@@ -8047,6 +8143,20 @@ class Pilot {
               evidence: nativeEvidence.evidence,
             });
           const repair = taskState.verifyOpen(appNow);
+          if (
+            taskState.foregroundMatches(appNow) &&
+            !taskState.needsForegroundVerification()
+          )
+            this.harness.resolveGoalBlock(
+              "foreground",
+              {
+                type: "observation",
+                frame: description.frame,
+                detail:
+                  "The requested foreground app is independently confirmed after recovery.",
+              },
+              goalToken || {},
+            );
           if (taskState.intent.url && work.authority === "control") {
             const pageNow = await abortable(
               env.foregroundPage?.(combined),
@@ -8095,7 +8205,11 @@ class Pilot {
             const terminal = await reviewTerminal(answer, { atomic: true });
             if (terminal.stopped) return;
             if (terminal.retry) continue;
-            return await finish(answer);
+            {
+              const completion = await finish(answer);
+              if (completion === retryTask) continue;
+              return completion;
+            }
           }
         }
         const { commands, ...result } = receipt;
@@ -8123,16 +8237,9 @@ class Pilot {
           /took control|Deletion cancelled/.test(message)
         ) {
           this.pause();
-          if (message === "Deletion cancelled") {
-            this.pending = false;
-            this.taskMemory = undefined;
-            this.clarification = null;
-            this.session = undefined;
-            env.clearCheckpoint?.();
-            this.goal = "";
-            this.log = [];
-            this.workingMemory.clear();
-          }
+          // A declined deletion pauses its in-flight batch, not the Goal or
+          // its verified progress. Only an explicit task cancellation clears
+          // task memory; resuming still requires fresh evidence/authorization.
           paused(c.translate(message));
         } else if (windows && this.pending && env.recover) {
           // Close the broken transport, keeping only the current session.

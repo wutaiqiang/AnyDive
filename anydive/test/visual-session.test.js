@@ -152,7 +152,22 @@ test("macOS click hints reach both paths before click three and never block inpu
   );
   assert.doesNotMatch(JSON.stringify(t.saved), /mock-|128,970/);
 });
-test("a plan that keeps sending input without visible change pauses", async () => {
+// Finite failed plans remain active until the owner explicitly stops. This
+// helper is installed only by negative fixtures, not by every fake transport.
+function ownerStopsAtEnd(f) {
+  const send = f.pilot.wire.send;
+  f.pilot.wire.send = async (...args) => {
+    try {
+      return await send(...args);
+    } catch (error) {
+      if (error.message !== "Unexpected request") throw error;
+      assert.equal(f.pilot.harness.goalCurrent().status, "active");
+      f.pilot.pause();
+      return batch("owner-stop", "inspect");
+    }
+  };
+}
+test("no-progress batches trigger replanning without cancelling the task", async () => {
   const t = setup(
     "click 100,100",
     "click 300,300",
@@ -160,14 +175,20 @@ test("a plan that keeps sending input without visible change pauses", async () =
     "click 700,700",
     "click 900,900",
   );
+  ownerStopsAtEnd(t);
   await t.pilot.ask("do it");
   assert.deepEqual(t.errors, []);
   assert(t.pilot.pending);
-  assert.equal(t.actions.length, 4);
-  assert.match(t.messages[0], /No visible progress/);
+  assert.equal(t.actions.length, 5);
+  assert.deepEqual(t.messages, []);
+  assert(
+    t.requests.some((r) =>
+      JSON.stringify(r.info).includes("no-visible-progress"),
+    ),
+  );
 });
 
-test("streamed and final input share a bounded focus recovery instead of reporting unstable pixels", async (t) => {
+test("streamed and final input preserve focus failures while alternative planning remains active", async (t) => {
   for (const streamed of [false, true]) {
     const commands = Array.from({ length: 4 }, (_, i) =>
       streamed
@@ -186,11 +207,11 @@ test("streamed and final input share a bounded focus recovery instead of reporti
       ...controls(),
       ensureFocus: async () => false,
     });
+    ownerStopsAtEnd(f);
     await f.pilot.ask("检查当前窗口并操作目标");
-    assert.equal(f.requests.length, 3, `streamed=${streamed}`);
-    assert.equal(f.errors.length, 1);
-    assert.match(f.errors[0], /focus the target app/i);
-    assert.doesNotMatch(f.errors[0], /stable|target keeps changing/i);
+    assert.equal(f.requests.length, 6, `streamed=${streamed}`);
+    assert.deepEqual(f.errors, []);
+    assert.deepEqual(f.messages, []);
     assert.deepEqual(f.actions, []);
     assert(!f.driverEvents.some(([kind]) => kind === "scroll"));
     assert(f.pilot.pending);
@@ -226,7 +247,7 @@ test("a long task recovers from separate transient focus failures without accumu
   assert.deepEqual(f.actions, ["tab", "meta+l", "meta+f"]);
 });
 
-test("alternating streamed and final failures cannot reset the same input recovery budget", async (t) => {
+test("alternating streamed and final failures retain the same recovery receipts", async (t) => {
   const scroll = (id) => async (stream) => {
     stream.feed(`c${id}`, "scroll 200\n");
     await stream.queue;
@@ -239,13 +260,14 @@ test("alternating streamed and final failures cannot reset the same input recove
     ...controls(),
     ensureFocus: async () => false,
   });
+  ownerStopsAtEnd(f);
   await f.pilot.ask("检查当前窗口并操作目标");
-  assert.equal(f.requests.length, 3);
-  assert.match(f.errors[0], /focus the target app/);
+  assert.equal(f.requests.length, 5);
+  assert.deepEqual(f.errors, []);
   assert.deepEqual(f.actions, []);
   assert(!f.driverEvents.some(([kind]) => kind === "scroll"));
   assert.deepEqual(
-    f.pilot.log.map((row) => row.reobserveAttempt),
+    f.pilot.log.map((row) => row.reobserveAttempt).filter(Number.isFinite),
     [1, 2, 3],
   );
 });
@@ -305,6 +327,7 @@ test("streamed horizontal scroll is rejected for a vertical goal", async () => {
     "scroll -340\nobserve 100",
     'done "ok"',
   );
+  ownerStopsAtEnd(t);
   await t.pilot.ask("往上滑");
   assert.deepEqual(t.errors, []);
   assert.deepEqual(
@@ -715,7 +738,8 @@ test("Chat screen observations only create coarse hints for the confirmed app af
       });
     },
   );
-  await t.pilot.ask("打开 Chrome");
+  t.pilot.env.foregroundApp = () => (t.actions.length ? "Chrome" : "Notes");
+  await t.pilot.ask("打开 Chrome，然后检查窗口");
   assert.deepEqual(t.errors, []);
   assert.equal(calls, 2);
   assert.equal(memory.experience.length, 1);

@@ -187,6 +187,53 @@ test("recovery budgets belong to current progress, not screenshots or repeated g
   );
 });
 
+test("handoff preserves unresolved methods and progress without certifying or finishing the task", () => {
+  const memory = {};
+  const loop = new ExecutionRecovery(memory, token);
+  loop.enter("grounding-unverified", {
+    frame: 1,
+    evidence: "No matching target",
+  });
+  loop.plan();
+  loop.plan();
+  assert.equal(loop.plan(), false);
+  const incidents = structuredClone(loop.state.incidents);
+  loop.handoff(4);
+  assert.equal(loop.context().mode, "recovery");
+  assert.equal(loop.context().handoffVersion, 1);
+  assert.deepEqual(loop.state.incidents, incidents);
+  assert.deepEqual(loop.state.progressKeys, []);
+  assert.equal(loop.plan(), true);
+});
+
+test("same-fault recovery handoffs refresh slow supervision without treating every frame as a new request", async (t) => {
+  const calls = [];
+  const loop = new TaskSupervisor({
+    interval: 0,
+    assess: async (input) => (calls.push(input), assessment),
+    publish: () => true,
+  });
+  t.after(() => loop.close());
+  const current = sample(0, 1);
+  current.urgent = true;
+  current.taskContext.executionCycle.steps = [];
+  current.taskContext.executionLoop = {
+    mode: "recovery",
+    incidents: [{ reason: "grounding-unverified", frame: 1 }],
+    handoffVersion: 0,
+  };
+  loop.observe(current);
+  await tick();
+  current.frame++;
+  loop.observe(current);
+  await tick();
+  assert.equal(calls.length, 1);
+  current.taskContext.executionLoop.handoffVersion = 1;
+  loop.observe(current);
+  await tick();
+  assert.equal(calls.length, 2);
+});
+
 test("old pending review is historical after instruction/progress/output changes", () => {
   const review = {
     version: 2,

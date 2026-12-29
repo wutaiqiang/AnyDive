@@ -448,3 +448,50 @@ test("microcycle preserves preparation, real dispatch, capture and review times 
   assert.equal(result.status, "pending");
   assert.equal(result.evidence, "");
 });
+
+test("an inconclusive step releases planning, not its receipt or success state", () => {
+  const { cycle } = setup();
+  const ticket = cycle.ticket({ frame: 2, captureFence: 3, frameTime: 101 }, 0);
+  const original = cycle.pending.row;
+  const row = cycle.releaseForRecovery("step-review-timeout");
+  assert.equal(cycle.pending, null);
+  assert.equal(row.status, "unverified");
+  assert.equal(row.outcome, "uncertain");
+  assert.equal(row.frame, original.frame);
+  assert(cycle.completionBlocked);
+  assert.equal(
+    cycle.settle(ticket, { outcome: "verified", evidence: "late" }),
+    null,
+  );
+  const next = cycle.begin({
+    steps: parse("hotkey cmd+f"),
+    frame: { frame: 3 },
+  });
+  assert(next > row.id, "a materially different fresh-frame repair can start");
+  assert.equal(cycle.context().steps[0].status, "unverified");
+});
+
+test("verified recovery ends a local replay veto without erasing the old uncertain receipt", () => {
+  const { cycle } = setup();
+  cycle.releaseForRecovery("observer-unavailable");
+  assert(cycle.needsRepair);
+  assert(cycle.repeatsUnverified(parse("click 100,200")));
+  const id = cycle.begin({
+    expectation: "Find panel visible",
+    steps: parse("hotkey cmd+f"),
+    frame: { frame: 3 },
+    displayRevision: 0,
+  });
+  cycle.dispatched(
+    id,
+    { completed: 1, requested: 1 },
+    { sequence: 4, at: 104 },
+  );
+  cycle.settle(cycle.ticket({ frame: 4, captureFence: 4, frameTime: 105 }, 0), {
+    outcome: "verified",
+    evidence: "Find field visible in the current page",
+  });
+  assert.equal(cycle.needsRepair, false);
+  assert.equal(cycle.repeatsUnverified(parse("click 100,200")), false);
+  assert.equal(cycle.context().steps[0].status, "unverified");
+});

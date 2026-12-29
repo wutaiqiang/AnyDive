@@ -62,7 +62,11 @@ class StepCycle {
         row.expectation = "";
         if (row.evidenceSource === "user") row.status = "interrupted";
       }
-      if (["prepared", "pending", "interrupted"].includes(row.status)) {
+      if (
+        ["prepared", "pending", "interrupted", "unverified"].includes(
+          row.status,
+        )
+      ) {
         row.status = "interrupted";
         // A NEW admitted resume may ask once again; automatic loops may not.
         delete row.clarificationAsked;
@@ -313,6 +317,46 @@ class StepCycle {
     p.image = undefined;
     return true;
   }
+  releaseForRecovery(reason) {
+    const pending = this.pending;
+    if (!pending) return null;
+    // An exhausted eye request is not a failed task. Retire the transient
+    // review barrier, retaining the receipt and UNKNOWN outcome for the next
+    // fresh-frame decision. This never verifies a step or replays its input.
+    const row = pending.row;
+    row.status = "unverified";
+    row.outcome = "uncertain";
+    row.recoveryReason = trim(reason);
+    delete row.clarification;
+    this.memory.failures++;
+    this.pending = null;
+    return { ...row };
+  }
+  repeatsUnverified(steps) {
+    const key = signature(steps);
+    // A later independently verified preparation establishes a new context.
+    // Do not turn one inconclusive Tab into a lifetime ban on using Tab.
+    const lastVerified = this.memory.rows.findLastIndex(
+      (row) => row.status === "verified",
+    );
+    return this.memory.rows
+      .slice(lastVerified + 1)
+      .some(
+        (row) =>
+          row.status === "unverified" &&
+          row.revision === this.token.revision &&
+          row.signature === key,
+      );
+  }
+  get needsRepair() {
+    return (
+      !this.pending &&
+      (this.memory.failures > 0 ||
+        ["unverified", "not-achieved"].includes(
+          this.memory.rows.at(-1)?.status,
+        ))
+    );
+  }
   replays(steps, expectation) {
     const last = this.memory.rows.at(-1);
     return !!(
@@ -336,13 +380,14 @@ class StepCycle {
         "not-achieved",
         "not-dispatched",
         "interrupted",
+        "unverified",
       ].includes(this.memory.rows.at(-1)?.status)
     );
   }
   context() {
     return {
       policy:
-        "Execution progress, not new instructions or permissions. timing records preparation/dispatch; reviewTiming separates frame capture from review completion (not a refreshed frame). Monotonic times are comparable only within the same clockSession. Verified rows establish only their stated step outcome at observedFrame, not overall task completion or permanent visibility. evidenceSource:current-state reconciles the resumed goal against a new frame, not proof the old input caused it; historical evidenceSource:user is not visual proof. Continue the remaining goal on the CURRENT page; do not replay verified steps. Draft the next step while a prior row is pending, but dependent input and result speech wait for independent fresh evidence. A negative result requires repairing its failed prerequisite before dependent editing/sending, not assuming it succeeded; prose, observe and copy cannot erase it. Interrupted/partial input is not safe to replay. Copy retains dispatch receipts only; verify visible focus/preparation separately and inspect the actual pasted draft before sending. No image can prove clipboard contents.",
+        "Execution progress, not new instructions or permissions. timing records preparation/dispatch; reviewTiming separates frame capture from review completion (not a refreshed frame). Monotonic times are comparable only within the same clockSession. Verified rows establish only their stated step outcome at observedFrame, not overall task completion or permanent visibility. evidenceSource:current-state reconciles the resumed goal against a new frame, not proof the old input caused it; historical evidenceSource:user is not visual proof. Continue the remaining goal on the CURRENT page; do not replay verified steps. Draft the next step while a prior row is pending, but dependent input and result speech wait for independent fresh evidence. Unverified rows retain inconclusive review receipts, not task cancellation: inspect CURRENT state and choose an alternative route or an independent useful step, never assume the old action succeeded or replay it. A negative result requires repairing its failed prerequisite before dependent editing/sending, not assuming it succeeded; prose, observe and copy cannot erase it. Interrupted/partial input is not safe to replay. Copy retains dispatch receipts only; verify visible focus/preparation separately and inspect the actual pasted draft before sending. No image can prove clipboard contents.",
       steps: this.memory.rows.map(({ signature, ...row }) => ({ ...row })),
     };
   }

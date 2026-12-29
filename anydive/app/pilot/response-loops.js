@@ -47,6 +47,17 @@ class ExecutionRecovery {
     this.report("planning", { reason: s.incidents.at(-1)?.reason });
     return true;
   }
+  handoff(frame) {
+    const s = this.state;
+    if (s.mode !== "recovery") return;
+    // Exhausting fast decisions requests another slow assessment, NOT task
+    // cancellation. Retain every unresolved method/effect and all progress;
+    // neither this handoff nor slow advice certifies a desktop action.
+    s.handoffVersion = (s.handoffVersion || 0) + 1;
+    s.rounds = 1;
+    s.advised = false;
+    this.report("handoff", { frame, reason: s.incidents.at(-1)?.reason });
+  }
   progress(key, { frame, evidence } = {}) {
     const s = this.state;
     // A recaptured frame, request completion or dispatched input is NOT
@@ -116,11 +127,12 @@ class ExecutionRecovery {
       mode: s.mode,
       recoveryRounds: s.rounds,
       recoveryLimit: this.limit,
+      handoffVersion: s.handoffVersion || 0,
       ...(s.incidents.length && { incidents: structuredClone(s.incidents) }),
       policy:
         s.mode === "working"
           ? "Use the current admitted goal and verified progress. Execute one useful small step while fresh eyes check the preceding step. Do not redo completed effects."
-          : "Local recovery of the SAME admitted task, not a new goal. Use the latest instruction, fresh frame, retained progress and handbook to identify the failed prerequisite. Choose a materially different safe method (focus/switch/keyboard/inspect/correct target), not the same rejected coordinates or repeated waiting. Keep the requested range and accumulated evidence when reading across pages. A changed page or missing location invalidates an old action, not the task. Unknown is not failure or success: never replay a pending external effect. Ask only for genuinely missing user information. Give one concise next step, not an explanation of internal guards.",
+          : "Local recovery of the SAME admitted task, not a new goal. The fast decision budget schedules slow reassessment, not task expiry; handoffVersion is not progress or permission. Use the latest instruction, fresh frame, retained progress and handbook to identify the failed prerequisite. Choose a materially different safe method (focus/switch/keyboard/inspect/correct target), not the same rejected coordinates or repeated waiting. Keep the requested range and accumulated evidence when reading across pages. A changed page or missing location invalidates an old action, not the task. Unknown is not failure or success: never replay a pending external effect. Ask only for genuinely missing user information. Give one concise next step, not an explanation of internal guards.",
     };
   }
 }
@@ -210,6 +222,9 @@ class TaskSupervisor {
             .sort()
             .join(",")
         : "";
+    const handoff = Number.isSafeInteger(recovery?.handoffVersion)
+      ? recovery.handoffVersion
+      : 0;
     const key = [
       input.goal.scope,
       input.goal.id,
@@ -218,6 +233,7 @@ class TaskSupervisor {
       c.progressVersion,
       c.outputVersion,
       fault,
+      handoff,
     ].join(":");
     if (key === this.lastKey) return;
     const bootstrap = input.bootstrap === true && this.lastKey == null;
@@ -251,7 +267,12 @@ class TaskSupervisor {
     const advances =
       Math.max(0, c.progressVersion - this.lastProgress) +
       delivered.filter((row) => !this.lastDelivered.has(row.id)).length;
-    if (!urgent && (verified < 2 || advances < 2)) return;
+    if (
+      !urgent &&
+      handoff <= (this.lastHandoff || 0) &&
+      (verified < 2 || advances < 2)
+    )
+      return;
     this.pending = { key, fault, input: { ...structuredClone(input), urgent } };
     this.drain();
   }
@@ -276,6 +297,7 @@ class TaskSupervisor {
     this.pending = null;
     this.lastKey = key;
     this.lastFault = fault;
+    this.lastHandoff = input.taskContext?.executionLoop?.handoffVersion || 0;
     this.lastProgress = input.taskContract.progressVersion;
     this.lastDelivered = new Set(
       (input.taskContract.outputs || [])

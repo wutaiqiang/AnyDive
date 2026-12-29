@@ -432,6 +432,19 @@ function setup(outputs, environment = {}) {
     frames: () => frames,
   };
 }
+// Finite failure fixtures end with an explicit owner stop, not a production
+// recovery-round timeout. They must keep refusing unsafe input without
+// claiming success while the real loop remains available for another route.
+function ownerStopsWhenRepliesEnd(f) {
+  const send = f.pilot.wire.send;
+  f.pilot.wire.send = async (...args) => {
+    const result = await send(...args);
+    if (result !== undefined) return result;
+    assert.equal(f.pilot.harness.goalCurrent().status, "active");
+    f.pilot.pause();
+    return batch("owner-stop", "inspect");
+  };
+}
 test("semantic overlay routing skips desktop capture, focus, click preflight and visual planning", async () => {
   const f = setup([]);
   f.pilot.env.platform = "darwin";
@@ -1328,14 +1341,26 @@ test("Visual click rechecks local pixels and withholds stale or unstable targets
       analysis: { centers: [[20, 20]], sample },
     });
     f.pilot.env.capture.snapshot = async () => fresh;
+    if (repeats === 3) {
+      const send = f.pilot.wire.send.bind(f.pilot.wire);
+      f.pilot.wire.send = async (...args) => {
+        if (f.requests.length === 4) {
+          assert.equal(f.pilot.harness.goalCurrent().status, "active");
+          f.pilot.pause();
+          return batch("owner-stop", "inspect");
+        }
+        return send(...args);
+      };
+    }
     await f.pilot.ask("Select");
     assert.deepEqual(f.errors, []);
     assert(!f.ctx.events.some(([op]) => op === "click"));
     assert.match(chatText(f.requests[1]), /Visual target changed/);
     assert.equal(f.requests[0][2].content[0].text.includes("sample"), false);
     if (repeats === 3) {
-      assert.equal(f.requests.length, 3);
-      assert.match(pauses[0], /target keeps changing/);
+      assert.equal(f.requests.length, 4);
+      assert.deepEqual(pauses, []);
+      assert.deepEqual(f.messages, []);
       assert(f.pilot.pending);
     }
   }
@@ -1801,6 +1826,8 @@ test("Windows compact history never marks a partial input or predicted tail as c
 test("Pilot chat sends the upstream gateway instructions and scroll tool across fresh frames", async () => {
   const f = chatFixture("scroll -480\nobserve 1", 'done "finished"');
   f.pilot.env.platform = "win32";
+  f.pilot.env.sample = () =>
+    scrollSample(f.ctx.events.some(([op]) => op === "scroll") ? -3 : 0);
   await f.pilot.ask("Search for the item and inspect the results");
   assert.deepEqual(f.errors, []);
   const { instructions, desktopFunction } = require("../app/pilot/dsl");
@@ -2769,6 +2796,7 @@ test("Windows rechecks a repeated target with a crop and never clicks unchanged 
     regions.push(region);
     return { meta: {}, images: region ? ["full", "crop"] : ["full"] };
   };
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("check the accounts");
   assert.equal(f.ctx.events.filter((e) => e[0] === "click").length, 2);
   assert.deepEqual(regions.find(Boolean), { x: 0, y: 0, w: 250, h: 250 });
@@ -2781,7 +2809,7 @@ test("Windows rechecks a repeated target with a crop and never clicks unchanged 
     checkpointContext(f.requests[3][1]).history.at(-1).error,
     /batch was skipped/,
   );
-  assert.match(f.messages[0], /Local recovery/);
+  assert.deepEqual(f.messages, []);
   assert(f.pilot.pending);
   assert.deepEqual(f.errors, []);
 });
@@ -3873,6 +3901,7 @@ test("a grounding failure replans without clicking the planner coordinate", asyn
   f.pilot.env.ground = async () => {
     throw Error("grounding unavailable");
   };
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("click the save button");
   assert.deepEqual(
     f.ctx.events.filter(([name]) => name === "click"),
@@ -3883,7 +3912,7 @@ test("a grounding failure replans without clicking the planner coordinate", asyn
     "planner",
   );
   assert.equal(f.pilot.pending, true);
-  assert.match(f.messages.at(-1), /Paused/);
+  assert.deepEqual(f.messages, []);
 });
 
 test("a single remote crop cannot cross the Pilot click commit barrier", async () => {
@@ -3903,6 +3932,7 @@ test("a single remote crop cannot cross the Pilot click commit barrier", async (
       ],
       fallback,
     );
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("adjust the volume");
   assert.deepEqual(
     f.ctx.events.filter(([name]) => name === "click"),
@@ -3910,8 +3940,8 @@ test("a single remote crop cannot cross the Pilot click commit barrier", async (
   );
   assert.equal(
     f.requests.length,
-    3,
-    "two grounding attempts plus one bounded repair turn, never a third fan-out",
+    4,
+    "two grounding attempts, a different-method decision, then an owner stop",
   );
   assert.equal(f.pilot.pending, true);
 });
@@ -3950,15 +3980,16 @@ test("all cancelled or ambiguous routes get one repair handoff but no third grou
       cropCount: 9,
       crops: Array.from({ length: 9 }, (_, crop) => ({ crop, state })),
     });
+    ownerStopsWhenRepliesEnd(f);
     await f.pilot.ask("click the save button");
     assert.deepEqual(
       f.ctx.events.filter(([name]) => name === "click"),
       [],
     );
-    assert.equal(f.requests.length, 3);
+    assert.equal(f.requests.length, 4);
     assert.deepEqual(f.errors, []);
     assert.equal(f.pilot.pending, true);
-    assert.match(f.messages.at(-1), /Paused/);
+    assert.deepEqual(f.messages, []);
   }
 });
 test("a successful action clears earlier grounding misses so retries never pause", async () => {
@@ -3990,10 +4021,11 @@ test("an invalid grounded point cannot commit or claim completion", async () => 
     y: 500,
     votes: 9,
   });
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("click the save button");
   assert.deepEqual(f.ctx.events, []);
   assert.equal(f.pilot.pending, true);
-  assert.match(f.messages.at(-1), /Paused/);
+  assert.deepEqual(f.messages, []);
 });
 
 test("a deterministic route can recover from a rejected grounding result", async () => {
@@ -4080,11 +4112,12 @@ test("unresolved prerequisites and pending questions are not reported as a chang
           );
         return send(...args);
       };
+      ownerStopsWhenRepliesEnd(f);
       await f.pilot.ask("continue the current task");
       assert.deepEqual(f.errors, []);
       assert.deepEqual(f.ctx.events, []);
       assert.equal(f.pilot.pending, true);
-      assert.doesNotMatch(f.messages.at(-1), /target changed/i);
+      assert.deepEqual(f.messages, []);
       assert.notEqual(f.messages.at(-1), "finished");
       const reason =
         kind === "question"
@@ -4093,7 +4126,7 @@ test("unresolved prerequisites and pending questions are not reported as a chang
             ? "grounding-unverified"
             : "goal-blocked";
       const status = reports.find(
-        (row) => row.event === "task" && row.reason === reason,
+        (row) => row.event === "task-feedback" && row.reason === reason,
       );
       assert(status);
       assert.equal(status.goalId, admitted.goalId);
@@ -4114,10 +4147,11 @@ test("a wrong foreground stays a recovery obligation even if the model says done
   f.pilot.env.platform = "darwin";
   f.pilot.env.foregroundApp = () => "Notes";
   f.ctx.switchApp = async () => {};
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("open Safari");
   assert.deepEqual(f.errors, []);
   assert.equal(f.pilot.pending, true);
-  assert.match(f.messages.at(-1), /Paused/);
+  assert.deepEqual(f.messages, []);
   const goal = f.pilot.harness.goalCurrent();
   assert.equal(goal.status, "paused");
   assert(
@@ -4231,6 +4265,7 @@ test("Pilot feeds the failed line back through both transports and runs the corr
     batch(4, 'done "ok"'),
   ]);
   f.pilot.env.correctionLimit = 3;
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("scroll down");
   assert.deepEqual(f.errors, []);
   const [item, checkpoint] = f.requests[1];
@@ -4563,7 +4598,7 @@ test("Windows keeps the answer and completed inputs if interrupted immediately a
   await g.pilot.ask("确认");
   assert.equal(g.frames(), 1);
 });
-test("Windows gives an identical confirmation one replan, then pauses without auto-approving", async () => {
+test("Windows suppresses repeated answered questions and keeps replanning without auto-approving", async () => {
   const f = setup([1, 2, 3].map((id) => batch(id, 'done "确认继续吗？"')));
   f.pilot.env.platform = "win32";
   let asked = 0;
@@ -4571,10 +4606,11 @@ test("Windows gives an identical confirmation one replan, then pauses without au
     asked++;
     return "确认";
   };
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("打开示例文档");
   assert.equal(asked, 1);
-  assert.equal(f.requests.length, 3);
-  assert.match(f.messages.at(-1), /repeated an answered question/);
+  assert.equal(f.requests.length, 4);
+  assert.deepEqual(f.messages, []);
   assert(f.pilot.pending);
   assert.deepEqual(f.ctx.events, []);
   await f.pilot.ask("取消");
@@ -4891,12 +4927,13 @@ test("unchanged repeated batches never replay while bounded recovery seeks a dif
     batch(4, "click 504,504"),
   ]);
   f.pilot.env.batchGuard = () => batchGuard();
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("open the menu");
   assert.deepEqual(
     f.ctx.events.filter(([name]) => name === "click"),
     [["click", 500, 500, "left", 1]],
   );
-  assert.match(f.messages[0], /Local recovery/);
+  assert.deepEqual(f.messages, []);
   assert(f.pilot.pending);
   assert.deepEqual(f.errors, []);
 });
@@ -5132,12 +5169,13 @@ test("a repeated close shortcut is never replayed during bounded recovery", asyn
     batch(4, "hotkey cmd+w"),
   ]);
   f.pilot.env.platform = "darwin";
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("关闭当前页面然后整理另一个标签");
   assert.deepEqual(
     f.ctx.events.filter(([name]) => name === "key"),
     [["key", "meta+w"]],
   );
-  assert.match(f.messages[0], /Local recovery/);
+  assert.deepEqual(f.messages, []);
   assert(f.pilot.pending);
   assert.deepEqual(f.errors, []);
 });
@@ -5250,11 +5288,12 @@ test("an address-bar shortcut in a known non-browser app is rejected before exec
   ]);
   f.pilot.env.platform = "darwin";
   f.pilot.env.app = () => "WeChat";
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("复制当前页面的网址");
   assert.deepEqual(f.errors, []);
   assert.deepEqual(f.ctx.events, []);
   assert(f.pilot.log.some((row) => /web browser/.test(row?.error || "")));
-  assert.match(f.messages.at(-1), /Local recovery/);
+  assert.deepEqual(f.messages, []);
   assert.equal(f.pilot.harness.goalCurrent().status, "paused");
 });
 
@@ -6973,9 +7012,10 @@ test("native acceptance and stale pre-action frame names cannot fabricate an app
     meta: { app: "Calculator" },
     images: ["before"],
   });
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("打开 Calculator");
   assert.equal(opens, 1);
-  assert.match(f.messages.at(-1), /not confirmed/);
+  assert.deepEqual(f.messages, []);
   assert.equal(f.pilot.harness.goalCurrent().status, "paused");
   assert.equal(f.pilot.harness.effects.context()[0].state, "dispatched");
 });
@@ -6998,10 +7038,11 @@ test("model-only done cannot complete a known app goal without native foreground
     meta: { app: "Calculator" },
     images: ["cached"],
   });
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("open Calculator");
   assert.deepEqual(f.errors, []);
   assert.equal(f.pilot.harness.goalCurrent().status, "paused");
-  assert.match(f.messages.at(-1), /not confirmed/);
+  assert.deepEqual(f.messages, []);
   assert.deepEqual(
     streamed,
     [],
@@ -7234,10 +7275,11 @@ test("a model cannot report a website opened when foreground tab evidence is mis
   const opened = [];
   f.ctx.openUrl = async (url) => opened.push(url);
   f.pilot.env.foregroundPage = async () => null;
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("打开 https://example.com/article");
   assert.deepEqual(opened, ["https://example.com/article"]);
   assert.deepEqual(f.errors, []);
-  assert.match(f.messages.at(-1), /Paused.*page address/);
+  assert.deepEqual(f.messages, []);
   assert(!f.messages.includes("opened successfully"));
   assert.equal(f.pilot.harness.goalCurrent().status, "paused");
 });
@@ -7421,6 +7463,7 @@ test("Pilot dispatches one border correction through both loop guards, then bloc
     targetVotes: 2,
     confidence: 0.95,
   });
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("点击个人主页");
   assert.deepEqual(f.errors, []);
   assert.deepEqual(
@@ -7430,7 +7473,7 @@ test("Pilot dispatches one border correction through both loop guards, then bloc
       ["click", 520, 500, "left", 1],
     ],
   );
-  assert.match(f.messages.at(-1), /Paused/);
+  assert.deepEqual(f.messages, []);
 });
 
 test("ignored short speech does not create a control worker on a paused goal, and the next turn still executes", async () => {
@@ -7791,6 +7834,7 @@ test("routing an action with a missing reference never bypasses independent grou
     operation: "modify",
   });
   f.pilot.env.ground = async () => null;
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("点开它");
   assert.deepEqual(f.errors, []);
   assert.equal(f.ctx.events.filter((e) => e[0] === "click").length, 0);
@@ -7848,6 +7892,7 @@ test("a failed wheel followed by keyboard recovery shares the two-attempt pane-f
     batch(3, "scroll 480,700,320"),
   ]);
   f.pilot.env.sample = () => scrollSample();
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("这条网页往下滑动一点");
   assert.deepEqual(f.errors, []);
   assert.equal(f.ctx.events.filter((e) => e[0] === "scroll").length, 1);
@@ -7855,7 +7900,7 @@ test("a failed wheel followed by keyboard recovery shares the two-attempt pane-f
     f.ctx.events.filter((e) => e[0] === "key" && e[1] === "down").length,
     1,
   );
-  assert.match(f.messages.at(-1), /Local recovery/);
+  assert.deepEqual(f.messages, []);
   assert.equal(f.pilot.pending, true);
   assert.match(JSON.stringify(f.requests[1]), /No page movement verified/);
 });
@@ -7959,11 +8004,12 @@ test("eye failure cannot certify completion, replay a third click or leak a stre
     }
     return send(...args);
   };
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("点开这个新闻");
   assert.deepEqual(f.errors, []);
   assert.equal(f.ctx.events.filter((e) => e[0] === "click").length, 2);
   assert.equal(f.ctx.events.filter((e) => e[0] === "scroll").length, 0);
-  assert.match(f.messages.at(-1), /not confirmed open/);
+  assert.deepEqual(f.messages, []);
   assert.equal(f.pilot.pending, true);
 });
 
@@ -8126,7 +8172,7 @@ test("verified page transitions retire old repeat guards before a new target at 
   );
 });
 
-test("a navigation review failure pauses with one dispatched click rather than claiming repeated clicks", async (t) => {
+test("a navigation review failure retains its one click while permitting another route", async (t) => {
   const f = setup([
     batch(1, "click 500,500"),
     ...Array.from({ length: 3 }, (_, i) => batch(i + 2, 'done "已打开"')),
@@ -8149,10 +8195,11 @@ test("a navigation review failure pauses with one dispatched click rather than c
     return require("../app/windows/click-loop").clickLoop(f.pilot.env.sample);
   };
   f.pilot.env.diagnose = (event, data) => reports.push({ event, ...data });
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("打开这条新闻");
   assert.deepEqual(f.errors, []);
   assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 1);
-  assert.match(f.messages.at(-1), /not confirmed open/);
+  assert.deepEqual(f.messages, []);
   assert.equal(f.pilot.harness.goalCurrent().status, "paused");
   const failure = reports.find((r) => r.reason === "navigation-review-failed");
   assert.equal(failure.reviewOutcome, "uncertain");
@@ -8392,13 +8439,14 @@ test("a navigation correction cannot become a third attempt or unsafe replay wit
     f.pilot.env.clickLoop = () => clickLoop(f.pilot.env.sample);
     f.pilot.env.ground = async () => ({ ...navProof, label });
     f.pilot.env.verifyNavigation = async () => "still-list";
+    ownerStopsWhenRepliesEnd(f);
     await f.pilot.ask("打开指定目标");
     assert.deepEqual(f.errors, []);
     assert.equal(
       f.ctx.events.filter(([op]) => op === "click").length,
       label === "目标新闻" ? 2 : 1,
     );
-    assert.match(f.messages.at(-1), /not confirmed open/);
+    assert.deepEqual(f.messages, []);
   }
 });
 
@@ -9085,6 +9133,7 @@ test("a verified blank anchor and Tab need a fresh target read and cannot finish
     batch(2, 'done "opened"'),
     batch(3, 'done "opened"'),
   ]);
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("点击这条新闻");
   assert.deepEqual(f.errors, []);
   assert.equal(f.ctx.events.filter(([name]) => name === "click").length, 1);
@@ -9092,14 +9141,14 @@ test("a verified blank anchor and Tab need a fresh target read and cannot finish
     f.ctx.events.filter(([name]) => name === "key"),
     [["key", "tab"]],
   );
-  assert.match(f.messages.at(-1), /Only keyboard focus was prepared/);
+  assert.deepEqual(f.messages, []);
   assert(
     f.pilot.harness
       .goalCurrent()
       .blockers.some((b) => b.key === "keyboard-focus" && !b.resolved),
   );
   await f.pilot.ask("继续");
-  assert.match(f.messages.at(-1), /Only keyboard focus was prepared/);
+  assert.deepEqual(f.messages, []);
   assert.equal(f.pilot.pending, true, "resume must not forget preparation");
 });
 
@@ -9390,11 +9439,12 @@ test("uncertain viewport reviews have a bounded passive retry and cannot certify
       checks++;
       return { kind: "seek", outcome, evidence: "目录/标题不可辨认" };
     };
+    ownerStopsWhenRepliesEnd(f);
     await f.pilot.ask("滑到论文的实验部分");
     assert.deepEqual(f.errors, []);
-    assert.equal(f.ctx.events.length, 0);
-    assert.match(f.messages.at(-1), /Could not verify/);
-    assert.equal(checks, outcome === "uncertain" ? 2 : 1);
+    assert.equal(f.ctx.events.length, outcome === "not-reached" ? 1 : 0);
+    assert.deepEqual(f.messages, []);
+    assert.equal(checks, 2);
     assert.equal(f.pilot.pending, true);
   }
 });
@@ -9445,6 +9495,7 @@ test("usage settlement precedes streamed scroll dispatch, including a full prefi
       }
       return r;
     };
+    ownerStopsWhenRepliesEnd(f);
     await f.pilot.ask("查看论文");
     assert.equal(
       f.ctx.events.filter(([op]) => op === "scroll").length,
@@ -9499,6 +9550,7 @@ test("late viewport arrival cannot survive a page, foreground, display or widesp
       if (change === "display") display++;
       return { kind: "seek", outcome: "reached", evidence: "旧实验章节标题" };
     };
+    ownerStopsWhenRepliesEnd(f);
     await f.pilot.ask("滑到论文的实验部分");
     assert.deepEqual(f.errors, [], change);
     assert.equal(f.ctx.events.length, 0, change);
@@ -9599,10 +9651,11 @@ test("a failed viewport lane does not invent a seek or certify a planner's done"
   f.pilot.env.verifyViewport = async () => {
     throw Error("route unavailable");
   };
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("滑到论文的实验部分");
   assert.deepEqual(f.errors, []);
   assert.equal(f.ctx.events.length, 0);
-  assert.match(f.messages.at(-1), /Could not verify/);
+  assert.deepEqual(f.messages, []);
   assert(reports.some((r) => r.reason === "viewport-unavailable"));
 });
 
@@ -10314,14 +10367,15 @@ test("hidden player controls allow a hover, not an unverified toggle or an endle
       outcome: "uncertain",
       evidence: "controls hidden",
     });
+    ownerStopsWhenRepliesEnd(f);
     await f.pilot.ask("暂停播放这个视频");
     assert.deepEqual(f.errors, []);
     assert.equal(
       f.ctx.events.filter(([op]) => ["key", "click"].includes(op)).length,
       0,
     );
-    assert(f.requests.length <= 2);
-    assert.match(f.messages.at(-1), /Could not verify the player state/);
+    assert.equal(f.requests.length, 3);
+    assert.deepEqual(f.messages, []);
     assert.equal(f.pilot.harness.goalCurrent().status, "paused");
   }
 });
@@ -10349,13 +10403,14 @@ test("pause-video recovery budget survives alternating k, click and noisy video 
     outcome: "not-reached",
     evidence: "Pause control still visible",
   });
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("暂停播放这个视频");
   assert.deepEqual(f.errors, []);
   assert.equal(
     f.ctx.events.filter(([op]) => ["key", "click"].includes(op)).length,
     2,
   );
-  assert.match(f.messages.at(-1), /Could not verify the player state/);
+  assert.deepEqual(f.messages, []);
   assert.equal(f.pilot.harness.goalCurrent().status, "paused");
 });
 
@@ -10414,10 +10469,11 @@ test("player evidence cannot follow the user onto another foreground app", async
       evidence: "old Play button",
     };
   };
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("暂停播放这个视频");
   assert.deepEqual(f.errors, []);
   assert.deepEqual(f.ctx.events, []);
-  assert.match(f.messages.at(-1), /player view changed/);
+  assert.deepEqual(f.messages, []);
   assert.equal(f.pilot.harness.goalCurrent().status, "paused");
 });
 
@@ -10484,6 +10540,88 @@ function stepCycleFixture(f) {
   });
   return cap;
 }
+
+test("declining one deletion preserves task progress and resumes without replaying the rejected action", async (t) => {
+  const outputs = [
+    batch(1, 'expect "First field filled"\ntype "first"'),
+    batch(2, 'delete "old draft"\npress backspace'),
+  ];
+  const f = setup(outputs);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  let approvals = 0;
+  f.ctx.approve = async () => {
+    approvals++;
+    return false;
+  };
+  const goal = "填写两个字段，保留已完成的内容";
+  await f.pilot.ask(goal);
+  assert.deepEqual(f.errors, []);
+  assert.equal(approvals, 1);
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+  assert.equal(f.pilot.pending, true);
+  assert.equal(f.pilot.goal, goal);
+  assert(f.pilot.taskMemory);
+  assert.equal(f.pilot.taskMemory.executionCycle.rows[0].status, "verified");
+  assert.equal(
+    f.pilot.taskMemory.executionCycle.rows[1].status,
+    "not-dispatched",
+  );
+  assert.match(f.pilot.log.at(-1).error, /Deletion cancelled/);
+  assert.deepEqual(f.ctx.events, [["type", "first"]]);
+  assert.equal(f.pilot.workingMemory.original, goal);
+
+  outputs.push(
+    batch(3, 'expect "Second field filled"\ntype "next"'),
+    batch(4, 'done "两个字段已填写"'),
+  );
+  await f.pilot.ask("继续");
+  assert.deepEqual(f.errors, []);
+  assert.equal(approvals, 1, "resuming is not permission to replay deletion");
+  assert.deepEqual(f.ctx.events, [
+    ["type", "first"],
+    ["type", "next"],
+  ]);
+  assert.equal(f.messages.at(-1), "两个字段已填写");
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+});
+
+test("fast recovery exhaustion hands off to slow assessment without stopping an independent alternative", async (t) => {
+  const f = setup([
+    ...Array.from({ length: 4 }, (_, i) =>
+      batch(i + 1, `click ${100 + i},200`),
+    ),
+    batch(5, "switch 微信"),
+  ]);
+  t.after(() => f.pilot.close());
+  let app = "Notes";
+  const switched = [];
+  const feedback = [];
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.app = f.pilot.env.foregroundApp = () => app;
+  f.ctx.switchApp = async (name) => {
+    switched.push(name);
+    app = "WeChat";
+  };
+  f.pilot.env.clickLoop = () => (steps) =>
+    steps.some((s) => s.action === "click") ? { pause: true } : null;
+  f.pilot.env.diagnose = (event, value) => feedback.push({ event, ...value });
+  const slow = Promise.withResolvers();
+  f.pilot.env.superviseTask = () => slow.promise;
+  await f.pilot.ask("切换到微信");
+  slow.resolve({});
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(
+    f.ctx.events,
+    [],
+    "vetoed clicks never cross the OS boundary",
+  );
+  assert.deepEqual(switched, ["微信"]);
+  assert(feedback.some((row) => row.loopState === "handoff"));
+  assert(f.requests.length >= 5);
+  assert(!f.messages.some((message) => /Local recovery/.test(message)));
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+});
 
 test("navigation uses the same local expected-result microcycle while slow planning is unresolved", async (t) => {
   const slow = Promise.withResolvers();
@@ -10650,7 +10788,7 @@ test("Pilot hands the independent locator same-AFTER attention after review, not
   assert.deepEqual(located[1].region, { x: 240, y: 380, w: 320, h: 240 });
 });
 
-test("a missing eye verdict cannot renew the long-task burst or authorize the next input", async (t) => {
+test("a missing eye verdict keeps dependent edits blocked while alternative planning stays active", async (t) => {
   const f = setup([
     batch(1, 'expect "Field visible"\ntype "first"'),
     ...Array.from({ length: 16 }, (_, i) =>
@@ -10661,6 +10799,7 @@ test("a missing eye verdict cannot renew the long-task burst or authorize the ne
   stepCycleFixture(f);
   f.pilot.env.visualSession = true;
   f.pilot.env.verifyStep = async () => ({ outcome: "uncertain", evidence: "" });
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("填写两个字段");
   assert.deepEqual(f.errors, []);
   assert.deepEqual(
@@ -10668,7 +10807,7 @@ test("a missing eye verdict cannot renew the long-task burst or authorize the ne
     [["type", "first"]],
   );
   assert.equal(f.pilot.harness.goalCurrent().status, "paused");
-  assert(f.requests.length < 16);
+  assert.equal(f.requests.length, 18);
 });
 
 test("normal execution progresses while slow whole-task supervision is still pending", async (t) => {
@@ -11019,7 +11158,7 @@ test("two visible failed steps lead to a different local repair instead of pausi
   );
 });
 
-test("exhausted local recovery joins scoped slow advice then recaptures before one different keyboard repair", async (t) => {
+test("exhausted local recovery keeps fresh-frame keyboard repair independent of late slow advice", async (t) => {
   const f = setup([
     batch(1, 'expect "Named panel visible"\nclick 100,200'),
     batch(2, 'type "must not run"'),
@@ -11044,24 +11183,6 @@ test("exhausted local recovery joins scoped slow advice then recaptures before o
   f.pilot.env.diagnose = (event, row) => {
     if (event === "task-feedback" && row.loopState === "exhausted") {
       exhaustedAt = captures;
-      queueMicrotask(() =>
-        pending.resolve({
-          outcome: "continue",
-          evidence: "The named panel is not visible after pointer attempts",
-          obligations: [
-            {
-              id: "panel",
-              description: "Open the named panel",
-              state: "pending",
-              evidence: "Panel heading absent",
-            },
-          ],
-          remaining: [
-            "Try the applicable Find shortcut and verify the named panel",
-          ],
-          proposalDecisions: [],
-        }),
-      );
     }
   };
   f.pilot.env.verifyStep = async () =>
@@ -11072,8 +11193,8 @@ test("exhausted local recovery joins scoped slow advice then recaptures before o
   f.ctx.driver.press = (key) => {
     assert(exhaustedAt > 0);
     assert(
-      captures > exhaustedAt,
-      "a fresh capture is required after joining advice",
+      captures >= exhaustedAt,
+      "repair uses this fresh frame and does not wait for late advice",
     );
     press(key);
   };
@@ -11086,15 +11207,9 @@ test("exhausted local recovery joins scoped slow advice then recaptures before o
   const context = checkpointContext(f.requests[6][1]);
   assert.equal(context.executionLoop.mode, "recovery");
   assert.equal(context.taskContract.assessment, undefined);
-  const advice = context.taskContract.previousAssessment;
-  assert.equal(advice.referenceOnly, true);
-  assert.match(advice.remaining[0], /Find shortcut/);
-  assert(
-    ["version", "progressVersion", "outputVersion"].some(
-      (key) => advice[key] !== context.taskContract[key],
-    ),
-    "advice predating later progress must remain historical, not a new action duty",
-  );
+  assert.equal(context.taskContract.previousAssessment, undefined);
+  // Slow reasoning is intentionally late; it must not be a fast-path join.
+  pending.resolve({ outcome: "continue", remaining: ["Use Find"] });
 });
 
 test("uncertain microcycle gets one current-state inspection without another planner or repeated input", async (t) => {
@@ -11316,12 +11431,13 @@ test("foreground changes during step review invalidate both evidence and the pre
     foreground = { name: "Mail", pid: 20, bundle: "mail" };
     return { outcome: "verified", evidence: "Old chat draft visible" };
   };
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("给已确认联系人输入 hello 并发送");
   assert.deepEqual(f.errors, []);
   assert.equal(f.ctx.events.filter(([op]) => op === "key").length, 0);
-  assert.match(f.messages.at(-1), /not yet verified/);
+  assert.deepEqual(f.messages, []);
   assert.equal(f.pilot.harness.goalCurrent().status, "paused");
-  assert.deepEqual(completions, [{ kind: "status", state: "paused" }]);
+  assert.deepEqual(completions, []);
 });
 
 test("loading-to-article transition during eyes refreshes evidence and resumes the same goal without replaying navigation or stale input", async (t) => {
@@ -11392,10 +11508,11 @@ test("continuous navigation has a finite refresh budget and never repeats an unc
     page++;
     return { outcome: "verified", evidence: "Obsolete page" };
   };
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("把已确认的草稿发送出去");
   assert.deepEqual(f.errors, []);
   assert.deepEqual(f.ctx.events, [["key", "enter"]]);
-  assert.equal(f.requests.length, 4);
+  assert.equal(f.requests.length, 5);
   assert.equal(f.pilot.harness.goalCurrent().status, "paused");
 });
 
@@ -11496,6 +11613,7 @@ test("free-text clarification is fresh review context, never implicit confirmati
     asked++;
     return "右边的是输入框，左边不是";
   };
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("输入 hello，不要发送");
   assert.deepEqual(f.errors, []);
   assert.equal(asked, 1);
@@ -11523,6 +11641,7 @@ test("silence at the recovery question keeps the goal resumable and never consen
     },
   });
   f.pilot.c.askUser = async () => null;
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("输入 hello，不要发送");
   assert.deepEqual(f.errors, []);
   assert.deepEqual(f.ctx.events, [["type", "hello"]]);
@@ -11555,12 +11674,13 @@ test("routine occlusion and unavailable eyes never ask the user to certify execu
         unavailable,
       };
     };
+    ownerStopsWhenRepliesEnd(f);
     await f.pilot.ask("打开新闻并查看内容");
     assert.deepEqual(f.errors, []);
     assert.equal(reviews, unavailable ? 4 : 3);
     assert.equal(
       f.requests.length,
-      unavailable ? 4 : 3,
+      5,
       "current-state recovery adds no speculative planner call",
     );
     assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 1);
@@ -11608,7 +11728,11 @@ test("continue after a paused step automatically reconciles fresh current state 
   ]);
   t.after(() => f.pilot.close());
   stepCycleFixture(f);
-  f.pilot.env.verifyStep = async () => ({ outcome: "uncertain", evidence: "" });
+  let initialReviews = 0;
+  f.pilot.env.verifyStep = async () => {
+    if (++initialReviews === 3) f.pilot.pause(); // explicit owner interruption
+    return { outcome: "uncertain", evidence: "" };
+  };
   await f.pilot.ask("填写 first 和 next 两个字段");
   assert.equal(f.pilot.harness.goalCurrent().status, "paused");
   f.pilot.c.askUser = async () =>
@@ -11691,7 +11815,7 @@ test("pending step review skips speculative target fan-out but keeps final groun
   assert.equal(f.messages.at(-1), "已完成");
 });
 
-test("missing native boundary fails locally without futile recapture or planner retries", async (t) => {
+test("missing native boundary retires only its ticket and permits fresh planning without replay", async (t) => {
   const f = setup([batch(1, 'expect "Draft visible"\ntype "hello"')]);
   t.after(() => f.pilot.close());
   const cap = stepCycleFixture(f);
@@ -11710,13 +11834,14 @@ test("missing native boundary fails locally without futile recapture or planner 
   };
   f.pilot.env.diagnose = (event, row) => reports.push({ event, ...row });
   f.pilot.c.done = (message, details) => completions.push({ message, details });
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("在文本框输入 hello");
   assert.deepEqual(f.errors, []);
-  assert.equal(f.requests.length, 1);
-  assert.equal(frames, 1);
+  assert.equal(f.requests.length, 2);
+  assert.equal(frames, 2);
   assert.equal(f.ctx.events.filter(([op]) => op === "type").length, 1);
   assert(reports.some((r) => r.reason === "step-missing-boundary"));
-  assert.deepEqual(completions[0].details, { kind: "status", state: "paused" });
+  assert.deepEqual(completions, []);
   assert.equal(f.pilot.harness.goalCurrent().status, "paused");
 });
 
@@ -11771,11 +11896,12 @@ test("negative step evidence cannot be erased by done or provisional success spe
     if (f.requests.length === 3) args[7].text("已发送");
     return result;
   };
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("打开已确认的联系人聊天并发送消息");
   assert.deepEqual(f.errors, []);
   assert.equal(f.ctx.events.filter(([op]) => op === "key").length, 0);
   assert.deepEqual(speech, []);
-  assert.match(f.messages.at(-1), /not yet verified/);
+  assert.deepEqual(f.messages, []);
   assert.equal(f.pilot.harness.goalCurrent().status, "paused");
 });
 
@@ -12209,14 +12335,15 @@ test("negative temporary-task review keeps the parent parked and never starts it
     outcome: "not-achieved",
     evidence: "wrong field is still visible",
   });
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask(input);
   assert.deepEqual(f.errors, []);
   assert.equal(f.pilot.harness.goal(root.id).status, "paused");
   assert.notEqual(f.pilot.harness.goalCurrent().id, root.id);
   assert.equal(f.pilot.harness.goalCurrent().status, "paused");
-  assert.equal(f.requests.length, 3);
+  assert.equal(f.requests.length, 4);
   assert.equal(f.pilot.harness.queuedGoals().length, 1);
-  assert.match(f.messages.at(-1), /not yet verified/);
+  assert.deepEqual(f.messages, []);
 });
 
 test("queue limit does not clobber a paused long task or dispatch any input", async (t) => {
@@ -12338,6 +12465,7 @@ test("queue intake during a delayed eye review retires the old draft and never p
     operation: "queue",
     task: "写 later",
   });
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask(input);
   assert.deepEqual(f.errors, []);
   assert.equal(f.pilot.harness.goalId(), id);
@@ -12359,7 +12487,7 @@ test("queue intake during a delayed eye review retires the old draft and never p
   assert.deepEqual(f.pilot.taskMemory, memory);
   assert.equal(
     f.requests.length,
-    5,
+    6,
     "resumed work gets bounded fresh reconciliation; no old dependent draft is released",
   );
   assert.equal(reconciliations, 4);
@@ -12503,10 +12631,11 @@ test("grounding repair cannot be washed away by a scroll, Tab, copy or unrelated
       if (f.requests.length > 1) args[7].text("无法定位，已完成。");
       return out;
     };
+    ownerStopsWhenRepliesEnd(f);
     await f.pilot.ask("找到已确认联系人并打开聊天");
     assert.deepEqual(f.errors, [], command);
     assert.equal(f.pilot.harness.goalCurrent().status, "paused", command);
-    assert.deepEqual(completions.at(-1), { kind: "status", state: "paused" });
+    assert.deepEqual(completions, []);
     assert.deepEqual(speech, []);
     assert(
       f.pilot.harness
@@ -12579,6 +12708,7 @@ test("deterministic repair waits for fresh eyes and never promotes dispatch to c
             : "Draft is still unsaved",
       };
     };
+    ownerStopsWhenRepliesEnd(f);
     await f.pilot.ask("保存当前草稿");
     assert.deepEqual(f.errors, []);
     assert.equal(reviews, 1);
@@ -12594,7 +12724,7 @@ test("deterministic repair waits for fresh eyes and never promotes dispatch to c
   }
 });
 
-test("the repair handoff is bounded even when the model only inspects or proposes more coordinates", async (t) => {
+test("recovery keeps per-method grounding bounds but waits for owner stop rather than expiring the goal", async (t) => {
   for (const repair of ["inspect", "click 120,220"]) {
     const f = setup([
       batch(1, "click 100,200"),
@@ -12612,13 +12742,14 @@ test("the repair handoff is bounded even when the model only inspects or propose
       f.messages.push(text);
       completions.push(details);
     };
+    ownerStopsWhenRepliesEnd(f);
     await f.pilot.ask("打开已确认联系人的聊天");
     assert.deepEqual(f.errors, []);
     assert.equal(grounds, 2);
-    assert.equal(f.requests.length, 3);
+    assert.equal(f.requests.length, 4);
     assert.deepEqual(f.ctx.events, []);
     assert.equal(f.pilot.harness.goalCurrent().status, "paused");
-    assert.deepEqual(completions.at(-1), { kind: "status", state: "paused" });
+    assert.deepEqual(completions, []);
   }
 });
 
@@ -12654,7 +12785,7 @@ test("Stop during the grounding repair planner retires late questions and input 
   assert.equal(pausedGoal.plan.steps[0].status, "verified");
 });
 
-test("foreground and repeat guards also emit resumable control status rather than spoken completion", async (t) => {
+test("foreground and repeat guards reject unsafe methods without fabricated completion or automatic task expiry", async (t) => {
   for (const failure of ["foreground", "repeat"]) {
     const f = setup(
       failure === "foreground"
@@ -12676,9 +12807,10 @@ test("foreground and repeat guards also emit resumable control status rather tha
       f.pilot.env.foregroundApp = () => "Notes";
       f.ctx.switchApp = async () => {};
     } else f.pilot.env.clickLoop = () => () => ({ pause: true });
+    ownerStopsWhenRepliesEnd(f);
     await f.pilot.ask(failure === "foreground" ? "open Safari" : "点击联系人");
     assert.deepEqual(f.errors, []);
-    assert.deepEqual(completions.at(-1), { kind: "status", state: "paused" });
+    assert.deepEqual(completions, []);
     assert.equal(f.pilot.harness.goalCurrent().status, "paused");
     assert.equal(f.pilot.pending, true);
     assert(
@@ -12763,16 +12895,17 @@ test("a vetoed action cannot become success through observe/prose/done instead o
   t.after(() => f.pilot.close());
   f.pilot.env.clickLoop = () => (steps) =>
     steps.some((s) => s.action === "click") ? { pause: true } : null;
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("点击联系人");
   assert.deepEqual(f.errors, []);
   assert.deepEqual(f.ctx.events, []);
   assert.equal(
     f.requests.length,
-    3,
-    "only bounded recovery, not endless done/replan",
+    4,
+    "false done does not finish; the owner can stop the continuing recovery",
   );
   assert.equal(f.pilot.harness.goalCurrent().status, "paused");
-  assert.match(f.messages.at(-1), /Local recovery/);
+  assert.deepEqual(f.messages, []);
   assert(!f.pilot.memory.turns.some((r) => r.answer === "已完成"));
 });
 
@@ -13324,7 +13457,7 @@ test("two transport failures wait for resident evidence then recapture and conti
   assert.equal(f.pilot.harness.goalCurrent().evidenceWait, undefined);
 });
 
-test("unchanged whole-task done loops have a bounded replan budget and retain unmet outcomes", async (t) => {
+test("unchanged whole-task done loops hand off to slow assessment without losing unmet outcomes", async (t) => {
   const f = setup([1, 2, 3].map((id) => batch(id, 'done "完成"')));
   t.after(() => f.pilot.close());
   f.pilot.env.reviewTurn = async () => ({
@@ -13340,11 +13473,12 @@ test("unchanged whole-task done loops have a bounded replan budget and retain un
   );
   const done = [];
   f.pilot.c.done = (text, meta) => done.push({ text, ...meta });
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("获取并念正文");
   assert.deepEqual(f.errors, []);
   assert.equal(reviews, 3);
-  assert.equal(f.requests.length, 3);
-  assert.equal(done.at(-1).kind, "status");
+  assert.equal(f.requests.length, 4);
+  assert.deepEqual(done, []);
   assert.equal(f.pilot.harness.goalCurrent().status, "paused");
   assert.equal(
     f.pilot.harness.goalCurrent().taskContract.review.remaining.length,
@@ -13492,6 +13626,7 @@ test("a contract invalidated after review cannot leak completed text, TTS or ans
     );
     return complete(text, token);
   };
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("完成已确认的操作");
   assert.deepEqual(f.errors, []);
   assert.deepEqual(spoken, []);
@@ -13592,13 +13727,14 @@ test("the same expired question is not reopened after the bounded fresh-evidence
       questionExpired: true,
     });
   };
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("先选择保存位置再发送");
   assert.equal(asks, 1);
-  assert.equal(f.requests.length, 2);
+  assert.equal(f.requests.length, 4);
   assert.deepEqual(f.ctx.events, []);
   assert.deepEqual(f.errors, []);
   assert.equal(f.pilot.harness.goalCurrent().status, "paused");
-  assert.match(f.messages.at(-1), /choice is still needed/);
+  assert.deepEqual(f.messages, []);
 });
 for (const after of [false, true])
   test(`typed deletion confirmation rebases only its own keyboard input; later takeover=${after}`, async () => {
@@ -13675,6 +13811,7 @@ for (const operation of ["modify", "new"])
       mode: "action",
       operation: ++turns === 1 ? "new" : operation,
     });
+    ownerStopsWhenRepliesEnd(f);
     const task = f.pilot.ask("整理文件");
     await waiting;
     const original = f.pilot.harness.goalCurrent();
@@ -13854,4 +13991,64 @@ test("settings/task restore changes the memory version even with the same histor
   assert.equal(f.pilot.memory.turns.length, count);
   assert.notEqual(f.pilot.memoryVersion(), version);
   assert.equal(f.pilot.prefillMatches(warm.digest), false);
+});
+
+test("review timeout yields the same task to a fresh keyboard repair instead of waiting for continue", async (t) => {
+  const f = setup([
+    batch(1, 'expect "Focused article link"\npress tab'),
+    batch(2, 'type "dependent draft must not run"'),
+    batch(3, 'type "dependent draft must not run"'),
+    batch(4, 'expect "Focused article link"\npress tab'),
+    batch(5, 'expect "Find panel visible"\nhotkey cmd+f'),
+    batch(6, 'done "查找框已打开"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  const reports = [];
+  f.pilot.env.diagnose = (event, row) => reports.push({ event, ...row });
+  f.pilot.c.askUser = () =>
+    assert.fail("an eye timeout is not missing user information");
+  f.pilot.env.verifyStep = async ({ actions }) =>
+    actions.some((action) => action.includes("meta+f"))
+      ? { outcome: "verified", evidence: "Find panel and query input visible" }
+      : { outcome: "uncertain", timedOut: true };
+  await f.pilot.ask("找到文章并打开查找框");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.ctx.events, [
+    ["key", "tab"],
+    ["key", "meta+f"],
+  ]);
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+  assert.equal(f.messages.at(-1), "查找框已打开");
+  assert(reports.some((row) => row.stepPhase === "deferred"));
+  const context = checkpointContext(f.requests[4][1]);
+  assert.equal(context.executionCycle.steps[0].status, "unverified");
+  assert.equal(context.goal.status, "active");
+});
+
+test("a premature foreground completion gets another route without losing the same goal", async (t) => {
+  const f = setup([
+    batch(1, "open Safari"),
+    batch(2, 'done "opened"'),
+    batch(3, "switch Safari"),
+    batch(4, 'done "Safari 已打开"'),
+  ]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.platform = "darwin";
+  let app = "Notes";
+  const calls = [];
+  f.pilot.env.app = f.pilot.env.foregroundApp = () => app;
+  f.ctx.switchApp = async (name, open) => {
+    calls.push([name, open]);
+    if (!open) app = "Safari";
+  };
+  await f.pilot.ask("open Safari");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(calls, [
+    ["Safari", true],
+    ["Safari", false],
+  ]);
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+  assert(!f.messages.includes("opened"));
+  assert.equal(checkpointContext(f.requests[2][1]).goal.status, "active");
 });
