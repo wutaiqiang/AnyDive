@@ -201,25 +201,37 @@ function precondition(step, context = {}) {
 // result of the previous action. A single batch cannot safely act on a page
 // state that an earlier click, navigation or app switch has not shown yet.
 function barrier(steps) {
+  const { isFocusNavigation, continuation } = require("./focus-navigation");
   let appPending = false;
   let mutationPending = false;
   let scrollPending = false;
   let togglePending = false;
   let navigationPending = false;
+  let focusSequence = false,
+    focusSubmitted = false;
   const navigation = new Map(navigationSteps(steps).map((s) => [s.index, s]));
   for (let i = 0; i < steps.length; i++) {
     const sem = describe(steps[i]);
     const releasing = ["keyup", "release"].includes(sem.action);
+    // A second bound field is another local focus stage, not an unknown
+    // click. The executor reacquires native identity in the SAME window.
+    // Submission/activation still ends the predictable part of the workflow.
+    const focusContinuation =
+      focusSequence &&
+      !focusSubmitted &&
+      (isFocusNavigation(steps[i]) || continuation(steps[i]));
     if (
       i > 0 &&
       require("./structured-actions").isStructured(steps[i]) &&
-      steps.slice(0, i).some((s) => describe(s).input)
+      steps.slice(0, i).some((s) => describe(s).input) &&
+      !focusContinuation
     )
       return { index: i, reason: "structured-target" };
     if (
       i > 0 &&
       steps.slice(0, i).some(require("./structured-actions").isStructured) &&
-      sem.input
+      sem.input &&
+      !focusContinuation
     )
       return { index: i, reason: "structured-result" };
     if (i > 0) {
@@ -252,6 +264,9 @@ function barrier(steps) {
     }
     if (sem.appSwitch || sem.focus) appPending = true;
     if (navigation.has(i)) navigationPending = true;
+    if (isFocusNavigation(steps[i])) focusSequence = true;
+    else if (focusSequence && ["enter", "space"].includes(sem.chord))
+      focusSubmitted = true;
     if (sem.pointer || sem.submit || sem.browserNavigation)
       mutationPending = true;
     if (sem.scroll) scrollPending = true;
@@ -265,6 +280,8 @@ function barrier(steps) {
 function signature(step) {
   const action = step?.action || "";
   const sem = describe(step);
+  if (require("./focus-navigation").isFocusNavigation(step))
+    return `${action}:${step.controlIdentity || String(step.text || "").trim()}`;
   if (["hotkey", "press"].includes(action)) return `${action}:${sem.chord}`;
   if (["open", "switch", "open_url", "focus"].includes(action))
     return `${action}:${String(step.text || "")

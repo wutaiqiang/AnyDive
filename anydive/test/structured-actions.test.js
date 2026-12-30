@@ -260,3 +260,30 @@ test("unknown structured effects cannot be replayed by changing to pointer/keybo
     ),
   );
 });
+
+test("non-player adapter evidence reaches the effect ledger without fabricated playback text", async () => {
+  const f = executor({
+    status: "verified",
+    route: "accessibility",
+    evidence: {
+      source: "native-ax",
+      detail: "Search field expanded in the bound window.",
+      observedAt: 123,
+    },
+  });
+  const receipt = { frame: 1, completed: 0 };
+  await execute(
+    parse('activate "button:Search"'),
+    f.ctx,
+    new AbortController().signal,
+    receipt,
+  );
+  assert.equal(receipt.structuredEvidence.evidenceSource, "structured-state");
+  assert.equal(receipt.structuredEvidence.adapterSource, "native-ax");
+  assert.equal(receipt.structuredEvidence.observedAt, 123);
+  assert.equal(
+    receipt.structuredEvidence.evidence,
+    "Search field expanded in the bound window.",
+  );
+  assert.doesNotMatch(JSON.stringify(f.ledger.context()), /player|playback/);
+});

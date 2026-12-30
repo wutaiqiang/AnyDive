@@ -244,3 +244,187 @@ test("visible video evidence is bounded read-only numeric state, not stream URLs
   const script = scriptFor(chrome);
   assert.doesNotMatch(script, /\.play\(|\.pause\(|currentTime\s*=|volume\s*=/);
 });
+
+const collectedPage = (patch = {}) =>
+  JSON.stringify({
+    version: 1,
+    kind: "links",
+    url: "https://example.test/list?q=中文#latest",
+    documentRevision: 1234,
+    records: [
+      { title: "Article", url: "https://example.test/article?x=1&y=2#part" },
+    ],
+    coverage: {
+      scope: "loaded-top-document",
+      truncated: false,
+      reason: "",
+      omittedFrames: 1,
+    },
+    ...patch,
+  });
+const collectionWire = (
+  patch = {},
+  url = "https://example.test/list?q=中文#latest",
+) =>
+  "anydive-tab-v1\n17\n29\n" +
+  url +
+  "\n" +
+  (patch.documentRevision ?? 1234) +
+  "\n" +
+  collectedPage(patch);
+const collectionArgs = { kind: "links", limit: 8 };
+test("bulk collector uses fixed code, preserves exact URLs, and never replaces resident action binding", async () => {
+  const f = fixture({
+    exec: async (_bin, [_flag, script]) => {
+      assert.match(script, /collectTaskPage/);
+      assert.match(script, /mode of front window/);
+      assert.doesNotMatch(
+        script,
+        /fetch\(|\.click\(|localStorage|document\.cookie/,
+      );
+      return { stdout: collectionWire() };
+    },
+  });
+  const binding = { token: "resident-original" };
+  f.reader.binding = binding;
+  const result = await f.reader.collect(collectionArgs);
+  assert.equal(result.status, "collected");
+  assert.equal(
+    result.records[0].url,
+    "https://example.test/article?x=1&y=2#part",
+  );
+  assert.equal(result.provenance.page, "https://example.test/list");
+  assert.equal(result.provenance.bindingId.length, 32);
+  assert.equal(result.provenance.coverage.omittedFrames, 1);
+  assert.equal(f.reader.binding, binding);
+  f.reader.exec = async () => ({
+    stdout: collectionWire({ documentRevision: 5678 }),
+  });
+  assert.notEqual(
+    (await f.reader.collect(collectionArgs)).provenance.bindingId,
+    result.provenance.bindingId,
+  );
+});
+test("resident observation and explicit collection have separate single-flight lanes", async () => {
+  let finishRead, finishCollection;
+  const f = fixture({
+    exec: (_bin, [_flag, script]) =>
+      new Promise((r) => {
+        if (script.includes("collectTaskPage")) finishCollection = r;
+        else finishRead = r;
+      }),
+  });
+  const read = f.reader.read(),
+    collection = f.reader.collect(collectionArgs);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert(finishRead && finishCollection);
+  assert.equal(await f.reader.read(), null);
+  assert.equal(
+    (await f.reader.collect(collectionArgs)).reason,
+    "collection-busy",
+  );
+  finishCollection({ stdout: collectionWire() });
+  assert.equal((await collection).status, "collected");
+  finishRead({ stdout: page() });
+  assert.equal((await read).source, "browser-dom");
+});
+test("late collection is dropped on context/foreground/opt-in change", async () => {
+  for (const change of [
+    (f) => f.context("new"),
+    (f) => f.target("/Applications/Notes.app"),
+    (f) => f.enable(false),
+  ]) {
+    let finish;
+    const f = fixture({ exec: () => new Promise((r) => (finish = r)) });
+    const pending = f.reader.collect(collectionArgs);
+    await Promise.resolve();
+    change(f);
+    finish({ stdout: collectionWire() });
+    assert.equal((await pending).reason, "stale-context");
+  }
+});
+test("collection bindings reject mismatched full URL and malformed wrapper; failures back off per context", async () => {
+  let now = 0,
+    calls = 0;
+  const f = fixture({
+    clock: () => now,
+    exec: async () => {
+      calls++;
+      return {
+        stdout: collectionWire({}, "https://example.test/list?q=other#latest"),
+      };
+    },
+  });
+  assert.equal((await f.reader.collect(collectionArgs)).status, "unavailable");
+  assert.equal(
+    (await f.reader.collect(collectionArgs)).reason,
+    "temporarily-unavailable",
+  );
+  assert.equal(calls, 1);
+  f.context("changed");
+  f.reader.exec = async () => ({ stdout: collectionWire() });
+  assert.equal((await f.reader.collect(collectionArgs)).status, "collected");
+  f.context("intent:1");
+  now = 15001;
+  assert.equal((await f.reader.collect(collectionArgs)).status, "collected");
+  f.reader.exec = async () => ({ stdout: collectedPage() });
+  assert.equal((await f.reader.collect(collectionArgs)).status, "unavailable");
+});
+test("cancel/reset bounds noncooperating collection without poisoning subsequent work", async () => {
+  for (const reset of [true, false]) {
+    let finish;
+    const f = fixture({ exec: () => new Promise((r) => (finish = r)) });
+    const controller = new AbortController();
+    const pending = f.reader.collect({
+      ...collectionArgs,
+      signal: controller.signal,
+    });
+    await Promise.resolve();
+    if (reset) f.reader.reset();
+    else controller.abort();
+    await assert.rejects(pending, { name: "AbortError" });
+    finish({ stdout: collectionWire() });
+    f.reader.exec = async () => ({ stdout: collectionWire() });
+    assert.equal((await f.reader.collect(collectionArgs)).status, "collected");
+  }
+});
+test("unsupported/disabled collector needs no subprocess and timeout yields an available fallback", async () => {
+  const f = fixture();
+  f.enable(false);
+  assert.equal((await f.reader.collect(collectionArgs)).reason, "disabled");
+  f.enable(true);
+  f.target("/Applications/Safari.app");
+  assert.equal(
+    (await f.reader.collect(collectionArgs)).reason,
+    "unsupported-browser",
+  );
+  assert.equal(f.calls(), 0);
+  const slow = fixture({
+    actionTimeoutMs: 10,
+    exec: () => new Promise(() => {}),
+  });
+  // AbortSignal.timeout uses an unref timer; keep this deterministic fixture alive.
+  const keep = setTimeout(() => {}, 1000);
+  try {
+    assert.equal(
+      (await slow.reader.collect(collectionArgs)).status,
+      "unavailable",
+    );
+  } finally {
+    clearTimeout(keep);
+  }
+});
+
+test("same-URL navigation during collection is rejected by document revision read-back", async () => {
+  const f = fixture({
+    exec: async () => ({
+      stdout: collectionWire().replace("\n1234\n", "\n4321\n"),
+    }),
+  });
+  assert.equal((await f.reader.collect(collectionArgs)).status, "unavailable");
+  assert.match(
+    scriptFor(chrome, collectionArgs),
+    /String\(performance.timeOrigin\)/,
+  );
+});

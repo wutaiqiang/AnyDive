@@ -202,3 +202,121 @@ test("invalid cache directory cannot read, write or clear a symlink destination"
     "untouched",
   );
 });
+
+test("browser and transformed materials retain typed provenance across encrypted archive restart", async (t) => {
+  const f = await fixture(t);
+  f.bus.beginGoal("Collect news");
+  const token = f.bus.goalToken();
+  const url = "https://example.test/article?edition=zh#section";
+  f.bus.putTaskMaterial(
+    { key: "article", value: JSON.stringify({ title: "News", url }) },
+    {
+      source: "browser-dom",
+      frame: 11,
+      provenance: {
+        bindingId: "f".repeat(32),
+        page: "https://example.test",
+        coverage: {
+          scope: "loaded-top-document",
+          truncated: true,
+          reason: "item-limit",
+          omittedFrames: 1,
+        },
+      },
+    },
+    token,
+  );
+  f.bus.putTaskMaterial(
+    { key: "message", value: "News " + url },
+    {
+      source: "derived",
+      frame: 12,
+      provenance: { inputs: [{ key: "article", version: 1 }] },
+    },
+    token,
+  );
+  const id = f.bus.taskMaterials(token).archiveId;
+  await f.cache.flush();
+  const raw = await fs.readFile(path.join(f.directory, id + ".bin"));
+  assert(!raw.includes(url));
+  const restored = new MaterialCache({
+    directory: f.directory,
+    storage: f.storage,
+  });
+  await restored.ready;
+  t.after(() => restored.close());
+  assert.equal(
+    restored.recall(id, "article").items[0].provenance.coverage.truncated,
+    true,
+  );
+  assert.deepEqual(restored.recall(id, "message").items[0].provenance, {
+    inputs: [{ key: "article", version: 1 }],
+    operation: "builtin-transform",
+  });
+  assert.equal(restored.recall(id).referenceOnly, true);
+});
+
+test("local CLI/native file results retain acquisition provenance in the bounded encrypted archive", async (t) => {
+  const f = await fixture(t);
+  f.bus.beginGoal("Read reports");
+  const token = f.bus.goalToken();
+  const provenance = {
+    capability: "files.read_text",
+    root: "documents",
+    version: "a".repeat(32),
+    coverage: {
+      scope: "configured-root",
+      truncated: true,
+      reason: "text-prefix",
+    },
+  };
+  f.bus.putTaskMaterial(
+    {
+      key: "report",
+      value: JSON.stringify({
+        path: "report.txt",
+        text: "private-source-value",
+      }),
+    },
+    {
+      source: "local-files",
+      provenance,
+    },
+    token,
+  );
+  const id = f.bus.taskMaterials(token).archiveId;
+  await f.cache.flush();
+  const raw = await fs.readFile(path.join(f.directory, id + ".bin"));
+  assert(!raw.includes("private-source-value"));
+  const restored = new MaterialCache({
+    directory: f.directory,
+    storage: f.storage,
+  });
+  await restored.ready;
+  t.after(() => restored.close());
+  const record = restored.recall(id, "report").items[0];
+  assert.equal(record.source, "local-files");
+  assert.equal(record.provenance.root, "documents");
+  assert.equal(record.provenance.coverage.truncated, true);
+  assert.equal(record.provenance.version, provenance.version);
+  assert.equal(restored.recall(id).referenceOnly, true);
+  for (const bad of [
+    { root: "home" },
+    { version: "forged" },
+    { capability: "files.shell" },
+    { coverage: { scope: "entire-computer" } },
+  ]) {
+    assert.throws(
+      () =>
+        f.bus.putTaskMaterial(
+          { key: "bad", value: "bad" },
+          {
+            source: "local-files",
+            provenance: { ...provenance, ...bad },
+          },
+          token,
+        ),
+      /Invalid task material/,
+    );
+  }
+});

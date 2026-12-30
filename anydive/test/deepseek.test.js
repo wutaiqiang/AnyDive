@@ -662,10 +662,13 @@ test("DeepSeek prefill mirrors the action prefix with a one-token non-stream cap
   assert.equal(request.stream, false);
   assert.equal(request.max_tokens, 1);
   assert.deepEqual(request.thinking, { type: "disabled" });
+  assert.match(request.messages[0].content, /^Follow instructions\.\n/);
   assert.equal(
-    request.messages[0].content,
-    "Follow instructions.\nOutput only one desktop tool call for the next batch. No prose, plan, reasoning, or Markdown.",
+    request.tools[0].function.parameters.properties.actions,
+    undefined,
   );
+  assert(request.tools[0].function.parameters.properties.commands);
+  assert.match(request.messages[0].content, /Output one supplied tool call/);
   assert.equal(request.messages[1].content[0].text, "Latest screen");
   assert.deepEqual(request.messages[1].content[1], {
     type: "image_url",

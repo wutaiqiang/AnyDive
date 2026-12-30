@@ -10,8 +10,9 @@ const description = [
   "move X,Y [fast|balanced|deliberate], move +DX,-DY (both signed), click [X,Y], double [X,Y], right [X,Y], down, up, drag X,Y [speed], scroll DY[,DX] (DY: - up, + down; DX horizontal), press KEY, hotkey MOD+KEY (cmd,ctrl,alt,shift), keydown MOD, keyup MOD, release. scroll X,Y,DY is also accepted and moves the pointer there first. Balance held inputs in this batch. drag alone presses, moves and releases. For a partial reading-order scroll use 300-600.",
   "open NAME launches an application; open_url URL opens an http(s) site for explicit 网页版/website requests; switch NAME brings an app forward instead of cmd+tab. Use focus alone to reactivate the current app, or focus NAME to activate a named app (example: focus Microsoft Edge). Do not put square brackets around NAME. App activation neither clicks content nor selects a field/control inside it.",
   'activate "ROLE:EXACT LABEL" uses a fresh macOS accessibility control (button, link, tab, menuitem, checkbox, radio, switch, row), not guessed coordinates. Use a label observed in current controls. Example: activate "button:Search". Unsupported/ambiguous controls return a non-dispatch receipt; choose keyboard or visual targeting instead. A dispatched control still needs result verification. End the batch after activate.',
+  'focus_next "ROLE:EXACT LABEL" / focus_previous "ROLE:EXACT LABEL" navigates with Tab / Shift+Tab to a unique exposed macOS control (also textfield). Native focus is checked locally per key, at most 8 keys / 1.5 s per stage; skip keys if already focused. Use labels from current controls, not guessed counts. Chain known fields in the same window: focus, requested type/paste/select-all, next focus, input. Each stage reacquires native identity; every input rechecks bound focus. Requested Enter/Space ends the chain; inspect its result before more input. Missing/cyclic/changed focus returns local failure with the completed prefix retained, not a whole-task pause.',
   "media_pause, media_play, media_seek SECONDS, media_volume FRACTION (0..1) explicitly set one visible browser player's state. Use only when browserPage.interfaces advertises them; no toggle or arbitrary script. End the batch after one media operation. Read its structured result; unknown means inspect, not retry. Otherwise use an appropriate visible player control/shortcut.",
-  "In any app, Tab/Shift+Tab navigate supported controls, not arbitrary nearby pixels; editors may insert a tab instead. Send one, inspect the new focus, then decide the next action. Command+Tab changes apps; Control+Tab is app-specific (browser tabs). Switching or tabbing invalidates prior focus; never bundle blind typing/Enter or counted Tabs after it.",
+  "In any app, Tab/Shift+Tab navigate supported controls, not arbitrary nearby pixels; editors may insert a tab instead. Prefer focus_next/focus_previous for an exposed exact target: local native focus checks replace per-key model turns. Raw Tab without such a target still needs a fresh focus observation before dependent input. Command+Tab changes apps; Control+Tab is app-specific (browser tabs). Never bundle blind typing/Enter or counted raw Tabs.",
   'type "text" or paste "text" (JSON quoted, escape newlines). sleep MS (0..5000), wait TIME (monotonic ms within 5 seconds), inspect [X,Y,W,H] for HD, observe [MS] for a fresh frame (short settle after input, full interval when watching without input), display INDEX to switch displays. End batch at inspect/observe/display. You receive a fresh image after each batch automatically.',
   'label X,Y "text", box/circle/highlight X,Y,W,H, line/arrow X1,Y1,X2,Y2, clear. Before ANY destructive UI action (including a delete click or confirming deletion) put delete "exact items to delete" on the immediately preceding line.' +
     (process.platform === "win32"
@@ -21,7 +22,7 @@ const description = [
   "Editing text in a visibly focused address/search/draft field is not deleting a file, message or record: use backspace for selected text (delete is forward-delete), or type/paste replacement text. Reserve the delete marker for destructive object removal. Do not claim field focus merely because a focus shortcut was sent; check its result.",
 ].join("\n");
 const verbs =
-  "expect target open open_url switch focus activate media_pause media_play media_seek media_volume focusclick move click double right down up drag scroll press hotkey keydown keyup release type paste sleep wait inspect observe display label box circle highlight line arrow clear delete done".split(
+  "expect target open open_url switch focus focus_next focus_previous activate media_pause media_play media_seek media_volume focusclick move click double right down up drag scroll press hotkey keydown keyup release type paste sleep wait inspect observe display label box circle highlight line arrow clear delete done".split(
     " ",
   );
 const tool = {
@@ -37,7 +38,7 @@ const tool = {
       "\nARG: /[^\\r\\n]+/",
   },
 };
-const desktopFunction = {
+const legacyDesktopFunction = {
   name: tool.name,
   description: tool.description,
   strict: true,
@@ -54,6 +55,7 @@ const desktopFunction = {
     additionalProperties: false,
   },
 };
+const desktopFunction = legacyDesktopFunction;
 const assistantFunction = {
   name: "assistant",
   description:
@@ -500,6 +502,14 @@ function parseAll(input, platform = process.platform, deferRepeats = false) {
           fail("Use an observed ROLE:EXACT LABEL.");
         break;
       }
+      case "focus_next":
+      case "focus_previous": {
+        if (held.size || down) fail();
+        s.text = quoted(rest);
+        if (!require("./focus-navigation").targetFor(s.text))
+          fail("Use a visible ROLE:EXACT LABEL for local focus navigation.");
+        break;
+      }
       case "media_pause":
       case "media_play":
         if (held.size || down || rest) fail();
@@ -755,6 +765,7 @@ module.exports = {
   parse,
   tool,
   desktopFunction,
+  legacyDesktopFunction,
   assistantFunction,
   verbs,
   instructions,

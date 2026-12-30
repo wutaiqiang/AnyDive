@@ -49,6 +49,7 @@ function macAdapter() {
     matches: (options) => invoke("matches", options),
     press: (options) => invoke("press", options),
     activate: (options) => invoke("activate", options),
+    focusState: (options) => invoke("focusState", options),
   };
 }
 

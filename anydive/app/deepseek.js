@@ -79,7 +79,11 @@ class DeepSeekTransport extends require("./windows/chat").ChatTransport {
     delete request.stream_options;
     Object.assign(request, parameters(this.model, this.route, "prefill"));
   }
-  feed(call, stream, times, start, status) {
+  feed(call, stream, times, start, status, typedDesktop = false) {
+    // Structured batches remain visible through stream hooks, but are not
+    // dispatched until the complete arguments pass validation. In particular
+    // a commands-first mixed reply must not execute before actions is rejected.
+    if (typedDesktop) return;
     if (stream.blocked || !call.id.trim() || call.function.name !== "desktop")
       return;
     const raw = call.function.arguments;

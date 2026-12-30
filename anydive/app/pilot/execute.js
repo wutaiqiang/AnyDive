@@ -81,6 +81,8 @@ async function executeOwned(steps, ctx, signal, receipt) {
     down = false;
   const held = new Set();
   let effectId = null;
+  let focusBinding = null;
+  let focusSubmitted = false;
   const effects = ctx.effects;
   const batchEffects = new Set();
   let interrupted = false;
@@ -128,6 +130,36 @@ async function executeOwned(steps, ctx, signal, receipt) {
       if (!ctx.hesitating?.()) return current;
       await delay(8, null, { signal });
     } while (true);
+  }
+  async function checkBoundFocus(step) {
+    if (!focusBinding) return;
+    if (!require("./focus-navigation").continuation(step))
+      throw new Reobserve(
+        "This input needs a new decision after focus navigation; no dependent input was sent.",
+        "focus-changed",
+      );
+    if (
+      (["type", "paste"].includes(step.action) ||
+        /^(?:meta|ctrl)\+a$/u.test(step.text || "")) &&
+      focusBinding.control?.role !== "textfield"
+    )
+      throw new Reobserve(
+        "Text input requires the bound editable control, not a focused button/link.",
+        "focus-changed",
+      );
+    const matches = await ctx.verifyFocusBinding?.(focusBinding, {
+      signal,
+      check: () => {
+        ctx.checkWork?.();
+        ctx.checkTarget?.();
+      },
+    });
+    await check();
+    if (matches !== true)
+      throw new Reobserve(
+        "The bound control no longer has native focus. The dependent input was not sent; inspect locally or use another route.",
+        "focus-changed",
+      );
   }
   function release() {
     // Abort listeners must never throw: one failing release must not prevent
@@ -202,6 +234,15 @@ async function executeOwned(steps, ctx, signal, receipt) {
       let s = proposed;
       let textEdit = false;
       await check();
+      // Focus proof verifies navigation only, never a subsequent edit/submit.
+      if (focusBinding && sendsInput(s)) {
+        delete receipt.structuredEvidence;
+        if (focusSubmitted)
+          throw new Reobserve(
+            "Focus workflow submitted/activated a control. Inspect the resulting view before further input; the completed prefix was retained.",
+            "focus-changed",
+          );
+      }
       if (ctx.progress?.(s) === true) await wait(35);
       const started = performance.now();
       if (s.implicitDeletion && ctx.editableFocus) {
@@ -270,9 +311,16 @@ async function executeOwned(steps, ctx, signal, receipt) {
         // owns the session (for example after the bar was shown), hand focus
         // back to the target app before sending keys.
         if (
-          ["press", "hotkey", "type", "paste", "keydown", "keyup"].includes(
-            s.action,
-          )
+          [
+            "press",
+            "hotkey",
+            "type",
+            "paste",
+            "keydown",
+            "keyup",
+            "focus_next",
+            "focus_previous",
+          ].includes(s.action)
         ) {
           const focused = await ctx.ensureFocus?.(signal);
           if (focused === false)
@@ -284,6 +332,8 @@ async function executeOwned(steps, ctx, signal, receipt) {
           if (focused === true) receipt.focusVerified = true;
         }
         switch (s.action) {
+          case "focus_next":
+          case "focus_previous":
           case "activate":
           case "media_pause":
           case "media_play":
@@ -293,6 +343,7 @@ async function executeOwned(steps, ctx, signal, receipt) {
             const result = ctx.structuredAction
               ? await ctx.structuredAction(s, {
                   signal,
+                  previousBinding: focusBinding,
                   check: () => {
                     ctx.checkWork?.();
                     ctx.checkTarget?.();
@@ -300,6 +351,17 @@ async function executeOwned(steps, ctx, signal, receipt) {
                   dispatch: async () => {
                     await check();
                     dispatch(s);
+                  },
+                  pressKey: async (key) => {
+                    if (
+                      !require("./focus-navigation").isFocusNavigation(s) ||
+                      !["tab", "shift+tab"].includes(key)
+                    )
+                      throw Error("Unsupported local navigation key.");
+                    await check();
+                    dispatch(s);
+                    driver.press(key);
+                    keySent();
                   },
                 })
               : {
@@ -315,30 +377,76 @@ async function executeOwned(steps, ctx, signal, receipt) {
               route: result.route,
               status: result.status,
               durationMs: Math.round(performance.now() - began),
+              ...(Number.isInteger(result.keyCount) && {
+                keyCount: result.keyCount,
+                trace: result.trace,
+                stepIndex: receipt.completed,
+                target: s.text,
+              }),
             });
+            if (require("./focus-navigation").isFocusNavigation(s))
+              focusBinding =
+                result.status === "verified" ? result.focusBinding : null;
+            if (
+              require("./focus-navigation").isFocusNavigation(s) &&
+              result.status === "verified" &&
+              !focusBinding
+            )
+              throw new Reobserve(
+                "Native focus result lacks its bound control; dependent input was not sent.",
+                "focus-changed",
+              );
+            const structuredEvidence =
+              result.status === "verified"
+                ? {
+                    evidenceSource: "structured-state",
+                    adapterSource: String(
+                      result.evidence?.source ||
+                        result.route ||
+                        "structured-state",
+                    ).slice(0, 80),
+                    evidence: String(
+                      result.evidence?.detail ||
+                        result.reason ||
+                        `Adapter verified the local ${s.action} result.`,
+                    ).slice(0, 500),
+                    ...(Number.isFinite(result.evidence?.observedAt) && {
+                      observedAt: result.evidence.observedAt,
+                    }),
+                  }
+                : null;
             if (
               effectId != null &&
-              ["not-dispatched", "verified"].includes(result.status)
+              ["not-dispatched", "incomplete", "verified"].includes(
+                result.status,
+              )
             ) {
               effects.ledger.reconcile(effectId, {
                 state: result.status === "verified" ? "verified" : "failed",
                 evidence: {
                   type:
-                    result.status === "verified" ? "observation" : "receipt",
+                    result.status === "verified" ||
+                    result.status === "incomplete"
+                      ? "observation"
+                      : "receipt",
                   effectId,
                   at: effects.ledger.clock(),
                   detail:
                     result.status === "verified"
-                      ? "Scoped browser adapter read back the requested player state."
-                      : "Structured adapter confirmed no operation was dispatched.",
+                      ? structuredEvidence.evidence
+                      : result.status === "incomplete"
+                        ? result.evidence?.detail || result.reason
+                        : "Structured adapter confirmed no operation was dispatched.",
                 },
               });
-              if (result.status === "verified")
+              if (
+                result.status === "verified" &&
+                (!require("./focus-navigation").isFocusNavigation(s) ||
+                  receipt.completed === 0)
+              )
                 receipt.structuredEvidence = {
                   action: s.action,
-                  evidenceSource: "structured-state",
-                  evidence:
-                    "Scoped browser adapter read back the requested player state.",
+                  ...structuredEvidence,
                   outcome: "verified",
                   effectId,
                 };
@@ -348,11 +456,12 @@ async function executeOwned(steps, ctx, signal, receipt) {
                 result.reason ||
                 "Structured result unavailable; inspect before choosing another route.";
               receipt.failed = s.action;
+              receipt.failedIndex = receipt.completed;
               receipt.notDispatched = result.status === "not-dispatched";
               receipt.failureKind = result.failureKind;
               return;
             }
-            keySent();
+            if (!require("./focus-navigation").isFocusNavigation(s)) keySent();
             break;
           }
           case "open":
@@ -593,7 +702,7 @@ async function executeOwned(steps, ctx, signal, receipt) {
             break;
           case "press":
           case "hotkey":
-            const copyBefore = require("./copy-material").before(s, ctx);
+            let copyBefore;
             {
               const violation = ctx.checkStep?.(s);
               if (violation)
@@ -613,8 +722,12 @@ async function executeOwned(steps, ctx, signal, receipt) {
                 "focus-changed",
               );
             try {
+              await checkBoundFocus(s);
+              copyBefore = require("./copy-material").before(s, ctx);
               dispatch(s);
               driver.press(s.text);
+              if (focusBinding && ["enter", "space"].includes(s.text))
+                focusSubmitted = true;
             } catch (error) {
               // Escape cannot target a system panel (Spotlight) that reports
               // no foreground app. Skip it instead of aborting the task.
@@ -635,6 +748,7 @@ async function executeOwned(steps, ctx, signal, receipt) {
             const chars = Array.from(s.text);
             for (let i = 0; i < chars.length; i += 60) {
               await check();
+              await checkBoundFocus(s);
               dispatch(s);
               driver.type(chars.slice(i, i + 60).join(""));
               keySent();

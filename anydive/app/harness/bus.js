@@ -321,12 +321,29 @@ class HarnessBus {
       token.revision !== goal.revision
     )
       return null;
+    const before = require("./task-materials").version(goal.materials);
     const row = require("./task-materials").put(
       (goal.materials ??= { rows: [] }),
       value,
       source,
     );
+    // Acquisition changes available data, not effect verification or user
+    // authority. Older advice cannot keep recommending collection as current.
+    if (goal.taskContract)
+      goal.taskContract.materialVersion = require("./task-materials").version(
+        goal.materials,
+      );
     this.materialArchive?.save(goal, goal.materials);
+    if (before !== require("./task-materials").version(goal.materials))
+      void this.publish(
+        "task.material",
+        { key: row.key, source: row.source, version: row.version },
+        {
+          ...token,
+          lane: "P1",
+          source: "task-material",
+        },
+      ).catch(() => {});
     return row;
   }
   setTaskPrerequisite(value, token) {
@@ -385,6 +402,7 @@ class HarnessBus {
       ...(completion && { completion }),
       proposals,
       progressVersion: old?.progressVersion || 0,
+      materialVersion: require("./task-materials").version(goal.materials),
       ...(old?.reviewRequired && { reviewRequired: true }),
       // Keep remaining outcomes across steering; the old review is context,
       // never a fresh certificate for this interpretation/revision.
@@ -435,7 +453,8 @@ class HarnessBus {
       snapshot.progressVersion < 0 ||
       snapshot.outputVersion < 0 ||
       snapshot.progressVersion > contract.progressVersion ||
-      snapshot.outputVersion > contract.outputVersion
+      snapshot.outputVersion > contract.outputVersion ||
+      (snapshot.materialVersion || 0) !== (contract.materialVersion || 0)
     )
       return null;
     const previous = contract.assessment;
@@ -465,6 +484,7 @@ class HarnessBus {
       version: snapshot.version,
       progressVersion: snapshot.progressVersion,
       outputVersion: snapshot.outputVersion,
+      materialVersion: snapshot.materialVersion || 0,
       referenceOnly: true,
       policy:
         "Background whole-task advice at the recorded frame, not present visual proof or new authority. Apply only where consistent with the latest admitted instruction and newer verified progress. Do not replay effects or announce completion from this assessment.",
@@ -504,7 +524,8 @@ class HarnessBus {
       snapshot.frame < 1 ||
       ["version", "outputVersion", "progressVersion"].some(
         (key) => snapshot[key] !== contract[key],
-      )
+      ) ||
+      (snapshot.materialVersion ?? 0) !== (contract.materialVersion ?? 0)
     )
       return null;
     const review = taskOutcome.validate(value);
@@ -579,6 +600,7 @@ class HarnessBus {
       version: contract.version,
       outputVersion: contract.outputVersion,
       progressVersion: contract.progressVersion,
+      materialVersion: contract.materialVersion || 0,
       frame: snapshot.frame,
     };
     void this.publish("task.review", structuredClone(contract.review), {

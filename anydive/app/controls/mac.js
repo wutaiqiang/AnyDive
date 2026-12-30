@@ -11,6 +11,7 @@ const roles = new Map([
   ["AXMenuItem", "menuitem"],
   ["AXSwitch", "switch"],
   ["AXTextField", "textfield"],
+  ["AXTextArea", "textfield"],
   ["AXRow", "row"],
 ]);
 const containers = new Set([
@@ -120,6 +121,7 @@ function createAdapter(lib) {
   function dispose() {
     if (!saved) return;
     for (const { el } of saved.items) release(el);
+    for (const { el } of saved.focused || []) release(el);
     release(saved.win);
     saved = undefined;
   }
@@ -127,11 +129,13 @@ function createAdapter(lib) {
   function run(target, press, signal, detailed = false) {
     const reading = target === null;
     const editing = target === "focused-editable";
-    const fail = reading
-      ? null
-      : detailed
-        ? { status: "not-dispatched" }
-        : false;
+    const focusReading = target?.focusRead === true;
+    const fail =
+      reading || focusReading
+        ? null
+        : detailed
+          ? { status: "not-dispatched" }
+          : false;
     let posted = false;
     const previousSnapshot = saved;
     const deadline = performance.now() + (reading ? 160 : 240);
@@ -324,7 +328,7 @@ function createAdapter(lib) {
           if (!row) return null;
         }
         if (!roles.has(role) || (flag(enabled) !== true && !row)) return null;
-        const isField = role === "AXTextField";
+        const isField = role === "AXTextField" || role === "AXTextArea";
         const [parent, pos, size, ...labels] = read(
           el,
           "AXWindow",
@@ -371,6 +375,75 @@ function createAdapter(lib) {
               ? "tab"
               : roles.get(role);
         return { role: canonical, name, ...box };
+      }
+
+      if (focusReading) {
+        // The snapshot holds native element identities. Read only focused
+        // identity/role, never AXValue, selected text or private window titles.
+        if (!current || saved.used || target.window !== saved.id) return null;
+        const item = saved.items.find(({ control }) =>
+          same(control, target.control),
+        );
+        if (!item) return null;
+        const live = inspect(item.el);
+        // Geometry may move while tabbing; stable element + role/label matter.
+        if (
+          !live ||
+          live.role !== item.control.role ||
+          live.name !== item.control.name
+        )
+          return null;
+        const focused = copy(attribute, desktop, key("AXFocusedUIElement"));
+        if (!focused || pid(focused) !== owner || timeout(focused, 0.04))
+          return null;
+        const [kind, sub, enabled, hidden, parent] = read(
+          focused,
+          "AXRole",
+          "AXSubrole",
+          "AXEnabled",
+          "AXHidden",
+          "AXWindow",
+        );
+        if (
+          string(sub) === "AXSecureTextField" ||
+          flag(hidden) === true ||
+          flag(enabled) === false ||
+          (!equal(focused, win) &&
+            (pid(parent) !== owner || !equal(parent, win)))
+        )
+          return null;
+        let match = saved.items.find((row) => equal(row.el, focused));
+        let id = match?.control.id;
+        if (!id) {
+          const observed = (saved.focused ||= []);
+          match = observed.find((row) => equal(row.el, focused));
+          if (!match) {
+            if (observed.length >= 16) return null;
+            match = { el: retain(focused), id: randomUUID() };
+            observed.push(match);
+          }
+          id = match.id;
+        }
+        if (!stillFocused()) return null;
+        const latest = copy(attribute, desktop, key("AXFocusedUIElement"));
+        check();
+        if (!latest || !equal(latest, focused)) return null;
+        const role = string(kind);
+        return {
+          window: saved.id,
+          focusedId: id,
+          targetFocused: equal(focused, item.el),
+          canTab:
+            (roles.has(role) && role !== "AXTextArea") ||
+            [
+              "AXWebArea",
+              "AXWindow",
+              "AXGroup",
+              "AXScrollArea",
+              "AXToolbar",
+            ].includes(role),
+          observedAt: performance.now(),
+        };
       }
 
       if (!reading) {
@@ -454,6 +527,8 @@ function createAdapter(lib) {
     matches: (target) => run(target ?? {}, false, target?.signal),
     press: (target) => run(target ?? {}, true, target?.signal),
     activate: (target) => run(target ?? {}, true, target?.signal, true),
+    focusState: (target) =>
+      run({ ...target, focusRead: true }, false, target?.signal),
     dispose,
   };
 }

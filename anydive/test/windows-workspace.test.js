@@ -290,17 +290,22 @@ test("chat accepts one desktop function, preserves its ID and keeps answers sepa
     [{ ...call, id: "" }],
     [{ ...call, function: { ...call.function, name: "other" } }],
     [{ ...call, function: { name: "desktop", arguments: "{" } }],
-    [
-      {
-        ...call,
-        function: {
-          name: "desktop",
-          arguments: '{"commands":"click","extra":1}',
-        },
-      },
-    ],
   ])
     await assert.rejects(send(), /Invalid response/);
+  // The typed desktop compiler now supplies a repairable format error for
+  // structurally invalid arguments, distinct from a malformed gateway envelope.
+  calls = [
+    {
+      ...call,
+      function: {
+        name: "desktop",
+        arguments: '{"commands":"click","extra":1}',
+      },
+    },
+  ];
+  await assert.rejects(send(), {
+    message: "Use either legacy commands or typed actions, never both.",
+  });
   calls = null;
   assert.equal(decision(await send()).answer, "The result is active.");
   request.tool_choice = "none";

@@ -120,6 +120,8 @@ class ScreenDigest {
           if (result.visualCenters)
             entry.digest.visualCenters = result.visualCenters;
           if (result.controls) entry.digest.controls = result.controls;
+          if (result.methodControls)
+            entry.digest.methodControls = result.methodControls;
         }
         entry.digest.analyzed = true;
         entry.digest.analyzedAt = this.clock();

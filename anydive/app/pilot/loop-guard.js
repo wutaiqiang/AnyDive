@@ -14,6 +14,9 @@ function keys(steps) {
       text: typeof s.text === "string" ? s.text : undefined,
       dy: s.action === "scroll" ? s.dy : undefined,
       dx: s.action === "scroll" ? (s.dx ?? 0) : undefined,
+      ...(/^[a-f0-9]{32}$/u.test(s.controlIdentity || "") && {
+        controlIdentity: s.controlIdentity,
+      }),
     }));
 }
 
@@ -22,13 +25,21 @@ function same(a, b) {
   if (!a.length || a.length !== b.length) return false;
   return a.every((s, i) => {
     const t = b[i];
+    const controlBound = !!(s.controlIdentity && t.controlIdentity);
+    const action = (v) => (v === "hotkey" ? "press" : v);
     if (
-      s.action !== t.action ||
-      s.text !== t.text ||
+      action(s.action) !== action(t.action) ||
+      (!(
+        controlBound &&
+        (s.action === "activate" ||
+          require("./focus-navigation").isFocusNavigation(s))
+      ) &&
+        s.text !== t.text) ||
       s.dy !== t.dy ||
       s.dx !== t.dx
     )
       return false;
+    if (controlBound) return s.controlIdentity === t.controlIdentity;
     if (s.x === undefined || t.x === undefined)
       return s.x === t.x && s.y === t.y;
     return Math.abs(s.x - t.x) <= 12 && Math.abs(s.y - t.y) <= 10;

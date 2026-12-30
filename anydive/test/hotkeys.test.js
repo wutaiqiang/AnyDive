@@ -198,17 +198,36 @@ test("control navigation is available across apps without pretending every surfa
   ]) {
     const tips = tipsFor("点击链接并填写输入框", { app, platform: "darwin" });
     const focus = tips.find((tip) => tip.startsWith("focus-navigation:"));
-    assert.match(focus, /press Tab\/Shift\+Tab ONCE/);
+    assert.match(focus, /focus_next\/focus_previous/);
+    assert.match(focus, /native focus per key locally/);
+    assert.match(
+      focus,
+      /Raw Tab\/Shift\+Tab without a bound target still needs observation/,
+    );
     assert.match(focus, /foreground alone is not field focus/);
     assert.match(focus, /Editors may insert a tab/);
     assert.match(focus, /never change system settings automatically/);
     assert.match(focus, /Enter\/Space/);
+    assert.match(focus, /Chain known fields in one window/);
     assert(tips.join("").length <= 1100);
   }
   assert.equal(
     context("点击输入框", { app: "", platform: "darwin" }),
     undefined,
   );
+});
+
+test("form and dialog workflows retrieve focus composition, not just search instructions", () => {
+  for (const app of ["Mail", "TextEdit", "系统设置", "Custom App"])
+    for (const request of ["填写表单主题", "对话框文件名", "fill form fields"])
+      assert(
+        tipsFor(request, { app, platform: "darwin" }).some(
+          (tip) =>
+            tip.startsWith("focus-navigation:") &&
+            tip.includes("rebinding each stage"),
+        ),
+        `${app}: ${request}`,
+      );
 });
 
 test("Mac app switching and browser tabs are distinct, scoped knowledge", () => {

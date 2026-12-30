@@ -1197,3 +1197,69 @@ test("fallback can plan before slow advice arrives without increasing the obstac
     "timeout cannot refill the already used fallback",
   );
 });
+
+test("new retained results wake slow supervision once without waiting for two GUI milestones", async (t) => {
+  const seen = [];
+  const loop = new TaskSupervisor({
+    interval: 0,
+    assess: async (input) => (
+      seen.push(input.taskContract.materialVersion),
+      assessment
+    ),
+    publish: () => true,
+  });
+  t.after(() => loop.close());
+  const first = sample(0, 1);
+  first.bootstrap = true;
+  first.taskContext.executionCycle.steps = [];
+  first.taskContract.materialVersion = 0;
+  loop.observe(first);
+  await loop.waitForAdvice();
+  const collected = structuredClone(first);
+  collected.frame = 2;
+  collected.taskContract.materialVersion = 1;
+  collected.taskContext.taskMaterials = {
+    version: 1,
+    total: 1,
+    items: [{ key: "source", value: "retained data" }],
+  };
+  loop.observe(collected);
+  await loop.waitForAdvice();
+  loop.observe({ ...collected, frame: 3 });
+  await tick();
+  assert.deepEqual(seen, [0, 1]);
+  assert.equal(
+    loop.lastProgress,
+    0,
+    "source data is not a verified GUI action",
+  );
+});
+
+test("format repair cannot refund business rounds or reset through handoff, unrelated actions or worker/continue", () => {
+  const memory = {};
+  const first = new ExecutionRecovery(memory, token);
+  first.enter("method-failed", { frame: 1, evidence: "No new result" });
+  assert(first.plan());
+  assert(first.plan());
+  assert.equal(first.plan(), false);
+  const rounds = first.state.rounds;
+  assert(first.formatRetry());
+  assert.equal(first.state.rounds, rounds);
+  assert(first.consumeFormatRetry());
+  assert.equal(first.consumeFormatRetry(), false);
+  first.handoff(2);
+  assert.equal(first.canCorrectFormat(), false);
+  first.progress("unrelated", { frame: 3, evidence: "Another field expanded" });
+  assert.equal(first.canCorrectFormat(), false);
+  const restored = new ExecutionRecovery(memory, { ...token, revision: 2 });
+  assert.equal(restored.context().formatCorrections, 1);
+  assert.equal(restored.formatRetry(), false);
+  assert.equal(
+    restored.consumeFormatRetry(),
+    false,
+    "restart cannot replay an old correction turn",
+  );
+  assert(
+    new ExecutionRecovery(memory, { ...token, goalId: 2 }).canCorrectFormat(),
+  );
+});

@@ -4,7 +4,7 @@ const { collectBrowserDom } = require("./browser-dom");
 const { browserFor } = require("./browser-tabs");
 const run = promisify(execFile);
 
-function scriptFor(bundlePath) {
+function scriptFor(bundlePath, collection) {
   const browser = browserFor("", bundlePath);
   // Explicit adapters only; do not assume Safari/other dialects are identical.
   if (!["chrome", "edge"].includes(browser?.key)) return null;
@@ -14,7 +14,17 @@ function scriptFor(bundlePath) {
       : /canary/i.test(bundlePath)
         ? "com.google.Chrome.canary"
         : "com.google.Chrome";
-  const script = `(${collectBrowserDom.toString()})()`;
+  if (
+    collection &&
+    (!["links", "page"].includes(collection.kind) ||
+      !Number.isInteger(collection.limit) ||
+      collection.limit < 1 ||
+      collection.limit > 32)
+  )
+    return null;
+  const script = collection
+    ? `(${require("./browser-task-dom").collectTaskPage.toString()})(${JSON.stringify(collection.kind)},${collection.limit})`
+    : `(${collectBrowserDom.toString()})()`;
   return [
     `if application id ${JSON.stringify(id)} is not running then return ""`,
     `tell application id ${JSON.stringify(id)}`,
@@ -25,11 +35,18 @@ function scriptFor(bundlePath) {
     "  set tabId to id of active tab of front window",
     "  set beforeUrl to URL of active tab of front window",
     `  set resultText to execute active tab of front window javascript ${JSON.stringify(script)}`,
+    ...(collection
+      ? [
+          '  set revisionText to execute active tab of front window javascript "String(performance.timeOrigin)"',
+        ]
+      : []),
     '  if frontmost is false then return ""',
     '  if (id of front window) is not winId then return ""',
     '  if (id of active tab of front window) is not tabId then return ""',
     '  if (URL of active tab of front window) is not beforeUrl then return ""',
-    '  return "anydive-tab-v1" & linefeed & (winId as text) & linefeed & (tabId as text) & linefeed & beforeUrl & linefeed & resultText',
+    '  return "anydive-tab-v1" & linefeed & (winId as text) & linefeed & (tabId as text) & linefeed & beforeUrl & linefeed & ' +
+      (collection ? "revisionText & linefeed & " : "") +
+      "resultText",
     "end tell",
   ].join("\n");
 }
@@ -168,6 +185,121 @@ class BrowserReference {
       this.pending.controller.abort();
     }
     this.retryAt = 0;
+    this.collection?.abort();
+    this.collectionRetry = null;
+  }
+  collectionCapability() {
+    const supported = ["chrome", "edge"].includes(
+      browserFor("", this.target())?.key,
+    );
+    const cooling =
+      this.collectionRetry?.bundle === this.target() &&
+      this.collectionRetry.context === this.context() &&
+      this.clock() < this.collectionRetry.until;
+    return {
+      available: this.enabled() && supported && !cooling,
+      reason: !this.enabled()
+        ? "disabled"
+        : !supported
+          ? "unsupported-browser"
+          : cooling
+            ? "temporarily-unavailable"
+            : "ready",
+    };
+  }
+  // Independent of resident read()/its pending sample: neither lane holds the
+  // desktop input lease or replaces the other's action binding.
+  async collect({ kind, limit, signal } = {}) {
+    signal?.throwIfAborted();
+    const capability = this.collectionCapability();
+    if (!capability.available)
+      return { status: "unavailable", reason: capability.reason };
+    if (this.collection)
+      return { status: "unavailable", reason: "collection-busy" };
+    const bundle = this.target(),
+      context = this.context();
+    const script = scriptFor(bundle, { kind, limit });
+    if (!script) return { status: "unavailable", reason: "invalid-collection" };
+    const controller = new AbortController();
+    this.collection = controller;
+    const bounded = AbortSignal.any(
+      [
+        controller.signal,
+        signal,
+        AbortSignal.timeout(this.actionTimeoutMs),
+      ].filter(Boolean),
+    );
+    const began = this.clock();
+    try {
+      const result = await require("./visual-lanes").abortable(
+        Promise.resolve().then(() => {
+          bounded.throwIfAborted();
+          return this.exec("/usr/bin/osascript", ["-e", script], {
+            signal: bounded,
+            timeout: this.actionTimeoutMs,
+            maxBuffer: 256 * 1024,
+          });
+        }),
+        bounded,
+      );
+      bounded.throwIfAborted();
+      if (
+        !this.enabled() ||
+        this.target() !== bundle ||
+        this.context() !== context
+      )
+        return { status: "unavailable", reason: "stale-context" };
+      const raw = result?.stdout;
+      if (typeof raw !== "string" || !raw.startsWith("anydive-tab-v1\n"))
+        throw Error("unavailable");
+      const [, win, tab, url, revision, ...body] = raw.split("\n");
+      const data = require("./browser-task-dom").parseCollection(
+        body.join("\n"),
+        kind,
+        limit,
+      );
+      if (
+        !/^\d{1,16}$/u.test(win) ||
+        !/^\d{1,16}$/u.test(tab) ||
+        !data ||
+        data.url !== url ||
+        !revision.trim() ||
+        Number(revision) !== data.documentRevision
+      )
+        throw Error("invalid collection binding");
+      const bindingId = require("node:crypto")
+        .createHash("sha256")
+        .update(
+          JSON.stringify([
+            bundle,
+            context,
+            win,
+            tab,
+            url,
+            data.documentRevision,
+          ]),
+        )
+        .digest("hex")
+        .slice(0, 32);
+      return {
+        status: data.coverage.truncated ? "partial" : "collected",
+        records: data.records,
+        provenance: { bindingId, page: safeUrl(url), coverage: data.coverage },
+        capturedAt: require("./system-clock").decisionTime(),
+        durationMs: Math.round(this.clock() - began),
+      };
+    } catch {
+      signal?.throwIfAborted();
+      if (controller.signal.aborted) throw controller.signal.reason;
+      this.collectionRetry = { bundle, context, until: this.clock() + 15000 };
+      return {
+        status: "unavailable",
+        reason: "browser-collection-unavailable",
+        durationMs: Math.round(this.clock() - began),
+      };
+    } finally {
+      if (this.collection === controller) this.collection = null;
+    }
   }
   async read({ signal } = {}) {
     if (
@@ -349,6 +481,14 @@ class BrowserReference {
         route: "browser-dom",
         reason: String(row.reason || "").slice(0, 240),
         state: row.state,
+        ...(row.status === "verified" && {
+          evidence: {
+            source: "browser-dom",
+            detail:
+              "Bound browser adapter read back the requested player state.",
+            observedAt: this.clock(),
+          },
+        }),
         ...(["unavailable", "ambiguous"].includes(row.failureKind) && {
           failureKind: row.failureKind,
         }),

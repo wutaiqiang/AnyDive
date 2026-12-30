@@ -280,6 +280,8 @@ class StepCycle {
     }
     if (outcome === "verified") {
       row.status = "verified";
+      if (result.evidenceSource === "structured-state" && result.adapterSource)
+        row.adapterSource = trim(result.adapterSource);
       row.evidenceSource = ticket.reconciling
         ? "current-state"
         : ["native-foreground", "structured-state"].includes(

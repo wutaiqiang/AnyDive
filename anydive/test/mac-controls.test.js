@@ -138,6 +138,23 @@ function target(ax) {
   return { window, control: controls[0] };
 }
 
+test("AX identity survives a moved/relabelled control without treating a different element as the same method", (t) => {
+  const ax = fixture(t);
+  const first = target(ax);
+  ax.button.AXTitle = "Lookup";
+  ax.button.AXPosition.pair = [-400, 250];
+  const moved = target(ax);
+  assert.equal(moved.window, first.window);
+  assert.equal(moved.control.id, first.control.id);
+  assert.notEqual(moved.control.name, first.control.name);
+  assert.notEqual(moved.control.x, first.control.x);
+  ax.win.AXChildren = [];
+  ax.add({ AXTitle: "Lookup", AXPosition: { kind: 1, pair: [-400, 250] } });
+  const replacement = target(ax);
+  assert.equal(replacement.window, moved.window);
+  assert.notEqual(replacement.control.id, moved.control.id);
+});
+
 test("editable focus is native, writable, same-window and never reads field contents", (t) => {
   const ax = fixture(t);
   const field = ax.add({
@@ -156,6 +173,89 @@ test("editable focus is native, writable, same-window and never reads field cont
     earlier,
     "focus reads must not invalidate AX control snapshots",
   );
+});
+
+test("focus navigation reads native identity without exporting values or invalidating the snapshot", (t) => {
+  const ax = fixture(t);
+  const field = ax.add({
+    AXRole: "AXTextField",
+    AXTitle: "",
+    AXDescription: "Search",
+    AXValue: "private draft",
+    writable: true,
+  });
+  const snapshot = ax.snapshot();
+  const target = {
+    window: snapshot.window,
+    control: snapshot.controls.find((c) => c.name === "Search"),
+  };
+  ax.desktop.AXFocusedUIElement = ax.button;
+  const before = ax.focusState(target);
+  assert.equal(before.targetFocused, false);
+  assert.equal(before.canTab, true);
+  ax.desktop.AXFocusedUIElement = field;
+  const after = ax.focusState(target);
+  assert.equal(after.targetFocused, true);
+  assert.equal(after.focusedId, target.control.id);
+  assert(Number.isFinite(after.observedAt));
+  assert(ax.reads.every(({ keys }) => !keys.includes("AXValue")));
+  assert(!JSON.stringify(after).includes("private"));
+  assert.deepEqual(ax.snapshot(), snapshot);
+  assert.equal(ax.performed.length, 0);
+});
+
+test("focus identities tolerate geometry changes, but not target relabel/disable or a new window", (t) => {
+  const ax = fixture(t),
+    bound = target(ax);
+  ax.desktop.AXFocusedUIElement = ax.button;
+  ax.button.AXPosition.pair = [-450, 180];
+  assert.equal(ax.focusState(bound).targetFocused, true);
+  ax.button.AXTitle = "Different purpose";
+  assert.equal(ax.focusState(bound), null);
+  ax.button.AXTitle = "Save";
+  ax.button.AXEnabled = false;
+  assert.equal(ax.focusState(bound), null);
+  ax.button.AXEnabled = true;
+  ax.app.AXFocusedWindow = { ...ax.win };
+  assert.equal(ax.focusState(bound), null);
+});
+
+test("unlisted focus identities are stable; editors are not safe Tab navigation surfaces", (t) => {
+  const ax = fixture(t),
+    bound = target(ax);
+  const editor = ax.add({
+    AXRole: "AXTextArea",
+    AXTitle: "",
+    AXValue: "private",
+    writable: true,
+  });
+  ax.desktop.AXFocusedUIElement = editor;
+  const a = ax.focusState(bound),
+    b = ax.focusState(bound);
+  assert.equal(a.focusedId, b.focusedId);
+  assert.equal(a.canTab, false);
+  ax.desktop.AXFocusedUIElement = ax.win;
+  const document = ax.focusState(bound);
+  assert.equal(document.canTab, true);
+  assert.notEqual(document.focusedId, a.focusedId);
+  editor.AXSubrole = "AXSecureTextField";
+  ax.desktop.AXFocusedUIElement = editor;
+  assert.equal(ax.focusState(bound), null);
+});
+
+test("native focus evidence is discarded on a focus race or modal occlusion", (t) => {
+  const ax = fixture(t),
+    bound = target(ax);
+  const other = ax.add({ AXTitle: "Cancel" });
+  ax.desktop.AXFocusedUIElement = ax.button;
+  let reads = 0;
+  ax.onFocus = () => {
+    if (++reads === 4) ax.desktop.AXFocusedUIElement = other;
+  };
+  assert.equal(ax.focusState(bound), null);
+  ax.onFocus = null;
+  ax.overlay = other;
+  assert.equal(ax.focusState(bound), null);
 });
 
 test("editable proof rejects non-text, secure, read-only, hidden, wrong-window and changing focus", (t) => {

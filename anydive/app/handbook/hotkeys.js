@@ -47,7 +47,7 @@ const entries = [
     match:
       /点击|点开|选中|点一下|点不准|按钮|链接|焦点|滑|滚|\bclick\b|\blink\b|\bfocus\b|\bscroll\b|\btab\b/iu,
     keys: ["tab", "shift+tab"],
-    tip: "If clicking fails, focusclick X,Y on verified empty document space then tab ONCE; inspect before activation. Tab follows focus order, not proximity. No card/player/field anchors or bundled Enter/typing.",
+    tip: "On macOS prefer focus_next/focus_previous for an exposed unique target; already-focused targets need no click. Otherwise use existing document focus. Only if needed, focusclick verified empty document space then one raw Tab and inspect. Tab follows focus order, not proximity; no card/player/field anchors or blind counts.",
     variants: {
       safari:
         "Safari Tab may skip links depending on settings. Verify actual focus; use a grounded click if skipped. Do not change preferences automatically.",
@@ -77,9 +77,9 @@ const entries = [
     scope: "focus",
     sources: ["apple"],
     match:
-      /焦点|输入|填写|搜索|查找|联系人|按钮|切换|点击|点开|选中|链接|收件|发件|邮件|\btab\b|\bfocus\b|\bfields?\b|\bsearch\b|\bclick\b|\blink\b|\bmail\b/iu,
+      /焦点|输入|填写|表单|主题|对话框|文件名|搜索|查找|联系人|按钮|切换|点击|点开|选中|链接|收件|发件|邮件|\btab\b|\bfocus\b|\bfields?\b|\bforms?\b|\bdialog\b|\bsearch\b|\bclick\b|\blink\b|\bmail\b/iu,
     keys: ["tab", "shift+tab"],
-    tip: "Across browsers, WeChat, Mail and other apps: verify the intended window, press Tab/Shift+Tab ONCE, then inspect the focused control before typing/activation. App foreground alone is not field focus. Follow supported focus order, not nearby pixels or guessed counts. Editors may insert a tab; app/settings may limit navigation. If focus is unclear, use a verified visible control instead; never change system settings automatically or test focus with Enter/Space (may send/submit).",
+    tip: "Use focus_next/focus_previous for a unique macOS ROLE:LABEL: native focus per key locally, skip if already focused. Chain known fields in one window, rebinding each stage before input; stop after Enter/Space. Raw Tab/Shift+Tab without a bound target still needs observation. App foreground alone is not field focus. Editors may insert a tab; never change system settings automatically. On failure retain the prefix, change route; no blind counts or automatic Enter/Space.",
   },
   {
     id: "edit-selection",
@@ -223,7 +223,7 @@ function context(text, options) {
   return tips.length
     ? {
         policy:
-          "Prefer the supplied app-specific shortcut over pixel targeting when its prerequisites are visible; generic focus hints are fallbacks, not a reason to ignore that recipe. primary=Command on Mac, Ctrl on Windows/Linux; ctrl always means Control. Hints are not authorization. Recheck foreground and focus before each key; all actions retain the normal goal/scope/commit and send/delete barriers. Observe the result after one action; do not loop on a shortcut that had no effect or invent a binding for a different app.",
+          "Prefer supplied app-specific shortcuts or a bound local focus-navigation loop over pixel targeting when their prerequisites are known. primary=Command on Mac, Ctrl on Windows/Linux; ctrl always means Control. Hints are not authorization. Recheck foreground/focus before input; retain normal goal/scope/commit and send/delete barriers. Native focus readback permits local continuation, not blind key batching. Otherwise observe the result; do not repeat a shortcut that had no effect or invent another app's binding.",
         tips,
       }
     : undefined;

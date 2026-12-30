@@ -55,6 +55,12 @@ function configuredRecognizer(locale, online, translate) {
 }
 const fs = require("node:fs");
 const path = require("node:path");
+const localFiles = require("./local-files").createLocalFiles({
+  roots: () =>
+    Object.fromEntries(
+      ["desktop", "documents", "downloads"].map((key) => [key, app.getPath(key)]),
+    ),
+});
 const { applyEnvironment, useExistingStorage } = require("./compatibility");
 applyEnvironment(process.env);
 useExistingStorage(app);
@@ -2479,7 +2485,8 @@ async function analyzeScreen(image, description = {}, options = {}) {
   };
   try {
     check();
-    let controls = [];
+    let controls = [],
+      methodControls = [];
     if (mac) {
       try {
         const snapshot = await require("./visual-lanes").abortable(
@@ -2488,10 +2495,22 @@ async function analyzeScreen(image, description = {}, options = {}) {
         );
         check();
         if (snapshot) {
-          controls = require("./controls/map")
+          const mapped = require("./controls/map")
             .controlMap(snapshot, bounds)
-            .slice(0, 48)
-            .map(({ role, name, x, y }) => [role, name, x, y]);
+            .slice(0, 48);
+          methodControls = mapped.map(
+            ({ role, name, left, top, w, h, target }) => ({
+              role,
+              name,
+              left,
+              top,
+              w,
+              h,
+              window: target.window,
+              id: target.control.id,
+            }),
+          );
+          controls = mapped.map(({ role, name, x, y }) => [role, name, x, y]);
         }
       } catch (error) {
         check();
@@ -2512,6 +2531,7 @@ async function analyzeScreen(image, description = {}, options = {}) {
     }
     return {
       controls,
+      methodControls,
       words,
       width,
       height,
@@ -7498,11 +7518,8 @@ async function switchProgram(name, signal) {
     before &&
     sameBundle(driver.bundlePath?.(before), entry.path)
   ) {
-    await activatePath(entry.path, signal).catch(() => {
-      signal?.throwIfAborted();
-      return driver.focus?.(before);
-    });
-    await delay(120, null, { signal });
+    // Native foreground identity already proves this local prerequisite.
+    // Editable focus is checked separately at input; don't reactivate/delay.
     signal?.throwIfAborted();
     scheduleWebPrewarm();
     diagnose("switch", {
@@ -8372,6 +8389,22 @@ function pilotEnvironment(prepare) {
             { signal },
           )
         : null,
+    taskCapabilities: () => ({
+      localFiles: desktopContext()
+        ? localFiles.capability()
+        : { available: false, reason: "desktop-unavailable" },
+      browserCollection: desktopContext()
+        ? browserReference.collectionCapability()
+        : { available: false, reason: "desktop-unavailable" },
+    }),
+    collectLocalFiles: (args, options) =>
+      desktopContext()
+        ? localFiles.run(args, options)
+        : { status: "unavailable", reason: "desktop-unavailable" },
+    collectBrowserTask: (options) =>
+      desktopContext()
+        ? browserReference.collect(options)
+        : { status: "unavailable", reason: "desktop-unavailable" },
     call: () => callMode,
     callAssist: () => callAssist,
     camera: () => cameraOn,
@@ -8515,6 +8548,16 @@ function pilotEnvironment(prepare) {
       if (!desktopContext()) return null;
       const digest = screenDigest.get();
       return digest?.analyzed ? digest : null;
+    },
+    methodControls: (image, description) => {
+      if (!desktopContext()) return [];
+      const digest = screenDigest.get();
+      return digest?.analyzed &&
+        digest.hash === screenDigest.hash(image) &&
+        digest.app === description.app &&
+        currentScreenDigest(digest)
+        ? digest.methodControls || []
+        : [];
     },
     localPreselect: (text) => {
       if (!desktopContext()) return null;
@@ -8677,6 +8720,8 @@ function pilotEnvironment(prepare) {
       return {
         driver: windows ? windowsPilotDriver() : driver,
         readClipboard: () => clipboard.readText(),
+        readClipboardSnapshot: () =>
+          require("./desktop-clipboard").snapshot(() => clipboard.readText()),
         postedMoves: mac,
         ...(mac && {
           inputComplete: (receipt) =>
@@ -8695,6 +8740,8 @@ function pilotEnvironment(prepare) {
             require("./controls/mac").editableFocus({ signal }),
           structuredAction: (step, options) =>
             structuredActions.run(step, options),
+          verifyFocusBinding: (binding, options) =>
+            structuredActions.matchesFocus(binding, options),
           switchApp: (name, open, signal) =>
             open
               ? openProgram(name, undefined, signal)

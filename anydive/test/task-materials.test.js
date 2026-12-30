@@ -162,3 +162,168 @@ test("pending authentication cannot complete a task or leak into a replacement g
   assert.equal(bus.goalCurrent().pendingPrerequisite, null);
   assert.equal(bus.setTaskPrerequisite({ message: "late" }, token), null);
 });
+
+test("native generation admits copying the same value and waits for late text, without a mandatory delay", async () => {
+  let generation = 20,
+    text = "https://example.test/same",
+    now = 0;
+  const values = [];
+  const ctx = {
+    readClipboardSnapshot: () => ({ text, generation }),
+    collectMaterial: (v) => (values.push(v), { key: "copy" }),
+  };
+  const prior = before({ action: "press", text: "meta+c" }, ctx);
+  generation++;
+  const receipt = {};
+  await after(prior, ctx, receipt, new AbortController().signal, {
+    clock: () => now,
+    wait: assert.fail,
+  });
+  assert.deepEqual(values, [text]);
+  assert.equal(receipt.materialCapture.evidence, "clipboard-generation");
+  const pending = before({ action: "press", text: "meta+c" }, ctx);
+  text = "";
+  generation++;
+  await after(pending, ctx, {}, new AbortController().signal, {
+    clock: () => now,
+    wait: async (ms) => {
+      now += ms;
+      if (now >= 330) text = "late source";
+    },
+  });
+  assert.equal(values[1], "late source");
+  assert(now >= 330);
+});
+test("unchanged clipboard, raced snapshots and capacity failures never certify collection or replay Copy", async () => {
+  const { snapshot } = require("../app/desktop-clipboard");
+  let n = 0;
+  assert.equal(
+    snapshot(
+      () => "racing text",
+      () => ++n,
+    ),
+    null,
+  );
+  for (const native of [true, false]) {
+    let now = 0;
+    const ctx = {
+      readClipboardSnapshot: () => ({
+        text: "existing",
+        generation: native ? 10 : undefined,
+      }),
+      collectMaterial: assert.fail,
+    };
+    const prior = before({ action: "press", text: "meta+c" }, ctx);
+    const receipt = {};
+    await after(prior, ctx, receipt, new AbortController().signal, {
+      clock: () => now,
+      wait: async (ms) => {
+        now += ms;
+      },
+    });
+    assert.equal(receipt.materialCapture.state, "unconfirmed");
+    assert.equal(receipt.materialKeys, undefined);
+    assert.equal(now, 900);
+  }
+  let text = "old";
+  const ctx = {
+    readClipboard: () => text,
+    collectMaterial: () => {
+      throw Error("full");
+    },
+  };
+  const prior = before({ action: "press", text: "meta+c" }, ctx);
+  text = "new";
+  const receipt = {};
+  await after(prior, ctx, receipt, new AbortController().signal);
+  assert.equal(receipt.materialCapture.state, "unavailable");
+});
+test("new data versions invalidate earlier collection advice without certifying task completion", () => {
+  const { decisionState } = require("../app/pilot/decision-state");
+  const bus = new HarnessBus();
+  bus.beginGoal("Collect then deliver");
+  const token = bus.goalToken();
+  const contract = bus.updateTaskContract({}, token);
+  const assessment = {
+    outcome: "continue",
+    evidence: "Need data",
+    obligations: [
+      {
+        id: "collect",
+        description: "Collect",
+        state: "pending",
+        evidence: "Missing",
+      },
+    ],
+    remaining: ["Acquire data"],
+    proposalDecisions: [],
+  };
+  assert(
+    bus.recordTaskAssessment(assessment, { ...contract, frame: 1 }, token),
+  );
+  bus.putTaskMaterial(
+    { key: "first", value: "https://example.test/1" },
+    { source: "clipboard" },
+    token,
+  );
+  const state = decisionState(
+    bus.goalCurrent(),
+    null,
+    bus.taskMaterials(token),
+  );
+  assert.equal(state.backgroundPlan.state, "historical");
+  assert.equal(state.availableResults.materialVersion, 1);
+  assert.equal(state.availableResults.keys[0].key, "first");
+  assert.equal(
+    bus.recordTaskAssessment(assessment, { ...contract, frame: 2 }, token),
+    null,
+  );
+  const stored = bus.taskMaterials(token);
+  assert.equal(stored.index[0].preview, "https://example.test/1");
+  assert.equal(stored.version, 1);
+  bus.putTaskMaterial(
+    { key: "first", value: "https://example.test/1" },
+    { source: "clipboard" },
+    token,
+  );
+  assert.equal(
+    bus.taskMaterials(token).version,
+    1,
+    "recopy is not new content or a refreshed source timestamp",
+  );
+  assert.equal(bus.goalCurrent().status, "active");
+});
+
+test("browser and derived provenance cannot be interchanged or asserted by model notes", () => {
+  const bus = new HarnessBus();
+  bus.beginGoal("Collect");
+  const token = bus.goalToken();
+  assert.throws(
+    () =>
+      bus.putTaskMaterial(
+        { key: "a", value: "text" },
+        {
+          source: "browser-dom",
+          provenance: { inputs: [{ key: "one", version: 1 }] },
+        },
+        token,
+      ),
+    /Invalid task material/,
+  );
+  assert.throws(
+    () =>
+      bus.putTaskMaterial(
+        { key: "a", value: "text" },
+        { source: "derived", provenance: { bindingId: "a".repeat(32) } },
+        token,
+      ),
+    /Invalid task material/,
+  );
+  const note = bus.putTaskMaterial(
+    { key: "a", value: "text" },
+    { source: "model-note", provenance: { bindingId: "a".repeat(32) } },
+    token,
+  );
+  assert.equal(note.provenance, undefined);
+  assert.equal(note.state, "unverified-note");
+});

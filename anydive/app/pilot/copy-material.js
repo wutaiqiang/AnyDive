@@ -4,34 +4,95 @@ const copyKey = (s) =>
   ["press", "hotkey"].includes(s.action) &&
   /^(?:meta|cmd|primary|ctrl)\+c$/u.test(s.text);
 const digest = (s) => createHash("sha256").update(s).digest("hex");
+const read = (ctx) =>
+  ctx.readClipboardSnapshot
+    ? ctx.readClipboardSnapshot()
+    : { text: ctx.readClipboard(), generation: undefined };
 // Invoked ONLY around a dispatched Copy shortcut under the input lease. No
 // polling of the user's unrelated clipboard; no clipboard data in receipts.
 function before(step, ctx) {
-  if (!copyKey(step) || !ctx.readClipboard || !ctx.collectMaterial) return;
+  if (
+    !copyKey(step) ||
+    (!ctx.readClipboard && !ctx.readClipboardSnapshot) ||
+    !ctx.collectMaterial
+  )
+    return;
   try {
-    return digest(String(ctx.readClipboard()));
+    const value = read(ctx);
+    if (!value || typeof value.text !== "string") return;
+    return { hash: digest(value.text), generation: value.generation };
   } catch {
     return;
   }
 }
-async function after(previous, ctx, receipt, signal) {
+async function after(
+  previous,
+  ctx,
+  receipt,
+  signal,
+  {
+    timeoutMs = 900,
+    intervalMs = 30,
+    clock = () => performance.now(),
+    wait = delay,
+  } = {},
+) {
   if (!previous) return;
-  for (let i = 0; i < 5; i++) {
-    await delay(30, null, { signal });
+  const started = clock();
+  const budget = Number.isFinite(timeoutMs)
+    ? Math.min(1500, Math.max(0, timeoutMs))
+    : 900;
+  const interval = Number.isFinite(intervalMs) ? Math.max(1, intervalMs) : 30;
+  for (let attempt = 0; attempt < 51; attempt++) {
     signal.throwIfAborted();
     ctx.checkWork?.();
-    let value;
+    let sample;
     try {
-      value = ctx.readClipboard();
+      sample = read(ctx);
     } catch {
+      break;
+    }
+    const value = sample?.text;
+    const counted =
+      Number.isSafeInteger(previous.generation) && previous.generation >= 0;
+    const changed = counted
+      ? Number.isSafeInteger(sample?.generation) &&
+        sample.generation >= 0 &&
+        sample.generation !== previous.generation
+      : typeof value === "string" && digest(value) !== previous.hash;
+    if (
+      changed &&
+      typeof value === "string" &&
+      value.trim() &&
+      value.length <= 16000
+    ) {
+      ctx.checkWork?.();
+      let row;
+      try {
+        row = ctx.collectMaterial(value, receipt.frame);
+      } catch (error) {
+        signal.throwIfAborted();
+        ctx.checkWork?.();
+        // Optional storage failure cannot turn a dispatched Copy into replay.
+      }
+      if (row) {
+        const keys = (receipt.materialKeys ??= []);
+        if (!keys.includes(row.key)) keys.push(row.key);
+      }
+      receipt.materialCapture = {
+        state: row ? "collected" : "unavailable",
+        evidence: counted ? "clipboard-generation" : "text-change",
+        durationMs: Math.round(clock() - started),
+      };
       return;
     }
-    if (typeof value !== "string" || !value.trim() || value.length > 16000)
-      continue;
-    if (digest(value) === previous) continue; // unchanged is not a new copy receipt
-    const row = ctx.collectMaterial(value, receipt.frame);
-    if (row) (receipt.materialKeys ??= []).push(row.key);
-    return;
+    const remaining = budget - (clock() - started);
+    if (remaining <= 0) break;
+    await wait(Math.min(interval, remaining), null, { signal });
   }
+  receipt.materialCapture = {
+    state: "unconfirmed",
+    durationMs: Math.round(clock() - started),
+  };
 }
 module.exports = { before, after };

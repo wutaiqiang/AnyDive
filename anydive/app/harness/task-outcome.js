@@ -177,7 +177,8 @@ function completionBlock(contract) {
     review &&
     review.version === contract.version &&
     review.outputVersion === contract.outputVersion &&
-    review.progressVersion === contract.progressVersion;
+    review.progressVersion === contract.progressVersion &&
+    (review.materialVersion ?? 0) === (contract.materialVersion ?? 0);
   if (contract.reviewRequired && (!fresh || review.outcome !== "complete"))
     return "task-outcome-unverified";
   if (contract.outputs.some((row) => row.state === "queued"))

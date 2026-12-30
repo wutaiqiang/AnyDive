@@ -6,7 +6,9 @@ const mediaActions = new Set([
   "media_volume",
 ]);
 const isStructured = (step) =>
-  step?.action === "activate" || mediaActions.has(step?.action);
+  step?.action === "activate" ||
+  mediaActions.has(step?.action) ||
+  require("./focus-navigation").isFocusNavigation(step);
 function controlTarget(text) {
   if (typeof text !== "string" || text.length > 180) return null;
   const match =
@@ -24,7 +26,7 @@ class StructuredActions {
   }) {
     Object.assign(this, { access, browser, foreground, context, clock });
   }
-  async run(step, { signal, check, dispatch }) {
+  async run(step, { signal, check, dispatch, pressKey, previousBinding }) {
     signal.throwIfAborted();
     check();
     if (mediaActions.has(step.action)) {
@@ -39,7 +41,9 @@ class StructuredActions {
       );
     }
     const target = controlTarget(step.text);
-    if (!target) throw Error("Invalid structured control target.");
+    const navigation = require("./focus-navigation").isFocusNavigation(step);
+    if (!navigation && !target)
+      throw Error("Invalid structured control target.");
     const identity = JSON.stringify(this.foreground?.()),
       scope = this.context?.();
     const current = () => {
@@ -56,6 +60,28 @@ class StructuredActions {
       reason,
       failureKind,
     });
+    if (navigation) {
+      if (
+        previousBinding &&
+        (previousBinding.identity !== identity ||
+          previousBinding.scope !== scope)
+      )
+        return unavailable(
+          "Application/context changed between focus stages; preserve the executed prefix and inspect the remaining workflow.",
+          "stale-context",
+        );
+      const result = await require("./focus-navigation").navigate(step, {
+        access: this.access,
+        current,
+        signal,
+        pressKey,
+        clock: this.clock,
+        previousBinding,
+      });
+      if (result.focusBinding)
+        Object.assign(result.focusBinding, { identity, scope });
+      return result;
+    }
     const snapshot = await this.access?.run("snapshot", { signal });
     if (!current())
       return unavailable(
@@ -95,6 +121,26 @@ class StructuredActions {
             ? "The control does not support AXPress; use a different interface."
             : "AX result is unknown; inspect before any replay.",
     };
+  }
+  async matchesFocus(binding, { signal, check }) {
+    signal.throwIfAborted();
+    check();
+    const current = () =>
+      binding?.identity === JSON.stringify(this.foreground?.()) &&
+      binding.scope === this.context?.();
+    if (!current()) return false;
+    const state = await this.access?.run("focusState", {
+      window: binding.window,
+      control: binding.control,
+      signal,
+    });
+    signal.throwIfAborted();
+    check();
+    return (
+      current() &&
+      state?.window === binding?.window &&
+      state.targetFocused === true
+    );
   }
 }
 module.exports = {

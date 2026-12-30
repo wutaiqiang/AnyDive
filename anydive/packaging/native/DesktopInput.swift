@@ -55,3 +55,10 @@ public func pointerRead(_ destination: UnsafeMutablePointer<Double>?, _ capacity
 
 @_cdecl("anydive_pointer_time")
 public func pointerTime() -> Double { ProcessInfo.processInfo.systemUptime * 1000 }
+
+// Generation only: text remains in the existing Copy-scoped JS reader.
+@_cdecl("anydive_clipboard_change_count")
+public func clipboardChangeCount() -> Int64 {
+    guard Thread.isMainThread else { return -1 }
+    return Int64(NSPasteboard.general.changeCount)
+}

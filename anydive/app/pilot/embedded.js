@@ -17,6 +17,8 @@ const names = new Set([
   "media_context",
   "read_passage",
   "task_material",
+  "task_data",
+  "task_files",
   "await_user_action",
 ]);
 const dsml = /｜｜\s*DSML\s*｜｜/;
@@ -73,7 +75,9 @@ function argsOf(value) {
     parseObject(value.input) ||
     parseObject(value.function?.arguments);
   if (args) return args;
-  return typeof value.commands === "string" ? value : null;
+  return typeof value.commands === "string" || Array.isArray(value.actions)
+    ? value
+    : null;
 }
 
 function stripMarkup(text, start, end) {
@@ -108,7 +112,10 @@ function embeddedCall(text) {
     }
   }
   // DeepSeek DSML markup or a bare arguments object in the message text.
-  if (!dsml.test(text) && !/^\s*\{\s*"(?:commands|name)"/.test(text))
+  if (
+    !dsml.test(text) &&
+    !/^\s*\{\s*"(?:commands|actions|expect|target|name)"/.test(text)
+  )
     return null;
   for (const found of objects(text)) {
     const value = found.value;
@@ -127,7 +134,9 @@ function embeddedCall(text) {
               ? typeof args.target !== "string"
               : name === "screen_ink"
                 ? !Array.isArray(args.requests)
-                : typeof args.commands !== "string" || !args.commands.trim())
+                : !(
+                    typeof args.commands === "string" && args.commands.trim()
+                  ) && !Array.isArray(args.actions))
     )
       continue;
     return {
@@ -148,7 +157,7 @@ function looksLikeMarkup(text) {
     value.startsWith("<") ||
     /<\s*(?:tool_|function_call|invoke)/i.test(value) ||
     dsml.test(value) ||
-    /^\{\s*"(?:commands|name)"\s*:/.test(value)
+    /^\{\s*"(?:commands|actions|expect|target|name)"\s*:/.test(value)
   );
 }
 

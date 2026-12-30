@@ -1849,18 +1849,18 @@ test("Pilot chat sends the upstream gateway instructions and scroll tool across 
   assert.deepEqual(f.ctx.events, [["scroll", -480, 0]]);
   assert.equal(f.requests.length, 2);
   for (const [i, request] of f.requests.entries()) {
-    assert.equal(
-      request[0].content,
-      instructions +
-        "\n\n" +
-        require("../app/asr-phonetics").phoneticInstructions +
-        "\n" +
-        require("../app/task-material-tool").instructions +
-        require("../app/interaction").conciseReplies +
-        "\n" +
-        require("../app/interaction").requestWorkPolicy +
-        "\nOutput only one desktop tool call for the next batch. No prose, plan, reasoning, or Markdown.",
-    );
+    assert(request[0].content.startsWith(instructions));
+    for (const expected of [
+      require("../app/asr-phonetics").phoneticInstructions,
+      require("../app/task-material-tool").instructions,
+      require("../app/task-data-tool").instructions,
+      require("../app/interaction").conciseReplies,
+      require("../app/interaction").requestWorkPolicy,
+      "Recent assistant/tool pairs are historical records",
+      "Output one supplied tool call for the next local result",
+    ])
+      assert(request[0].content.includes(expected));
+    assert.equal(request[0].content, f.requests[0][0].content);
     assert.equal(chatScreen(request), "frame-" + (i + 1));
   }
 });
@@ -3847,6 +3847,9 @@ function deepSeekFixture() {
     if (requests.length === 1) return response;
     return Response.json({ choices: [{ message: { content: "done" } }] });
   });
+  const send = f.pilot.wire.send.bind(f.pilot.wire);
+  f.pilot.wire.send = (base, ...args) =>
+    send({ ...base, desktopProtocol: "legacy" }, ...args);
   return { ...f, sent: requests, push: promise };
 }
 test("DeepSeek Pilot streams complete allowed lines, holds keys and resumes after a new frame", async () => {
@@ -4391,7 +4394,10 @@ test("Terra and Flash recover malformed desktop arguments, then stop after three
     );
     await f.pilot.ask("scroll");
     assert.equal(requests.length, 4);
-    assert.match(chatText(requests[1].messages), /Invalid tool arguments/);
+    assert.match(
+      chatText(requests[1].messages),
+      /No effects executed.*Invalid response from custom gateway/,
+    );
     assert.match(chatText(requests[2].messages), /scroll down/);
     assert.equal(f.errors.length, 1);
     assert.deepEqual(f.ctx.events, []);
@@ -15044,4 +15050,777 @@ test("read-only history lookup can recall archived links without resuming a paus
     JSON.stringify(f.requests[2][0]),
     /https:\/\/example.test\/news/,
   );
+});
+
+test("actual Copy pipeline collects unchanged text with a new native generation and exposes it to the next decision", async (t) => {
+  const f = setup([batch(1, "hotkey meta+c"), batch(2, 'done "已保存资料"')]);
+  t.after(() => f.pilot.close());
+  let generation = 11;
+  const value = "https://example.test/already-on-clipboard";
+  f.ctx.readClipboardSnapshot = () => ({ text: value, generation });
+  const press = f.ctx.driver.press;
+  f.ctx.driver.press = (key) => {
+    press(key);
+    if (key === "meta+c") generation++;
+  };
+  await f.pilot.ask("复制当前链接，保留供后续使用");
+  assert.deepEqual(f.errors, []);
+  const next = checkpointContext(f.requests[1][1]);
+  assert.equal(next.taskMaterials.items[0].value, value);
+  assert.equal(next.taskMaterials.version, 1);
+  assert.equal(next.decisionState.availableResults.keys.length, 1);
+  assert.equal(f.ctx.events.filter(([op]) => op === "key").length, 1);
+});
+
+test("actual recovery binds host control identity before counting paraphrased structured failures", async (t) => {
+  const f = setup([
+    batch(1, 'target "search entry"\nactivate "button:Search"'),
+    batch(2, 'target "lookup entrance"\nactivate "button:Lookup"'),
+    batch(3, 'target "magnifier"\nactivate "button:Find"'),
+    batch(4, 'expect "Find input open"\nhotkey cmd+f'),
+    batch(5, 'done "查找框已打开"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  f.pilot.env.batchGuard = require("../app/pilot/loop-guard").batchGuard;
+  let attempts = 0;
+  f.pilot.env.methodControls = () => [
+    {
+      window: "observed-window",
+      id: "observed-control",
+      role: "button",
+      name: ["Search", "Lookup", "Find"][Math.min(attempts, 2)],
+      left: attempts * 200,
+      top: 20,
+      w: 100,
+      h: 40,
+    },
+  ];
+  f.ctx.structuredAction = async () => {
+    attempts++;
+    return {
+      status: "not-dispatched",
+      route: "accessibility",
+      failureKind: "definite",
+      reason: "Activation failed before dispatch",
+    };
+  };
+  f.pilot.env.verifyStep = async () => ({
+    outcome: "verified",
+    evidence: "Find input visible",
+  });
+  await f.pilot.ask("打开查找框");
+  assert.deepEqual(f.errors, []);
+  assert.equal(attempts, 2, "renaming/repositioning cannot replenish attempts");
+  assert.deepEqual(f.ctx.events, [["key", "meta+f"]]);
+  const context = checkpointContext(f.requests[3][1]);
+  assert.equal(context.executionLoop.methodAttempts.length, 1);
+  assert.equal(context.executionLoop.methodAttempts[0].failures, 2);
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+});
+
+test("bulk data route stores once, transforms retained keys and continues without Copy or re-search", async (t) => {
+  const call = (args, id) => {
+    const r = assistantCall(args, id);
+    r.output[0].name = "task_data";
+    return r;
+  };
+  const collectArgs = {
+    action: "collect_links",
+    key: "",
+    keys: [],
+    limit: 8,
+    operations: [],
+  };
+  const f = setup([
+    call(collectArgs, "collect"),
+    null,
+    batch(3, 'type "中国新闻 https://example.test/a?q=1#part"'),
+    batch(4, 'done "草稿准备好了"'),
+  ]);
+  t.after(() => f.pilot.close());
+  let reads = 0;
+  f.pilot.env.taskCapabilities = () => ({
+    browserCollection: { available: true, reason: "ready" },
+  });
+  f.pilot.env.collectBrowserTask = async () => {
+    reads++;
+    return {
+      status: "collected",
+      records: [{ title: "中国新闻", url: "https://example.test/a?q=1#part" }],
+      durationMs: 9,
+      provenance: {
+        bindingId: "b".repeat(32),
+        page: "https://example.test",
+        coverage: {
+          scope: "loaded-top-document",
+          truncated: false,
+          reason: "",
+          omittedFrames: 0,
+        },
+      },
+    };
+  };
+  const send = f.pilot.wire.send;
+  f.pilot.wire.send = async (base, items, snapshot) => {
+    const r = await send(base, items, snapshot);
+    if (r !== null) return r;
+    const state = checkpointContext(f.requests.at(-1)[1]);
+    assert.equal(state.taskMaterials.total, 1);
+    assert.equal(state.taskCapabilities.browserCollection.available, true);
+    const key = state.taskMaterials.items[0].key;
+    return call(
+      {
+        action: "transform",
+        key: "message",
+        keys: [key],
+        limit: 8,
+        operations: [{ op: "format", field: "value", value: "{title} {url}" }],
+      },
+      "format",
+    );
+  };
+  await f.pilot.ask("把当前页面的新闻链接保留下来，整理成消息草稿");
+  assert.deepEqual(f.errors, []);
+  assert.equal(reads, 1);
+  assert.equal(f.requests.length, 4);
+  assert.deepEqual(f.ctx.events, [
+    ["type", "中国新闻 https://example.test/a?q=1#part"],
+  ]);
+  assert.match(JSON.stringify(f.requests[2][0]), /message/);
+  const row = checkpointContext(f.requests[3][1]).taskMaterials.items.find(
+    (r) => r.key === "message",
+  );
+  assert.equal(row.value, "中国新闻 https://example.test/a?q=1#part");
+});
+
+test("Pilot executes target-aware Tab navigation and typing in one decision, without a model turn per key", async (t) => {
+  const f = setup([
+    batch(1, 'focus_next "textfield:搜索"\ntype "北京新闻"\npress enter'),
+    batch(2, 'done "搜索结果已显示"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  f.pilot.env.platform = "darwin";
+  let focused = 0;
+  const target = { id: "query", role: "textfield", name: "搜索" };
+  const access = {
+    async run(method) {
+      if (method === "snapshot") return { window: "w", controls: [target] };
+      return {
+        window: "w",
+        focusedId: ["document", "menu", "query"][focused],
+        targetFocused: focused === 2,
+        canTab: true,
+        observedAt: performance.now(),
+      };
+    },
+  };
+  const router =
+    new (require("../app/pilot/structured-actions").StructuredActions)({
+      access,
+      foreground: () => "Mail",
+      context: () => 1,
+    });
+  f.ctx.structuredAction = (...a) => router.run(...a);
+  f.ctx.verifyFocusBinding = (...a) => router.matchesFocus(...a);
+  const press = f.ctx.driver.press;
+  f.ctx.driver.press = (key) => {
+    if (key === "tab") focused++;
+    press(key);
+  };
+  f.pilot.env.verifyStep = async () => ({
+    outcome: "verified",
+    evidence: "Requested search results visible.",
+  });
+  await f.pilot.ask("在搜索框输入北京新闻并搜索");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.ctx.events, [
+    ["key", "tab"],
+    ["key", "tab"],
+    ["type", "北京新闻"],
+    ["key", "enter"],
+  ]);
+  assert.equal(
+    f.requests.length,
+    2,
+    "navigation + text + submit, then final answer; no per-Tab planner calls",
+  );
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+});
+
+test("Pilot changes route after a local focus cycle instead of waiting for continue or restarting the goal", async (t) => {
+  const f = setup([
+    batch(1, 'focus_next "textfield:搜索"'),
+    batch(2, 'hotkey cmd+f\ntype "北京"'),
+    batch(3, 'done "已查找"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  f.pilot.env.platform = "darwin";
+  let focused = 0;
+  const access = {
+    async run(method) {
+      if (method === "snapshot")
+        return {
+          window: "w",
+          controls: [{ id: "missing", role: "textfield", name: "搜索" }],
+        };
+      return {
+        window: "w",
+        focusedId: focused % 2 ? "menu" : "document",
+        targetFocused: false,
+        canTab: true,
+        observedAt: performance.now(),
+      };
+    },
+  };
+  const router =
+    new (require("../app/pilot/structured-actions").StructuredActions)({
+      access,
+      foreground: () => "Browser",
+      context: () => 1,
+    });
+  f.ctx.structuredAction = (...a) => router.run(...a);
+  f.ctx.verifyFocusBinding = (...a) => router.matchesFocus(...a);
+  const press = f.ctx.driver.press;
+  f.ctx.driver.press = (key) => {
+    if (key === "tab") focused++;
+    press(key);
+  };
+  f.pilot.env.verifyStep = async () => ({
+    outcome: "verified",
+    evidence: "Requested page lookup visible.",
+  });
+  await f.pilot.ask("找到北京这个词");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.ctx.events, [
+    ["key", "tab"],
+    ["key", "tab"],
+    ["key", "meta+f"],
+    ["type", "北京"],
+  ]);
+  assert.equal(f.requests.length, 3);
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+});
+
+test("Pilot fills multiple fields and activates a known button in one proposal, then verifies the result", async (t) => {
+  const f = setup([
+    batch(
+      1,
+      'focus_next "textfield:First"\ntype "alpha"\nfocus_next "textfield:Second"\ntype "beta"\nfocus_next "button:Save draft"\npress enter',
+    ),
+    batch(2, 'done "草稿已保存"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  f.pilot.env.platform = "darwin";
+  let focused = 0;
+  const order = ["document", "first", "help", "second", "save"];
+  const controls = [
+    { id: "first", role: "textfield", name: "First" },
+    { id: "second", role: "textfield", name: "Second" },
+    { id: "save", role: "button", name: "Save draft" },
+  ];
+  const router =
+    new (require("../app/pilot/structured-actions").StructuredActions)({
+      access: {
+        async run(method, request) {
+          if (method === "snapshot") return { window: "w", controls };
+          return {
+            window: "w",
+            focusedId: order[focused],
+            targetFocused: request.control.id === order[focused],
+            canTab: true,
+            observedAt: performance.now(),
+          };
+        },
+      },
+      foreground: () => "Form",
+      context: () => 1,
+    });
+  f.ctx.structuredAction = (...args) => router.run(...args);
+  f.ctx.verifyFocusBinding = (...args) => router.matchesFocus(...args);
+  const press = f.ctx.driver.press;
+  f.ctx.driver.press = (key) => {
+    if (key === "tab") focused++;
+    press(key);
+  };
+  let reviews = 0;
+  f.pilot.env.verifyStep = async () => {
+    reviews++;
+    assert.equal(f.ctx.events.at(-1)[1], "enter");
+    return {
+      outcome: "verified",
+      evidence: "Draft contains alpha and beta and its saved state is visible.",
+    };
+  };
+  await f.pilot.ask("把两个字段分别填上 alpha 和 beta，再保存草稿");
+  assert.deepEqual(f.errors, []);
+  assert.equal(
+    f.requests.length,
+    2,
+    "one multi-field proposal plus completion, not one call per field",
+  );
+  assert.equal(
+    reviews,
+    1,
+    "field focus must not bypass final result verification",
+  );
+  assert.deepEqual(f.ctx.events, [
+    ["key", "tab"],
+    ["type", "alpha"],
+    ["key", "tab"],
+    ["key", "tab"],
+    ["type", "beta"],
+    ["key", "tab"],
+    ["key", "enter"],
+  ]);
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+});
+
+test("Pilot attributes a later field failure only to the remaining method and never repeats the typed prefix", async (t) => {
+  const f = setup([
+    batch(
+      1,
+      'focus_next "textfield:First"\ntype "alpha"\nfocus_next "textfield:Second"\ntype "beta"',
+    ),
+    batch(2, 'click 60,70\ntype "beta"'),
+    batch(3, 'done "两个字段已填写"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  f.pilot.env.platform = "darwin";
+  let focused = "document";
+  const router =
+    new (require("../app/pilot/structured-actions").StructuredActions)({
+      access: {
+        async run(method, request) {
+          if (method === "snapshot")
+            return {
+              window: "w",
+              controls: [{ id: "first", role: "textfield", name: "First" }],
+            };
+          return {
+            window: "w",
+            focusedId: focused,
+            targetFocused: request.control.id === focused,
+            canTab: true,
+            observedAt: performance.now(),
+          };
+        },
+      },
+      foreground: () => "Form",
+      context: () => 1,
+    });
+  f.ctx.structuredAction = (...args) => router.run(...args);
+  f.ctx.verifyFocusBinding = (...args) => router.matchesFocus(...args);
+  const press = f.ctx.driver.press;
+  f.ctx.driver.press = (key) => {
+    if (key === "tab") focused = "first";
+    press(key);
+  };
+  f.pilot.env.verifyStep = async () => ({
+    outcome: "verified",
+    evidence:
+      "Dispatched field edits are visible; any discarded or failed tail is not credited.",
+  });
+  await f.pilot.ask("把两个字段分别填上 alpha 和 beta");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.requests.length, 3);
+  assert.deepEqual(
+    f.ctx.events.filter(([op]) => op === "type"),
+    [
+      ["type", "alpha"],
+      ["type", "beta"],
+    ],
+  );
+  const attempts = checkpointContext(f.requests[1][1]).executionLoop
+    .methodAttempts;
+  assert.equal(attempts[0].method[0].text, "textfield:Second");
+  assert(!attempts[0].method.some((step) => step.text === "alpha"));
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+});
+test("Pilot preserves measured focus progress when a local Tab budget ends and continues from there", async (t) => {
+  const f = setup([
+    batch(1, 'focus_next "textfield:Last"\ntype "alpha"'),
+    batch(2, 'focus_next "textfield:Last"\ntype "alpha"'),
+    batch(3, 'done "最后一个字段已填写"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  f.pilot.env.platform = "darwin";
+  let focused = 0;
+  const order = [
+    ...Array.from({ length: 10 }, (_, i) => "control" + i),
+    "last",
+  ];
+  const router =
+    new (require("../app/pilot/structured-actions").StructuredActions)({
+      access: {
+        async run(method) {
+          if (method === "snapshot")
+            return {
+              window: "w",
+              controls: [{ id: "last", role: "textfield", name: "Last" }],
+            };
+          return {
+            window: "w",
+            focusedId: order[focused],
+            targetFocused: focused === 10,
+            canTab: true,
+            observedAt: performance.now(),
+          };
+        },
+      },
+      foreground: () => "Form",
+      context: () => 1,
+    });
+  f.ctx.structuredAction = (...args) => router.run(...args);
+  f.ctx.verifyFocusBinding = (...args) => router.matchesFocus(...args);
+  const press = f.ctx.driver.press;
+  f.ctx.driver.press = (key) => {
+    if (key === "tab") focused++;
+    press(key);
+  };
+  f.pilot.env.verifyStep = async () => ({
+    outcome: "verified",
+    evidence:
+      "Only dispatched progress is visible; the final field edit is visible after the later batch.",
+  });
+  await f.pilot.ask("在最后一个字段填写 alpha");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.requests.length, 3);
+  assert.equal(focused, 10, "8 local keys then 2, not a restart");
+  assert.deepEqual(
+    f.ctx.events.filter(([op]) => op === "type"),
+    [["type", "alpha"]],
+  );
+  const recovery = checkpointContext(f.requests[1][1]).executionLoop;
+  assert.equal(recovery.methodAttempts[0].failureKind, "transient");
+  assert.equal(recovery.methodAttempts[0].retryable, true);
+  assert(!recovery.excludedMethods?.length);
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+});
+
+test("chat-completions backend admits typed task_data and reuses its result", async (t) => {
+  const args = {
+    action: "collect_links",
+    key: "",
+    keys: [],
+    limit: 8,
+    operations: [],
+  };
+  const response = Response.json({
+    choices: [
+      {
+        finish_reason: "tool_calls",
+        message: {
+          role: "assistant",
+          tool_calls: [
+            {
+              type: "function",
+              id: "collect-data",
+              function: { name: "task_data", arguments: JSON.stringify(args) },
+            },
+          ],
+        },
+      },
+    ],
+  });
+  const f = chatFixture(response, 'done "候选已保存"');
+  t.after(() => f.pilot.close());
+  let calls = 0;
+  f.pilot.env.collectBrowserTask = async () => {
+    calls++;
+    return {
+      status: "collected",
+      records: [{ title: "候选", url: "https://example.test/news?q=1#part" }],
+      durationMs: 3,
+      provenance: {
+        bindingId: "c".repeat(32),
+        page: "https://example.test",
+        coverage: {
+          scope: "loaded-top-document",
+          truncated: false,
+          reason: "",
+          omittedFrames: 0,
+        },
+      },
+    };
+  };
+  await f.pilot.ask("保存当前页面的新闻链接供后续使用");
+  assert.deepEqual(f.errors, []);
+  assert.equal(calls, 1);
+  assert.deepEqual(f.ctx.events, []);
+  assert.equal(chatContext(f.requests[1]).taskMaterials.total, 1);
+  assert.match(JSON.stringify(f.requests[1]), /news\?q=1#part/);
+});
+test("task_data is not offered to read-only, guest or camera-only turns", (t) => {
+  for (const mode of ["question", "guest", "camera"]) {
+    const f = setup([]);
+    t.after(() => f.pilot.close());
+    if (mode !== "question") {
+      f.pilot.env.call = () => true;
+      f.pilot.env.camera = () => true;
+      f.pilot.env.desktopAssist = () => false;
+    }
+    const speaker =
+      mode === "guest"
+        ? { id: "visitor", role: "guest" }
+        : { id: "owner", role: "owner" };
+    const base = f.pilot.baseFor(mode === "question", false, { speaker });
+    assert(!base.allowTaskTools, mode);
+    assert.doesNotMatch(base.instructions, /Use task_data/);
+    assert.doesNotMatch(base.instructions, /Use task_files/);
+  }
+});
+
+test("Pilot consumes a real batch file read as task materials, not a Finder/Terminal interaction", async (t) => {
+  const fs = require("node:fs/promises"),
+    path = require("node:path"),
+    os = require("node:os");
+  const directory = await fs.mkdtemp(
+    path.join(os.tmpdir(), "anydive-pilot-files-"),
+  );
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  await fs.writeFile(path.join(directory, "one.txt"), "local first document");
+  await fs.writeFile(path.join(directory, "two.txt"), "local second document");
+  const service = require("../app/local-files").createLocalFiles({
+    roots: { documents: directory },
+  });
+  const args = {
+    action: "read_text",
+    root: "documents",
+    query: "",
+    paths: ["one.txt", "two.txt"],
+    limit: 8,
+  };
+  const first = assistantCall(args, "files");
+  first.output[0].name = "task_files";
+  const f = setup([first, batch(2, 'done "两份资料已读取"')]);
+  t.after(() => f.pilot.close());
+  let reads = 0;
+  f.pilot.env.taskCapabilities = () => ({ localFiles: service.capability() });
+  f.pilot.env.collectLocalFiles = (...a) => {
+    reads++;
+    return service.run(...a);
+  };
+  await f.pilot.ask("读取文档目录的 one.txt 和 two.txt，稍后整理");
+  assert.deepEqual(f.errors, []);
+  assert.equal(reads, 1);
+  assert.deepEqual(f.ctx.events, []);
+  const checkpoint = checkpointContext(f.requests[1][1]);
+  assert.equal(checkpoint.taskCapabilities.localFiles.available, true);
+  assert.equal(checkpoint.taskMaterials.total, 2);
+  assert.match(
+    JSON.stringify(checkpoint.taskMaterials),
+    /local second document/,
+  );
+  assert(
+    checkpoint.taskMaterials.items.every((r) => r.source === "local-files"),
+  );
+  assert.match(f.pilot.baseFor(false).instructions, /Use task_files/);
+});
+
+test("Chat backend admits embedded typed file calls without speaking the tool payload", async (t) => {
+  const args = {
+    action: "metadata",
+    root: "downloads",
+    query: "",
+    paths: ["report.txt"],
+    limit: 8,
+  };
+  const response = Response.json({
+    choices: [
+      {
+        finish_reason: "stop",
+        message: {
+          role: "assistant",
+          content: `<tool_call>${JSON.stringify({ name: "task_files", arguments: args })}</tool_call>`,
+        },
+      },
+    ],
+  });
+  const f = chatFixture(response, 'done "读取完成"');
+  t.after(() => f.pilot.close());
+  let reads = 0;
+  f.pilot.env.collectLocalFiles = async () => {
+    reads++;
+    return {
+      status: "collected",
+      records: [{ path: "report.txt", size: 12, fileVersion: "b".repeat(32) }],
+      errors: [],
+      durationMs: 1,
+      provenance: {
+        capability: "files.metadata",
+        root: "downloads",
+        version: "c".repeat(32),
+        coverage: { scope: "configured-root", truncated: false },
+      },
+    };
+  };
+  await f.pilot.ask("查看下载目录 report.txt 的文件大小");
+  assert.deepEqual(f.errors, []);
+  assert.equal(reads, 1);
+  assert.deepEqual(f.ctx.events, []);
+  assert.equal(chatContext(f.requests[1]).taskMaterials.total, 1);
+});
+
+test("an unrelated valid batch does not buy another protocol repair request", async (t) => {
+  const f = setup([
+    batch(1, "type unquoted"),
+    batch(2, "move 100,100"),
+    batch(3, "type still-unquoted"),
+    batch(4, 'done "must not get here"'),
+  ]);
+  t.after(() => f.pilot.close());
+  await f.pilot.ask("在当前位置输入指定文本");
+  assert.equal(f.requests.length, 3);
+  assert.equal(f.errors.length, 1);
+  assert(!f.ctx.events.some(([op]) => op === "type"));
+  assert.equal(f.pilot.taskMemory.protocolRecovery.corrections, 1);
+});
+
+test("Pilot pairs a typed-format rejection with its correction and executes input once", async () => {
+  const f = setup([], { visualSession: true });
+  const requests = [];
+  const replies = [
+    { actions: [], expect: "输入中国", target: "已聚焦文本框" },
+    { actions: [{ action: "type", text: "中国" }], expect: "", target: "" },
+    { actions: [{ action: "done", text: "已输入" }], expect: "", target: "" },
+  ];
+  f.pilot.wire = new DeepSeekTransport("fixture", async (_, init) => {
+    requests.push(JSON.parse(init.body));
+    assert(requests.length <= 3);
+    return Response.json({
+      choices: [
+        {
+          message: {
+            role: "assistant",
+            content: null,
+            tool_calls: [
+              {
+                id: "typed" + requests.length,
+                type: "function",
+                function: {
+                  name: "desktop",
+                  arguments: JSON.stringify(replies[requests.length - 1]),
+                },
+              },
+            ],
+          },
+        },
+      ],
+    });
+  });
+  const send = f.pilot.wire.send.bind(f.pilot.wire);
+  f.pilot.wire.send = (base, ...args) =>
+    send({ ...base, desktopProtocol: "typed" }, ...args);
+  await f.pilot.ask("在当前已聚焦的文本框输入中国");
+  assert.deepEqual(f.errors, []);
+  assert.equal(requests.length, 3);
+  assert.deepEqual(
+    f.ctx.events.filter(([action]) => action === "type"),
+    [["type", "中国"]],
+  );
+  const second = requests[1].messages;
+  assert.equal(second[1].tool_calls[0].id, "typed1");
+  assert.equal(second[2].tool_call_id, "typed1");
+  assert.match(second[2].content, /No effects executed.*non-empty actions/);
+});
+
+test("known input and submit stay in one batch, with at most one format repair", async (t) => {
+  for (const invalidFirst of [false, true]) {
+    await t.test(
+      invalidFirst
+        ? "invalid batch executes nothing before one repair"
+        : "valid batch needs no repair or extra observation call",
+      async () => {
+        const f = setup([], { visualSession: true });
+        const requests = [];
+        const replies = [
+          ...(invalidFirst
+            ? [
+                {
+                  actions: [
+                    { action: "type", text: "中国" },
+                    { action: "press", key: "unsupported" },
+                  ],
+                  expect: "",
+                  target: "",
+                },
+              ]
+            : []),
+          {
+            actions: [
+              { action: "type", text: "中国" },
+              { action: "press", key: "enter" },
+            ],
+            expect: "",
+            target: "",
+          },
+          {
+            actions: [{ action: "done", text: "查询已提交" }],
+            expect: "查询已提交",
+            target: "当前搜索框",
+          },
+        ];
+        const executed = [];
+        f.pilot.env.execute = async (steps, ctx, signal, receipt) => {
+          executed.push(steps.map((step) => step.action));
+          return execute(steps, ctx, signal, receipt);
+        };
+        f.pilot.wire = new DeepSeekTransport("fixture", async (_, init) => {
+          requests.push(JSON.parse(init.body));
+          assert(
+            requests.length <= replies.length,
+            "no repeated format/observation/completion calls",
+          );
+          if (invalidFirst && requests.length === 2)
+            assert.deepEqual(
+              f.ctx.events,
+              [],
+              "invalid tail cannot dispatch the valid prefix",
+            );
+          return Response.json({
+            choices: [
+              {
+                message: {
+                  tool_calls: [
+                    {
+                      id: "batch" + requests.length,
+                      type: "function",
+                      function: {
+                        name: "desktop",
+                        arguments: JSON.stringify(replies[requests.length - 1]),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          });
+        });
+        const send = f.pilot.wire.send.bind(f.pilot.wire);
+        f.pilot.wire.send = (base, ...args) =>
+          send({ ...base, desktopProtocol: "typed" }, ...args);
+        await f.pilot.ask("在当前已聚焦的搜索框输入“中国”并回车搜索");
+        assert.deepEqual(f.errors, []);
+        assert.equal(requests.length, invalidFirst ? 3 : 2);
+        assert.deepEqual(executed, [["type", "press"]]);
+        assert.deepEqual(f.ctx.events, [
+          ["type", "中国"],
+          ["key", "enter"],
+        ]);
+        if (invalidFirst) {
+          const repaired = requests[1].messages;
+          assert.equal(repaired[1].tool_calls[0].id, "batch1");
+          assert.equal(repaired[2].tool_call_id, "batch1");
+          assert.match(repaired[2].content, /No effects executed/);
+        }
+        f.pilot.wire.close();
+      },
+    );
+  }
 });

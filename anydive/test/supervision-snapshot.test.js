@@ -73,6 +73,34 @@ function input() {
   };
 }
 
+test("supervision consumes newly retained data, not a pre-copy checkpoint under a new contract version", () => {
+  const value = input();
+  value.shared.taskMaterials = { version: 0, index: [], items: [] };
+  value.goal.taskContract.materialVersion = 1;
+  assert.equal(
+    supervisionSnapshot(value),
+    null,
+    "mixed data epochs are not a valid snapshot",
+  );
+  value.taskMaterials = {
+    version: 1,
+    index: [{ key: "article", source: "clipboard", version: 1 }],
+    items: [{ key: "article", value: "https://example.test/article" }],
+  };
+  const fresh = supervisionSnapshot(value);
+  assert.equal(fresh.taskContext.snapshot.materialVersion, 1);
+  assert.equal(fresh.taskContract.materialVersion, 1);
+  assert.equal(
+    fresh.taskContext.taskMaterials.items[0].value,
+    "https://example.test/article",
+  );
+  value.taskMaterials.items[0].value = "later update";
+  assert.equal(
+    fresh.taskContext.taskMaterials.items[0].value,
+    "https://example.test/article",
+  );
+});
+
 test("one immutable supervision projection preserves questions, effects, delivery and bound screen evidence", () => {
   const value = input();
   const snapshot = supervisionSnapshot(value);

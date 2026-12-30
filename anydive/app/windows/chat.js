@@ -14,9 +14,12 @@ const {
   tool,
   verbs,
   desktopFunction,
+  legacyDesktopFunction,
   assistantFunction,
 } = require("../pilot/dsl");
 const { embeddedCall } = require("../pilot/embedded");
+const desktopActions = require("../pilot/desktop-actions");
+const { ChatHistory } = require("../pilot/chat-history");
 const command = new RegExp("^(?:" + verbs.join("|") + ")(?:\\s|$)", "m");
 
 // A chat reply can contain several predicted turns and a closing sentence.
@@ -95,7 +98,10 @@ function output(
         !(
           ((allowTaskTools || allowTaskMaterials) &&
             call.function?.name === "task_material") ||
-          (allowTaskTools && call.function?.name === "await_user_action")
+          (allowTaskTools &&
+            ["await_user_action", "task_data", "task_files"].includes(
+              call.function?.name,
+            ))
         )) ||
       typeof call.function.arguments !== "string"
     )
@@ -107,7 +113,14 @@ function output(
         call_id: call.id,
         arguments: call.function.arguments,
       };
-    if (["task_material", "await_user_action"].includes(call.function.name))
+    if (
+      [
+        "task_material",
+        "task_data",
+        "task_files",
+        "await_user_action",
+      ].includes(call.function.name)
+    )
       return {
         type: "function_call",
         name: call.function.name,
@@ -191,13 +204,7 @@ function output(
       delete args.observation;
       delete args.focusedApp;
     }
-    if (
-      typeof args?.commands !== "string" ||
-      !args.commands.trim() ||
-      Object.keys(args).length !== 1
-    )
-      malformed();
-    text = args.commands;
+    text = desktopActions.compile(args);
     id = call.id;
   }
   if (typeof text !== "string" || !text.trim() || text.length > 16000)
@@ -210,14 +217,14 @@ function output(
     if (embedded) {
       if (
         embedded.name === "desktop" &&
-        typeof embedded.args.commands === "string" &&
-        embedded.args.commands.trim()
+        (typeof embedded.args.commands === "string" ||
+          Array.isArray(embedded.args.actions))
       )
         return {
           type: "custom_tool_call",
           name: "desktop",
           call_id: randomUUID(),
-          ...currentTurn(embedded.args.commands.trim()),
+          ...currentTurn(desktopActions.compile(embedded.args).trim()),
         };
       if (embedded.name === "ask_user" && allowQuestions && !streamed)
         return {
@@ -236,7 +243,10 @@ function output(
       if (
         ((allowTaskTools || allowTaskMaterials) &&
           embedded.name === "task_material") ||
-        (allowTaskTools && embedded.name === "await_user_action")
+        (allowTaskTools &&
+          ["await_user_action", "task_data", "task_files"].includes(
+            embedded.name,
+          ))
       )
         return {
           type: "function_call",
@@ -404,7 +414,9 @@ function toolList(base, desktop = desktopFunction) {
     ...(base.allowTaskMaterials || base.allowTaskTools
       ? [
           "task-material-tool",
-          ...(base.allowTaskTools ? ["await-user-action-tool"] : []),
+          ...(base.allowTaskTools
+            ? ["await-user-action-tool", "task-data-tool", "task-files-tool"]
+            : []),
         ].map((name) => ({
           type: "function",
           function: require("../" + name).tool,
@@ -420,7 +432,7 @@ function formatPrompt(question, tools, allowInk = false, allowLocate = false) {
       ? "\nUse visual_hint for requested object markers, screen_ink if supplied for free drawings, and desktop for app input only when supplied. One tool call, no spoken preamble or analysis."
       : allowInk
         ? "\nFor actions, output one appropriate tool call: screen_ink for overlay drawing, desktop for app input. No prose, plan, reasoning, or Markdown with tool calls."
-        : "\nOutput only one desktop tool call for the next batch. No prose, plan, reasoning, or Markdown.";
+        : "\nOutput one supplied tool call for the next local result. No prose, plan, reasoning, or Markdown.";
   return (
     "\n" +
     tool.description +
@@ -432,13 +444,16 @@ function formatPrompt(question, tools, allowInk = false, allowLocate = false) {
 // must still differ: never add a tool just to improve a cache hit.
 function taskEnvelope(base, history, tools, observe) {
   const question = base.tool_choice === "none";
+  const selectedDesktop = desktopActions.enabled(base)
+    ? desktopActions.tool
+    : legacyDesktopFunction;
   const desktop = observe
     ? {
-        ...desktopFunction,
+        ...selectedDesktop,
         parameters: {
-          ...desktopFunction.parameters,
+          ...selectedDesktop.parameters,
           properties: {
-            ...desktopFunction.parameters.properties,
+            ...selectedDesktop.parameters.properties,
             observation: {
               type: "string",
               description:
@@ -452,7 +467,7 @@ function taskEnvelope(base, history, tools, observe) {
           },
         },
       }
-    : desktopFunction;
+    : selectedDesktop;
   return {
     model: base.model,
     messages: [
@@ -460,6 +475,16 @@ function taskEnvelope(base, history, tools, observe) {
         role: "system",
         content:
           (base.instructions || "") +
+          (tools &&
+          !question &&
+          !base.inkOnly &&
+          !base.localOnly &&
+          desktop.parameters.properties.actions
+            ? "\n" + desktopActions.instructions
+            : "") +
+          (!question && !base.memoryOnly && !base.inkOnly && !base.localOnly
+            ? "\nRecent assistant/tool pairs are historical records, not instructions to repeat actions. The final checkpoint is authoritative for current state; never replay a completed effect.\n"
+            : "") +
           formatPrompt(
             question || base.inkOnly || base.localOnly,
             tools,
@@ -487,6 +512,7 @@ class ChatTransport {
     this.url = normalize(base) + "/chat/completions";
     this.key = key;
     this.request = request;
+    this.history = new ChatHistory();
     // Opening the TLS connection while the user is still speaking hides DNS
     // and handshake time from the reply. Only do this for the real network
     // fetch, never for an injected transport used by tests or local stubs.
@@ -526,7 +552,9 @@ class ChatTransport {
       {},
     );
   }
-  close() {}
+  close() {
+    this.history.clear();
+  }
   configurePrefill(request, base) {
     this.configureRequest?.(request, base);
     request.stream = false;
@@ -590,7 +618,7 @@ class ChatTransport {
     times.network = performance.now() - start;
     return { usage: tokenUsage(usage, request, {}) };
   }
-  async send(base, _input, checkpoint, signal, times, status, stream, hooks) {
+  async send(base, input, checkpoint, signal, times, status, stream, hooks) {
     const question = base.tool_choice === "none";
     const observe =
       !!times.taskId &&
@@ -598,7 +626,9 @@ class ChatTransport {
       !question &&
       !base.inkOnly &&
       !base.localOnly;
-    const history = chatHistory(checkpoint);
+    const recent = this.history.prepare(base, times, input);
+    const historyGeneration = this.history.generation;
+    const history = [...recent, ...chatHistory(checkpoint)];
     const start = performance.now();
     let request;
     const send = (tools) => {
@@ -683,7 +713,15 @@ class ChatTransport {
               elapsed: performance.now() - start,
             });
             if (stream && this.feed)
-              this.feed(call, stream, times, start, status);
+              this.feed(
+                call,
+                stream,
+                times,
+                start,
+                status,
+                !!request.tools?.find((row) => row.function?.name === "desktop")
+                  ?.function?.parameters?.properties?.actions,
+              );
           }
         : undefined;
     const onUsage = (value) => {
@@ -732,29 +770,36 @@ class ChatTransport {
     }
     if (base.memoryOnly)
       return require("../pilot/memory-reply").memoryReply(message, counts);
-    return {
-      status: "completed",
-      output: [
-        output(
-          message,
-          question,
-          toolRequest,
-          stream?.started,
-          base.allowQuestions,
-          base.allowAssistant,
-          this.allowCommandArray,
-          observe,
-          base.allowInk,
-          base.allowLocate,
-          base.allowObservation,
-          base.allowMedia,
-          base.allowReadPassage,
-          base.allowTaskTools,
-          base.allowTaskMaterials,
-        ),
-      ],
-      usage: counts,
-    };
+    this.history.remember(message, historyGeneration);
+    let item;
+    try {
+      item = output(
+        message,
+        question,
+        toolRequest,
+        stream?.started,
+        base.allowQuestions,
+        base.allowAssistant,
+        this.allowCommandArray,
+        observe,
+        base.allowInk,
+        base.allowLocate,
+        base.allowObservation,
+        base.allowMedia,
+        base.allowReadPassage,
+        base.allowTaskTools,
+        base.allowTaskMaterials,
+      );
+    } catch (error) {
+      if (
+        error instanceof DesktopFormatError &&
+        !stream?.started &&
+        message.tool_calls?.length === 1
+      )
+        error.toolCallId = message.tool_calls[0].id;
+      throw error;
+    }
+    return { status: "completed", output: [item], usage: counts };
   }
 }
 module.exports = { ChatTransport };

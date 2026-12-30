@@ -34,6 +34,7 @@ function supervisionSnapshot({
   goal,
   token,
   shared,
+  taskMaterials = shared.taskMaterials,
   description,
   image,
   executionCycle,
@@ -60,6 +61,7 @@ function supervisionSnapshot({
     !Number.isSafeInteger(description?.frame) ||
     description.frame < 1 ||
     !image ||
+    (taskMaterials?.version ?? 0) !== (contract.materialVersion ?? 0) ||
     (shared.goal &&
       (shared.goal.scope !== goal.scope ||
         shared.goal.id !== goal.id ||
@@ -77,6 +79,7 @@ function supervisionSnapshot({
     version: contract.version,
     progressVersion: contract.progressVersion,
     outputVersion: contract.outputVersion,
+    materialVersion: contract.materialVersion || 0,
     frame: description.frame,
     source: "screen",
     stateAt: stateAt ?? stateTime.monotonicMs,
@@ -99,7 +102,6 @@ function supervisionSnapshot({
     "handbook",
     "hotkeys",
     "timeContext",
-    "taskMaterials",
     "inputTiming",
   ];
   // The task contract has one authority. Do not carry a stale compatibility
@@ -114,6 +116,7 @@ function supervisionSnapshot({
     image,
     taskContext: {
       snapshot,
+      ...(taskMaterials && { taskMaterials }),
       ...Object.fromEntries(
         contextFields
           .filter((key) => shared[key] !== undefined)

@@ -601,3 +601,18 @@ test("recovery splits browser preparation from dependent typing without weakenin
     undefined,
   );
 });
+
+test("generic verified structured evidence preserves adapter identity and progresses without another visual claim", () => {
+  const { cycle } = setup();
+  const ticket = cycle.ticket({ frame: 2, captureFence: 3, frameTime: 101 }, 0);
+  const result = cycle.settle(ticket, {
+    outcome: "verified",
+    evidence: "Native search field expanded",
+    evidenceSource: "structured-state",
+    adapterSource: "native-ax",
+  });
+  assert.equal(result.status, "verified");
+  assert.equal(result.evidenceSource, "structured-state");
+  assert.equal(result.adapterSource, "native-ax");
+  assert.equal(cycle.pending, null);
+});

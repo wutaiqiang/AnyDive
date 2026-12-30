@@ -1,7 +1,7 @@
 // Small hot-path projection of existing ledgers, not another task store.
 // Put fresh progress before historical dialogue; slow advice never becomes
 // an executable queue or an authority to change the admitted goal.
-function decisionState(goal, cycle) {
+function decisionState(goal, cycle, taskMaterials) {
   const contract = goal?.taskContract;
   if (
     !goal ||
@@ -27,7 +27,8 @@ function decisionState(goal, cycle) {
     advice &&
     ["version", "progressVersion", "outputVersion"].every(
       (key) => advice[key] === contract[key],
-    );
+    ) &&
+    (advice.materialVersion ?? 0) === (contract.materialVersion ?? 0);
   return structuredClone({
     role: "fast-decision",
     scope: goal.scope,
@@ -36,6 +37,19 @@ function decisionState(goal, cycle) {
     version: contract.version,
     progressVersion: contract.progressVersion,
     outputVersion: contract.outputVersion,
+    availableResults: {
+      materialVersion: contract.materialVersion || 0,
+      keys: (taskMaterials?.version === (contract.materialVersion || 0)
+        ? taskMaterials.index || []
+        : []
+      ).map(({ key, source, version }) => ({
+        key,
+        source,
+        version,
+      })),
+      policy:
+        "Consume taskMaterials first. Read a retained key for full text instead of re-searching to recover it. Revisit a source only for a specific missing, stale or corrected requirement; existing data is not current UI state, sending proof or permission. Do not redo collection to satisfy historical advice.",
+    },
     verifiedProgress: steps
       .filter((row) => row.status === "verified")
       .slice(-4)

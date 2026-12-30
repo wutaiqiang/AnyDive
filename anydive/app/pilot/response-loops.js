@@ -29,9 +29,19 @@ const transientFailure = new Set([
 const matchesMethod = (row, method, target) =>
   same(row.method, method) ||
   (!!target &&
+    // Two observed different controls must not collapse merely because the
+    // planner reused the same target phrase or approximate coordinate.
+    !row.method.some(
+      (v, i) => v.controlIdentity && method[i]?.controlIdentity,
+    ) &&
     row.target === target &&
-    row.method.map((v) => v.action).join() ===
-      method.map((v) => v.action).join());
+    // A shared purpose can absorb coordinate jitter, not different shortcut,
+    // text or scroll arguments. Otherwise the alternative interface is vetoed
+    // simply because it still serves the same goal.
+    same(
+      row.method.map(({ x, y, ...rest }) => rest),
+      method.map(({ x, y, ...rest }) => rest),
+    ));
 
 class ExecutionRecovery {
   constructor(
@@ -58,6 +68,16 @@ class ExecutionRecovery {
             progressKeys: [],
           };
     if (memory) memory.executionRecovery = this.state;
+    // Protocol repair is independent of action recovery. Ordinary continue,
+    // worker/model replacement and unrelated valid actions do not refund it.
+    const protocol = memory?.protocolRecovery;
+    this.protocol =
+      protocol &&
+      protocol.scope === token?.scope &&
+      protocol.goalId === token?.goalId
+        ? protocol
+        : { scope: token?.scope, goalId: token?.goalId, corrections: 0 };
+    if (memory) memory.protocolRecovery = this.protocol;
     this.state.methods ||= [];
     this.state.routes ||= [];
     this.state.obstacleVersion ||= 0;
@@ -514,7 +534,8 @@ class ExecutionRecovery {
       (assessment.progressVersion != null &&
         assessment.progressVersion !== contract.progressVersion) ||
       (assessment.outputVersion != null &&
-        assessment.outputVersion !== contract.outputVersion)
+        assessment.outputVersion !== contract.outputVersion) ||
+      (assessment.materialVersion || 0) !== (contract.materialVersion || 0)
     )
       return false;
     const key = adviceRouteKey(assessment.nextStep);
@@ -552,9 +573,21 @@ class ExecutionRecovery {
     }
     return true;
   }
-  formatRetry() {
-    if (this.state.mode === "recovery")
-      this.state.rounds = Math.max(0, this.state.rounds - 1);
+  canCorrectFormat(limit = 1) {
+    return this.protocol.corrections < limit;
+  }
+  formatRetry(limit = 1) {
+    if (!this.canCorrectFormat(limit)) return false;
+    this.protocol.corrections++;
+    // One targeted protocol repair can run independently of a spent business
+    // decision budget. It cannot reset rounds, methods or obstacle evidence.
+    this.formatPending = true;
+    return true;
+  }
+  consumeFormatRetry() {
+    const pending = this.formatPending === true;
+    this.formatPending = false;
+    return pending;
   }
   context() {
     const s = this.state;
@@ -562,6 +595,7 @@ class ExecutionRecovery {
       mode: s.mode,
       recoveryRounds: s.rounds,
       recoveryLimit: this.limit,
+      formatCorrections: this.protocol.corrections,
       handoffVersion: s.handoffVersion || 0,
       ...(s.incidents.length && { incidents: structuredClone(s.incidents) }),
       ...(s.methods.some((r) => this.activeMethod(r)) && {
@@ -602,9 +636,10 @@ function contractContext(contract) {
   const review = result.review;
   if (
     review &&
-    ["version", "outputVersion", "progressVersion"].some(
+    (["version", "outputVersion", "progressVersion"].some(
       (key) => review[key] !== result[key],
-    )
+    ) ||
+      (review.materialVersion ?? 0) !== (result.materialVersion ?? 0))
   ) {
     delete result.review;
     result.previousReview = {
@@ -617,9 +652,10 @@ function contractContext(contract) {
   const assessment = result.assessment;
   if (
     assessment &&
-    ["version", "outputVersion", "progressVersion"].some(
+    (["version", "outputVersion", "progressVersion"].some(
       (key) => assessment[key] !== result[key],
-    )
+    ) ||
+      (assessment.materialVersion ?? 0) !== (result.materialVersion ?? 0))
   ) {
     delete result.assessment;
     result.previousAssessment = {
@@ -689,6 +725,7 @@ class TaskSupervisor {
       c.version,
       c.progressVersion,
       c.outputVersion,
+      c.materialVersion || 0,
       fault,
       handoff,
     ].join(":");
@@ -724,8 +761,11 @@ class TaskSupervisor {
     const advances =
       Math.max(0, c.progressVersion - this.lastProgress) +
       delivered.filter((row) => !this.lastDelivered.has(row.id)).length;
+    const newMaterials =
+      (c.materialVersion || 0) > (this.lastMaterialVersion || 0);
     if (
       !urgent &&
+      !newMaterials &&
       handoff <= (this.lastHandoff || 0) &&
       (verified < 2 || advances < 2)
     )
@@ -756,6 +796,7 @@ class TaskSupervisor {
     this.lastFault = fault;
     this.lastHandoff = input.taskContext?.executionLoop?.handoffVersion || 0;
     this.lastProgress = input.taskContract.progressVersion;
+    this.lastMaterialVersion = input.taskContract.materialVersion || 0;
     this.lastDelivered = new Set(
       (input.taskContract.outputs || [])
         .filter((row) => row.state === "delivered")

@@ -2,7 +2,12 @@ const { randomUUID } = require("node:crypto");
 const { retryAfter } = require("./recovery");
 const WebSocket = require("ws");
 const questions = require("../questions");
-const { tool, desktopFunction, assistantFunction } = require("./dsl");
+const {
+  tool,
+  desktopFunction,
+  legacyDesktopFunction,
+  assistantFunction,
+} = require("./dsl");
 const { openAIBase } = require("../gateway-url");
 const { startRequest, finishRequest } = require("../model-request");
 const { abortable } = require("../visual-lanes");
@@ -264,8 +269,19 @@ class Transport {
     });
   }
   requestOptions(base, times = {}) {
+    const typed = require("./desktop-actions").enabled(base);
     const options = {
       ...base,
+      ...(this.wrapped &&
+        typed &&
+        !base.inkOnly &&
+        !base.localOnly &&
+        base.tool_choice !== "none" && {
+          instructions:
+            (base.instructions || "") +
+            "\n" +
+            require("./desktop-actions").instructions,
+        }),
       ...((times.taskId || times.cache) && {
         prompt_cache_key: this.cacheKey,
       }),
@@ -276,7 +292,12 @@ class Transport {
         ...(!base.inkOnly && !base.localOnly
           ? [
               this.wrapped
-                ? { type: "function", ...desktopFunction }
+                ? {
+                    type: "function",
+                    ...(typed
+                      ? require("./desktop-actions").tool
+                      : legacyDesktopFunction),
+                  }
                 : this.grammar
                   ? tool
                   : { ...tool, format: { type: "text" } },
@@ -305,7 +326,13 @@ class Transport {
         ...(base.allowTaskMaterials || base.allowTaskTools
           ? [
               "task-material-tool",
-              ...(base.allowTaskTools ? ["await-user-action-tool"] : []),
+              ...(base.allowTaskTools
+                ? [
+                    "await-user-action-tool",
+                    "task-data-tool",
+                    "task-files-tool",
+                  ]
+                : []),
             ].map((name) => ({
               type: "function",
               ...require("../" + name).tool,
@@ -324,6 +351,7 @@ class Transport {
     delete options.allowInk;
     delete options.inkOnly;
     delete options.localOnly;
+    delete options.desktopProtocol;
     if (base.tool_choice === "none") {
       delete options.tools;
       delete options.parallel_tool_calls;

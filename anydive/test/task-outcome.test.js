@@ -33,6 +33,29 @@ function fixture(value = {}) {
   return { bus, token, snapshot };
 }
 
+test("changed task data retires old terminal reviews and rejects late pre-copy reviews", () => {
+  const { bus, token, snapshot } = fixture();
+  const accepted = bus.recordTaskReview(result(), snapshot(), token);
+  assert.equal(completionBlock(accepted), null);
+  const beforeCopy = snapshot();
+  bus.putTaskMaterial(
+    { key: "link", value: "https://example.test/current" },
+    { source: "clipboard" },
+    token,
+  );
+  assert.equal(bus.recordTaskReview(result(), beforeCopy, token), null);
+  const current = bus.goalCurrent().taskContract;
+  assert.equal(current.materialVersion, 1);
+  assert.equal(completionBlock(current), "task-outcome-unverified");
+  const context = require("../app/pilot/response-loops").contractContext(
+    current,
+  );
+  assert.equal(context.review, undefined);
+  assert(context.previousReview);
+  const reviewed = bus.recordTaskReview(result(), snapshot(), token);
+  assert.equal(completionBlock(reviewed), null);
+});
+
 test("task review validates bounded outcomes, not arbitrary prose/tool calls", () => {
   assert.deepEqual(parse({ content: JSON.stringify(result()) }), result());
   for (const value of [
@@ -563,4 +586,31 @@ test("delayed eye delivery shares one subscription rather than 1.2-second pollin
   });
   assert.equal(await waiting, "observed");
   assert.equal(bus.listeners.get("perception.observed")?.size || 0, 0);
+});
+
+test("completed task version rejects late pauses, blockers, questions and supervision without reopening", () => {
+  const { bus, token, snapshot } = fixture();
+  bus.recordTaskReview(result(), snapshot(), token);
+  const completed = bus.completeGoal("已发送", token);
+  assert.equal(completed.status, "completed");
+  assert.equal(bus.pauseGoal("late error", token), null);
+  assert.equal(bus.blockGoal("late-location", { frame: 20 }, token), null);
+  assert.equal(
+    bus.setGoalQuestion(
+      { question: "再试一次？", options: ["是", "否"] },
+      token,
+    ),
+    null,
+  );
+  assert.equal(
+    bus.recordTaskAssessment(
+      result("continue"),
+      { ...snapshot(), ...token },
+      token,
+    ),
+    null,
+  );
+  assert.equal(bus.goalCurrent().status, "completed");
+  assert.equal(bus.goalCurrent().revision, completed.revision);
+  assert.equal(bus.completeGoal("duplicate", token), null);
 });

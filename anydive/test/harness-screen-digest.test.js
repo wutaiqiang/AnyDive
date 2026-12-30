@@ -32,6 +32,18 @@ test("screen digest runs background analysis once per screen", async () => {
         return {
           words: [{ text: "发送", confidence: 0.9 }],
           controls: [["button", "发送", 500, 900]],
+          methodControls: [
+            {
+              window: "w",
+              id: "c",
+              role: "button",
+              name: "发送",
+              left: 450,
+              top: 850,
+              w: 100,
+              h: 100,
+            },
+          ],
           summary: "chat",
         };
       },
@@ -43,6 +55,7 @@ test("screen digest runs background analysis once per screen", async () => {
   assert.equal(result.summary, "chat");
   assert.equal(result.words[0].text, "发送");
   assert.deepEqual(result.controls[0], ["button", "发送", 500, 900]);
+  assert.equal(result.methodControls[0].id, "c");
   assert.equal(result.analyzed, true);
   assert.equal(Number.isFinite(result.analyzedAt), true);
 });

@@ -45,6 +45,8 @@ function describeStep(step) {
       text = action + " " + step.text;
       break;
     case "activate":
+    case "focus_next":
+    case "focus_previous":
     case "media_pause":
     case "media_play":
     case "media_seek":
