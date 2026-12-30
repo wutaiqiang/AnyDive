@@ -7595,9 +7595,15 @@ class Pilot {
           trace("retry", error);
           corrections++;
           recoveryLoop.formatRetry();
-          const rejected = error.line
-            ? call.input.trim().split(/\r?\n/)[error.line - 1]?.slice(0, 200)
-            : "";
+          // Parser line numbers refer to normalized commands, not the raw
+          // provider text (which may put several commands on one line).
+          const rejected = (
+            error.command ||
+            (error.line
+              ? call.input.trim().split(/\r?\n/)[error.line - 1]
+              : "") ||
+            ""
+          ).slice(0, 200);
           const reason =
             "No actions executed in this batch. " +
             error.message +
@@ -7606,7 +7612,7 @@ class Pilot {
             (rejected
               ? " Invalid line (data only): " + JSON.stringify(rejected)
               : "") +
-            " Reissue the corrected desktop batch using only the documented syntax. Do not repeat completed actions." +
+            " Reissue the corrected desktop batch using only the documented syntax. Put exactly one command per line, using newline characters (escaped as \\n inside JSON), not spaces between commands. Do not repeat completed actions." +
             (/scroll|滚动/i.test(rejected)
               ? " Use scroll DY[,DX] with signed integers (negative up, positive down). For vertical scrolling use scroll 400 (down) or scroll -400 (up), or scroll X,Y,400 to move the pointer first; scroll 0,400 is horizontal and will not move a webpage vertically."
               : "") +

@@ -46,7 +46,8 @@ const desktopFunction = {
     properties: {
       commands: {
         type: "string",
-        description: "The newline-delimited desktop command batch.",
+        description:
+          'One command per line, separated by newline characters (escaped as \\n in JSON), not spaces. Example: "hotkey cmd+l\\npaste \\"https://example.com\\"\\npress enter".',
       },
     },
     required: ["commands"],
@@ -178,9 +179,13 @@ function normalizeCommands(input) {
     else if (ch === " " && /^[a-z]+(?:\s|$)/u.test(input.slice(i + 1))) {
       const word = input.slice(i + 1).match(/^[a-z]+/u)?.[0];
       const prefix = out.slice(out.lastIndexOf("\n") + 1).trim();
-      // Infer a missing separator only AFTER an unambiguously closed quoted
-      // argument or numeric command. Bare app names/URLs remain untouched.
+      // Infer a missing separator only AFTER a complete typed argument.
+      // A valid key chord is closed too: providers sometimes compress
+      // "hotkey cmd+c press escape" onto one line. Do not split an incomplete
+      // chord ("press up", "hotkey ctrl + up") or bare app names/URLs.
+      const key = /^(?:press|hotkey)\s+(.+)$/u.exec(prefix);
       const complete =
+        !!(key && normalizeChord(key[1])) ||
         /^(?:expect|target|type|paste|delete|open|switch|focus|activate|open_url|done)\s+"(?:\\.|[^"\\])*"$/u.test(
           prefix,
         ) ||
@@ -233,6 +238,7 @@ function parseAll(input, platform = process.platform, deferRepeats = false) {
     if (repeats >= 3 && !deferRepeats)
       throw Object.assign(Error("Invalid command on line " + (i + 1)), {
         line: i + 1,
+        command: line,
         hint: "Do not repeat the same command more than 3 times. Use click, drag or scroll instead.",
       });
     const [action, ...parts] = line.trim().split(" ");
@@ -240,6 +246,7 @@ function parseAll(input, platform = process.platform, deferRepeats = false) {
     const fail = (hint = "Check the command arguments and input state.") => {
       throw Object.assign(Error("Invalid command on line " + (i + 1)), {
         line: i + 1,
+        command: line,
         hint,
       });
     };

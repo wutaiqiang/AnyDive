@@ -46,3 +46,63 @@ test("quoted URLs, slashes, verbs and escaped quotes are never action separators
   assert.throws(() => parse('type "ambiguous " press enter "'));
   assert.throws(() => parse("click 1,2 / garbage 3,4"));
 });
+
+test("complete key chords delimit compressed batches without a model repair turn", () => {
+  const rows = [
+    'expect "The copied link is ready"',
+    "hotkey cmd+c",
+    "press escape",
+    "hotkey cmd+t",
+    "hotkey cmd+v",
+    "inspect",
+  ];
+  const canonical = rows.join("\n");
+  for (const separator of [" ", "   ", " / ", "\n"]) {
+    const compressed = rows.join(separator);
+    assert.deepEqual(parse(compressed, "darwin"), parse(canonical, "darwin"));
+    assert.deepEqual(
+      planBatch(compressed, "darwin"),
+      planBatch(canonical, "darwin"),
+      "normalization preserves the same observation boundaries and discarded tail",
+    );
+  }
+  for (const key of ["up", "arrow down", "page down", "cmd + up", '"space"']) {
+    assert.deepEqual(
+      parse(`press ${key} inspect`),
+      parse(`press ${key}\ninspect`),
+    );
+  }
+  assert.deepEqual(
+    parse('hotkey cmd+l paste "https://example.invalid" press return inspect'),
+    parse(
+      'hotkey cmd+l\npaste "https://example.invalid"\npress return\ninspect',
+    ),
+  );
+});
+
+test("key boundary repair does not reinterpret text, app names or invalid keys", () => {
+  const text = "hotkey cmd+c press escape hotkey cmd+t inspect";
+  assert.deepEqual(parse(`paste ${JSON.stringify(text)}`), [
+    { action: "paste", text },
+  ]);
+  assert.deepEqual(parse("open press escape"), [
+    { action: "open", text: "press escape" },
+  ]);
+  for (const command of [
+    "hotkey cmd+unsupported inspect",
+    "press enter unexpected inspect",
+    "hotkey cmd+ press enter",
+  ]) {
+    assert.throws(
+      () => parse(`expect "A visible result" ${command}`),
+      (error) => error.line === 2 && error.command === command,
+      "feedback identifies the normalized line, even if the raw input has only one line",
+    );
+  }
+  assert.throws(() => parse("press escape press invalid"));
+  const deletion = parse(
+    'delete "selected file" hotkey cmd+backspace',
+    "darwin",
+  );
+  assert.equal(deletion[0].deletion, "selected file");
+});

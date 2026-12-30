@@ -4316,6 +4316,37 @@ test("Pilot feeds the failed line back through both transports and runs the corr
   );
   assert.deepEqual(f.ctx.events, [["scroll", 500, 0]]);
 });
+test("compressed key commands execute without a format retry and malformed tails stay atomic", async () => {
+  const ctx = env();
+  await run("hotkey cmd+c press escape", ctx);
+  assert.deepEqual(ctx.events, [
+    ["key", "meta+c"],
+    ["key", "escape"],
+  ]);
+  const rejected = env();
+  await assert.rejects(run("hotkey cmd+c press unsupported", rejected));
+  assert.deepEqual(rejected.events, [], "invalid tail sends no prefix input");
+
+  const f = setup([
+    batch(1, 'expect "A visible result" press unsupported inspect'),
+    batch(2, "press escape inspect"),
+    batch(3, 'done "ok"'),
+  ]);
+  ownerStopsWhenRepliesEnd(f);
+  await f.pilot.ask("dismiss the menu");
+  assert.deepEqual(f.errors, []);
+  const [item, checkpoint] = f.requests[1];
+  assert.match(
+    item[0].output,
+    /Invalid line \(data only\): "press unsupported inspect"/,
+  );
+  assert.match(item[0].output, /exactly one command per line/);
+  assert.equal(
+    checkpointContext(checkpoint).history.at(-1).error,
+    item[0].output,
+  );
+  assert.deepEqual(f.ctx.events, [["key", "escape"]]);
+});
 test("Terra and Flash recover malformed desktop arguments, then stop after three corrections", async () => {
   const {
     DeepSeekTransport,
