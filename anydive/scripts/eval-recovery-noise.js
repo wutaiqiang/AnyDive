@@ -265,7 +265,19 @@ async function noProgress(f) {
   for (let i = 0; i < 3; i++) {
     f.advance();
     f.noise(20 + f.pick(30));
+    const retained = structuredClone({
+      methods: f.loop.state.methods,
+      progressKeys: f.loop.state.progressKeys,
+    });
     f.rebuild(i === 1);
+    if (i === 1) {
+      // An explicit owner continuation now admits ONE immediate decision.
+      // Worker rebuilds and unrelated foreground churn still admit none.
+      assert(f.loop.plan());
+      assert.equal(f.loop.state.admission.reason, "owner-resume-inspection");
+      assert.deepEqual(f.loop.state.methods, retained.methods);
+      assert.deepEqual(f.loop.state.progressKeys, retained.progressKeys);
+    }
     f.loop.progress("unrelated-focus-" + i, {
       frame: f.frame(),
       steps,

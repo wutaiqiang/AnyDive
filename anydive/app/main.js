@@ -6811,6 +6811,10 @@ async function ensureTargetFocus(signal) {
   if (windows || linux) return true;
   const active = driver.active?.();
   if (active && active !== process.pid) return true;
+  // Our composer can retain key-window focus after the task starts. Release
+  // only our own window before restoring the remembered external PID; do not
+  // guess an application name or send keys to an unconfirmed destination.
+  releasePresentationFocus();
   return focusPrevious(240, signal);
 }
 function show() {
@@ -6839,7 +6843,8 @@ function show() {
   if (mac && config.onboarded) syncScreenObservation();
   ui("focus", opening);
 }
-async function release() {
+async function release(signal) {
+  signal?.throwIfAborted();
   if (!bar || bar.isDestroyed()) return;
   if (driver.hypr) {
     if (bar.isFocused()) await driver.release();
@@ -6858,7 +6863,7 @@ async function release() {
   // app owning the keyboard. Only change focus in that case: if another app
   // is already frontmost, it is the user's target and must keep focus.
   if (mac && !scoped() && (!active || active === process.pid))
-    await focusPrevious();
+    await focusPrevious(240, signal);
   if (windows) clearStaleBarFocus();
 }
 function releasePresentationFocus() {
@@ -8746,7 +8751,8 @@ function pilotEnvironment(prepare) {
       }
       throw Error("Unsupported assistant control.");
     },
-    async prepare() {
+    async prepare(signal) {
+      signal?.throwIfAborted();
       // A call uses the camera (or voice only); it must not park the bar or
       // require screen recording permission.
       if (callMode && (!callAssist || !ownerControls())) return;
@@ -8755,7 +8761,13 @@ function pilotEnvironment(prepare) {
       // ScreenCaptureKit excludes our application. Hiding the pinned panel
       // again for every speculative frame makes it blink while the owner talks.
       // Snapshot fallback still parks immediately before its actual capture.
-      if (mac && !scoped()) return;
+      if (mac && !scoped()) {
+        // Excluding AnyDive from screenshots does not release its keyboard
+        // focus. Restore the observed external app BEFORE the first capture
+        // and plan, without hiding/reopening the pinned panel.
+        await release(signal);
+        return;
+      }
       await prepare();
     },
     restoreVisibility: () => visibility?.restore(),

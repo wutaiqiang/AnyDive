@@ -177,7 +177,8 @@ class ExecutionRecovery {
     if (ownerResumed) {
       // The owner admitted a NEW inspection of the same unfinished task.
       // Keep action attempts, exclusions, used strategies, fallback and format
-      // budgets. Only the read-only evidence window belongs to this resume.
+      // budgets. The owner gets one fresh decision, not another slow-advice
+      // admission ceremony or permission to replay any earlier input.
       // Reconstructing a worker in the SAME revision must not renew it again.
       this.state.evidenceAfter = this.clock();
       delete this.state.waitUntil;
@@ -187,6 +188,14 @@ class ExecutionRecovery {
       delete this.state.scene;
       delete this.state.sceneEvidence;
       this.state.sceneWakes = 0;
+      const choice = memory?.questionMemory;
+      const unanswered =
+        choice?.scope === token.scope &&
+        choice?.goalId === token.goalId &&
+        choice.rows?.some((row) => row.state === "unanswered");
+      // "Continue" is not an answer to a missing recipient/permission. Do
+      // not spend another decision rephrasing the same unanswered question.
+      if (!unanswered) this.continuePlanning("owner-resume-inspection");
       this.report("reassessing", { reason: "owner-resume" });
     }
   }
@@ -312,8 +321,10 @@ class ExecutionRecovery {
       }
     this.enter("method-failed", { frame, evidence });
     if (!row.retryable) this.reject(steps, { frame, evidence, attempt });
-    // Failure is not progress and cannot replenish planning rounds. The
-    // initial recovery window already permits correction + route selection.
+    // A settled result deserves the next decision immediately, even if a
+    // DIFFERENT method spent the old fast-recovery window. This is scheduling
+    // only: the failed method's own retry limit/exclusion remains authoritative.
+    this.continuePlanning("settled-method-failure");
     this.report(row.retryable ? "retry-available" : "method-exhausted", {
       frame,
       failures: row.failures,
@@ -625,6 +636,18 @@ class ExecutionRecovery {
     this.admission(s.nextAdmission || "bounded-correction", s.rounds);
     delete s.nextAdmission;
     this.report("planning", { reason: s.incidents.at(-1)?.reason });
+    return true;
+  }
+  continuePlanning(reason) {
+    const s = this.state;
+    if (s.mode !== "recovery" || this.protocol.awaitingFrame != null)
+      return false;
+    // One decision per newly recorded dispatch result / admitted owner update.
+    // Do not call for changed screenshots, repeated guard vetoes, duplicate
+    // attempt IDs or late advice. None of the input/effect budgets are reset.
+    s.rounds = Math.min(s.rounds, this.limit - 1);
+    s.nextAdmission = reason;
+    delete s.waiting;
     return true;
   }
   handoff(frame) {
@@ -1216,7 +1239,7 @@ class ExecutionRecovery {
       }),
       admissionPolicy:
         "Native app preparation requires positive identity matching with activeAdvice.target; use an explicit app name rather than the overall task destination. lastDispatch preserves actual execution facts even when targetMatched:false; that does not certify the advised route, replenish decisions, or consume the intended interface. Reconcile such a receipt before one bounded correction of the same route. " +
-        "App/page changes, recaptures, new frame IDs and renamed questions are not task progress and do not replenish recovery rounds. Reuse the executed prefix and retained results. Follow activeAdvice's interface or establish why it is unavailable; do not substitute coordinates for keyboard-navigation or structured-ui. rejectedProposal records zero-dispatch protocol failures with monotonic and wall timestamps, not attempted desktop methods. Compare their age and the latest evidence; a delayed reply is not new progress. admittedAdvice records suggestions/reservations, not proof of execution; attemptedAdvice requires a matching dispatch receipt. Each distinct independently verified preparation of the admitted route permits a dependent decision, bounded by routePreparationCap; repeated preparation and passive waiting do not. Preparation preserves method exclusions and does not complete an obligation. An admitted owner resume permits a fresh bounded inspection, not replay of failed actions. When waiting, new scoped evidence can wake supervision without granting input or resetting attempts. A further round needs a bounded correction, a verified matching prerequisite repair, or an untried typed strategy for the same unfinished obligation; purpose/target paraphrases are not new strategies.",
+        "App/page changes, recaptures, new frame IDs and renamed questions are not task progress and do not replenish recovery rounds. Reuse the executed prefix and retained results. A newly recorded settled dispatch failure or admitted owner resume permits one immediate decision by the main planner, without waiting for slow advice; it never permits replay of an excluded method or unknown effect. Choose a useful different method or independent unfinished work from current evidence. Follow activeAdvice's interface or establish why it is unavailable; do not substitute coordinates for keyboard-navigation or structured-ui. rejectedProposal records zero-dispatch protocol failures with monotonic and wall timestamps, not attempted desktop methods. Compare their age and the latest evidence; a delayed reply is not new progress. admittedAdvice records suggestions/reservations, not proof of execution; attemptedAdvice requires a matching dispatch receipt. Each distinct independently verified preparation of the admitted route permits a dependent decision, bounded by routePreparationCap; repeated preparation and passive waiting do not. Preparation preserves method exclusions and does not complete an obligation. When waiting, new scoped evidence can wake supervision without granting input or resetting attempts. Advice is another possible route, not required approval of an ordinary next decision; purpose/target paraphrases alone are not new strategies.",
       methodPolicy:
         "Choose whether a corrected retry is useful from the actual failure and fresh evidence; retryable is permission, never an instruction to exhaust the budget. Ordinary failures allow up to 2 attempts; measured transient/stale pre-dispatch failures up to 3; a verified relevant prerequisite repair can reopen the related method, never beyond 4 total attempts on the same obstacle. Unsupported/ambiguous interfaces require another route, not waiting. Unknown effects must be inspected, not retried. excludedMethods are dispatch exclusions. Handoffs, advice, model changes, recaptures and unrelated progress never reset methodAttempts. Exhaustion excludes a method, not the Goal: change interface/route or advance independent work, retaining completed work.",
       policy:

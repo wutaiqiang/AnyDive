@@ -1208,7 +1208,7 @@ test("fallback can plan before slow advice arrives without increasing the obstac
   );
 });
 
-test("an admitted owner resume renews only current-state inspection, not attempts or planning", () => {
+test("an admitted owner resume permits one decision without refunding attempts or format repair", () => {
   let now = 100;
   const memory = {};
   const loop = new ExecutionRecovery(memory, token, { clock: () => now });
@@ -1237,6 +1237,8 @@ test("an admitted owner resume renews only current-state inspection, not attempt
   });
   assert.equal(resumed.context().evidenceWaitExpired, false);
   assert.equal(resumed.context().fallbackDecisionUsed, true);
+  assert.equal(resumed.plan(), true);
+  assert.equal(resumed.state.admission.reason, "owner-resume-inspection");
   assert.equal(resumed.plan(), false);
   assert.equal(resumed.fallbackDecision(), false);
   assert(resumed.excluded(failed));
@@ -1294,6 +1296,30 @@ test("recovery joins one already-started supervision request, not a rolling queu
   assert.deepEqual(frames, [5], "cancelled late advice cannot publish");
 });
 
+test("continue is not an answer to a pending scoped recipient choice", () => {
+  const memory = {
+    questionMemory: { ...token, rows: [{ state: "unanswered" }] },
+  };
+  const loop = new ExecutionRecovery(memory, token);
+  loop.enter("pending-choice", { frame: 1 });
+  loop.plan();
+  loop.plan();
+  const resumed = new ExecutionRecovery(
+    memory,
+    { ...token, revision: 2 },
+    { resume: true },
+  );
+  assert.equal(resumed.plan(), false);
+  memory.questionMemory.rows[0].state = "answered";
+  const answered = new ExecutionRecovery(
+    memory,
+    { ...token, revision: 3 },
+    { resume: true },
+  );
+  assert(answered.plan());
+  assert.equal(answered.plan(), false);
+});
+
 test("joining current supervision keeps its original timeout and rejects late publication", async (t) => {
   const deadline = new AbortController(),
     pending = Promise.withResolvers();
@@ -1337,6 +1363,7 @@ test("one inspection join never refills action recovery and survives worker repl
     { resume: true },
   );
   assert(resumed.joinCurrentReview());
+  assert.equal(resumed.plan(), true, "owner update permits one fresh decision");
   assert.equal(resumed.plan(), false);
 });
 
@@ -1365,6 +1392,11 @@ test("a transient review failure gets one fast advisory retry, not refunded acti
     { resume: true },
   );
   assert(resumed.retryReview(timeout));
+  assert.equal(
+    resumed.plan(),
+    true,
+    "owner update, not review retry, admits this decision",
+  );
   assert.equal(resumed.plan(), false);
 });
 
@@ -1667,9 +1699,10 @@ test("Safari and WeChat foreground/page churn plus verified preparation never re
   );
   assert.equal(
     resumed.plan(),
-    false,
-    "ordinary continue is not an owner correction",
+    true,
+    "owner continue admits one decision without treating app churn as progress",
   );
+  assert.equal(resumed.plan(), false);
   resumed.progress("material:qualified-news", {
     frame: 33,
     evidence: "New eligible article and full URL retained",
@@ -1677,21 +1710,46 @@ test("Safari and WeChat foreground/page churn plus verified preparation never re
   assert(resumed.plan(), "accepted task result advances the loop");
 });
 
-test("new failed action names cannot refund the same planning budget", () => {
+test("each settled failure admits one decision, but duplicate receipts and app churn do not", () => {
   const loop = new ExecutionRecovery({}, token);
   loop.enter("input-method", { frame: 1 });
   loop.plan();
   loop.plan();
-  for (let n = 0; n < 20; n++) {
-    loop.failed([{ action: "activate", text: "button:target" + n }], {
+  for (let n = 0; n < 4; n++) {
+    const steps = [{ action: "activate", text: "button:target" + n }];
+    const failure = {
       frame: n + 2,
       attempt: String(n),
       evidence: "No progress",
       retryable: false,
-    });
+    };
+    loop.failed(steps, failure);
+    assert(loop.plan());
+    assert.equal(loop.state.admission.reason, "settled-method-failure");
+    assert(loop.excluded(steps), "planning does not permit replay");
+    assert.equal(loop.state.progressKeys.length, 0);
+    assert.equal(loop.plan(), false);
+    loop.failed(steps, failure);
     loop.observeSurface({ app: "Browser", page: "https://example.test/" + n });
     assert.equal(loop.plan(), false);
   }
+});
+
+test("unknown effects and exhausted format repair do not gain decisions from failure reports", () => {
+  const loop = new ExecutionRecovery({}, token);
+  loop.enter("input-method", { frame: 1 });
+  loop.plan();
+  loop.plan();
+  loop.failed([{ action: "press", text: "enter" }], {
+    frame: 2,
+    attempt: "unknown-send",
+    evidence: "Receipt lost after dispatch",
+    failureKind: "unknown",
+  });
+  assert.equal(loop.plan(), false);
+  loop.handoffFormat(3, "Repeated malformed proposal");
+  assert.equal(loop.continuePlanning("dispatch-failed"), false);
+  assert.equal(loop.plan(), false);
 });
 
 test("typed route identity survives target paraphrases while a new interface gets one admission", () => {

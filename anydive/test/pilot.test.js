@@ -4133,7 +4133,7 @@ test("late grounding from a superseded turn cannot pause or mutate the new goal"
   assert.deepEqual(f.ctx.events, []);
 });
 
-test("resume retains the unmet grounding barrier without buying more unchanged decisions", async (t) => {
+test("resume permits one fresh decision but retains the unmet grounding barrier", async (t) => {
   const f = setup([
     batch(1, "click 400,500"),
     batch(2, 'done "saved"'),
@@ -4149,7 +4149,11 @@ test("resume retains the unmet grounding barrier without buying more unchanged d
   const requests = f.requests.length;
   await f.pilot.ask("继续");
   assert.equal(f.pilot.pending, true);
-  assert.equal(f.requests.length, requests);
+  assert.equal(f.requests.length, requests + 1);
+  assert.equal(
+    checkpointContext(f.requests.at(-1)[1]).executionLoop.admission.reason,
+    "owner-resume-inspection",
+  );
   assert.deepEqual(f.messages, []);
   assert.deepEqual(f.ctx.events, []);
 });
@@ -14663,7 +14667,7 @@ test("unchanged obstacle gets one fallback decision then reports unfinished inst
 });
 
 test(
-  "owner continue consumes delayed fresh supervision after an expired recovery window without retrying rejected input",
+  "owner continue chooses a fresh route while slow supervision is unresolved and never retries rejected input",
   { timeout: 5000 },
   async (t) => {
     const { ExecutionRecovery } = require("../app/pilot/response-loops");
@@ -14706,48 +14710,9 @@ test(
       batch("keyboard", 'hotkey cmd+f\ntype "requested headline"'),
       batch("done", 'done "查找框已输入请求的标题"'),
     );
-    const started = Promise.withResolvers(),
-      advice = Promise.withResolvers();
-    f.pilot.env.superviseTask = ({ signal }) => {
-      started.resolve(signal);
-      return advice.promise;
-    };
+    const advice = Promise.withResolvers();
+    f.pilot.env.superviseTask = () => advice.promise;
     const resumed = f.pilot.ask("继续");
-    const reviewSignal = await Promise.race([started.promise, resumed]);
-    await new Promise(setImmediate);
-    assert.equal(
-      f.pilot.harness.goalCurrent().status,
-      "active",
-      "continue must not immediately pause against the previous expired deadline",
-    );
-    assert(reviewSignal && !reviewSignal.aborted);
-    assert.equal(
-      f.requests.length,
-      beforeRequests,
-      "resume itself buys inspection, not another main planner request",
-    );
-    assert.deepEqual(f.pilot.taskMemory.executionRecovery.methods, old.methods);
-    advice.resolve({
-      outcome: "continue",
-      evidence: "The news list is visible; Find is an untried interface",
-      obligations: [
-        {
-          id: "news",
-          description: "Collect the headlines",
-          state: "pending",
-          evidence: "Article URL is missing",
-        },
-      ],
-      remaining: ["Find the headline with the browser keyboard interface"],
-      proposalDecisions: [],
-      nextStep: {
-        obligationId: "news",
-        strategy: "keyboard-find",
-        purpose: "Find the headline",
-        target: "Current news list",
-        expectedResult: "The headline is focused",
-      },
-    });
     await resumed;
     assert.deepEqual(f.errors, []);
     assert.equal(f.requests.length, beforeRequests + 2);
@@ -14757,7 +14722,7 @@ test(
     const first = checkpointContext(
       f.requests[beforeRequests][1],
     ).executionLoop;
-    assert.equal(first.admission.reason, "distinct-advisory-route");
+    assert.equal(first.admission.reason, "owner-resume-inspection");
     assert(first.excludedMethods.length > 0);
   },
 );
@@ -17068,3 +17033,55 @@ test("Pilot Copy awaits native-style clipboard promises and publishes the actual
   assert.equal(material.items[0].source, "clipboard");
   assert.deepEqual(f.ctx.events, [["key", "meta+c"]]);
 });
+
+test(
+  "successive settled tool failures keep one planner moving while slow supervision never returns",
+  { timeout: 5000 },
+  async (t) => {
+    const f = setup([
+      batch(1, 'activate "button:First route"'),
+      batch(2, 'activate "button:Second route"'),
+      batch(3, 'activate "button:Third route"'),
+      batch(4, 'expect "Find panel visible"\nhotkey cmd+f'),
+      batch(5, 'done "查找框已打开"'),
+    ]);
+    t.after(() => f.pilot.close());
+    stepCycleFixture(f);
+    const slow = Promise.withResolvers();
+    f.pilot.env.superviseTask = () => slow.promise;
+    const failures = [],
+      reports = [];
+    f.ctx.structuredAction = async (step) => {
+      failures.push(step.text);
+      return {
+        status: "not-dispatched",
+        failureKind: "unavailable",
+        reason: "The requested native interface is unavailable",
+      };
+    };
+    f.pilot.env.verifyStep = async () => ({
+      outcome: "verified",
+      evidence: "Browser Find panel is visible",
+    });
+    f.pilot.env.diagnose = (_, row) => reports.push(row);
+    await f.pilot.ask("打开查找框");
+    assert.deepEqual(f.errors, []);
+    assert.equal(failures.length, 3);
+    assert.deepEqual(f.ctx.events, [["key", "meta+f"]]);
+    assert.equal(f.messages.at(-1), "查找框已打开");
+    assert.equal(f.requests.length, 5);
+    assert(
+      !reports.some(
+        (r) =>
+          r.loopLane === "execution" &&
+          ["waiting-evidence", "joining-review"].includes(r.loopState),
+      ),
+    );
+    const context = checkpointContext(f.requests[3][1]);
+    assert.equal(
+      context.executionLoop.admission.reason,
+      "settled-method-failure",
+    );
+    assert.equal(context.executionLoop.excludedMethods.length, 3);
+  },
+);

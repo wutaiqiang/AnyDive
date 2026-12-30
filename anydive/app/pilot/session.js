@@ -3702,6 +3702,11 @@ class Pilot {
       );
       recoveryLoop.enter("input-method", { frame, evidence: reason });
       if (steps) recoveryLoop.reject(steps, { frame, evidence: reason });
+      // A returned definite dispatch failure is new execution evidence, not
+      // another speculative/duplicate proposal. Let the SAME planner select
+      // another method now; method/effect exclusions still govern dispatch.
+      if (code === "dispatch-failed")
+        recoveryLoop.continuePlanning("dispatch-failed");
     };
     const repairProgress = (
       key,
@@ -4877,7 +4882,7 @@ class Pilot {
         combined.throwIfAborted();
       }
       this.wire.warm?.();
-      if (!conversationOnly) await env.prepare();
+      if (!conversationOnly) await env.prepare(combined);
       combined.throwIfAborted();
       cap.select(this.screen);
       if (voice || redirected || task) cap.fence();
