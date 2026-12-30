@@ -1340,6 +1340,221 @@ test("one inspection join never refills action recovery and survives worker repl
   assert.equal(resumed.plan(), false);
 });
 
+test("a transient review failure gets one fast advisory retry, not refunded action budgets", () => {
+  const memory = {};
+  const loop = new ExecutionRecovery(memory, token);
+  loop.enter("grounding-unverified", { frame: 1 });
+  loop.plan();
+  loop.plan();
+  loop.formatRetry();
+  const timeout = new DOMException("deadline", "TimeoutError");
+  assert.equal(loop.retryReview(Error("bad credentials")), false);
+  assert(loop.retryReview(timeout));
+  assert.equal(loop.plan(), false);
+  assert.equal(loop.canCorrectFormat(), false);
+  loop.observeSurface({ app: "Safari" });
+  loop.observeSurface({ app: "WeChat" });
+  loop.handoff(2);
+  assert.equal(
+    new ExecutionRecovery(memory, token).retryReview(timeout),
+    false,
+  );
+  const resumed = new ExecutionRecovery(
+    memory,
+    { ...token, revision: 3 },
+    { resume: true },
+  );
+  assert(resumed.retryReview(timeout));
+  assert.equal(resumed.plan(), false);
+});
+
+test("format repair renews only after a verified milestone, never app churn or continuation", () => {
+  const memory = {};
+  const loop = new ExecutionRecovery(memory, token);
+  assert(loop.formatRetry());
+  loop.handoffFormat(2, "Missing text quotes; no input dispatched");
+  assert.equal(loop.plan(), false);
+  assert.equal(loop.fallbackDecision(), false);
+  loop.progress("focus:3", {
+    frame: 3,
+    evidence: "Safari frontmost",
+    steps: [{ action: "focus", text: "Safari" }],
+  });
+  assert.equal(loop.canCorrectFormat(), false);
+  const resumed = new ExecutionRecovery(
+    memory,
+    { ...token, revision: 3 },
+    { resume: true },
+  );
+  assert.equal(resumed.canCorrectFormat(), false);
+  resumed.progress("material:article-1", {
+    frame: 5,
+    evidence: "A new requested article and its URL are saved",
+  });
+  assert(resumed.formatRetry());
+  assert.equal(
+    resumed.protocol.corrections,
+    2,
+    "cumulative telemetry is retained",
+  );
+  assert.equal(resumed.protocol.episodeCorrections, 1);
+});
+
+test("verified preparation of an admitted route advances once without replenishing failed methods", () => {
+  let now = 100;
+  const loop = new ExecutionRecovery({}, token, { clock: () => now });
+  loop.enter("grounding-unverified", { frame: 1 });
+  loop.plan();
+  loop.plan();
+  loop.state.waitUntil = 90;
+  loop.state.waitReviewJoined = true;
+  const contract = { ...token, version: 1 };
+  const advice = {
+    ...assessment,
+    version: 1,
+    frame: 2,
+    nextStep: {
+      obligationId: "range",
+      strategy: "focus",
+      purpose: "Bring ChatApp forward",
+      target: "ChatApp",
+      expectedResult: "ChatApp is frontmost",
+    },
+  };
+  assert(loop.advice(advice, contract));
+  assert.equal(
+    loop.waitBudget(1000).remaining,
+    1000,
+    "a genuinely new route owns a fresh inspection window",
+  );
+  assert(loop.plan());
+  const steps = [{ action: "focus", text: "ChatApp" }];
+  const key = loop.proposed(steps, 3);
+  loop.dispatched(steps, { completed: 1 }, 3, key);
+  assert.equal(loop.plan(), false, "dispatch alone cannot buy continuation");
+  now += 1500;
+  loop.progress("step:focus", {
+    frame: 4,
+    dispatchedFrame: 3,
+    evidence: "Native foreground confirms ChatApp",
+    steps,
+  });
+  assert(loop.plan());
+  assert.equal(loop.context().admission.reason, "verified-route-preparation");
+  assert.equal(loop.waitBudget(1000).remaining, 1000);
+  loop.progress("duplicate-focus", {
+    frame: 5,
+    dispatchedFrame: 3,
+    evidence: "Same foreground",
+    steps,
+  });
+  assert.equal(
+    loop.plan(),
+    false,
+    "another receipt for the same preparation cannot loop",
+  );
+  assert.equal(loop.advice({ ...advice, frame: 6 }, contract), false);
+});
+
+test("structured suggestion followed by pointer input is not recorded as an attempted structured route", () => {
+  const loop = new ExecutionRecovery({}, token);
+  loop.enter("grounding-unverified", { frame: 1 });
+  loop.plan();
+  loop.plan();
+  const contract = { ...token, version: 1 };
+  const advice = {
+    ...assessment,
+    version: 1,
+    frame: 2,
+    nextStep: {
+      obligationId: "range",
+      strategy: "structured-ui",
+      purpose: "Use the composer control",
+      target: "ChatApp composer",
+      expectedResult: "Composer focused",
+    },
+  };
+  assert(loop.advice(advice, contract));
+  assert(loop.plan());
+  const pointer = [{ action: "click", x: 500, y: 500 }];
+  const key = loop.proposed(pointer, 3);
+  loop.dispatched(pointer, { completed: 0 }, 3, key);
+  assert.deepEqual(loop.context().attemptedAdvice, []);
+  assert.equal(loop.context().admittedAdvice[0].proposalMismatch, true);
+  assert(loop.advice({ ...advice, frame: 4 }, contract));
+  assert(loop.plan());
+  const structured = [{ action: "focus_next", text: "textfield:Composer" }];
+  const corrected = loop.proposed(structured, 5);
+  loop.dispatched(structured, { completed: 1 }, 5, corrected);
+  assert.equal(loop.context().attemptedAdvice[0].strategy, "structured-ui");
+  assert.equal(loop.advice({ ...advice, frame: 6 }, contract), false);
+  assert.equal(loop.state.adviceRoutes.length, 1);
+});
+
+test("a repeatedly diverging proposal can readmit the untried route only once", () => {
+  const loop = new ExecutionRecovery({}, token);
+  loop.enter("grounding-unverified", { frame: 1 });
+  const contract = { ...token, version: 1 };
+  const advice = {
+    ...assessment,
+    version: 1,
+    frame: 2,
+    nextStep: {
+      strategy: "structured-ui",
+      purpose: "Use controls",
+      target: "ChatApp",
+      expectedResult: "Input focused",
+    },
+  };
+  assert(loop.advice(advice, contract));
+  loop.proposed([{ action: "click", x: 10, y: 10 }], 3);
+  assert(loop.advice({ ...advice, frame: 4 }, contract));
+  loop.proposed([{ action: "click", x: 20, y: 20 }], 5);
+  assert.equal(loop.advice({ ...advice, frame: 6 }, contract), false);
+});
+
+test("fast review fallback consumes freshest same-goal snapshot and stops after its own failure", async (t) => {
+  const pending = Promise.withResolvers();
+  const calls = [],
+    published = [];
+  const loop = new ExecutionRecovery({}, token);
+  loop.enter("grounding-unverified", { frame: 1 });
+  const supervisor = new TaskSupervisor({
+    interval: 0,
+    retryFast: (e) => loop.retryReview(e),
+    assess: (input) => {
+      calls.push(input);
+      if (input.fastRecovery)
+        throw new DOMException("fast failed", "TimeoutError");
+      return pending.promise;
+    },
+    publish: (value) => {
+      published.push(value);
+      return true;
+    },
+  });
+  t.after(() => supervisor.close());
+  supervisor.observe(sample(2, 5));
+  await tick();
+  supervisor.observe(sample(4, 6));
+  const joined = supervisor.waitForCurrentAdvice();
+  pending.reject(new DOMException("slow failed", "TimeoutError"));
+  assert.equal((await joined).state, "unavailable");
+  assert.deepEqual(
+    calls.map((r) => [r.frame, !!r.fastRecovery]),
+    [
+      [5, false],
+      [6, true],
+    ],
+  );
+  assert.deepEqual(published, []);
+  assert.equal(supervisor.pending, null);
+  assert.equal(
+    loop.retryReview(new DOMException("again", "TimeoutError")),
+    false,
+  );
+});
+
 test("new retained results wake slow supervision once without waiting for two GUI milestones", async (t) => {
   const seen = [];
   const loop = new TaskSupervisor({
@@ -1391,7 +1606,11 @@ test("format repair cannot refund business rounds or reset through handoff, unre
   assert.equal(first.consumeFormatRetry(), false);
   first.handoff(2);
   assert.equal(first.canCorrectFormat(), false);
-  first.progress("unrelated", { frame: 3, evidence: "Another field expanded" });
+  first.progress("unrelated", {
+    frame: 3,
+    evidence: "Safari is frontmost",
+    steps: [{ action: "focus", text: "Safari" }],
+  });
   assert.equal(first.canCorrectFormat(), false);
   const restored = new ExecutionRecovery(memory, { ...token, revision: 2 });
   assert.equal(restored.context().formatCorrections, 1);

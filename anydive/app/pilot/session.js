@@ -3705,7 +3705,12 @@ class Pilot {
         );
         if (methodBlock()) return false;
       }
-      return recoveryLoop.progress(key, { frame, evidence, steps });
+      return recoveryLoop.progress(key, {
+        frame,
+        dispatchedFrame,
+        evidence,
+        steps,
+      });
     };
     const retryTask = Symbol("retry-task");
     const recoverTask = (reason, evidence, { releaseStep = false } = {}) => {
@@ -3783,6 +3788,7 @@ class Pilot {
       typeof env.superviseTask === "function"
         ? new TaskSupervisor({
             assess: (input) => env.superviseTask(input),
+            retryFast: (error) => recoveryLoop.retryReview(error),
             signal: combined,
             publish: (value, input) =>
               this.harness.recordTaskAssessment(
@@ -5592,6 +5598,15 @@ class Pilot {
               reviewBudgetMs: waiting.remaining,
             });
             c.status("Checking the current state…", "Thinking");
+            const onRecoveryObservation = (row) => {
+              const version = recoveryLoop.state.sceneEvidence?.version;
+              recoveryLoop.wakeObservation(row, waiting.after);
+              if (version !== recoveryLoop.state.sceneEvidence?.version)
+                observeSupervision();
+              // Observation may wake the advisory lane, never authorize an
+              // input or certify success. It keeps its OWN capture timestamp.
+              return false;
+            };
             let wake =
               waiting.remaining > 0
                 ? await require("./evidence-wait").waitForEvidence({
@@ -5601,15 +5616,7 @@ class Pilot {
                     after: waiting.after,
                     timeoutMs: waiting.remaining,
                     assessmentReady,
-                    onObservation: (row) => {
-                      const version = recoveryLoop.state.sceneEvidence?.version;
-                      recoveryLoop.wakeObservation(row, waiting.after);
-                      if (version !== recoveryLoop.state.sceneEvidence?.version)
-                        observeSupervision();
-                      // Only a useful scoped assessment, not raw scene change,
-                      // wakes the main planner. The evidence keeps its own time.
-                      return false;
-                    },
+                    onObservation: onRecoveryObservation,
                   })
                 : "recapture";
             combined.throwIfAborted();
@@ -5634,23 +5641,47 @@ class Pilot {
               if (assessmentReady()) wake = "advice";
             }
             if (wake === "recapture" && !recoveryLoop.waitExpired()) {
-              // No novel route/evidence after the bounded fallback. Preserve
-              // the goal and receipts, but do not pretend hundreds of empty
-              // polls are productive work or claim the task was completed.
-              this.pause();
               const unavailable = ["unavailable", "discarded"].includes(
                 (joinedReview || supervisor?.review)?.state,
               );
-              return paused(
-                tr(
-                  unavailable
-                    ? "The recovery check did not return usable evidence. Completed work is saved; the task is unfinished."
-                    : "No new usable recovery route was confirmed. Completed work is saved; the task is unfinished.",
-                ),
-                unavailable
-                  ? "recovery-review-unavailable"
-                  : "recovery-no-new-route",
-              );
+              const reason = unavailable
+                ? "recovery-review-unavailable"
+                : "recovery-no-new-route";
+              if (supervisor) {
+                // Expiring a LOCAL decision/inspection budget cannot close
+                // the WHOLE long-running task, its eyes or its supervisor.
+                // Park without timer/poll/model-call churn. A fresh scoped
+                // scene can wake coalesced supervision; only admitted advice
+                // wakes execution. User steer/stop/source changes still abort.
+                recoveryLoop.park(reason);
+                c.status(
+                  tr(
+                    "This step is blocked. Progress is saved; watching for new evidence or a usable route.",
+                  ),
+                  "Waiting",
+                );
+                wake = await require("./evidence-wait").waitForEvidence({
+                  bus: this.harness,
+                  token: goalToken,
+                  signal: combined,
+                  after: waiting.after,
+                  timeoutMs: null,
+                  assessmentReady,
+                  onObservation: onRecoveryObservation,
+                });
+                combined.throwIfAborted();
+                work.check();
+              } else {
+                // Embedders without an advisory/observation lane cannot make
+                // event-driven progress. Report that capability boundary.
+                this.pause();
+                return paused(
+                  tr(
+                    "The recovery check did not return usable evidence. Completed work is saved; the task is unfinished.",
+                  ),
+                  reason,
+                );
+              }
             }
           }
           combined.throwIfAborted();
@@ -7616,7 +7647,13 @@ class Pilot {
               error.recovery ||
               "No effects executed in this batch. " +
                 error.message +
-                " Reissue ONE available tool call matching its schema: visual_hint for locating existing objects, screen_ink for free drawings, desktop only for requested computer input (typed actions must be non-empty; expect/target alone are not actions). Never replace display-only annotation with clicks or typing. No Markdown.";
+                " Reissue ONE available tool call matching its schema: visual_hint for locating existing objects, screen_ink for free drawings, desktop only for requested computer input. Never replace display-only annotation with clicks or typing. No Markdown. " +
+                require("./desktop-actions").repairInstructions(
+                  times.desktopProtocol ??
+                    (require("./desktop-actions").enabled(base)
+                      ? "typed"
+                      : "legacy"),
+                );
             this.log.push({ error: reason });
             this.log = this.log.slice(-12);
             this.wire.previous = null;
@@ -7628,6 +7665,25 @@ class Pilot {
                 }
               : undefined;
             cap.fence();
+            continue;
+          }
+          if (
+            !question &&
+            !combined.aborted &&
+            !stream.started &&
+            error instanceof DesktopFormatError &&
+            supervisor
+          ) {
+            trace("replan", error);
+            const evidence =
+              "No effects executed in this batch. Protocol repair exhausted: " +
+              error.message +
+              " " +
+              require("./desktop-actions").repairInstructions(
+                times.desktopProtocol,
+              );
+            recoverTask("protocol-format", evidence);
+            recoveryLoop.handoffFormat(description.frame, evidence);
             continue;
           }
           trace(
@@ -7968,6 +8024,22 @@ class Pilot {
             !recoveryLoop.canCorrectFormat(correctionLimit) ||
             /unsafe/.test(error.message)
           ) {
+            if (supervisor && !/unsafe/.test(error.message)) {
+              trace("replan", error);
+              const evidence =
+                "No actions executed in this batch. Protocol repair exhausted: " +
+                error.message +
+                ". " +
+                (error.hint || "") +
+                " " +
+                require("./desktop-actions").repairInstructions(
+                  times.desktopProtocol,
+                );
+              recoverTask("protocol-format", evidence);
+              recoveryLoop.handoffFormat(description.frame, evidence);
+              record();
+              continue;
+            }
             trace("rejected", error);
             if (error.line && (env.trace || env.correctionLimit))
               throw Error(
@@ -7998,7 +8070,13 @@ class Pilot {
             (rejected
               ? " Invalid line (data only): " + JSON.stringify(rejected)
               : "") +
-            " Reissue the corrected desktop tool matching its supplied schema. With typed actions, keep expect/target separate and include at least one actual action. With legacy commands, use exactly one command per line with newline characters (escaped as \\n inside JSON). Do not repeat completed actions." +
+            " " +
+            require("./desktop-actions").repairInstructions(
+              times.desktopProtocol ??
+                (require("./desktop-actions").enabled(base)
+                  ? "typed"
+                  : "legacy"),
+            ) +
             (/scroll|滚动/i.test(rejected)
               ? " Use scroll DY[,DX] with signed integers (negative up, positive down). For vertical scrolling use scroll 400 (down) or scroll -400 (up), or scroll X,Y,400 to move the pointer first; scroll 0,400 is horizontal and will not move a webpage vertically."
               : "") +
@@ -8066,6 +8144,10 @@ class Pilot {
             return completion;
           }
         }
+        const recoveryRouteKey = recoveryLoop.proposed(
+          steps,
+          description.frame,
+        );
         if (!question && env.ground && frame.images?.[0]) {
           const targetIndex = steps.findIndex(
             (step, index) =>
@@ -8832,6 +8914,13 @@ class Pilot {
           if (combined.aborted || receipt.remaining) receipt.interrupted = true;
           if (this.run === run && this.taskMemory)
             recordInputs(this.taskMemory, steps, receipt);
+          if (this.run === run)
+            recoveryLoop.dispatched(
+              steps,
+              receipt,
+              description.frame,
+              recoveryRouteKey,
+            );
           if (this.run === run) {
             if (cycleStep != null) {
               cycle.dispatched(cycleStep, receipt, cap.boundary);

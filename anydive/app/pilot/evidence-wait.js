@@ -71,10 +71,14 @@ async function waitForEvidence({
           if (settled) break;
         }
       }
-      timer = setTimeout(
-        () => finish("recapture"),
-        Math.max(1, Math.min(timeoutMs, 65000)),
-      );
+      // null means a dormant event subscription, NOT another polling budget.
+      // Goal/source cancellation still releases it immediately. A bounded
+      // active review uses the usual numeric deadline above this stage.
+      if (timeoutMs !== null && !settled)
+        timer = setTimeout(
+          () => finish("recapture"),
+          Math.max(1, Math.min(timeoutMs, 65000)),
+        );
     });
   } finally {
     clearTimeout(timer);

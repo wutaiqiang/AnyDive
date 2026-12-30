@@ -88,17 +88,21 @@ class DeepSeekTransport extends require("./windows/chat").ChatTransport {
       return;
     const raw = call.function.arguments;
     if (raw.length > 100000) throw Error("Desktop command batch too large.");
-    // Only decode the first commands string. Leave incomplete escapes for
-    // the next delta. CommandStream enforces complete lines and its allowlist.
-    if (!raw.includes("\\n")) return;
-    const match =
-      /^\s*\{\s*"commands"\s*:\s*"((?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[\da-fA-F]{4}))*)/.exec(
-        raw,
-      );
-    if (!match) return;
-    const commands = JSON.parse('"' + match[1] + '"');
-    if (commands.length > 16000)
-      throw Error("Desktop command batch too large.");
+    // Wait for the complete envelope, not just its first commands field.
+    // Otherwise a later conflicting actions field or misplaced metadata can
+    // reject a batch AFTER its scroll prefix already ran. Stream UI updates
+    // continue; this adds no model turn and preserves normal raw-tool streaming.
+    let commands;
+    try {
+      const args = JSON.parse(raw);
+      if (!args || typeof args.commands !== "string") return;
+      delete args.observation;
+      delete args.focusedApp;
+      commands = require("./pilot/desktop-actions").compile(args);
+      require("./pilot/dsl").planBatch(commands);
+    } catch {
+      return; // Final parsing owns the exact repair receipt/history.
+    }
     const end = commands.lastIndexOf("\n") + 1;
     if (!end || end <= stream.prefix.length) return;
     status?.("Generating actions · {count}", {

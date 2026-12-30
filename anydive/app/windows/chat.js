@@ -634,6 +634,11 @@ class ChatTransport {
     const send = (tools) => {
       request = taskEnvelope(base, history, tools, observe);
       this.configureRequest?.(request, base);
+      times.desktopProtocol = !tools
+        ? "raw"
+        : desktopActions.enabled(base)
+          ? "typed"
+          : "legacy";
       const body = JSON.stringify(request);
       times.bytes = Buffer.byteLength(body);
       times.transport = request.stream ? "SSE" : "HTTPS";

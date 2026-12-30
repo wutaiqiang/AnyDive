@@ -7,6 +7,41 @@ const {
   requiresUserIntervention,
 } = require("../app/harness/task-outcome");
 const { parse, review } = require("../app/pilot/task-review");
+
+test("supervision timeout fallback keeps the goal but disables deliberate thinking", async () => {
+  const { bus } = fixture();
+  const goal = bus.goalCurrent();
+  await review(
+    {
+      host: "direct",
+      base: "https://example.invalid/v1",
+      model: "deepseek-flash",
+    },
+    {
+      goal,
+      taskContract: goal.taskContract,
+      image: "fresh-image",
+      purpose: "supervision",
+      fastRecovery: true,
+      transport: async (_, options) => {
+        const body = JSON.parse(options.body);
+        assert.equal(body.tools, undefined);
+        assert.deepEqual(body.thinking, { type: "disabled" });
+        assert.equal(body.max_tokens, 1800);
+        assert.match(
+          body.messages[0].content,
+          /previous advisory request timed out/,
+        );
+        assert.match(body.messages[0].content, /ONGOING task/);
+        return Response.json({
+          choices: [
+            { message: { content: JSON.stringify(result("continue")) } },
+          ],
+        });
+      },
+    },
+  );
+});
 const { waitForEvidence } = require("../app/pilot/evidence-wait");
 
 const result = (outcome = "complete") => ({

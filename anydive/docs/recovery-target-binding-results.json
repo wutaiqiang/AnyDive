@@ -1,0 +1,68 @@
+{
+  "date": "2026-12-30",
+  "environment": "Linux simulation; no real Mac or model service calls",
+  "baseline": {
+    "case": 7,
+    "result": "failed before target binding; passed after"
+  },
+  "matrix": {
+    "expectedCombinations": 13824,
+    "tested": 13824,
+    "passed": 13824,
+    "failed": 0,
+    "outcomes": {
+      "continued-once": 1728,
+      "withheld-input": 12096
+    },
+    "coveredPairs": 341,
+    "coveredTriples": 2374,
+    "coveredLevels": {
+      "expired": [false, true],
+      "reply": ["valid", "unquoted", "mixed-schema", "garbage"],
+      "receipt": ["success", "not-dispatched", "interrupted"],
+      "evidence": ["fresh", "stale", "late", "duplicate"],
+      "rebuild": [false, true],
+      "provider": ["healthy", "timeout", "garbage"],
+      "route": ["focus", "structured-ui"],
+      "destination": ["requested-app", "unrelated-app"],
+      "order": [
+        "advice,worker,pixels",
+        "advice,pixels,worker",
+        "worker,advice,pixels",
+        "worker,pixels,advice",
+        "pixels,advice,worker",
+        "pixels,worker,advice"
+      ]
+    }
+  },
+  "testAssertionsChanged": false,
+  "scope": "Explicit native application destinations; successful dispatch and route-relevant progress recorded separately",
+  "limitations": [
+    "Does not measure model quality, Mac task completion rate, or latency",
+    "Free-form control/page semantics still require their independent observers"
+  ],
+  "fullSuite": {
+    "command": "node --test --test-concurrency=4",
+    "tests": 3723,
+    "pass": 3721,
+    "fail": 0,
+    "cancelled": 0,
+    "skipped": 2,
+    "todo": 0,
+    "pilotCombinations": 384
+  },
+  "sourceSha256": {
+    "app/pilot/response-loops.js": "7b6fa36e3e21cc41eb664e37aa00bd487644cf7f667628e3b2c04d178a1748e5",
+    "app/pilot/task-review.js": "73bb33b1d068c71e8b4b2c607deb5d95dd9d0ab89935a8e3fe65c0c69c722640",
+    "app/diagnostics.js": "ddf2ac97bf8de257736eb67eb25f7e2c9faa7be42e5371a1ff789e182c221819",
+    "test/recovery-route-binding.test.js": "e65266fd93abf65b6bbba6846bc4a0d7c4faf003905d01efb5842314fad318f9"
+  },
+  "supplementalSuite": {
+    "command": "node --test test/recovery-route-binding.test.js test/diagnostics.test.js",
+    "pass": 71,
+    "fail": 0,
+    "cancelled": 0,
+    "skipped": 0,
+    "note": "Includes telemetry sanitizer regression added after the full-suite process started; overlapping tests are not added to the full-suite count."
+  }
+}

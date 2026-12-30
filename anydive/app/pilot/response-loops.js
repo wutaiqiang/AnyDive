@@ -6,6 +6,9 @@ const preparatory = (steps) =>
   steps.length === 1 && ["switch", "open", "focus"].includes(steps[0].action);
 const methodAttemptCap = 4;
 const adviceRouteCap = 4;
+// Bound an unresolved route, not the lifetime/length of the whole task.
+// Every slot requires its own dispatched-and-independently-verified receipt.
+const routePreparationCap = 4;
 const normalizeRouteText = (value) =>
   String(value || "")
     .normalize("NFKC")
@@ -20,6 +23,49 @@ const adviceRouteKey = (next, obligationId) =>
     // distinct routes minted by paraphrasing purpose/target.
     normalizeRouteText(next.strategy || "unspecified"),
   ]);
+const routeMatches = (strategy, steps) => {
+  const chord = (s) => require("./action-semantics").describe(s).chord;
+  switch (strategy) {
+    case "focus":
+      return steps.some((s) => ["open", "switch", "focus"].includes(s.action));
+    case "structured-ui":
+      return steps.some((s) =>
+        ["activate", "focus_next", "focus_previous"].includes(s.action),
+      );
+    case "keyboard-find":
+      return steps.some((s) => /^(meta|ctrl)\+f$/u.test(chord(s)));
+    case "keyboard-navigation":
+      return steps.some((s) => ["press", "hotkey"].includes(s.action));
+    case "direct-navigation":
+      return steps.some(
+        (s) => s.action === "open_url" || /^(meta|ctrl)\+l$/u.test(chord(s)),
+      );
+    case "pointer":
+      return steps.some((s) =>
+        ["click", "double", "right", "drag", "scroll"].includes(s.action),
+      );
+    case "inspect":
+      return steps.some((s) => ["inspect", "observe"].includes(s.action));
+    default:
+      return false;
+  }
+};
+// Interface selection and destination identity are independent. Native app
+// commands carry an explicit destination; require a POSITIVE identity match,
+// including catalog/alias normalization. appMatch(null) is not permission to
+// attribute an unknown app to the route. Free-form control prose is not an app
+// identity either: supervision can clarify it on the same bounded route.
+// Other commands still rely on their control binding / independent step eye;
+// this does not turn coordinates or a successful shortcut into semantic proof.
+const routeTargetMatches = (route, steps) =>
+  steps.every(
+    (step) =>
+      !["open", "switch", "focus"].includes(step.action) ||
+      require("./task-state").appMatch(route.target, step.text) === true,
+  );
+const sameRouteTarget = (a, b) =>
+  normalizeRouteText(a) === normalizeRouteText(b) ||
+  require("./task-state").appMatch(a, b) === true;
 const preparation = (steps) => {
   if (!steps?.length) return false;
   const { describe, navigationSteps } = require("./action-semantics");
@@ -43,6 +89,9 @@ const preparation = (steps) => {
         ["type", "paste", "press", "hotkey"].includes(step.action)),
   );
 };
+const activePreparation = (steps) =>
+  preparation(steps) &&
+  steps.some((step) => require("./action-semantics").describe(step).input);
 const terminalFailure = new Set(["unavailable", "ambiguous", "invalid"]);
 const transientFailure = new Set([
   "transient",
@@ -102,8 +151,9 @@ class ExecutionRecovery {
       prior.mode === "recovery";
     Object.assign(this.state, token);
     if (memory) memory.executionRecovery = this.state;
-    // Protocol repair is independent of action recovery. Ordinary continue,
-    // worker/model replacement and unrelated valid actions do not refund it.
+    // Protocol repair is independent of action recovery. A real verified
+    // milestone starts a new formatting episode; continue, app switches and
+    // unrelated valid preparation cannot refund an unresolved episode.
     const protocol = memory?.protocolRecovery;
     this.protocol =
       protocol &&
@@ -112,6 +162,7 @@ class ExecutionRecovery {
         ? protocol
         : { scope: token?.scope, goalId: token?.goalId, corrections: 0 };
     if (memory) memory.protocolRecovery = this.protocol;
+    this.protocol.episodeCorrections ??= this.protocol.corrections;
     this.state.methods ||= [];
     this.state.routes ||= [];
     this.state.obstacleVersion ||= 0;
@@ -129,6 +180,8 @@ class ExecutionRecovery {
       this.state.evidenceAfter = this.clock();
       delete this.state.waitUntil;
       delete this.state.waitReviewJoined;
+      delete this.state.reviewFallbackUsed;
+      delete this.state.waiting;
       delete this.state.scene;
       delete this.state.sceneEvidence;
       this.state.sceneWakes = 0;
@@ -250,6 +303,11 @@ class ExecutionRecovery {
           ),
         );
     row.retryable = retryable && row.failures < row.attemptLimit;
+    for (const route of s.adviceRoutes)
+      if (route.state === "attempted" && same(route.method || [], method)) {
+        route.verification = "failed";
+        route.evidence = evidence.slice(0, 240);
+      }
     this.enter("method-failed", { frame, evidence });
     if (!row.retryable) this.reject(steps, { frame, evidence });
     // Failure is not progress and cannot replenish planning rounds. The
@@ -284,6 +342,10 @@ class ExecutionRecovery {
   }
   sceneUpdated(row) {
     const s = this.state;
+    const signature = this.sceneSignature(row);
+    s.sceneHistory ||= [];
+    if (!s.sceneHistory.includes(signature)) s.sceneHistory.push(signature);
+    if (s.sceneHistory.length > 16) s.sceneHistory.shift();
     s.sceneWakes = (s.sceneWakes || 0) + 1;
     s.obstacleVersion++;
     s.sceneEvidence = {
@@ -302,6 +364,18 @@ class ExecutionRecovery {
       frame: row.frame,
       capturedAt: row.capturedAt,
     });
+  }
+  sceneSignature(row) {
+    return require("node:crypto")
+      .createHash("sha256")
+      .update(
+        JSON.stringify(
+          row.sceneFacts
+            .filter((v) => typeof v === "string" && v.trim())
+            .sort(),
+        ),
+      )
+      .digest("hex");
   }
   observeScene(row) {
     const s = this.state;
@@ -338,7 +412,7 @@ class ExecutionRecovery {
     const s = this.state;
     if (
       s.mode !== "recovery" ||
-      (s.sceneWakes || 0) >= this.limit ||
+      (!s.waiting && (s.sceneWakes || 0) >= this.limit) ||
       row?.source !== "screen" ||
       !(row.capturedAt > after) ||
       !(row.capturedAt <= this.clock()) ||
@@ -360,7 +434,8 @@ class ExecutionRecovery {
     if (
       facts === "[]" ||
       facts === s.scene?.facts ||
-      row.frameHash === s.scene?.hash
+      row.frameHash === s.scene?.hash ||
+      s.sceneHistory?.includes(this.sceneSignature(row))
     )
       return false;
     s.scene = { facts, hash: row.frameHash };
@@ -524,10 +599,11 @@ class ExecutionRecovery {
   }
   waitBudget(timeoutMs) {
     const s = this.state;
-    // ONE evidence window per unresolved obstacle/admitted owner resume, not
-    // one per screenshot, worker reconstruction or advisory handoff.
+    // ONE evidence window per current route/inspection, not one per capture,
+    // worker reconstruction or advisory handoff. A genuinely admitted route
+    // or a verified dependent preparation renews it explicitly below.
     // A late VLM result must be compared with the fault, not a moving capture
-    // watermark. Neither advice nor handoff refills this wall-clock budget.
+    // watermark. Merely receiving advice or handing off does not renew it.
     s.waitUntil ??= this.clock() + timeoutMs;
     return {
       after: s.evidenceAfter ?? this.clock(),
@@ -536,7 +612,12 @@ class ExecutionRecovery {
   }
   fallbackDecision(reason = "recovery-fallback-ready") {
     const s = this.state;
-    if (s.mode !== "recovery" || s.waitFallbackUsed) return false;
+    if (
+      s.mode !== "recovery" ||
+      s.waitFallbackUsed ||
+      s.incidents.some((r) => r.reason === "protocol-format")
+    )
+      return false;
     s.waitFallbackUsed = true;
     s.rounds = Math.min(s.rounds, this.limit - 1);
     s.nextAdmission = "bounded-alternative-decision";
@@ -556,28 +637,102 @@ class ExecutionRecovery {
     // most one immutable request deadline, never a rolling supervisor queue.
     return true;
   }
+  retryReview(error) {
+    const s = this.state;
+    // A failed read is not a failed desktop method. Permit ONE cheaper,
+    // non-thinking advisory request for this inspection, not more clicks or
+    // a renewed decision budget. Authentication/user cancellation is not retryable.
+    if (
+      error?.name === "AbortError" ||
+      [400, 401, 402, 403, 404, 422].includes(error?.status)
+    )
+      return false;
+    const transient =
+      error?.name === "TimeoutError" ||
+      error?.retryable === true ||
+      [408, 429, 500, 502, 503, 504].includes(error?.status) ||
+      ["ECONNRESET", "ETIMEDOUT", "UND_ERR_SOCKET"].includes(
+        error?.cause?.code,
+      );
+    if (s.mode !== "recovery" || s.reviewFallbackUsed || !transient)
+      return false;
+    s.reviewFallbackUsed = true;
+    this.report("review-fallback");
+    return true;
+  }
+  park(reason) {
+    // Local scheduling exhaustion is not task cancellation. Keep a scoped
+    // event wait, without timers buying model calls or resetting exclusions.
+    if (this.state.mode !== "recovery") return false;
+    this.state.waiting = { reason, since: Math.round(this.clock()) };
+    this.report("waiting-change", { reason });
+    return true;
+  }
   resetScheduling() {
     const s = this.state;
     s.adviceRoutes = [];
+    delete s.activeAdviceKey;
     delete s.advised; // migrate the former task-wide one-shot latch
     delete s.evidenceAfter;
     delete s.waitUntil;
     delete s.waitFallbackUsed;
     delete s.waitReviewJoined;
+    delete s.reviewFallbackUsed;
+    delete s.waiting;
     delete s.nextAdmission;
   }
-  progress(key, { frame, evidence, steps, newSurface = false } = {}) {
+  progress(
+    key,
+    { frame, dispatchedFrame, evidence, steps, newSurface = false } = {},
+  ) {
     const s = this.state;
     // A recaptured frame, request completion or dispatched input is NOT
     // progress. Call only at accepted microcycle/output evidence boundaries.
     if (!key || !evidence || s.progressKeys.includes(key)) return false;
+    const method = keys(steps || []);
+    for (const route of s.adviceRoutes) {
+      const actual = route.lastDispatch;
+      if (
+        actual &&
+        actual.frame === dispatchedFrame &&
+        Number.isSafeInteger(dispatchedFrame) &&
+        frame > dispatchedFrame &&
+        steps &&
+        same(actual.method, method)
+      ) {
+        // Retain the fact even when it happened at the WRONG destination.
+        // It must not certify the advised interface, repair, or protocol lane.
+        actual.verification = "verified";
+        actual.observedFrame = frame;
+        actual.evidence = evidence.slice(0, 240);
+        if (
+          actual.successful &&
+          actual.targetMatched &&
+          routeTargetMatches(route, steps) &&
+          (routeMatches(route.strategy, steps) || activePreparation(steps))
+        ) {
+          route.verification = "verified";
+          route.evidence = actual.evidence;
+          route.verifiedStep = {
+            target: route.target,
+            method,
+            dispatchedFrame,
+            frame,
+          };
+        }
+      }
+    }
     s.progressKeys.push(key);
     if (s.progressKeys.length > 24) s.progressKeys.shift();
+    const activeRoute = s.adviceRoutes.find((r) => r.key === s.activeAdviceKey);
+    if (activeRoute && steps && !routeTargetMatches(activeRoute, steps)) {
+      this.report("route-target-mismatch", { frame });
+      return false;
+    }
     if (preparation(steps) || newSurface || key.startsWith("grounding:")) {
       // Preparation is useful evidence, but it is not a completed news item,
       // recipient or delivery. It can repair the matching stale prerequisite
       // once, never erase all failures or refill every route's allowance.
-      const method = keys(steps || []);
       const fingerprint = JSON.stringify([
         s.obligationId,
         s.surfaceBase,
@@ -617,6 +772,33 @@ class ExecutionRecovery {
         s.rounds = Math.min(s.rounds, this.limit - 1);
         s.nextAdmission = "repaired-matching-prerequisite";
       }
+      const route = activeRoute;
+      const preparations = (route && (route.preparations ||= [])) || [];
+      if (
+        route &&
+        activePreparation(steps || []) &&
+        Number.isSafeInteger(dispatchedFrame) &&
+        frame > dispatchedFrame &&
+        route.lastDispatch?.successful &&
+        route.lastDispatch.targetMatched &&
+        route.lastDispatch.frame === dispatchedFrame &&
+        route.preparationFrame === dispatchedFrame &&
+        same(route.preparationMethod || [], keys(steps)) &&
+        preparations.length < routePreparationCap &&
+        !preparations.some((r) => same(r.method, keys(steps)))
+      ) {
+        // Continue the verified route, not just one special app-focus case.
+        // Focus -> address/control navigation -> next input may cross several
+        // observation boundaries. Repeating a preparation cannot mint credit.
+        preparations.push({ method: keys(steps), dispatchedFrame, frame });
+        s.rounds = Math.min(s.rounds, this.limit - 1);
+        s.nextAdmission = "verified-route-preparation";
+        this.renewInspection();
+        this.report("route-progress", {
+          frame,
+          recoveryStrategy: route.strategy,
+        });
+      }
       if (newSurface) s.surface = s.surfaceBase;
       this.report("preparation-verified", { frame, key, repaired });
       return true;
@@ -628,6 +810,7 @@ class ExecutionRecovery {
     this.resetScheduling();
     s.faults = [];
     s.sceneWakes = 0;
+    s.sceneHistory = [];
     s.preparations = [];
     // Unrelated progress must not refill another obstacle's method budget.
     if (steps) {
@@ -641,7 +824,62 @@ class ExecutionRecovery {
       s.routes = s.routes.filter((row) => !same(row, method));
     }
     s.obstacleVersion++;
+    this.protocol.episodeCorrections = 0;
+    delete this.protocol.reviewedCorrection;
+    delete this.protocol.awaitingFrame;
     return true;
+  }
+  renewInspection() {
+    this.state.evidenceAfter = this.clock();
+    delete this.state.waitUntil;
+    delete this.state.waitReviewJoined;
+    delete this.state.waiting;
+    // Failed methods, route reservations and provider fallback remain spent.
+  }
+  proposed(steps, frame) {
+    const row = this.state.adviceRoutes.find(
+      (r) => r.key === this.state.activeAdviceKey,
+    );
+    if (!row) return;
+    row.proposedFrame = frame;
+    row.proposedMethod = keys(steps);
+    const targetMatched = routeTargetMatches(row, steps);
+    row.targetMismatch = !targetMatched;
+    const matching = targetMatched && routeMatches(row.strategy, steps);
+    row.proposalMismatch =
+      !targetMatched || (!matching && !activePreparation(steps));
+    if (matching && row.state !== "attempted") row.state = "selected";
+    return row.key;
+  }
+  dispatched(steps, receipt, frame, routeKey) {
+    const row = this.state.adviceRoutes.find((r) => r.key === routeKey);
+    if (!row || row.proposedFrame !== frame || !receipt.completed) return;
+    const sent = steps.slice(0, receipt.completed);
+    const targetMatched = routeTargetMatches(row, sent);
+    row.lastDispatch = {
+      frame,
+      method: keys(sent),
+      targetMatched,
+      successful: !receipt.error && !receipt.interrupted,
+      verification: "unverified",
+    };
+    row.verification = "unverified";
+    delete row.verifiedStep;
+    if (targetMatched && routeMatches(row.strategy, sent)) {
+      row.state = "attempted";
+      row.dispatchedFrame = frame;
+      row.dispatchedAt = Math.round(this.clock());
+      row.method = keys(sent);
+      row.verification = "unverified";
+    }
+    if (
+      targetMatched &&
+      activePreparation(sent) &&
+      row.lastDispatch.successful
+    ) {
+      row.preparationFrame = frame;
+      row.preparationMethod = keys(sent);
+    }
   }
   admittedUpdate() {
     // A real owner answer changes available information, not proof of success.
@@ -683,19 +921,86 @@ class ExecutionRecovery {
       return false;
     this.bind({ ...contract, assessment });
     const key = adviceRouteKey(assessment.nextStep, s.obligationId);
-    if (
-      s.adviceRoutes.some((row) => row.key === key) ||
-      s.adviceRoutes.length >= adviceRouteCap
-    )
-      return false;
+    const existing = s.adviceRoutes.find((row) => row.key === key);
+    if (existing) {
+      if (
+        Number.isSafeInteger(this.protocol.awaitingFrame) &&
+        assessment.frame >= this.protocol.awaitingFrame &&
+        !this.protocol.reviewedCorrection &&
+        existing.verification === "verified" &&
+        existing.verifiedStep &&
+        sameRouteTarget(
+          existing.verifiedStep.target,
+          assessment.nextStep.target,
+        ) &&
+        routeTargetMatches(assessment.nextStep, existing.verifiedStep.method)
+      ) {
+        // A malformed, zero-dispatch continuation is a PROTOCOL failure,
+        // not evidence that this independently verified route failed. One
+        // current supervisory assessment may authorize a corrected decision
+        // on that retained route without pretending the route is novel or
+        // refunding failed input attempts. This credit survives reconstruction
+        // and is spent even if the next response is malformed again.
+        this.protocol.reviewedCorrection = assessment.frame;
+        this.protocol.corrections++;
+        this.protocol.episodeCorrections++;
+        this.renewInspection();
+        s.rounds = Math.min(s.rounds, this.limit - 1);
+        s.nextAdmission = "supervised-protocol-repair";
+        this.report("advised", {
+          frame: assessment.frame,
+          recoveryStrategy: existing.strategy,
+        });
+        return true;
+      }
+      // A suggestion is not an attempt. If the planner chose a DIFFERENT
+      // interface, admit the still-untried route once more, never indefinitely.
+      const clarifiedUnsentTarget =
+        existing.targetMismatch &&
+        existing.proposedMethod?.length &&
+        existing.lastDispatch?.frame !== existing.proposedFrame &&
+        assessment.frame >= existing.proposedFrame &&
+        !sameRouteTarget(existing.target, assessment.nextStep.target) &&
+        routeTargetMatches(assessment.nextStep, existing.proposedMethod);
+      if (
+        existing.state === "attempted" ||
+        !existing.proposalMismatch ||
+        existing.corrected ||
+        // A repeated suggestion while an off-route action is still awaiting
+        // evidence is not a correction. Reconcile its actual result first.
+        (existing.targetMismatch &&
+          !clarifiedUnsentTarget &&
+          (!existing.lastDispatch ||
+            existing.lastDispatch.frame !== existing.proposedFrame ||
+            existing.lastDispatch.verification !== "verified" ||
+            assessment.frame < existing.lastDispatch.observedFrame))
+      )
+        return false;
+      existing.corrected = true;
+      existing.proposalMismatch = false;
+      existing.state = "admitted";
+      existing.frame = assessment.frame;
+      existing.admittedAt = Math.round(this.clock());
+      // Clarify the immediate destination without minting a new route or
+      // resetting method failures. This also handles free-form target prose
+      // that could not positively identify a native app on the first attempt.
+      existing.target = assessment.nextStep.target;
+      existing.purpose = assessment.nextStep.purpose;
+      existing.expectedResult = assessment.nextStep.expectedResult;
+    } else if (s.adviceRoutes.length >= adviceRouteCap) return false;
     // Bound each distinct route, NOT the task's first slow-model response.
     // A later keyboard/structured route remains eligible after a failed
     // pointer proposal. These are scheduling permits, never retry permits.
-    s.adviceRoutes.push({
-      key,
-      frame: assessment.frame,
-      ...structuredClone(assessment.nextStep),
-    });
+    if (!existing)
+      s.adviceRoutes.push({
+        key,
+        frame: assessment.frame,
+        ...structuredClone(assessment.nextStep),
+        state: "admitted",
+        admittedAt: Math.round(this.clock()),
+      });
+    s.activeAdviceKey = key;
+    this.renewInspection();
     s.obstacleVersion++;
     s.rounds = Math.min(s.rounds, this.limit - 1);
     s.nextAdmission = "distinct-advisory-route";
@@ -717,15 +1022,22 @@ class ExecutionRecovery {
     return true;
   }
   canCorrectFormat(limit = 1) {
-    return this.protocol.corrections < limit;
+    return this.protocol.episodeCorrections < limit;
   }
   formatRetry(limit = 1) {
     if (!this.canCorrectFormat(limit)) return false;
     this.protocol.corrections++;
+    this.protocol.episodeCorrections++;
     // One targeted protocol repair can run independently of a spent business
     // decision budget. It cannot reset rounds, methods or obstacle evidence.
     this.formatPending = true;
     return true;
+  }
+  handoffFormat(frame, evidence) {
+    this.enter("protocol-format", { frame, evidence });
+    this.protocol.awaitingFrame = frame;
+    this.state.rounds = this.limit;
+    this.handoff(frame);
   }
   consumeFormatRetry() {
     const pending = this.formatPending === true;
@@ -745,6 +1057,9 @@ class ExecutionRecovery {
           sceneEvidence: structuredClone(s.sceneEvidence),
         }),
       formatCorrections: this.protocol.corrections,
+      ...(this.protocol.reviewedCorrection && {
+        supervisedFormatCorrection: true,
+      }),
       handoffVersion: s.handoffVersion || 0,
       ...(s.incidents.length && { incidents: structuredClone(s.incidents) }),
       ...(s.methods.some((r) => this.activeMethod(r)) && {
@@ -763,15 +1078,26 @@ class ExecutionRecovery {
       }),
       methodAttemptCap,
       adviceRouteCap,
+      routePreparationCap,
+      ...(s.waiting && { waiting: structuredClone(s.waiting) }),
       ...(s.adviceRoutes.length && {
-        attemptedAdvice: s.adviceRoutes.map(({ key, ...row }) => row),
+        admittedAdvice: s.adviceRoutes
+          .filter((r) => r.state !== "attempted")
+          .map(({ key, ...row }) => row),
+        attemptedAdvice: s.adviceRoutes
+          .filter((r) => r.state === "attempted")
+          .map(({ key, ...row }) => row),
+        activeAdvice: s.adviceRoutes
+          .filter((r) => r.key === s.activeAdviceKey)
+          .map(({ key, ...row }) => row)[0],
       }),
       ...(s.waitFallbackUsed && { fallbackDecisionUsed: true }),
       ...(Number.isFinite(s.waitUntil) && {
         evidenceWaitExpired: this.clock() >= s.waitUntil,
       }),
       admissionPolicy:
-        "App/page changes, recaptures, new frame IDs and renamed questions are not task progress and do not replenish recovery rounds. Reuse the executed prefix and retained results. An admitted owner resume permits a fresh bounded inspection, not replay of failed actions. A further round needs a bounded correction, a verified matching prerequisite repair, or an untried typed strategy for the same unfinished obligation; purpose/target paraphrases are not new strategies.",
+        "Native app preparation requires positive identity matching with activeAdvice.target; use an explicit app name rather than the overall task destination. lastDispatch preserves actual execution facts even when targetMatched:false; that does not certify the advised route, replenish decisions, or consume the intended interface. Reconcile such a receipt before one bounded correction of the same route. " +
+        "App/page changes, recaptures, new frame IDs and renamed questions are not task progress and do not replenish recovery rounds. Reuse the executed prefix and retained results. Follow activeAdvice's interface or establish why it is unavailable; do not substitute coordinates for structured-ui. admittedAdvice records suggestions/reservations, not proof of execution; attemptedAdvice requires a matching dispatch receipt. Each distinct independently verified preparation of the admitted route permits a dependent decision, bounded by routePreparationCap; repeated preparation and passive waiting do not. Preparation preserves method exclusions and does not complete an obligation. An admitted owner resume permits a fresh bounded inspection, not replay of failed actions. When waiting, new scoped evidence can wake supervision without granting input or resetting attempts. A further round needs a bounded correction, a verified matching prerequisite repair, or an untried typed strategy for the same unfinished obligation; purpose/target paraphrases are not new strategies.",
       methodPolicy:
         "Choose whether a corrected retry is useful from the actual failure and fresh evidence; retryable is permission, never an instruction to exhaust the budget. Ordinary failures allow up to 2 attempts; measured transient/stale pre-dispatch failures up to 3; a verified relevant prerequisite repair can reopen the related method, never beyond 4 total attempts on the same obstacle. Unsupported/ambiguous interfaces require another route, not waiting. Unknown effects must be inspected, not retried. excludedMethods are dispatch exclusions. Handoffs, advice, model changes, recaptures and unrelated progress never reset methodAttempts. Exhaustion excludes a method, not the Goal: change interface/route or advance independent work, retaining completed work.",
       policy:
@@ -830,6 +1156,7 @@ class TaskSupervisor {
   constructor({
     assess,
     publish,
+    retryFast,
     signal,
     report = () => {},
     interval = 4000,
@@ -837,6 +1164,7 @@ class TaskSupervisor {
   }) {
     this.assess = assess;
     this.publish = publish;
+    this.retryFast = retryFast;
     this.report = report;
     this.interval = interval;
     this.clock = clock;
@@ -987,7 +1315,56 @@ class TaskSupervisor {
           frame: input.frame,
         });
       })
-      .catch(() => {
+      .catch(async (error) => {
+        if (!this.signal.aborted && this.retryFast?.(error)) {
+          // A separate bounded request, NOT an extension of the timed-out
+          // request and NOT a rolling queue join. Use the newest coalesced
+          // snapshot of this same goal when available. Results remain advisory.
+          const pending = this.pending;
+          const current = pending?.input;
+          const sameGoal =
+            current &&
+            ["scope", "id", "revision"].every(
+              (key) => current.goal[key] === input.goal[key],
+            );
+          const fresh = sameGoal ? current : input;
+          if (sameGoal) {
+            this.pending = null;
+            this.lastKey = pending.key;
+          }
+          const retryBudgetMs =
+            require("../model-timeouts").visualMs(6000) + 1000;
+          const retrySignal = AbortSignal.any([
+            this.signal,
+            AbortSignal.timeout(retryBudgetMs),
+          ]);
+          review.frame = fresh.frame;
+          review.state = "review-fallback";
+          this.report("review-fallback", {
+            frame: fresh.frame,
+            reviewBudgetMs: retryBudgetMs,
+          });
+          try {
+            const result = await require("../visual-lanes").abortable(
+              Promise.resolve().then(() => {
+                retrySignal.throwIfAborted();
+                return this.assess({
+                  ...fresh,
+                  purpose: "supervision",
+                  fastRecovery: true,
+                  signal: retrySignal,
+                });
+              }),
+              retrySignal,
+            );
+            retrySignal.throwIfAborted();
+            review.state = this.publish(result, fresh)
+              ? "completed"
+              : "discarded";
+            this.report(review.state, { frame: fresh.frame });
+            return;
+          } catch {} // No recursive request and no replay of any input.
+        }
         review.state = this.signal.aborted ? "cancelled" : "unavailable";
         this.report(review.state, {
           frame: input.frame,

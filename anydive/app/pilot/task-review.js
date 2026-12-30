@@ -20,29 +20,35 @@ async function review(
     readingProgress,
     answer,
     purpose = "finish",
+    fastRecovery = false,
     image,
     signal,
     transport,
   } = {},
 ) {
   if (!route || !image || !goal) throw Error("Task review unavailable.");
+  const deliberate = purpose === "supervision" && !fastRecovery;
   const { message } = await chatCompletions(route, {
-    profile: purpose === "supervision" ? "deliberate" : "fast",
+    profile: deliberate ? "deliberate" : "fast",
     signal,
     request: transport,
-    timeoutMs: require("../model-timeouts").visualMs(
-      purpose === "supervision" ? 11000 : 6000,
-    ),
+    timeoutMs: require("../model-timeouts").visualMs(deliberate ? 11000 : 6000),
     scheduling: {
       priority: purpose === "supervision" ? "P2" : "P1",
       key: purpose === "supervision" ? "task-supervision" : "task-review",
     },
     [isModernModel(route.model) ? "max_completion_tokens" : "max_tokens"]:
-      purpose === "supervision" ? 4096 : 1800,
+      deliberate ? 4096 : 1800,
     messages: [
       {
         role: "system",
         content:
+          (purpose === "supervision"
+            ? "Distinguish executionLoop.admittedAdvice (reserved/proposed interfaces) from attemptedAdvice (actual matching dispatches with verification state). A pointer proposal does not mean a suggested structured-ui route ran. Inspect proposalMismatch and actual receipts before declaring a route tried. An off-target lastDispatch records what actually ran, not progress toward the intended destination. For app activation, nextStep.target must name the immediate app explicitly; do not combine its identity with downstream control prose. If targetMismatch is reported, reconcile the receipt and clarify the immediate destination on the same route, not a paraphrased new strategy. "
+            : "") +
+          (fastRecovery
+            ? "A previous advisory request timed out. Give a concise recovery assessment of the retained unfinished obligation and one untried applicable strategy. The timeout is not evidence that an action failed or that routes are exhausted. Preserve completed work and excluded methods. "
+            : "") +
           (purpose === "supervision"
             ? 'You are the slow task planner, asynchronously supervising an ONGOING task, not a finish request. Decompose the complete goal into outcome obligations, reconcile admitted steer/queue updates and verified progress, and adjust the route when prerequisites fail. Do not execute, reorder queued work yourself or infer permission from history. Compare delivered/interrupted outputs and taskMemory; never redo verified steps. Use applicable handbook/hotkeys for an alternative method. With outcome:"continue", optionally add nextStep:{"obligationId":"pending obligation ID","purpose":"one useful next step","target":"immediate app/control, or empty if not yet known","expectedResult":"visible result of this step, not the entire goal","strategy":"pointer|keyboard-find|keyboard-navigation|structured-ui|direct-navigation|focus|inspect"}. Keep strategy stable across paraphrases. Check executionLoop.attemptedAdvice and excludedMethods: offer a materially different applicable route, not the same attempt with new wording or coordinates. This is advisory metadata, not commands or coordinates; the fast planner still checks the current frame. A category/tab transition may end in a list, an article link in detail, and a chat result in the named conversation: do not require every navigation to open article detail. For range reading track collected range and missing boundary. Snapshot timestamps distinguish image capture from later progress. Pending/unanswered questions do not grant approval; unknown effects require evidence, not replay. Ordinary work continues while you plan. Advice cannot complete the task, erase progress or grant authority. '
             : "Independently review the WHOLE admitted task at a proposed finish, not just its latest input. ") +

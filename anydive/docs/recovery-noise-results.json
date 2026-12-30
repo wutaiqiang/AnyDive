@@ -1,0 +1,84 @@
+{
+  "axes": {
+    "expired": [false, true],
+    "reply": ["valid", "unquoted", "mixed-schema", "garbage"],
+    "receipt": ["success", "not-dispatched", "interrupted"],
+    "evidence": ["fresh", "stale", "late", "duplicate"],
+    "rebuild": [false, true],
+    "provider": ["healthy", "timeout", "garbage"],
+    "route": ["focus", "structured-ui"],
+    "destination": ["requested-app", "unrelated-app"],
+    "order": [
+      "advice,worker,pixels",
+      "advice,pixels,worker",
+      "worker,advice,pixels",
+      "worker,pixels,advice",
+      "pixels,advice,worker",
+      "pixels,worker,advice"
+    ]
+  },
+  "expectedCombinations": 13824,
+  "tested": 13824,
+  "passed": 12096,
+  "failed": 1728,
+  "outcomes": {
+    "continued-once": 1728,
+    "withheld-input": 10368
+  },
+  "coveredPairs": 341,
+  "coveredTriples": 2374,
+  "coveredLevels": {
+    "expired": [false, true],
+    "reply": ["valid", "unquoted", "mixed-schema", "garbage"],
+    "receipt": ["success", "not-dispatched", "interrupted"],
+    "evidence": ["fresh", "stale", "late", "duplicate"],
+    "rebuild": [false, true],
+    "provider": ["healthy", "timeout", "garbage"],
+    "route": ["focus", "structured-ui"],
+    "destination": ["requested-app", "unrelated-app"],
+    "order": [
+      "advice,worker,pixels",
+      "advice,pixels,worker",
+      "worker,advice,pixels",
+      "worker,pixels,advice",
+      "pixels,advice,worker",
+      "pixels,worker,advice"
+    ]
+  },
+  "date": "2026-12-30",
+  "baseCommit": "c0fc6c8fa820f0ec295989574a569c1fbb1bbb64",
+  "workingTree": true,
+  "pilotCombinations": {
+    "tested": 384,
+    "passed": 384
+  },
+  "seededTrajectories": {
+    "tested": 320,
+    "passed": 320
+  },
+  "firstFailure": {
+    "case": 7,
+    "options": {
+      "expired": false,
+      "reply": "valid",
+      "receipt": "success",
+      "evidence": "fresh",
+      "rebuild": false,
+      "provider": "healthy",
+      "route": "focus",
+      "destination": "unrelated-app",
+      "order": "advice,worker,pixels"
+    },
+    "error": "dependent input admission must match fresh, successful preparation\n\ntrue !== false\n"
+  },
+  "failureInterpretation": "1728 failing combinations share one cause: unrelated foreground success is credited to the admitted route. No real desktop/model calls.",
+  "history": {
+    "reports": 21,
+    "uniqueRecords": 47541
+  },
+  "artifactHashes": {
+    "scripts/eval-recovery-noise.js": "fbd75c0187c6565427a916b7d44c8e826e33d5fb27a638d0fced26963c4e1546",
+    "scripts/eval-recovery-matrix.js": "f2d2de5d2844396ab527e39bea9678313d6ee4004bdd099391961c85f1447c5b",
+    "test/recovery-noise-pilot.test.js": "c5060489e3b2b6efdae7a34b636dff6ce45618dff9780b83538b44e1121ae655"
+  }
+}

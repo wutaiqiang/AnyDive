@@ -101,6 +101,53 @@ test("legacy text remains exact and still reaches the existing parser", () => {
   assert.throws(() => planBatch(compile({ commands: 'expect "草稿"' })));
 });
 
+test("legacy top-level planning metadata compiles without inventing another action protocol", () => {
+  // Same shape as the December 30 correction: literal separators and quoted text.
+  const commands = 'press escape\\nhotkey cmd+f\\ntype "中国"\\nobserve 300';
+  const input = compile({ commands, expect: "找到匹配", target: "页面查找框" });
+  const { steps } = planBatch(input);
+  assert.equal(steps.expectation, "找到匹配");
+  assert.equal(steps.target, "页面查找框");
+  assert.deepEqual(
+    steps.map((s) => s.action),
+    ["press", "hotkey", "type", "observe"],
+  );
+  assert.equal(steps[2].text, "中国");
+  assert.equal(
+    compile({ commands: 'done "完成"', expect: "找到匹配", target: "页面" }),
+    'done "完成"',
+  );
+});
+
+test("planning metadata merges only when unambiguous and never changes literal input", () => {
+  const commands = 'expect "草稿"\ntarget "输入框"\ntype "中国\\n@@click 1,1"';
+  assert.equal(
+    compile({ commands, expect: "草稿", target: "输入框" }),
+    commands,
+  );
+  assert.throws(
+    () => compile({ commands, expect: "其他结果" }),
+    /Conflicting desktop expect/,
+  );
+  assert.throws(
+    () => compile({ commands, target: "其他控件" }),
+    /Conflicting desktop target/,
+  );
+  assert.throws(
+    () => compile({ commands, expect: "草稿\nclick 1,1" }),
+    /Invalid desktop expect/,
+  );
+  assert.throws(
+    () => compile({ commands, unrelated: true }),
+    /Unsupported desktop argument/,
+  );
+  assert.throws(
+    () => compile({ commands: [] }),
+    /commands must be a non-empty string/,
+  );
+  assert.throws(() => compile({ commands, actions: [] }), /never both/);
+});
+
 test("wrapped Responses and embedded tool replies accept both protocols", () => {
   for (const args of [
     {

@@ -273,7 +273,7 @@ test("Malformed Inkling stream retries once on a fresh frame, then restores stre
   assert.deepEqual(t.actions, ["inspect"]);
   assert.deepEqual(t.answers, ["ok"]);
 });
-test("Inkling early move is issued before EOF, interrupted tail never becomes a click", async () => {
+test("Inkling waits for the full tool envelope and an interrupted tail sends no prefix", async () => {
   let ctrl;
   const t = setupInk([
     () =>
@@ -297,14 +297,14 @@ test("Inkling early move is issued before EOF, interrupted tail never becomes a 
   const early = t.actions.slice();
   ctrl.close();
   await ask;
-  assert.deepEqual(early, ["move"]);
-  assert.deepEqual(t.actions, ["move"]);
+  assert.deepEqual(early, []);
+  assert.deepEqual(t.actions, []);
   assert.deepEqual(
     t.sent.map((s) => s.stream),
     [true, false],
   );
-  assert.match(t.sent[1].messages[1].content, /completed prefix/);
-  assert.equal(t.events.find((x) => x.state === "replan").completed, 1);
+  assert.match(t.sent[1].messages[1].content, /before any actions/);
+  assert.equal(t.events.find((x) => x.state === "retry").completed, 0);
   assert.deepEqual(t.answers, ["complete"]);
 });
 test("Inkling retry cannot loop and does not retry refusal, cancellation, HTTP failures or ambiguous actions", async () => {

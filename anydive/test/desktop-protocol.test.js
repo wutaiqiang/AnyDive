@@ -120,6 +120,40 @@ test("typed mode never dispatches partial command text; explicit legacy mode ret
   assert.equal(fed, 1);
 });
 
+test("legacy streaming never executes a valid prefix of a mixed or invalid envelope", () => {
+  const wire = new DeepSeekTransport("fixture", async () => {});
+  const received = [];
+  const stream = { prefix: "", feed: (_, value) => received.push(value) };
+  for (const args of [
+    '{"commands":"scroll 300\\n',
+    '{"commands":"scroll 300\\n","actions":[{"action":"clear"}]}',
+    '{"commands":"scroll 300\\ntype unquoted"}',
+  ])
+    wire.feed(
+      { id: "one", function: { name: "desktop", arguments: args } },
+      stream,
+      {},
+      performance.now(),
+    );
+  assert.deepEqual(received, []);
+  wire.feed(
+    {
+      id: "one",
+      function: {
+        name: "desktop",
+        arguments: JSON.stringify({
+          commands: "scroll 300\n",
+          expect: "页面下移",
+        }),
+      },
+    },
+    stream,
+    {},
+    performance.now(),
+  );
+  assert.match(received[0], /^expect "页面下移"\nscroll 300/);
+});
+
 test("a rejected typed batch retains its exact call and real correction receipt", async () => {
   const requests = [];
   const wire = new DeepSeekTransport("fixture", async (_, init) => {

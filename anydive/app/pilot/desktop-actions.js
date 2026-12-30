@@ -140,18 +140,79 @@ function serialize(row) {
     if (Object.hasOwn(row, field)) return a + " " + row[field];
   return a;
 }
+function metadata(args, key, max) {
+  const value = args[key] ?? "";
+  if (
+    typeof value !== "string" ||
+    value.length > max ||
+    /[\r\n\0]/u.test(value)
+  )
+    fail("Invalid desktop " + key + ".");
+  return value;
+}
+function legacy(args) {
+  if (Object.hasOwn(args, "actions"))
+    fail("Use either legacy commands or typed actions, never both.");
+  if (
+    Object.keys(args).some((k) => !["commands", "expect", "target"].includes(k))
+  )
+    fail("Unsupported desktop argument. Follow the supplied desktop schema.");
+  if (
+    typeof args.commands !== "string" ||
+    !args.commands.trim() ||
+    args.commands.length > 16000
+  )
+    fail(
+      "desktop commands must be a non-empty string of at most 16000 characters.",
+    );
+  const values = {
+    expect: metadata(args, "expect", 320),
+    target: metadata(args, "target", 240),
+  };
+  if (!values.expect.trim() && !values.target.trim()) return args.commands;
+  // Compatibility for misplaced planning fields, NOT a second action list.
+  // Use the DSL's string-aware normalizer so text containing newlines or @@
+  // stays data. Conflicting metadata must be repaired, never silently chosen.
+  const rows = require("./dsl")
+    .normalizeCommands(args.commands)
+    .trim()
+    .split(/\r?\n/);
+  const seen = new Set();
+  while (/^(expect|target)\s/u.test(rows[0]?.trim())) {
+    const [, key, text] = /^(expect|target)\s+([\s\S]*)$/u.exec(
+      rows.shift().trim(),
+    );
+    let value;
+    try {
+      value = JSON.parse(text);
+    } catch {
+      fail("Invalid desktop " + key + ".");
+    }
+    value = metadata({ [key]: value }, key, key === "expect" ? 320 : 240);
+    if (
+      !value.trim() ||
+      seen.has(key) ||
+      (values[key].trim() && values[key] !== value)
+    )
+      fail("Conflicting desktop " + key + ".");
+    seen.add(key);
+    values[key] = value;
+  }
+  // As with typed done, commentary is not evidence of completion; the normal
+  // terminal reviewer still runs. No input/deletion line is ever discarded.
+  if (rows.length === 1 && /^done\s/u.test(rows[0])) return rows[0];
+  const text = [
+    ...Object.entries(values)
+      .filter(([, v]) => v.trim())
+      .map(([k, v]) => k + " " + JSON.stringify(v)),
+    ...rows,
+  ].join("\n");
+  if (text.length > 16000) fail("Desktop command batch too large.");
+  return text;
+}
 function compile(args) {
   if (!object(args)) fail("desktop arguments must be an object.");
-  if (Object.hasOwn(args, "commands")) {
-    if (
-      Object.keys(args).length !== 1 ||
-      typeof args.commands !== "string" ||
-      !args.commands.trim() ||
-      args.commands.length > 16000
-    )
-      fail("Use either legacy commands or typed actions, never both.");
-    return args.commands;
-  }
+  if (Object.hasOwn(args, "commands")) return legacy(args);
   if (
     Object.keys(args).some(
       (k) => !["actions", "expect", "target"].includes(k),
@@ -170,13 +231,7 @@ function compile(args) {
     ["expect", 320],
     ["target", 240],
   ]) {
-    const value = args[key] ?? "";
-    if (
-      typeof value !== "string" ||
-      value.length > max ||
-      /[\r\n\0]/u.test(value)
-    )
-      fail("Invalid desktop " + key + ".");
+    const value = metadata(args, key, max);
     // Terminal metadata is model commentary, not an executable expectation
     // or proof. The existing terminal reviewer still decides completion.
     if (value.trim() && !terminal)
@@ -213,4 +268,15 @@ function enabled(base = {}) {
     (base.desktopProtocol ?? process.env.ANYDIVE_DESKTOP_PROTOCOL) === "typed"
   );
 }
-module.exports = { tool, compile, instructions, enabled };
+function repairInstructions(protocol = "legacy") {
+  if (protocol === "typed")
+    return "Reissue desktop using its actions array with raw typed parameters. Include at least one actual action; keep expect/target separate as planning metadata. JSON handles text quotes and newlines. Do not output DSL lines. Do not repeat completed actions.";
+  const lines =
+    'Quote every text argument, for example type "中国". Use exactly one command per line. Put expect/target as quoted lines before input, not as outer fields. Do not repeat completed actions.';
+  if (protocol === "raw") return "Reissue the desktop command text. " + lines;
+  return (
+    'Reissue desktop with one commands string matching the supplied schema; escape quotes and newlines in JSON. Example: {"commands":"type \\"中国\\""}. ' +
+    lines
+  );
+}
+module.exports = { tool, compile, instructions, enabled, repairInstructions };

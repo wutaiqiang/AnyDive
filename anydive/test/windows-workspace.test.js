@@ -304,7 +304,8 @@ test("chat accepts one desktop function, preserves its ID and keeps answers sepa
     },
   ];
   await assert.rejects(send(), {
-    message: "Use either legacy commands or typed actions, never both.",
+    message:
+      "Unsupported desktop argument. Follow the supplied desktop schema.",
   });
   calls = null;
   assert.equal(decision(await send()).answer, "The result is active.");

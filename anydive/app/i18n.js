@@ -900,6 +900,8 @@ const simplifiedChinese = {
   "Recovery made no further progress. Completed work is saved; the task is unfinished.":
     "替代路线仍未取得进展，任务尚未完成；已保留完成的部分。",
   "Checking the current state…": "正在重新检查当前状态…",
+  "This step is blocked. Progress is saved; watching for new evidence or a usable route.":
+    "这一步暂时受阻，进度已保留；仍在观察，有新证据或可用路线后会自动继续。",
   "The recovery check did not return usable evidence. Completed work is saved; the task is unfinished.":
     "本次核验未取得可用结果，任务尚未完成；已有进度已保留。",
   "No new usable recovery route was confirmed. Completed work is saved; the task is unfinished.":

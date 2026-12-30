@@ -763,6 +763,7 @@ function planBatch(
 module.exports = {
   planBatch,
   parse,
+  normalizeCommands,
   tool,
   desktopFunction,
   legacyDesktopFunction,

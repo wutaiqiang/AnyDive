@@ -3845,7 +3845,7 @@ function deepSeekFixture() {
     send({ ...base, desktopProtocol: "legacy" }, ...args);
   return { ...f, sent: requests, push: promise };
 }
-test("DeepSeek Pilot streams complete allowed lines, holds keys and resumes after a new frame", async () => {
+test("DeepSeek Pilot streams after envelope validation, holds keys and resumes after a new frame", async () => {
   const f = deepSeekFixture();
   f.pilot.env.platform = "win32";
   const run = f.pilot.ask("start");
@@ -3855,8 +3855,11 @@ test("DeepSeek Pilot streams complete allowed lines, holds keys and resumes afte
   assert.deepEqual(f.ctx.events, []);
   push("npress enter\\n");
   await new Promise(setImmediate);
+  assert.deepEqual(f.ctx.events, []);
+  push('observe"}');
+  await new Promise(setImmediate);
   assert.deepEqual(f.ctx.events, [["clear"]]);
-  push('observe"}', false, true);
+  push("", false, true);
   await run;
   assert.deepEqual(f.errors, []);
   assert.deepEqual(f.ctx.events, [["clear"], ["key", "enter"]]);
@@ -4276,7 +4279,7 @@ test("DeepSeek Pilot preview never sends streamed inputs", async () => {
 test("DeepSeek Pilot barge-in aborts the active SSE reader and keeps the receipt for resume", async () => {
   const f = deepSeekFixture();
   const run = f.pilot.ask("start");
-  (await f.push)('{"commands":"clear\\npress enter', true);
+  (await f.push)('{"commands":"clear\\npress enter"}', true);
   await new Promise(setImmediate);
   f.pilot.pause();
   await run;
@@ -14692,7 +14695,83 @@ test(
   },
 );
 
-for (const outcome of ["route", "owner-stop", "unavailable"])
+test(
+  "an admitted app focus is verified and the next input runs without another continue",
+  { timeout: 5000 },
+  async (t) => {
+    const {
+      ExecutionRecovery,
+      TaskSupervisor,
+    } = require("../app/pilot/response-loops");
+    t.mock.method(ExecutionRecovery.prototype, "waitBudget", function () {
+      this.state.waitUntil = performance.now() - 1;
+      return { after: this.state.evidenceAfter, remaining: 0 };
+    });
+    const drain = TaskSupervisor.prototype.drain;
+    t.mock.method(TaskSupervisor.prototype, "drain", function () {
+      this.interval = 0;
+      return drain.call(this);
+    });
+    const f = setup([]);
+    t.after(() => f.pilot.close());
+    stepCycleFixture(f);
+    f.pilot.env.platform = "darwin";
+    let app = "Browser",
+      calls = 0;
+    const states = [];
+    f.pilot.env.app = f.pilot.env.foregroundApp = () => app;
+    f.pilot.env.batchGuard = require("../app/pilot/loop-guard").batchGuard;
+    f.ctx.focusApp = async (name) => {
+      app = name;
+      f.ctx.events.push(["focus", name]);
+    };
+    f.pilot.env.diagnose = (_, row) => states.push(row);
+    f.pilot.env.superviseTask = async () => ({
+      outcome: "continue",
+      evidence: "The requested draft is not yet filled",
+      remaining: ["Fill the draft in ChatApp"],
+      proposalDecisions: [],
+      obligations: [
+        {
+          id: "draft",
+          description: "Prepare the draft",
+          state: "pending",
+          evidence: "No text entered",
+        },
+      ],
+      nextStep: {
+        obligationId: "draft",
+        strategy: "focus",
+        purpose: "Bring ChatApp forward",
+        target: "ChatApp",
+        expectedResult: "ChatApp is frontmost",
+      },
+    });
+    f.pilot.wire.send = async (_base, _items, checkpoint) => {
+      assert(++calls <= 10, "preparation cannot become an unbounded route");
+      if (f.ctx.events.some(([kind]) => kind === "type"))
+        return batch(calls, 'done "草稿已填写"');
+      if (app === "ChatApp") {
+        assert.equal(
+          checkpointContext(checkpoint()).executionLoop.admission.reason,
+          "verified-route-preparation",
+        );
+        return batch(calls, 'type "retained draft"');
+      }
+      if (checkpointContext(checkpoint()).executionLoop.activeAdvice)
+        return batch(calls, "focus ChatApp");
+      return batch(calls, "click 500,500");
+    };
+    await f.pilot.ask("在 ChatApp 准备草稿，保留前面的进度");
+    assert.deepEqual(f.errors, []);
+    assert.equal(f.ctx.events.filter(([kind]) => kind === "focus").length, 1);
+    assert.equal(f.ctx.events.filter(([kind]) => kind === "type").length, 1);
+    assert(states.some((row) => row.loopState === "route-progress"));
+    assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+  },
+);
+
+for (const outcome of ["route", "timeout-route", "owner-stop", "unavailable"])
   test(
     `expired evidence wait settles in-flight supervision: ${outcome}`,
     { timeout: 5000 },
@@ -14718,11 +14797,13 @@ for (const outcome of ["route", "owner-stop", "unavailable"])
       stepCycleFixture(f);
       f.pilot.env.batchGuard = require("../app/pilot/loop-guard").batchGuard;
       const joined = Promise.withResolvers(),
-        advice = Promise.withResolvers();
+        advice = Promise.withResolvers(),
+        dormant = Promise.withResolvers();
       const states = [];
       f.pilot.env.diagnose = (_, row) => {
         states.push(row);
         if (row.loopState === "joining-review") joined.resolve();
+        if (row.loopState === "waiting-change") dormant.resolve();
       };
       let reviewSignal;
       const remaining = {
@@ -14739,7 +14820,21 @@ for (const outcome of ["route", "owner-stop", "unavailable"])
         remaining: ["Use the browser Find interface"],
         proposalDecisions: [],
       };
-      f.pilot.env.superviseTask = ({ signal, taskContext }) => {
+      const nextStep = {
+        obligationId: "panel",
+        strategy: "keyboard-find",
+        purpose: "Open Find",
+        target: "Browser news list",
+        expectedResult: "Find is visible",
+      };
+      let fastRetries = 0;
+      f.pilot.env.superviseTask = ({ signal, taskContext, fastRecovery }) => {
+        if (fastRecovery) {
+          fastRetries++;
+          assert.equal(outcome, "timeout-route");
+          assert(taskContext.executionLoop.excludedMethods.length);
+          return { ...remaining, nextStep };
+        }
         if (taskContext.executionLoop.mode !== "recovery") return remaining;
         reviewSignal = signal;
         return advice.promise;
@@ -14758,6 +14853,15 @@ for (const outcome of ["route", "owner-stop", "unavailable"])
         advice.resolve(remaining);
       } else if (outcome === "unavailable") {
         advice.reject(Error("Injected provider failure"));
+        await dormant.promise;
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(f.pilot.harness.goalCurrent().status, "active");
+        assert(f.pilot.harness.goalCurrent().evidenceWait);
+        assert.equal(f.requests.length, requests);
+        assert.deepEqual(f.messages, []);
+        // This fixture has no later evidence. Only the OWNER stop ends it;
+        // provider failure must not masquerade as whole-task cancellation.
+        f.pilot.pause();
       } else {
         outputs.splice(
           0,
@@ -14768,16 +14872,9 @@ for (const outcome of ["route", "owner-stop", "unavailable"])
           ),
           batch("done", 'done "查找面板已打开"'),
         );
-        advice.resolve({
-          ...remaining,
-          nextStep: {
-            obligationId: "panel",
-            strategy: "keyboard-find",
-            purpose: "Open Find",
-            target: "Browser news list",
-            expectedResult: "Find is visible",
-          },
-        });
+        if (outcome === "timeout-route")
+          advice.reject(new DOMException("Injected timeout", "TimeoutError"));
+        else advice.resolve({ ...remaining, nextStep });
       }
       await run;
       assert.deepEqual(f.errors, []);
@@ -14786,10 +14883,11 @@ for (const outcome of ["route", "owner-stop", "unavailable"])
         states.filter((row) => row.loopState === "joining-review").length,
         1,
       );
-      if (outcome === "route") {
+      if (["route", "timeout-route"].includes(outcome)) {
         assert.equal(f.requests.length, requests + 2);
         assert.equal(f.ctx.events.filter(([kind]) => kind === "key").length, 1);
         assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+        assert.equal(fastRetries, outcome === "timeout-route" ? 1 : 0);
       } else {
         assert.equal(f.requests.length, requests);
         assert.equal(f.pilot.harness.goalCurrent().status, "paused");
@@ -14824,7 +14922,10 @@ test(
     f.pilot.env.diagnose = (_, row) => states.push(row);
     f.pilot.env.superviseTask = async (snapshot) => {
       await new Promise(setImmediate);
-      const tried = snapshot.taskContext.executionLoop?.attemptedAdvice || [];
+      const tried = [
+        ...(snapshot.taskContext.executionLoop?.attemptedAdvice || []),
+        ...(snapshot.taskContext.executionLoop?.admittedAdvice || []),
+      ];
       const keyboard = tried.some((row) => row.strategy === "pointer");
       return {
         outcome: "continue",
@@ -15951,6 +16052,128 @@ test("Pilot pairs a typed-format rejection with its correction and executes inpu
   assert.equal(second[2].tool_call_id, "typed1");
   assert.match(second[2].content, /No effects executed.*non-empty actions/);
 });
+
+test("Pilot repairs missing quotes then consumes legacy outer metadata without another retry", async (t) => {
+  const f = setup([], { visualSession: true });
+  t.after(() => f.pilot.close());
+  const requests = [];
+  const replies = [
+    { commands: "hotkey cmd+f\\ntype 中国" },
+    {
+      commands: 'hotkey cmd+f\\ntype "中国"',
+      expect: "查询已填入",
+      target: "查找框",
+    },
+    { commands: 'done "已输入"' },
+  ];
+  f.pilot.wire = new DeepSeekTransport("fixture", async (_, init) => {
+    requests.push(JSON.parse(init.body));
+    assert(requests.length <= replies.length);
+    if (requests.length === 3)
+      assert.equal(f.pilot.taskMemory.protocolRecovery.corrections, 1);
+    if (requests.length === 2)
+      assert.deepEqual(
+        f.ctx.events,
+        [],
+        "malformed batch must not execute its prefix",
+      );
+    return Response.json({
+      choices: [
+        {
+          message: {
+            tool_calls: [
+              {
+                id: "legacy" + requests.length,
+                type: "function",
+                function: {
+                  name: "desktop",
+                  arguments: JSON.stringify(replies[requests.length - 1]),
+                },
+              },
+            ],
+          },
+        },
+      ],
+    });
+  });
+  await f.pilot.ask("在当前页面查找中国");
+  assert.deepEqual(f.errors, []);
+  assert.equal(requests.length, 3);
+  assert.deepEqual(f.ctx.events, [
+    ["key", "meta+f"],
+    ["type", "中国"],
+  ]);
+  const repair = requests[1].messages.find((m) => m.role === "tool").content;
+  assert.match(repair, /one commands string/);
+  assert.doesNotMatch(repair, /typed actions|actions array|With typed/);
+});
+
+test(
+  "format exhaustion hands off the unfinished goal instead of throwing out the run",
+  { timeout: 5000 },
+  async (t) => {
+    const {
+      ExecutionRecovery,
+      TaskSupervisor,
+    } = require("../app/pilot/response-loops");
+    t.mock.method(ExecutionRecovery.prototype, "waitBudget", function () {
+      this.state.waitUntil = performance.now() - 1;
+      return { after: this.state.evidenceAfter, remaining: 0 };
+    });
+    const drain = TaskSupervisor.prototype.drain;
+    t.mock.method(TaskSupervisor.prototype, "drain", function () {
+      this.interval = 0;
+      return drain.call(this);
+    });
+    const f = setup([
+      batch(1, "type unquoted"),
+      batch(2, "type still-unquoted"),
+      batch(3, 'hotkey cmd+f\ntype "中国"'),
+      batch(4, 'done "已查找"'),
+    ]);
+    t.after(() => f.pilot.close());
+    stepCycleFixture(f);
+    let repaired = false;
+    f.pilot.env.superviseTask = ({ taskContext }) => {
+      const failed = taskContext.executionLoop.incidents?.some(
+        (r) => r.reason === "protocol-format",
+      );
+      if (failed) repaired = true;
+      return {
+        outcome: "continue",
+        evidence: "Need to fill the browser Find field",
+        remaining: ["Fill Find"],
+        proposalDecisions: [],
+        obligations: [
+          {
+            id: "find",
+            description: "Find the requested text",
+            state: "pending",
+            evidence: "No text input has run",
+          },
+        ],
+        ...(failed && {
+          nextStep: {
+            obligationId: "find",
+            strategy: "keyboard-find",
+            purpose: "Fill Find using a correctly quoted text argument",
+            target: "Current browser Find",
+            expectedResult: "Find contains the requested text",
+          },
+        }),
+      };
+    };
+    await f.pilot.ask("在当前浏览器查找中国");
+    assert(repaired);
+    assert.deepEqual(f.errors, []);
+    assert.equal(f.requests.length, 4);
+    assert.deepEqual(f.ctx.events, [
+      ["key", "meta+f"],
+      ["type", "中国"],
+    ]);
+    assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+  },
+);
 
 test("known input and submit stay in one batch, with at most one format repair", async (t) => {
   for (const invalidFirst of [false, true]) {

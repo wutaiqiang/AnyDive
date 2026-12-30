@@ -270,6 +270,7 @@ class Transport {
   }
   requestOptions(base, times = {}) {
     const typed = require("./desktop-actions").enabled(base);
+    times.desktopProtocol = !this.wrapped ? "raw" : typed ? "typed" : "legacy";
     const options = {
       ...base,
       ...(this.wrapped &&
