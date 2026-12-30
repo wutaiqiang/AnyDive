@@ -3649,6 +3649,7 @@ class Pilot {
         ...fields,
       });
     const recoveryLoop = new ExecutionRecovery(this.taskMemory, goalToken, {
+      resume: planned.operation === "continue",
       report: (state, row) =>
         env.diagnose?.("task-feedback", {
           taskPhase: "loop",
@@ -3659,6 +3660,13 @@ class Pilot {
           ...row,
         }),
     });
+    const questionMemory = new (require("./question-memory").QuestionMemory)(
+      this.taskMemory,
+      goalToken,
+      { reset: planned.operation === "modify" },
+    );
+    for (const row of questionMemory.state.rows)
+      if (row.state === "unanswered") unansweredQuestions.add(row.key);
     const methodBlock = () =>
       this.harness
         .goalCurrent(this.activeScope)
@@ -5033,6 +5041,9 @@ class Pilot {
           page: currentPage || frame.browserPage?.url,
           display: cap.display?.id,
         });
+        recoveryLoop.bind(
+          this.harness.goalCurrent(this.activeScope)?.taskContract,
+        );
         let scrollSample;
         if (!conversationOnly && env.sample && frame.images?.[0]) {
           try {
@@ -5431,10 +5442,9 @@ class Pilot {
             switchApp: typeof recoveryControls?.switchApp === "function",
             app: nativeApp,
           });
-        let recoveryReady =
+        const recoveryReady =
           repairingFormat ||
           !canRepairMethod ||
-          cycle?.pending ||
           recoveryRoute ||
           recoveryLoop.plan();
         if (!recoveryReady) {
@@ -5535,26 +5545,20 @@ class Pilot {
           if (snapshot) supervisor.observe(snapshot);
         };
         const recoverySnapshot = JSON.parse(checkpoint()[0].content);
-        if (
-          recoveryLoop.observeScene(
-            recoverySnapshot.observations?.find(
-              (row) => row.source === "screen",
-            ),
-          )
-        ) {
-          recoveryReady = recoveryLoop.plan();
-          // Finalize the shared projection before either planner starts. Do
-          // not resample eyes or mix this frame with another observation.
-          preparedCheckpoint[0] = {
-            ...preparedCheckpoint[0],
-            content: JSON.stringify({
-              ...recoverySnapshot,
-              executionLoop: recoveryLoop.context(),
-            }),
-          };
-        }
+        recoveryLoop.observeScene(
+          recoverySnapshot.observations?.find((row) => row.source === "screen"),
+        );
+        // Preserve scene evidence for async supervision, without automatically
+        // admitting another main decision merely because the screen changed.
+        preparedCheckpoint[0] = {
+          ...preparedCheckpoint[0],
+          content: JSON.stringify({
+            ...recoverySnapshot,
+            executionLoop: recoveryLoop.context(),
+          }),
+        };
         observeSupervision();
-        if (!recoveryReady && recoveryLoop.state.methods.length) {
+        if (!recoveryReady && canRepairMethod && !cycle?.pending) {
           // Spend no more main-model requests on the unchanged obstacle.
           // Keep the goal and eyes alive; a concrete new slow route, native
           // prerequisite change, verified result or owner update can wake it.
@@ -5594,8 +5598,15 @@ class Pilot {
                     after: waiting.after,
                     timeoutMs: waiting.remaining,
                     assessmentReady,
-                    onObservation: (row) =>
-                      recoveryLoop.wakeObservation(row, waiting.after),
+                    onObservation: (row) => {
+                      const version = recoveryLoop.state.sceneEvidence?.version;
+                      recoveryLoop.wakeObservation(row, waiting.after);
+                      if (version !== recoveryLoop.state.sceneEvidence?.version)
+                        observeSupervision();
+                      // Only a useful scoped assessment, not raw scene change,
+                      // wakes the main planner. The evidence keeps its own time.
+                      return false;
+                    },
                   })
                 : "recapture";
             combined.throwIfAborted();
@@ -5788,7 +5799,9 @@ class Pilot {
             /* Optional detail must never block the full-frame eye. */
           }
         }
-        const evidenceOnly = !!stepTicket?.pending.row.reconciliations;
+        const evidenceOnly =
+          !!stepTicket?.pending.row.reconciliations ||
+          (!!stepTicket && !recoveryReady);
         const stepTimeoutMs =
           stepTicket && !nativeStep
             ? require("./review-budget").stepReviewBudget(stepTicket.pending)
@@ -7661,39 +7674,41 @@ class Pilot {
           // A gateway may end the turn with the same confirmation instead
           // of using the answer. Rebuild context once, without granting a
           // new approval or replaying an action. A changed choice is new.
-          const previous = this.clarification;
-          const prompt = JSON.stringify([value.question, value.options]);
-          if (unansweredQuestions.has(prompt)) {
+          const prompt = questionMemory.key(
+            value,
+            recoveryLoop.state.obligationId,
+          );
+          const rememberedQuestion = questionMemory.get(prompt);
+          if (
+            unansweredQuestions.has(prompt) ||
+            rememberedQuestion?.state === "unanswered"
+          ) {
             recoverTask(
               "pending-question",
               "This choice was unanswered. Do not ask it again or infer consent; inspect new evidence or continue independent authorized work while retaining the blocked obligation.",
             );
             return true;
           }
-          if (
-            !question &&
-            previous?.prompt === prompt &&
-            previous.goal === this.goal &&
-            previous.progress === this.progress &&
-            (value.options.includes(previous.answer.userAnswer) ||
-              /^(?:确认|确定|confirm)[。.!！]?$/iu.test(
-                previous.answer.userAnswer,
-              ))
-          ) {
-            if (previous.retried) {
-              recoverTask(
-                "repeated-question",
-                "This question already has an admitted answer in shared context. Use that answer to advance the remaining task; do not ask again or replay completed actions.",
-              );
-              return true;
-            }
-            previous.retried = true;
-            this.wire.previous = null;
-            output = undefined;
-            cap.fence();
-            record();
+          if (rememberedQuestion?.state === "answered") {
+            recoverTask(
+              "answered-question",
+              "An earlier choice in this obligation has an admitted answer: " +
+                JSON.stringify({
+                  question: rememberedQuestion.question,
+                  answer: rememberedQuestion.answer,
+                }) +
+                ". Reconcile this recorded choice with the remaining task instead of asking it again. It is NOT consent or an inferred answer to a different field, and never authorizes replay of completed effects.",
+            );
             return true;
           }
+          if (!questionMemory.begin(prompt, value)) {
+            recoverTask(
+              "question-capacity",
+              "No new question window is available for this unfinished task. Retain unanswered choices and completed work; do not infer consent or repeat a question.",
+            );
+            return true;
+          }
+          unansweredQuestions.add(prompt);
           clearTimeout(timer);
           remaining -= performance.now() - activeSince;
           env.disarm?.();
@@ -7717,6 +7732,7 @@ class Pilot {
               });
             }
           }
+          expired ||= typeof reply !== "string" || !reply.trim();
           if (expired) {
             unansweredQuestions.add(prompt);
             const note = {
@@ -7756,6 +7772,8 @@ class Pilot {
             options: value.options,
             userAnswer: reply,
           };
+          questionMemory.answer(prompt, reply);
+          unansweredQuestions.delete(prompt);
           if (!question && goalToken) {
             const updated = this.harness.recordGoalAnswer(choice, goalToken);
             if (updated) {

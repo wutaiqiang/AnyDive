@@ -155,6 +155,14 @@ test("macOS click hints reach both paths before click three and never block inpu
 // Finite failed plans remain active until the owner explicitly stops. This
 // helper is installed only by negative fixtures, not by every fake transport.
 function ownerStopsAtEnd(f) {
+  const diagnose = f.pilot.env.diagnose;
+  f.pilot.env.diagnose = (event, row) => {
+    diagnose?.(event, row);
+    if (row.loopState === "waiting-evidence") {
+      assert.equal(f.pilot.harness.goalCurrent().status, "active");
+      f.pilot.pause();
+    }
+  };
   const send = f.pilot.wire.send;
   f.pilot.wire.send = async (...args) => {
     try {
@@ -209,7 +217,7 @@ test("streamed and final input preserve focus failures while alternative plannin
     });
     ownerStopsAtEnd(f);
     await f.pilot.ask("检查当前窗口并操作目标");
-    assert.equal(f.requests.length, 6, `streamed=${streamed}`);
+    assert.equal(f.requests.length, 4, `streamed=${streamed}`);
     assert.deepEqual(f.errors, []);
     assert.deepEqual(f.messages, []);
     assert.deepEqual(f.actions, []);
@@ -225,14 +233,46 @@ test("streamed and final input preserve focus failures while alternative plannin
   }
 });
 
-test("a long task recovers from separate transient focus failures without accumulating false instability", async (t) => {
+test("a long task recovers from separate transient focus failures when edited results are independently verified", async (t) => {
   const f = setup(
-    ...["tab", "meta+l", "meta+f"].flatMap((key) =>
-      Array(3).fill(`press ${key}`),
+    ...["alpha", "beta", "gamma"].flatMap((text) =>
+      Array(3).fill(`type "${text}"`),
     ),
     'done "已检查"',
   );
   t.after(() => f.pilot.close());
+  const { VisualLanes, createCaptureBridge } = require("../app/visual-lanes");
+  const cap = f.pilot.env.capture;
+  const capture = cap.frame;
+  cap.boundary = { sequence: 0, at: performance.now() };
+  cap.fence = () => {
+    cap.boundary = {
+      sequence: cap.boundary.sequence + 1,
+      at: performance.now(),
+    };
+  };
+  cap.frame = async () => ({
+    ...(await capture()),
+    meta: {
+      captureFence: cap.boundary.sequence,
+      frameTime: performance.now(),
+      displayId: 1,
+    },
+  });
+  f.pilot.env.capture = createCaptureBridge(
+    new VisualLanes({
+      sources: {
+        screen: cap,
+        camera: { frame: () => assert.fail("Unexpected camera capture") },
+      },
+    }),
+    () => "screen",
+  );
+  f.pilot.env.displayRevision = () => 0;
+  f.pilot.env.verifyStep = async () => ({
+    outcome: "verified",
+    evidence: "The requested field contains the submitted value",
+  });
   f.pilot.env.platform = "darwin";
   let focus = 0;
   const controls = f.pilot.env.controls;
@@ -244,7 +284,7 @@ test("a long task recovers from separate transient focus failures without accumu
   assert.deepEqual(f.errors, []);
   assert.deepEqual(f.messages, ["已检查"]);
   assert.equal(f.requests.length, 10);
-  assert.deepEqual(f.actions, ["tab", "meta+l", "meta+f"]);
+  assert.deepEqual(f.actions, ["alpha", "beta", "gamma"]);
 });
 
 test("alternating streamed and final failures retain the same recovery receipts", async (t) => {
@@ -262,7 +302,7 @@ test("alternating streamed and final failures retain the same recovery receipts"
   });
   ownerStopsAtEnd(f);
   await f.pilot.ask("检查当前窗口并操作目标");
-  assert.equal(f.requests.length, 5);
+  assert.equal(f.requests.length, 4);
   assert.deepEqual(f.errors, []);
   assert.deepEqual(f.actions, []);
   assert(!f.driverEvents.some(([kind]) => kind === "scroll"));

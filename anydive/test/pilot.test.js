@@ -1351,17 +1351,10 @@ test("Visual click rechecks local pixels and withholds stale or unstable targets
       analysis: { centers: [[20, 20]], sample },
     });
     f.pilot.env.capture.snapshot = async () => fresh;
-    if (repeats === 3) {
-      const send = f.pilot.wire.send.bind(f.pilot.wire);
-      f.pilot.wire.send = async (...args) => {
-        if (f.requests.length === 4) {
-          assert.equal(f.pilot.harness.goalCurrent().status, "active");
-          f.pilot.pause();
-          return batch("owner-stop", "inspect");
-        }
-        return send(...args);
+    if (repeats === 3)
+      f.pilot.env.diagnose = (_, row) => {
+        if (row.loopState === "waiting-evidence") f.pilot.pause();
       };
-    }
     await f.pilot.ask("Select");
     assert.deepEqual(f.errors, []);
     assert(!f.ctx.events.some(([op]) => op === "click"));
@@ -4037,7 +4030,7 @@ test("all cancelled or ambiguous routes get one repair handoff but no third grou
     assert.deepEqual(f.messages, []);
   }
 });
-test("a successful action clears earlier grounding misses so retries never pause", async () => {
+test("independently verified result clears earlier grounding misses without treating dispatch as progress", async (t) => {
   const f = setup([
     batch(1, "click 400,500"),
     batch(2, "press cmd+s"),
@@ -4045,6 +4038,12 @@ test("a successful action clears earlier grounding misses so retries never pause
     batch(4, "press cmd+s"),
     batch(5, 'done "ok"'),
   ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  f.pilot.env.verifyStep = async () => ({
+    outcome: "verified",
+    evidence: "The requested save result is visible",
+  });
   f.pilot.env.ground = async ({ fallback }) => ({
     ...fallback,
     source: "planner",
@@ -4117,20 +4116,24 @@ test("late grounding from a superseded turn cannot pause or mutate the new goal"
   assert.deepEqual(f.ctx.events, []);
 });
 
-test("resume retains the unmet grounding barrier until an action actually runs", async () => {
+test("resume retains the unmet grounding barrier without buying more unchanged decisions", async (t) => {
   const f = setup([
     batch(1, "click 400,500"),
     batch(2, 'done "saved"'),
     batch(3, 'done "saved"'),
   ]);
+  t.after(() => f.pilot.close());
   f.pilot.env.ground = async ({ fallback }) => ({
     ...fallback,
     source: "planner",
   });
+  ownerStopsWhenRepliesEnd(f);
   await f.pilot.ask("click the save button");
+  const requests = f.requests.length;
   await f.pilot.ask("继续");
   assert.equal(f.pilot.pending, true);
-  assert(f.messages.every((value) => /Paused/.test(value)));
+  assert.equal(f.requests.length, requests);
+  assert.deepEqual(f.messages, []);
   assert.deepEqual(f.ctx.events, []);
 });
 
@@ -4494,17 +4497,17 @@ test("Clearing Pilot session data releases memory, receipts, references and usag
   assert.deepEqual(summary(), []);
 });
 
-const questionCall = (id) => ({
+const questionCall = (
+  id,
+  value = { question: "桌面还是下载？", options: ["桌面", "下载"] },
+) => ({
   status: "completed",
   output: [
     {
       type: "function_call",
       name: "ask_user",
       call_id: id,
-      arguments: JSON.stringify({
-        question: "桌面还是下载？",
-        options: ["桌面", "下载"],
-      }),
+      arguments: JSON.stringify(value),
     },
   ],
 });
@@ -10904,7 +10907,7 @@ test("Pilot hands the independent locator same-AFTER attention after review, not
   assert.deepEqual(located[1].region, { x: 240, y: 380, w: 320, h: 240 });
 });
 
-test("a missing eye verdict keeps dependent edits blocked while alternative planning stays active", async (t) => {
+test("a missing eye verdict keeps dependent edits blocked with bounded alternative planning instead of 18 wasted calls", async (t) => {
   const f = setup([
     batch(1, 'expect "Field visible"\ntype "first"'),
     ...Array.from({ length: 16 }, (_, i) =>
@@ -10923,7 +10926,7 @@ test("a missing eye verdict keeps dependent edits blocked while alternative plan
     [["type", "first"]],
   );
   assert.equal(f.pilot.harness.goalCurrent().status, "paused");
-  assert.equal(f.requests.length, 18);
+  assert.equal(f.requests.length, 4);
 });
 
 test("normal execution progresses while slow whole-task supervision is still pending", async (t) => {
@@ -11274,16 +11277,14 @@ test("two visible failed steps lead to a different local repair instead of pausi
   );
 });
 
-test("exhausted local recovery keeps fresh-frame keyboard repair independent of late slow advice", async (t) => {
+test("exhausted local recovery gives the bounded fallback to a fresh-frame keyboard route without waiting for slow advice", async (t) => {
   const f = setup([
     batch(1, 'expect "Named panel visible"\nclick 100,200'),
     batch(2, 'type "must not run"'),
     batch(3, 'expect "Named panel visible"\nclick 500,200'),
     batch(4, 'type "must not run"'),
-    batch(5, 'expect "Named panel visible"\nclick 800,200'),
-    batch(6, 'type "must not run"'),
-    batch(7, 'expect "Named panel visible"\nhotkey cmd+f'),
-    batch(8, 'done "面板已打开"'),
+    batch(5, 'expect "Named panel visible"\nhotkey cmd+f'),
+    batch(6, 'done "面板已打开"'),
   ]);
   t.after(() => f.pilot.close());
   const cap = stepCycleFixture(f);
@@ -11319,11 +11320,12 @@ test("exhausted local recovery keeps fresh-frame keyboard repair independent of 
   };
   await f.pilot.ask("打开指定面板");
   assert.deepEqual(f.errors, []);
-  assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 3);
+  assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 2);
   assert.equal(f.ctx.events.filter(([op]) => op === "key").length, 1);
   assert.equal(f.ctx.events.filter(([op]) => op === "type").length, 0);
   assert.equal(f.messages.at(-1), "面板已打开");
-  const context = checkpointContext(f.requests[6][1]);
+  assert.equal(f.requests.length, 6);
+  const context = checkpointContext(f.requests[4][1]);
   assert.equal(context.executionLoop.mode, "recovery");
   assert.equal(context.taskContract.assessment, undefined);
   assert.equal(context.taskContract.previousAssessment, undefined);
@@ -11799,7 +11801,7 @@ test("routine occlusion and unavailable eyes never ask the user to certify execu
     assert.equal(reviews, unavailable ? 4 : 3);
     assert.equal(
       f.requests.length,
-      5,
+      unavailable ? 5 : 4,
       "current-state recovery adds no speculative planner call",
     );
     assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 1);
@@ -11812,6 +11814,11 @@ test("routine occlusion and unavailable eyes never ask the user to certify execu
     assert.equal(row.observations, unavailable ? 0 : 1);
     assert.equal(row.reconciliations, 1);
     assert.equal(row.reviewFailures || 0, unavailable ? 1 : 0);
+    assert.equal(
+      row.reinspectedAt,
+      undefined,
+      "exhaustion cannot rebuy an already performed reconciliation",
+    );
   }
 });
 
@@ -14315,7 +14322,12 @@ test("repeated app switching uses native focus without another planner request a
     calls++;
     assert(calls <= 4, "recovery must not keep asking for the same switch");
     if (app === "ChatApp") {
-      assert.equal(checkpointContext(snapshot()).executionLoop.mode, "working");
+      const recovery = checkpointContext(snapshot()).executionLoop;
+      assert.equal(recovery.mode, "recovery");
+      assert(
+        recovery.recoveryRounds > 0,
+        "native focus is preparation, not task progress",
+      );
       return batch(calls, 'done "ready"');
     }
     return batch(calls, 'switch "ChatApp"');
@@ -15823,4 +15835,149 @@ test("known input and submit stay in one batch, with at most one format repair",
       },
     );
   }
+});
+
+test("paraphrased pending recipient choice gets one wait and keeps its recovery budget across continue", async (t) => {
+  const f = setup([
+    questionCall("q1", {
+      question: "发给谁？",
+      options: ["联系人甲", "联系人乙"],
+    }),
+    questionCall("q2", {
+      question: "请选择收件人",
+      options: ["联系人乙", "联系人甲"],
+    }),
+    ...Array.from({ length: 20 }, (_, i) =>
+      questionCall("q" + (i + 3), {
+        question: "哪位是需要的联系人？",
+        options: ["联系人甲", "联系人乙"],
+      }),
+    ),
+  ]);
+  t.after(() => f.pilot.close());
+  let asks = 0,
+    turns = 0;
+  f.pilot.env.reviewTurn = async () => ({
+    mode: "action",
+    operation: ++turns === 1 ? "new" : "continue",
+  });
+  f.pilot.c.askUser = async () => {
+    asks++;
+    throw Object.assign(new DOMException("expired", "AbortError"), {
+      questionExpired: true,
+    });
+  };
+  ownerStopsWhenRepliesEnd(f);
+  await f.pilot.ask("选择联系人后发送已整理的资料");
+  const goal = f.pilot.harness.goalCurrent();
+  const requests = f.requests.length;
+  const recovery = structuredClone(f.pilot.taskMemory.executionRecovery);
+  assert.equal(asks, 1);
+  assert(requests <= 5, "pending choice cannot buy dozens of model calls");
+  assert.equal(
+    recovery.methods.length,
+    0,
+    "admission applies without action exclusions",
+  );
+  assert.equal(f.pilot.taskMemory.questionMemory.rows.length, 1);
+  await f.pilot.ask("继续");
+  assert.equal(f.pilot.harness.goalCurrent().id, goal.id);
+  assert.equal(
+    f.requests.length,
+    requests,
+    "continue alone is not relevant new evidence",
+  );
+  assert.equal(asks, 1);
+  assert.equal(f.pilot.taskMemory.executionRecovery.rounds, recovery.rounds);
+  assert.deepEqual(f.ctx.events, []);
+  assert.deepEqual(f.errors, []);
+});
+
+test("verified app preparations cannot replenish pending-choice recovery or bypass admission via pending review", async (t) => {
+  const f = setup([
+    questionCall("q1"),
+    questionCall("q2"),
+    ...Array.from({ length: 24 }, (_, i) =>
+      batch(i + 3, `switch "${i % 2 ? "WeChat" : "Safari"}"`),
+    ),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  f.pilot.env.platform = "darwin";
+  let app = "Notes",
+    asks = 0;
+  const switches = [],
+    states = [];
+  f.pilot.env.app = f.pilot.env.foregroundApp = () => app;
+  f.ctx.switchApp = async (name) => {
+    switches.push(name);
+    app = name;
+  };
+  f.pilot.env.diagnose = (_, row) => states.push(row);
+  f.pilot.c.askUser = async () => {
+    asks++;
+    throw Object.assign(new DOMException("expired", "AbortError"), {
+      questionExpired: true,
+    });
+  };
+  ownerStopsWhenRepliesEnd(f);
+  await f.pilot.ask("Collect the news and send to the selected contact");
+  assert.equal(asks, 1);
+  assert(
+    switches.length >= 2,
+    "fixture must include real foreground transitions",
+  );
+  assert(
+    switches.length <= 3,
+    "native arrival is preparation, not a new recovery budget",
+  );
+  assert(
+    f.requests.length <= 5,
+    "pending verification cannot purchase speculative planner calls",
+  );
+  assert(states.some((row) => row.loopState === "preparation-verified"));
+  assert(states.some((row) => row.loopState === "waiting-evidence"));
+  assert.equal(f.pilot.taskMemory.executionRecovery.methods.length, 0);
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.messages, []);
+});
+
+test("production one-format-correction budget rejects a second malformed batch with zero dispatch", async (t) => {
+  const f = setup(
+    [
+      batch(1, 'type "valid prefix"\npress unsupported'),
+      batch(2, 'type "still invalid"\npress unsupported'),
+      batch(3, 'type "must not execute"'),
+    ],
+    { correctionLimit: 1, platform: "darwin" },
+  );
+  t.after(() => f.pilot.close());
+  await f.pilot.ask("Enter the requested value in the focused field");
+  assert.equal(f.requests.length, 2);
+  assert.deepEqual(f.ctx.events, []);
+  assert.equal(f.errors.length, 1);
+  assert.equal(f.pilot.taskMemory.protocolRecovery.corrections, 1);
+});
+
+test("an empty question reply remains unanswered and never grants a choice or another wait", async (t) => {
+  const f = setup(
+    Array.from({ length: 12 }, (_, i) => questionCall("empty-" + i)),
+  );
+  t.after(() => f.pilot.close());
+  let asks = 0;
+  f.pilot.c.askUser = async () => {
+    asks++;
+    return null;
+  };
+  ownerStopsWhenRepliesEnd(f);
+  await f.pilot.ask("选择保存位置后继续，不要代选");
+  assert.equal(asks, 1);
+  assert(f.requests.length <= 5);
+  assert.equal(f.pilot.taskMemory.questionMemory.rows[0].state, "unanswered");
+  assert.equal(f.pilot.taskMemory.questionMemory.rows[0].answer, undefined);
+  assert(
+    !f.pilot.harness.goalCurrent().updates.some((row) => row.kind === "answer"),
+  );
+  assert.deepEqual(f.ctx.events, []);
+  assert.deepEqual(f.errors, []);
 });

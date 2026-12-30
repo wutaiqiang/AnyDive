@@ -58,7 +58,10 @@ const path = require("node:path");
 const localFiles = require("./local-files").createLocalFiles({
   roots: () =>
     Object.fromEntries(
-      ["desktop", "documents", "downloads"].map((key) => [key, app.getPath(key)]),
+      ["desktop", "documents", "downloads"].map((key) => [
+        key,
+        app.getPath(key),
+      ]),
     ),
 });
 const { applyEnvironment, useExistingStorage } = require("./compatibility");
@@ -8943,7 +8946,7 @@ function connect(preparedKey) {
             clickLoop: () => require("./windows/click-loop").clickLoop(sample),
             // Repeating any batch on an unchanged screen is a loop signal too.
             batchGuard: () => require("./pilot/loop-guard").batchGuard(),
-            ...((mac || windows) && { correctionLimit: 3 }),
+            ...((mac || windows) && { correctionLimit: 1 }),
             ...(windows && {
               // Activate only after Pilot has retained the goal. A rejected
               // foreground request must leave the first turn resumable.

@@ -383,6 +383,7 @@ class StepCycle {
       row.revision !== this.token.revision ||
       !["not-achieved", "unverified"].includes(row.status) ||
       row.reinspectedAt != null ||
+      row.reconciliations > 0 ||
       !(frame.frame > (row.observedFrame ?? row.frame)) ||
       !Number.isFinite(frame.frameTime) ||
       (Number.isFinite(row.reviewTiming?.capturedAt) &&
@@ -393,7 +394,8 @@ class StepCycle {
       return false;
     // A negative early AFTER may precede a delayed navigation. Inspect the
     // current postcondition ONCE when recovery stalls. Do not replay input,
-    // restore an old image, or promote a slow planner's prose to success.
+    // restore an old image, or buy another inspection if this receipt already
+    // had its current-state reconciliation. Budget exhaustion is not evidence.
     row.reinspectedAt = frame.frameTime;
     row.status = "pending";
     row.reconciliations = 1;

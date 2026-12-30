@@ -1746,3 +1746,45 @@ test("recovery scheduling and dependent-input reasons survive sanitized diagnost
   );
   assert(!JSON.stringify(rows).includes("PRIVATE"));
 });
+
+test("planning admissions export a bounded reason, millisecond time and hashed obligation, never private labels", (t) => {
+  const d = fixture(t);
+  for (const reason of [
+    "bounded-correction",
+    "bounded-alternative-decision",
+    "distinct-advisory-route",
+    "repaired-matching-prerequisite",
+    "alternate-interface",
+  ])
+    d.record("task-feedback", {
+      loopLane: "execution",
+      loopState: "admitted",
+      reason,
+      admittedAt: 234567,
+      recoveryRounds: 2,
+      obligationKey: "a".repeat(24),
+      obligationId: "PRIVATE recipient",
+      key: "PRIVATE app",
+    });
+  for (const loopState of [
+    "scene-updated",
+    "preparation-verified",
+    "prerequisite-resolved",
+  ])
+    d.record("task-feedback", {
+      loopState,
+      obligationKey: "PRIVATE text",
+      evidence: "PRIVATE screen",
+    });
+  const rows = JSON.parse(gunzipSync(sanitizeBundle(d.bundle()))).records;
+  assert.equal(rows.length, 8);
+  for (const row of rows.slice(0, 5)) {
+    assert.equal(row.loopState, "admitted");
+    assert(row.reason);
+    assert.equal(row.admittedAt, 234567);
+    assert.equal(row.recoveryRounds, 2);
+    assert.equal(row.obligationKey, "a".repeat(24));
+  }
+  assert(rows.slice(5).every((row) => row.loopState && !row.obligationKey));
+  assert.doesNotMatch(JSON.stringify(rows), /PRIVATE/);
+});

@@ -578,6 +578,23 @@ test("current-state reinspection does not turn uncertainty into success or repea
   assert(cycle.completionBlocked);
 });
 
+test("an already reconciled receipt cannot buy another inspection through recovery exhaustion", () => {
+  const { cycle } = setup();
+  assert(cycle.reconcileCurrent(0));
+  const row = cycle.releaseForRecovery("step-evidence-exhausted");
+  assert.equal(row.reconciliations, 1);
+  assert.equal(row.status, "unverified");
+  assert.equal(
+    cycle.reinspect(
+      { frame: 4, frameTime: performance.now() + 1, captureFence: 3 },
+      0,
+    ),
+    false,
+  );
+  assert.equal(cycle.pending, null);
+  assert(cycle.completionBlocked);
+});
+
 test("recovery splits browser preparation from dependent typing without weakening syntax or deletion checks", () => {
   const plan = planBatch(
     'expect "Open selected article"\ntarget "Article title"\nhotkey cmd+f\ntype "Second article"\npress enter',

@@ -12,14 +12,37 @@ const normalizeRouteText = (value) =>
     .trim()
     .toLowerCase()
     .replace(/\s+/gu, " ");
-const adviceRouteKey = (next) =>
+const adviceRouteKey = (next, obligationId) =>
   JSON.stringify([
-    normalizeRouteText(next.obligationId),
-    // A typed strategy survives paraphrased reasoning. Older backends may
-    // omit it; their full proposal is deduplicated with the same bounded cap.
-    normalizeRouteText(next.strategy || next.purpose),
-    normalizeRouteText(next.target),
+    normalizeRouteText(obligationId),
+    // Changing target prose or a URL is not a new way of overcoming the
+    // obstacle. Legacy untyped advice gets ONE opaque route, not unlimited
+    // distinct routes minted by paraphrasing purpose/target.
+    normalizeRouteText(next.strategy || "unspecified"),
   ]);
+const preparation = (steps) => {
+  if (!steps?.length) return false;
+  const { describe, navigationSteps } = require("./action-semantics");
+  const navigating = steps.some((step) => describe(step).browserNavigation);
+  return steps.every(
+    (step) =>
+      [
+        "open",
+        "switch",
+        "focus",
+        "open_url",
+        "observe",
+        "inspect",
+        "sleep",
+        "wait",
+      ].includes(step.action) ||
+      require("./focus-navigation").isFocusNavigation(step) ||
+      describe(step).browserNavigation ||
+      navigationSteps([step]).length ||
+      (navigating &&
+        ["type", "paste", "press", "hotkey"].includes(step.action)),
+  );
+};
 const terminalFailure = new Set(["unavailable", "ambiguous", "invalid"]);
 const transientFailure = new Set([
   "transient",
@@ -47,7 +70,12 @@ class ExecutionRecovery {
   constructor(
     memory,
     token,
-    { report = () => {}, limit = 2, clock = () => performance.now() } = {},
+    {
+      report = () => {},
+      limit = 2,
+      clock = () => performance.now(),
+      resume = false,
+    } = {},
   ) {
     this.token = token;
     this.report = report;
@@ -58,7 +86,7 @@ class ExecutionRecovery {
       prior &&
       prior.scope === token?.scope &&
       prior.goalId === token?.goalId &&
-      prior.revision === token?.revision
+      (prior.revision === token?.revision || resume)
         ? prior
         : {
             ...token,
@@ -67,6 +95,7 @@ class ExecutionRecovery {
             incidents: [],
             progressKeys: [],
           };
+    Object.assign(this.state, token);
     if (memory) memory.executionRecovery = this.state;
     // Protocol repair is independent of action recovery. Ordinary continue,
     // worker/model replacement and unrelated valid actions do not refund it.
@@ -84,6 +113,52 @@ class ExecutionRecovery {
     this.state.faults ||= [];
     this.state.attempts ||= [];
     this.state.adviceRoutes ||= [];
+    this.state.admissions ||= [];
+    this.state.preparations ||= [];
+    this.state.obligationId ||= "goal";
+  }
+  admission(reason, key) {
+    const s = this.state;
+    s.admission = {
+      reason,
+      key,
+      obligationId: s.obligationId,
+      at: Math.round(this.clock()),
+    };
+    s.admissions.push(s.admission);
+    if (s.admissions.length > 24) s.admissions.shift();
+    this.report("admitted", {
+      reason,
+      admittedAt: s.admission.at,
+      recoveryRounds: s.rounds,
+      obligationKey: require("node:crypto")
+        .createHash("sha256")
+        .update(JSON.stringify([s.scope, s.goalId, s.obligationId]))
+        .digest("hex")
+        .slice(0, 24),
+    });
+  }
+  bind(contract) {
+    // A host-retained contract supplies the unfinished item. Binding is NOT
+    // a budget reset: visiting another item/app cannot launder this obstacle.
+    const advice = contract?.assessment;
+    if (this.state.mode === "recovery" && this.state.obligationId !== "goal")
+      return; // Renaming the unresolved item cannot mint another route/wait.
+    if (
+      contract?.goalId === this.state.goalId &&
+      contract?.scope === this.state.scope &&
+      contract?.revision === this.state.revision &&
+      advice &&
+      ["version", "progressVersion", "outputVersion"].every(
+        (key) => advice[key] === contract[key],
+      ) &&
+      (advice.materialVersion || 0) === (contract.materialVersion || 0) &&
+      advice.obligations?.some(
+        (row) =>
+          row.id === advice.nextStep?.obligationId && row.state === "pending",
+      )
+    )
+      this.state.obligationId = advice.nextStep.obligationId;
   }
   activeMethod(row) {
     return preparatory(row.method) || row.surface === this.state.surface;
@@ -99,7 +174,6 @@ class ExecutionRecovery {
     if (s.surfaceBase === base) return false;
     s.surfaceBase = base;
     s.surface = base;
-    s.rounds = Math.min(s.rounds, this.limit - 1);
     return true;
   }
   failed(
@@ -132,6 +206,7 @@ class ExecutionRecovery {
         failures: 0,
         attempts: [],
         attemptLimit: 2,
+        obligationId: s.obligationId,
       };
       s.attempts.push(row);
     }
@@ -159,9 +234,8 @@ class ExecutionRecovery {
     row.retryable = retryable && row.failures < row.attemptLimit;
     this.enter("method-failed", { frame, evidence });
     if (!row.retryable) this.reject(steps, { frame, evidence });
-    // A newly settled attempt is information that can justify ONE next
-    // route decision. Re-proposing an excluded input/handoff is not.
-    s.rounds = Math.min(s.rounds, this.limit - 1);
+    // Failure is not progress and cannot replenish planning rounds. The
+    // initial recovery window already permits correction + route selection.
     this.report(row.retryable ? "retry-available" : "method-exhausted", {
       frame,
       failures: row.failures,
@@ -190,6 +264,27 @@ class ExecutionRecovery {
     });
     return true;
   }
+  sceneUpdated(row) {
+    const s = this.state;
+    s.sceneWakes = (s.sceneWakes || 0) + 1;
+    s.obstacleVersion++;
+    s.sceneEvidence = {
+      version: (s.sceneEvidence?.version || 0) + 1,
+      source: "screen",
+      frameHash: row.frameHash,
+      capturedAt: row.capturedAt,
+      sceneFacts: row.sceneFacts
+        .filter((value) => typeof value === "string" && value.trim())
+        .slice(0, 3)
+        .map((value) => value.slice(0, 300)),
+      policy:
+        "Read-only scene evidence from its own capture, not the attached planner frame or proof of action success. Assess relevance to the unresolved prerequisite before proposing a route. Changed pixels/windows alone do not replenish planning rounds.",
+    };
+    this.report("scene-updated", {
+      frame: row.frame,
+      capturedAt: row.capturedAt,
+    });
+  }
   observeScene(row) {
     const s = this.state;
     if (
@@ -214,14 +309,12 @@ class ExecutionRecovery {
       (s.sceneWakes || 0) >= this.limit
     )
       return false;
-    // Fresh semantic change allows a new decision, not replay or success.
-    // Bound observer-only wakes so paraphrase/cursor noise cannot manufacture
-    // an unlimited budget. Real verified progress starts the next obstacle.
-    s.sceneWakes = (s.sceneWakes || 0) + 1;
-    s.rounds = Math.min(s.rounds, this.limit - 1);
-    s.obstacleVersion++;
-    this.report("new-evidence", { frame: row.frame });
-    return true;
+    // Bound semantic updates sent to supervision; these are not automatic
+    // main-planner admissions. Real verified progress starts the next obstacle.
+    this.sceneUpdated(row);
+    // Let the async supervisor interpret relevance; changed sceneFacts alone
+    // do not buy another main-model request or certify task progress.
+    return false;
   }
   wakeObservation(row, after) {
     const s = this.state;
@@ -231,6 +324,7 @@ class ExecutionRecovery {
       row?.source !== "screen" ||
       !(row.capturedAt > after) ||
       !(row.capturedAt <= this.clock()) ||
+      row.capturedAt <= (s.sceneEvidence?.capturedAt || 0) ||
       row.contextMatched !== true ||
       !row.goals?.some(
         (goal) =>
@@ -252,13 +346,10 @@ class ExecutionRecovery {
     )
       return false;
     s.scene = { facts, hash: row.frameHash };
-    s.sceneWakes = (s.sceneWakes || 0) + 1;
-    s.rounds = Math.min(s.rounds, this.limit - 1);
-    s.obstacleVersion++;
-    this.report("observation-wake", { capturedAt: row.capturedAt });
-    // Async frame identity need not equal the next screenshot. This is only
-    // scheduling evidence: no action verification or failed-method release.
-    return true;
+    this.sceneUpdated(row);
+    // Async evidence belongs to its own frame. It neither verifies an action
+    // nor releases a failed method or the exhausted main-planning budget.
+    return false;
   }
   reject(steps, { frame, evidence = "" } = {}) {
     const method = keys(steps);
@@ -277,6 +368,7 @@ class ExecutionRecovery {
       frame,
       evidence: evidence.slice(0, 240),
       rejections: 1,
+      obligationId: s.obligationId,
     });
     s.obstacleVersion++;
     this.report("method-excluded", {
@@ -322,10 +414,8 @@ class ExecutionRecovery {
       preparatory(method) &&
       require("./task-state").appMatch(method[0].text, app) === true;
     s.methods = s.methods.filter((row) => !arrived(row.method));
-    s.routes = s.routes.filter((row) => !arrived(row));
-    s.attempts = s.attempts.filter((row) => !arrived(row.method));
-    s.rounds = 0;
-    s.obstacleVersion++;
+    // The preparation may now be unnecessary, but its history and the
+    // unresolved item's budget survive Safari -> WeChat -> Safari.
     return true;
   }
   route({ focus = false, switchApp = false, app } = {}) {
@@ -354,6 +444,10 @@ class ExecutionRecovery {
         )
           continue;
         s.routes.push(candidate);
+        this.admission(
+          "alternate-interface",
+          `${candidate[0].action}:${target}`,
+        );
         this.report("alternate-method", { method: candidate[0].action });
         return `${candidate[0].action} ${JSON.stringify(target)}`;
       }
@@ -393,6 +487,8 @@ class ExecutionRecovery {
       return false;
     }
     s.rounds++;
+    this.admission(s.nextAdmission || "bounded-correction", s.rounds);
+    delete s.nextAdmission;
     this.report("planning", { reason: s.incidents.at(-1)?.reason });
     return true;
   }
@@ -424,6 +520,7 @@ class ExecutionRecovery {
     if (s.mode !== "recovery" || s.waitFallbackUsed) return false;
     s.waitFallbackUsed = true;
     s.rounds = Math.min(s.rounds, this.limit - 1);
+    s.nextAdmission = "bounded-alternative-decision";
     this.report("fallback-decision", { reason });
     // A fresh decision may choose an untried route, but NONE of the failed
     // inputs/effect receipts is released. A second empty wait cannot spin.
@@ -439,6 +536,7 @@ class ExecutionRecovery {
     delete s.evidenceAfter;
     delete s.waitUntil;
     delete s.waitFallbackUsed;
+    delete s.nextAdmission;
   }
   progress(key, { frame, evidence, steps, newSurface = false } = {}) {
     const s = this.state;
@@ -447,21 +545,23 @@ class ExecutionRecovery {
     if (!key || !evidence || s.progressKeys.includes(key)) return false;
     s.progressKeys.push(key);
     if (s.progressKeys.length > 24) s.progressKeys.shift();
-    if (s.mode === "recovery") this.report("recovered", { frame });
-    s.mode = "working";
-    s.rounds = 0;
-    s.incidents = [];
-    this.resetScheduling();
-    s.faults = [];
-    s.sceneWakes = 0;
-    // Unrelated progress must not refill another obstacle's method budget.
-    if (steps) {
-      const method = keys(steps);
-      // Actual focus restoration can change a failed prerequisite. It does
-      // not erase the failure ledger, and unrelated progress cannot refill it.
-      // Keep this allowance tied to typed evidence from progress(), not to a
-      // model asking for more retries or an arbitrary fresh screenshot.
-      if (method.length === 1 && method[0].action === "focus") {
+    if (preparation(steps) || newSurface || key.startsWith("grounding:")) {
+      // Preparation is useful evidence, but it is not a completed news item,
+      // recipient or delivery. It can repair the matching stale prerequisite
+      // once, never erase all failures or refill every route's allowance.
+      const method = keys(steps || []);
+      const fingerprint = JSON.stringify([
+        s.obligationId,
+        s.surfaceBase,
+        method,
+      ]);
+      let repaired = false;
+      if (
+        s.preparations.length < this.limit &&
+        !s.preparations.includes(fingerprint) &&
+        method.length === 1 &&
+        method[0].action === "focus"
+      ) {
         for (const row of s.attempts) {
           if (
             !this.activeMethod(row) ||
@@ -481,13 +581,29 @@ class ExecutionRecovery {
           s.methods = s.methods.filter(
             (r) => !this.activeMethod(r) || !same(r.method, row.method),
           );
-          this.report("retry-available", {
-            frame,
-            failures: row.failures,
-            attemptLimit: row.attemptLimit,
-          });
+          repaired = true;
         }
       }
+      if (repaired) {
+        s.preparations.push(fingerprint);
+        s.rounds = Math.min(s.rounds, this.limit - 1);
+        s.nextAdmission = "repaired-matching-prerequisite";
+      }
+      if (newSurface) s.surface = s.surfaceBase;
+      this.report("preparation-verified", { frame, key, repaired });
+      return true;
+    }
+    if (s.mode === "recovery") this.report("recovered", { frame });
+    s.mode = "working";
+    s.rounds = 0;
+    s.incidents = [];
+    this.resetScheduling();
+    s.faults = [];
+    s.sceneWakes = 0;
+    s.preparations = [];
+    // Unrelated progress must not refill another obstacle's method budget.
+    if (steps) {
+      const method = keys(steps);
       s.methods = s.methods.filter(
         (row) => !this.activeMethod(row) || !same(row.method, method),
       );
@@ -496,7 +612,6 @@ class ExecutionRecovery {
       );
       s.routes = s.routes.filter((row) => !same(row, method));
     }
-    if (newSurface) s.surface = `${s.surfaceBase || "screen"}:${key}`;
     s.obstacleVersion++;
     return true;
   }
@@ -538,7 +653,8 @@ class ExecutionRecovery {
       (assessment.materialVersion || 0) !== (contract.materialVersion || 0)
     )
       return false;
-    const key = adviceRouteKey(assessment.nextStep);
+    this.bind({ ...contract, assessment });
+    const key = adviceRouteKey(assessment.nextStep, s.obligationId);
     if (
       s.adviceRoutes.some((row) => row.key === key) ||
       s.adviceRoutes.length >= adviceRouteCap
@@ -554,6 +670,7 @@ class ExecutionRecovery {
     });
     s.obstacleVersion++;
     s.rounds = Math.min(s.rounds, this.limit - 1);
+    s.nextAdmission = "distinct-advisory-route";
     this.report("advised", {
       frame: assessment.frame,
       count: s.adviceRoutes.length,
@@ -566,11 +683,9 @@ class ExecutionRecovery {
     const retained = s.incidents.filter((row) => row.reason !== reason);
     if (retained.length === s.incidents.length) return false;
     s.incidents = retained;
-    if (!retained.length) {
-      s.mode = "working";
-      s.rounds = 0;
-      this.report("recovered", { reason, frame });
-    }
+    // Removing a local symptom (e.g. app focus) is not evidence that the
+    // unfinished item advanced. Accepted task progress owns scheduling reset.
+    this.report("prerequisite-resolved", { reason, frame });
     return true;
   }
   canCorrectFormat(limit = 1) {
@@ -595,6 +710,12 @@ class ExecutionRecovery {
       mode: s.mode,
       recoveryRounds: s.rounds,
       recoveryLimit: this.limit,
+      obligationId: s.obligationId,
+      ...(s.admission && { admission: structuredClone(s.admission) }),
+      ...(s.mode === "recovery" &&
+        s.sceneEvidence && {
+          sceneEvidence: structuredClone(s.sceneEvidence),
+        }),
       formatCorrections: this.protocol.corrections,
       handoffVersion: s.handoffVersion || 0,
       ...(s.incidents.length && { incidents: structuredClone(s.incidents) }),
@@ -618,6 +739,8 @@ class ExecutionRecovery {
         attemptedAdvice: s.adviceRoutes.map(({ key, ...row }) => row),
       }),
       ...(s.waitFallbackUsed && { evidenceWaitExpired: true }),
+      admissionPolicy:
+        "App/page changes, recaptures, new frame IDs and renamed questions are not task progress and do not replenish recovery rounds. Reuse the executed prefix and retained results. A further round needs a bounded correction, a verified matching prerequisite repair, or an untried typed strategy for the same unfinished obligation; purpose/target paraphrases are not new strategies.",
       methodPolicy:
         "Choose whether a corrected retry is useful from the actual failure and fresh evidence; retryable is permission, never an instruction to exhaust the budget. Ordinary failures allow up to 2 attempts; measured transient/stale pre-dispatch failures up to 3; a verified relevant prerequisite repair can reopen the related method, never beyond 4 total attempts on the same obstacle. Unsupported/ambiguous interfaces require another route, not waiting. Unknown effects must be inspected, not retried. excludedMethods are dispatch exclusions. Handoffs, advice, model changes, recaptures and unrelated progress never reset methodAttempts. Exhaustion excludes a method, not the Goal: change interface/route or advance independent work, retaining completed work.",
       policy:
@@ -718,6 +841,7 @@ class TaskSupervisor {
     const handoff = Number.isSafeInteger(recovery?.handoffVersion)
       ? recovery.handoffVersion
       : 0;
+    const sceneVersion = recovery?.sceneEvidence?.version || 0;
     const key = [
       input.goal.scope,
       input.goal.id,
@@ -728,6 +852,7 @@ class TaskSupervisor {
       c.materialVersion || 0,
       fault,
       handoff,
+      sceneVersion,
     ].join(":");
     if (key === this.lastKey) return;
     const bootstrap = input.bootstrap === true && this.lastKey == null;
@@ -766,6 +891,7 @@ class TaskSupervisor {
     if (
       !urgent &&
       !newMaterials &&
+      sceneVersion <= (this.lastSceneVersion || 0) &&
       handoff <= (this.lastHandoff || 0) &&
       (verified < 2 || advances < 2)
     )
@@ -795,6 +921,8 @@ class TaskSupervisor {
     this.lastKey = key;
     this.lastFault = fault;
     this.lastHandoff = input.taskContext?.executionLoop?.handoffVersion || 0;
+    this.lastSceneVersion =
+      input.taskContext?.executionLoop?.sceneEvidence?.version || 0;
     this.lastProgress = input.taskContract.progressVersion;
     this.lastMaterialVersion = input.taskContract.materialVersion || 0;
     this.lastDelivered = new Set(

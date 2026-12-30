@@ -736,7 +736,7 @@ test("native app visits release only preparation exclusions, not unknown submiss
   assert(loop.excluded(send), "an answer is not delivery evidence");
 });
 
-test("only bound changed scene evidence wakes a decision; it never clears a failed method", () => {
+test("bound scene changes inform supervision but do not buy another decision or clear a failed method", () => {
   const loop = new ExecutionRecovery({}, token);
   const row = {
     source: "screen",
@@ -768,15 +768,15 @@ test("only bound changed scene evidence wakes a decision; it never clears a fail
     false,
   );
   assert.equal(loop.plan(), false);
-  assert(
+  assert.equal(
     loop.observeScene({
       ...row,
       sceneFacts: ["Article page"],
       frameHash: "new",
       frame: 3,
     }),
+    false,
   );
-  assert(loop.plan());
   assert.equal(loop.plan(), false);
   assert(loop.excluded(click));
 });
@@ -981,7 +981,7 @@ test("verified relevant focus repair permits a fourth attempt, never resets fail
   assert.equal(loop.state.attempts[0].failures, 4);
 });
 
-test("a newer asynchronous scene wakes planning without matching the screenshot or certifying an effect", () => {
+test("a newer asynchronous scene is retained without refilling main planning", () => {
   const loop = new ExecutionRecovery({}, token, { clock: () => 200 });
   const click = [{ action: "click", x: 300, y: 300 }];
   loop.enter("input-method", { frame: 1 });
@@ -999,8 +999,9 @@ test("a newer asynchronous scene wakes planning without matching the screenshot 
   };
   assert.equal(loop.wakeObservation({ ...row, capturedAt: 99 }, 100), false);
   assert.equal(loop.wakeObservation({ ...row, goals: [] }, 100), false);
-  assert(loop.wakeObservation(row, 100));
-  assert(loop.plan());
+  assert.equal(loop.wakeObservation(row, 100), false);
+  assert.equal(loop.state.scene.hash, row.frameHash);
+  assert.equal(loop.plan(), false);
   assert(loop.excluded(click));
   assert.equal(loop.wakeObservation(row, 100), false);
 });
@@ -1035,7 +1036,10 @@ test("failed methods are scoped to the measured surface, not arbitrary screensho
     evidence: "Independent eye verified destination",
     newSurface: true,
   });
-  assert.equal(loop.excluded(click), undefined);
+  assert(
+    loop.excluded(click),
+    "a verified page arrival alone cannot erase a failed method on this same measured page",
+  );
 });
 
 test("a second distinct slow route wakes recovery without refilling failed inputs", () => {
@@ -1123,7 +1127,11 @@ test("advice route diversity is bounded even when a model changes words and targ
     );
     loop.handoff(n + 2);
   }
-  assert.equal(accepted, loop.context().adviceRouteCap);
+  assert.equal(
+    accepted,
+    1,
+    "untyped paraphrases share one route, not four different routes",
+  );
   assert.equal(loop.state.progressKeys.length, 0);
 });
 
@@ -1149,16 +1157,18 @@ test("one obstacle retains its evidence watermark and wait deadline across captu
     sceneFacts: ["Find panel visible"],
     goals: [{ id: token.goalId, scope: token.scope, revision: token.revision }],
   };
-  assert(
-    loop.wakeObservation(row, loop.waitBudget(12000).after),
-    "delayed eye captured after the fault is not rejected by a newer screenshot watermark",
+  assert.equal(loop.wakeObservation(row, loop.waitBudget(12000).after), false);
+  assert.equal(
+    loop.state.scene.hash,
+    row.frameHash,
+    "delayed scene is retained for supervision without buying a decision",
   );
   assert(
     loop.excluded(blocked),
     "ambient evidence is not permission to resend",
   );
   now = 12101;
-  assert(loop.plan()); // consume the changed-scene decision first
+  assert.equal(loop.plan(), false);
   assert.equal(loop.waitBudget(12000).remaining, 0);
   assert(loop.waitExpired());
   assert(loop.plan());
@@ -1262,4 +1272,183 @@ test("format repair cannot refund business rounds or reset through handoff, unre
   assert(
     new ExecutionRecovery(memory, { ...token, goalId: 2 }).canCorrectFormat(),
   );
+});
+
+test("Safari and WeChat foreground/page churn plus verified preparation never refill an exhausted obstacle", () => {
+  const memory = {},
+    loop = new ExecutionRecovery(memory, token);
+  loop.enter("input-method", {
+    frame: 1,
+    evidence: "No eligible item collected",
+  });
+  loop.plan();
+  loop.plan();
+  const deadline = loop.waitBudget(12000);
+  for (let frame = 2; frame < 32; frame++) {
+    const app = frame % 2 ? "Safari" : "WeChat";
+    loop.observeForeground(app);
+    loop.observeSurface({
+      app,
+      page: app === "Safari" ? "https://example.test/news" : "",
+      display: 1,
+    });
+    loop.progress("foreground:" + frame, {
+      frame,
+      evidence: app + " is frontmost",
+      steps: [{ action: "switch", text: app }],
+    });
+    loop.progress("navigation:" + frame, {
+      frame,
+      evidence: "Page reopened",
+      newSurface: true,
+    });
+    assert.equal(
+      loop.plan(),
+      false,
+      "window/page transitions cannot buy an API call",
+    );
+    assert.equal(loop.waitBudget(12000).after, deadline.after);
+  }
+  const resumed = new ExecutionRecovery(
+    memory,
+    { ...token, revision: 2 },
+    { resume: true },
+  );
+  assert.equal(
+    resumed.plan(),
+    false,
+    "ordinary continue is not an owner correction",
+  );
+  resumed.progress("material:qualified-news", {
+    frame: 33,
+    evidence: "New eligible article and full URL retained",
+  });
+  assert(resumed.plan(), "accepted task result advances the loop");
+});
+
+test("new failed action names cannot refund the same planning budget", () => {
+  const loop = new ExecutionRecovery({}, token);
+  loop.enter("input-method", { frame: 1 });
+  loop.plan();
+  loop.plan();
+  for (let n = 0; n < 20; n++) {
+    loop.failed([{ action: "activate", text: "button:target" + n }], {
+      frame: n + 2,
+      attempt: String(n),
+      evidence: "No progress",
+      retryable: false,
+    });
+    loop.observeSurface({ app: "Browser", page: "https://example.test/" + n });
+    assert.equal(loop.plan(), false);
+  }
+});
+
+test("typed route identity survives target paraphrases while a new interface gets one admission", () => {
+  const loop = new ExecutionRecovery({}, token, { clock: () => 250.49 });
+  loop.enter("input-method", { frame: 1 });
+  loop.plan();
+  loop.plan();
+  const contract = { ...token, version: 1 };
+  const proposal = (strategy, target) => ({
+    ...assessment,
+    version: 1,
+    frame: 3,
+    nextStep: {
+      obligationId: "range",
+      strategy,
+      purpose: "Different wording",
+      target,
+      expectedResult: "Required content collected",
+    },
+  });
+  assert(loop.advice(proposal("pointer", "news link"), contract));
+  assert(loop.plan());
+  assert.equal(loop.context().admission.reason, "distinct-advisory-route");
+  assert.equal(loop.context().admission.at, 250);
+  for (const target of ["article", "same URL in new tab", "search again"])
+    assert.equal(loop.advice(proposal("pointer", target), contract), false);
+  assert.equal(loop.plan(), false);
+  assert(loop.advice(proposal("keyboard-find", "search title"), contract));
+  assert(loop.plan());
+  assert.equal(loop.plan(), false);
+});
+
+test("scoped scene updates reach bounded async supervision without buying a main-planner round", async (t) => {
+  let now = 500;
+  const loop = new ExecutionRecovery({}, token, { clock: () => now });
+  loop.enter("missing-target", { frame: 1 });
+  loop.plan();
+  loop.plan();
+  const assessed = [];
+  const supervisor = new TaskSupervisor({
+    interval: 0,
+    assess: async (input) => {
+      assessed.push(input.taskContext.executionLoop.sceneEvidence);
+      return assessment;
+    },
+    publish: () => true,
+  });
+  t.after(() => supervisor.close());
+  const observe = () =>
+    supervisor.observe({
+      ...sample(0, 2),
+      bootstrap: true,
+      taskContext: {
+        executionCycle: { steps: [] },
+        executionLoop: loop.context(),
+      },
+    });
+  observe();
+  await supervisor.waitForAdvice();
+  for (let i = 1; i <= 5; i++) {
+    now += 10;
+    const row = {
+      source: "screen",
+      capturedAt: now - 1,
+      goals: [
+        { id: token.goalId, scope: token.scope, revision: token.revision },
+      ],
+      contextMatched: true,
+      frameHash: "frame-" + i,
+      sceneFacts: ["visible panel " + i],
+    };
+    assert.equal(loop.wakeObservation(row, 100), false);
+    assert.equal(loop.plan(), false, "new pixels do not fund the main model");
+    observe();
+    await supervisor.waitForAdvice();
+  }
+  assert.equal(
+    assessed.length,
+    3,
+    "initial fault plus at most two changed-scene assessments",
+  );
+  assert.equal(assessed[1].capturedAt, 509);
+  assert.equal(assessed[2].version, 2);
+  assert.equal(loop.state.rounds, 2);
+});
+
+test("renaming a pending obligation does not create another copy of the same recovery route", () => {
+  const loop = new ExecutionRecovery({}, token);
+  loop.enter("missing-target", { frame: 1 });
+  loop.plan();
+  loop.plan();
+  const contract = { ...token, version: 1 };
+  const proposed = (id) => ({
+    ...assessment,
+    version: 1,
+    frame: 2,
+    obligations: [{ id, state: "pending" }],
+    nextStep: {
+      obligationId: id,
+      strategy: "pointer",
+      purpose: "Find the item",
+      target: "headline",
+      expectedResult: "Item retained",
+    },
+  });
+  assert(loop.advice(proposed("find-news"), contract));
+  assert(loop.plan());
+  assert.equal(loop.advice(proposed("locate-news-renamed"), contract), false);
+  assert.equal(loop.state.obligationId, "find-news");
+  assert.equal(loop.plan(), false);
 });

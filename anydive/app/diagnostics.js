@@ -83,6 +83,10 @@ const enums = {
     "recovered",
     "advised",
     "fallback-decision",
+    "admitted",
+    "scene-updated",
+    "preparation-verified",
+    "prerequisite-resolved",
     "started",
     "completed",
     "discarded",
@@ -472,6 +476,13 @@ const enums = {
     "OperationError",
   ],
   reason: [
+    "bounded-correction",
+    "bounded-alternative-decision",
+    "repaired-matching-prerequisite",
+    "distinct-advisory-route",
+    "alternate-interface",
+    "answered-question",
+    "question-capacity",
     "input-method",
     "native-foreground",
     "grounding-unverified",
@@ -983,6 +994,8 @@ const viewKeys = [
 // internal builds can replay a bad turn; both are redacted before they get here.
 function fields(value = {}, event = "") {
   const out = {};
+  if (event === "task-feedback" && /^[a-f0-9]{24}$/u.test(value.obligationKey))
+    out.obligationKey = value.obligationKey;
   const asr = require("./local-asr-diagnostics").cleanASR(value.asr);
   if (asr) out.asr = asr;
   if (event === "case-recording") {
@@ -1171,6 +1184,8 @@ function fields(value = {}, event = "") {
     "tokenLimit",
     "tokenReserve",
     "plannerRounds",
+    "admittedAt",
+    "recoveryRounds",
     "volumeBefore",
     "volumeAfter",
     "durationMs",
