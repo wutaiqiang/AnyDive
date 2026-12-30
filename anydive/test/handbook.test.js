@@ -382,3 +382,16 @@ test("precise optional video tasks require actual timestamp/volume evidence and 
     assert.match(tipsFor(command)[0], /At most two corrections/);
   }
 });
+
+test("multiline workflow requires the current app profile, not a universal send/newline shortcut", () => {
+  const tips = tipsFor("在微信粘贴多行摘要", { app: "WeChat" });
+  assert.match(tips.join("\n"), /Send\/newline bindings vary by settings/);
+  assert.match(tips.join("\n"), /ONLY if confirmed for this current profile/);
+  assert(tips.length <= 4 && tips.join("").length <= 1400);
+  for (const app of ["企业微信", "QQ", "Mail"])
+    assert(
+      !tipsFor("粘贴多行摘要", { app }).some((t) =>
+        t.startsWith("WeChat multiline:"),
+      ),
+    );
+});

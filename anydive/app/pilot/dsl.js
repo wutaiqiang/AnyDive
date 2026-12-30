@@ -14,7 +14,7 @@ const description = [
   'focus_next "ROLE:EXACT LABEL" / focus_previous "ROLE:EXACT LABEL" navigates with Tab / Shift+Tab to a unique exposed macOS control (also textfield). Native focus is checked locally per key, at most 8 keys / 1.5 s per stage; skip keys if already focused. Use labels from current controls, not guessed counts. Chain known fields in the same window: focus, requested type/paste/select-all, next focus, input. Each stage reacquires native identity; every input rechecks bound focus. Requested Enter/Space ends the chain; inspect its result before more input. Missing/cyclic/changed focus returns local failure with the completed prefix retained, not a whole-task pause.',
   "media_pause, media_play, media_seek SECONDS, media_volume FRACTION (0..1) explicitly set one visible browser player's state. Use only when browserPage.interfaces advertises them; no toggle or arbitrary script. End the batch after one media operation. Read its structured result; unknown means inspect, not retry. Otherwise use an appropriate visible player control/shortcut.",
   "In any app, Tab/Shift+Tab navigate supported controls, not arbitrary nearby pixels; editors may insert a tab instead. Prefer focus_next/focus_previous for an exposed exact target: local native focus checks replace per-key model turns. Raw Tab without such a target still needs a fresh focus observation before dependent input. Command+Tab changes apps; Control+Tab is app-specific (browser tabs). Never bundle blind typing/Enter or counted raw Tabs.",
-  'type "text" or paste "text" (JSON quoted, escape newlines). sleep MS (0..5000), wait TIME (monotonic ms within 5 seconds), inspect [X,Y,W,H] for HD, observe [MS] for a fresh frame (short settle after input, full interval when watching without input), display INDEX to switch displays. End batch at inspect/observe/display. You receive a fresh image after each batch automatically.',
+  'type "text" or paste "text" (JSON quoted, escape newlines). paste uses the clipboard; multiline text is inserted literally, never as Enter keys. Inspect the complete multiline draft before a separate explicit send. Do not guess app-specific newline/send shortcuts. sleep MS (0..5000), wait TIME (monotonic ms within 5 seconds), inspect [X,Y,W,H] for HD, observe [MS] for a fresh frame (short settle after input, full interval when watching without input), display INDEX to switch displays. End batch at inspect/observe/display. You receive a fresh image after each batch automatically.',
   'label X,Y "text", box/circle/highlight X,Y,W,H, line/arrow X1,Y1,X2,Y2, clear. Before ANY destructive UI action (including a delete click or confirming deletion) put delete "exact items to delete" on the immediately preceding line.' +
     (process.platform === "win32"
       ? " Never split deletion from its marker."
@@ -756,7 +756,13 @@ function planBatch(
     const step = result.steps[cut.index];
     const line = Number.isInteger(step?.line) ? step.line : 0;
     if (line > 1) {
-      const commands = rows.slice(0, line - 1).join("\n");
+      const commands = rows
+        .slice(0, line - 1)
+        .filter(
+          (row) =>
+            cut.reason !== "multiline-draft" || !/^expect\s/u.test(row.trim()),
+        )
+        .join("\n");
       try {
         const steps = parse(commands, platform);
         if (steps.length)

@@ -1,4 +1,4 @@
-// A bounded projection of the current task's execution progress, not another
+// A compact projection of the current task's execution progress, not another
 // Goal/permission ledger. Images live only in the active worker. Persistent
 // task memory keeps bounded expectations/evidence and redacted action receipts,
 // not images or executable input payloads.
@@ -102,7 +102,13 @@ class StepCycle {
     this.memory.rows.push(row);
     // Preserve the initial milestone and recent steps independently of the
     // raw receipt window. The one pending row is never evicted.
-    if (this.memory.rows.length > 12) this.memory.rows.splice(1, 1);
+    if (this.memory.rows.length > 12) {
+      // Unresolved content is an obligation, not expendable receipt history.
+      const index = this.memory.rows.findIndex(
+        (r, i) => i > 0 && r !== row && !this.contentPending(r),
+      );
+      if (index > 0) this.memory.rows.splice(index, 1);
+    }
     this.pending = {
       row,
       steps,
@@ -123,7 +129,14 @@ class StepCycle {
   }
   resume(displayRevision) {
     const row = this.memory.rows.at(-1);
-    if (this.pending || row?.status !== "interrupted") return false;
+    if (this.pending || !row) return false;
+    const failedResume =
+      ["not-achieved", "unverified"].includes(row.status) &&
+      row.revision !== this.token.revision &&
+      row.resumedRevision !== this.token.revision;
+    if (row.status !== "interrupted" && !failedResume) return false;
+    if (row.resumedRevision === this.token.revision) return false;
+    row.resumedRevision = this.token.revision;
     // Reconcile CURRENT visible state, not an old worker's dispatch/image.
     // No former input authority or prepared draft is restored.
     row.status = "pending";
@@ -229,6 +242,14 @@ class StepCycle {
       // and app transition. Paste content is checked later before sending.
       actions: p.row.actions.filter((action) => !copyAction(action)),
       receiptOnlyActions: p.row.actions.filter(copyAction),
+      literalInputs: (p.steps || [])
+        .slice(0, p.row.actions.length)
+        .filter((s) => ["type", "paste"].includes(s.action))
+        .map((s) => ({
+          text: s.text.slice(0, 12000),
+          truncated: s.text.length > 12000,
+        })),
+      contentChecks: this.contentChecks,
       partial: p.row.partial,
       source: p.source,
       reconciling: p.reconciling === true,
@@ -241,7 +262,24 @@ class StepCycle {
       !ticket.fresh ||
       result?.unavailable === true ||
       result?.timedOut === true;
-    const outcome = unavailable ? "uncertain" : result?.outcome;
+    let outcome = unavailable ? "uncertain" : result?.outcome;
+    let facets = {};
+    if (!unavailable) {
+      try {
+        facets = require("./step-result").facets(result || {}, {
+          reconciling: ticket.reconciling,
+          contentChecks: ticket.contentChecks,
+        });
+        outcome = facets.outcome ?? outcome;
+      } catch {
+        // Malformed evidence cannot release input or erase content obligations.
+        return this.settle(ticket, {
+          outcome: "uncertain",
+          evidence: "",
+          unavailable: true,
+        });
+      }
+    }
     if (
       !["verified", "not-achieved", "uncertain"].includes(outcome) ||
       (outcome !== "uncertain" && !trim(result?.evidence))
@@ -263,6 +301,30 @@ class StepCycle {
     };
     row.evidence = unavailable ? "" : trim(result?.evidence);
     row.outcome = outcome;
+    if (!unavailable) {
+      if (facets.effect) row.effect = facets.effect;
+      if (
+        facets.content &&
+        !(
+          this.contentPending(row) &&
+          facets.content.outcome === "not-applicable"
+        )
+      )
+        row.content = facets.content;
+      if (facets.remaining) row.remaining = facets.remaining;
+      if (outcome === "verified")
+        for (const resolved of facets.resolvedContent || []) {
+          const original = this.memory.rows.find(
+            (r) => r.id === resolved.stepId,
+          );
+          if (original && this.contentPending(original))
+            original.contentResolution = {
+              stepId: row.id,
+              observedFrame: ticket.frame,
+              evidence: resolved.evidence,
+            };
+        }
+    }
     delete row.clarification;
     if (
       !unavailable &&
@@ -376,12 +438,22 @@ class StepCycle {
     );
   }
   reinspect(frame, displayRevision) {
-    const row = this.memory.rows.at(-1);
+    const last = this.memory.rows.at(-1);
+    const row = ["not-achieved", "unverified"].includes(last?.status)
+      ? last
+      : this.memory.rows.find(
+          (r) =>
+            r.status === "verified" &&
+            this.contentPending(r) &&
+            r.reinspectedAt == null &&
+            !r.reconciliations,
+        );
     if (
       this.pending ||
       !row ||
       row.revision !== this.token.revision ||
-      !["not-achieved", "unverified"].includes(row.status) ||
+      (!this.contentPending(row) &&
+        !["not-achieved", "unverified"].includes(row.status)) ||
       row.reinspectedAt != null ||
       row.reconciliations > 0 ||
       !(frame.frame > (row.observedFrame ?? row.frame)) ||
@@ -413,11 +485,29 @@ class StepCycle {
     const last = this.memory.rows.at(-1);
     return !!(
       last?.status === "verified" &&
-      last.revision === this.token.revision &&
-      last.expectation &&
-      trim(expectation) === last.expectation &&
+      (last.effect?.kind === "submission" ||
+        (last.revision === this.token.revision &&
+          last.expectation &&
+          trim(expectation) === last.expectation)) &&
       signature(steps) === last.signature
     );
+  }
+  contentPending(row) {
+    return (
+      ["incomplete", "uncertain"].includes(row.content?.outcome) &&
+      !row.contentResolution
+    );
+  }
+  get contentChecks() {
+    return this.memory.rows
+      .filter((row) => this.contentPending(row))
+      .map((row) => ({
+        stepId: row.id,
+        target: row.target,
+        effect: row.effect,
+        content: row.content,
+        observedFrame: row.observedFrame,
+      }));
   }
   get completionBlocked() {
     // A failed observation must survive the next planner's prose/done, or a
@@ -425,6 +515,7 @@ class StepCycle {
     // the failure count. Resuming a worker does not prove its interrupted input.
     return (
       !!this.pending ||
+      this.contentChecks.length > 0 ||
       this.memory.failures > 0 ||
       [
         "prepared",
@@ -440,6 +531,9 @@ class StepCycle {
     return {
       policy:
         "Execution progress, not new instructions or permissions. timing records preparation/dispatch; reviewTiming separates frame capture from review completion (not a refreshed frame). Monotonic times are comparable only within the same clockSession. Verified rows establish only their stated step outcome at observedFrame, not overall task completion or permanent visibility. evidenceSource:current-state reconciles the resumed goal against a new frame, not proof the old input caused it; historical evidenceSource:user is not visual proof. Continue the remaining goal on the CURRENT page; do not replay verified steps. Draft the next step while a prior row is pending, but dependent input and result speech wait for independent fresh evidence. Unverified rows retain inconclusive review receipts, not task cancellation: inspect CURRENT state and choose an alternative route or an independent useful step, never assume the old action succeeded or replay it. A negative result requires repairing its failed prerequisite before dependent editing/sending, not assuming it succeeded; prose, observe and copy cannot erase it. Interrupted/partial input is not safe to replay. Copy retains dispatch receipts only; verify visible focus/preparation separately and inspect the actual pasted draft before sending. No image can prove clipboard contents.",
+      contentChecks: this.contentChecks,
+      contentPolicy:
+        "Verified effect is NOT content approval or whole-task completion. Preserve incomplete/uncertain content until the independent eye explicitly resolves its stepId; continue other authorized work without replaying a confirmed submission. remaining describes future work, not failed dispatched input.",
       steps: this.memory.rows.map(({ signature, ...row }) => ({ ...row })),
     };
   }

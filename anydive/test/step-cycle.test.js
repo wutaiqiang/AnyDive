@@ -633,3 +633,236 @@ test("generic verified structured evidence preserves adapter identity and progre
   assert.equal(result.adapterSource, "native-ax");
   assert.equal(cycle.pending, null);
 });
+
+test("effect confirmation is independent of content and future work; completion awaits explicit content repair", () => {
+  const cycle = new StepCycle({}, { goalId: 1, revision: 1, scope: "desktop" });
+  const id = cycle.begin({
+    expectation: "sent and NEXT draft present",
+    target: "Group A",
+    steps: parse("press enter"),
+    frame: { frame: 1 },
+    displayRevision: 0,
+  });
+  cycle.dispatched(
+    id,
+    { completed: 1, requested: 1 },
+    { sequence: 1, at: 100 },
+  );
+  const verdict = {
+    outcome: "verified",
+    evidence: "New corresponding message in Group A, draft cleared",
+    effect: {
+      kind: "submission",
+      target: "matched",
+      observation: "new-result",
+    },
+    content: { outcome: "incomplete", evidence: "Second title prefix missing" },
+    remaining: ["Repair title", "Write commentary", "Send sticker"],
+  };
+  let ticket = cycle.ticket({ frame: 2, frameTime: 101, captureFence: 1 }, 0);
+  const result = cycle.settle(ticket, verdict);
+  assert.equal(result.status, "verified");
+  assert.equal(
+    cycle.needsRepair,
+    false,
+    "no failed prerequisite blocks new commentary",
+  );
+  assert.equal(
+    cycle.completionBlocked,
+    true,
+    "confirmed send is not content approval",
+  );
+  assert(cycle.replays(parse("press enter"), "different expectation"));
+  assert.deepEqual(
+    cycle.contentChecks.map((v) => v.stepId),
+    [id],
+  );
+  for (let i = 2; i <= 16; i++) {
+    const next = cycle.begin({
+      steps: parse(`type "remaining ${i}"`),
+      frame: { frame: i },
+      displayRevision: 0,
+    });
+    cycle.dispatched(
+      next,
+      { completed: 1, requested: 1 },
+      { sequence: i, at: 100 + i },
+    );
+    ticket = cycle.ticket(
+      { frame: i + 1, frameTime: 101 + i, captureFence: i },
+      0,
+    );
+    cycle.settle(ticket, {
+      outcome: "verified",
+      evidence: "Another draft visible",
+    });
+  }
+  assert(
+    cycle.contentChecks.some((v) => v.stepId === id),
+    "receipt churn cannot drop content defect",
+  );
+  const next = cycle.begin({
+    steps: parse('type "corrected title"'),
+    frame: { frame: 20 },
+    displayRevision: 0,
+  });
+  cycle.dispatched(
+    next,
+    { completed: 1, requested: 1 },
+    { sequence: 20, at: 120 },
+  );
+  ticket = cycle.ticket({ frame: 21, frameTime: 121, captureFence: 20 }, 0);
+  cycle.settle(ticket, {
+    outcome: "verified",
+    evidence: "Correction visible at Group A",
+    resolvedContent: [
+      { stepId: id, evidence: "Corrected second title visible in Group A" },
+    ],
+  });
+  assert.equal(cycle.contentChecks.length, 0);
+  assert.equal(cycle.completionBlocked, false);
+});
+
+test("old bubbles, wrong targets, stale frames and invented repair IDs never pass the evidence contract", () => {
+  const base = {
+    outcome: "verified",
+    evidence: "Green message visible",
+    effect: {
+      kind: "submission",
+      target: "matched",
+      observation: "new-result",
+    },
+  };
+  for (const patch of [
+    { effect: { ...base.effect, target: "mismatched" } },
+    { effect: { ...base.effect, target: "uncertain" } },
+    { effect: { ...base.effect, observation: "current-result" } },
+    { effect: { ...base.effect, observation: "none" } },
+    { resolvedContent: [{ stepId: 99, evidence: "imagined" }] },
+  ])
+    assert.throws(() =>
+      evidence({ content: JSON.stringify({ ...base, ...patch }) }),
+    );
+  assert.equal(
+    evidence(
+      {
+        content: JSON.stringify({
+          ...base,
+          effect: { ...base.effect, observation: "current-result" },
+        }),
+      },
+      { reconciling: true },
+    ).outcome,
+    "verified",
+  );
+  const { cycle } = setup();
+  const stale = cycle.ticket({ frame: 2, captureFence: 2, frameTime: 101 }, 0);
+  cycle.settle(stale, {
+    ...base,
+    content: { outcome: "incomplete", evidence: "Old bad text" },
+  });
+  assert.equal(cycle.contentChecks.length, 0);
+  assert(cycle.pending);
+});
+
+test("owner continue admits one fresh read-only reconciliation of a negative receipt, never old input", () => {
+  const { cycle, memory, token } = setup();
+  cycle.settle(cycle.ticket({ frame: 2, captureFence: 3, frameTime: 101 }, 0), {
+    outcome: "not-achieved",
+    evidence: "Expected next draft absent",
+  });
+  const resumed = new StepCycle(memory, {
+    ...token,
+    revision: token.revision + 1,
+  });
+  assert(resumed.resume(0));
+  assert.equal(resumed.pending.steps, undefined);
+  const at = resumed.pending.resumedAt;
+  resumed.settle(
+    resumed.ticket({ frame: 3, frameTime: at + 1, captureFence: 4 }, 0),
+    { outcome: "verified", evidence: "Actual earlier effect confirmed now" },
+  );
+  assert.equal(resumed.needsRepair, false);
+  assert.equal(resumed.resume(0), false);
+  const rebuilt = new StepCycle(memory, {
+    ...token,
+    revision: token.revision + 1,
+  });
+  assert.equal(rebuilt.resume(0), false);
+});
+
+test("typed effect outcome, not an erroneous future expectation, drives the local verdict", () => {
+  const { cycle } = setup();
+  const value = {
+    outcome: "not-achieved",
+    evidence: "Actual corresponding submission visible; future draft absent",
+    effect: {
+      outcome: "verified",
+      kind: "submission",
+      target: "matched",
+      observation: "new-result",
+    },
+    content: { outcome: "incomplete", evidence: "Title prefix missing" },
+    remaining: ["Next draft"],
+  };
+  assert.equal(
+    evidence({ content: JSON.stringify(value) }).outcome,
+    "verified",
+  );
+  const row = cycle.settle(
+    cycle.ticket({ frame: 2, captureFence: 3, frameTime: 101 }, 0),
+    value,
+  );
+  assert.equal(row.status, "verified");
+  assert.equal(cycle.needsRepair, false);
+  assert.equal(cycle.completionBlocked, true);
+});
+
+test("unclear content receives at most one fresh read-only double check without replaying input", () => {
+  const { cycle } = setup();
+  cycle.settle(cycle.ticket({ frame: 2, captureFence: 3, frameTime: 101 }, 0), {
+    outcome: "verified",
+    evidence: "Submission visible",
+    content: { outcome: "uncertain", evidence: "Text too small to read" },
+  });
+  const frame = { frame: 3, captureFence: 3, frameTime: 102 };
+  assert(cycle.reinspect(frame, 0));
+  assert.equal(cycle.pending.steps, undefined);
+  cycle.settle(cycle.ticket(frame, 0), {
+    outcome: "verified",
+    evidence: "Corresponding text now readable",
+    content: { outcome: "complete", evidence: "Full title matches" },
+  });
+  assert.equal(cycle.contentChecks.length, 0);
+  assert.equal(cycle.completionBlocked, false);
+  assert.equal(
+    cycle.reinspect({ ...frame, frame: 4, frameTime: 103 }, 0),
+    false,
+  );
+});
+
+test("malformed content metadata cannot undo a well-formed confirmed effect or waive content checking", () => {
+  const { cycle } = setup();
+  const value = evidence({
+    content: JSON.stringify({
+      outcome: "not-achieved",
+      evidence: "New corresponding message at intended destination",
+      effect: {
+        outcome: "verified",
+        kind: "submission",
+        target: "matched",
+        observation: "new-result",
+      },
+      content: { outcome: "complete" },
+    }),
+  });
+  assert.equal(value.outcome, "verified");
+  assert.equal(value.content.outcome, "uncertain");
+  const row = cycle.settle(
+    cycle.ticket({ frame: 2, captureFence: 3, frameTime: 101 }, 0),
+    value,
+  );
+  assert.equal(row.status, "verified");
+  assert.equal(cycle.needsRepair, false);
+  assert.equal(cycle.completionBlocked, true);
+});

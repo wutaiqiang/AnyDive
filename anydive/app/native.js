@@ -376,6 +376,10 @@ function quartz() {
       emit(e, pid, sessionTap);
     },
     type(value) {
+      if (/[\r\n\t\u2028\u2029]/u.test(value))
+        throw Error(
+          "Literal multiline/control text requires clipboard paste, not keyboard events.",
+        );
       for (const chunk of value.match(/.{1,12}/gsu) || []) {
         for (const down of [true, false]) {
           const e = keyboard(null, 0, down);

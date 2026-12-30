@@ -311,7 +311,7 @@ class ExecutionRecovery {
         route.evidence = evidence.slice(0, 240);
       }
     this.enter("method-failed", { frame, evidence });
-    if (!row.retryable) this.reject(steps, { frame, evidence });
+    if (!row.retryable) this.reject(steps, { frame, evidence, attempt });
     // Failure is not progress and cannot replenish planning rounds. The
     // initial recovery window already permits correction + route selection.
     this.report(row.retryable ? "retry-available" : "method-exhausted", {
@@ -320,6 +320,34 @@ class ExecutionRecovery {
       attemptLimit: row.attemptLimit,
     });
     return row.retryable;
+  }
+  reconcileStep(stepId, { frame, evidence } = {}) {
+    // A fresh reinspection can overturn ONE earlier negative verdict. It is
+    // not an unrelated successful action and must not clear other exclusions.
+    if (
+      !Number.isSafeInteger(stepId) ||
+      !Number.isSafeInteger(frame) ||
+      !evidence
+    )
+      return;
+    const attempt = `step:${stepId}`;
+    const rows = this.state.attempts.filter(
+      (row) => row.attempts.includes(attempt) && frame > row.frame,
+    );
+    if (!rows.length) return;
+    const steps = rows[0].method.map((s) => ({ ...s }));
+    for (const row of rows) {
+      row.attempts = row.attempts.filter((id) => id !== attempt);
+      row.failures = Math.max(0, row.failures - 1);
+    }
+    this.state.attempts = this.state.attempts.filter((row) => row.failures > 0);
+    this.state.methods = this.state.methods.filter((row) => {
+      if (!row.failedAttempts?.includes(attempt)) return true;
+      row.failedAttempts = row.failedAttempts.filter((id) => id !== attempt);
+      return row.independentVeto || row.failedAttempts.length > 0;
+    });
+    this.report("step-reconciled", { frame, stepId });
+    return steps; // evidence identity only; NEVER execute these old inputs
   }
   retry(steps) {
     if (this.excluded(steps)) return false;
@@ -446,7 +474,7 @@ class ExecutionRecovery {
     // nor releases a failed method or the exhausted main-planning budget.
     return false;
   }
-  reject(steps, { frame, evidence = "" } = {}) {
+  reject(steps, { frame, evidence = "", attempt } = {}) {
     const method = keys(steps);
     if (!method.length) return;
     const s = this.state;
@@ -455,6 +483,8 @@ class ExecutionRecovery {
     );
     if (previous) {
       previous.rejections++;
+      if (attempt) (previous.failedAttempts ||= []).push(attempt);
+      else previous.independentVeto = true;
       return;
     }
     s.methods.push({
@@ -463,6 +493,8 @@ class ExecutionRecovery {
       frame,
       evidence: evidence.slice(0, 240),
       rejections: 1,
+      failedAttempts: attempt ? [attempt] : [],
+      independentVeto: !attempt,
       obligationId: s.obligationId,
     });
     s.obstacleVersion++;

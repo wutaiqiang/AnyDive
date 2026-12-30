@@ -1803,3 +1803,48 @@ test("renaming a pending obligation does not create another copy of the same rec
   assert.equal(loop.state.obligationId, "find-news");
   assert.equal(loop.plan(), false);
 });
+
+test("fresh reinspection clears only its own failed attempt and exclusion, including across resume", () => {
+  const memory = {};
+  const loop = new ExecutionRecovery(memory, token);
+  const send = [{ action: "press", text: "enter" }];
+  const unrelated = [{ action: "click", x: 10, y: 10 }];
+  loop.failed(send, {
+    frame: 2,
+    attempt: "step:1",
+    evidence: "Incorrect future expectation",
+  });
+  loop.failed(unrelated, {
+    frame: 3,
+    attempt: "step:2",
+    evidence: "Missed control",
+  });
+  assert(loop.excluded(send));
+  const resumed = new ExecutionRecovery(
+    memory,
+    { ...token, revision: 2 },
+    { resume: true },
+  );
+  assert.equal(
+    resumed.reconcileStep(1, { frame: 2, evidence: "stale" }),
+    undefined,
+  );
+  assert(resumed.excluded(send));
+  const steps = resumed.reconcileStep(1, {
+    frame: 4,
+    evidence: "Corresponding sent message visible at intended target",
+  });
+  assert(steps);
+  assert(!resumed.excluded(send));
+  assert(resumed.excluded(unrelated));
+  assert(
+    resumed.progress("step:1", {
+      frame: 4,
+      dispatchedFrame: 1,
+      evidence: "Confirmed current effect",
+      steps,
+    }),
+  );
+  assert(resumed.plan(), "remaining work receives a planning opportunity");
+  assert(resumed.excluded(unrelated), "not a blanket failure reset");
+});

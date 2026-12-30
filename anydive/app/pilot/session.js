@@ -739,7 +739,9 @@ class Pilot {
       for (const row of cycle.rows)
         projected.set(row.frame, {
           frame: row.frame,
-          text: row.expectation || row.actions.join(", "),
+          text: row.effect
+            ? row.evidence || row.actions.join(", ")
+            : row.expectation || row.actions.join(", "),
           status: row.status,
         });
       steps = [...projected.values()]
@@ -4478,8 +4480,12 @@ class Pilot {
       if (!question && navigationEffect) return recoverNavigation();
       if (!question && cycle?.completionBlocked) {
         return recoverTask(
-          "step-uncertain",
-          "The preceding step is unverified, not proof of failure or success. Inspect the NEW frame and repair its prerequisite or take an independent alternative. Do not replay its input.",
+          cycle.contentChecks.length
+            ? "step-content-incomplete"
+            : "step-uncertain",
+          cycle.contentChecks.length
+            ? "The effect was confirmed but content still needs checking/repair. Preserve the confirmed effect; do not resend it. Repair only the listed contentChecks and continue remaining obligations."
+            : "The preceding step is unverified, not proof of failure or success. Inspect the NEW frame and repair its prerequisite or take an independent alternative. Do not replay its input.",
           { releaseStep: true },
         );
       }
@@ -5931,6 +5937,8 @@ class Pilot {
                         target: stepTicket.target,
                         actions: stepTicket.actions,
                         receiptOnlyActions: stepTicket.receiptOnlyActions,
+                        literalInputs: stepTicket.literalInputs,
+                        contentChecks: stepTicket.contentChecks,
                         partial: stepTicket.partial,
                         reconciling: stepTicket.reconciling,
                         request: currentRequest,
@@ -6061,13 +6069,27 @@ class Pilot {
                 },
               );
               progressPending = result?.status !== "verified";
+              const reconciledSteps =
+                result?.status === "verified"
+                  ? recoveryLoop.reconcileStep(result.id, {
+                      frame: description.frame,
+                      evidence: result.evidence,
+                    })
+                  : undefined;
               if (result?.status === "verified" && !unverifiedTarget)
-                repairProgress("step:" + result.id, {
-                  frame: description.frame,
-                  dispatchedFrame: result.frame,
-                  evidence: result.evidence,
-                  steps: stepTicket.pending.steps,
-                });
+                repairProgress(
+                  (stepTicket.contentChecks.some(
+                    (row) => row.stepId === result.id,
+                  ) && !cycle.contentPending(result)
+                    ? "content:"
+                    : "step:") + result.id,
+                  {
+                    frame: description.frame,
+                    dispatchedFrame: result.frame,
+                    evidence: result.evidence,
+                    steps: stepTicket.pending.steps || reconciledSteps,
+                  },
+                );
               if (result?.status === "not-achieved" && stepTicket.pending.steps)
                 recoveryLoop.failed(stepTicket.pending.steps, {
                   frame: description.frame,

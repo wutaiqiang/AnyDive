@@ -161,3 +161,35 @@ test("editable context does not permit replaying an unknown text edit", async ()
   assert.deepEqual(f.sent, ["delete"]);
   assert.deepEqual(f.approvals, []);
 });
+
+test("unknown clipboard dispatch is retained and cannot be blindly replayed", async () => {
+  const f = fixture();
+  let value = "",
+    generation = 0;
+  f.ctx.clipboard = {
+    writeText(text) {
+      value = text;
+      generation++;
+    },
+    snapshot() {
+      return { text: value, generation };
+    },
+  };
+  f.ctx.driver.press = (key) => {
+    f.sent.push(key);
+    throw Error("native paste receipt lost");
+  };
+  const receipt = { completed: 0, frame: 1 };
+  const steps = parse('paste "first\\nsecond"');
+  await assert.rejects(
+    execute(steps, f.ctx, new AbortController().signal, receipt),
+    /receipt lost/,
+  );
+  assert.equal(f.ledger.get(receipt.effectIds[0]).state, "unknown");
+  assert(!JSON.stringify(f.ledger.context()).includes("first"));
+  await assert.rejects(
+    execute(steps, f.ctx, new AbortController().signal, { completed: 0 }),
+    /previous matching input/,
+  );
+  assert.deepEqual(f.sent, ["primary+v"]);
+});

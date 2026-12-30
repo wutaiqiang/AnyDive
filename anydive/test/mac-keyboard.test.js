@@ -63,6 +63,7 @@ function replay(external, oldRoute = false) {
   const { execute } = load("pilot/execute", {
     "../input-guard": guard,
     "./copy-material": require("../app/pilot/copy-material"),
+    "./text-input": require("../app/pilot/text-input"),
     "node:timers/promises": {
       setTimeout: async (ms) => {
         time += ms;
@@ -91,6 +92,7 @@ function replay(external, oldRoute = false) {
   );
   return {
     receipt,
+    driver,
     typed: () => typed,
     times,
     run: () =>
@@ -119,5 +121,13 @@ test("HID input even between samples still takes over before typing", async () =
     assert.equal(external.receipt.completed, 2);
     assert.equal(external.typed(), 0);
     assert.equal(external.times.keyAgeMs, 40 - offset);
+  }
+});
+
+test("Mac Unicode entry refuses literal control text before posting any event", () => {
+  const f = replay(null);
+  for (const text of ["a\nb", "a\rb", "a\tb", "a\u2028b", "a\u2029b"]) {
+    assert.throws(() => f.driver.type(text), /clipboard paste/);
+    assert.equal(f.typed(), 0);
   }
 });

@@ -8173,7 +8173,21 @@ async function execute(
         if (suspendEscape && token === epoch && (busy || voice)) watchEscape();
       }
     }
-    if (a === "type") {
+    if (a === "type" && require("./pilot/text-input").needsClipboard(s)) {
+      await require("./pilot/text-input").paste(s.text, {
+        clipboard: {
+          writeText: (text) => clipboard.writeText(text),
+          snapshot: () =>
+            require("./desktop-clipboard").snapshot(() => clipboard.readText()),
+        },
+        driver,
+        signal,
+        check,
+        dispatch: () => {
+          progress.partial = Array.from(s.text).length;
+        },
+      });
+    } else if (a === "type") {
       for (const chunk of linux ? [s.text] : s.text.match(/.{1,60}/gsu)) {
         await check();
         await driver.type(chunk);
@@ -8722,6 +8736,11 @@ function pilotEnvironment(prepare) {
         throw Error("Allow Accessibility in Settings to control apps.");
       return {
         driver: windows ? windowsPilotDriver() : driver,
+        clipboard: {
+          writeText: (text) => clipboard.writeText(text),
+          snapshot: () =>
+            require("./desktop-clipboard").snapshot(() => clipboard.readText()),
+        },
         readClipboard: () => clipboard.readText(),
         readClipboardSnapshot: () =>
           require("./desktop-clipboard").snapshot(() => clipboard.readText()),

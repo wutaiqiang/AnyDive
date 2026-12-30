@@ -98,6 +98,18 @@ const entries = [
     ],
   },
   {
+    id: "wechat-multiline",
+    kind: "workflow",
+    requiresApp: "wechat",
+    priority: 830,
+    match:
+      /多行|换行|摘要|正文|锐评|粘贴|\bmultiline\b|\bnew ?line\b|\bpaste\b|\bsummar(?:y|ies)\b/iu,
+    sources: ["policy"],
+    tips: [
+      "WeChat multiline: paste the complete literal draft, then verify chat, full text and line breaks before sending separately. Send/newline bindings vary by settings: confirm CURRENT menu/settings or the owner's explicit configuration; never assume Ctrl+Enter and Command+Enter are interchangeable. For example, Enter-send / Command+Enter-newline applies ONLY if confirmed for this current profile. Prefer clipboard paste over simulating newline keys.",
+    ],
+  },
+  {
     id: "wechat-stickers",
     kind: "workflow",
     requiresApp: "wechat",

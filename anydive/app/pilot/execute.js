@@ -745,6 +745,21 @@ async function executeOwned(steps, ctx, signal, receipt) {
             break;
           case "paste":
           case "type": {
+            const literal = require("./text-input");
+            if (literal.needsClipboard(s)) {
+              await literal.paste(s.text, {
+                clipboard: ctx.clipboard,
+                driver,
+                signal,
+                check: async () => {
+                  await check();
+                  await checkBoundFocus(s);
+                },
+                dispatch: () => dispatch(s),
+              });
+              keySent();
+              break;
+            }
             const chars = Array.from(s.text);
             for (let i = 0; i < chars.length; i += 60) {
               await check();

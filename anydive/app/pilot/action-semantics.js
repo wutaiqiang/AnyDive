@@ -207,12 +207,15 @@ function barrier(steps) {
   let scrollPending = false;
   let togglePending = false;
   let navigationPending = false;
+  let multilinePending = false;
   let focusSequence = false,
     focusSubmitted = false;
   const navigation = new Map(navigationSteps(steps).map((s) => [s.index, s]));
   for (let i = 0; i < steps.length; i++) {
     const sem = describe(steps[i]);
     const releasing = ["keyup", "release"].includes(sem.action);
+    if (multilinePending && sem.input && !releasing)
+      return { index: i, reason: "multiline-draft" };
     // A second bound field is another local focus stage, not an unknown
     // click. The executor reacquires native identity in the SAME window.
     // Submission/activation still ends the predictable part of the workflow.
@@ -263,6 +266,7 @@ function barrier(steps) {
       if (togglePending && sem.toggle) return { index: i, reason: "toggle" };
     }
     if (sem.appSwitch || sem.focus) appPending = true;
+    if (require("./text-input").multiline(steps[i])) multilinePending = true;
     if (navigation.has(i)) navigationPending = true;
     if (isFocusNavigation(steps[i])) focusSequence = true;
     else if (focusSequence && ["enter", "space"].includes(sem.chord))

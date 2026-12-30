@@ -39,6 +39,17 @@ const chatText = (messages) => JSON.stringify(messages.slice(1));
 function env() {
   let pointer = { x: 20, y: 20 };
   const events = [];
+  let clipboardText = "",
+    clipboardGeneration = 0;
+  const clipboard = {
+    writeText(text) {
+      clipboardText = text;
+      clipboardGeneration++;
+    },
+    snapshot() {
+      return { text: clipboardText, generation: clipboardGeneration };
+    },
+  };
   const driver = {
     move: (p, d) => {
       pointer = p;
@@ -46,13 +57,15 @@ function env() {
     },
     click: (p, b, n) => events.push(["click", p.x, p.y, b, n]),
     type: (t) => events.push(["type", t]),
-    press: (k) => events.push(["key", k]),
+    press: (k) =>
+      events.push(k === "primary+v" ? ["paste", clipboardText] : ["key", k]),
     modifier: (k, d) => events.push([k, d]),
     mouseButton: (p, d) => events.push(["down", d]),
     scroll: (dy, dx) => events.push(["scroll", dy, dx]),
   };
   return {
     point: () => pointer,
+    clipboard,
     driver,
     events,
     bounds,
@@ -82,11 +95,12 @@ test("quoted input is inert, complete batches are validated before dispatch", as
     ctx,
   );
   assert.deepEqual(ctx.events, [
-    ["type", "hello\nclick 2,1"],
+    ["paste", "hello\nclick 2,1"],
     ["key", "meta+space"],
     ["key", "enter"],
     ["scroll", -25, 10],
   ]);
+  assert.equal(ctx.clipboard.snapshot().text, "hello\nclick 2,1");
   for (const row of [
     "type hi",
     "down",
@@ -2005,7 +2019,7 @@ test("Windows chat executes only the current screen's commands and replans from 
       [
         ["click", ...at.split(",").map(Number), "left", 1],
         ["key", "ctrl+f"],
-        ["type", "sample"],
+        ["paste", "sample"],
       ],
     );
     assert.deepEqual(
@@ -2132,7 +2146,7 @@ test("Windows replans from fresh frames after two format errors and a missed cli
     [
       ["key", "tab"],
       ["click", 540, 410, "left", 1],
-      ["type", "sample"],
+      ["paste", "sample"],
     ],
   );
   assert.deepEqual(
@@ -15144,10 +15158,10 @@ test("out-of-range target reaches independent localization and the task continue
     [["click", 864, 970, "left", 1]],
   );
   assert.deepEqual(
-    f.ctx.events.filter(([name]) => name === "type"),
+    f.ctx.events.filter(([name]) => name === "paste"),
     [
-      ["type", "Prepared content"],
-      ["type", "Next obligation"],
+      ["paste", "Prepared content"],
+      ["paste", "Next obligation"],
     ],
   );
   assert.equal(f.pilot.harness.goalCurrent().status, "completed");
@@ -15204,7 +15218,7 @@ for (const protocol of ["legacy", "typed"])
           ++calls <= 9,
           "bounded repair must not become repeated model calls",
         );
-        if (!f.ctx.events.some(([kind]) => kind === "type"))
+        if (!f.ctx.events.some(([kind]) => kind === "paste"))
           return batch(
             calls,
             'expect "Draft visible"\npaste "Prepared content"',
@@ -15262,8 +15276,8 @@ for (const protocol of ["legacy", "typed"])
         [],
       );
       assert.deepEqual(
-        f.ctx.events.filter(([kind]) => kind === "type"),
-        [["type", "Prepared content"]],
+        f.ctx.events.filter(([kind]) => kind === "paste"),
+        [["paste", "Prepared content"]],
       );
       assert.deepEqual(
         f.ctx.events.filter(([kind]) => kind === "key"),
@@ -16614,4 +16628,148 @@ test("an empty question reply remains unanswered and never grants a choice or an
   );
   assert.deepEqual(f.ctx.events, []);
   assert.deepEqual(f.errors, []);
+});
+
+test("literal draft, confirmed effect, damaged content and remaining work stay separate through the full Pilot", async (t) => {
+  const original = "first line\n2️⃣《完整标题》";
+  const f = setup([
+    batch(1, `expect "Sent"\npaste ${JSON.stringify(original)}\npress enter`),
+    batch(2, 'expect "Sent and NEXT draft already present"\npress enter'),
+    batch(3, 'expect "Commentary drafted"\ntype "Commentary"'),
+    batch(4, 'done "premature"'),
+    batch(
+      5,
+      'expect "Correction visible"\npaste "Title correction"\npress enter',
+    ),
+    batch(6, 'done "完成并补正标题"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  const reports = [];
+  f.pilot.env.diagnose = (_, row) => reports.push(row);
+  let reviews = 0;
+  f.pilot.env.verifyStep = async ({
+    actions,
+    expectation,
+    literalInputs,
+    contentChecks,
+  }) => {
+    reviews++;
+    if (reviews === 1) {
+      assert.equal(expectation, "");
+      assert.deepEqual(literalInputs, [{ text: original, truncated: false }]);
+      assert(
+        !f.ctx.events.some(([kind, key]) => kind === "key" && key === "enter"),
+      );
+      return {
+        outcome: "verified",
+        evidence: "Complete multiline draft at intended destination",
+        content: { outcome: "complete", evidence: "All lines match" },
+      };
+    }
+    if (reviews === 2) {
+      assert.deepEqual(actions, ["press enter"]);
+      return {
+        outcome: "not-achieved",
+        evidence:
+          "Corresponding NEW message at intended destination; next draft empty",
+        effect: {
+          outcome: "verified",
+          kind: "submission",
+          target: "matched",
+          observation: "new-result",
+        },
+        content: {
+          outcome: "incomplete",
+          evidence: "Title prefix missing in sent message",
+        },
+        remaining: ["Correct title", "Write commentary"],
+      };
+    }
+    assert.equal(contentChecks[0].stepId, 2);
+    if (reviews === 3)
+      return { outcome: "verified", evidence: "Commentary draft visible" };
+    return {
+      outcome: "verified",
+      evidence: "Title correction now visible at the intended destination",
+      resolvedContent: [
+        {
+          stepId: 2,
+          evidence: "Missing prefix supplied by visible correction",
+        },
+      ],
+    };
+  };
+  await f.pilot.ask("发送当前文字，继续写评论，内容有损坏则补正");
+  assert.deepEqual(f.errors, []);
+  assert.equal(reviews, 4);
+  assert.equal(f.requests.length, 6);
+  assert.deepEqual(f.ctx.events, [
+    ["paste", original],
+    ["key", "enter"],
+    ["type", "Commentary"],
+    ["paste", "Title correction"],
+    ["key", "enter"],
+  ]);
+  assert.equal(f.messages.includes("premature"), false);
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+  assert(!reports.some((r) => r.reason === "dependent-input-unverified"));
+  assert.equal(
+    checkpointContext(f.requests[4][1]).executionCycle.contentChecks.length,
+    1,
+  );
+});
+
+test("negative send verdict can be reconciled once; recovery exclusion is cleared and next input really runs", async (t) => {
+  const f = setup([
+    batch(1, 'expect "Sent and future draft present"\npress enter'),
+    batch(2, 'type "discarded speculative text"'),
+    batch(3, 'done "premature"'),
+    batch(4, 'done "premature"'),
+    batch(5, 'type "Next obligation"'),
+    batch(6, 'done "后续已继续"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  let reconciled = false,
+    reviews = 0;
+  const reports = [];
+  f.pilot.env.diagnose = (_, row) => reports.push(row);
+  f.pilot.env.verifyStep = async ({ reconciling, actions }) => {
+    reviews++;
+    if (reconciling) {
+      assert.equal(reconciled, false);
+      reconciled = true;
+      return {
+        outcome: "verified",
+        evidence: "Corresponding current sent message at correct destination",
+        effect: {
+          kind: "submission",
+          target: "matched",
+          observation: "current-result",
+        },
+      };
+    }
+    if (actions.some((s) => s.startsWith("type"))) {
+      assert(reconciled);
+      return { outcome: "verified", evidence: "Next obligation input visible" };
+    }
+    return {
+      outcome: "not-achieved",
+      evidence: "Future draft is empty (old incorrect judgment)",
+    };
+  };
+  await f.pilot.ask("发送当前草稿，再准备下一部分");
+  assert.deepEqual(f.errors, []);
+  assert(reconciled);
+  assert.equal(reviews, 3);
+  assert.deepEqual(f.ctx.events, [
+    ["key", "enter"],
+    ["type", "Next obligation"],
+  ]);
+  assert.equal(
+    reports.filter((r) => r.loopState === "step-reconciled").length,
+    1,
+  );
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
 });
