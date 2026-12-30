@@ -62,6 +62,7 @@ function replay(external, oldRoute = false) {
   });
   const { execute } = load("pilot/execute", {
     "../input-guard": guard,
+    "./copy-material": require("../app/pilot/copy-material"),
     "node:timers/promises": {
       setTimeout: async (ms) => {
         time += ms;

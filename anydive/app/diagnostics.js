@@ -55,7 +55,7 @@ const enums = {
     "message-delta",
     "incomplete-stream",
   ],
-  questionKind: ["clarification", "deletion", "effect-result"],
+  questionKind: ["clarification", "deletion", "effect-result", "guidance"],
   attentionMode: ["detail", "overview"],
   loopLane: ["execution", "supervision"],
   recoveryStrategy: [
@@ -830,6 +830,7 @@ const events = new Set([
   "step-feedback",
   "viewport-feedback",
   "perception",
+  "desktop-attention",
   "sensor-input",
   "voice-partial",
   "app-presence",
@@ -1030,7 +1031,11 @@ function fields(value = {}, event = "") {
     )
       out.frameTime = Math.round(value.frameTime);
   }
-  if (event === "sensor-input" || event === "perception") {
+  if (
+    event === "sensor-input" ||
+    event === "perception" ||
+    event === "desktop-attention"
+  ) {
     for (const key of ["wallTime", "capturedAt", "analyzedAt"])
       if (Number.isFinite(value[key]) && value[key] >= 0 && value[key] <= 1e14)
         out[key] = Math.round(value[key]);
@@ -1038,6 +1043,8 @@ function fields(value = {}, event = "") {
       if (/^[a-f0-9]{24}$/.test(value[key])) out[key] = value[key];
     if (Number.isSafeInteger(value.inputId) && value.inputId > 0)
       out.inputId = value.inputId;
+    if (Number.isSafeInteger(value.eventId) && value.eventId > 0)
+      out.eventId = value.eventId;
     if (["microphone", "text", "system"].includes(value.channel))
       out.channel = value.channel;
     if (["partial", "final"].includes(value.phase)) out.phase = value.phase;
@@ -1717,6 +1724,7 @@ function backgroundRecord(value = {}) {
   return (
     ["screen", "camera"].includes(value.interactionSource) ||
     value.event === "perception" ||
+    value.event === "desktop-attention" ||
     (value.event === "sensor-input" &&
       ["screen", "camera", "system"].includes(value.channel))
   );

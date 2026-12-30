@@ -16,6 +16,8 @@ const names = new Set([
   "scene_watch",
   "media_context",
   "read_passage",
+  "task_material",
+  "await_user_action",
 ]);
 const dsml = /｜｜\s*DSML\s*｜｜/;
 const dsmlTag = /<[^<>]*DSML[^<>]*>/g;

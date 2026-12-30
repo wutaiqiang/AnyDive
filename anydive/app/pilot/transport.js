@@ -302,11 +302,22 @@ class Transport {
         ...(base.allowAssistant && !base.inkOnly
           ? [{ type: "function", ...assistantFunction }]
           : []),
+        ...(base.allowTaskMaterials || base.allowTaskTools
+          ? [
+              "task-material-tool",
+              ...(base.allowTaskTools ? ["await-user-action-tool"] : []),
+            ].map((name) => ({
+              type: "function",
+              ...require("../" + name).tool,
+            }))
+          : []),
       ],
     };
     delete options.allowQuestions;
     delete options.allowAssistant;
     delete options.allowReadPassage;
+    delete options.allowTaskTools;
+    delete options.allowTaskMaterials;
     delete options.allowLocate;
     delete options.allowObservation;
     delete options.allowMedia;

@@ -66,6 +66,8 @@ function output(
   allowObservation = false,
   allowMedia = false,
   allowReadPassage = false,
+  allowTaskTools = false,
+  allowTaskMaterials = false,
 ) {
   const invalid = () => {
     throw Error("Invalid response from custom gateway.");
@@ -89,7 +91,12 @@ function output(
         !(allowLocate && call.function?.name === "visual_hint") &&
         !(allowObservation && call.function?.name === "scene_watch") &&
         !(allowMedia && call.function?.name === "media_context") &&
-        !(allowReadPassage && call.function?.name === "read_passage")) ||
+        !(allowReadPassage && call.function?.name === "read_passage") &&
+        !(
+          ((allowTaskTools || allowTaskMaterials) &&
+            call.function?.name === "task_material") ||
+          (allowTaskTools && call.function?.name === "await_user_action")
+        )) ||
       typeof call.function.arguments !== "string"
     )
       invalid();
@@ -97,6 +104,13 @@ function output(
       return {
         type: "function_call",
         name: "ask_user",
+        call_id: call.id,
+        arguments: call.function.arguments,
+      };
+    if (["task_material", "await_user_action"].includes(call.function.name))
+      return {
+        type: "function_call",
+        name: call.function.name,
         call_id: call.id,
         arguments: call.function.arguments,
       };
@@ -217,6 +231,17 @@ function output(
           type: "function_call",
           name: "media_context",
           call_id: randomUUID(),
+          arguments: JSON.stringify(embedded.args),
+        };
+      if (
+        ((allowTaskTools || allowTaskMaterials) &&
+          embedded.name === "task_material") ||
+        (allowTaskTools && embedded.name === "await_user_action")
+      )
+        return {
+          type: "function_call",
+          name: embedded.name,
+          call_id: "task-" + Date.now(),
           arguments: JSON.stringify(embedded.args),
         };
       if (embedded.name === "read_passage" && allowReadPassage)
@@ -375,6 +400,15 @@ function toolList(base, desktop = desktopFunction) {
       : []),
     ...(base.allowAssistant && !base.inkOnly
       ? [{ type: "function", function: assistantFunction }]
+      : []),
+    ...(base.allowTaskMaterials || base.allowTaskTools
+      ? [
+          "task-material-tool",
+          ...(base.allowTaskTools ? ["await-user-action-tool"] : []),
+        ].map((name) => ({
+          type: "function",
+          function: require("../" + name).tool,
+        }))
       : []),
   ];
 }
@@ -715,6 +749,8 @@ class ChatTransport {
           base.allowObservation,
           base.allowMedia,
           base.allowReadPassage,
+          base.allowTaskTools,
+          base.allowTaskMaterials,
         ),
       ],
       usage: counts,

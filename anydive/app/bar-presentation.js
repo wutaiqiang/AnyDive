@@ -28,7 +28,23 @@ class BarPresentation {
     return this.pinned;
   }
   autoImmerse() {
+    if (this.questionPresentation) return false;
     return !this.pinned && this.setImmersive(true);
+  }
+  showQuestion() {
+    if (this.window.isDestroyed()) return;
+    this.questionPresentation ??= { resume: this.immersive };
+    // A prompt is a temporary presentation, not a user expand gesture. Never
+    // focus the app, restart a call or change the remembered idle footprint.
+    this.setImmersive(false, true);
+    this.hitTest();
+  }
+  hideQuestion() {
+    const previous = this.questionPresentation;
+    this.questionPresentation = null;
+    if (!previous || this.window.isDestroyed()) return;
+    this.setImmersive(previous.resume, true);
+    this.hitTest();
   }
   prepareInput(visibility, { call = false, voice = false, input = true } = {}) {
     if (!input || this.window.isDestroyed()) return false;
@@ -100,6 +116,9 @@ class BarPresentation {
       this.window.setBounds(next);
   }
   setImmersive(value, temporary = false) {
+    if (this.questionPresentation && temporary && value) return false;
+    if (this.questionPresentation && !temporary)
+      this.questionPresentation.resume = value;
     // An explicit expand/collapse wins over the earlier automatic preference.
     if (this.avoidance && !temporary) this.avoidance.resume = value;
     if (
@@ -157,6 +176,10 @@ class BarPresentation {
   }
   hitTest() {
     if (this.drag || this.window.isDestroyed()) return;
+    if (this.questionPresentation) {
+      this.window.setIgnoreMouseEvents(false);
+      return;
+    }
     if (this.avoidance?.active) {
       this.window.setIgnoreMouseEvents(true, { forward: true });
       return;

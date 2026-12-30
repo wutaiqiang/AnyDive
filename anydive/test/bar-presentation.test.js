@@ -411,3 +411,29 @@ test("explicit expansion during native input cannot intercept its pointer and is
   f.p.finishInput();
   assert.equal(f.p.immersive, false);
 });
+
+test("a pending question opens clickable choices from the orb without focus; answering restores the prior footprint", () => {
+  const f = fixture();
+  f.p.setImmersive(true);
+  const orbBounds = f.window.getBounds();
+  f.p.avoidance = { active: true, resume: true };
+  f.window.focus = () =>
+    assert.fail("Question must not steal application focus");
+  f.p.showQuestion();
+  assert.equal(f.p.immersive, false);
+  assert.equal(f.calls.findLast((c) => c[0] === "ignore")[1], false);
+  assert.equal(f.p.autoImmerse(), false);
+  f.p.setImmersive(true, true);
+  assert.equal(f.p.immersive, false);
+  f.p.hideQuestion();
+  assert.equal(f.p.immersive, true);
+  assert.deepEqual(f.window.getBounds(), orbBounds);
+});
+test("an explicit pin/expand during a question overrides automatic restoration", () => {
+  const f = fixture();
+  f.p.setImmersive(true);
+  f.p.showQuestion();
+  f.p.setPinned(true);
+  f.p.hideQuestion();
+  assert.equal(f.p.immersive, false);
+});

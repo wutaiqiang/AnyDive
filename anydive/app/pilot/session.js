@@ -253,7 +253,8 @@ function decision(r) {
     locationResult,
     observationResult,
     mediaResult,
-    readingResult;
+    readingResult,
+    localTaskResult;
   for (const o of r.output) {
     if (o.status && o.status !== "completed")
       throw Error("Incomplete OpenAI output.");
@@ -269,6 +270,8 @@ function decision(r) {
         "scene_watch",
         "media_context",
         "read_passage",
+        "task_material",
+        "await_user_action",
       ].includes(o.name) &&
       o.call_id &&
       typeof o.arguments === "string"
@@ -278,6 +281,21 @@ function decision(r) {
         args = JSON.parse(o.arguments);
       } catch {
         throw new DesktopFormatError("Invalid tool response.");
+      }
+      if (["task_material", "await_user_action"].includes(o.name)) {
+        if (localTaskResult)
+          throw new DesktopFormatError("Expected one task tool.");
+        localTaskResult = {
+          kind: o.name,
+          callId: o.call_id,
+          args: require(
+            "../" +
+              (o.name === "task_material"
+                ? "task-material-tool"
+                : "await-user-action-tool"),
+          ).intent(args),
+        };
+        continue;
       }
       if (o.name === "read_passage") {
         if (readingResult)
@@ -350,6 +368,23 @@ function decision(r) {
             input: embedded.args.commands,
             ...observeExtras(embedded.args),
           });
+        } else if (
+          ["task_material", "await_user_action"].includes(embedded?.name)
+        ) {
+          if (localTaskResult)
+            throw new DesktopFormatError("Expected one task tool.");
+          localTaskResult = {
+            kind: embedded.name,
+            callId:
+              "task-" +
+              createHash("sha1").update(text).digest("hex").slice(0, 16),
+            args: require(
+              "../" +
+                (embedded.name === "task_material"
+                  ? "task-material-tool"
+                  : "await-user-action-tool"),
+            ).intent(embedded.args),
+          };
         } else if (embedded?.name === "read_passage") {
           if (readingResult)
             throw new DesktopFormatError("Expected one reading passage.");
@@ -408,6 +443,22 @@ function decision(r) {
     )
       calls.push(o);
     else throw Error("Unexpected OpenAI output.");
+  }
+  if (localTaskResult) {
+    if (
+      readingResult ||
+      mediaResult ||
+      observationResult ||
+      locationResult ||
+      inkResult ||
+      controlResult ||
+      calls.length ||
+      answers.join("").trim()
+    )
+      throw new DesktopFormatError(
+        "Expected one task tool without other actions.",
+      );
+    return { call: null, answer: "", localTask: localTaskResult };
   }
   if (readingResult) {
     if (
@@ -517,6 +568,12 @@ function summary() {
   });
 }
 class Pilot {
+  get sequence() {
+    return this.harness.frameSequence;
+  }
+  set sequence(value) {
+    this.harness.retainFrame(value);
+  }
   constructor(client, env) {
     this.c = client;
     this.env = env;
@@ -923,6 +980,29 @@ class Pilot {
       ...ctx,
       ...input,
       checkWork,
+      collectMaterial: (value, frame) => {
+        checkWork();
+        if (!work?.token || work.authority !== "control") return null;
+        try {
+          return this.harness.putTaskMaterial(
+            {
+              key:
+                "copy-" +
+                createHash("sha256").update(value).digest("hex").slice(0, 16),
+              value,
+            },
+            { source: "clipboard", frame },
+            work.token,
+          );
+        } catch {
+          this.env.diagnose?.("task-feedback", {
+            taskPhase: "material",
+            state: "unavailable",
+            reason: "material-capacity",
+          });
+          return null; // collection failure must not replay a dispatched Copy
+        }
+      },
       acknowledgeReview: () => {
         // Keystrokes used to answer THIS question aren't a desktop takeover.
         // Rebase at the admitted confirmation boundary, with lifetime checks.
@@ -1371,6 +1451,16 @@ class Pilot {
       this.env.call?.() === true &&
       this.env.camera?.() === true &&
       this.speaker(speaker).role === "owner";
+    const retainedMaterials =
+      this.harness.taskMaterials(this.harness.goalToken(this.activeScope))
+        ?.total ||
+      this.harness.materialArchive?.index().length ||
+      this.harness.materialArchive?.pending.size;
+    const allowTaskMaterials =
+      (!question || !!retainedMaterials) &&
+      this.speaker(speaker).role === "owner" &&
+      (!this.env.call?.() || this.desktopAssist(speaker));
+    const allowTaskTools = !question && allowTaskMaterials;
     const allowReadPassage =
       !question &&
       (!this.env.call?.() || this.desktopAssist(speaker)) &&
@@ -1381,7 +1471,8 @@ class Pilot {
       !allowInk &&
       !allowLocate &&
       !allowObservation &&
-      !allowMedia
+      !allowMedia &&
+      !allowTaskMaterials
         ? { tool_choice: "none" }
         : {}),
       ...(allowMedia && { allowMedia: true }),
@@ -1389,7 +1480,13 @@ class Pilot {
       ...(allowInk && { allowInk: true }),
       ...(allowLocate && { allowLocate: true }),
       ...(allowReadPassage && { allowReadPassage: true }),
-      ...((allowInk || allowLocate || allowObservation || allowMedia) && {
+      ...(allowTaskTools && { allowTaskTools: true }),
+      ...(allowTaskMaterials && { allowTaskMaterials: true }),
+      ...((allowInk ||
+        allowLocate ||
+        allowObservation ||
+        allowMedia ||
+        allowTaskMaterials) && {
         inkOnly: question,
       }),
       ...(c.askUser &&
@@ -1435,6 +1532,9 @@ class Pilot {
             : "") +
           (allowObservation
             ? "\n" + require("../scene-watch-tool").instructions
+            : "") +
+          (allowTaskMaterials
+            ? "\n" + require("../task-material-tool").instructions
             : "") +
           (allowReadPassage
             ? "\n" + require("../read-passage-tool").instructions
@@ -1789,6 +1889,14 @@ class Pilot {
             "Receipts/errors describe their recorded frame, not permanent task state. Current goal.blockers and executionCycle govern unresolved work; goal.recovered records later resolutions, not current visibility. Preserve verified progress, repair only the unmet step using fresh evidence, and do not substitute internal pause/retry notices for a user answer. Unknown effects still require reconciliation; old errors never authorize replay.",
         }),
         ...(goalInfo && { goal: goalInfo }),
+        ...(!conversationOnly &&
+          harnessGoal && {
+            taskMaterials: this.harness.taskMaterials({
+              scope: harnessGoal.scope,
+              goalId: harnessGoal.id,
+              revision: harnessGoal.revision,
+            }),
+          }),
         ...(extra.readingProgress && {
           readingProgress: extra.readingProgress,
         }),
@@ -3899,6 +4007,7 @@ class Pilot {
               taskContract: contract,
               taskContext: {
                 executionCycle: cycle?.context(),
+                taskMaterials: this.harness.taskMaterials(goalToken),
                 history: this.log.slice(-8),
                 uncertainEffects: this.harness.effects.unresolved(
                   goalToken.scope,
@@ -5894,7 +6003,8 @@ class Pilot {
           location,
           observation,
           media,
-          reading;
+          reading,
+          localTask;
         let plannerPreempted = false;
         // Resident eyes continue independently. Click localization starts only
         // when the planner actually emits a target; never fan out crop requests
@@ -6626,6 +6736,7 @@ class Pilot {
               observation,
               media,
               reading,
+              localTask,
             } = decision(r));
           if (navigationReview) {
             const outcome = await navigationReview;
@@ -6809,6 +6920,150 @@ class Pilot {
               if (completion === retryTask) continue;
               return completion;
             }
+          }
+          if (localTask) {
+            cancelSpeech();
+            if (
+              !(localTask.kind === "task_material"
+                ? base.allowTaskMaterials
+                : base.allowTaskTools) ||
+              (localTask.kind !== "task_material" &&
+                (question || conversationOnly)) ||
+              speaker.role !== "owner" ||
+              mediaContext ||
+              markerFeedback
+            )
+              throw new DesktopFormatError(
+                "Task tools unavailable for this turn.",
+              );
+            combined.throwIfAborted();
+            work.check();
+            let result;
+            if (localTask.kind === "task_material") {
+              const v = localTask.args;
+              if (v.action === "write") {
+                if (question || conversationOnly)
+                  throw new DesktopFormatError(
+                    "Read-only turn cannot write task material.",
+                  );
+                try {
+                  const row = this.harness.putTaskMaterial(
+                    { key: v.key, value: v.value },
+                    { source: "model-note", frame: description.frame },
+                    goalToken,
+                  );
+                  result = row
+                    ? {
+                        stored: true,
+                        key: row.key,
+                        version: row.version,
+                        state: row.state,
+                        capturedAt: row.capturedAt,
+                        updatedAt: row.updatedAt,
+                      }
+                    : { stored: false, reason: "stale-goal" };
+                } catch (error) {
+                  result = { stored: false, reason: error.message };
+                }
+              } else if (v.action === "history" || v.action === "recall") {
+                const cache = this.harness.materialArchive;
+                if (cache) await cache.flush();
+                combined.throwIfAborted();
+                work.check();
+                result =
+                  v.action === "history"
+                    ? {
+                        referenceOnly: true,
+                        entries: cache?.index(v.value) || [],
+                      }
+                    : cache?.recall(v.key, v.value) || { found: false };
+              } else result = this.harness.taskMaterials(goalToken, v.key);
+            } else {
+              if (typeof env.verifyStep !== "function")
+                throw new DesktopFormatError(
+                  "Prerequisite observer unavailable.",
+                );
+              const v = localTask.args;
+              const prerequisite = this.harness.setTaskPrerequisite(
+                v,
+                goalToken,
+              );
+              if (!prerequisite) return;
+              const notice = Object.freeze({ signal: combined });
+              c.status(v.message, "Waiting");
+              c.streamText?.(v.message, notice);
+              c.finishText?.(v.message, notice);
+              if (c.streamReply?.(v.message, notice))
+                c.finishReply?.(v.message, notice);
+              clearTimeout(timer);
+              remaining -= performance.now() - activeSince;
+              try {
+                result = await require("./user-prerequisite").wait({
+                  signal: combined,
+                  check: () => work.check(),
+                  capture: async (sig) => {
+                    cap.fence();
+                    const revision = env.displayRevision?.();
+                    const fresh = await cap.frame(undefined, sig, false);
+                    return {
+                      image: fresh.images?.[0],
+                      frame: ++this.sequence,
+                      revision,
+                    };
+                  },
+                  review: async (sample, sig) => {
+                    const reviewSignal = AbortSignal.any([
+                      sig,
+                      AbortSignal.timeout(8000),
+                    ]);
+                    const value = await abortable(
+                      env.verifyStep({
+                        step: { id: 0, observedFrame: sample.frame },
+                        reconciling: true,
+                        expectation: v.expected,
+                        target: v.app,
+                        actions: [],
+                        receiptOnlyActions: [],
+                        request:
+                          "Read-only check of the external prerequisite, not a dispatched input or task completion: " +
+                          v.expected,
+                        taskContext: {
+                          app: v.app,
+                          mode: "user-prerequisite",
+                          latestInstruction: currentRequest,
+                        },
+                        after: sample.image,
+                        signal: reviewSignal,
+                      }),
+                      reviewSignal,
+                    );
+                    return sample.revision === env.displayRevision?.()
+                      ? value
+                      : null;
+                  },
+                  publish: (state, sample) =>
+                    env.diagnose?.("task-feedback", {
+                      taskPhase: "user-prerequisite",
+                      state,
+                      frame: sample.frame,
+                      ...goalToken,
+                    }),
+                });
+              } finally {
+                this.harness.setTaskPrerequisite(null, goalToken);
+                activeSince = performance.now();
+                timer = armBudget();
+              }
+              combined.throwIfAborted();
+              work.check();
+            }
+            output = {
+              type: "function_call_output",
+              call_id: localTask.callId,
+              output: JSON.stringify(result),
+            };
+            cap.fence();
+            continue;
           }
           if (reading) {
             cancelSpeech();

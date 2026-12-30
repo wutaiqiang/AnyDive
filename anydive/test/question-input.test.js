@@ -15,6 +15,38 @@ function setup(options = ["甲", "乙"], kind) {
   });
   return { questions, wait, input: new QuestionInput(questions) };
 }
+test("optional guidance uses one question for buttons, voice, rejection and task replacement", async () => {
+  for (const [text, explicit, expected] of [
+    ["圈出来", true, "圈出来"],
+    ["好的", false, "圈出来"],
+    ["暂时不用", true, "暂时不用"],
+    ["不用", false, "暂时不用"],
+    ["后者", false, "暂时不用"],
+  ]) {
+    const f = setup(["圈出来", "暂时不用"], "guidance");
+    assert.equal(
+      await f.input.route(text, {
+        explicit,
+        classify: assert.fail,
+        instruction: assert.fail,
+      }),
+      "answered",
+    );
+    assert.equal(await f.wait, expected);
+  }
+  const f = setup(["圈出来", "暂时不用"], "guidance");
+  const retired = assert.rejects(f.wait, { name: "AbortError" });
+  let next;
+  await f.input.route("先打开邮件", {
+    classify: async () => "instruction",
+    instruction: (text) => {
+      next = text;
+    },
+  });
+  await retired;
+  assert.equal(next, "先打开邮件");
+  assert.equal(f.questions.pending, null);
+});
 test("buttons and exact choices answer once without an extra model request", async () => {
   for (const [text, explicit] of [
     ["乙", true],
@@ -61,6 +93,62 @@ test("free authored content can answer a question without being a guessed button
     instruction: assert.fail,
   });
   assert.equal(await f.wait, "辛苦了，明天见。");
+});
+test("an unmapped optional reply is not silently consumed or treated as a choice", async () => {
+  const f = setup(["圈出来", "暂时不用"], "guidance");
+  const retired = assert.rejects(f.wait, { name: "AbortError" });
+  let next;
+  const text = "帮我看看旁边那个";
+  assert.equal(
+    await f.input.route(text, {
+      classify: async () => "reply",
+      beforeAnswer: assert.fail,
+      instruction: (value) => {
+        next = value;
+      },
+    }),
+    "instruction",
+  );
+  await retired;
+  assert.equal(next, text);
+});
+test("semantic option resolution is bound to the pending list, not a new task or extra model turn", async () => {
+  const f = setup(["圈出来", "暂时不用"], "guidance");
+  const selected = await reviewQuestion(
+    { host: "inkling", model: "fixture", base: "https://example.test/v1" },
+    "帮我标一下就行",
+    f.questions.pending,
+    {
+      request: async () =>
+        Response.json({
+          choices: [{ message: { content: '{"kind":"reply","option":0}' } }],
+        }),
+    },
+  );
+  assert.deepEqual(selected, { kind: "reply", option: "圈出来" });
+  await f.input.route("帮我标一下就行", {
+    classify: async () => selected,
+    instruction: assert.fail,
+  });
+  assert.equal(await f.wait, "圈出来");
+  for (const result of [
+    { kind: "reply", option: 2 },
+    { kind: "instruction", option: 0 },
+  ])
+    await assert.rejects(
+      reviewQuestion(
+        { host: "inkling", model: "fixture", base: "https://example.test/v1" },
+        "whatever",
+        { question: "Which?", options: ["A", "B"] },
+        {
+          request: async () =>
+            Response.json({
+              choices: [{ message: { content: JSON.stringify(result) } }],
+            }),
+        },
+      ),
+      /Invalid pending-question route/,
+    );
 });
 test("timeout or replacement wins over a late reply classification", async () => {
   for (const timeout of [true, false]) {

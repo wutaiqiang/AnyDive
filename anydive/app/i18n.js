@@ -1,4 +1,8 @@
 const korean = {
+  "Circle the control": "표시하기",
+  "Not now": "지금은 괜찮아요",
+  "Circle “{target}” to show the possible entrance?":
+    "가능한 진입점인 ‘{target}’에 표시할까요?",
   "↑ Previous input · ↓ Next input (text and voice)":
     "↑ 이전 입력 · ↓ 다음 입력 (텍스트와 음성)",
   "Desktop permissions\u2026": "데스크톱 권한…",
@@ -215,6 +219,8 @@ const korean = {
   "Waiting for reply": "답변 대기 중",
   "Reply by voice or type above": "말하거나 위에 입력하세요",
   "Type your reply above": "위에 답변을 입력하세요",
+  "Choose an option to continue, or type your reply above":
+    "선택지를 눌러 계속하거나 위에 답변을 입력하세요",
   "Open Dictation Settings…": "받아쓰기 설정 열기…",
   "On-device recognition needs Dictation and the matching language pack in System Settings → Keyboard.":
     "기기 내 인식에는 시스템 설정 → 키보드 → 받아쓰기에서 해당 언어를 켜고 다운로드해야 합니다.",
@@ -462,6 +468,10 @@ const korean = {
 };
 
 const simplifiedChinese = {
+  "Circle the control": "圈出来",
+  "Not now": "暂时不用",
+  "Circle “{target}” to show the possible entrance?":
+    "要我圈出“{target}”这个可能的入口吗？",
   "Use 5–300 seconds for model requests and 0 (Auto) or 1–60 seconds for visual requests.":
     "主请求请填 5–300 秒；视觉请求请填 0（自动）或 1–60 秒。",
   "↑ Previous input · ↓ Next input (text and voice)":
@@ -1321,6 +1331,8 @@ const simplifiedChinese = {
   "Waiting for reply": "等待回答",
   "Reply by voice or type above": "可以直接说，也可以在上方输入",
   "Type your reply above": "在上方输入回答",
+  "Choose an option to continue, or type your reply above":
+    "点击选项继续，也可在上方输入回答",
   "On-device speech unavailable.":
     "此语言或 Mac 暂不支持本机识别。请在系统设置中打开听写并安装对应语言，或在 AnyDive 中允许 Apple 在线识别。",
   "Speech playback failed.": "朗读失败，请检查系统语音和音频输出。",
@@ -1709,6 +1721,10 @@ const simplifiedChinese = {
 };
 
 const traditionalChinese = {
+  "Circle the control": "圈出來",
+  "Not now": "暫時不用",
+  "Circle “{target}” to show the possible entrance?":
+    "要我圈出「{target}」這個可能的入口嗎？",
   "↑ Previous input · ↓ Next input (text and voice)":
     "↑ 上一則輸入 · ↓ 下一則輸入（含文字和語音）",
   "Paused · A choice is still needed; completed progress is preserved.":
@@ -1944,6 +1960,8 @@ const traditionalChinese = {
   "Waiting for reply": "等待回答",
   "Reply by voice or type above": "直接說或在上方輸入",
   "Type your reply above": "在上方輸入回答",
+  "Choose an option to continue, or type your reply above":
+    "點擊選項繼續，也可在上方輸入回答",
   "Open Dictation Settings…": "開啟聽寫設定…",
   "On-device recognition needs Dictation and the matching language pack in System Settings → Keyboard.":
     "離線辨識需在系統設定 → 鍵盤 → 聽寫中開啟並下載對應語言套件。",

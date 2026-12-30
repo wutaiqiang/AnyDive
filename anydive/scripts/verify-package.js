@@ -17,7 +17,13 @@ module.exports = async ({
         )
       : join(appOutDir, "resources");
   if (electronPlatformName === "darwin") {
-    for (const name of ["Screen", "Speech", "Vault", "Gesture"]) {
+    for (const name of [
+      "Screen",
+      "Speech",
+      "Vault",
+      "Gesture",
+      "DesktopInput",
+    ]) {
       require("node:child_process").execFileSync(
         "xcrun",
         [
@@ -48,6 +54,11 @@ module.exports = async ({
     require("node:child_process").execFileSync(
       process.execPath,
       ["scripts/verify-gesture.js", join(root, "Gesture.dylib")],
+      { stdio: "inherit" },
+    );
+    require("node:child_process").execFileSync(
+      process.execPath,
+      ["scripts/verify-desktop-pointer.js", join(root, "DesktopInput.dylib")],
       { stdio: "inherit" },
     );
   }

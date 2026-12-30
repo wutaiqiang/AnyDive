@@ -21,6 +21,7 @@ function goalContext(goal) {
       "plan",
       "notes",
       "pendingQuestion",
+      "pendingPrerequisite",
       "blockers",
       "evidenceWait",
     ]
@@ -98,6 +99,7 @@ function supervisionSnapshot({
     "handbook",
     "hotkeys",
     "timeContext",
+    "taskMaterials",
     "inputTiming",
   ];
   // The task contract has one authority. Do not carry a stale compatibility

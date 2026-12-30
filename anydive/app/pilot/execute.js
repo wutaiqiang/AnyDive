@@ -593,6 +593,7 @@ async function executeOwned(steps, ctx, signal, receipt) {
             break;
           case "press":
           case "hotkey":
+            const copyBefore = require("./copy-material").before(s, ctx);
             {
               const violation = ctx.checkStep?.(s);
               if (violation)
@@ -621,6 +622,13 @@ async function executeOwned(steps, ctx, signal, receipt) {
             }
             ctx.scrollSent?.(s, normalizedLocation(last, bounds));
             keySent();
+            if (copyBefore)
+              await require("./copy-material").after(
+                copyBefore,
+                ctx,
+                receipt,
+                signal,
+              );
             break;
           case "paste":
           case "type": {

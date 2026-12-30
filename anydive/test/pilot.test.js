@@ -1854,6 +1854,8 @@ test("Pilot chat sends the upstream gateway instructions and scroll tool across 
       instructions +
         "\n\n" +
         require("../app/asr-phonetics").phoneticInstructions +
+        "\n" +
+        require("../app/task-material-tool").instructions +
         require("../app/interaction").conciseReplies +
         "\n" +
         require("../app/interaction").requestWorkPolicy +
@@ -14886,4 +14888,160 @@ test("late verification of an old replacement cannot clear a newer target blocke
       .blockers.some((r) => r.key === "grounding" && !r.resolved),
   );
   assert.deepEqual(f.messages, []);
+});
+
+test("retained frame 155 survives Pilot replacement: fresh complete review clears the old method instead of recovering forever", async (t) => {
+  const bus = new (require("../app/harness/bus").HarnessBus)();
+  bus.beginGoal("Send the collected links");
+  bus.blockGoal(
+    "input-method",
+    { frame: 155, reason: "Earlier search-box veto" },
+    bus.goalToken(),
+  );
+  bus.putTaskMaterial(
+    { key: "news", value: "https://example.test/news" },
+    { source: "clipboard", frame: 154 },
+    bus.goalToken(),
+  );
+  const f = setup(
+    [batch(1, 'type "retained draft"'), batch(2, 'done "Links sent"')],
+    { harness: bus },
+  );
+  t.after(() => f.pilot.close());
+  assert.equal(f.pilot.sequence, 155);
+  f.pilot.env.reviewTurn = async () => ({
+    mode: "action",
+    operation: "continue",
+  });
+  f.pilot.env.verifyTask = async () =>
+    taskResult("complete", "Two sent links visible in the confirmed chat");
+  await f.pilot.ask("继续");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.requests.length, 2);
+  assert.equal(bus.goalCurrent().status, "completed");
+  assert(bus.goalCurrent().blockers.every((r) => r.resolved));
+  assert(checkpointView(f.requests[0][1]).frame > 155);
+  assert.equal(
+    checkpointContext(f.requests[0][1]).taskMaterials.items[0].value,
+    "https://example.test/news",
+  );
+});
+
+test("two copied URLs are collected independently and read through the task tool after navigation", async (t) => {
+  const read = assistantCall(
+    { action: "read", key: "", value: "" },
+    "materials",
+  );
+  read.output[0].name = "task_material";
+  const f = setup([
+    batch(1, "hotkey meta+c"),
+    batch(2, "hotkey meta+c"),
+    read,
+    batch(4, 'done "资料保留"'),
+  ]);
+  t.after(() => f.pilot.close());
+  let clip = "prior";
+  let copies = 0;
+  f.ctx.readClipboard = () => clip;
+  const press = f.ctx.driver.press;
+  f.ctx.driver.press = (k) => {
+    press(k);
+    if (k === "meta+c") clip = `https://example.test/news/${++copies}?lang=zh`;
+  };
+  await f.pilot.ask("复制两条新闻链接，保存供后续使用");
+  assert.deepEqual(f.errors, []);
+  const materials = checkpointContext(f.requests[2][1]).taskMaterials;
+  assert.equal(materials.total, 2);
+  assert(materials.items.every((r) => r.value.includes("?lang=zh")));
+  assert.equal(f.requests.length, 4);
+  const reply = JSON.stringify(f.requests[3][0]);
+  assert.match(reply, /news\/1/);
+  assert.match(reply, /news\/2/);
+});
+
+test("QR handoff speaks once, reviews fresh state, and continues without another user message or login click", async (t) => {
+  const ask = assistantCall(
+    {
+      message: "请在手机扫码登录微信",
+      expected: "WeChat logged-in chat list is visible",
+      app: "WeChat",
+    },
+    "login",
+  );
+  ask.output[0].name = "await_user_action";
+  const f = setup([
+    ask,
+    batch(2, 'type "saved link"'),
+    batch(3, 'done "继续完成"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  const notices = [];
+  f.pilot.c.streamReply = (v) => (notices.push(v), true);
+  f.pilot.c.finishReply = () => {};
+  f.pilot.env.verifyStep = async (v) => {
+    if (v.target === "WeChat") {
+      assert.equal(v.reconciling, true);
+      assert.deepEqual(v.actions, []);
+    }
+    return { outcome: "verified", evidence: "Expected state visible" };
+  };
+  await f.pilot.ask("登录后继续处理资料");
+  assert.deepEqual(f.errors, []);
+  assert.equal(notices.filter((v) => v.includes("扫码")).length, 1);
+  assert.equal(f.ctx.events.filter(([k]) => k === "click").length, 0);
+  assert(f.ctx.events.some(([k, v]) => k === "type" && v === "saved link"));
+  assert.equal(f.pilot.harness.goalCurrent().pendingPrerequisite, null);
+});
+
+test("read-only history lookup can recall archived links without resuming a paused task or dispatching input", async (t) => {
+  const list = assistantCall(
+    { action: "history", key: "", value: "" },
+    "cache-list",
+  );
+  list.output[0].name = "task_material";
+  const recall = assistantCall(
+    { action: "recall", key: "past-id", value: "url" },
+    "cache-recall",
+  );
+  recall.output[0].name = "task_material";
+  const answer = {
+    status: "completed",
+    output: [
+      {
+        type: "message",
+        content: [{ text: "先前保留的链接是 https://example.test/news" }],
+      },
+    ],
+  };
+  const f = setup([list, recall, answer]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.platform = "darwin";
+  f.pilot.pending = true;
+  f.pilot.goal = "paused original task";
+  f.pilot.harness.materialArchive = {
+    index: () => [{ id: "past-id", title: "Earlier news", count: 1 }],
+    pending: new Map(),
+    flush: async () => {},
+    recall: (id, key) => {
+      assert.equal(id, "past-id");
+      assert.equal(key, "url");
+      return {
+        referenceOnly: true,
+        items: [{ value: "https://example.test/news" }],
+      };
+    },
+  };
+  await f.pilot.ask("上次保留的新闻链接是什么？");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.ctx.events, []);
+  assert.equal(f.requests.length, 3);
+  assert.equal(f.bases[0].allowTaskMaterials, true);
+  assert(!f.bases[0].allowTaskTools);
+  assert.equal(f.pilot.goal, "paused original task");
+  assert.equal(f.pilot.pending, true);
+  assert.match(
+    JSON.stringify(f.requests[2][0]),
+    /https:\/\/example.test\/news/,
+  );
 });

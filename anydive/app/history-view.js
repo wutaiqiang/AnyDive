@@ -168,8 +168,8 @@ async function showControlHistory(operation) {
       notice.hidden = true;
       $("cacheTitle").textContent = word("重置会话", "Reset session");
       $("cacheInfo").textContent = word(
-        "清除对话上下文、操作进度和用量统计。模型设置和密钥会保留。",
-        "Clear context, task progress and usage statistics. Keep model settings and keys.",
+        "清除对话上下文、操作进度、任务暂存资料和用量统计。模型设置和密钥会保留。",
+        "Clear context, task progress, temporary task materials and usage statistics. Keep model settings and keys.",
       );
       remove.checked = false;
       $("deleteLabel").textContent = word(

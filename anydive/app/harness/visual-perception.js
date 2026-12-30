@@ -41,6 +41,7 @@ class VisualPerception {
     circuitCooldownMs = 30000,
     maxCircuitProbes = 3,
     report = () => {},
+    onInteraction = () => {},
   } = {}) {
     Object.assign(this, {
       harness,
@@ -60,6 +61,7 @@ class VisualPerception {
       circuitCooldownMs,
       maxCircuitProbes,
       report,
+      onInteraction,
     });
     this.lanes = new Map(
       ["screen", "camera"].map((source) => [
@@ -152,6 +154,16 @@ class VisualPerception {
         this.drain(lane);
       }
     }
+  }
+  // An external event deserves fresh evidence even if the pixels did not
+  // change. Retire only background screen inference; never cancel ASR/brain.
+  interruptForInteraction() {
+    const lane = this.lane("screen");
+    lane.job?.abort();
+    lane.pending = null;
+    clearTimeout(lane.timer);
+    lane.timer = null;
+    lane.nextAt = 0;
   }
   drain(lane) {
     if (this.passive(lane.source)) return;
@@ -389,6 +401,15 @@ class VisualPerception {
         source: "visual-perception",
       })
       .catch(() => {});
+    if (
+      lane.source === "screen" &&
+      contextMatched &&
+      context.interaction &&
+      value.guidance
+    )
+      void Promise.resolve()
+        .then(() => this.onInteraction({ value, frame, context }))
+        .catch(() => {});
   }
   failed(lane, frame, error) {
     lane.failures++;

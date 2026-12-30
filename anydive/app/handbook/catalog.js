@@ -68,7 +68,7 @@ const entries = [
     domains: ["weixin.qq.com"],
     sources: ["wechat", "policy"],
     tips: [
-      "WeChat: inspect foreground and CURRENT stage first. Continue an already confirmed chat; otherwise select the exact visible result or search once in global 搜索, never browser/Spotlight. Distinguish 联系人/群聊/聊天记录. A closed dropdown is NOT an opened chat: if the header still names the prior chat, repair selection before composing. Activate a result by keyboard only when its selection is visibly established; never Enter to test composer focus. Never reuse old coordinates.",
+      "WeChat: inspect CURRENT stage. QR/phone login needs await_user_action: ask owner to scan/confirm, observe logged-in chat list, resume with taskMaterials; never repeatedly click Login or request credentials. Continue confirmed chat; otherwise use global 搜索, distinguishing 联系人/群聊/聊天记录. A closed dropdown is NOT an opened chat: verify header before composing. Activate by keyboard only with visible selection; never Enter to test composer focus or reuse old coordinates.",
       "Contact homophones: use speechPhonetics compact/spaced pinyin or a short prefix. After at most two spellings, ask_user with exact visible candidate labels; never click through several people.",
       "Compose/send are separate: verify recipient, exact content and visible send control. Preserve existing drafts; remove only agent-created draft text after a mistake. Send once under explicit authorization; inspect the outgoing bubble/error indicator before any retry. Never report delivery from a click receipt alone.",
     ],
@@ -426,7 +426,7 @@ const entries = [
       /分享|转发|发给|发到|发送给|发送到|发送.*链接|\bshare\b|\bforward\b|\bsend\b/iu,
     sources: ["policy"],
     tips: [
-      "Cross-app handoff: verify source item → copy its link/content → switch destination → inspect recipient/title → prepare draft → verify → authorized send → verify receipt. After each app switch discard old coordinates. A copy, paste or model 'done' is not delivery evidence.",
+      "Cross-app handoff: verify source item → copy its link/content → retain the returned taskMaterials (or save a task_material note) → switch destination → inspect recipient/title → prepare draft → verify → authorized send → verify receipt. After each app switch discard old coordinates. A copy, paste or model 'done' is not delivery evidence.",
     ],
   },
   {

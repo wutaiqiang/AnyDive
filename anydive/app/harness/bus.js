@@ -62,6 +62,9 @@ function goalSummary(goal) {
     pendingQuestion: goal.pendingQuestion
       ? structuredClone(goal.pendingQuestion)
       : null,
+    pendingPrerequisite: goal.pendingPrerequisite
+      ? structuredClone(goal.pendingPrerequisite)
+      : null,
     blockers: structuredClone(goal.blockers || []),
     outcome: goal.outcome,
     createdAt: goal.createdAt,
@@ -97,6 +100,9 @@ class HarnessBus {
     this.evidenceWaitSerial = 0;
     this.current = null;
     this.sequence = 0;
+    // Evidence frames belong to the BUS lifetime, not a replaceable Pilot.
+    // Never compare a resumed Pilot's local 17 with an old Pilot's 155.
+    this.frameSequence = 0;
     this.log = [];
     this.effects = new EffectLedger({
       clock,
@@ -290,6 +296,52 @@ class HarnessBus {
           revision: goal.revision,
         })
       : null;
+  }
+  retainFrame(value) {
+    if (Number.isSafeInteger(value) && value >= 0)
+      this.frameSequence = Math.max(this.frameSequence, value);
+    return this.frameSequence;
+  }
+  taskMaterials(token, key = "") {
+    const goal = this._guardedGoal(token || {});
+    if (
+      !token?.scope ||
+      token.goalId !== goal?.id ||
+      token.revision !== goal?.revision
+    )
+      return null;
+    return require("./task-materials").context(goal.materials, key);
+  }
+  putTaskMaterial(value, source, token) {
+    const goal = this._guardedGoal(token || {});
+    if (
+      !token?.scope ||
+      goal?.status !== "active" ||
+      token.goalId !== goal.id ||
+      token.revision !== goal.revision
+    )
+      return null;
+    const row = require("./task-materials").put(
+      (goal.materials ??= { rows: [] }),
+      value,
+      source,
+    );
+    this.materialArchive?.save(goal, goal.materials);
+    return row;
+  }
+  setTaskPrerequisite(value, token) {
+    const goal = this._guardedGoal(token || {});
+    if (
+      !token?.scope ||
+      goal?.status !== "active" ||
+      goal.id !== token.goalId ||
+      goal.revision !== token.revision
+    )
+      return null;
+    goal.pendingPrerequisite = value
+      ? { ...value, at: this.clock(), revision: token.revision }
+      : null;
+    return goal.pendingPrerequisite;
   }
   _guardedGoal({ scope = DEFAULT_SCOPE, goalId, revision } = {}) {
     const goal = this._current(scope);
@@ -777,6 +829,7 @@ class HarnessBus {
       for (const row of saved.parked) {
         const parked = this.goals.get(row.id);
         parked.status = "paused";
+        parked.pendingPrerequisite = null;
         parked.revision++;
         parked.endedAt = 0;
         parked.updatedAt = this.clock();
@@ -819,6 +872,7 @@ class HarnessBus {
   blockGoal(key, detail = {}, token = {}) {
     const goal = this._guardedGoal(token);
     if (!goal || !["active", "paused"].includes(goal.status)) return null;
+    this.retainFrame(detail.frame);
     const id = clean(key, 80);
     if (!id) return null;
     const previous = goal.blockers.find((row) => row.key === id);
@@ -1059,6 +1113,7 @@ class HarnessBus {
     goal.status = "active";
     goal.pausedAt = 0;
     goal.pendingQuestion = null;
+    goal.pendingPrerequisite = null;
     goal.updatedAt = this.clock();
     goal.lastIntentId = intent?.id ?? this.current?.id ?? null;
     goal.controller.abort("updated");
@@ -1100,6 +1155,7 @@ class HarnessBus {
     goal.pausedAt = this.clock();
     goal.revision += 1;
     goal.status = "paused";
+    goal.pendingPrerequisite = null;
     goal.updatedAt = this.clock();
     goal.controller.abort(reason);
     void this.publish(
@@ -1134,6 +1190,7 @@ class HarnessBus {
     const goal = this._guardedGoal({ scope, goalId, revision });
     if (!goal) return null;
     goal.status = "active";
+    goal.pendingPrerequisite = null;
     goal.pausedAt = 0;
     goal.revision += 1;
     goal.updatedAt = this.clock();
@@ -1225,6 +1282,7 @@ class HarnessBus {
       taskBlock ||
       goal.evidenceWait ||
       goal.pendingQuestion ||
+      goal.pendingPrerequisite ||
       goal.blockers.some((row) => !row.resolved) ||
       uncertainEffects.length
     ) {
@@ -1283,6 +1341,7 @@ class HarnessBus {
       (row) => row.afterGoalId !== (goal.queueRootId || goal.id),
     );
     goal.status = "cancelled";
+    goal.pendingPrerequisite = null;
     goal.pausedAt = 0;
     goal.endedAt = this.clock();
     goal.updatedAt = goal.endedAt;
@@ -1320,6 +1379,7 @@ class HarnessBus {
     const park = previous && ["active", "paused"].includes(previous.status);
     if (park) {
       previous.status = "paused";
+      previous.pendingPrerequisite = null;
       previous.revision += 1;
       if (!previous.pausedAt) previous.pausedAt = this.clock();
       previous.updatedAt = this.clock();
@@ -1369,6 +1429,7 @@ class HarnessBus {
     if (!goal) return null; // Never resurrect a cancelled/superseded lifetime.
     this._setCurrent(scope, goal);
     goal.status = "paused";
+    goal.pendingPrerequisite = null;
     goal.revision += 1;
     if (!goal.pausedAt) goal.pausedAt = this.clock();
     goal.updatedAt = this.clock();

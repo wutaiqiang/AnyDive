@@ -320,14 +320,18 @@ function questionCard(data) {
   if (data) {
     $("clarifyTitle").textContent = tr("Waiting for reply");
     $("clarifyHint").textContent = tr(
-      voice ? "Reply by voice or type above" : "Type your reply above",
+      data.options.length
+        ? "Choose an option to continue, or type your reply above"
+        : voice
+          ? "Reply by voice or type above"
+          : "Type your reply above",
     );
     for (const option of data.options) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.textContent = option;
       btn.onclick = () => {
-        if (!waiting || activeQuestion !== data.id) return;
+        if (!waiting || activeQuestion !== data.id || btn.disabled) return;
         for (const button of $("clarifyOptions").children)
           button.disabled = true;
         anydive.send("command", option, data.id, "choice");

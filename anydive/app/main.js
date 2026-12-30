@@ -2850,6 +2850,8 @@ function disposeVoiceWarmup() {
 }
 let questionId = 0;
 const questions = new (require("./questions").Questions)((prompt, state) => {
+  if (prompt) presentation?.showQuestion();
+  else presentation?.hideQuestion();
   ui("question", prompt ? { ...prompt, id: ++questionId } : null);
   if (prompt) {
     visibility?.restore();
@@ -3120,6 +3122,7 @@ harness.on("perception.input", ({ payload }) =>
   }),
 );
 let perceptionScreenSequence = 0;
+let desktopAttention;
 const observationImage = require("./observation-image");
 const perception =
   new (require("./harness/visual-perception").VisualPerception)({
@@ -3128,6 +3131,14 @@ const perception =
       nativeImage,
       maxEdge: () => observationImage.resolution(config.observationResolution),
       observe: require("./perception-model").observe,
+      reference: (id) => desktopAttention?.before(id),
+      controls: (frame) => {
+        const digest = screenDigest.get();
+        return digest?.hash === screenDigest.hash(frame.url) &&
+          digest.app === frame.meta?.app
+          ? digest.controls?.slice(0, 16)
+          : undefined;
+      },
       report: (row) =>
         diagnose("perception", {
           ...row,
@@ -3192,7 +3203,14 @@ const perception =
           pilot?.dialogue?.turns || pilot?.memory?.turns,
           { source, scopes: historyScopes },
         );
-      return perceptionInputs.snapshot(source, { scopes, goals, history });
+      const context = perceptionInputs.snapshot(source, {
+        scopes,
+        goals,
+        history,
+      });
+      return source === "screen"
+        ? desktopAttention?.decorate(context) || context
+        : context;
     },
     report: (row) =>
       diagnose("perception", {
@@ -3203,11 +3221,182 @@ const perception =
         facts: row.facts?.map((value) => redact(value)),
         uncertainty: redact(row.uncertainty || ""),
       }),
+    onInteraction: (sample) => desktopAttention?.observed(sample),
   });
+function desktopAssistanceEnabled() {
+  return (
+    mac &&
+    ownerControls() &&
+    !activeGame() &&
+    !scoped() &&
+    !showingSettings &&
+    (callMode ? callAssist : visionEnabled()) &&
+    permissionState().screen === "ready"
+  );
+}
+function desktopAssistanceReady() {
+  return (
+    desktopAssistanceEnabled() &&
+    !busy &&
+    !live?.pilot?.run &&
+    !questions.pending &&
+    !dictation?.pending &&
+    !dictation?.group &&
+    !speechTurn.candidate &&
+    !speechTurn.speaking &&
+    !replySpeaking &&
+    !locationHint
+  );
+}
+desktopAttention =
+  new (require("./harness/desktop-attention").DesktopAttention)({
+    enabled: desktopAssistanceEnabled,
+    // A perception frame owns the full source/model/resolution generation,
+    // not just the underlying capture key.
+    sourceKey: () => perception.sourceKey("screen"),
+    context: () =>
+      JSON.stringify([
+        harness.current?.id,
+        harness.current?.revision,
+        visualRoute(),
+        harness.goalToken("desktop"),
+        harness.work.sources.screen,
+      ]),
+    canPublish: desktopAssistanceReady,
+    refresh: (signal) => {
+      perception.interruptForInteraction();
+      void screenSemanticReader()
+        .refresh(signal, { waitAnalysis: false })
+        .catch(() => {});
+    },
+    publish: publishDesktopGuidance,
+    report: (value) => diagnose("desktop-attention", value),
+  });
+const desktopPointer = new (require("./desktop-pointer").DesktopPointer)({
+  enabled: desktopAssistanceEnabled,
+  check: () => {
+    if (
+      desktopAttention.current &&
+      !desktopAttention.isCurrent(desktopAttention.current)
+    )
+      desktopAttention.reset();
+  },
+  accept: (event) => {
+    // Reading a physical event never replaces an admitted instruction or
+    // cancels somebody else's question. A new click retires our own hint.
+    if (questions.pending && questions.pending.kind !== "guidance") return;
+    const frame = perception.lane("screen").latest;
+    if (!frame || !perception.valid("screen", frame)) return;
+    desktopAttention.offer(event, frame);
+  },
+  report: (state) => diagnose("desktop-attention", { state }),
+});
+async function publishDesktopGuidance(
+  hint,
+  { frame, bounds, signal, current, eventId },
+) {
+  if (!current() || !desktopAssistanceReady()) return;
+  try {
+    const choices = [tr("Circle the control"), tr("Not now")];
+    if (!voice) {
+      const answer = await askUser(
+        {
+          question: tr("Circle “{target}” to show the possible entrance?", {
+            target: hint.target.label,
+          }),
+          options: choices,
+        },
+        signal,
+        { kind: "guidance", speak: false },
+      );
+      // Both bound button replies and short spoken yes/no resolve this same
+      // question. Silence/timeout/new instructions never select an option.
+      if (answer !== choices[0]) return;
+    }
+    signal.throwIfAborted();
+    if (
+      !current() ||
+      busy ||
+      questions.pending ||
+      replySpeaking ||
+      speechTurn.speaking ||
+      locationHint
+    )
+      return;
+    sharedCapture().fence();
+    const fresh = await sharedScreenFrame(null, signal, undefined, true);
+    if (
+      !current() ||
+      signal.aborted ||
+      !desktopAssistanceReady() ||
+      !fresh?.images?.[0]
+    )
+      return;
+    const sameTarget = require("./locate-object").sameTarget;
+    // No second VLM round: cheaply reject navigation/occlusion/target motion
+    // against a truly new capture. A rejected proposal never blocks a task.
+    if (
+      !sameTarget(
+        nativeImage,
+        frame.url,
+        fresh.images[0],
+        [0, 0, 1000, 1000],
+      ) ||
+      !sameTarget(nativeImage, frame.url, fresh.images[0], hint.target.box)
+    )
+      return;
+    const [x, y, w, h] = hint.target.box;
+    if (!mark({ action: "circle", x, y, w, h, location: true }, bounds, 2500))
+      return;
+    const job = (locationHint = {
+      controller: new AbortController(),
+      source: "screen",
+      revision: harness.current?.revision,
+      markerId: ++locationMarkerSequence,
+    });
+    const retire = () => {
+      if (locationHint === job) clearLocationHint();
+    };
+    signal.addEventListener("abort", retire, { once: true });
+    job.controller.signal.addEventListener(
+      "abort",
+      () => signal.removeEventListener("abort", retire),
+      { once: true },
+    );
+    job.timer = setTimeout(() => {
+      signal.removeEventListener("abort", retire);
+      retire();
+    }, 2500);
+    job.timer.unref?.();
+    status(hint.message);
+    diagnose("desktop-attention", {
+      state: "shown",
+      eventId,
+      capturedAt: frame.at,
+      analyzedAt: performance.now(),
+      durationMs: Math.round(performance.now() - frame.at),
+    });
+    // Marking and speech consume one grounded proposal. No planner round,
+    // mouse input, task creation or focus change occurs here.
+    if (voice) await readReply(hint.message, { signal });
+  } finally {
+    // Declining/cancelling an optional hint is not an unfinished foreground
+    // task. Do not leave "Waiting"/"Working" latched or overwrite active work.
+    if (
+      !busy &&
+      !live?.pilot?.run &&
+      !questions.pending &&
+      !replySpeaking &&
+      !speechTurn.speaking
+    )
+      taskStatus?.finish(voice, !!live?.pilot?.pending);
+  }
+}
 harness.on("work.source-changed", ({ payload }) => {
   if (["screen", "camera"].includes(payload.laneSource))
     perception.reset(payload.laneSource);
   else if (payload.laneSource === "call") perception.reset("camera");
+  if (["screen", "call"].includes(payload.laneSource)) desktopAttention.reset();
 });
 function recordPerceptionInput(
   value,
@@ -4246,9 +4435,13 @@ function syncScreenObservation() {
   ) {
     screenSemanticReader().start();
     screenSemantic?.resume();
+    desktopPointer.start();
   } else screenSemantic?.stop();
-  if (!(callMode ? callAssist : visionEnabled()) || scoped() || activeGame())
+  if (!(callMode ? callAssist : visionEnabled()) || scoped() || activeGame()) {
     perception.reset("screen");
+    desktopPointer.stop();
+    desktopAttention.reset();
+  }
 }
 // The subtitle band of a video. ScreenCaptureKit crops it before encoding, so
 // no full screenshot is decoded for every sample.
@@ -4972,7 +5165,7 @@ async function askUser(value, signal, metadata) {
   };
   diagnose("question", { ...fields, state: "waiting" });
   // Keep option labels off the audio track so a short spoken choice is unambiguous.
-  if (reply.speechSignal)
+  if (reply.speechSignal && metadata?.speak !== false)
     readReply(value.question, { signal: reply.speechSignal });
   try {
     const answer = await reply;
@@ -5031,11 +5224,11 @@ async function answerQuestion(
         });
         // A bound deletion owns focus restoration; normal model questions do
         // not authorize keyboard input either, but preserve the old handoff.
-        if (pending.kind !== "deletion") {
+        if (!["deletion", "guidance"].includes(pending.kind)) {
           if (scoped()) await activateScope(epoch);
           else await release();
         }
-        taskStatus?.start();
+        if (pending.kind !== "guidance") taskStatus?.start();
       },
       instruction: (text, old) => {
         const scope = live?.pilot?.activeScope || "desktop";
@@ -5615,7 +5808,7 @@ ipcMain.handle("replyAudio", (event, enabled) => {
   return setSpeakReplies(enabled, "reply-button");
 });
 let startupAccess = mac && process.argv.includes("--request-desktop-access");
-ipcMain.handle("history", (event, operation) => {
+ipcMain.handle("history", async (event, operation) => {
   checkBar(event);
   if (!journal) throw Error("Unavailable");
   if (operation === "cache" || operation === "clear") {
@@ -5624,6 +5817,8 @@ ipcMain.handle("history", (event, operation) => {
     clearStats();
     clearConversation();
     journal.forget();
+    for (const goal of harness.goals.values()) delete goal.materials;
+    await harness.materialArchive?.clear();
     if (operation === "clear") journal.clear();
   }
   if (typeof operation === "boolean") {
@@ -5638,6 +5833,7 @@ ipcMain.handle("history", (event, operation) => {
     config = next;
     if (!operation) journal.forget();
     journal.enabled = operation;
+    await harness.materialArchive?.configure(operation);
     if (!operation) {
       if (conversation) conversation.configure(memorySettings());
       else clearConversation();
@@ -8480,6 +8676,7 @@ function pilotEnvironment(prepare) {
         throw Error("Allow Accessibility in Settings to control apps.");
       return {
         driver: windows ? windowsPilotDriver() : driver,
+        readClipboard: () => clipboard.readText(),
         postedMoves: mac,
         ...(mac && {
           inputComplete: (receipt) =>
@@ -11542,6 +11739,8 @@ function cleanup() {
   live?.close();
   live = null;
   screenSemantic?.stop();
+  desktopPointer.stop();
+  desktopAttention.reset();
   perception.reset();
   perceptionInputs.clear();
   callMode = false;
@@ -11845,6 +12044,16 @@ else
         }
         safeStorage.endMigration();
       }
+    }
+    if (supportsPilot) {
+      harness.materialArchive =
+        new (require("./harness/material-cache").MaterialCache)({
+          directory: path.join(app.getPath("userData"), "task-temp"),
+          storage: safeStorage.scoped?.("task-materials") ?? safeStorage,
+          enabled: config.recordHistory !== false,
+          report: (value) => diagnose("task-material-cache", value),
+        });
+      // Loading a few bounded local files is independent of ASR/model startup.
     }
     restorePilotKeys();
     // A private pipe is session-only unless the local user explicitly opts in.
@@ -12192,7 +12401,12 @@ app.on("before-quit", (event) => {
   closeGame("closed");
   if (savingHistory) return;
   const flushHistory = journal?.durable && journal.rows.length;
-  if (!flushHistory && !conversation?.settings.restore) return;
+  if (
+    !flushHistory &&
+    !conversation?.settings.restore &&
+    !harness.materialArchive
+  )
+    return;
   event.preventDefault();
   savingHistory = true;
   live?.pilot?.pause();
@@ -12202,6 +12416,7 @@ app.on("before-quit", (event) => {
     Promise.allSettled([
       flushHistory && journal.flush(),
       conversation?.writing,
+      harness.materialArchive?.close(),
     ]),
     delay(1200),
   ]).finally(() => app.quit());
