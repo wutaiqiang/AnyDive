@@ -1,16 +1,17 @@
 const { createHash } = require("node:crypto");
 const { setTimeout: delay } = require("node:timers/promises");
+const { abortable } = require("../visual-lanes");
 const copyKey = (s) =>
   ["press", "hotkey"].includes(s.action) &&
   /^(?:meta|cmd|primary|ctrl)\+c$/u.test(s.text);
 const digest = (s) => createHash("sha256").update(s).digest("hex");
-const read = (ctx) =>
+const read = async (ctx) =>
   ctx.readClipboardSnapshot
     ? ctx.readClipboardSnapshot()
-    : { text: ctx.readClipboard(), generation: undefined };
+    : { text: await ctx.readClipboard(), generation: undefined };
 // Invoked ONLY around a dispatched Copy shortcut under the input lease. No
 // polling of the user's unrelated clipboard; no clipboard data in receipts.
-function before(step, ctx) {
+async function before(step, ctx, signal) {
   if (
     !copyKey(step) ||
     (!ctx.readClipboard && !ctx.readClipboardSnapshot) ||
@@ -18,10 +19,22 @@ function before(step, ctx) {
   )
     return;
   try {
-    const value = read(ctx);
+    signal?.throwIfAborted();
+    ctx.checkWork?.();
+    const bounded = AbortSignal.any(
+      [signal, AbortSignal.timeout(350)].filter(Boolean),
+    );
+    const value = await abortable(
+      Promise.resolve().then(() => read(ctx)),
+      bounded,
+    );
+    signal?.throwIfAborted();
+    ctx.checkWork?.();
     if (!value || typeof value.text !== "string") return;
     return { hash: digest(value.text), generation: value.generation };
   } catch {
+    signal?.throwIfAborted();
+    ctx.checkWork?.();
     return;
   }
 }
@@ -43,15 +56,26 @@ async function after(
     ? Math.min(1500, Math.max(0, timeoutMs))
     : 900;
   const interval = Number.isFinite(intervalMs) ? Math.max(1, intervalMs) : 30;
+  const bounded = AbortSignal.any([
+    signal,
+    AbortSignal.timeout(Math.max(1, budget)),
+  ]);
   for (let attempt = 0; attempt < 51; attempt++) {
     signal.throwIfAborted();
     ctx.checkWork?.();
     let sample;
     try {
-      sample = read(ctx);
+      sample = await abortable(
+        Promise.resolve().then(() => read(ctx)),
+        bounded,
+      );
     } catch {
+      signal.throwIfAborted();
+      ctx.checkWork?.();
       break;
     }
+    signal.throwIfAborted();
+    ctx.checkWork?.();
     const value = sample?.text;
     const counted =
       Number.isSafeInteger(previous.generation) && previous.generation >= 0;

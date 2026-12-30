@@ -1,4 +1,28 @@
 class DesktopFormatError extends Error {}
+// All malformed tool envelopes use the same bounded Pilot repair path, not
+// only desktop argument JSON. Keep diagnostics structural; no payload text.
+function toolFormat(reason, call, finishReason) {
+  const error = new DesktopFormatError("Unsupported tool request.");
+  error.code = "tool-protocol";
+  error.protocolReason = reason;
+  error.hint =
+    "Return exactly ONE available function tool per response, at index 0, with one stable id/name and one complete JSON object for its arguments. Never combine tools or continue a rejected envelope.";
+  const name = call?.function?.name;
+  if (
+    [
+      "desktop",
+      "task_material",
+      "read_passage",
+      "ask_user",
+      "visual_hint",
+      "screen_ink",
+    ].includes(name)
+  )
+    error.toolName = name;
+  if (["stop", "length", "tool_calls", "content_filter"].includes(finishReason))
+    error.finishReason = finishReason;
+  return error;
+}
 const maxBytes = 1024 * 1024;
 
 function invalid(finishReason) {
@@ -100,22 +124,21 @@ async function* events(body, signal, onBytes) {
 }
 
 function appendTool(call, part) {
-  if (
-    !object(part) ||
-    (part.index !== undefined && part.index !== 0) ||
-    (part.type != null && part.type !== "function")
-  )
-    throw Error("Unsupported tool request.");
+  if (!object(part)) throw toolFormat("tool-shape", call);
+  if (part.index !== undefined && part.index !== 0)
+    throw toolFormat("tool-index", call);
+  if (part.type != null && part.type !== "function")
+    throw toolFormat("tool-type", call);
   if (part.id != null) {
     if (typeof part.id !== "string" || (call.id && call.id !== part.id))
-      throw Error("Unsupported tool request.");
+      throw toolFormat("tool-identity", call);
     call.id = part.id;
   }
   const fn = part.function ?? {};
-  if (!object(fn)) invalid();
+  if (!object(fn)) throw toolFormat("tool-function", call);
   for (const key of ["name", "arguments"]) {
     if (fn[key] == null) continue;
-    if (typeof fn[key] !== "string") invalid();
+    if (typeof fn[key] !== "string") throw toolFormat("tool-field", call);
     call.function[key] += fn[key];
   }
   if (part.extra_content != null) call.extra_content = part.extra_content;
@@ -231,7 +254,7 @@ async function readMessage(
     }
     if (delta.tool_calls != null) {
       if (!Array.isArray(delta.tool_calls) || delta.tool_calls.length > 1)
-        throw Error("Unsupported tool request.");
+        throw toolFormat("tool-count", call);
       if (delta.tool_calls.length) {
         call ??= {
           id: "",
@@ -247,19 +270,20 @@ async function readMessage(
 
     if (choice.finish_reason == null) continue;
     if (call) {
+      // A refusal/filter finish is not a malformed tool to solicit again.
+      if (choice.finish_reason === "content_filter")
+        invalid(choice.finish_reason);
       if (
         choice.finish_reason !== "tool_calls" ||
         !call.id.trim() ||
         !call.function.name.trim()
       )
-        throw Error("Unsupported tool request.");
+        throw toolFormat("tool-finish", call, choice.finish_reason);
       try {
-        if (!object(parse(call.function.arguments)))
-          throw Error("Unsupported tool request.");
-      } catch (error) {
-        if (call.function.name === "desktop")
-          throw new DesktopFormatError(error.message);
-        throw error;
+        if (!object(JSON.parse(call.function.arguments)))
+          throw toolFormat("tool-arguments", call);
+      } catch {
+        throw toolFormat("tool-arguments", call);
       }
       message.tool_calls = [call];
     } else if (choice.finish_reason !== "stop") invalid(choice.finish_reason);
@@ -268,7 +292,8 @@ async function readMessage(
     finished = true;
   }
   if (finished) return message;
+  if (call) throw toolFormat("tool-incomplete", call);
   throw Error("The model response ended early.");
 }
 
-module.exports = { readMessage, DesktopFormatError };
+module.exports = { readMessage, DesktopFormatError, toolFormat };

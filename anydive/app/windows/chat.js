@@ -105,7 +105,12 @@ function output(
         )) ||
       typeof call.function.arguments !== "string"
     )
-      invalid();
+      throw Object.assign(
+        require("../chat-stream").toolFormat("tool-envelope", call),
+        {
+          message: "Invalid response from custom gateway.",
+        },
+      );
     if (call.function.name === "ask_user")
       return {
         type: "function_call",

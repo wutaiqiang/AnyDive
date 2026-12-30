@@ -383,3 +383,58 @@ test("SSE error details survive EOF without a blank delimiter but never complete
     });
   }
 });
+
+for (const name of ["task_material", "read_passage", "desktop"]) {
+  test(`${name}: conflicting stream fragments receive bounded-repair errors, not raw payloads`, async () => {
+    const { DesktopFormatError } = require("../app/chat-stream");
+    const prefix = delta(calls(tool('{"text":"private', name)));
+    for (const suffix of [
+      delta(
+        calls({ index: 1, function: { name: "desktop", arguments: "{}" } }),
+      ),
+      delta(calls({ index: 0, type: "command" })),
+      delta(calls({ index: 0, id: "different" })),
+      finish,
+      "data: [DONE]\n\n",
+    ]) {
+      await assert.rejects(readMessage(response(prefix + suffix)), (error) => {
+        assert(error instanceof DesktopFormatError);
+        assert.equal(error.code, "tool-protocol");
+        assert.equal(error.toolName, name);
+        assert.match(error.hint, /exactly ONE/);
+        assert(!JSON.stringify(error).includes("private"));
+        return true;
+      });
+    }
+  });
+}
+
+test("task_material split across valid fragments remains one complete tool with no early material commit", async () => {
+  const parts = [];
+  const value = JSON.stringify({
+    action: "put",
+    key: "source",
+    value: "article text",
+  });
+  const result = await readMessage(
+    response(
+      delta(calls(tool(value.slice(0, 10), "task_"))) +
+        delta(
+          calls({
+            index: 0,
+            function: { name: "material", arguments: value.slice(10) },
+          }),
+        ) +
+        finish,
+    ),
+    undefined,
+    undefined,
+    "fixture",
+    undefined,
+    (call) => parts.push(structuredClone(call)),
+  );
+  assert.equal(parts.length, 2);
+  assert.equal(result.tool_calls.length, 1);
+  assert.equal(result.tool_calls[0].function.name, "task_material");
+  assert.equal(result.tool_calls[0].function.arguments, value);
+});

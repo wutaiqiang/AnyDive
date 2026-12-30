@@ -1,4 +1,5 @@
 const { Reobserve } = require("../input-guard");
+const { abortable } = require("../visual-lanes");
 
 // Literal control characters must never become key presses. In particular,
 // newline-in-text is NOT Enter (whose binding belongs to the current app).
@@ -18,11 +19,24 @@ async function paste(text, { clipboard, driver, signal, check, dispatch }) {
   signal.throwIfAborted();
   await check();
   signal.throwIfAborted();
+  // Electron clipboard operations are asynchronous. Never compare a Promise
+  // to the draft, or post Paste before the write/readback has completed. Race
+  // non-cooperative clipboard IO against both cancellation and a local bound.
+  const ioSignal = AbortSignal.any([signal, AbortSignal.timeout(1500)]);
+  const io = (fn) =>
+    abortable(
+      Promise.resolve().then(() => {
+        ioSignal.throwIfAborted();
+        return fn();
+      }),
+      ioSignal,
+    );
   let written;
   try {
-    clipboard.writeText(text);
-    written = clipboard.snapshot();
+    await io(() => clipboard.writeText(text));
+    written = await io(() => clipboard.snapshot());
   } catch {
+    signal.throwIfAborted();
     throw new Reobserve(
       "Could not prepare clipboard text. No paste was sent.",
       "clipboard-unavailable",
@@ -39,8 +53,9 @@ async function paste(text, { clipboard, driver, signal, check, dispatch }) {
   signal.throwIfAborted();
   let current;
   try {
-    current = clipboard.snapshot();
+    current = await io(() => clipboard.snapshot());
   } catch {
+    signal.throwIfAborted();
     throw new Reobserve(
       "Clipboard readback failed. No paste was sent.",
       "clipboard-unavailable",
@@ -53,6 +68,19 @@ async function paste(text, { clipboard, driver, signal, check, dispatch }) {
   )
     throw new Reobserve(
       "Clipboard changed before paste. Inspect the current draft before continuing.",
+      "clipboard-changed",
+    );
+  // The readback itself awaited IPC. Recheck current focus once more, then
+  // use the native synchronous generation to close that final await gap.
+  await check();
+  signal.throwIfAborted();
+  if (
+    written.generation !== undefined &&
+    clipboard.generation &&
+    clipboard.generation() !== written.generation
+  )
+    throw new Reobserve(
+      "Clipboard changed during the final focus check. No paste was sent.",
       "clipboard-changed",
     );
   dispatch();

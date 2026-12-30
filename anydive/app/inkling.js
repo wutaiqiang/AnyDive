@@ -280,6 +280,8 @@ async function read(
     if (!blocked) {
       if (
         error.message === "The model response ended early." ||
+        (error.code === "tool-protocol" &&
+          error.protocolReason === "tool-incomplete") ||
         error.cause?.code === "UND_ERR_SOCKET"
       )
         throw new StreamFault("incomplete stream", finish);

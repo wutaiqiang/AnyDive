@@ -85,7 +85,7 @@ async function executeOwned(steps, ctx, signal, receipt) {
   let focusSubmitted = false;
   const effects = ctx.effects;
   const batchEffects = new Set();
-  let interrupted = false;
+  let settlingEffect = null;
   // Record immediately before crossing the OS boundary. A thrown native
   // call may have posted input already; cancellation must retain that doubt.
   function dispatch(step) {
@@ -723,7 +723,15 @@ async function executeOwned(steps, ctx, signal, receipt) {
               );
             try {
               await checkBoundFocus(s);
-              copyBefore = require("./copy-material").before(s, ctx);
+              copyBefore = await require("./copy-material").before(
+                s,
+                ctx,
+                signal,
+              );
+              // A clipboard read may await permissions/IPC. Recheck ownership,
+              // pointer and bound focus before dispatching the original key.
+              await check();
+              await checkBoundFocus(s);
               dispatch(s);
               driver.press(s.text);
               if (focusBinding && ["enter", "space"].includes(s.text))
@@ -803,6 +811,7 @@ async function executeOwned(steps, ctx, signal, receipt) {
         signal.throwIfAborted();
         ctx.checkWork?.();
       }
+      settlingEffect = effectId;
       effectId = null;
       if (
         [
@@ -817,18 +826,20 @@ async function executeOwned(steps, ctx, signal, receipt) {
         ].includes(s.action)
       )
         await wait(s.action === "press" && s.text === "meta" ? 250 : 40);
+      settlingEffect = null;
     }
-  } catch (error) {
-    interrupted = true;
-    throw error;
   } finally {
     try {
       if (effectId != null) effects.ledger.transition(effectId, "unknown");
+      if (settlingEffect != null)
+        effects.ledger.transition(settlingEffect, "unknown");
+      // A later pre-dispatch failure says nothing about the settled prefix.
+      // Do not turn a rejected clipboard preparation into an unknown hotkey.
       // Cancellation during the post-input settle happens AFTER effectId was
       // cleared. Preserve uncertainty for this invocation's sent prefix too;
       // do not accidentally downgrade already verified receipts or effects
       // owned by a different streamed invocation sharing the receipt object.
-      if (signal.aborted || interrupted)
+      if (signal.aborted)
         for (const id of batchEffects) effects.ledger.transition(id, "unknown");
       if (effects && receipt.effectIds?.length)
         receipt.effects = receipt.effectIds

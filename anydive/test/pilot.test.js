@@ -10042,6 +10042,9 @@ for (const recovery of ["bus", "settings", "checkpoint", "call"])
         f.pilot.endConversationScope();
       }
     }
+    // This resumed task already had a user-admitted source-reading duty.
+    // A planner tool call alone may no longer manufacture one.
+    bus.updateTaskContract({ replyMode: "read-aloud" }, bus.goalToken());
     assert.equal(f.pilot.taskMemory, undefined);
     await f.pilot.ask("继续");
     assert.deepEqual(f.errors, []);
@@ -10085,6 +10088,8 @@ test("resume retains shared output receipts and progress instead of creating an 
       ],
     },
   });
+  memory.taskContract = { ...bus.goalToken(), replyMode: "read-aloud" };
+  bus.updateTaskContract(memory.taskContract, bus.goalToken());
   const heard = [];
   f.pilot.c.deliverPassage = async (text) => {
     assert.equal(f.pilot.taskMemory, memory);
@@ -10214,7 +10219,8 @@ test("eye feedback repairs a missing router duty through the bus before stale ha
   };
   const f = setup([
     batch(1, "scroll 500"), // discarded proposal for an obsolete subgoal
-    passage(2, "首段来源文字。"),
+    passage(2, "未核验意图的陈旧正文。"),
+    passage(20, "首段来源文字。"),
     batch(3, "scroll 300"),
     passage(4, "中段来源文字。"),
     batch(5, "scroll 300"),
@@ -10222,6 +10228,33 @@ test("eye feedback repairs a missing router duty through the bus before stale ha
     batch(7, 'done "可见正文已读完。"'),
   ]);
   t.after(() => f.pilot.close());
+  dynamicReadingFrames(f);
+  let taskReviews = 0;
+  f.pilot.env.verifyTask = async ({ taskContract, readingProgress }) => {
+    if (++taskReviews === 1) {
+      assert.equal(taskContract.proposals[0].state, "proposed");
+      return taskResult(
+        "continue",
+        "The user's latest request includes source reading.",
+        {
+          proposalDecisions: [
+            {
+              replyMode: "read-aloud",
+              decision: "adopt",
+              reason: "User explicitly asked for passages, not just scrolling.",
+            },
+          ],
+        },
+      );
+    }
+    return taskResult("complete", "All requested source passages delivered.", {
+      readingCoverage: {
+        complete: true,
+        outputIds: readingProgress.passages.map((r) => r.id),
+        endEvidence: "Visible article boundary reached.",
+      },
+    });
+  };
   f.pilot.env.reviewTurn = async () => ({
     mode: "action",
     operation: "continue",
@@ -10283,6 +10316,11 @@ test("eye feedback repairs a missing router duty through the bus before stale ha
   assert.equal(contract.proposals[0].state, "adopted");
   assert.equal(contract.completion, undefined);
   assert(contract.outputs.every((row) => row.state === "delivered"));
+  assert.equal(
+    taskReviews,
+    2,
+    "one independent interpretation review and one completion review",
+  );
 });
 
 test("offering an output tool neither creates a reading duty nor suppresses ordinary streamed replies", async (t) => {
@@ -13779,6 +13817,7 @@ test("replacement during a terminal review cannot publish its old success or wak
 test("arrival at one subgoal does not terminate a compound seek-and-read task", async (t) => {
   const f = setup([
     batch(1, 'done "obsolete arrival"'),
+    readingCall("proposal", "未复核的正文。"),
     readingCall("read", "指定正文。"),
     batch(3, 'done "已找到并念完"'),
   ]);
@@ -13792,24 +13831,34 @@ test("arrival at one subgoal does not terminate a compound seek-and-read task", 
     evidence: "Target heading is visible.",
   });
   let reviews = 0;
-  f.pilot.env.verifyTask = async ({ readingProgress }) => {
+  f.pilot.env.verifyTask = async ({ taskContract, readingProgress }) => {
     reviews++;
     return reviews === 1
       ? taskResult(
           "continue",
           "Arrival is only acquisition; requested reading remains.",
         )
-      : taskResult("complete", "Requested passage has now been delivered.", {
-          readingCoverage: {
-            complete: true,
-            outputIds: readingProgress.passages.map((row) => row.id),
-            endEvidence: "The requested section ends here.",
-          },
-        });
+      : reviews === 2
+        ? taskResult("continue", "User explicitly requested source reading.", {
+            proposalDecisions: taskContract.proposals
+              .filter((r) => r.state === "proposed")
+              .map((r) => ({
+                replyMode: r.replyMode,
+                decision: "adopt",
+                reason: "Reading is part of the user's compound request.",
+              })),
+          })
+        : taskResult("complete", "Requested passage has now been delivered.", {
+            readingCoverage: {
+              complete: true,
+              outputIds: readingProgress.passages.map((row) => row.id),
+              endEvidence: "The requested section ends here.",
+            },
+          });
   };
   await f.pilot.ask("找到目标段落然后逐段念正文");
   assert.deepEqual(f.errors, []);
-  assert.equal(reviews, 2);
+  assert.equal(reviews, 3);
   assert.equal(f.pilot.harness.goalCurrent().status, "completed");
   assert.equal(f.pilot.harness.goalCurrent().taskContract.outputs.length, 1);
   assert(!f.messages.includes("obsolete arrival"));
@@ -16772,4 +16821,250 @@ test("negative send verdict can be reconciled once; recovery exclusion is cleare
     1,
   );
   assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+});
+
+for (const prefix of [false, true])
+  test(`Pilot repairs a task tool stream error without losing progress, prefix=${prefix}`, async (t) => {
+    const f = setup([batch(2, 'done "完成剩余工作"')]);
+    t.after(() => f.pilot.close());
+    const { toolFormat } = require("../app/chat-stream");
+    const send = f.pilot.wire.send;
+    let calls = 0;
+    f.pilot.wire.send = async (...args) => {
+      if (++calls === 1) {
+        if (prefix) {
+          args[6].feed("prefix", "clear\n");
+          await args[6].queue;
+        }
+        throw toolFormat("tool-fragment", {
+          function: { name: prefix ? "desktop" : "task_material" },
+        });
+      }
+      assert.equal(calls, 2);
+      const context = checkpointContext(args[2]());
+      assert.match(JSON.stringify(context.history), /exactly ONE/);
+      assert.match(
+        JSON.stringify(context.history),
+        prefix ? /dispatched prefix is preserved/ : /No effects executed/,
+      );
+      assert.doesNotMatch(JSON.stringify(context.history), /type \\"/);
+      return send(...args);
+    };
+    await f.pilot.ask("继续整理已有材料");
+    assert.deepEqual(f.errors, []);
+    assert.equal(calls, 2);
+    assert.deepEqual(f.ctx.events, prefix ? [["clear"]] : []);
+    assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+  });
+
+test("an unrequested read_passage is independently rejected, then collection continues without speech", async (t) => {
+  const f = setup([
+    readingCall("unrequested", "文章正文，不应朗读。"),
+    batch(2, 'done "已整理"'),
+  ]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.reviewTurn = async () => ({ mode: "action", operation: "new" });
+  f.pilot.c.deliverPassage = assert.fail;
+  let reviews = 0;
+  f.pilot.env.verifyTask = async ({ taskContract }) => {
+    reviews++;
+    const decisions = taskContract.proposals
+      .filter((r) => r.state === "proposed")
+      .map((r) => ({
+        replyMode: r.replyMode,
+        decision: "reject",
+        reason:
+          "The user requested collecting and sending, not source narration.",
+      }));
+    return taskResult(
+      reviews === 1 ? "continue" : "complete",
+      "Material acquisition is not narration.",
+      { proposalDecisions: decisions },
+    );
+  };
+  await f.pilot.ask("整理资料并保存摘要");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.requests.length, 2);
+  assert.equal(reviews, 2);
+  const contract = f.pilot.harness.goalCurrent().taskContract;
+  assert.equal(contract.replyMode, undefined);
+  assert.equal(contract.proposals[0].state, "rejected");
+  assert.deepEqual(contract.outputs, []);
+  assert.match(JSON.stringify(f.requests[1][1]), /No passage was delivered/);
+});
+
+test("a planner can repair a missing reading duty only through independent review and fresh source", async (t) => {
+  const f = setup([
+    readingCall("proposal", "陈旧正文。"),
+    readingCall("fresh", "重新获取的正文。"),
+    batch(3, 'done "已朗读"'),
+  ]);
+  t.after(() => f.pilot.close());
+  dynamicReadingFrames(f);
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.reviewTurn = async () => ({ mode: "action", operation: "new" });
+  const heard = [];
+  f.pilot.c.deliverPassage = async (text) => (
+    heard.push(text),
+    { spoken: true }
+  );
+  let reviews = 0;
+  f.pilot.env.verifyTask = async ({ taskContract, readingProgress }) => {
+    if (++reviews === 1) {
+      assert.deepEqual(heard, []);
+      assert.equal(taskContract.proposals[0].state, "proposed");
+      return taskResult("continue", "User requested source narration.", {
+        proposalDecisions: [
+          {
+            replyMode: "read-aloud",
+            decision: "adopt",
+            reason: "Confirmed against the admitted instruction.",
+          },
+        ],
+      });
+    }
+    return taskResult("complete", "Requested passage delivered.", {
+      readingCoverage: {
+        complete: true,
+        outputIds: readingProgress.passages.map((r) => r.id),
+        endEvidence: "The requested passage ends here.",
+      },
+    });
+  };
+  await f.pilot.ask("请把当前段落念给我听");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(heard, ["重新获取的正文。"]);
+  assert.equal(reviews, 2);
+  assert.equal(f.requests.length, 3);
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+});
+
+test("unavailable independent reading review never becomes permission to narrate", async (t) => {
+  const f = setup([
+    readingCall("proposal", "不得播放。"),
+    batch(2, 'done "资料仍待处理"'),
+  ]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.reviewTurn = async () => ({ mode: "action", operation: "new" });
+  f.pilot.c.deliverPassage = assert.fail;
+  // No verifier exists on this host. The tool still must not create a duty.
+  await f.pilot.ask("整理资料");
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.pilot.harness.goalCurrent().taskContract.replyMode, undefined);
+});
+
+test("real ChatTransport SSE task_material conflict corrects once and stores one material without speaking", async (t) => {
+  const f = setup([], { platform: "darwin" });
+  t.after(() => f.pilot.close());
+  f.pilot.c.deliverPassage = assert.fail;
+  const requests = [];
+  const event = (delta, finish_reason = null) =>
+    "data: " +
+    JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) +
+    "\n\n";
+  f.pilot.wire = new DeepSeekTransport("fixture", async (_, init) => {
+    const request = JSON.parse(init.body);
+    requests.push(request);
+    assert(
+      requests.length <= 3,
+      "one repair, one material write, then completion",
+    );
+    if (requests.length === 1)
+      return new Response(
+        event({
+          tool_calls: [
+            {
+              index: 0,
+              id: "bad",
+              type: "function",
+              function: {
+                name: "task_material",
+                arguments: '{"action":"write",',
+              },
+            },
+          ],
+        }) +
+          event({
+            tool_calls: [
+              {
+                index: 1,
+                id: "extra",
+                type: "function",
+                function: { name: "desktop", arguments: "{}" },
+              },
+            ],
+          }),
+        { headers: { "Content-Type": "text/event-stream" } },
+      );
+    if (requests.length === 2) {
+      assert.match(JSON.stringify(request.messages), /tool-index/);
+      assert.equal(
+        f.pilot.harness.taskMaterials(f.pilot.harness.goalToken()).total,
+        0,
+        "rejected tool fragments did not save anything",
+      );
+    } else {
+      const state = f.pilot.harness.taskMaterials(f.pilot.harness.goalToken());
+      assert.equal(state.total, 1);
+      assert.equal(state.items[0].value, "exact retained content");
+    }
+    const name = requests.length === 2 ? "task_material" : "desktop";
+    const args =
+      requests.length === 2
+        ? { action: "write", key: "material", value: "exact retained content" }
+        : { commands: 'done "资料已保存"' };
+    return Response.json({
+      choices: [
+        {
+          message: {
+            role: "assistant",
+            content: null,
+            tool_calls: [
+              {
+                id: "call-" + requests.length,
+                type: "function",
+                function: { name, arguments: JSON.stringify(args) },
+              },
+            ],
+          },
+        },
+      ],
+    });
+  });
+  await f.pilot.ask("保存资料，暂时不要发送");
+  assert.deepEqual(f.errors, []);
+  assert.equal(requests.length, 3);
+  assert.deepEqual(f.ctx.events, []);
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+});
+
+test("Pilot Copy awaits native-style clipboard promises and publishes the actual material before replanning", async (t) => {
+  const f = setup([batch(1, "hotkey meta+c"), batch(2, 'done "已保留"')]);
+  t.after(() => f.pilot.close());
+  const { snapshot } = require("../app/desktop-clipboard");
+  let text = "old",
+    generation = 1;
+  f.ctx.readClipboardSnapshot = () =>
+    snapshot(
+      async () => text,
+      () => generation,
+    );
+  const press = f.ctx.driver.press;
+  f.ctx.driver.press = (key) => {
+    press(key);
+    if (key === "meta+c") {
+      text = "https://example.test/current";
+      generation++;
+    }
+  };
+  await f.pilot.ask("复制当前链接，保存备用");
+  assert.deepEqual(f.errors, []);
+  const material = checkpointContext(f.requests[1][1]).taskMaterials;
+  assert.equal(material.total, 1);
+  assert.equal(material.items[0].value, text);
+  assert.equal(material.items[0].source, "clipboard");
+  assert.deepEqual(f.ctx.events, [["key", "meta+c"]]);
 });

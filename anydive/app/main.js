@@ -80,6 +80,7 @@ function refreshCaseCaptureProtection() {
     overlay.setContentProtection(!caseCaptureVisible());
   screenInk?.refreshCaptureProtection?.();
   replyCaption?.refreshCaptureProtection?.();
+  desktopQuestion?.refreshCaptureProtection?.();
   gameOverlay?.refreshCaptureProtection?.();
   cameraPip.refreshCaptureProtection();
   if (!caseRecording?.active) {
@@ -2872,12 +2873,37 @@ function disposeVoiceWarmup() {
   if (vad) void vad.close();
 }
 let questionId = 0;
+let desktopQuestion;
+function showDesktopQuestion(prompt) {
+  // Native desktop surface on Mac; keep the existing card as a fallback on
+  // other hosts and if the popup cannot load. Both use the SAME question id.
+  if (typeof mac === "undefined" || !mac) return false;
+  desktopQuestion ??=
+    new (require("./desktop-question-window").DesktopQuestionWindow)({
+      createWindow: (bounds) => windowFor("desktop-question", bounds),
+      area: () =>
+        bar && !bar.isDestroyed()
+          ? screen.getDisplayMatching(bar.getBounds()).workArea
+          : primary().workArea,
+      captureVisible: caseCaptureVisible,
+      fallback: (value) => {
+        if (!questions.pending || questionId !== value.id) return;
+        presentation?.showQuestion();
+        ui("question", value);
+        visibility?.restore();
+      },
+    });
+  return desktopQuestion.show(prompt);
+}
 const questions = new (require("./questions").Questions)((prompt, state) => {
-  if (prompt) presentation?.showQuestion();
+  const value = prompt ? { ...prompt, id: ++questionId } : null;
+  const onDesktop = value ? showDesktopQuestion(value) : false;
+  if (!value) desktopQuestion?.clear();
+  if (value && !onDesktop) presentation?.showQuestion();
   else presentation?.hideQuestion();
-  ui("question", prompt ? { ...prompt, id: ++questionId } : null);
+  ui("question", onDesktop ? null : value);
   if (prompt) {
-    visibility?.restore();
+    if (!onDesktop) visibility?.restore();
     status("");
     taskStatus?.conversation("Waiting for reply");
   } else if (state === "timeout") {
@@ -8177,6 +8203,7 @@ async function execute(
       await require("./pilot/text-input").paste(s.text, {
         clipboard: {
           writeText: (text) => clipboard.writeText(text),
+          generation: () => require("./desktop-clipboard").changeCount(),
           snapshot: () =>
             require("./desktop-clipboard").snapshot(() => clipboard.readText()),
         },
@@ -8738,6 +8765,7 @@ function pilotEnvironment(prepare) {
         driver: windows ? windowsPilotDriver() : driver,
         clipboard: {
           writeText: (text) => clipboard.writeText(text),
+          generation: () => require("./desktop-clipboard").changeCount(),
           snapshot: () =>
             require("./desktop-clipboard").snapshot(() => clipboard.readText()),
         },
@@ -11232,26 +11260,24 @@ ipcMain.on("warm", async (event) => {
   }
 });
 ipcMain.on("command", (event, input, id, kind) => {
-  if (
-    activeGame() &&
-    (event?.sender !== bar?.webContents ||
-      event?.senderFrame !== bar?.webContents?.mainFrame)
-  )
-    return;
   if (typeof input !== "string" || !input.trim()) return;
-  if (
-    id !== undefined &&
-    (event.sender !== bar?.webContents ||
-      event.senderFrame !== bar?.webContents?.mainFrame ||
-      !questions.pending ||
-      questionId !== id)
-  )
-    return;
+  const fromBar =
+    event?.sender === bar?.webContents &&
+    event?.senderFrame === bar?.webContents?.mainFrame;
+  const fromDesktop = desktopQuestion?.owns(event) === true;
+  if (!fromBar && !fromDesktop) return;
+  if (fromDesktop && id === undefined) return;
+  if (id !== undefined && (!questions.pending || questionId !== id)) return;
+  if (fromDesktop && !desktopQuestion.accept(event, id)) return;
   dictation?.invalidate();
-  if (questions.pending)
-    return answerQuestion(input, {
+  if (questions.pending) {
+    const answer = answerQuestion(input, {
       explicit: kind === "choice" && id !== undefined,
     });
+    return fromDesktop
+      ? Promise.resolve(answer).finally(() => desktopQuestion.release(id))
+      : answer;
+  }
   return submit(input);
 });
 async function submit(input, voiceMetrics, speaker) {
@@ -11782,6 +11808,7 @@ function cleanup() {
   closeGame("closed");
   duck.restore();
   questions.cancel();
+  desktopQuestion?.close();
   speechTurn.clear();
   voiceTurnGate.reset();
   taskStatus?.finish();
@@ -11966,13 +11993,13 @@ else
           onAuth: (event) => diagnose("diagnostic-auth", event),
           onCode: (code) => {
             try {
-              clipboard.writeText(code);
+              void Promise.resolve(clipboard.writeText(code)).catch(() => {});
             } catch {}
           },
           openBrowser: async (code) => {
             try {
               if (/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code))
-                clipboard.writeText(code);
+                await clipboard.writeText(code);
             } catch {}
             await shell.openExternal("https://github.com/login/device");
           },

@@ -14,11 +14,11 @@ function changeCount() {
     return undefined; // Older bundles retain the conservative text fallback.
   }
 }
-function snapshot(readText, count = changeCount) {
+async function snapshot(readText, count = changeCount) {
   const before = count();
-  const text = readText();
+  const text = await readText();
   const after = count();
-  if (before !== after) return null; // Never pair another write with old text.
+  if (before !== after || typeof text !== "string") return null; // Never pair another write with old text.
   return { text, generation: after };
 }
-module.exports = { snapshot };
+module.exports = { snapshot, changeCount };

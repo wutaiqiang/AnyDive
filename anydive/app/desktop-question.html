@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'"
+    />
+    <title>AnyDive · 等待你的回复</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 8px;
+        color: #f5f6fa;
+        font:
+          14px/1.5 -apple-system,
+          BlinkMacSystemFont,
+          "PingFang SC",
+          sans-serif;
+      }
+      main {
+        height: calc(100vh - 16px);
+        padding: 16px;
+        background: #18222ff5;
+        border: 1px solid #ffffff30;
+        border-radius: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      header {
+        -webkit-app-region: drag;
+        color: #adbdd2;
+      }
+      #question {
+        margin: 0;
+        overflow: auto;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        flex: 1;
+        min-height: 36px;
+      }
+      #choices {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+        max-height: 110px;
+        overflow: auto;
+      }
+      button,
+      input {
+        font: inherit;
+        color: inherit;
+        border: 1px solid #7e9abc70;
+        background: #27384c;
+        border-radius: 8px;
+        padding: 7px 10px;
+        min-width: 0;
+      }
+      button {
+        cursor: pointer;
+        white-space: normal;
+        overflow-wrap: anywhere;
+      }
+      button:focus-visible,
+      input:focus-visible {
+        outline: 2px solid #83bbff;
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+      form {
+        display: flex;
+        gap: 8px;
+      }
+      input {
+        flex: 1;
+      }
+      footer {
+        color: #aebed1;
+        font-size: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>AnyDive · 等待你的回复</header>
+      <p id="question" role="status" aria-live="polite"></p>
+      <div id="choices"></div>
+      <form id="answerForm">
+        <input
+          id="answer"
+          aria-label="回复"
+          placeholder="也可以输入回复"
+          maxlength="12000"
+          autocomplete="off"
+        /><button id="send" type="submit">回复</button>
+      </form>
+      <footer id="hint">点击选项、输入文字，或用语音回答</footer>
+    </main>
+    <script src="desktop-question.js"></script>
+  </body>
+</html>

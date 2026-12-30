@@ -83,16 +83,19 @@ test("clipboard is sampled only after Copy; no unchanged/stale read may become c
       { key: "copy-test" }
     ),
   };
-  assert.equal(before({ action: "press", text: "meta+v" }, ctx), undefined);
+  assert.equal(
+    await before({ action: "press", text: "meta+v" }, ctx),
+    undefined,
+  );
   assert.equal(reads, 0);
-  const digest = before({ action: "press", text: "meta+c" }, ctx);
+  const digest = await before({ action: "press", text: "meta+c" }, ctx);
   text = "https://example.test/news?x=1";
   const receipt = { frame: 156 };
   await after(digest, ctx, receipt, new AbortController().signal);
   assert.deepEqual(collected, [{ value: text, frame: 156 }]);
   assert.deepEqual(receipt.materialKeys, ["copy-test"]);
   const controller = new AbortController();
-  const old = before({ action: "hotkey", text: "meta+c" }, ctx);
+  const old = await before({ action: "hotkey", text: "meta+c" }, ctx);
   controller.abort();
   await assert.rejects(after(old, ctx, {}, controller.signal), {
     name: "AbortError",
@@ -172,7 +175,7 @@ test("native generation admits copying the same value and waits for late text, w
     readClipboardSnapshot: () => ({ text, generation }),
     collectMaterial: (v) => (values.push(v), { key: "copy" }),
   };
-  const prior = before({ action: "press", text: "meta+c" }, ctx);
+  const prior = await before({ action: "press", text: "meta+c" }, ctx);
   generation++;
   const receipt = {};
   await after(prior, ctx, receipt, new AbortController().signal, {
@@ -181,7 +184,7 @@ test("native generation admits copying the same value and waits for late text, w
   });
   assert.deepEqual(values, [text]);
   assert.equal(receipt.materialCapture.evidence, "clipboard-generation");
-  const pending = before({ action: "press", text: "meta+c" }, ctx);
+  const pending = await before({ action: "press", text: "meta+c" }, ctx);
   text = "";
   generation++;
   await after(pending, ctx, {}, new AbortController().signal, {
@@ -198,7 +201,7 @@ test("unchanged clipboard, raced snapshots and capacity failures never certify c
   const { snapshot } = require("../app/desktop-clipboard");
   let n = 0;
   assert.equal(
-    snapshot(
+    await snapshot(
       () => "racing text",
       () => ++n,
     ),
@@ -213,7 +216,7 @@ test("unchanged clipboard, raced snapshots and capacity failures never certify c
       }),
       collectMaterial: assert.fail,
     };
-    const prior = before({ action: "press", text: "meta+c" }, ctx);
+    const prior = await before({ action: "press", text: "meta+c" }, ctx);
     const receipt = {};
     await after(prior, ctx, receipt, new AbortController().signal, {
       clock: () => now,
@@ -232,7 +235,7 @@ test("unchanged clipboard, raced snapshots and capacity failures never certify c
       throw Error("full");
     },
   };
-  const prior = before({ action: "press", text: "meta+c" }, ctx);
+  const prior = await before({ action: "press", text: "meta+c" }, ctx);
   text = "new";
   const receipt = {};
   await after(prior, ctx, receipt, new AbortController().signal);
@@ -326,4 +329,73 @@ test("browser and derived provenance cannot be interchanged or asserted by model
   );
   assert.equal(note.provenance, undefined);
   assert.equal(note.state, "unverified-note");
+});
+
+test("asynchronous clipboard snapshots bind text to one native generation across readback", async () => {
+  const { snapshot } = require("../app/desktop-clipboard");
+  let generation = 4;
+  assert.deepEqual(
+    await snapshot(
+      async () => "正文",
+      () => generation,
+    ),
+    { text: "正文", generation: 4 },
+  );
+  const pending = Promise.withResolvers();
+  const reading = snapshot(
+    () => pending.promise,
+    () => generation,
+  );
+  generation++;
+  pending.resolve("new text");
+  assert.equal(await reading, null, "cannot pair old generation with new text");
+});
+
+test("Copy collects asynchronous readText results and not Promise placeholders", async () => {
+  let value = "old";
+  const collected = [];
+  const ctx = {
+    readClipboard: async () => value,
+    collectMaterial: (text) => (collected.push(text), { key: "async-copy" }),
+  };
+  const signal = new AbortController().signal;
+  const prior = await before({ action: "hotkey", text: "meta+c" }, ctx, signal);
+  value = "https://example.test/source";
+  const receipt = {};
+  await after(prior, ctx, receipt, signal);
+  assert.deepEqual(collected, [value]);
+  assert.deepEqual(receipt.materialKeys, ["async-copy"]);
+  assert.equal(receipt.materialCapture.state, "collected");
+});
+
+test("cancelled or timed-out asynchronous Copy reads never write materials later", async () => {
+  for (const cancel of [true, false]) {
+    const controller = new AbortController();
+    const pending = Promise.withResolvers();
+    const ctx = {
+      readClipboard: async () => "old",
+      collectMaterial: assert.fail,
+    };
+    const prior = await before(
+      { action: "hotkey", text: "meta+c" },
+      ctx,
+      controller.signal,
+    );
+    ctx.readClipboard = () => pending.promise;
+    const receipt = {};
+    const running = after(prior, ctx, receipt, controller.signal, {
+      timeoutMs: 10,
+    });
+    const rejected = cancel
+      ? assert.rejects(running, { name: "AbortError" })
+      : running;
+    if (cancel) controller.abort();
+    // Keep the test event loop alive while the unref'ed AbortSignal timer fires.
+    await new Promise((r) => setTimeout(r, 20));
+    await rejected;
+    pending.resolve("late clipboard");
+    await new Promise(setImmediate);
+    if (!cancel) assert.equal(receipt.materialCapture.state, "unconfirmed");
+    assert.equal(receipt.materialKeys, undefined);
+  }
 });

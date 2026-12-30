@@ -15,6 +15,9 @@ function coordinateFailure(action, field, value, minimum = 0, maximum = 1000) {
   };
 }
 function feedback(error, protocol) {
+  if (error.code === "tool-protocol")
+    return `${error.message} ${error.hint} Rejected stage: ${error.protocolReason}.`;
+  if (error.code === "reading-not-requested") return error.message;
   const rejected = String(error.command || "").slice(0, 200);
   const details =
     error.message + ". " + (error.hint || "Correct the tool format.");
