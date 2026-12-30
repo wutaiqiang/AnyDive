@@ -1208,6 +1208,138 @@ test("fallback can plan before slow advice arrives without increasing the obstac
   );
 });
 
+test("an admitted owner resume renews only current-state inspection, not attempts or planning", () => {
+  let now = 100;
+  const memory = {};
+  const loop = new ExecutionRecovery(memory, token, { clock: () => now });
+  const failed = [{ action: "click", x: 500, y: 500 }];
+  loop.enter("input-method", { frame: 15, evidence: "Article did not open" });
+  loop.reject(failed, { frame: 15 });
+  loop.plan();
+  loop.plan();
+  loop.waitBudget(12000);
+  loop.fallbackDecision();
+  loop.plan();
+  loop.formatRetry();
+  loop.state.adviceRoutes.push({ key: "already-tried-route" });
+  now = 24100;
+  assert.equal(loop.waitBudget(12000).remaining, 0);
+  assert.equal(loop.context().evidenceWaitExpired, true);
+  const before = structuredClone(loop.state);
+  const resumed = new ExecutionRecovery(
+    memory,
+    { ...token, revision: 3 },
+    { resume: true, clock: () => now },
+  );
+  assert.deepEqual(resumed.waitBudget(12000), {
+    after: now,
+    remaining: 12000,
+  });
+  assert.equal(resumed.context().evidenceWaitExpired, false);
+  assert.equal(resumed.context().fallbackDecisionUsed, true);
+  assert.equal(resumed.plan(), false);
+  assert.equal(resumed.fallbackDecision(), false);
+  assert(resumed.excluded(failed));
+  for (const key of [
+    "rounds",
+    "methods",
+    "attempts",
+    "adviceRoutes",
+    "progressKeys",
+  ])
+    assert.deepEqual(resumed.state[key], before[key]);
+  assert.equal(resumed.canCorrectFormat(), false);
+  now += 13000;
+  const restored = new ExecutionRecovery(
+    memory,
+    { ...token, revision: 3 },
+    { resume: true, clock: () => now },
+  );
+  assert.equal(
+    restored.waitBudget(12000).remaining,
+    0,
+    "reconstructing a worker in the same admitted revision cannot renew inspection",
+  );
+});
+
+test("recovery joins one already-started supervision request, not a rolling queue", async (t) => {
+  const first = Promise.withResolvers(),
+    later = Promise.withResolvers();
+  const frames = [];
+  const supervisor = new TaskSupervisor({
+    interval: 0,
+    assess: ({ frame }) => (frame === 5 ? first.promise : later.promise),
+    publish: (_, input) => {
+      frames.push(input.frame);
+      return true;
+    },
+  });
+  t.after(() => supervisor.close());
+  supervisor.observe(sample(2, 5));
+  await tick();
+  supervisor.observe(sample(4, 6));
+  let settled = false;
+  const joined = supervisor.waitForCurrentAdvice().then(() => {
+    settled = true;
+  });
+  await tick();
+  assert.equal(settled, false);
+  first.resolve(assessment);
+  await joined;
+  assert.deepEqual(frames, [5]);
+  assert(supervisor.running, "the later request remains independent");
+  supervisor.close();
+  later.resolve(assessment);
+  await tick();
+  assert.deepEqual(frames, [5], "cancelled late advice cannot publish");
+});
+
+test("joining current supervision keeps its original timeout and rejects late publication", async (t) => {
+  const deadline = new AbortController(),
+    pending = Promise.withResolvers();
+  const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+  let budgets = 0;
+  t.mock.method(AbortSignal, "timeout", (ms) => {
+    if (ms !== 12000) return nativeTimeout(ms);
+    budgets++;
+    return deadline.signal;
+  });
+  const supervisor = new TaskSupervisor({
+    assess: () => pending.promise,
+    publish: () => assert.fail("timed out advice cannot publish"),
+  });
+  t.after(() => supervisor.close());
+  supervisor.observe(sample());
+  await tick();
+  const joined = supervisor.waitForCurrentAdvice();
+  deadline.abort(new DOMException("Expired", "TimeoutError"));
+  assert.equal((await joined).state, "unavailable");
+  assert.equal(budgets, 1, "joining never starts a new model deadline");
+  pending.resolve(assessment);
+  await tick();
+});
+
+test("one inspection join never refills action recovery and survives worker replacement", () => {
+  const memory = {};
+  const loop = new ExecutionRecovery(memory, token);
+  loop.enter("input-method", { frame: 1 });
+  loop.plan();
+  loop.plan();
+  assert(loop.joinCurrentReview());
+  assert.equal(loop.plan(), false);
+  loop.handoff(2);
+  const restored = new ExecutionRecovery(memory, token);
+  assert.equal(restored.joinCurrentReview(), false);
+  assert.equal(restored.plan(), false);
+  const resumed = new ExecutionRecovery(
+    memory,
+    { ...token, revision: 3 },
+    { resume: true },
+  );
+  assert(resumed.joinCurrentReview());
+  assert.equal(resumed.plan(), false);
+});
+
 test("new retained results wake slow supervision once without waiting for two GUI milestones", async (t) => {
   const seen = [];
   const loop = new TaskSupervisor({

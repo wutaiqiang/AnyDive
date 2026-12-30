@@ -899,6 +899,11 @@ const simplifiedChinese = {
   "Task time limit reached.": "已达到任务时间预算。",
   "Recovery made no further progress. Completed work is saved; the task is unfinished.":
     "替代路线仍未取得进展，任务尚未完成；已保留完成的部分。",
+  "Checking the current state…": "正在重新检查当前状态…",
+  "The recovery check did not return usable evidence. Completed work is saved; the task is unfinished.":
+    "本次核验未取得可用结果，任务尚未完成；已有进度已保留。",
+  "No new usable recovery route was confirmed. Completed work is saved; the task is unfinished.":
+    "尚未确认可用的新操作路线，任务尚未完成；已有进度已保留。",
   "Interface language": "界面语言",
   "Command language": "指令语言",
   "Speech input model": "语音输入模型",

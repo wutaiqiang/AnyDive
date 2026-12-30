@@ -5588,8 +5588,11 @@ class Pilot {
               loopState: "waiting-evidence",
               frame: description.frame,
               goalId: goalToken?.goalId,
+              goalRevision: goalToken?.revision,
+              reviewBudgetMs: waiting.remaining,
             });
-            const wake =
+            c.status("Checking the current state…", "Thinking");
+            let wake =
               waiting.remaining > 0
                 ? await require("./evidence-wait").waitForEvidence({
                     bus: this.harness,
@@ -5611,16 +5614,42 @@ class Pilot {
                 : "recapture";
             combined.throwIfAborted();
             work.check();
+            let joinedReview;
+            if (
+              wake === "recapture" &&
+              supervisor?.running &&
+              recoveryLoop.joinCurrentReview()
+            ) {
+              env.diagnose?.("task-feedback", {
+                taskPhase: "loop",
+                loopLane: "execution",
+                loopState: "joining-review",
+                frame: supervisor.review?.frame,
+                goalId: goalToken?.goalId,
+                goalRevision: goalToken?.revision,
+              });
+              joinedReview = await supervisor.waitForCurrentAdvice();
+              combined.throwIfAborted();
+              work.check();
+              if (assessmentReady()) wake = "advice";
+            }
             if (wake === "recapture" && !recoveryLoop.waitExpired()) {
               // No novel route/evidence after the bounded fallback. Preserve
               // the goal and receipts, but do not pretend hundreds of empty
               // polls are productive work or claim the task was completed.
               this.pause();
+              const unavailable = ["unavailable", "discarded"].includes(
+                (joinedReview || supervisor?.review)?.state,
+              );
               return paused(
                 tr(
-                  "Recovery made no further progress. Completed work is saved; the task is unfinished.",
+                  unavailable
+                    ? "The recovery check did not return usable evidence. Completed work is saved; the task is unfinished."
+                    : "No new usable recovery route was confirmed. Completed work is saved; the task is unfinished.",
                 ),
-                "recovery-no-new-route",
+                unavailable
+                  ? "recovery-review-unavailable"
+                  : "recovery-no-new-route",
               );
             }
           }

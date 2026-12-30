@@ -95,6 +95,11 @@ class ExecutionRecovery {
             incidents: [],
             progressKeys: [],
           };
+    const ownerResumed =
+      this.state === prior &&
+      resume &&
+      prior.revision !== token?.revision &&
+      prior.mode === "recovery";
     Object.assign(this.state, token);
     if (memory) memory.executionRecovery = this.state;
     // Protocol repair is independent of action recovery. Ordinary continue,
@@ -116,6 +121,19 @@ class ExecutionRecovery {
     this.state.admissions ||= [];
     this.state.preparations ||= [];
     this.state.obligationId ||= "goal";
+    if (ownerResumed) {
+      // The owner admitted a NEW inspection of the same unfinished task.
+      // Keep action attempts, exclusions, used strategies, fallback and format
+      // budgets. Only the read-only evidence window belongs to this resume.
+      // Reconstructing a worker in the SAME revision must not renew it again.
+      this.state.evidenceAfter = this.clock();
+      delete this.state.waitUntil;
+      delete this.state.waitReviewJoined;
+      delete this.state.scene;
+      delete this.state.sceneEvidence;
+      this.state.sceneWakes = 0;
+      this.report("reassessing", { reason: "owner-resume" });
+    }
   }
   admission(reason, key) {
     const s = this.state;
@@ -506,7 +524,8 @@ class ExecutionRecovery {
   }
   waitBudget(timeoutMs) {
     const s = this.state;
-    // ONE evidence window per unresolved obstacle, not one per screenshot.
+    // ONE evidence window per unresolved obstacle/admitted owner resume, not
+    // one per screenshot, worker reconstruction or advisory handoff.
     // A late VLM result must be compared with the fault, not a moving capture
     // watermark. Neither advice nor handoff refills this wall-clock budget.
     s.waitUntil ??= this.clock() + timeoutMs;
@@ -529,6 +548,14 @@ class ExecutionRecovery {
   waitExpired() {
     return this.fallbackDecision("recovery-wait-expired");
   }
+  joinCurrentReview() {
+    const s = this.state;
+    if (s.mode !== "recovery" || s.waitReviewJoined) return false;
+    s.waitReviewJoined = true;
+    // Adopting an already-started read does not buy a planning turn. Join at
+    // most one immutable request deadline, never a rolling supervisor queue.
+    return true;
+  }
   resetScheduling() {
     const s = this.state;
     s.adviceRoutes = [];
@@ -536,6 +563,7 @@ class ExecutionRecovery {
     delete s.evidenceAfter;
     delete s.waitUntil;
     delete s.waitFallbackUsed;
+    delete s.waitReviewJoined;
     delete s.nextAdmission;
   }
   progress(key, { frame, evidence, steps, newSurface = false } = {}) {
@@ -738,9 +766,12 @@ class ExecutionRecovery {
       ...(s.adviceRoutes.length && {
         attemptedAdvice: s.adviceRoutes.map(({ key, ...row }) => row),
       }),
-      ...(s.waitFallbackUsed && { evidenceWaitExpired: true }),
+      ...(s.waitFallbackUsed && { fallbackDecisionUsed: true }),
+      ...(Number.isFinite(s.waitUntil) && {
+        evidenceWaitExpired: this.clock() >= s.waitUntil,
+      }),
       admissionPolicy:
-        "App/page changes, recaptures, new frame IDs and renamed questions are not task progress and do not replenish recovery rounds. Reuse the executed prefix and retained results. A further round needs a bounded correction, a verified matching prerequisite repair, or an untried typed strategy for the same unfinished obligation; purpose/target paraphrases are not new strategies.",
+        "App/page changes, recaptures, new frame IDs and renamed questions are not task progress and do not replenish recovery rounds. Reuse the executed prefix and retained results. An admitted owner resume permits a fresh bounded inspection, not replay of failed actions. A further round needs a bounded correction, a verified matching prerequisite repair, or an untried typed strategy for the same unfinished obligation; purpose/target paraphrases are not new strategies.",
       methodPolicy:
         "Choose whether a corrected retry is useful from the actual failure and fresh evidence; retryable is permission, never an instruction to exhaust the budget. Ordinary failures allow up to 2 attempts; measured transient/stale pre-dispatch failures up to 3; a verified relevant prerequisite repair can reopen the related method, never beyond 4 total attempts on the same obstacle. Unsupported/ambiguous interfaces require another route, not waiting. Unknown effects must be inspected, not retried. excludedMethods are dispatch exclusions. Handoffs, advice, model changes, recaptures and unrelated progress never reset methodAttempts. Exhaustion excludes a method, not the Goal: change interface/route or advance independent work, retaining completed work.",
       policy:
@@ -932,11 +963,14 @@ class TaskSupervisor {
     );
     this.lastVersion = input.taskContract.version;
     this.lastAt = this.clock();
+    const reviewBudgetMs = require("../model-timeouts").visualMs(11000) + 1000;
     const signal = AbortSignal.any([
       this.signal,
-      AbortSignal.timeout(require("../model-timeouts").visualMs(11000) + 1000),
+      AbortSignal.timeout(reviewBudgetMs),
     ]);
-    this.report("started", { frame: input.frame });
+    const review = { frame: input.frame, state: "started" };
+    this.review = review;
+    this.report("started", { frame: input.frame, reviewBudgetMs });
     this.running = require("../visual-lanes")
       .abortable(
         Promise.resolve().then(() => {
@@ -948,12 +982,14 @@ class TaskSupervisor {
       .then((result) => {
         signal.throwIfAborted();
         const accepted = this.publish(result, input);
-        this.report(accepted ? "completed" : "discarded", {
+        review.state = accepted ? "completed" : "discarded";
+        this.report(review.state, {
           frame: input.frame,
         });
       })
       .catch(() => {
-        this.report(this.signal.aborted ? "cancelled" : "unavailable", {
+        review.state = this.signal.aborted ? "cancelled" : "unavailable";
+        this.report(review.state, {
           frame: input.frame,
         });
       })
@@ -965,6 +1001,16 @@ class TaskSupervisor {
   close() {
     this.pending = null;
     this.controller.abort();
+  }
+  async waitForCurrentAdvice() {
+    const running = this.running;
+    const review = this.review;
+    if (!running || this.signal.aborted) return review;
+    // `running` already owns a fixed model deadline and the task's abort
+    // signal. Do not cancel it merely because an older evidence wait expired,
+    // nor follow a newer mailbox request that drain() may start afterwards.
+    await running;
+    return review;
   }
   async waitForAdvice() {
     if (!this.running || this.signal.aborted) return;

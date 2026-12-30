@@ -14593,6 +14593,216 @@ test("unchanged obstacle gets one fallback decision then reports unfinished inst
 });
 
 test(
+  "owner continue consumes delayed fresh supervision after an expired recovery window without retrying rejected input",
+  { timeout: 5000 },
+  async (t) => {
+    const { ExecutionRecovery } = require("../app/pilot/response-loops");
+    const waitBudget = ExecutionRecovery.prototype.waitBudget;
+    let continuing = false;
+    t.mock.method(
+      ExecutionRecovery.prototype,
+      "waitBudget",
+      function (timeoutMs) {
+        const waiting = waitBudget.call(this, timeoutMs);
+        if (!continuing) {
+          this.state.waitUntil = performance.now() - 1;
+          return { ...waiting, remaining: 0 };
+        }
+        return waiting;
+      },
+    );
+    const outputs = Array.from({ length: 24 }, (_, i) =>
+      batch(i, "click 500,500"),
+    );
+    const f = setup(outputs);
+    t.after(() => f.pilot.close());
+    stepCycleFixture(f);
+    f.pilot.env.batchGuard = require("../app/pilot/loop-guard").batchGuard;
+    f.pilot.env.reviewTurn = async () => ({
+      mode: "action",
+      operation: continuing ? "continue" : "new",
+    });
+    await f.pilot.ask("Find the requested headline in the current news list");
+    assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+    const old = structuredClone(f.pilot.taskMemory.executionRecovery);
+    const beforeRequests = f.requests.length;
+    assert(old.waitFallbackUsed);
+    assert(old.waitUntil < performance.now());
+    assert(old.methods.length > 0);
+    continuing = true;
+    outputs.splice(
+      0,
+      outputs.length,
+      batch("keyboard", 'hotkey cmd+f\ntype "requested headline"'),
+      batch("done", 'done "查找框已输入请求的标题"'),
+    );
+    const started = Promise.withResolvers(),
+      advice = Promise.withResolvers();
+    f.pilot.env.superviseTask = ({ signal }) => {
+      started.resolve(signal);
+      return advice.promise;
+    };
+    const resumed = f.pilot.ask("继续");
+    const reviewSignal = await Promise.race([started.promise, resumed]);
+    await new Promise(setImmediate);
+    assert.equal(
+      f.pilot.harness.goalCurrent().status,
+      "active",
+      "continue must not immediately pause against the previous expired deadline",
+    );
+    assert(reviewSignal && !reviewSignal.aborted);
+    assert.equal(
+      f.requests.length,
+      beforeRequests,
+      "resume itself buys inspection, not another main planner request",
+    );
+    assert.deepEqual(f.pilot.taskMemory.executionRecovery.methods, old.methods);
+    advice.resolve({
+      outcome: "continue",
+      evidence: "The news list is visible; Find is an untried interface",
+      obligations: [
+        {
+          id: "news",
+          description: "Collect the headlines",
+          state: "pending",
+          evidence: "Article URL is missing",
+        },
+      ],
+      remaining: ["Find the headline with the browser keyboard interface"],
+      proposalDecisions: [],
+      nextStep: {
+        obligationId: "news",
+        strategy: "keyboard-find",
+        purpose: "Find the headline",
+        target: "Current news list",
+        expectedResult: "The headline is focused",
+      },
+    });
+    await resumed;
+    assert.deepEqual(f.errors, []);
+    assert.equal(f.requests.length, beforeRequests + 2);
+    assert.equal(f.ctx.events.filter(([kind]) => kind === "click").length, 1);
+    assert.equal(f.ctx.events.filter(([kind]) => kind === "key").length, 1);
+    assert.equal(f.ctx.events.filter(([kind]) => kind === "type").length, 1);
+    const first = checkpointContext(
+      f.requests[beforeRequests][1],
+    ).executionLoop;
+    assert.equal(first.admission.reason, "distinct-advisory-route");
+    assert(first.excludedMethods.length > 0);
+  },
+);
+
+for (const outcome of ["route", "owner-stop", "unavailable"])
+  test(
+    `expired evidence wait settles in-flight supervision: ${outcome}`,
+    { timeout: 5000 },
+    async (t) => {
+      const {
+        ExecutionRecovery,
+        TaskSupervisor,
+      } = require("../app/pilot/response-loops");
+      t.mock.method(ExecutionRecovery.prototype, "waitBudget", function () {
+        this.state.waitUntil = performance.now() - 1;
+        return { after: this.state.evidenceAfter, remaining: 0 };
+      });
+      const drain = TaskSupervisor.prototype.drain;
+      t.mock.method(TaskSupervisor.prototype, "drain", function () {
+        this.interval = 0;
+        return drain.call(this);
+      });
+      const outputs = Array.from({ length: 24 }, (_, i) =>
+        batch(i, "click 500,500"),
+      );
+      const f = setup(outputs);
+      t.after(() => f.pilot.close());
+      stepCycleFixture(f);
+      f.pilot.env.batchGuard = require("../app/pilot/loop-guard").batchGuard;
+      const joined = Promise.withResolvers(),
+        advice = Promise.withResolvers();
+      const states = [];
+      f.pilot.env.diagnose = (_, row) => {
+        states.push(row);
+        if (row.loopState === "joining-review") joined.resolve();
+      };
+      let reviewSignal;
+      const remaining = {
+        outcome: "continue",
+        evidence: "The requested panel is not yet open",
+        obligations: [
+          {
+            id: "panel",
+            description: "Open the query panel",
+            state: "pending",
+            evidence: "Still on the list",
+          },
+        ],
+        remaining: ["Use the browser Find interface"],
+        proposalDecisions: [],
+      };
+      f.pilot.env.superviseTask = ({ signal, taskContext }) => {
+        if (taskContext.executionLoop.mode !== "recovery") return remaining;
+        reviewSignal = signal;
+        return advice.promise;
+      };
+      const run = f.pilot.ask("Open the query panel");
+      await Promise.race([joined.promise, run]);
+      assert(states.some((row) => row.loopState === "joining-review"));
+      assert.equal(f.pilot.harness.goalCurrent().status, "active");
+      assert(
+        reviewSignal && !reviewSignal.aborted,
+        "an old evidence deadline cannot cancel a still-valid supervision request",
+      );
+      const requests = f.requests.length;
+      if (outcome === "owner-stop") {
+        f.pilot.pause();
+        advice.resolve(remaining);
+      } else if (outcome === "unavailable") {
+        advice.reject(Error("Injected provider failure"));
+      } else {
+        outputs.splice(
+          0,
+          outputs.length,
+          batch(
+            "keyboard",
+            'expect "Find is visible"\nhotkey cmd+f\ntype "headline"',
+          ),
+          batch("done", 'done "查找面板已打开"'),
+        );
+        advice.resolve({
+          ...remaining,
+          nextStep: {
+            obligationId: "panel",
+            strategy: "keyboard-find",
+            purpose: "Open Find",
+            target: "Browser news list",
+            expectedResult: "Find is visible",
+          },
+        });
+      }
+      await run;
+      assert.deepEqual(f.errors, []);
+      assert.equal(f.ctx.events.filter(([kind]) => kind === "click").length, 1);
+      assert.equal(
+        states.filter((row) => row.loopState === "joining-review").length,
+        1,
+      );
+      if (outcome === "route") {
+        assert.equal(f.requests.length, requests + 2);
+        assert.equal(f.ctx.events.filter(([kind]) => kind === "key").length, 1);
+        assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+      } else {
+        assert.equal(f.requests.length, requests);
+        assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+        assert.equal(f.ctx.events.filter(([kind]) => kind === "key").length, 0);
+        if (outcome === "unavailable")
+          assert(
+            states.some((row) => row.reason === "recovery-review-unavailable"),
+          );
+      }
+    },
+  );
+
+test(
   "a later keyboard strategy from slow supervision is consumed after the first pointer advice failed",
   { timeout: 10000 },
   async (t) => {
