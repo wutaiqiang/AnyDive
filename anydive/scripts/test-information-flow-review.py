@@ -72,6 +72,18 @@ class ReviewTests(unittest.TestCase):
         Path(m["reports"][0]["path"]).write_text(json.dumps({"records": [self.rows[0]]}))
         self.assertEqual(builder.build(m)["cases"][0]["requests"][0]["responses"], [])
 
+    def test_bottleneck_annotations_are_separate_from_original_records(self):
+        m = self.fixture()
+        notes = [{"title": "synthetic timing annotation",
+                  "start": {"session": "one", "traceId": 1},
+                  "end": {"session": "one", "recordSequence": 42},
+                  "change": "Code-only expectation, not a measured speedup"}]
+        m["cases"][0]["bottlenecks"] = notes
+        c = builder.build(m)["cases"][0]
+        self.assertEqual(c["bottlenecks"], notes)
+        self.assertEqual(c["requests"][0]["request"], self.rows[0])
+        self.assertNotIn("change", c["requests"][0]["request"])
+
     def test_event_only_case_never_invents_model_requests(self):
         m = self.fixture()
         m["cases"][0].update(traceIds=[], eventOnly=True,

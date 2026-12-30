@@ -144,6 +144,30 @@ article {
   display: grid;
   gap: 10px;
 }
+#bottlenecks {
+  display: grid;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.bottleneck {
+  border-left: 4px solid #52647f;
+  overflow-wrap: anywhere;
+}
+.bottleneck h4 {
+  margin: 0 0 8px;
+}
+.bottleneck[data-state="active"] {
+  border-color: #ffc879;
+  background: #2b2830;
+}
+.bottleneck[data-state="future"] {
+  border-left-style: dashed;
+}
+.bottleneck-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 #findings section {
   padding: 12px 16px;
   background: #121f33;

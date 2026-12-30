@@ -12,6 +12,8 @@ const {
   evidenceNotes,
   formatTime,
   elapsed,
+  evidencePosition,
+  bottlenecks,
 } = require("../docs/information-flow/review-streams");
 
 test("review displays exact milliseconds in Beijing time and measures same-clock intervals", () => {
@@ -72,6 +74,68 @@ const row = (event, ms, fields = {}) => ({
   session: "fixture",
   time: new Date(ms).toISOString(),
   ...fields,
+});
+test("bottleneck anchors require exact sessions and unique retained evidence", () => {
+  const timeline = rows({
+    requests: [],
+    events: [
+      { record: row("step-feedback", 100, { recordSequence: 1 }) },
+      { record: row("step-feedback", 200, { recordSequence: 2 }) },
+      { record: row("task-feedback", 500, { recordSequence: 3 }) },
+      { record: row("task", 600, { recordSequence: 1, session: "other" }) },
+    ],
+  });
+  const ref = (recordSequence) => ({ session: "fixture", recordSequence });
+  const data = {
+    bottlenecks: [{ title: "synthetic", start: ref(2), end: ref(3) }],
+  };
+  assert.equal(evidencePosition(timeline, ref(1)), 0);
+  assert.equal(evidencePosition(timeline, { recordSequence: 1 }), -1);
+  assert.equal(
+    evidencePosition(timeline, { ...ref(1), session: "absent" }),
+    -1,
+  );
+  assert.equal(evidencePosition([...timeline, timeline[0]], ref(1)), -1);
+  assert.equal(bottlenecks(data, timeline, 0)[0].state, "future");
+  assert.equal(bottlenecks(data, timeline, 1)[0].state, "active");
+  assert.equal(bottlenecks(data, timeline, 2)[0].state, "past");
+  assert.equal(bottlenecks(data, timeline, 2)[0].duration.ms, 300);
+  for (const end of [
+    ref(99),
+    ref(1),
+    { session: "other", recordSequence: 1 },
+  ]) {
+    const note = bottlenecks(
+      { bottlenecks: [{ start: ref(2), end }] },
+      timeline,
+      3,
+    )[0];
+    assert.equal(note.state, "unknown");
+    assert.equal(note.duration.ms, null);
+  }
+  assert.deepEqual(bottlenecks({}, timeline, 0), []);
+});
+
+test("trace anchors resolve only requests, never future responses", () => {
+  const timeline = rows({
+    requests: [
+      {
+        request: row("model-payload", 100, { state: "request", traceId: 8 }),
+        responses: [
+          row("model-payload", 500, { state: "completed", traceId: 8 }),
+        ],
+      },
+    ],
+    events: [],
+  });
+  assert.equal(
+    evidencePosition(timeline, { session: "fixture", traceId: 8 }),
+    0,
+  );
+  assert.equal(
+    evidencePosition(timeline, { session: "other", traceId: 8 }),
+    -1,
+  );
 });
 test("explicit locator and semantic-router prompts identify lanes independently of image source", () => {
   for (const [prompt, expected] of [
@@ -242,13 +306,13 @@ test("voiceprint, webpage prewarm and memory requests have explicit owners", () 
   );
   assert.equal(
     lane(row("model-request", 0, { requestProfile: "deliberate" })),
-    "brain",
+    "slow",
   );
   assert.equal(
     lane(
       row("task-feedback", 0, { taskPhase: "loop", loopLane: "supervision" }),
     ),
-    "brain",
+    "slow",
   );
   assert.equal(
     lane(

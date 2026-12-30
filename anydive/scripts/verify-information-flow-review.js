@@ -12,6 +12,7 @@ const {
   snapshot,
   concurrencyPeak,
   visibleResponses,
+  bottlenecks,
 } = require("../docs/information-flow/review-streams");
 
 const executable = process.env.ANYDIVE_LAYOUT_BROWSER;
@@ -479,6 +480,65 @@ async function verify() {
       );
     }
     const timeline = rows(item);
+    const notes = bottlenecks(item, timeline, timeline.length - 1);
+    assert.equal(
+      await run("document.querySelectorAll('#bottlenecks .bottleneck').length"),
+      notes.length,
+      "curated bottlenecks do not replace the raw requests or old cases",
+    );
+    for (const [n, note] of notes.entries()) {
+      assert.notEqual(
+        note.state,
+        "unknown",
+        "published annotations need exact evidence",
+      );
+      assert.equal(
+        await run(
+          `document.querySelectorAll('#bottlenecks .bottleneck')[${n}].querySelectorAll('button:disabled').length`,
+        ),
+        0,
+        "all published card links identify retained records",
+      );
+      for (const [button, position] of [
+        [0, note.start],
+        [1, note.end],
+      ]) {
+        await run(
+          `document.querySelectorAll('#bottlenecks .bottleneck')[${n}].querySelectorAll('button')[${button}].click()`,
+        );
+        assert.equal(
+          await run("Number(document.getElementById('event-cursor').value)"),
+          position,
+          "a card jumps to exact evidence, not the nearest timestamp",
+        );
+        assert.equal(
+          await run(
+            `document.querySelectorAll('#bottlenecks .bottleneck')[${n}].dataset.state`,
+          ),
+          button === 0 && note.start < note.end ? "active" : "past",
+        );
+        const raw = await run("document.getElementById('raw').textContent");
+        if (!raw) {
+          assert.match(
+            await run("document.getElementById('request-title').textContent"),
+            /在当前游标之后/,
+            "an already selected future request must remain hidden",
+          );
+          continue;
+        }
+        const actual = JSON.parse(raw);
+        const pair = item.requests.find(
+          (p) =>
+            p.request.session === actual.request.session &&
+            p.request.traceId === actual.request.traceId,
+        );
+        assert.deepEqual(
+          actual.responses,
+          visibleResponses(pair, timeline, position),
+        );
+      }
+    }
+    await run("document.getElementById('event-last').click()");
     const peak = concurrencyPeak(timeline);
     assert.equal(
       await run("document.getElementById('event-concurrent').disabled"),
@@ -659,7 +719,7 @@ async function verify() {
   );
   assert.equal(
     await run(
-      "document.querySelectorAll('#input script,#output script,#sources script,#findings script').length",
+      "document.querySelectorAll('#input script,#output script,#sources script,#findings script,#bottlenecks script').length",
     ),
     0,
   );

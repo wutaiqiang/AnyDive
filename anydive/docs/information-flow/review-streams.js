@@ -44,13 +44,57 @@
       ? { ms, basis: "墙钟差值（无同进程计时）" }
       : { ms: null, basis: "时间证据不足" };
   }
+  // Analyst anchors must identify an exact retained event. Never attach an
+  // annotation to the nearest timestamp or reuse a sequence from another run.
+  function evidencePosition(items, ref) {
+    if (!ref || typeof ref.session !== "string") return -1;
+    const matches = items.flatMap(({ record: r }, i) => {
+      if (r.session !== ref.session) return [];
+      if (ref.recordSequence !== undefined)
+        return r.recordSequence === ref.recordSequence ? [i] : [];
+      return ref.traceId !== undefined &&
+        r.traceId === ref.traceId &&
+        r.event === "model-payload" &&
+        r.state === "request"
+        ? [i]
+        : [];
+    });
+    return matches.length === 1 ? matches[0] : -1;
+  }
+  function bottlenecks(caseData, items, position) {
+    return (caseData.bottlenecks || []).map((note) => {
+      const start = evidencePosition(items, note.start);
+      const end = evidencePosition(items, note.end);
+      const paired =
+        start >= 0 &&
+        end >= start &&
+        items[start].record.session === items[end].record.session;
+      const duration = paired
+        ? elapsed(items[start].record, items[end].record)
+        : { ms: null, basis: "锚点缺失或顺序不一致" };
+      return {
+        ...note,
+        start,
+        end,
+        duration,
+        state: !paired
+          ? "unknown"
+          : position < start
+            ? "future"
+            : position < end
+              ? "active"
+              : "past",
+      };
+    });
+  }
   const lanes = [
     ["ear", "耳 · 麦克风 / 声纹"],
     ["system", "耳 · 系统声音"],
     ["screen", "眼 · 桌面观测 / 网页预读"],
     ["camera", "眼 · 摄像头观测"],
     ["verify", "眼 · 定位 / 动作复核"],
-    ["brain", "脑 · 规划 / 推理 / 记忆整理"],
+    ["brain", "脑 · 当前决策 / 记忆整理"],
+    ["slow", "脑 · 后台慢推理 / 监督"],
     ["hand", "手 · 动作 / 效果回执"],
     ["mouth", "嘴 · 合成 / 播放"],
     ["bus", "总线 · Goal / 准入 / 调度"],
@@ -79,7 +123,7 @@
     if (e.startsWith("voice-")) return system ? "system" : "ear";
     if (e === "web") return "screen";
     if (e === "task-feedback") {
-      if (record.loopLane === "supervision") return "brain";
+      if (record.loopLane === "supervision") return "slow";
       return record.taskPhase === "evidence" || record.attentionMode
         ? "verify"
         : "bus";
@@ -103,8 +147,8 @@
     if (["model-payload", "model-request"].includes(e)) {
       const source = request.interactionSource;
       if (["system", "system-audio"].includes(source)) return "system";
-      if (["task", "summary", "deliberate"].includes(request.requestProfile))
-        return "brain";
+      if (request.requestProfile === "deliberate") return "slow";
+      if (["task", "summary"].includes(request.requestProfile)) return "brain";
       const prompt = JSON.stringify(
         request.requestBody?.body?.messages?.[0]?.content || "",
       );
@@ -401,6 +445,8 @@
   return {
     formatTime,
     elapsed,
+    evidencePosition,
+    bottlenecks,
     lanes,
     lane,
     rows,

@@ -187,13 +187,14 @@
       1,
       20,
     );
+    const laneHeight = Math.min(76, Math.floor(760 / state.length));
     state.forEach((lane, i) => {
-      const y = 150 + i * 76;
+      const y = 150 + i * laneHeight;
       ctx.fillStyle = lane.running.length ? "#163a4e" : "#111f31";
-      ctx.fillRect(40, y, 1140, 66);
+      ctx.fillRect(40, y, 1140, laneHeight - 10);
       if (items[position].lane === lane.id) {
         ctx.fillStyle = "#e5ba62";
-        ctx.fillRect(40, y, 4, 66);
+        ctx.fillRect(40, y, 4, laneHeight - 10);
       }
       lines(ctx, lane.title, 56, y + 27, 280, 1, 20);
       ctx.fillStyle = "#3d5771";

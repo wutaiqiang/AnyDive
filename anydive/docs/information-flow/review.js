@@ -30,7 +30,7 @@
   function exportControls(locked) {
     document
       .querySelectorAll(
-        "#cases button, #case .toolbar button, #case .toolbar input, #case .toolbar select",
+        "#cases button, #bottlenecks button, #stream-effects button, #case .toolbar button, #case .toolbar input, #case .toolbar select",
       )
       .forEach((node) => {
         if (node.id === "export-cancel") return;
@@ -159,6 +159,21 @@
   }
   function renderStreams() {
     renderMotion();
+    for (const [i, note] of AnyDiveReviewStreams.bottlenecks(
+      active,
+      streamRows,
+      cursor,
+    ).entries()) {
+      const card = $("bottlenecks").children[i];
+      if (!card) continue;
+      card.dataset.state = note.state;
+      card.querySelector(".bottleneck-position").textContent = {
+        future: "游标尚未到此",
+        active: "游标位于此区间",
+        past: "游标已到此之后 · 不代表问题已解决",
+        unknown: "证据锚点不足 · 不推测区间",
+      }[note.state];
+    }
     const item = streamRows[cursor];
     $("event-cursor").value = String(cursor);
     $("event-prev").disabled = cursor <= 0;
@@ -213,26 +228,71 @@
   }
   function jumpEvidence(ref) {
     stopReplay();
-    const position = streamRows.findIndex(({ record: r }) =>
-      ref.recordSequence !== undefined
-        ? r.recordSequence === ref.recordSequence
-        : r.traceId === ref.traceId &&
-          r.event === "model-payload" &&
-          r.state === "request",
-    );
+    const position = ref.session
+      ? AnyDiveReviewStreams.evidencePosition(streamRows, ref)
+      : streamRows.findIndex(({ record: r }) =>
+          ref.recordSequence !== undefined
+            ? r.recordSequence === ref.recordSequence
+            : r.traceId === ref.traceId &&
+              r.event === "model-payload" &&
+              r.state === "request",
+        );
     if (position >= 0) {
       cursor = position;
-      renderStreams();
+      followCursor();
     }
     if (ref.traceId !== undefined) {
       const next = active.requests.findIndex(
-        (p) => p.request.traceId === ref.traceId,
+        (p) =>
+          p.request.traceId === ref.traceId &&
+          (!ref.session || p.request.session === ref.session),
       );
       if (next >= 0) {
         index = next;
         renderRequest();
       }
     }
+  }
+  function renderBottlenecks() {
+    $("bottlenecks").replaceChildren();
+    const notes = AnyDiveReviewStreams.bottlenecks(active, streamRows, cursor);
+    $("bottleneck-guide").hidden = !notes.length;
+    notes.forEach((note, i) => {
+      const card = el("article", undefined, $("bottlenecks"));
+      card.className = "bottleneck";
+      el("h4", `${i + 1}. ${note.title}`, card);
+      el("small", undefined, card).className = "bottleneck-position";
+      el(
+        "p",
+        note.duration.ms === null
+          ? `区间未知：${note.duration.basis}`
+          : `${note.duration.ms.toLocaleString("en-US")} ms · ${note.duration.basis} · ${time(streamRows[note.start].record.time)} → ${time(streamRows[note.end].record.time)}`,
+        card,
+      );
+      for (const [field, title] of [
+        ["finding", "日志事实"],
+        ["mechanism", "机制分析（结合代码）"],
+        ["change", "代码修正 / 尚待实测"],
+      ])
+        if (note[field]) el("p", `${title}：${note[field]}`, card);
+      const controls = el("div", undefined, card);
+      controls.className = "bottleneck-controls";
+      const refs = [
+        { ...active.bottlenecks[i].start, label: "跳到起点" },
+        { ...active.bottlenecks[i].end, label: "跳到终点" },
+        ...(note.evidence || []),
+      ];
+      for (const ref of refs) {
+        const button = el("button", ref.label || "查看证据", controls);
+        button.type = "button";
+        button.disabled =
+          AnyDiveReviewStreams.evidencePosition(streamRows, ref) < 0;
+        button.onclick = () => {
+          jumpEvidence(ref);
+          $("event-position").scrollIntoView({ block: "start" });
+        };
+      }
+    });
   }
   function renderRequest() {
     $("request-explainer").replaceChildren();
@@ -434,6 +494,7 @@
         : "本片段没有可配对的请求重叠证据；不将缺回执、耳/嘴的单次事件或未留存的相机流补成持续并发。";
     cursor = Math.max(0, streamRows.length - 1);
     $("event-cursor").max = String(cursor);
+    renderBottlenecks();
     renderStreams();
     $("lane-notes").replaceChildren();
     for (const note of AnyDiveReviewStreams.evidenceNotes(active)) {

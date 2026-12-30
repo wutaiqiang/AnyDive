@@ -62,6 +62,7 @@ def build(manifest):
         case = {k: spec[k] for k in ["id", "title", "summary", "facts", "hypotheses", "gaps"]}
         case["focusTrace"] = spec.get("focusTrace")
         case["streams"] = spec.get("streams", [])
+        case["bottlenecks"] = spec.get("bottlenecks", [])
         case["requests"] = []
         for trace in spec["traceIds"]:
             p = pairs.get((spec["session"], trace), {})
