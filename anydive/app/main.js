@@ -253,6 +253,8 @@ const {
   terraModel,
 } = require("./deepseek");
 const routes = require("./pilot/routes");
+const reasoningCapabilities = require("./pilot/reasoning-probe");
+const reasoningProbe = new reasoningCapabilities.ReasoningProbe();
 const Live = require("./realtime");
 const { Gemini } = require("./gemini");
 const LocalVision = require("./local-vision");
@@ -4288,7 +4290,7 @@ function captionRoute() {
     const route = activeVision();
     const key = visionKey(route);
     if (route.host !== "ollama" && !key) return null;
-    return { base: route.base, model: route.model, key, host: route.host };
+    return { ...route, key };
   }
   const id = provider();
   const chosen = modelSettings(config)[id];
@@ -5213,7 +5215,21 @@ function configuredSpeech(prefs) {
 function preloadKey() {
   if (usingPilot() && officialOpenAI()) void keys.read(config).catch(() => {});
 }
-const activeVision = () => routes.currentVision(config);
+function activeReasoningCapability(r) {
+  // Environment credentials may change outside Settings. Do not restore an
+  // earlier credential's persistent capability for them after a restart, or
+  // apply an unsaved probe to an active task.
+  const saved = reasoningCapabilities.stored(config, r);
+  if (!directEnvironment(r)) return saved;
+  const cached = reasoningProbe.cached(r, process.env.DEEPSEEK_API_KEY);
+  return cached && cached.checkedAt === saved?.checkedAt ? cached : undefined;
+}
+const activeVision = () => {
+  const r = routes.currentVision({ ...config, modelReasoningCapabilities: [] });
+  return reasoningCapabilities.apply(r, {
+    modelReasoningCapabilities: [activeReasoningCapability(r)],
+  });
+};
 const pilotProfile = () => supportsPilot && provider() === "deepseek";
 const gatewayTask = () => pilotProfile() && activeVision().host === "gateway";
 const selectedGatewayModel = () =>
@@ -5235,8 +5251,8 @@ function visionKey(r, entered) {
         config.deepseekBaseUrl || routes.presets.direct.base;
       const sameBase = r.base === configuredBase;
       return (
-        (sameBase && safeReadKey("deepseek", config, safeStorage)) ||
         entered ||
+        (sameBase && safeReadKey("deepseek", config, safeStorage)) ||
         (sameBase && sessionKey) ||
         ""
       );
@@ -5701,6 +5717,7 @@ function settings() {
     pilotPresets: routes.presets,
     pilotLines: routes.lines,
     pilotVision: activeVision(),
+    pilotReasoningCapability: activeReasoningCapability(activeVision()),
     modelTimeouts: modelTimeouts.normalize(config.modelTimeouts),
     gatewayLine: config.gatewayLine || "cdn",
     pilotKeyReady: !!otherVisionKey,
@@ -9159,6 +9176,7 @@ if (mac) {
     const next = accounts.withoutKeys(config);
     accounts.write(configPath, next);
     config = next;
+    reasoningProbe.clear();
     sessionKey =
       otherVisionKey =
       customVoiceKey =
@@ -9179,6 +9197,7 @@ if (mac) {
     if (visual && pilotProfile()) next.autoVisionProvider = null;
     accounts.write(configPath, next);
     config = next;
+    reasoningProbe.clear();
     if (visual) otherVisionKey = sessionKey = "";
     if (speech) customVoiceKey = deepSeekSpeechKey = gatewaySpeechKey = "";
     if (visual || speech) stop();
@@ -9190,6 +9209,28 @@ if (mac) {
   });
 }
 if (supportsPilot) {
+  ipcMain.handle("pilotReasoningProbe", async (event, details = {}) => {
+    checkBarSender(event);
+    if (details.cancel === true) {
+      reasoningProbe.cancel();
+      return null;
+    }
+    const r = routes.resolveVision(details);
+    const key = visionKey(r, details.key?.trim());
+    if (!key && !r.optional) throw Error(r.name + " · API key required.");
+    // Only main-process evidence can be cached/applied. Renderer fields such
+    // as protocol/evidence/checkedAt are never trusted.
+    const previous =
+      !details.key?.trim() && !directEnvironment(r)
+        ? reasoningCapabilities.stored(config, r)
+        : null;
+    const cached = reasoningProbe.cached(r, key);
+    if (!details.force && (cached || previous)) {
+      if (!cached) reasoningProbe.restore(r, key, previous);
+      return cached || previous;
+    }
+    return reasoningProbe.probe(r, key, { force: details.force === true });
+  });
   ipcMain.handle("pilotCatalog", async (event, details) => {
     checkBar(event);
     if (windows && details.host === "ollama") throw Error("Unavailable");
@@ -9576,6 +9617,16 @@ ipcMain.handle("save", (event, prefs) => {
       prefs.rememberVoice,
       safeStorage,
     );
+    next.modelReasoningCapabilities = prefs.remove
+      ? []
+      : reasoningProbe.remember(
+          next,
+          newRoute,
+          newRoute.host === "direct" ? nextKey : nextVisionKey,
+          !!(newRoute.host === "direct"
+            ? prefs.key?.trim()
+            : prefs.pilotKey?.trim()),
+        );
     accounts.write(configPath, next);
   } else {
     const secrets = { ...pilotSecrets() };
@@ -9599,6 +9650,23 @@ ipcMain.handle("save", (event, prefs) => {
     }
     if (Object.keys(secrets).length) next.pilotSecrets = secrets;
     else delete next.pilotSecrets;
+    if (profile)
+      next.modelReasoningCapabilities = prefs.remove
+        ? []
+        : reasoningProbe.remember(
+            next,
+            newRoute,
+            newRoute.host === "direct"
+              ? nextKey
+              : newRoute.host === "gateway"
+                ? nextGatewayKey
+                : nextVisionKey,
+            !!(newRoute.host === "direct"
+              ? prefs.key?.trim()
+              : newRoute.host === "gateway"
+                ? prefs.gatewaySpeechKey?.trim()
+                : prefs.pilotKey?.trim()),
+          );
     fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
   }
   if (config.speakReplies !== next.speakReplies)

@@ -171,6 +171,7 @@ function completionOptions(route, profile = "task") {
     // Use the adapter's supported levels, not a new provider-specific body.
     // Unknown models get structured analysis without invented thinking flags.
     const known =
+      reasoning.hasProbe(route) ||
       ["direct", "qwen"].includes(host) ||
       modern ||
       ["deepseek", "qwen", "qwen38", "inkling"].includes(rule.format);

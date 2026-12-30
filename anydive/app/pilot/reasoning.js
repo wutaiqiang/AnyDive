@@ -100,8 +100,47 @@ const pilotReasoning = (() => {
       return false;
     }
   }
-  function fields({ host, model, effort, base }) {
+  function protocolFields(protocol, value) {
+    const on = value !== "none";
+    const level = value === "on" ? "low" : value;
+    if (protocol === "deepseek")
+      return {
+        thinking: { type: on ? "enabled" : "disabled" },
+        ...(on && { reasoning_effort: level }),
+      };
+    if (protocol === "template")
+      return {
+        chat_template_kwargs: {
+          enable_thinking: on,
+          ...(on && { reasoning_effort: level }),
+        },
+      };
+    if (protocol === "enable")
+      return { enable_thinking: on, ...(on && { reasoning_effort: level }) };
+    if (protocol === "effort") return { reasoning_effort: level };
+    return null;
+  }
+  function hasProbe(route) {
+    return (
+      ["deepseek", "template", "enable", "effort"].includes(
+        route?.reasoningProtocol,
+      ) &&
+      Number.isFinite(route.reasoningExpiresAt) &&
+      route.reasoningExpiresAt > Date.now()
+    );
+  }
+  function fields(route) {
+    const { host, model, effort, base, reasoningProtocol } = route;
     const value = choice(host, model, effort);
+    // This field is attached only by the main-process verified capability
+    // store. resolveVision deliberately rejects renderer-provided overrides.
+    if (hasProbe(route)) {
+      const detected = protocolFields(
+        reasoningProtocol,
+        value === "auto" ? "none" : value,
+      );
+      if (detected) return detected;
+    }
     if (value === "auto") return {};
     const { format } = describe(host, model);
     const on = value !== "none";
@@ -129,6 +168,14 @@ const pilotReasoning = (() => {
       };
     return { reasoning_effort: value === "on" ? "low" : value };
   }
-  return { describe, allowed, choice, fields, isInkling };
+  return {
+    describe,
+    allowed,
+    choice,
+    fields,
+    isInkling,
+    protocolFields,
+    hasProbe,
+  };
 })();
 if (typeof module !== "undefined") module.exports = pilotReasoning;

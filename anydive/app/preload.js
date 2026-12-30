@@ -123,6 +123,7 @@ contextBridge.exposeInMainWorld("anydive", {
         "routerModels",
         "gatewayModels",
         "pilotCatalog",
+        "pilotReasoningProbe",
         "forgetPilotKey",
         "forgetAllKeys",
         "checkPilotVoice",

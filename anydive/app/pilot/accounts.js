@@ -92,6 +92,7 @@ function put(c, target, key, remember, storage) {
     scope = id(target),
     old = entries.find((r) => id(r) === scope);
   const record = { ...target, remember: remember ?? old?.remember ?? true };
+  let sameKey = false;
   if (record.remember && key) {
     if (typeof key !== "string" || key.length > 4096 || /[\r\n\0]/.test(key))
       throw Error("Invalid API key.");
@@ -99,7 +100,10 @@ function put(c, target, key, remember, storage) {
       throw Error("Unlock Keychain or turn off Remember key.");
     if (old?.encrypted) {
       try {
-        if (get(c, target, storage) === key) record.encrypted = old.encrypted;
+        if (get(c, target, storage) === key) {
+          record.encrypted = old.encrypted;
+          sameKey = true;
+        }
       } catch {}
     }
     if (!record.encrypted)
@@ -107,11 +111,25 @@ function put(c, target, key, remember, storage) {
         .encryptString(JSON.stringify({ scope, key }))
         .toString("base64");
   }
+  // Other key import paths (not only Settings) must invalidate capabilities
+  // too. The caller can restore a freshly probed, credential-bound record.
+  if (
+    target.role === "vision" &&
+    !sameKey &&
+    Array.isArray(c.modelReasoningCapabilities)
+  )
+    c.modelReasoningCapabilities = c.modelReasoningCapabilities.filter(
+      (r) => r?.host !== target.host || r?.base !== target.base,
+    );
   c.pilotAccounts = [record, ...entries.filter((r) => id(r) !== scope)];
 }
 function forget(c, scope) {
   const account = list(c).find((r) => id(r) === scope);
   if (!account) throw Error("Saved connection not found.");
+  if (account.role === "vision" && Array.isArray(c.modelReasoningCapabilities))
+    c.modelReasoningCapabilities = c.modelReasoningCapabilities.filter(
+      (r) => r?.host !== account.host || r?.base !== account.base,
+    );
   c.pilotAccounts = list(c).map((r) => {
     if (r !== account) return r;
     const { encrypted, ...rest } = r;
@@ -133,6 +151,7 @@ function withoutKeys(config) {
   // Older versions kept extra encrypted copies outside pilotAccounts. Keeping
   // those would restore a supposedly forgotten key on the following launch.
   delete next.pilotSecrets;
+  delete next.modelReasoningCapabilities;
   for (const slot of require("../providers").credentialSlots) delete next[slot];
   next.pilotAccounts = list(config).map(
     ({ encrypted, ...metadata }) => metadata,

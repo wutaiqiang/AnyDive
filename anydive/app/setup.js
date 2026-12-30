@@ -388,6 +388,7 @@ function renderThinking() {
     level = $("thinkLevel");
   $("thinkingControls").hidden = !rule.levels.length;
   $("thinkNote").hidden = true;
+  renderReasoningProbe();
   if (!rule.levels.length) return;
   const saved =
     old.host === host &&
@@ -407,7 +408,10 @@ function renderThinking() {
   $("thinkTitle").textContent = zh ? "思考模式" : "Thinking";
   $("thinkLevelTitle").textContent = zh ? "强度" : "Level";
   mode.replaceChildren(
-    new Option(zh ? "模型默认" : "Default", "auto"),
+    new Option(
+      zh ? "自动（检测后优先低延迟）" : "Auto (prefer low latency)",
+      "auto",
+    ),
     ...(rule.off
       ? [
           new Option(
@@ -467,6 +471,110 @@ const visionSelection = () => ({
         : $("visionBase").value.trim(),
   line: $("gatewayLine").value,
 });
+let reasoningProbeVersion = 0;
+let reasoningProbePending = null;
+function reasoningProbeDetails() {
+  return {
+    ...visionSelection(),
+    key: $(
+      isOtherVision()
+        ? "pilotKey"
+        : useGatewayTask()
+          ? "gatewaySpeechKey"
+          : "key",
+    ).value.trim(),
+  };
+}
+function reasoningProbeText(result) {
+  const zh = pilotZh();
+  if (result?.status === "verified")
+    return zh
+      ? `已验证思考开关 · ${result.protocol} · ${result.durationMs} ms。自动模式优先关闭思考；手动选择不变。`
+      : `Thinking toggle verified · ${result.protocol} · ${result.durationMs} ms. Auto prefers non-thinking; manual choices are preserved.`;
+  if (result?.reason === "not-probed")
+    return zh
+      ? "此模型使用现有能力配置，不自动探测。"
+      : "Using this model’s existing capabilities; not probed.";
+  return zh
+    ? "未确认思考开关，保留现有配置；可重新检测。"
+    : "Thinking toggle unconfirmed; existing settings retained. You can recheck.";
+}
+function renderReasoningProbe() {
+  const zh = pilotZh();
+  $("probeReasoning").textContent = zh
+    ? "重新检测思考模式"
+    : "Recheck thinking modes";
+  $("reasoningProbeHint").textContent = zh
+    ? "新增模型保存时自动检测。仅发送合成文字和色块，不发送屏幕、对话或录音；最多 20 秒 / 8 次小请求，可能产生少量 API 费用。未确认不影响保存。"
+    : "New models are checked on save using synthetic text and a color swatch, never your screen, conversation or audio. Up to 20 seconds / 8 small requests; a small API charge may apply. Inconclusive checks do not block saving.";
+  const old = prefs.pilotVision;
+  const record = prefs.pilotReasoningCapability;
+  if (
+    !reasoningProbePending &&
+    record &&
+    old.host === visionHost() &&
+    old.model === pilotID() &&
+    (!["compatible", "direct", "qwen", "inkling"].includes(visionHost()) ||
+      $("visionBase").value.trim() === old.base) &&
+    $("gatewayLine").value === prefs.gatewayLine &&
+    !reasoningProbeDetails().key
+  )
+    $("reasoningProbeResult").textContent = reasoningProbeText(record);
+}
+function clearReasoningProbe() {
+  reasoningProbeVersion++;
+  if (reasoningProbePending)
+    void anydive
+      .invoke("pilotReasoningProbe", { cancel: true })
+      .catch(() => {});
+  reasoningProbePending = null;
+  $("probeReasoning").disabled = false;
+  $("reasoningProbeResult").textContent = "";
+}
+async function probeThinking(force = false) {
+  const details = reasoningProbeDetails();
+  const stamp = JSON.stringify(details);
+  if (reasoningProbePending?.stamp === stamp && !force)
+    return reasoningProbePending.promise;
+  const version = ++reasoningProbeVersion;
+  $("probeReasoning").disabled = true;
+  $("reasoningProbeResult").textContent = pilotZh()
+    ? "检测思考开关中（不采集画面）…"
+    : "Checking thinking modes (no capture)…";
+  const pending = { stamp };
+  reasoningProbePending = pending;
+  pending.promise = (async () => {
+    let result;
+    try {
+      result = await anydive.invoke("pilotReasoningProbe", {
+        ...details,
+        force,
+      });
+    } catch {
+      result = { status: "unknown" };
+    }
+    if (
+      version !== reasoningProbeVersion ||
+      $("settings").hidden ||
+      stamp !== JSON.stringify(reasoningProbeDetails())
+    )
+      return false;
+    $("reasoningProbeResult").textContent = reasoningProbeText(result);
+    return true;
+  })().finally(() => {
+    if (reasoningProbePending === pending) {
+      reasoningProbePending = null;
+      $("probeReasoning").disabled = false;
+    }
+  });
+  return pending.promise;
+}
+$("probeReasoning").onclick = () =>
+  probeThinking(true).catch(() => {
+    $("reasoningProbeResult").textContent = pilotZh()
+      ? "请先填写有效的接口和模型。"
+      : "Enter a valid endpoint and model first.";
+  });
 const customSpeechSelection = () => ({
   base: $("voiceBase").value.trim(),
   model: $("voiceManual").value.trim(),
@@ -485,6 +593,7 @@ function friendlyID(id) {
 let catalogVersion = 0,
   voiceVersion = 0;
 function clearPilotCheck() {
+  clearReasoningProbe();
   catalogVersion++;
   voiceVersion++;
   $("catalogResult").textContent = $("voiceResult").textContent = "";
@@ -1110,7 +1219,10 @@ $("openDictationSettings").onclick = async () => {
     button.disabled = false;
   }
 };
-$("visionChoice").onchange = renderPilotModels;
+$("visionChoice").onchange = () => {
+  clearReasoningProbe();
+  renderPilotModels();
+};
 $("gatewayLine").onchange = () => {
   if (macPilot() && useGatewayTask()) {
     $("pilotKey").value = "";
@@ -2528,6 +2640,7 @@ async function save(listen) {
   }
   try {
     $("save").disabled = true;
+    if (pilotProfile() && !remove && !(await probeThinking())) return;
     prefs = await anydive.invoke("save", {
       provider: id,
       model: modelId(),

@@ -125,14 +125,17 @@ function currentVision(c) {
         model: "deepseek-flash",
         base: c.deepseekBaseUrl || presets.direct.base,
       };
-  return resolveVision({
-    ...(c.pilotVision || fallback),
-    ...(c.deepseekBaseUrl &&
-      (c.pilotVision?.host === "direct" || !c.pilotVision) && {
-        base: c.deepseekBaseUrl,
-      }),
-    line: c.gatewayLine || "cdn",
-  });
+  return require("./reasoning-probe").apply(
+    resolveVision({
+      ...(c.pilotVision || fallback),
+      ...(c.deepseekBaseUrl &&
+        (c.pilotVision?.host === "direct" || !c.pilotVision) && {
+          base: c.deepseekBaseUrl,
+        }),
+      line: c.gatewayLine || "cdn",
+    }),
+    c,
+  );
 }
 // Named route profiles let auxiliary calls reuse the configured endpoint.
 // "task" keeps the selected model; "fast" picks a low-latency sibling from the
@@ -159,6 +162,10 @@ function routeFor(route, profile = "task") {
       : presets[route.host].models.find(isFastModel);
   if (!fast) return route;
   const next = { ...route, model: fast };
+  if (fast !== route.model) {
+    delete next.reasoningProtocol;
+    delete next.reasoningExpiresAt;
+  }
   try {
     next.effort = reasoning.choice(route.host, fast);
   } catch {
