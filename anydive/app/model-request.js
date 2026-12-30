@@ -92,9 +92,11 @@ function requestSummary(url, body, profile) {
       body?.max_completion_tokens ??
       body?.max_output_tokens,
     thinking:
+      body?.chat_template_kwargs?.enable_thinking ??
       body?.enable_thinking ??
       (body?.thinking?.type ? body.thinking.type === "enabled" : undefined),
-    reasoningMode: body?.reasoning_effort,
+    reasoningMode:
+      body?.chat_template_kwargs?.reasoning_effort ?? body?.reasoning_effort,
     responseFormat: body?.response_format?.type,
     includeUsage: body?.stream_options?.include_usage === true,
   };
@@ -178,7 +180,7 @@ function completionOptions(route, profile = "task") {
         : rule.levels[0]
       : null;
     return {
-      ...(effort ? reasoning.fields({ host, model, effort }) : {}),
+      ...(effort ? reasoning.fields({ ...route, host, model, effort }) : {}),
       [modern ? "max_completion_tokens" : "max_tokens"]: 4096,
     };
   }
@@ -190,7 +192,7 @@ function completionOptions(route, profile = "task") {
         ? rule.levels[0]
         : null;
     return {
-      ...(effort ? reasoning.fields({ host, model, effort }) : {}),
+      ...(effort ? reasoning.fields({ ...route, host, model, effort }) : {}),
       temperature: 0,
       [modern ? "max_completion_tokens" : "max_tokens"]: 512,
     };
@@ -205,7 +207,7 @@ function completionOptions(route, profile = "task") {
         ? 4096
         : 2048;
   return {
-    ...reasoning.fields({ host, model, effort }),
+    ...reasoning.fields({ ...route, host, model, effort }),
     [modern ? "max_completion_tokens" : "max_tokens"]:
       profile === "prefill" ? 1 : limit,
   };

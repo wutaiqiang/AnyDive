@@ -12,7 +12,7 @@ function taskModel(gateway, selected) {
 const { completionOptions, chatCompletions } = require("./model-request");
 function parameters(id, route, profile = "task") {
   const host = route?.host ?? (id === model ? "direct" : "gateway");
-  return completionOptions({ host, model: id, effort: route?.effort }, profile);
+  return completionOptions({ ...route, host, model: id }, profile);
 }
 const endpoint = "https://api.deepseek.com/chat/completions";
 

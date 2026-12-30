@@ -13,6 +13,7 @@ const reasoning = require("../app/pilot/reasoning");
 const { DeepSeekTransport } = require("../app/deepseek");
 const { decision } = require("../app/pilot/session");
 const { sessionKey } = require("../app/inkling");
+const { completionOptions, chatCompletions } = require("../app/model-request");
 
 const route = (base, model = "fixture-vision") =>
   resolveVision({ host: "inkling", base, model });
@@ -130,6 +131,153 @@ test("non-Inkling deployments use generic model options, not the Inkling protoco
       JSON.stringify({ ...ink, key: "fixture-token" }),
     ),
     "",
+  );
+});
+
+test("JD deployed DeepSeek uses template reasoning across task, eye, slow and prefill lanes", async (t) => {
+  const diagnostics = require("../app/runtime-diagnostics");
+  const events = [];
+  diagnostics.configure((event, fields) => events.push({ event, ...fields }));
+  t.after(() => diagnostics.configure());
+  for (const origin of [
+    "https://inference-jdaip-cn-north-1.jdcloud.com",
+    "http://inference-jdaip-inner-cn-north-1.jdcloud.com",
+  ]) {
+    const target = Object.freeze(
+      route(
+        origin +
+          "/queue-00000000000000000000000000000000/api/predict/test-model/v1",
+        "deepseek-v4.1-flash-1214-dev",
+      ),
+    );
+    for (const [profile, enabled, limit] of [
+      ["task", false, 2048],
+      ["fast", false, 512],
+      ["prefill", false, 1],
+      ["deliberate", true, 4096],
+    ]) {
+      const options = completionOptions(target, profile);
+      assert.deepEqual(options.chat_template_kwargs, {
+        enable_thinking: enabled,
+        ...(enabled && { reasoning_effort: "low" }),
+      });
+      assert.equal(options.thinking, undefined);
+      assert.equal(options.max_tokens, limit, "no output-budget inflation");
+    }
+    assert.deepEqual(reasoning.fields({ ...target, effort: "high" }), {
+      chat_template_kwargs: { enable_thinking: true, reasoning_effort: "high" },
+    });
+    assert.deepEqual(reasoning.fields({ ...target, effort: "auto" }), {});
+
+    const requests = [];
+    const request = async (url, init) => {
+      const body = JSON.parse(init.body);
+      requests.push(body);
+      assert.equal(url, target.base + "/chat/completions");
+      assert.deepEqual(body.chat_template_kwargs, { enable_thinking: false });
+      assert.equal(body.thinking, undefined);
+      if (body.tools)
+        return Response.json({
+          choices: [
+            {
+              finish_reason: "tool_calls",
+              message: {
+                role: "assistant",
+                tool_calls: [
+                  {
+                    id: "read-only-fixture",
+                    type: "function",
+                    function: {
+                      name: "desktop",
+                      arguments: '{"commands":"observe 0"}',
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        });
+      return Response.json({
+        choices: [
+          {
+            finish_reason: "stop",
+            message: {
+              role: "assistant",
+              content: '{"summary":"red square"}',
+            },
+          },
+        ],
+      });
+    };
+    const transport = new DeepSeekTransport(
+      "fixture",
+      request,
+      false,
+      undefined,
+      target,
+    );
+    const answer = decision(
+      await transport.send(
+        { instructions: "Return one read-only observation." },
+        [],
+        () => [],
+        new AbortController().signal,
+        {},
+      ),
+    );
+    assert.equal(answer.call.input, "observe 0");
+    const eye = await chatCompletions(target, {
+      profile: "fast",
+      messages: [{ role: "user", content: "Observe only" }],
+      request,
+    });
+    assert.equal(JSON.parse(eye.message.content).summary, "red square");
+    const warmup = { messages: [], tools: [] };
+    transport.configurePrefill(warmup, {});
+    assert.deepEqual(warmup.chat_template_kwargs, { enable_thinking: false });
+    assert.equal(warmup.max_tokens, 1);
+    assert.equal(requests.length, 2);
+    assert.equal(target.effort, "none");
+  }
+  const starts = events.filter(
+    (r) => r.event === "model-request" && r.state === "started",
+  );
+  assert.equal(starts.length, 4);
+  assert(
+    starts.every((r) => r.thinking === false),
+    "diagnostics read the actual template option",
+  );
+});
+
+test("JD template adaptation never changes official DeepSeek or unrelated gateways/models", () => {
+  const origin = "https://inference-jdaip-cn-north-1.jdcloud.com";
+  const suffix =
+    "/queue-00000000000000000000000000000000/api/predict/test-model/v1";
+  for (const base of [
+    "https://api.deepseek.com/v1",
+    "https://models.example.invalid/v1",
+    origin.replace(".com", ".com.evil.invalid") + suffix,
+    origin + "/v1",
+    origin + suffix + "?token=fixture",
+  ]) {
+    assert.deepEqual(
+      reasoning.fields({
+        host: "compatible",
+        base,
+        model: "deepseek-v4.1-flash-1214-dev",
+        effort: "none",
+      }),
+      { thinking: { type: "disabled" } },
+    );
+  }
+  assert.deepEqual(
+    reasoning.fields({
+      host: "inkling",
+      base: origin + suffix,
+      model: "Inkling-2-Small",
+      effort: "none",
+    }),
+    { reasoning_effort: "none" },
   );
 });
 

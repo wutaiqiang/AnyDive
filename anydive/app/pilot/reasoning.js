@@ -74,11 +74,44 @@ const pilotReasoning = (() => {
       throw Error("Choose a supported thinking mode for this model.");
     return value;
   }
-  function fields({ host, model, effort }) {
+  // The deployed JD DeepSeek endpoint uses vLLM's template parameters, not
+  // the official DeepSeek API's top-level thinking field. Do not infer this
+  // dialect from the model name for unrelated OpenAI-compatible gateways.
+  function usesJDTemplate(host, base) {
+    if (!["compatible", "inkling"].includes(host)) return false;
+    try {
+      const url = new URL(base);
+      const internal = "inference-jdaip-inner-cn-north-1.jdcloud.com";
+      const external = "inference-jdaip-cn-north-1.jdcloud.com";
+      return (
+        [internal, external].includes(url.hostname) &&
+        (url.protocol === "https:" ||
+          (url.protocol === "http:" && url.hostname === internal)) &&
+        !url.username &&
+        !url.password &&
+        !url.port &&
+        !url.search &&
+        !url.hash &&
+        /^\/queue-[0-9a-f]{32}\/api\/predict\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}\/v1\/?$/.test(
+          url.pathname,
+        )
+      );
+    } catch {
+      return false;
+    }
+  }
+  function fields({ host, model, effort, base }) {
     const value = choice(host, model, effort);
     if (value === "auto") return {};
     const { format } = describe(host, model);
     const on = value !== "none";
+    if (format === "deepseek" && usesJDTemplate(host, base))
+      return {
+        chat_template_kwargs: {
+          enable_thinking: on,
+          ...(on && { reasoning_effort: value }),
+        },
+      };
     if (format === "deepseek")
       return {
         thinking: { type: on ? "enabled" : "disabled" },
