@@ -46,6 +46,51 @@ function fixture() {
   };
   return f;
 }
+test("Mac literal typing preserves short ASCII queries under an IME without simulating composition keys", async () => {
+  for (const text of ["GPU", "abc", "中文 GPU", "123", "👩🏽‍💻"]) {
+    const f = fixture();
+    const receipt = { completed: 0 };
+    assert(needsClipboard({ action: "type", text }, { literalTyping: true }));
+    await execute(
+      parse(`type ${JSON.stringify(text)}`, "darwin"),
+      {
+        ...f,
+        literalTyping: true,
+        bounds: { x: 0, y: 0, width: 100, height: 100 },
+        point: () => ({ x: 0, y: 0 }),
+        taken: () => false,
+      },
+      f.signal,
+      receipt,
+    );
+    assert.deepEqual(f.events, ["primary+v"]);
+    assert.equal(f.draft, text);
+    assert.deepEqual(f.sent, []);
+    assert.equal(receipt.completed, 1);
+  }
+});
+
+test("literal-typing clipboard failure never falls back to IME keystrokes or submits the batch tail", async () => {
+  const f = fixture();
+  f.clipboard.snapshot = async () => ({ text: "wrong", generation: 1 });
+  await assert.rejects(
+    execute(
+      parse('type "GPU"\npress enter', "darwin"),
+      {
+        ...f,
+        literalTyping: true,
+        bounds: { x: 0, y: 0, width: 100, height: 100 },
+        point: () => ({ x: 0, y: 0 }),
+        taken: () => false,
+      },
+      f.signal,
+      { completed: 0 },
+    ),
+    /No paste was sent/,
+  );
+  assert.deepEqual(f.events, []);
+  assert.deepEqual(f.sent, []);
+});
 test("literal paste preserves historical chunk boundary, emoji and all line breaks with zero sends", async () => {
   for (const text of [
     "first\n\n2️⃣《英伟达只投不做的生意，这家中国公司想接住》\nhttps://example.test/second",

@@ -485,6 +485,11 @@ const enums = {
     "OperationError",
   ],
   reason: [
+    "native-helper-start",
+    "native-helper-error",
+    "native-helper-exit",
+    "native-helper-send",
+    "native-helper-cancelled",
     "bounded-correction",
     "bounded-alternative-decision",
     "repaired-matching-prerequisite",
@@ -851,6 +856,7 @@ const enums = {
   ],
 };
 const events = new Set([
+  "native-access",
   "step-feedback",
   "viewport-feedback",
   "perception",

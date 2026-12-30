@@ -252,7 +252,10 @@ async function executeOwned(steps, ctx, signal, receipt) {
         const focused = await ctx.ensureFocus?.(signal);
         signal.throwIfAborted();
         ctx.checkWork?.();
-        if (focused !== false && ctx.editableFocus(signal) === true) {
+        const editable = focused !== false && (await ctx.editableFocus(signal));
+        signal.throwIfAborted();
+        ctx.checkWork?.();
+        if (editable === true) {
           s = { ...s };
           delete s.deletion;
           textEdit = true;
@@ -716,7 +719,7 @@ async function executeOwned(steps, ctx, signal, receipt) {
             }
             // Focus can change while ensureFocus/beforeScroll awaits. Do
             // not carry editable permission across that asynchronous gap.
-            if (textEdit && ctx.editableFocus(signal) !== true)
+            if (textEdit && (await ctx.editableFocus(signal)) !== true)
               throw new Reobserve(
                 "Editable focus changed. No Delete key was sent. Inspect the current control before editing.",
                 "focus-changed",
@@ -754,7 +757,7 @@ async function executeOwned(steps, ctx, signal, receipt) {
           case "paste":
           case "type": {
             const literal = require("./text-input");
-            if (literal.needsClipboard(s)) {
+            if (literal.needsClipboard(s, ctx)) {
               await literal.paste(s.text, {
                 clipboard: ctx.clipboard,
                 driver,

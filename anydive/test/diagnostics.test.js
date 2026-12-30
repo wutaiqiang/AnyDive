@@ -25,6 +25,25 @@ function fixture(t, options = {}) {
   });
 }
 const unpack = (d) => JSON.parse(gunzipSync(d.bundle()).toString());
+test("isolated AX failure diagnostics retain timing and exit code without native reports", (t) => {
+  const d = fixture(t);
+  d.record("native-access", {
+    stage: "action",
+    state: "failed",
+    reason: "native-helper-exit",
+    exitCode: 5,
+    durationMs: 29,
+    report: "PRIVATE",
+    stderr: "PRIVATE",
+    target: "PRIVATE",
+  });
+  const row = unpack(d).records[0];
+  assert.equal(row.event, "native-access");
+  assert.equal(row.reason, "native-helper-exit");
+  assert.equal(row.exitCode, 5);
+  assert.equal(row.durationMs, 29);
+  assert(!JSON.stringify(row).includes("PRIVATE"));
+});
 test("task handoff telemetry retains provenance and progress counts, not task payloads", (t) => {
   const d = fixture(t);
   d.record("task-handoff", {

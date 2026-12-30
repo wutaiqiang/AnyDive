@@ -2275,6 +2275,7 @@ const browserReference = new (require("./browser-reference").BrowserReference)({
 // Separate from the resident semantic reader: observation must not cancel a
 // live control operation or replace the AX snapshot used to address it.
 const structuredAccess = mac ? platformAccess() : null;
+const editableAccess = mac ? platformAccess() : null;
 const structuredActions =
   new (require("./pilot/structured-actions").StructuredActions)({
     access: structuredAccess,
@@ -8769,6 +8770,9 @@ function pilotEnvironment(prepare) {
           snapshot: () =>
             require("./desktop-clipboard").snapshot(() => clipboard.readText()),
         },
+        // Text insertion is literal, not a sequence of IME composition keys.
+        // Key/shortcut tools remain available for intentional key events.
+        literalTyping: mac,
         readClipboard: () => clipboard.readText(),
         readClipboardSnapshot: () =>
           require("./desktop-clipboard").snapshot(() => clipboard.readText()),
@@ -8787,7 +8791,7 @@ function pilotEnvironment(prepare) {
           beforePointer: (point) => visibility.park(point),
           ensureFocus: (signal) => ensureTargetFocus(signal),
           editableFocus: (signal) =>
-            require("./controls/mac").editableFocus({ signal }),
+            editableAccess.run("editableFocus", { signal }),
           structuredAction: (step, options) =>
             structuredActions.run(step, options),
           verifyFocusBinding: (binding, options) =>
@@ -11848,6 +11852,7 @@ function cleanup() {
   screenInk?.close();
   semanticAccessInstance?.close?.();
   structuredAccess?.close?.();
+  editableAccess?.close?.();
   stopCaptions();
   stopSystemAudio();
   auth?.close();

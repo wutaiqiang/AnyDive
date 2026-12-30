@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createAdapter } = require("../app/controls/mac");
 
-function fixture(t) {
+function fixture(t, options) {
   const point = (x, y) => ({ kind: 1, pair: [x, y] });
   const size = (w, h) => ({ kind: 2, pair: [w, h] });
   const pid = process.pid + 1;
@@ -123,9 +123,12 @@ function fixture(t) {
       return el.settableError || 0;
     },
   };
-  const adapter = createAdapter({
-    func: (proto) => api[proto.match(/(\w+)\(/)[1]],
-  });
+  const adapter = createAdapter(
+    {
+      func: (proto) => api[proto.match(/(\w+)\(/)[1]],
+    },
+    options,
+  );
   t.after(() => {
     adapter.dispose();
     assert.equal(refs.size, 0, "all copied and retained references released");
@@ -137,6 +140,30 @@ function target(ax) {
   const { window, controls } = ax.snapshot();
   return { window, control: controls[0] };
 }
+
+test("isolated AX reader excludes both itself and the owning UI before traversing controls", (t) => {
+  const hostPid = process.pid + 100;
+  const ax = fixture(t, { hostPid });
+  for (const pid of [process.pid, hostPid]) {
+    ax.app.pid = pid;
+    assert.equal(ax.snapshot(), null);
+    assert.equal(ax.editableFocus(), false);
+  }
+  assert.deepEqual(ax.reads, []);
+  assert.deepEqual(ax.hits, []);
+  assert.deepEqual(ax.performed, []);
+});
+
+test("an owning-app overlay is an occlusion, not proof that the underlying target is hittable", (t) => {
+  const hostPid = process.pid + 100;
+  const ax = fixture(t, { hostPid }),
+    request = target(ax);
+  ax.overlay = { pid: hostPid, AXRole: "AXButton", AXTitle: "AnyDive" };
+  assert.equal(ax.matches(request), false);
+  assert.equal(ax.activate(request).status, "not-dispatched");
+  assert.deepEqual(ax.performed, []);
+  assert(!ax.reads.some(({ el }) => el === ax.overlay));
+});
 
 test("AX identity survives a moved/relabelled control without treating a different element as the same method", (t) => {
   const ax = fixture(t);

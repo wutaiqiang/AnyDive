@@ -86,6 +86,39 @@ test("the real select-delete-escape batch edits a proven field without a destruc
   assert.equal(f.ledger.rows.get(receipt.effectIds[1]).action, "press delete");
 });
 
+test("editable proof can arrive asynchronously from the isolated AX process", async () => {
+  const f = fixture();
+  let reads = 0;
+  f.ctx.editableFocus = async () => {
+    reads++;
+    return true;
+  };
+  await execute(
+    parse("press delete", "darwin"),
+    f.ctx,
+    new AbortController().signal,
+    { completed: 0 },
+  );
+  assert.equal(reads, 2);
+  assert.deepEqual(f.sent, ["delete"]);
+  assert.deepEqual(f.approvals, []);
+});
+
+test("cancellation during async editable proof cannot dispatch Delete or ask stale approval", async () => {
+  const f = fixture(),
+    controller = new AbortController();
+  f.ctx.editableFocus = async () => {
+    controller.abort();
+    return true;
+  };
+  await assert.rejects(
+    execute(parse("press delete"), f.ctx, controller.signal, { completed: 0 }),
+    { name: "AbortError" },
+  );
+  assert.deepEqual(f.sent, []);
+  assert.deepEqual(f.approvals, []);
+});
+
 test("explicit deletion and modified keys still need approval even in a field", async () => {
   for (const command of [
     'delete "file"\npress delete',

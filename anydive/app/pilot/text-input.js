@@ -3,8 +3,10 @@ const { abortable } = require("../visual-lanes");
 
 // Literal control characters must never become key presses. In particular,
 // newline-in-text is NOT Enter (whose binding belongs to the current app).
-const needsClipboard = (step) =>
-  step.action === "paste" || /[\r\n\t\u2028\u2029]/u.test(step.text || "");
+const needsClipboard = (step, { literalTyping = false } = {}) =>
+  step.action === "paste" ||
+  (literalTyping && step.action === "type") ||
+  /[\r\n\t\u2028\u2029]/u.test(step.text || "");
 const multiline = (step) =>
   ["type", "paste"].includes(step.action) &&
   /[\r\n\u2028\u2029]/u.test(step.text || "");

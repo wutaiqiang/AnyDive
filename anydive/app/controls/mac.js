@@ -36,7 +36,7 @@ const containers = new Set([
 const fields = ["id", "role", "name", "x", "y", "width", "height"];
 const same = (a, b) => fields.every((key) => a[key] === b?.[key]);
 
-function createAdapter(lib) {
+function createAdapter(lib, { hostPid = process.pid } = {}) {
   const bind = (prototype) => lib.func(prototype);
   const trusted = bind("bool AXIsProcessTrusted(void)");
   const system = bind("void *AXUIElementCreateSystemWide(void)");
@@ -181,7 +181,12 @@ function createAdapter(lib) {
       function focus() {
         const app = copy(attribute, desktop, key("AXFocusedApplication"));
         const owner = pid(app);
-        if (owner <= 0 || owner === process.pid || timeout(app, 0.04))
+        if (
+          owner <= 0 ||
+          owner === process.pid ||
+          owner === hostPid ||
+          timeout(app, 0.04)
+        )
           return null;
         const [front, hidden, win] = read(
           app,
@@ -533,12 +538,12 @@ function createAdapter(lib) {
   };
 }
 
-module.exports = { createAdapter };
-if (process.platform === "darwin") {
+function loadAdapter(options) {
+  if (process.type !== "utility" || !process.parentPort)
+    throw Error("Native AX access requires the isolated utility process.");
   const lib = require("koffi").load(
     "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices",
   );
-  const adapter = createAdapter(lib);
-  process.once("exit", adapter.dispose);
-  Object.assign(module.exports, adapter);
+  return createAdapter(lib, options);
 }
+module.exports = { createAdapter, loadAdapter };
