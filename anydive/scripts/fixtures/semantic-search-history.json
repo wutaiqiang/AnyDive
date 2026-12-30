@@ -1,0 +1,143 @@
+{
+  "schema": 1,
+  "source": {
+    "caseId": "wechat-sent-but-paused-20261230",
+    "historicalCommit": "27b5ae5",
+    "bundleSha256": "7ca399cc2521fc56d5d59ac220bf22f4ff0f0b88873890740a1568d4a6806691",
+    "scannedCases": 18,
+    "scannedEvents": 11470,
+    "caseEvents": 5091
+  },
+  "boundaries": [
+    "Only selected public search commands and receipt metadata are retained. No screenshots, recipient names or private URLs.",
+    "Executed is not verified. A later step verification does not establish that the search was needed or found a new article.",
+    "The historical export redacts URLs and truncates request payloads. Missing material evidence remains unknown.",
+    "No evidence recorded later than a proposal can justify blocking that proposal."
+  ],
+  "assessment": {
+    "traceId": 490,
+    "availableAt": "2026-12-30T03:04:28.766Z",
+    "goalRevision": 5,
+    "state": "pending",
+    "evidence": "Independent historical reviewer reports one verified article URL; the second article URL is still missing. URLs are redacted in the export."
+  },
+  "searches": [
+    {
+      "recordSequence": 1130,
+      "time": "2026-12-30T02:59:55.540Z",
+      "goalRevision": 1,
+      "frame": 14,
+      "commands": "hotkey cmd+f\npaste \"中国\"\npress return",
+      "executionMs": 169,
+      "reviews": [
+        {
+          "recordSequence": 1183,
+          "time": "2026-12-30T03:00:03.734Z",
+          "state": "uncertain",
+          "frame": 15
+        },
+        {
+          "recordSequence": 1210,
+          "time": "2026-12-30T03:00:05.200Z",
+          "state": "verified",
+          "frame": 16
+        }
+      ]
+    },
+    {
+      "recordSequence": 2130,
+      "time": "2026-12-30T03:00:45.774Z",
+      "goalRevision": 1,
+      "frame": 35,
+      "commands": "hotkey cmd+f\ntype \"中国\"",
+      "executionMs": 124,
+      "reviews": [
+        {
+          "recordSequence": 2161,
+          "time": "2026-12-30T03:00:47.156Z",
+          "state": "verified",
+          "frame": 36
+        }
+      ]
+    },
+    {
+      "recordSequence": 3344,
+      "time": "2026-12-30T03:02:00.673Z",
+      "goalRevision": 3,
+      "frame": 16,
+      "commands": "hotkey cmd+f\ntype \"中国\"\nobserve 400",
+      "executionMs": 380,
+      "reviews": [
+        {
+          "recordSequence": 3369,
+          "time": "2026-12-30T03:02:01.935Z",
+          "state": "verified",
+          "frame": 17
+        }
+      ]
+    },
+    {
+      "recordSequence": 6388,
+      "time": "2026-12-30T03:04:33.793Z",
+      "goalRevision": 5,
+      "frame": 81,
+      "commands": "expect \"Safari Find highlights the next Huxiu headline matching 中国\"\ntarget \"current Safari Huxiu page, with no text field visibly focused\"\nhotkey cmd+f\ntype \"中国\"\nobserve 250",
+      "executionMs": 386,
+      "reviews": [
+        {
+          "recordSequence": 6420,
+          "time": "2026-12-30T03:04:35.475Z",
+          "state": "not-achieved",
+          "frame": 82
+        },
+        {
+          "recordSequence": 6520,
+          "time": "2026-12-30T03:04:39.893Z",
+          "state": "verified",
+          "frame": 85
+        }
+      ]
+    },
+    {
+      "recordSequence": 8707,
+      "time": "2026-12-30T03:06:44.297Z",
+      "goalRevision": 7,
+      "frame": 119,
+      "commands": "hotkey cmd+f\ntype \"中国\"\nobserve 250",
+      "executionMs": 378,
+      "reviews": [
+        {
+          "recordSequence": 8741,
+          "time": "2026-12-30T03:06:45.725Z",
+          "state": "verified",
+          "frame": 120
+        }
+      ]
+    },
+    {
+      "recordSequence": 9536,
+      "time": "2026-12-30T03:07:24.035Z",
+      "goalRevision": 7,
+      "frame": 138,
+      "commands": "expect \"Safari 页内查找定位下一条含“中国”的标题\"\ntarget \"Safari 虎嗅首页的当前页面\"\nhotkey cmd+f\ntype \"中国\"\nobserve 250",
+      "executionMs": 399,
+      "reviews": [
+        {
+          "recordSequence": 9577,
+          "time": "2026-12-30T03:07:25.891Z",
+          "state": "verified",
+          "frame": 139
+        }
+      ]
+    }
+  ],
+  "returnToBrowser": {
+    "recordSequence": 12844,
+    "time": "2026-12-30T03:11:58.722Z",
+    "goalRevision": 13,
+    "frame": 6,
+    "commands": "expect \"Safari 显示虎嗅候选新闻页面，可核对完整链接\"\ntarget \"Safari 中保留的虎嗅新闻页面，准备恢复浏览器前台\"\nswitch Safari\nobserve 600",
+    "executionMs": 1932,
+    "classification": "unknown-material-coverage"
+  }
+}
