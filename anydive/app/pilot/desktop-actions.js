@@ -60,6 +60,8 @@ const tool = {
   strict: true,
   description:
     instructions +
+    " " +
+    require("./browser-navigation-policy") +
     " Coordinates are full-display integers 0..1000. app names must be known; activate uses ROLE:EXACT LABEL from fresh controls. focus_next/focus_previous use the same text (also textfield) for bounded local Tab navigation with native focus checks, not per-key model calls. Chain known fields in the same window, rebinding each stage; input/select-all requires bound focus. Requested Enter/Space ends the chain; inspect before further input. press/hotkey use key (e.g. cmd+f). type/paste use text. scroll uses signed dy/dx (negative up, positive down). inspect without a crop gets a fresh full frame. Return at most 16 actions; stop at an observation boundary. Media operations require an advertised interface. All actions retain normal grounding, effect receipts, approval and verification.",
   parameters: {
     type: "object",
@@ -78,8 +80,8 @@ const tool = {
   },
 };
 const object = (v) => !!v && typeof v === "object" && !Array.isArray(v);
-const fail = (message) => {
-  throw new DesktopFormatError(message);
+const fail = (message, details = {}) => {
+  throw Object.assign(new DesktopFormatError(message), details);
 };
 function matches(value, spec) {
   const types = Array.isArray(spec.type) ? spec.type : [spec.type];
@@ -243,8 +245,30 @@ function compile(args) {
   )
     fail("done must be the only action.");
   for (const row of args.actions) {
-    if (!variants.some((spec) => validAction(row, spec)))
+    if (!variants.some((spec) => validAction(row, spec))) {
+      const spec = variants.find((s) =>
+        s.properties.action.enum.includes(row?.action),
+      );
+      // Preserve the same semantic error in both protocols. An invalid
+      // envelope/unknown action is NOT an executable partial proposal.
+      if (object(row) && spec) {
+        for (const field of ["x", "y", "w", "h"]) {
+          if (
+            spec.properties[field] &&
+            Object.hasOwn(row, field) &&
+            !matches(row[field], spec.properties[field])
+          ) {
+            const details = require("./protocol-feedback").coordinateFailure(
+              row.action,
+              field,
+              row[field],
+            );
+            fail("Invalid typed desktop coordinate.", details);
+          }
+        }
+      }
       fail("Invalid typed desktop action or parameters.");
+    }
     if (row.deletion != null) {
       if (!row.deletion.trim())
         fail("A deletion marker needs an explicit description.");
@@ -259,7 +283,14 @@ function compile(args) {
   try {
     require("./dsl").planBatch(text);
   } catch (error) {
-    fail(error.message);
+    fail(error.message, {
+      ...(error.code && { code: error.code }),
+      ...(error.action && { action: error.action }),
+      ...(error.coordinate && { coordinate: error.coordinate }),
+      hint: error.hint,
+      line: error.line,
+      command: error.command,
+    });
   }
   return text;
 }

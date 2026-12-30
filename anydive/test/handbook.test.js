@@ -1,6 +1,25 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { tipsFor, prompt, entries, sources } = require("../app/handbook");
+test("new destinations prefer a new tab without rewriting current-URL copying or explicit reuse", () => {
+  const { pilotInstructions, tool } = require("../app/pilot/dsl");
+  const typed = require("../app/pilot/desktop-actions").tool;
+  for (const text of [
+    pilotInstructions(),
+    tool.description,
+    typed.description,
+  ]) {
+    assert.match(text, /default to primary\+t/);
+    assert.match(text, /explicitly requests reuse\/replacement/);
+    assert.match(text, /Copying\/reading the current URL/);
+    assert.match(text, /instead of opening duplicates/);
+  }
+  for (const app of ["Safari", "Microsoft Edge", "Google Chrome"])
+    assert.match(
+      tipsFor("打开一个新网站", { app }).join("\n"),
+      /NEW website defaults to primary\+t/,
+    );
+});
 test("specific app-name spans do not confuse enterprise/personal chat or music/messaging", () => {
   const ids = (text, options) =>
     require("../app/handbook")

@@ -4477,6 +4477,10 @@ test("Pilot sends the same normalized grid for speech onset, fresh frames and de
     assert.equal(meta.coordinate_system, "normalized_1000");
     assert(!("screens" in meta));
     assert(!("width" in meta || "height" in meta));
+    assert(
+      !("displayBounds" in meta || "scaleFactor" in meta),
+      "native mapping units stay out of model-facing coordinates",
+    );
   }
   assert.deepEqual(
     frames.map((m) => m.cursor),
@@ -15071,6 +15075,203 @@ test("a foreground change after early evidence retires the decoding draft but pr
     "verified",
   );
 });
+
+test("planner history and tool receipts project native telemetry without changing execution or audit", async (t) => {
+  const f = setup([batch(1, "click 660,788"), batch(2, 'done "完成"')]);
+  t.after(() => f.pilot.close());
+  f.ctx.visualTiming = true;
+  f.ctx.bounds = { x: 0, y: 0, width: 1512, height: 982 };
+  const trace = [];
+  f.pilot.env.trace = (row) => trace.push(row);
+  await f.pilot.ask("点击当前控件");
+  assert.deepEqual(f.errors, []);
+  const context = checkpointContext(f.requests[1][1]);
+  const historical = context.history.find((row) => row.pointer);
+  assert.deepEqual(historical.pointer.normalized, [660, 788]);
+  assert.equal(historical.pointer.bounds, undefined);
+  assert.equal(historical.pointer.target, undefined);
+  assert.equal(historical.pointer.coordinate_system, "normalized_1000");
+  const output = f.requests[1][0].find(
+    (row) => row.type === "custom_tool_call_output",
+  );
+  assert.equal(JSON.parse(output.output).pointer.bounds, undefined);
+  assert.deepEqual(
+    trace.find((row) => row.pointer)?.pointer.target,
+    [998, 774],
+  );
+  assert.deepEqual(
+    f.ctx.events.filter(([kind]) => kind === "click"),
+    [["click", 998, 774, "left", 1]],
+  );
+});
+
+test("out-of-range target reaches independent localization and the task continues without replaying its draft", async (t) => {
+  const f = setup([
+    batch(1, 'expect "Draft ready"\npaste "Prepared content"'),
+    batch(
+      2,
+      'expect "Message sent"\ntarget "Confirmed chat Send button"\nclick 1245,912\ninspect',
+    ),
+    batch(3, 'expect "Second draft ready"\npaste "Next obligation"'),
+    batch(4, 'done "两步已完成"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.app = f.pilot.env.foregroundApp = () => "WeChat";
+  let grounded = 0;
+  f.pilot.env.ground = async (request) => {
+    grounded++;
+    assert.equal(
+      request.fallback,
+      undefined,
+      "out-of-range numbers cannot anchor a crop",
+    );
+    assert.equal(request.region, undefined);
+    assert.match(request.commands, /Confirmed chat Send button/);
+    return { x: 864, y: 970, source: "consensus", votes: 2, targetVotes: 2 };
+  };
+  await f.pilot.ask("发送已确认的草稿，然后准备下一段内容");
+  assert.deepEqual(f.errors, []);
+  assert.equal(grounded, 1);
+  assert.equal(
+    f.requests.length,
+    4,
+    "local repair does not buy another planner turn",
+  );
+  assert.deepEqual(
+    f.ctx.events.filter(([name]) => name === "click"),
+    [["click", 864, 970, "left", 1]],
+  );
+  assert.deepEqual(
+    f.ctx.events.filter(([name]) => name === "type"),
+    [
+      ["type", "Prepared content"],
+      ["type", "Next obligation"],
+    ],
+  );
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+});
+
+for (const protocol of ["legacy", "typed"])
+  test(
+    `${protocol}: rejected coordinates after keyboard advice get a bounded correction and send exactly once`,
+    { timeout: 10000 },
+    async (t) => {
+      const { TaskSupervisor } = require("../app/pilot/response-loops");
+      const drain = TaskSupervisor.prototype.drain;
+      t.mock.method(TaskSupervisor.prototype, "drain", function () {
+        this.interval = 0;
+        return drain.call(this);
+      });
+      const f = setup([]);
+      t.after(() => f.pilot.close());
+      stepCycleFixture(f);
+      f.pilot.env.platform = "darwin";
+      f.pilot.env.app = f.pilot.env.foregroundApp = () => "WeChat";
+      f.pilot.env.correctionLimit = 1;
+      let calls = 0,
+        wrongOnKeyboard = false;
+      const reports = [];
+      f.pilot.env.diagnose = (_, row) => reports.push(row);
+      f.pilot.env.superviseTask = async () => {
+        await new Promise(setImmediate);
+        return {
+          outcome: "continue",
+          evidence: "Confirmed composer has unsent draft",
+          remaining: ["Send the draft"],
+          proposalDecisions: [],
+          obligations: [
+            {
+              id: "send",
+              description: "Send draft",
+              state: "pending",
+              evidence: "Draft intact",
+            },
+          ],
+          nextStep: {
+            obligationId: "send",
+            strategy: "keyboard-navigation",
+            purpose: "Send confirmed draft",
+            target: "Focused composer",
+            expectedResult: "Outgoing message appears",
+          },
+        };
+      };
+      f.pilot.wire.send = async (_base, _items, checkpoint) => {
+        const context = checkpointContext(checkpoint());
+        assert(
+          ++calls <= 9,
+          "bounded repair must not become repeated model calls",
+        );
+        if (!f.ctx.events.some(([kind]) => kind === "type"))
+          return batch(
+            calls,
+            'expect "Draft visible"\npaste "Prepared content"',
+          );
+        if (
+          f.ctx.events.some(
+            ([kind, value]) => kind === "key" && value === "enter",
+          )
+        )
+          return batch(calls, 'done "已发送"');
+        if (
+          context.executionLoop.activeAdvice?.strategy === "keyboard-navigation"
+        ) {
+          if (wrongOnKeyboard) {
+            assert.equal(context.executionLoop.activeAdvice.corrected, true);
+            assert.equal(context.executionLoop.rejectedProposal.completed, 0);
+            assert(
+              Number.isInteger(context.executionLoop.rejectedProposal.wallTime),
+            );
+            return batch(
+              calls,
+              'expect "Outgoing message visible"\npress enter\ninspect',
+            );
+          }
+          wrongOnKeyboard = true;
+        }
+        if (protocol === "typed") {
+          const response = assistantCall(
+            {
+              actions: [
+                { action: "click", x: 1245, y: 912 },
+                { action: "inspect" },
+              ],
+              target: "Confirmed Send button",
+            },
+            "bad-" + calls,
+          );
+          response.output[0].name = "desktop";
+          return response;
+        }
+        return batch(
+          calls,
+          'target "Confirmed Send button"\nclick 1245,912\ninspect',
+        );
+      };
+      await f.pilot.ask("在已确认的会话发送内容");
+      assert.deepEqual(f.errors, []);
+      assert(wrongOnKeyboard);
+      assert.equal(
+        reports.filter((r) => r.loopState === "route-correction").length,
+        1,
+      );
+      assert.deepEqual(
+        f.ctx.events.filter(([kind]) => kind === "click"),
+        [],
+      );
+      assert.deepEqual(
+        f.ctx.events.filter(([kind]) => kind === "type"),
+        [["type", "Prepared content"]],
+      );
+      assert.deepEqual(
+        f.ctx.events.filter(([kind]) => kind === "key"),
+        [["key", "enter"]],
+      );
+      assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+    },
+  );
 
 test("verified distinct drafts reuse one Send control without a repair turn", async (t) => {
   const f = setup([

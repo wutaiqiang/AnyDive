@@ -1,0 +1,2 @@
+module.exports =
+  "For a NEW website/destination, preserve the user's current page: default to primary+t, paste the URL, then Enter in one predictable batch. Do not replace the current tab with primary+l unless the user explicitly requests reuse/replacement, or you are correcting/continuing a known task-owned tab. Reuse an already-open matching task tab instead of opening duplicates. Copying/reading the current URL still uses primary+l and copy; it must not open a tab. These rules do not turn ordinary in-page navigation into new tabs.";

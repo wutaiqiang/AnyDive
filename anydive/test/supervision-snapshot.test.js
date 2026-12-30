@@ -101,6 +101,24 @@ test("supervision consumes newly retained data, not a pre-copy checkpoint under 
   );
 });
 
+test("supervision history carries normalized pointer evidence but preserves native audit data", () => {
+  const value = input();
+  value.history[0].pointer = {
+    state: "uncertain",
+    normalized: [660, 788],
+    bounds: { x: 0, y: 0, width: 1512, height: 982 },
+    target: [998, 774],
+    cursorAfter: [998, 774],
+  };
+  const snapshot = supervisionSnapshot(value);
+  const pointer = snapshot.taskContext.history[0].pointer;
+  assert.equal(pointer.bounds, undefined);
+  assert.equal(pointer.target, undefined);
+  assert.deepEqual(pointer.cursorAfter, [660, 788]);
+  assert.equal(pointer.state, "uncertain");
+  assert.equal(value.history[0].pointer.bounds.width, 1512);
+});
+
 test("one immutable supervision projection preserves questions, effects, delivery and bound screen evidence", () => {
   const value = input();
   const snapshot = supervisionSnapshot(value);

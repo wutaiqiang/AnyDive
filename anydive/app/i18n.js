@@ -676,6 +676,8 @@ const simplifiedChinese = {
     "模型指令第 {line} 行有误，本批未执行。",
   "Check the command arguments and input state.": "请检查参数和按键状态。",
   "Use integers within the allowed range.": "请使用允许范围内的整数。",
+  "Coordinates must be integers 0..1000 on each axis of the FULL selected display, not screenshot pixels or crop-local coordinates.":
+    "坐标必须是整个所选屏幕上每轴 0–1000 的整数，不能使用截图像素或局部裁剪坐标。",
   "Separate coordinates with commas and no spaces.":
     "坐标之间只能用英文逗号分隔。",
   "Use one JSON string with double quotes and escaped newlines.":

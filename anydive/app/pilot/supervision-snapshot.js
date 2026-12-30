@@ -124,7 +124,9 @@ function supervisionSnapshot({
       ),
       executionCycle,
       executionLoop,
-      history: (history || []).slice(-6),
+      history: (history || [])
+        .slice(-6)
+        .map(require("./model-coordinates").receiptView),
       observations: (shared.observations || [])
         .filter((row) => row.source === "screen")
         .map((row) =>

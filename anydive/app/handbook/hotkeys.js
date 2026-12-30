@@ -103,8 +103,8 @@ const entries = [
     sources: ["chrome", "safari", "edge"],
     match:
       /网址|地址栏|(?:打开|访问|前往|跳转).{0,40}(?:https?:\/\/|网页|网站|浏览器)|\burl\b|\baddress\b|\b(?:open|navigate)\b.{0,40}\b(?:website|page|url)\b/iu,
-    keys: ["primary+l"],
-    tip: "Focus address bar with primary+l. Verify requested browser/tab before entering the exact URL; inspect the destination after Enter.",
+    keys: ["primary+t", "primary+l"],
+    tip: "For a NEW website, use primary+t + URL + Enter to preserve the current page. primary+l reads/copies the current URL, or navigates an explicitly reused/known task-owned tab. Reuse a matching tab and avoid duplicate tabs during corrections. Verify the requested browser and inspect the destination.",
   },
   {
     id: "browser-tabs",

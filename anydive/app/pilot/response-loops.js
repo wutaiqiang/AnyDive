@@ -123,6 +123,7 @@ class ExecutionRecovery {
       report = () => {},
       limit = 2,
       clock = () => performance.now(),
+      wallClock = () => Date.now(),
       resume = false,
     } = {},
   ) {
@@ -130,6 +131,7 @@ class ExecutionRecovery {
     this.report = report;
     this.limit = limit;
     this.clock = clock;
+    this.wallClock = wallClock;
     const prior = memory?.executionRecovery;
     this.state =
       prior &&
@@ -554,6 +556,11 @@ class ExecutionRecovery {
     const row = {
       reason,
       frame,
+      firstAt: Math.round(this.clock()),
+      firstWallTime: this.wallClock(),
+      lastAt: Math.round(this.clock()),
+      lastWallTime: this.wallClock(),
+      count: 1,
       evidence: String(evidence).slice(0, 400),
       pendingEffect,
     };
@@ -566,6 +573,9 @@ class ExecutionRecovery {
       Object.assign(prior, {
         evidence: row.evidence,
         lastFrame: frame,
+        lastAt: row.lastAt,
+        lastWallTime: row.lastWallTime,
+        count: (prior.count || 1) + 1,
         pendingEffect: prior.pendingEffect || pendingEffect,
       });
     else s.incidents.push(row);
@@ -827,6 +837,8 @@ class ExecutionRecovery {
     this.protocol.episodeCorrections = 0;
     delete this.protocol.reviewedCorrection;
     delete this.protocol.awaitingFrame;
+    delete this.protocol.coordinateRepair;
+    delete this.protocol.lastRejectedProposal;
     return true;
   }
   renewInspection() {
@@ -1024,6 +1036,71 @@ class ExecutionRecovery {
   canCorrectFormat(limit = 1) {
     return this.protocol.episodeCorrections < limit;
   }
+  claimCoordinateRepair(frame) {
+    const route = this.state.adviceRoutes.find(
+      (r) => r.key === this.state.activeAdviceKey,
+    );
+    if (
+      this.protocol.coordinateRepair ||
+      (route && route.strategy !== "pointer") ||
+      this.state.incidents.some((r) => r.pendingEffect)
+    )
+      return false;
+    this.protocol.coordinateRepair = {
+      frame,
+      at: Math.round(this.clock()),
+      wallTime: this.wallClock(),
+    };
+    this.report("coordinate-repair", { frame });
+    return true;
+  }
+  rejectedProposal(error, frame) {
+    // Invalid coordinates fail before parsed steps exist. Still record which
+    // interface the planner proposed, but NEVER turn this into a dispatch,
+    // method failure, or proof that the advised keyboard route was attempted.
+    if (error?.code !== "coordinate-range" || !error.action) return false;
+    const at = Math.round(this.clock());
+    const previous = this.protocol.lastRejectedProposal;
+    this.protocol.lastRejectedProposal = {
+      code: error.code,
+      action: error.action,
+      frame,
+      firstAt: previous?.firstAt ?? at,
+      firstWallTime: previous?.firstWallTime ?? this.wallClock(),
+      at,
+      wallTime: this.wallClock(),
+      count: (previous?.count || 0) + 1,
+      completed: 0,
+    };
+    this.proposed([{ action: error.action }], frame);
+    const row = this.state.adviceRoutes.find(
+      (r) => r.key === this.state.activeAdviceKey,
+    );
+    if (row) row.rejectedProposal = { ...this.protocol.lastRejectedProposal };
+    this.report("proposal-rejected", {
+      frame,
+      recoveryStrategy: row?.strategy,
+    });
+    if (
+      !row ||
+      !row.proposalMismatch ||
+      row.corrected ||
+      row.state === "attempted" ||
+      (row.lastDispatch && row.lastDispatch.verification !== "verified") ||
+      this.state.incidents.some((r) => r.pendingEffect)
+    )
+      return false;
+    // This route was already admitted, but was not attempted. Correct the
+    // interface once NOW rather than await the same slow advice again. This
+    // consumes the route's existing correction allowance across handoffs and
+    // reconstruction; it does not replenish format/action retry budgets.
+    row.corrected = true;
+    row.state = "admitted";
+    this.renewInspection();
+    this.formatPending = true;
+    this.report("route-correction", { frame, recoveryStrategy: row.strategy });
+    return true;
+  }
   formatRetry(limit = 1) {
     if (!this.canCorrectFormat(limit)) return false;
     this.protocol.corrections++;
@@ -1057,6 +1134,16 @@ class ExecutionRecovery {
           sceneEvidence: structuredClone(s.sceneEvidence),
         }),
       formatCorrections: this.protocol.corrections,
+      ...(this.protocol.lastRejectedProposal && {
+        rejectedProposal: {
+          ...this.protocol.lastRejectedProposal,
+          elapsedMs: Math.max(
+            0,
+            Math.round(this.clock()) -
+              this.protocol.lastRejectedProposal.firstAt,
+          ),
+        },
+      }),
       ...(this.protocol.reviewedCorrection && {
         supervisedFormatCorrection: true,
       }),
@@ -1097,7 +1184,7 @@ class ExecutionRecovery {
       }),
       admissionPolicy:
         "Native app preparation requires positive identity matching with activeAdvice.target; use an explicit app name rather than the overall task destination. lastDispatch preserves actual execution facts even when targetMatched:false; that does not certify the advised route, replenish decisions, or consume the intended interface. Reconcile such a receipt before one bounded correction of the same route. " +
-        "App/page changes, recaptures, new frame IDs and renamed questions are not task progress and do not replenish recovery rounds. Reuse the executed prefix and retained results. Follow activeAdvice's interface or establish why it is unavailable; do not substitute coordinates for structured-ui. admittedAdvice records suggestions/reservations, not proof of execution; attemptedAdvice requires a matching dispatch receipt. Each distinct independently verified preparation of the admitted route permits a dependent decision, bounded by routePreparationCap; repeated preparation and passive waiting do not. Preparation preserves method exclusions and does not complete an obligation. An admitted owner resume permits a fresh bounded inspection, not replay of failed actions. When waiting, new scoped evidence can wake supervision without granting input or resetting attempts. A further round needs a bounded correction, a verified matching prerequisite repair, or an untried typed strategy for the same unfinished obligation; purpose/target paraphrases are not new strategies.",
+        "App/page changes, recaptures, new frame IDs and renamed questions are not task progress and do not replenish recovery rounds. Reuse the executed prefix and retained results. Follow activeAdvice's interface or establish why it is unavailable; do not substitute coordinates for keyboard-navigation or structured-ui. rejectedProposal records zero-dispatch protocol failures with monotonic and wall timestamps, not attempted desktop methods. Compare their age and the latest evidence; a delayed reply is not new progress. admittedAdvice records suggestions/reservations, not proof of execution; attemptedAdvice requires a matching dispatch receipt. Each distinct independently verified preparation of the admitted route permits a dependent decision, bounded by routePreparationCap; repeated preparation and passive waiting do not. Preparation preserves method exclusions and does not complete an obligation. An admitted owner resume permits a fresh bounded inspection, not replay of failed actions. When waiting, new scoped evidence can wake supervision without granting input or resetting attempts. A further round needs a bounded correction, a verified matching prerequisite repair, or an untried typed strategy for the same unfinished obligation; purpose/target paraphrases are not new strategies.",
       methodPolicy:
         "Choose whether a corrected retry is useful from the actual failure and fresh evidence; retryable is permission, never an instruction to exhaust the budget. Ordinary failures allow up to 2 attempts; measured transient/stale pre-dispatch failures up to 3; a verified relevant prerequisite repair can reopen the related method, never beyond 4 total attempts on the same obstacle. Unsupported/ambiguous interfaces require another route, not waiting. Unknown effects must be inspected, not retried. excludedMethods are dispatch exclusions. Handoffs, advice, model changes, recaptures and unrelated progress never reset methodAttempts. Exhaustion excludes a method, not the Goal: change interface/route or advance independent work, retaining completed work.",
       policy:
