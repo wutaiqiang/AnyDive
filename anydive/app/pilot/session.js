@@ -3814,15 +3814,32 @@ class Pilot {
             assess: (input) => env.superviseTask(input),
             retryFast: (error) => recoveryLoop.retryReview(error),
             signal: combined,
-            publish: (value, input) =>
-              this.harness.recordTaskAssessment(
+            publish: (value, input) => {
+              const current = this.harness.goalCurrent(
+                this.activeScope,
+              )?.taskContract;
+              if (
+                !current ||
+                [
+                  "version",
+                  "progressVersion",
+                  "outputVersion",
+                  "materialVersion",
+                ].some(
+                  (key) =>
+                    (input.taskContract[key] ?? 0) !== (current[key] ?? 0),
+                )
+              )
+                return null;
+              return this.harness.recordTaskAssessment(
                 value,
                 {
                   ...input.taskContract,
                   frame: input.frame,
                 },
                 goalToken,
-              ),
+              );
+            },
             report: (state, row) =>
               env.diagnose?.("task-feedback", {
                 taskPhase: "loop",
@@ -6206,7 +6223,8 @@ class Pilot {
           unverifiedTarget ||
           methodBlock() ||
           unansweredQuestions.size ||
-          cycle?.needsRepair
+          cycle?.needsRepair ||
+          recoveryLoop.pendingNonPointerRoute()
         )
           stream.blocked = true;
         if (task) {
@@ -8362,6 +8380,28 @@ class Pilot {
           steps,
           description.frame,
         );
+        const offRoute =
+          !stream.started &&
+          recoveryLoop.rejectOffRoute(steps, description.frame);
+        if (offRoute) {
+          await stream.cancel();
+          const reason = `The admitted ${offRoute.strategy} route cannot use pointer input. No input was sent and no localization was started. ${offRoute.corrected ? "Use the one correction to propose this interface, with its target/focus prerequisites checked." : "The route correction was already used; wait for relevant new evidence or a different available route."} Preserve completed work; raw Tab or a suggested shortcut is not proof of editable focus.`;
+          this.log.push({
+            frame: description.frame,
+            completed: 0,
+            requested: steps.length,
+            remaining: steps.length,
+            blocked: "recovery-route",
+            error: reason,
+          });
+          this.log = this.log.slice(-12);
+          trace("replan", Error(reason));
+          record();
+          this.wire.previous = null;
+          output = undefined;
+          cap.fence();
+          continue;
+        }
         if (!grounding && !question && env.ground && frame.images?.[0]) {
           const targetIndex = steps.findIndex(
             (step, index) =>

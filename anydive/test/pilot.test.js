@@ -15565,6 +15565,95 @@ test(
   },
 );
 
+for (const correction of ["keyboard", "pointer-again"])
+  test(
+    `admitted keyboard route rejects pointer proposals before grounding: ${correction}`,
+    { timeout: 5000 },
+    async (t) => {
+      const { TaskSupervisor } = require("../app/pilot/response-loops");
+      const drain = TaskSupervisor.prototype.drain;
+      t.mock.method(TaskSupervisor.prototype, "drain", function () {
+        this.interval = 0;
+        return drain.call(this);
+      });
+      const f = setup([]);
+      t.after(() => f.pilot.close());
+      stepCycleFixture(f);
+      f.pilot.env.platform = "darwin";
+      f.pilot.env.app = () => "Microsoft Edge";
+      let proposed = 0,
+        grounded = 0,
+        reviewed = 0;
+      const states = [];
+      f.pilot.env.diagnose = (_, row) => states.push(row);
+      f.pilot.env.ground = async () => {
+        assert.equal(
+          proposed,
+          0,
+          "do not start localization for an off-route pointer proposal",
+        );
+        grounded++;
+        return null;
+      };
+      f.pilot.env.superviseTask = async () => {
+        reviewed++;
+        return {
+          outcome: "continue",
+          evidence: "The field is not ready",
+          obligations: [
+            {
+              id: "find",
+              description: "Open Find",
+              state: "pending",
+              evidence: "List visible",
+            },
+          ],
+          remaining: ["Open Find and draft"],
+          proposalDecisions: [],
+          nextStep: {
+            obligationId: "find",
+            strategy: "keyboard-find",
+            purpose: "Open Find",
+            target: "Browser",
+            expectedResult: "Find visible",
+          },
+        };
+      };
+      f.pilot.wire.send = async (_base, _items, checkpoint) => {
+        assert(f.requests.length < 10, "route correction must not loop");
+        f.requests.push([[], checkpoint()]);
+        const context = checkpointContext(checkpoint());
+        if (f.ctx.events.some(([op]) => op === "type"))
+          return batch(f.requests.length, 'done "已输入"');
+        if (context.executionLoop.activeAdvice) {
+          proposed++;
+          if (proposed === 1 || correction === "pointer-again")
+            return batch(f.requests.length, 'click 500,800\npaste "forbidden"');
+          return batch(
+            f.requests.length,
+            'expect "Find draft visible"\nhotkey cmd+f\ntype "headline"',
+          );
+        }
+        return batch(f.requests.length, "click 500,800");
+      };
+      ownerStopsWhenRepliesEnd(f);
+      await f.pilot.ask("打开查找框并填写 headline");
+      assert.deepEqual(f.errors, []);
+      assert.equal(grounded, 2);
+      assert.equal(proposed, 2, "one off-route proposal and one correction");
+      assert.equal(
+        f.ctx.events.filter(([op]) => op === "click" || op === "paste").length,
+        0,
+      );
+      assert.equal(
+        f.ctx.events.filter(([op]) => op === "type").length,
+        correction === "keyboard" ? 1 : 0,
+      );
+      assert(states.some((r) => r.loopState === "route-correction"));
+      assert(reviewed < 8, "no serial repeated advice loop");
+    },
+  );
+
 for (const source of ["visual", "native"]) {
   test(`${source} step evidence updates shared progress while the next decoder is still pending`, async (t) => {
     const f = setup([

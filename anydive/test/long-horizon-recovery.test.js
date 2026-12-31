@@ -184,7 +184,7 @@ test("dormant wait has no polling deadline; late scoped advice wakes it and user
   assert.equal(bus.listeners.get("perception.observed")?.size || 0, 0);
 });
 
-test("late semantic changes wake the parked advisory lane, not input; duplicate scenes and wrong epochs do not", () => {
+test("parking does not renew scene-only supervision; owner evidence can open a new inspection", () => {
   let now = 1000;
   const loop = new ExecutionRecovery({}, token, { clock: () => now });
   loop.enter("target-unverified", { frame: 1 });
@@ -206,6 +206,16 @@ test("late semantic changes wake the parked advisory lane, not input; duplicate 
     999,
   );
   assert.equal(loop.state.sceneEvidence, undefined);
+  loop.wakeObservation(row, 999);
+  assert.equal(
+    loop.state.sceneEvidence,
+    undefined,
+    "waiting must not bypass the scene cap",
+  );
+  loop.admittedUpdate();
+  loop.enter("target-unverified", { frame: 2 });
+  loop.plan();
+  loop.plan();
   loop.wakeObservation(row, 999);
   assert.equal(loop.state.sceneEvidence.version, 1);
   loop.wakeObservation(
@@ -484,3 +494,76 @@ for (const outcome of ["late-route", "owner-stop"])
       assert(states.some((r) => r.loopState === "waiting-change"));
     },
   );
+
+test(
+  "Pilot's dormant event wait cannot turn twenty composer paraphrases into twenty supervision calls",
+  { timeout: 5000 },
+  async (t) => {
+    t.mock.method(ExecutionRecovery.prototype, "waitBudget", function () {
+      return { after: this.state.evidenceAfter, remaining: 0 };
+    });
+    const drain = TaskSupervisor.prototype.drain;
+    t.mock.method(TaskSupervisor.prototype, "drain", function () {
+      this.interval = 0;
+      return drain.call(this);
+    });
+    const f = pilotFixture(t),
+      parked = Promise.withResolvers();
+    f.pilot.env.diagnose = (_, row) => {
+      if (row.loopState === "waiting-change") parked.resolve();
+    };
+    let reviews = 0;
+    f.pilot.env.superviseTask = async () => {
+      reviews++;
+      const { nextStep, frame, version, ...unchanged } = recommendation();
+      return unchanged; // Repeating the status supplies no executable new route.
+    };
+    const running = f.pilot.ask("填写尚未完成的报表字段，保留已整理的内容");
+    await Promise.race([
+      parked.promise,
+      running.then(() => assert.fail("Task ended before parking")),
+    ]);
+    await tick();
+    const goal = f.pilot.harness.goalCurrent();
+    const baseline = {
+      reviews,
+      calls: f.calls(),
+      captures: f.captures(),
+      events: [...f.events],
+    };
+    for (let i = 0; i < 20; i++) {
+      await f.pilot.harness.publish(
+        "perception.observed",
+        {
+          source: "screen",
+          capturedAt: performance.now(),
+          contextMatched: true,
+          frameHash: "blinking-caret-" + i,
+          sceneFacts: ["Input is still empty, description " + i],
+          goals: [{ id: goal.id, scope: goal.scope, revision: goal.revision }],
+        },
+        { scope: "observation:screen" },
+      );
+      await tick();
+      await tick();
+    }
+    assert.equal(reviews, baseline.reviews + 2);
+    assert.equal(f.calls(), baseline.calls);
+    assert.equal(f.captures(), baseline.captures);
+    assert.deepEqual(
+      f.events,
+      baseline.events,
+      "ambient prose must not dispatch input",
+    );
+    assert.equal(f.pilot.harness.goalCurrent().status, "active");
+    assert(f.pilot.harness.goalCurrent().evidenceWait);
+    assert.deepEqual(f.replies, []);
+    f.pilot.pause();
+    await running;
+    assert.deepEqual(f.errors, []);
+    assert.equal(
+      f.pilot.harness.listeners.get("perception.observed")?.size || 0,
+      0,
+    );
+  },
+);

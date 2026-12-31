@@ -451,9 +451,12 @@ class ExecutionRecovery {
   }
   wakeObservation(row, after) {
     const s = this.state;
+    // Parking is not a new obstacle. Raw scene prose/pixel changes get the
+    // same bounded inspection before and after waiting; only actual progress
+    // or an admitted owner update resets it, never another phrasing/frame.
     if (
       s.mode !== "recovery" ||
-      (!s.waiting && (s.sceneWakes || 0) >= this.limit) ||
+      (s.sceneWakes || 0) >= this.limit ||
       row?.source !== "screen" ||
       !(row.capturedAt > after) ||
       !(row.capturedAt <= this.clock()) ||
@@ -918,6 +921,53 @@ class ExecutionRecovery {
     if (matching && row.state !== "attempted") row.state = "selected";
     return row.key;
   }
+  pendingNonPointerRoute() {
+    return this.state.adviceRoutes.find(
+      (row) =>
+        row.key === this.state.activeAdviceKey &&
+        row.state !== "attempted" &&
+        row.verification !== "verified" &&
+        [
+          "keyboard-find",
+          "keyboard-navigation",
+          "structured-ui",
+          "direct-navigation",
+        ].includes(row.strategy),
+    );
+  }
+  rejectOffRoute(steps, frame) {
+    const row = this.pendingNonPointerRoute();
+    if (
+      !row ||
+      !steps.some((s) =>
+        [
+          "move",
+          "click",
+          "double",
+          "right",
+          "drag",
+          "down",
+          "up",
+          "scroll",
+        ].includes(s.action),
+      )
+    )
+      return null;
+    // A proposal is not an attempted interface. Spend this route's EXISTING
+    // one correction directly, without asking supervision to repeat it or
+    // launching localization for a route that cannot execute.
+    const corrected = !row.corrected;
+    row.proposalMismatch = true;
+    if (corrected) {
+      row.corrected = true;
+      this.formatPending = true;
+    }
+    this.report(corrected ? "route-correction" : "proposal-rejected", {
+      frame,
+      recoveryStrategy: row.strategy,
+    });
+    return { strategy: row.strategy, corrected };
+  }
   dispatched(steps, receipt, frame, routeKey) {
     const row = this.state.adviceRoutes.find((r) => r.key === routeKey);
     if (!row || row.proposedFrame !== frame || !receipt.completed) return;
@@ -1238,7 +1288,7 @@ class ExecutionRecovery {
         evidenceWaitExpired: this.clock() >= s.waitUntil,
       }),
       admissionPolicy:
-        "Native app preparation requires positive identity matching with activeAdvice.target; use an explicit app name rather than the overall task destination. lastDispatch preserves actual execution facts even when targetMatched:false; that does not certify the advised route, replenish decisions, or consume the intended interface. Reconcile such a receipt before one bounded correction of the same route. " +
+        "An admitted, untried keyboard/structured/direct-navigation route excludes pointer input before localization. Use the existing one route correction; it does not refund method attempts. Native app preparation requires positive identity matching with activeAdvice.target; use an explicit app name rather than the overall task destination. lastDispatch preserves actual execution facts even when targetMatched:false; that does not certify the advised route, replenish decisions, or consume the intended interface. Reconcile such a receipt before one bounded correction of the same route. " +
         "App/page changes, recaptures, new frame IDs and renamed questions are not task progress and do not replenish recovery rounds. Reuse the executed prefix and retained results. A newly recorded settled dispatch failure or admitted owner resume permits one immediate decision by the main planner, without waiting for slow advice; it never permits replay of an excluded method or unknown effect. Choose a useful different method or independent unfinished work from current evidence. Follow activeAdvice's interface or establish why it is unavailable; do not substitute coordinates for keyboard-navigation or structured-ui. rejectedProposal records zero-dispatch protocol failures with monotonic and wall timestamps, not attempted desktop methods. Compare their age and the latest evidence; a delayed reply is not new progress. admittedAdvice records suggestions/reservations, not proof of execution; attemptedAdvice requires a matching dispatch receipt. Each distinct independently verified preparation of the admitted route permits a dependent decision, bounded by routePreparationCap; repeated preparation and passive waiting do not. Preparation preserves method exclusions and does not complete an obligation. When waiting, new scoped evidence can wake supervision without granting input or resetting attempts. Advice is another possible route, not required approval of an ordinary next decision; purpose/target paraphrases alone are not new strategies.",
       methodPolicy:
         "Choose whether a corrected retry is useful from the actual failure and fresh evidence; retryable is permission, never an instruction to exhaust the budget. Ordinary failures allow up to 2 attempts; measured transient/stale pre-dispatch failures up to 3; a verified relevant prerequisite repair can reopen the related method, never beyond 4 total attempts on the same obstacle. Unsupported/ambiguous interfaces require another route, not waiting. Unknown effects must be inspected, not retried. excludedMethods are dispatch exclusions. Handoffs, advice, model changes, recaptures and unrelated progress never reset methodAttempts. Exhaustion excludes a method, not the Goal: change interface/route or advance independent work, retaining completed work.",
@@ -1329,6 +1379,9 @@ class TaskSupervisor {
   }
   observe(input) {
     if (this.signal.aborted || !input?.goal || !input.taskContract) return;
+    // Freshness follows committed state, not recapture timestamps or prose.
+    // Track it even when one new milestone does not warrant another request.
+    this.latestEpoch = this.epoch(input);
     const c = input.taskContract;
     const recovery = input.taskContext?.executionLoop;
     // A new local fault is feedback even without verified progress. Its
@@ -1400,6 +1453,26 @@ class TaskSupervisor {
     this.pending = { key, fault, input: { ...structuredClone(input), urgent } };
     this.drain();
   }
+  epoch(input) {
+    const c = input.taskContract,
+      loop = input.taskContext?.executionLoop;
+    return JSON.stringify([
+      input.goal.scope,
+      input.goal.id,
+      input.goal.revision,
+      c.version,
+      c.progressVersion,
+      c.outputVersion,
+      c.materialVersion || 0,
+      loop?.mode === "recovery"
+        ? [...new Set((loop.incidents || []).map((r) => r.reason))].sort()
+        : [],
+      loop?.sceneEvidence?.version || 0,
+    ]);
+  }
+  current(input) {
+    return this.epoch(input) === this.latestEpoch;
+  }
   drain() {
     if (this.running || !this.pending || this.signal.aborted) return;
     const remaining = this.interval - (this.clock() - this.lastAt);
@@ -1451,13 +1524,22 @@ class TaskSupervisor {
       )
       .then((result) => {
         signal.throwIfAborted();
-        const accepted = this.publish(result, input);
+        const accepted = this.current(input) && this.publish(result, input);
         review.state = accepted ? "completed" : "discarded";
         this.report(review.state, {
           frame: input.frame,
         });
       })
       .catch(async (error) => {
+        if (
+          !this.signal.aborted &&
+          !this.current(input) &&
+          !(this.pending && this.current(this.pending.input))
+        ) {
+          review.state = "discarded";
+          this.report(review.state, { frame: input.frame });
+          return; // A stale failure cannot buy a fallback of obsolete advice.
+        }
         if (!this.signal.aborted && this.retryFast?.(error)) {
           // A separate bounded request, NOT an extension of the timed-out
           // request and NOT a rolling queue join. Use the newest coalesced
@@ -1500,9 +1582,10 @@ class TaskSupervisor {
               retrySignal,
             );
             retrySignal.throwIfAborted();
-            review.state = this.publish(result, fresh)
-              ? "completed"
-              : "discarded";
+            review.state =
+              this.current(fresh) && this.publish(result, fresh)
+                ? "completed"
+                : "discarded";
             this.report(review.state, { frame: fresh.frame });
             return;
           } catch {} // No recursive request and no replay of any input.

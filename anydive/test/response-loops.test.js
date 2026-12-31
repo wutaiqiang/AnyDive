@@ -112,7 +112,7 @@ test("recovery can join the latest urgent advice after an obsolete in-flight sna
   );
   latest.resolve(assessment);
   await joining;
-  assert.deepEqual(frames, [5, 8]);
+  assert.deepEqual(frames, [8], "superseded advice is not published");
 });
 
 test("cancellation releases recovery joining and prevents late advice publication", async () => {
@@ -347,7 +347,7 @@ test("normal progress triggers slow supervision concurrently and coalesces newer
   await tick();
   assert.equal(calls.length, 2);
   assert.equal(calls[1].taskContract.progressVersion, 6);
-  assert.deepEqual(publications, [5, 29]);
+  assert.deepEqual(publications, [29]);
   loop.close();
 });
 
@@ -1288,12 +1288,12 @@ test("recovery joins one already-started supervision request, not a rolling queu
   assert.equal(settled, false);
   first.resolve(assessment);
   await joined;
-  assert.deepEqual(frames, [5]);
+  assert.deepEqual(frames, [], "joining the old request does not publish it");
   assert(supervisor.running, "the later request remains independent");
   supervisor.close();
   later.resolve(assessment);
   await tick();
-  assert.deepEqual(frames, [5], "cancelled late advice cannot publish");
+  assert.deepEqual(frames, [], "cancelled late advice cannot publish");
 });
 
 test("continue is not an answer to a pending scoped recipient choice", () => {
@@ -1834,6 +1834,168 @@ test("scoped scene updates reach bounded async supervision without buying a main
   assert.equal(assessed[1].capturedAt, 509);
   assert.equal(assessed[2].version, 2);
   assert.equal(loop.state.rounds, 2);
+});
+
+test("parked paraphrases cannot buy twenty more reviews; verified progress reopens the next obstacle", async (t) => {
+  let now = 500;
+  const memory = {};
+  let loop = new ExecutionRecovery(memory, token, { clock: () => now });
+  loop.enter("grounding-unverified", { frame: 1 });
+  loop.reject([{ action: "click", x: 500, y: 800 }], {
+    frame: 1,
+    evidence: "Unverified composer",
+  });
+  loop.plan();
+  loop.plan();
+  loop.park("recovery-no-new-route");
+  const assessed = [];
+  const supervisor = new TaskSupervisor({
+    interval: 0,
+    assess: async (input) => {
+      assessed.push(input);
+      return assessment;
+    },
+    publish: () => true,
+  });
+  t.after(() => supervisor.close());
+  const observe = (progress = 0) =>
+    supervisor.observe({
+      ...sample(progress, 2),
+      bootstrap: true,
+      urgent: true,
+      taskContext: {
+        executionCycle: { steps: [] },
+        executionLoop: loop.context(),
+      },
+    });
+  observe();
+  await supervisor.waitForAdvice();
+  for (let i = 0; i < 20; i++) {
+    now += 10;
+    loop.wakeObservation(
+      {
+        source: "screen",
+        capturedAt: now - 1,
+        contextMatched: true,
+        goals: [
+          { id: token.goalId, scope: token.scope, revision: token.revision },
+        ],
+        frameHash: "caret-frame-" + i,
+        sceneFacts: ["Composer still empty, wording " + i],
+      },
+      100,
+    );
+    observe();
+    await supervisor.waitForAdvice();
+    loop = new ExecutionRecovery(memory, token, { clock: () => now });
+  }
+  assert.equal(
+    assessed.length,
+    3,
+    "initial fault + only the existing two scene reads",
+  );
+  assert.equal(loop.state.sceneWakes, loop.limit);
+  assert.equal(loop.plan(), false);
+  assert(loop.excluded([{ action: "click", x: 500, y: 800 }]));
+  assert(loop.state.waiting, "no task cancellation or replay permission");
+  loop.progress("draft:verified", {
+    frame: 30,
+    evidence: "Independent draft review passed",
+  });
+  loop.enter("missing-send-control", { frame: 31 });
+  observe(1);
+  await supervisor.waitForAdvice();
+  assert.equal(
+    assessed.length,
+    4,
+    "a new verified result / fault is a real wake event",
+  );
+  assert.equal(loop.state.sceneWakes, 0);
+  assert(loop.plan());
+});
+
+for (const failed of [false, true])
+  test(`obsolete supervision ${failed ? "failure" : "result"} is discarded even below the next milestone threshold`, async (t) => {
+    const reply = Promise.withResolvers(),
+      calls = [],
+      states = [];
+    const supervisor = new TaskSupervisor({
+      interval: 0,
+      assess: (input) => {
+        calls.push(input);
+        return reply.promise;
+      },
+      publish: () => assert.fail("Old pre-chat advice must not publish"),
+      retryFast: () => assert.fail("An obsolete read must not buy a fallback"),
+      report: (state) => states.push(state),
+    });
+    t.after(() => supervisor.close());
+    supervisor.observe({ ...sample(0, 1), bootstrap: true });
+    await tick();
+    supervisor.observe(sample(1, 2));
+    assert.equal(
+      supervisor.pending,
+      null,
+      "one milestone does not force a replacement model request",
+    );
+    const running = supervisor.waitForCurrentAdvice();
+    if (failed) reply.reject(new DOMException("Late timeout", "TimeoutError"));
+    else reply.resolve(assessment);
+    assert.equal((await running).state, "discarded");
+    assert.deepEqual(states, ["started", "discarded"]);
+    assert.equal(calls.length, 1);
+  });
+
+test("an admitted non-pointer route rejects clicks once locally, not as a failed desktop attempt", () => {
+  const memory = {};
+  let loop = new ExecutionRecovery(memory, token);
+  loop.enter("grounding-unverified", { frame: 1 });
+  loop.plan();
+  loop.plan();
+  assert(
+    loop.advice(
+      {
+        ...assessment,
+        version: 1,
+        frame: 2,
+        nextStep: {
+          strategy: "keyboard-navigation",
+          purpose: "Focus composer",
+          target: "Message",
+          expectedResult: "Caret visible",
+        },
+      },
+      { ...token, version: 1 },
+    ),
+  );
+  assert(loop.plan());
+  const steps = [
+    { action: "press", text: "tab" },
+    { action: "click", x: 500, y: 800 },
+  ];
+  loop.proposed(steps, 3);
+  assert.deepEqual(loop.rejectOffRoute(steps, 3), {
+    strategy: "keyboard-navigation",
+    corrected: true,
+  });
+  assert(
+    loop.consumeFormatRetry(),
+    "reuse exactly the route's existing correction",
+  );
+  loop = new ExecutionRecovery(memory, token);
+  loop.proposed(steps, 4);
+  assert.equal(loop.rejectOffRoute(steps, 4).corrected, false);
+  assert.equal(loop.consumeFormatRetry(), false);
+  assert.equal(loop.plan(), false);
+  assert.equal(loop.state.attempts.length, 0);
+  assert.equal(loop.context().attemptedAdvice.length, 0);
+  assert.equal(
+    loop.rejectOffRoute(
+      [{ action: "focus_next", text: "textfield:Message" }],
+      5,
+    ),
+    null,
+  );
 });
 
 test("renaming a pending obligation does not create another copy of the same recovery route", () => {
