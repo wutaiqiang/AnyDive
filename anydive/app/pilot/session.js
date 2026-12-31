@@ -5962,6 +5962,7 @@ class Pilot {
                         receiptOnlyActions: stepTicket.receiptOnlyActions,
                         literalInputs: stepTicket.literalInputs,
                         contentChecks: stepTicket.contentChecks,
+                        contentOnly: stepTicket.contentOnly,
                         partial: stepTicket.partial,
                         reconciling: stepTicket.reconciling,
                         request: currentRequest,
@@ -6029,6 +6030,36 @@ class Pilot {
               const result = pageChanged
                 ? cycle.defer(stepTicket)
                 : cycle.settle(stepTicket, outcome);
+              if (stepTicket.contentOnly) {
+                // This is not a newly executed/verified step. In particular,
+                // a failed content read cannot revoke the earlier send, renew
+                // action budgets or clear an unrelated grounding prerequisite.
+                const resolved = result && !cycle.contentPending(result);
+                this.syncGoalPlan(goalToken);
+                diagnoseStep(
+                  result?.contentReview?.outcome || "uncertain",
+                  result?.id,
+                  {
+                    stage: "action",
+                    state: resolved ? "completed" : "unverified",
+                    reason: "step-content-review",
+                    observedFrame: description.frame,
+                  },
+                );
+                if (resolved && !unverifiedTarget && !methodBlock())
+                  recoveryLoop.progress("content:" + result.id, {
+                    frame: description.frame,
+                    evidence:
+                      result.contentResolution?.evidence ||
+                      result.contentReview?.evidence,
+                  });
+                progressPending = false;
+                settledStep = { outcome, result, contextChanged, pageChanged };
+                return {
+                  ...outcome,
+                  outcome: result?.contentReview?.outcome || "uncertain",
+                };
+              }
               // These are bounded NO-PROGRESS bursts, not a lifetime task cap.
               // Only independent same-step visual verification renews them;
               // changed pixels, dispatch receipts and model prose do not.
@@ -8905,6 +8936,10 @@ class Pilot {
               require("./grounding-feedback").groundingReplacement(
                 sent,
                 verifiedPoint(grounding),
+                {
+                  independentReview: cycleStep != null,
+                  interfaces: receipt.interfaces,
+                },
               )
             ) {
               // Don't turn any input receipt (scroll/Tab/copy) into a target

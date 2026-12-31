@@ -42,15 +42,32 @@ function groundingFeedback(result, commands, frame, attempt = 1) {
       (attempt >= 2
         ? "The independent click retry budget is exhausted. Use this repair turn to ask one specific target question or choose a deterministic non-click route with its prerequisites checked; do not propose more coordinates. "
         : "") +
-      "No click was sent; these are disputed observations on the prior frame, not executable targets. Preserve verified task progress. On the NEW image identify the immediate control (search field/result/chat/composer/menu), add target and expect metadata, or use a supplied deterministic shortcut after checking its prerequisites. Do not restart completed work or try the rejected points. Inspect a useful detail or ask one specific question only if the target remains ambiguous.",
+      "No click was sent; these are disputed observations on the prior frame, not executable targets. Preserve verified task progress. On the NEW image identify the immediate control (search field/result/chat/composer/menu), add target and expect metadata, or use a supplied deterministic shortcut after checking its prerequisites. For an exposed named textfield, focus_next/focus_previous may establish bound native focus; independently verify that local preparation before drafting, and verify the draft before sending. Raw Tab or a dispatch receipt does not establish the target. Do not restart completed work or try the rejected points. Inspect a useful detail or ask one specific question only if the target remains ambiguous.",
   };
 }
 
 // A focus move, scroll, Tab, or clipboard copy is not a replacement for a
 // withheld target action. Dispatch alone is still not proof of the outcome;
 // callers with independent step review must wait for that review as well.
-function groundingReplacement(steps, grounded) {
-  return steps.some((step) => {
+function groundingReplacement(
+  steps,
+  grounded,
+  { independentReview = false, interfaces = [] } = {},
+) {
+  return steps.some((step, index) => {
+    if (require("./focus-navigation").isFocusNavigation(step))
+      return (
+        independentReview &&
+        require("./focus-navigation").targetFor(step.text)?.role ===
+          "textfield" &&
+        interfaces.some(
+          (row) =>
+            row.stepIndex === index &&
+            row.action === step.action &&
+            row.target === step.text &&
+            row.status === "verified",
+        )
+      );
     if (["click", "double", "right"].includes(step.action))
       return grounded === true && !step.focusAnchor;
     if (["type", "paste", "open", "open_url", "switch"].includes(step.action))

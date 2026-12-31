@@ -12325,6 +12325,312 @@ test("long task keeps independently verified progress through a grounding disagr
   assert.equal(f.messages.at(-1), "准备好了，未发送");
 });
 
+for (const initiallyFocused of [false, true])
+  test(
+    `old search preparation cannot block a second message; bound composer recovery preserves the first send (already focused: ${initiallyFocused})`,
+    { timeout: 10000 },
+    async (t) => {
+      const f = setup([
+        batch(
+          1,
+          'expect "Search field focused"\ntarget "Search"\nclick 100,200',
+        ),
+        batch(2, 'expect "News found"\npaste "GPU"\npress enter'),
+        batch(3, 'expect "Chat is foreground"\nswitch Chat'),
+        batch(
+          4,
+          'expect "First draft intact"\npaste "First news https://example.test/1"',
+        ),
+        batch(5, 'expect "First message sent"\npress enter'),
+        batch(
+          6,
+          'expect "Second draft intact"\ntarget "Message composer"\nclick 400,500\npaste "Second news https://example.test/2"',
+        ),
+        batch(
+          7,
+          'expect "Message composer focused"\nfocus_next "textfield:Message"',
+        ),
+        batch(
+          8,
+          'expect "Second draft intact"\npaste "Second news https://example.test/2"',
+        ),
+        batch(9, 'expect "Second message sent"\npress enter'),
+        batch(10, 'done "两条已发送"'),
+      ]);
+      t.after(() => f.pilot.close());
+      ownerStopsWhenRepliesEnd(f);
+      stepCycleFixture(f);
+      let app = "Browser",
+        focused = initiallyFocused;
+      f.pilot.env.platform = "darwin";
+      f.pilot.env.app = () => app;
+      f.ctx.switchApp = async (name) => {
+        app = name;
+      };
+      const target = { id: "composer", role: "textfield", name: "Message" };
+      const router =
+        new (require("../app/pilot/structured-actions").StructuredActions)({
+          access: {
+            async run(method) {
+              if (method === "snapshot")
+                return { window: "chat", controls: [target] };
+              return {
+                window: "chat",
+                focusedId: focused ? "composer" : "history",
+                targetFocused: focused,
+                canTab: true,
+                observedAt: performance.now(),
+              };
+            },
+          },
+          foreground: () => app,
+          context: () => 1,
+        });
+      f.ctx.structuredAction = (...args) => router.run(...args);
+      f.ctx.verifyFocusBinding = (...args) => router.matchesFocus(...args);
+      const press = f.ctx.driver.press;
+      const sends = [];
+      f.ctx.driver.press = (key) => {
+        if (key === "tab") focused = true;
+        if (app === "Chat" && key === "enter")
+          sends.push(f.ctx.events.filter(([op]) => op === "paste").at(-1)[1]);
+        press(key);
+      };
+      f.pilot.env.ground = async ({ fallback }) =>
+        fallback.x === 100
+          ? { ...fallback, source: "consensus", votes: 2, confidence: 0.95 }
+          : {
+              ...fallback,
+              source: "planner",
+              votes: 0,
+              confidence: 0,
+              rejection: "ambiguous-votes",
+            };
+      const focusRead = Promise.withResolvers(),
+        releaseFocus = Promise.withResolvers(),
+        nextPlan = Promise.withResolvers();
+      const send = f.pilot.wire.send;
+      f.pilot.wire.send = async (...args) => {
+        const result = await send(...args);
+        if (f.requests.length === 8) nextPlan.resolve();
+        return result;
+      };
+      const reviews = [];
+      let cycleMemory;
+      f.pilot.env.verifyStep = async ({ expectation, reconciling }) => {
+        cycleMemory = f.pilot.taskMemory.executionCycle;
+        reviews.push(expectation);
+        assert.equal(
+          reconciling,
+          false,
+          "never revive the historical browser search on the chat screen",
+        );
+        if (expectation === "Message composer focused") {
+          focusRead.resolve();
+          await releaseFocus.promise;
+        }
+        return {
+          outcome: "verified",
+          evidence: expectation,
+          effect: {
+            kind: expectation.includes("message sent")
+              ? "submission"
+              : "state-change",
+            outcome: "verified",
+            target: "matched",
+            observation: "new-result",
+          },
+          content: {
+            outcome:
+              expectation === "Search field focused"
+                ? "incomplete"
+                : "complete",
+            evidence:
+              expectation === "Search field focused"
+                ? "GPU has not been entered yet"
+                : "Expected content intact",
+          },
+        };
+      };
+      const running = f.pilot.ask("找到 GPU 新闻，在聊天里发送两条新闻消息");
+      await Promise.all([focusRead.promise, nextPlan.promise]);
+      assert(
+        f.pilot.harness
+          .goalCurrent()
+          .blockers.some((row) => row.key === "grounding" && !row.resolved),
+        "native dispatch alone cannot release the failed click",
+      );
+      assert.deepEqual(sends, ["First news https://example.test/1"]);
+      assert.equal(
+        f.ctx.events.filter(
+          ([op, text]) => op === "paste" && text.startsWith("Second"),
+        ).length,
+        0,
+      );
+      releaseFocus.resolve();
+      await running;
+      assert.deepEqual(f.errors, []);
+      assert.deepEqual(sends, [
+        "First news https://example.test/1",
+        "Second news https://example.test/2",
+      ]);
+      assert.deepEqual(
+        f.ctx.events.filter(([op]) => op === "click"),
+        [["click", 100, 200, "left", 1]],
+      );
+      assert.equal(
+        f.ctx.events.filter(
+          ([op, text]) => op === "paste" && text.startsWith("Second"),
+        ).length,
+        1,
+      );
+      assert.equal(
+        reviews.filter((value) => value === "Search field focused").length,
+        1,
+      );
+      assert.equal(cycleMemory.failures, 0);
+      assert.equal(
+        f.ctx.events.filter(([op, value]) => op === "key" && value === "tab")
+          .length,
+        initiallyFocused ? 0 : 1,
+        "already focused means native readback only, no extra click or Tab",
+      );
+      assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+    },
+  );
+
+test(
+  "failed content-only reinspection does not refund recovery or clear the later grounding blocker",
+  { timeout: 10000 },
+  async (t) => {
+    const f = setup([
+      batch(1, 'expect "First message sent"\npress enter'),
+      batch(2, 'target "Second composer"\nclick 400,500'),
+      batch(3, "inspect"),
+      batch(4, "inspect"),
+    ]);
+    t.after(() => f.pilot.close());
+    ownerStopsWhenRepliesEnd(f);
+    stepCycleFixture(f);
+    f.pilot.env.app = () => "Chat";
+    let reviews = 0,
+      state;
+    f.pilot.env.verifyStep = async ({ contentOnly, contentChecks }) => {
+      reviews++;
+      if (contentOnly) {
+        assert.deepEqual(
+          contentChecks.map((row) => row.stepId),
+          [1],
+        );
+        return {
+          outcome: "not-achieved",
+          evidence: "Title cannot be confirmed on this view",
+          content: {
+            outcome: "incomplete",
+            evidence: "Title prefix still needs checking",
+          },
+        };
+      }
+      return {
+        outcome: "verified",
+        evidence: "First corresponding sent message visible",
+        effect: {
+          kind: "submission",
+          outcome: "verified",
+          target: "matched",
+          observation: "new-result",
+        },
+        content: { outcome: "incomplete", evidence: "Title prefix missing" },
+      };
+    };
+    f.pilot.env.ground = async ({ fallback }) => ({
+      ...fallback,
+      source: "planner",
+      votes: 0,
+      confidence: 0,
+    });
+    const diagnose = f.pilot.env.diagnose;
+    f.pilot.env.diagnose = (event, row) => {
+      if (row.reason === "step-content-review") {
+        state = structuredClone({
+          cycle: f.pilot.taskMemory.executionCycle,
+          recovery: f.pilot.taskMemory.executionRecovery,
+          blockers: f.pilot.harness.goalCurrent().blockers,
+        });
+        f.pilot.pause();
+      }
+      diagnose?.(event, row);
+    };
+    await f.pilot.ask("发送两条消息");
+    assert.deepEqual(f.errors, []);
+    assert.equal(reviews, 2);
+    assert(
+      state,
+      "the exhausted local recovery must perform just one content check",
+    );
+    assert.equal(state.cycle.rows[0].status, "verified");
+    assert.equal(
+      state.cycle.rows[0].evidence,
+      "First corresponding sent message visible",
+    );
+    assert.equal(state.cycle.failures, 0);
+    assert.equal(state.recovery.mode, "recovery");
+    assert(state.recovery.rounds >= 2);
+    assert(
+      state.blockers.some((row) => row.key === "grounding" && !row.resolved),
+    );
+    assert.deepEqual(f.ctx.events, [["key", "enter"]]);
+  },
+);
+
+test(
+  "native textfield focus with a negative independent review cannot release dependent paste",
+  { timeout: 10000 },
+  async (t) => {
+    const f = setup([
+      batch(1, 'target "Message composer"\nclick 400,500'),
+      batch(
+        2,
+        'expect "Correct chat composer focused"\nfocus_next "textfield:Message"',
+      ),
+      batch(3, 'paste "must not be sent"'),
+    ]);
+    t.after(() => f.pilot.close());
+    ownerStopsWhenRepliesEnd(f);
+    stepCycleFixture(f);
+    f.pilot.env.platform = "darwin";
+    f.pilot.env.app = () => "Chat";
+    f.pilot.env.ground = async ({ fallback }) => ({
+      ...fallback,
+      source: "planner",
+      votes: 0,
+      confidence: 0,
+    });
+    f.ctx.structuredAction = async () => ({
+      status: "verified",
+      route: "accessibility-focus",
+      keyCount: 0,
+      focusBinding: {
+        window: "chat",
+        control: { id: "composer", role: "textfield", name: "Message" },
+      },
+    });
+    f.pilot.env.verifyStep = async () => ({
+      outcome: "not-achieved",
+      evidence: "Focused composer belongs to a different chat",
+    });
+    await f.pilot.ask("在目标群准备消息，暂不发送");
+    assert.deepEqual(f.errors, []);
+    assert.deepEqual(f.ctx.events, []);
+    assert(
+      f.pilot.harness
+        .goalCurrent()
+        .blockers.some((row) => row.key === "grounding" && !row.resolved),
+    );
+    assert.notEqual(f.pilot.harness.goalCurrent().status, "completed");
+  },
+);
+
 test("uncertain viewport can ask a scoped question instead of discarding the useful draft", async (t) => {
   const q = assistantCall(
     { question: "找正文还是目录？", options: ["正文", "目录"] },

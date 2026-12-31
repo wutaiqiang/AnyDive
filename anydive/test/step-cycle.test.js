@@ -4,6 +4,276 @@ const { StepCycle } = require("../app/pilot/step-cycle");
 const { parse, planBatch } = require("../app/pilot/dsl");
 const { parse: evidence, review } = require("../app/pilot/step-review");
 
+function verifiedStep(
+  cycle,
+  commands,
+  { app = "Browser", content, kind = "state-change" } = {},
+) {
+  const frame = cycle.memory.serial * 2 + 1;
+  const id = cycle.begin({
+    steps: parse(commands),
+    frame: { frame, app },
+    displayRevision: 0,
+  });
+  cycle.dispatched(
+    id,
+    { completed: parse(commands).length, requested: parse(commands).length },
+    { sequence: frame, at: frame },
+  );
+  cycle.settle(
+    cycle.ticket(
+      { frame: frame + 1, frameTime: frame + 1, captureFence: frame, app },
+      0,
+    ),
+    {
+      outcome: "verified",
+      evidence: "The dispatched effect is visible at its target",
+      effect: {
+        outcome: "verified",
+        kind,
+        target: "matched",
+        observation: "new-result",
+      },
+      ...(content && { content }),
+    },
+  );
+  return id;
+}
+
+test("verified preparation has no permanent future-content obligation, but edits and submissions do", () => {
+  for (const [commands, kind, retained] of [
+    ["click 100,200", "state-change", false],
+    ["focus Browser", "state-change", false],
+    ['focus_next "textfield:Search"', "state-change", false],
+    ["click 100,200", "submission", true],
+    ['click 100,200\npaste "draft"', "state-change", true],
+    ["press enter", "state-change", true],
+    ['delete "item"\nclick 100,200', "state-change", true],
+  ]) {
+    const cycle = new StepCycle(
+      {},
+      { goalId: 1, revision: 1, scope: "desktop" },
+    );
+    verifiedStep(cycle, commands, {
+      kind,
+      content: {
+        outcome: "incomplete",
+        evidence: "Content still needs checking",
+      },
+    });
+    assert.equal(cycle.contentChecks.length > 0, retained, commands);
+    assert.equal(cycle.completionBlocked, retained, commands);
+    assert.equal(cycle.memory.rows[0].status, "verified");
+  }
+});
+
+test("historical content cannot be revived as the current prerequisite after newer verified work", () => {
+  const cycle = new StepCycle({}, { goalId: 1, revision: 1, scope: "desktop" });
+  const old = verifiedStep(cycle, "click 100,200", {
+    app: "Browser",
+    kind: "submission",
+    content: {
+      outcome: "incomplete",
+      evidence: "A delivered title needs repair",
+    },
+  });
+  verifiedStep(cycle, 'paste "new draft"', { app: "Chat" });
+  for (const app of ["Browser", "Chat"])
+    assert.equal(
+      cycle.reinspect({ frame: 8, frameTime: 8, captureFence: 3, app }, 0),
+      false,
+    );
+  assert.equal(cycle.needsRepair, false);
+  assert.equal(
+    cycle.memory.rows.find((row) => row.id === old).status,
+    "verified",
+  );
+  assert.equal(
+    cycle.contentChecks.length,
+    1,
+    "a delivered-content obligation remains explicit",
+  );
+  assert.equal(cycle.completionBlocked, true);
+});
+
+test("current content reinspection is bound to the observed app, not another foreground", () => {
+  const cycle = new StepCycle({}, { goalId: 1, revision: 1, scope: "desktop" });
+  verifiedStep(cycle, "press enter", {
+    app: "Chat",
+    kind: "submission",
+    content: { outcome: "incomplete", evidence: "Title prefix missing" },
+  });
+  assert.equal(
+    cycle.reinspect(
+      { frame: 3, frameTime: 3, captureFence: 1, app: "Browser" },
+      0,
+    ),
+    false,
+  );
+  assert.equal(cycle.memory.rows[0].reinspectedAt, undefined);
+  assert.equal(cycle.needsRepair, false);
+});
+
+for (const outcome of ["not-achieved", "uncertain"])
+  test(`a ${outcome} content reinspection cannot downgrade a verified send or block independent input`, () => {
+    const cycle = new StepCycle(
+      {},
+      { goalId: 1, revision: 1, scope: "desktop" },
+    );
+    verifiedStep(cycle, "press enter", {
+      app: "Chat",
+      kind: "submission",
+      content: { outcome: "incomplete", evidence: "Title prefix missing" },
+    });
+    const original = structuredClone(cycle.memory.rows[0]);
+    const frame = { frame: 3, frameTime: 3, captureFence: 1, app: "Chat" };
+    assert(cycle.reinspect(frame, 0));
+    cycle.settle(cycle.ticket(frame, 0), {
+      outcome,
+      evidence: "The title cannot be confirmed on this view",
+      effect: {
+        outcome,
+        kind: "submission",
+        target: "uncertain",
+        observation: "none",
+      },
+      content: {
+        outcome: "incomplete",
+        evidence: "Title still needs checking",
+      },
+    });
+    const row = cycle.memory.rows[0];
+    assert.equal(row.status, "verified");
+    assert.equal(row.outcome, original.outcome);
+    assert.equal(row.evidence, original.evidence);
+    assert.deepEqual(row.effect, original.effect);
+    assert.equal(cycle.pending, null);
+    assert.equal(cycle.needsRepair, false);
+    assert.equal(cycle.memory.failures, 0);
+    assert.equal(cycle.contentChecks.length, 1);
+    assert(cycle.replays(parse("press enter"), "different expectation"));
+    assert.equal(
+      cycle.reinspect({ ...frame, frame: 4, frameTime: 4 }, 0),
+      false,
+    );
+  });
+
+test("changing apps while a content-only review is pending retains the confirmed effect", () => {
+  const cycle = new StepCycle({}, { goalId: 1, revision: 1, scope: "desktop" });
+  verifiedStep(cycle, "press enter", {
+    app: "Chat",
+    kind: "submission",
+    content: { outcome: "uncertain", evidence: "Title too small to read" },
+  });
+  assert(
+    cycle.reinspect(
+      { frame: 3, frameTime: 3, captureFence: 1, app: "Chat" },
+      0,
+    ),
+  );
+  const ticket = cycle.ticket(
+    { frame: 4, frameTime: 4, captureFence: 1, app: "Browser" },
+    0,
+  );
+  assert.equal(ticket.fresh, false);
+  cycle.settle(ticket, {
+    outcome: "verified",
+    evidence: "Unrelated page text",
+    content: { outcome: "complete", evidence: "Unrelated content" },
+  });
+  assert.equal(cycle.memory.rows[0].status, "verified");
+  assert.equal(cycle.contentChecks.length, 1);
+  assert.equal(cycle.needsRepair, false);
+});
+
+test("reinspection uses the verified destination app, not the app before switching", () => {
+  const cycle = new StepCycle({}, { goalId: 1, revision: 1, scope: "desktop" });
+  const id = cycle.begin({
+    steps: parse("switch Chat"),
+    frame: { frame: 1, app: "Browser" },
+    displayRevision: 0,
+  });
+  cycle.dispatched(id, { completed: 1, requested: 1 }, { sequence: 1, at: 1 });
+  cycle.settle(
+    cycle.ticket({ frame: 2, frameTime: 2, captureFence: 1, app: "Chat" }, 0),
+    {
+      outcome: "verified",
+      evidence: "Chat foreground",
+      content: { outcome: "uncertain", evidence: "Legacy content to inspect" },
+    },
+  );
+  assert.equal(cycle.memory.rows[0].observedApp, "Chat");
+  for (const app of [undefined, "Browser"])
+    assert.equal(
+      cycle.reinspect({ frame: 3, frameTime: 3, captureFence: 1, app }, 0),
+      false,
+    );
+  assert.equal(
+    cycle.reinspect(
+      { frame: 3, frameTime: 3, captureFence: 1, app: "Chat" },
+      0,
+    ),
+    true,
+  );
+});
+
+test("partial or semantically unconfirmed preparation never erases content obligations", () => {
+  for (const patch of [
+    { partial: true },
+    { effect: undefined },
+    {
+      effect: {
+        kind: "state-change",
+        target: "uncertain",
+        observation: "none",
+      },
+    },
+  ]) {
+    const cycle = new StepCycle(
+      {},
+      { goalId: 1, revision: 1, scope: "desktop" },
+    );
+    verifiedStep(cycle, "click 100,200", {
+      content: { outcome: "incomplete", evidence: "Still needs inspection" },
+    });
+    Object.assign(cycle.memory.rows[0], patch);
+    assert.equal(cycle.contentChecks.length, 1);
+    assert.equal(cycle.completionBlocked, true);
+  }
+});
+
+test("unavailable, deferred and released content-only checks retain confirmed effects and unrelated failures", () => {
+  for (const method of ["unavailable", "defer", "release"]) {
+    const cycle = new StepCycle(
+      {},
+      { goalId: 1, revision: 1, scope: "desktop" },
+    );
+    verifiedStep(cycle, "press enter", {
+      app: "Chat",
+      kind: "submission",
+      content: { outcome: "incomplete", evidence: "Missing title prefix" },
+    });
+    const original = structuredClone(cycle.memory.rows[0]);
+    cycle.memory.failures = 1;
+    const frame = { frame: 3, frameTime: 3, captureFence: 1, app: "Chat" };
+    assert(cycle.reinspect(frame, 0));
+    const ticket = cycle.ticket(frame, 0);
+    if (method === "unavailable") cycle.settle(ticket, { unavailable: true });
+    else if (method === "defer") cycle.defer(ticket);
+    else cycle.releaseForRecovery("review deadline");
+    assert.equal(cycle.pending, null);
+    assert.equal(cycle.memory.failures, 1);
+    assert.equal(cycle.memory.rows[0].status, "verified");
+    assert.deepEqual(cycle.memory.rows[0].effect, original.effect);
+    assert.equal(cycle.memory.rows[0].evidence, original.evidence);
+    assert.equal(cycle.contentChecks.length, 1);
+    assert.equal(
+      cycle.reinspect({ ...frame, frame: 4, frameTime: 4 }, 0),
+      false,
+    );
+  }
+});
+
 test("expect is bounded metadata, not a desktop input or a bypass around DSL barriers", () => {
   const steps = parse('expect "Search results are visible"\ntype "Alice"');
   assert.deepEqual(steps, [{ action: "type", text: "Alice" }]);

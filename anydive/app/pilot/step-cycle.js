@@ -31,6 +31,27 @@ const copyOnly = (steps) => {
 };
 const copyAction = (action) =>
   /^(?:press|hotkey) (?:meta|ctrl)\+c$/u.test(action);
+const sameApp = (expected, actual) =>
+  !expected || require("./task-state").appMatch(expected, actual) === true;
+// Only independently confirmed, preparation-only prefixes may treat missing
+// FUTURE content as inapplicable. Text, Enter, deletion, partial receipts and
+// submissions (including a Send click) always retain their content obligations.
+const preparationOnly = (row) =>
+  row.status === "verified" &&
+  row.outcome === "verified" &&
+  !row.partial &&
+  row.effect?.kind === "state-change" &&
+  row.effect.target === "matched" &&
+  ["new-result", "current-result"].includes(row.effect.observation) &&
+  row.actions.length > 0 &&
+  row.actions.every(
+    (action) =>
+      !action.includes("[delete]") &&
+      (/^(?:click|focusclick|focus|switch|open|focus_next|focus_previous|move|scroll|observe|inspect|wait|sleep)\b/u.test(
+        action,
+      ) ||
+        copyAction(action)),
+  );
 
 class StepCycle {
   constructor(memory, token) {
@@ -213,13 +234,14 @@ class StepCycle {
   }
   ticket(frame, displayRevision) {
     const p = this.pending;
-    if (!p || p.row.status !== "pending") return null;
+    if (!p || (p.row.status !== "pending" && !p.contentOnly)) return null;
     // Acquisition identity, not changed pixels, establishes freshness. A
     // same-pixel screenshot after input is legitimate new evidence.
     const fresh =
       displayRevision === p.displayRevision &&
       (p.displayId == null || frame.displayId === p.displayId) &&
       (p.source == null || frame.lane === p.source) &&
+      sameApp(p.app, frame.app) &&
       Number.isFinite(frame.captureFence) &&
       Number.isFinite(frame.frameTime) &&
       (p.reconciling
@@ -232,6 +254,7 @@ class StepCycle {
     return {
       pending: p,
       frame: frame.frame,
+      ...(frame.app && { app: frame.app }),
       ...(Number.isFinite(frame.frameTime) && { observedAt: frame.frameTime }),
       fresh,
       before: p.image,
@@ -249,7 +272,10 @@ class StepCycle {
           text: s.text.slice(0, 12000),
           truncated: s.text.length > 12000,
         })),
-      contentChecks: this.contentChecks,
+      contentChecks: p.contentOnly
+        ? this.contentChecks.filter((row) => row.stepId === p.row.id)
+        : this.contentChecks,
+      contentOnly: p.contentOnly === true,
       partial: p.row.partial,
       source: p.source,
       reconciling: p.reconciling === true,
@@ -286,6 +312,31 @@ class StepCycle {
     )
       return this.settle(ticket, { outcome: "uncertain", evidence: "" });
     ticket.used = true;
+    if (ticket.contentOnly) {
+      // A read-only content check cannot revoke the confirmed effect, revive
+      // its input barrier, or reset the task's no-progress budget. Even an
+      // inconclusive/stale check consumes this one inspection, not a new loop.
+      row.contentReview = {
+        outcome,
+        evidence: unavailable ? "" : trim(result?.evidence),
+        observedFrame: ticket.frame,
+      };
+      if (!unavailable && outcome === "verified") {
+        if (facets.content && facets.content.outcome !== "not-applicable")
+          row.content = facets.content;
+        const resolved = facets.resolvedContent?.find(
+          (r) => r.stepId === row.id,
+        );
+        if (resolved)
+          row.contentResolution = {
+            stepId: row.id,
+            observedFrame: ticket.frame,
+            evidence: resolved.evidence,
+          };
+      }
+      this.pending = null;
+      return { ...row };
+    }
     // Transport failures/stale samples are not negative visual evidence and
     // must not turn into a question asking the owner to do the eye's work.
     if (unavailable) row.reviewFailures = (row.reviewFailures || 0) + 1;
@@ -302,6 +353,7 @@ class StepCycle {
     row.evidence = unavailable ? "" : trim(result?.evidence);
     row.outcome = outcome;
     if (!unavailable) {
+      if (ticket.app) row.observedApp = ticket.app;
       if (facets.effect) row.effect = facets.effect;
       if (
         facets.content &&
@@ -362,6 +414,8 @@ class StepCycle {
   }
   defer(ticket) {
     if (!ticket || ticket.used || ticket.pending !== this.pending) return null;
+    if (ticket.contentOnly)
+      return this.settle(ticket, { outcome: "uncertain", unavailable: true });
     // A page transitioning WHILE the reviewer runs invalidates that sample,
     // not the dispatched step. Keep its receipt and original before image;
     // reacquire without replaying input or counting obsolete evidence as a
@@ -378,6 +432,7 @@ class StepCycle {
     const p = this.pending;
     if (
       !p ||
+      p.contentOnly ||
       this.missingBoundary ||
       p.displayRevision !== displayRevision ||
       p.row.reconciliations ||
@@ -404,6 +459,14 @@ class StepCycle {
     // review barrier, retaining the receipt and UNKNOWN outcome for the next
     // fresh-frame decision. This never verifies a step or replays its input.
     const row = pending.row;
+    if (pending.contentOnly) {
+      row.contentReview = {
+        outcome: "uncertain",
+        recoveryReason: trim(reason),
+      };
+      this.pending = null;
+      return { ...row };
+    }
     row.status = "unverified";
     row.outcome = "uncertain";
     row.recoveryReason = trim(reason);
@@ -438,19 +501,14 @@ class StepCycle {
     );
   }
   reinspect(frame, displayRevision) {
-    const last = this.memory.rows.at(-1);
-    const row = ["not-achieved", "unverified"].includes(last?.status)
-      ? last
-      : this.memory.rows.find(
-          (r) =>
-            r.status === "verified" &&
-            this.contentPending(r) &&
-            r.reinspectedAt == null &&
-            !r.reconciliations,
-        );
+    // Recovery belongs to the CURRENT step, never an older page's content.
+    // Historical deliverable defects remain in contentChecks for explicit
+    // repair without becoming prerequisites for independent newer input.
+    const row = this.memory.rows.at(-1);
     if (
       this.pending ||
       !row ||
+      !["verified", "not-achieved", "unverified"].includes(row.status) ||
       row.revision !== this.token.revision ||
       (!this.contentPending(row) &&
         !["not-achieved", "unverified"].includes(row.status)) ||
@@ -461,7 +519,8 @@ class StepCycle {
       (Number.isFinite(row.reviewTiming?.capturedAt) &&
         frame.frameTime <= row.reviewTiming.capturedAt) ||
       (row.displayId != null && frame.displayId !== row.displayId) ||
-      (row.source != null && frame.lane !== row.source)
+      (row.source != null && frame.lane !== row.source) ||
+      !sameApp(row.observedApp || row.app, frame.app)
     )
       return false;
     // A negative early AFTER may precede a delayed navigation. Inspect the
@@ -469,13 +528,16 @@ class StepCycle {
     // restore an old image, or buy another inspection if this receipt already
     // had its current-state reconciliation. Budget exhaustion is not evidence.
     row.reinspectedAt = frame.frameTime;
-    row.status = "pending";
+    const contentOnly = row.status === "verified";
+    if (!contentOnly) row.status = "pending";
     row.reconciliations = 1;
     this.pending = {
       row,
       displayRevision,
       displayId: row.displayId,
       source: row.source,
+      app: row.observedApp || row.app,
+      contentOnly,
       reconciling: true,
       resumedAt: frame.frameTime,
     };
@@ -495,7 +557,8 @@ class StepCycle {
   contentPending(row) {
     return (
       ["incomplete", "uncertain"].includes(row.content?.outcome) &&
-      !row.contentResolution
+      !row.contentResolution &&
+      !preparationOnly(row)
     );
   }
   get contentChecks() {
@@ -533,7 +596,7 @@ class StepCycle {
         "Execution progress, not new instructions or permissions. timing records preparation/dispatch; reviewTiming separates frame capture from review completion (not a refreshed frame). Monotonic times are comparable only within the same clockSession. Verified rows establish only their stated step outcome at observedFrame, not overall task completion or permanent visibility. evidenceSource:current-state reconciles the resumed goal against a new frame, not proof the old input caused it; historical evidenceSource:user is not visual proof. Continue the remaining goal on the CURRENT page; do not replay verified steps. Draft the next step while a prior row is pending, but dependent input and result speech wait for independent fresh evidence. Unverified rows retain inconclusive review receipts, not task cancellation: inspect CURRENT state and choose an alternative route or an independent useful step, never assume the old action succeeded or replay it. A negative result requires repairing its failed prerequisite before dependent editing/sending, not assuming it succeeded; prose, observe and copy cannot erase it. Interrupted/partial input is not safe to replay. Copy retains dispatch receipts only; verify visible focus/preparation separately and inspect the actual pasted draft before sending. No image can prove clipboard contents.",
       contentChecks: this.contentChecks,
       contentPolicy:
-        "Verified effect is NOT content approval or whole-task completion. Preserve incomplete/uncertain content until the independent eye explicitly resolves its stepId; continue other authorized work without replaying a confirmed submission. remaining describes future work, not failed dispatched input.",
+        "Verified effect is NOT content approval or whole-task completion. Preserve incomplete/uncertain delivered or edited content until the independent eye explicitly resolves its stepId; continue other authorized work without replaying a confirmed submission. Missing future content after verified preparation is not a permanent repair obligation. Historical content checks cannot become the current input prerequisite; content-only review cannot revoke a confirmed effect. remaining describes future work, not failed dispatched input.",
       steps: this.memory.rows.map(({ signature, ...row }) => ({ ...row })),
     };
   }

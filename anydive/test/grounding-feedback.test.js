@@ -123,3 +123,50 @@ test("mere movement, focus and copy do not resolve a rejected target", () => {
   assert.equal(groundingReplacement(parse("click 100,200"), true), true);
   assert.equal(groundingReplacement(parse("press cmd+s"), false), true);
 });
+
+test("bound textfield focus is only a candidate replacement with independent review and its matching native receipt", () => {
+  const { groundingReplacement } = require("../app/pilot/grounding-feedback");
+  const steps = parse('focus_next "textfield:Message"');
+  const receipt = {
+    action: "focus_next",
+    target: "textfield:Message",
+    stepIndex: 0,
+    status: "verified",
+  };
+  assert.equal(groundingReplacement(steps, false), false);
+  assert.equal(
+    groundingReplacement(steps, false, { interfaces: [receipt] }),
+    false,
+  );
+  assert.equal(
+    groundingReplacement(steps, false, { independentReview: true }),
+    false,
+  );
+  for (const patch of [
+    { status: "unknown" },
+    { target: "textfield:Other" },
+    { stepIndex: 1 },
+    { action: "focus_previous" },
+  ])
+    assert.equal(
+      groundingReplacement(steps, false, {
+        independentReview: true,
+        interfaces: [{ ...receipt, ...patch }],
+      }),
+      false,
+    );
+  assert.equal(
+    groundingReplacement(steps, false, {
+      independentReview: true,
+      interfaces: [receipt],
+    }),
+    true,
+  );
+  assert.equal(
+    groundingReplacement(parse('focus_next "button:Send"'), false, {
+      independentReview: true,
+      interfaces: [{ ...receipt, target: "button:Send" }],
+    }),
+    false,
+  );
+});
