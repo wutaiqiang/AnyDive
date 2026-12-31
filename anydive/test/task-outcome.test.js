@@ -8,6 +8,87 @@ const {
 } = require("../app/harness/task-outcome");
 const { parse, review } = require("../app/pilot/task-review");
 
+for (const [name, config, disabled] of [
+  [
+    "DeepSeek direct",
+    {
+      host: "direct",
+      base: "https://example.invalid/v1",
+      model: "deepseek-flash",
+    },
+    { thinking: { type: "disabled" } },
+  ],
+  [
+    "DeepSeek JD template",
+    {
+      host: "compatible",
+      base: "https://inference-jdaip-cn-north-1.jdcloud.com/queue-0123456789abcdef0123456789abcdef/api/predict/deepseek/v1",
+      model: "deepseek-v4.1-flash-1214-dev",
+    },
+    { chat_template_kwargs: { enable_thinking: false } },
+  ],
+]) {
+  for (const fastRecovery of [false, true]) {
+    test(`${name} ${fastRecovery ? "fallback" : "background supervision"} disables thinking without changing task reasoning or discarding global context`, async () => {
+      const { bus } = fixture();
+      const goal = bus.goalCurrent();
+      const route = Object.freeze({ ...config, effort: "high" });
+      const { completionOptions } = require("../app/model-request");
+      const taskOptions = completionOptions(route, "task");
+      const taskContext = {
+        taskMaterials: { version: 1, entries: [{ key: "first-link" }] },
+        executionCycle: {
+          steps: [{ id: 1, completed: 1, status: "verified" }],
+        },
+      };
+      const advice = {
+        ...result("continue"),
+        nextStep: {
+          obligationId: "send",
+          purpose: "Inspect the retained draft before a separate send",
+          target: "Confirmed conversation composer",
+          expectedResult: "The retained link appears in the unsent draft",
+          strategy: "inspect",
+        },
+      };
+      let requests = 0;
+      const actual = await review(route, {
+        goal,
+        taskContract: goal.taskContract,
+        taskContext,
+        image: "fresh-image",
+        purpose: "supervision",
+        fastRecovery,
+        transport: async (_, options) => {
+          requests++;
+          const body = JSON.parse(options.body);
+          for (const [field, value] of Object.entries(disabled))
+            assert.deepEqual(body[field], value);
+          assert.equal(body.reasoning_effort, undefined);
+          assert.equal(body.max_tokens, 1800);
+          assert.equal(body.tools, undefined);
+          assert.match(body.messages[0].content, /macro planning/);
+          assert.match(body.messages[0].content, /outcome-milestone checks/);
+          assert.match(
+            body.messages[0].content,
+            /do not approve every keystroke/,
+          );
+          const context = JSON.parse(body.messages[1].content[0].text);
+          assert.equal(context.goal.original, goal.original);
+          assert.deepEqual(context.taskContext, taskContext);
+          return Response.json({
+            choices: [{ message: { content: JSON.stringify(advice) } }],
+          });
+        },
+      });
+      assert.equal(requests, 1);
+      assert.deepEqual(actual.nextStep, advice.nextStep);
+      assert.deepEqual(completionOptions(route, "task"), taskOptions);
+      assert.equal(route.effort, "high");
+    });
+  }
+}
+
 test("supervision timeout fallback keeps the goal but disables deliberate thinking", async () => {
   const { bus } = fixture();
   const goal = bus.goalCurrent();
@@ -521,9 +602,9 @@ test("background review is ongoing advice and receives stale outcomes only as hi
       transport: async (_, options) => {
         const body = JSON.parse(options.body);
         assert.equal(body.tools, undefined);
-        assert.deepEqual(body.thinking, { type: "enabled" });
-        assert.equal(body.reasoning_effort, "low");
-        assert.equal(body.max_tokens, 4096);
+        assert.deepEqual(body.thinking, { type: "disabled" });
+        assert.equal(body.reasoning_effort, undefined);
+        assert.equal(body.max_tokens, 1800);
         assert.match(body.messages[0].content, /ONGOING task/);
         assert.doesNotMatch(body.messages[0].content, /at a proposed finish/);
         const context = JSON.parse(body.messages[1].content[0].text);
