@@ -186,3 +186,17 @@ test("advertised function schema requires actual actions, not arbitrary command 
       ),
     );
 });
+
+test("typed waits distinguish relative durations from explicit absolute deadlines", () => {
+  for (const action of ["wait", "sleep"]) {
+    const compiled = compile({
+      actions: [{ action, ms: 1800 }, { action: "inspect" }],
+    });
+    assert.equal(planBatch(compiled).steps[0].action, "sleep");
+    assert.equal(planBatch(compiled).steps[0].ms, 1800);
+    assert.throws(() => compile({ actions: [{ action, ms: 57000 }] }));
+  }
+  const compiled = compile({ actions: [{ action: "wait_until", ms: 57000 }] });
+  assert.equal(compiled, "wait_until 57000");
+  assert.equal(planBatch(compiled).steps[0].action, "wait");
+});

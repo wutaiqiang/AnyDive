@@ -295,3 +295,19 @@ test("supervision keeps request/ASR timestamps and original capture separate fro
     undefined,
   );
 });
+
+test("supervision carries immutable native environment separate from screenshot timing", () => {
+  const value = input();
+  value.environment = {
+    foreground: { pid: 10, name: "Safari", bundle: "safari" },
+    page: { url: "https://example.test/search" },
+    displayRevision: 1,
+  };
+  const snapshot = supervisionSnapshot(value);
+  value.environment.page.url = "https://example.test/article";
+  assert.equal(
+    snapshot.taskContext.snapshot.environment.page.url,
+    "https://example.test/search",
+  );
+  assert.equal(snapshot.taskContext.snapshot.capturedAt, 90);
+});

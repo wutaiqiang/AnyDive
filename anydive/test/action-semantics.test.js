@@ -233,3 +233,42 @@ test("independent navigation requires an exact native browser name, not a substr
       app,
     );
 });
+
+test("independent navigation admits bounded passive tails, never dependent input", () => {
+  const prefix = 'hotkey cmd+t\npaste "https://example.test/"\npress enter';
+  for (const tail of [
+    "wait 1200\ninspect",
+    "sleep 1200\ninspect",
+    "observe 500",
+    "wait 0\ninspect",
+  ])
+    assert.equal(
+      independentNavigation(parse(`${prefix}\n${tail}`), {
+        app: "Safari",
+        platform: "darwin",
+      }),
+      true,
+      tail,
+    );
+  for (const tail of [
+    "wait 1200\npress enter",
+    'sleep 1200\npaste "draft"',
+    "sleep 500\nclick 20,30",
+  ])
+    assert.equal(
+      independentNavigation(parse(`${prefix}\n${tail}`), {
+        app: "Safari",
+        platform: "darwin",
+      }),
+      false,
+      tail,
+    );
+  for (const ms of [-1, NaN, Infinity, 5001])
+    assert.equal(
+      independentNavigation([...parse(prefix), { action: "sleep", ms }], {
+        app: "Safari",
+        platform: "darwin",
+      }),
+      false,
+    );
+});

@@ -1136,3 +1136,162 @@ test("malformed content metadata cannot undo a well-formed confirmed effect or w
   assert.equal(cycle.needsRepair, false);
   assert.equal(cycle.completionBlocked, true);
 });
+
+function loadingCycle(
+  command = 'hotkey cmd+t\npaste "https://example.test/"\npress enter\ninspect',
+) {
+  const cycle = new StepCycle({}, { goalId: 1, revision: 1, scope: "desktop" });
+  const steps = parse(command);
+  const id = cycle.begin({
+    steps,
+    frame: { frame: 1, app: "Safari" },
+    image: "before",
+    displayRevision: 0,
+  });
+  cycle.dispatched(
+    id,
+    { completed: steps.length, requested: steps.length },
+    { sequence: 1, at: 1000 },
+  );
+  cycle.pending.reviewDeadline = 9000;
+  const ticket = (at, frame = 2) =>
+    cycle.ticket({ frame, frameTime: at, captureFence: 1, app: "Safari" }, 0);
+  return { cycle, ticket };
+}
+
+test("early browser failure remains local until a fresh sample verifies it, with no replay or failure budget", () => {
+  const { cycle, ticket } = loadingCycle();
+  const pending = cycle.pending;
+  const early = cycle.settle(
+    ticket(1030),
+    { outcome: "not-achieved", evidence: "Still on start page" },
+    { app: "Safari", now: 1100 },
+  );
+  assert.equal(early.settling, true);
+  assert.equal(early.settleAt, 1800);
+  assert.equal(cycle.pending, pending);
+  assert.equal(cycle.memory.failures, 0);
+  assert.equal(early.observations, 0);
+  assert.equal(pending.reviewDeadline, 9000);
+  const final = cycle.settle(
+    ticket(1900, 3),
+    { outcome: "verified", evidence: "Requested homepage visible" },
+    { app: "Safari", now: 2000 },
+  );
+  assert.equal(final.status, "verified");
+  assert.equal(final.observations, 1);
+  assert.equal(cycle.pending, null);
+  assert.equal(cycle.memory.rows.length, 1);
+});
+
+test("local browser settling is bounded by samples, shared deadline and explicit passive wait", () => {
+  const { cycle, ticket } = loadingCycle();
+  const result = {
+    outcome: "uncertain",
+    readiness: "loading",
+    evidence: "Loading indicator visible",
+  };
+  for (const [at, frame] of [
+    [1030, 2],
+    [1900, 3],
+  ]) {
+    assert.equal(
+      cycle.settle(ticket(at, frame), result, { app: "Safari", now: at + 100 })
+        .settling,
+      true,
+    );
+    assert.equal(cycle.memory.failures, 0);
+    assert.equal(cycle.pending.reviewDeadline, 9000);
+  }
+  assert.equal(
+    cycle.settle(ticket(2400, 4), result, { app: "Safari", now: 2500 })
+      .settling,
+    undefined,
+  );
+  assert.equal(cycle.pending.row.observations, 1);
+  assert.equal(cycle.pending.row.settlementObservations, 2);
+  for (const { command, now, deadline } of [
+    {
+      command:
+        'hotkey cmd+t\npaste "https://example.test/"\npress enter\nwait 1800\ninspect',
+      now: 1100,
+    },
+    { now: 5100 },
+    { now: 1100, deadline: 1200 },
+  ]) {
+    const f = loadingCycle(command);
+    if (deadline) f.cycle.pending.reviewDeadline = deadline;
+    const r = f.cycle.settle(
+      f.ticket(1030),
+      { outcome: "not-achieved", evidence: "Start page remains" },
+      { app: "Safari", now },
+    );
+    assert.equal(r.settling, undefined);
+    assert.equal(r.status, "not-achieved");
+  }
+});
+
+test("settling never rewrites explicit errors, mismatches, sends, stale or partial evidence", () => {
+  for (const variant of [
+    "error",
+    "mismatch",
+    "send",
+    "stale",
+    "partial",
+    "unknown-app",
+    "unavailable",
+    "reconciling",
+  ]) {
+    const f = loadingCycle(
+      variant === "send" ? 'paste "hello"\npress enter' : undefined,
+    );
+    const result = { outcome: "not-achieved", evidence: "Visible failure" };
+    if (variant === "error") result.readiness = "failed";
+    if (variant === "mismatch")
+      result.effect = {
+        kind: "state-change",
+        target: "mismatched",
+        observation: "none",
+        outcome: "not-achieved",
+      };
+    if (variant === "unavailable") result.unavailable = true;
+    const ticket = f.ticket(1030);
+    if (variant === "stale") ticket.fresh = false;
+    if (variant === "partial") ticket.partial = true;
+    if (variant === "reconciling") ticket.reconciling = true;
+    const row = f.cycle.settle(ticket, result, {
+      app: variant === "unknown-app" ? "Ledger Live" : "Safari",
+      now: 1100,
+    });
+    assert.equal(row.settling, undefined, variant);
+    assert.equal(row.settlementObservations, undefined, variant);
+  }
+  assert.throws(() =>
+    evidence({
+      content: JSON.stringify({
+        outcome: "verified",
+        evidence: "ready",
+        readiness: "loading",
+      }),
+    }),
+  );
+  assert.throws(() =>
+    evidence({
+      content: JSON.stringify({
+        outcome: "uncertain",
+        evidence: "",
+        readiness: "whatever",
+      }),
+    }),
+  );
+  assert.equal(
+    evidence({
+      content: JSON.stringify({
+        outcome: "uncertain",
+        evidence: "Loading",
+        readiness: "loading",
+      }),
+    }).readiness,
+    "loading",
+  );
+});

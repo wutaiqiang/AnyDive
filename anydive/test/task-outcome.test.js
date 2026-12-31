@@ -662,3 +662,78 @@ test("completed task version rejects late pauses, blockers, questions and superv
   assert.equal(bus.goalCurrent().revision, completed.revision);
   assert.equal(bus.completeGoal("duplicate", token), null);
 });
+
+test("missing proposal decisions are compatible only with captured empty proposals", () => {
+  const value = result("continue");
+  delete value.proposalDecisions;
+  const message = { content: JSON.stringify(value) };
+  assert.deepEqual(
+    parse(message, { taskContract: { proposals: [] } }),
+    result("continue"),
+  );
+  for (const taskContract of [
+    undefined,
+    {},
+    { proposals: null },
+    { proposals: [{ replyMode: "read-aloud" }] },
+  ])
+    assert.throws(() => parse(message, { taskContract }));
+  assert.throws(() => validate(value), "the ledger validator stays strict");
+  for (const proposalDecisions of [null, {}, "", false])
+    assert.throws(() =>
+      parse(
+        { content: JSON.stringify({ ...value, proposalDecisions }) },
+        { taskContract: { proposals: [] } },
+      ),
+    );
+  assert.throws(() =>
+    parse(
+      { content: JSON.stringify({ ...value, unexpected: true }) },
+      { taskContract: { proposals: [] } },
+    ),
+  );
+  assert.throws(() =>
+    parse(
+      { ...message, tool_calls: [{}] },
+      { taskContract: { proposals: [] } },
+    ),
+  );
+});
+
+test("task review compatibility uses request-time context, not mutable response-time proposals", async () => {
+  for (const pending of [false, true]) {
+    const { bus } = fixture();
+    const taskContract = {
+      proposals: pending ? [{ replyMode: "read-aloud" }] : [],
+    };
+    const value = result("continue");
+    delete value.proposalDecisions;
+    const request = review(
+      {
+        host: "direct",
+        base: "https://example.invalid/v1",
+        model: "deepseek-flash",
+      },
+      {
+        goal: bus.goalCurrent(),
+        taskContract,
+        image: "fresh-image",
+        purpose: "supervision",
+        transport: async (_, options) => {
+          const body = JSON.parse(options.body);
+          assert.equal(
+            JSON.parse(body.messages[1].content[0].text).taskContract.proposals
+              .length,
+            pending ? 1 : 0,
+          );
+          taskContract.proposals = pending ? [] : [{ replyMode: "read-aloud" }];
+          return Response.json({
+            choices: [{ message: { content: JSON.stringify(value) } }],
+          });
+        },
+      },
+    );
+    if (pending) await assert.rejects(request, /Invalid task outcome/);
+    else assert.deepEqual(await request, result("continue"));
+  }
+});

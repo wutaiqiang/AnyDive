@@ -2907,9 +2907,41 @@ test("observations after input settle once, preserving explicit sleeps and monit
   assert.equal(parse("click 30,60\nobserve 1800").at(-1).ms, 250);
   assert.equal(parse("press enter\nobserve 80").at(-1).ms, 80);
   assert.equal(parse("press enter\nsleep 2200").at(-1).ms, 2200);
-  assert.equal(parse("wait 57000\nobserve").at(-1).ms, 0);
+  assert.equal(parse("wait_until 57000\nobserve").at(-1).ms, 0);
   assert.equal(parse('label 30,40 "A"\nobserve 900').at(-1).ms, 900);
 });
+test("wait is a relative delay; absolute deadlines use wait_until explicitly", async (t) => {
+  for (const command of ["wait 120", "sleep 120"]) {
+    const ctx = env();
+    const start = performance.now();
+    const receipt = await run(`${command}\ninspect`, ctx);
+    assert(performance.now() - start >= 100, command);
+    assert.equal(receipt.completed, 2);
+    assert.deepEqual(ctx.events, []);
+  }
+  assert.equal(parse("wait 1800\nobserve")[0].ms, 1800);
+  assert.equal(parse("wait 1800\nobserve")[1].ms, 0);
+  for (const command of ["wait -1", "wait 5001", "wait 57000", "wait_until -1"])
+    assert.throws(() => parse(command));
+  const deadline = Math.ceil(performance.now() + 120);
+  await run(`wait_until ${deadline}\ninspect`, env());
+  assert(performance.now() >= deadline - 5);
+  await assert.rejects(
+    run(`wait_until ${Math.ceil(performance.now() + 6000)}`, env()),
+    /Wait too long/,
+  );
+  const control = new AbortController();
+  const timer = setTimeout(() => control.abort(), 30);
+  t.after(() => clearTimeout(timer));
+  const ctx = env(),
+    receipt = { completed: 0 };
+  await assert.rejects(run("wait 1800\npress enter", ctx, control, receipt), {
+    name: "AbortError",
+  });
+  assert.equal(receipt.completed, 0);
+  assert.deepEqual(ctx.events, []);
+});
+
 test("Responses WebSocket streams decisions and reconnect fallback rebuilds from receipts", async () => {
   const sent = [];
   let sockets = 0;
@@ -17837,6 +17869,7 @@ test(
 // mocked; the old receipt is never made successful to unblock the test.
 for (const replacement of [
   "new-tab",
+  "new-tab-with-wait",
   "unverified-new-tab",
   "bare-enter",
   "missing-action",
@@ -17931,7 +17964,10 @@ for (const replacement of [
           if (replacement === "bare-enter") return batch(calls, "press enter");
           if (replacement === "missing-action")
             return batch(calls, 'expect "Search results visible"');
-          return batch(calls, `hotkey cmd+t\npaste "${url}"\npress enter`);
+          return batch(
+            calls,
+            `hotkey cmd+t\npaste "${url}"\npress enter${replacement === "new-tab-with-wait" ? "\nwait 1200\ninspect" : ""}`,
+          );
         }
         return batch(calls, 'done "搜索结果已显示"');
       };
@@ -17953,7 +17989,7 @@ for (const replacement of [
       assert.deepEqual(f.errors, []);
       assert.equal(
         resumedCalls,
-        replacement === "new-tab" ? 2 : 1,
+        ["new-tab", "new-tab-with-wait"].includes(replacement) ? 2 : 1,
         "one useful route decision; only verified preparation can admit its continuation",
       );
       assert(
@@ -17962,7 +17998,9 @@ for (const replacement of [
       );
       assert.deepEqual(
         f.ctx.events,
-        ["new-tab", "unverified-new-tab"].includes(replacement)
+        ["new-tab", "new-tab-with-wait", "unverified-new-tab"].includes(
+          replacement,
+        )
           ? [
               ["key", "enter"],
               ["key", "meta+t"],
@@ -17985,7 +18023,9 @@ for (const replacement of [
       assert.equal(memory.protocolRecovery.episodeCorrections, 1);
       assert.equal(
         f.pilot.harness.goalCurrent().status,
-        replacement === "new-tab" ? "completed" : "paused",
+        ["new-tab", "new-tab-with-wait"].includes(replacement)
+          ? "completed"
+          : "paused",
       );
     },
   );
@@ -18098,3 +18138,137 @@ test("a silent primary capture has a deadline and an explicit pause, not an infi
     "late capture must not revive the paused task",
   );
 });
+
+for (const first of ["early-negative", "explicit-loading"])
+  test(`browser ${first} gets a local fresh review, no recovery, replay, or stale Enter`, async (t) => {
+    const f = setup([
+      batch(
+        1,
+        'expect "News home visible"\nhotkey cmd+t\npaste "https://news.example.test/"\npress enter\ninspect',
+      ),
+      batch(2, 'expect "Submitted"\npress enter'),
+      batch(3, 'done "网站已打开"'),
+    ]);
+    t.after(() => f.pilot.close());
+    stepCycleFixture(f);
+    f.pilot.env.platform = "darwin";
+    f.pilot.env.app = f.pilot.env.foregroundApp = () => "Safari";
+    const identity = { name: "Safari", pid: 10, bundle: "com.apple.Safari" };
+    f.pilot.env.foregroundIdentity = () => identity;
+    f.pilot.env.foregroundPage = async () => ({
+      ...identity,
+      url: "https://news.example.test/",
+    });
+    const reports = [];
+    f.pilot.env.diagnose = (event, row) => reports.push({ event, ...row });
+    let reviews = 0;
+    f.pilot.env.verifyStep = async () =>
+      ++reviews === 1
+        ? {
+            outcome: first === "early-negative" ? "not-achieved" : "uncertain",
+            evidence: "Still loading on the start page",
+            ...(first === "explicit-loading" && { readiness: "loading" }),
+          }
+        : {
+            outcome: "verified",
+            evidence: "Requested news homepage now visible",
+          };
+    await f.pilot.ask("找到新闻素材");
+    assert.deepEqual(f.errors, []);
+    assert.equal(reviews, 2);
+    assert.deepEqual(f.ctx.events, [
+      ["key", "meta+t"],
+      ["paste", "https://news.example.test/"],
+      ["key", "enter"],
+    ]);
+    assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+    assert.equal(f.requests.length, 3);
+    assert(reports.some((r) => r.reason === "navigation-settling"));
+    assert(
+      !reports.some((r) =>
+        [
+          "step-not-achieved",
+          "step-evidence",
+          "dependent-input-unverified",
+        ].includes(r.reason),
+      ),
+    );
+    assert.equal(
+      checkpointContext(f.requests.at(-1)[1]).executionCycle.steps[0]
+        .settlementObservations,
+      1,
+    );
+  });
+
+for (const change of ["page", "app", "display", "unchanged"])
+  test(
+    `slow supervision checks live ${change} before publication without another capture`,
+    { timeout: 2500 },
+    async (t) => {
+      const f = setup([]);
+      t.after(() => f.pilot.close());
+      stepCycleFixture(f);
+      let identity = { name: "Safari", pid: 10, bundle: "com.apple.Safari" };
+      let url = "https://example.test/search",
+        revision = 0,
+        calls = 0;
+      const completed = Promise.withResolvers(),
+        reports = [];
+      f.pilot.env.platform = "darwin";
+      f.pilot.env.app = () => identity.name;
+      f.pilot.env.foregroundIdentity = () => identity;
+      f.pilot.env.foregroundPage = async () => ({ ...identity, url });
+      f.pilot.env.displayRevision = () => revision;
+      f.pilot.env.superviseTask = async (input) => {
+        calls++;
+        assert.equal(
+          input.taskContext.snapshot.environment.page.url,
+          "https://example.test/search",
+        );
+        if (change === "page") url = "https://example.test/article";
+        if (change === "app")
+          identity = { name: "WeChat", pid: 20, bundle: "wechat" };
+        if (change === "display") revision++;
+        return {
+          outcome: "continue",
+          evidence: "Collect remaining sources",
+          remaining: ["Collect sources"],
+          obligations: [
+            {
+              id: "collect",
+              description: "Collect sources",
+              state: "pending",
+              evidence: "Sources not yet collected",
+            },
+          ],
+          proposalDecisions: [],
+        };
+      };
+      f.pilot.env.diagnose = (_, row) => {
+        reports.push(row);
+        if (
+          row.loopLane === "supervision" &&
+          ["completed", "discarded", "unavailable"].includes(row.loopState)
+        )
+          completed.resolve(row.loopState);
+      };
+      f.pilot.wire.send = async () => {
+        await completed.promise;
+        f.pilot.pause();
+        return batch(1, 'done "not dispatched"');
+      };
+      await f.pilot.ask("整理新闻材料");
+      assert.deepEqual(f.errors, []);
+      assert.equal(calls, 1);
+      assert.equal(
+        await completed.promise,
+        change === "unchanged" ? "completed" : "discarded",
+      );
+      assert.equal(
+        !!f.pilot.harness.goalCurrent().taskContract.assessment,
+        change === "unchanged",
+      );
+      assert.deepEqual(f.ctx.events, []);
+      assert(!reports.some((row) => row.loopState === "review-fallback"));
+    },
+  );

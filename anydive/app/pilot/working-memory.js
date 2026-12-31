@@ -62,7 +62,9 @@ function describeStep(step) {
     case "sleep":
     case "wait":
     case "observe":
-      text = action + (step.ms != null ? " " + step.ms : "");
+      text =
+        (action === "wait" ? "wait_until" : action) +
+        (step.ms != null ? " " + step.ms : "");
       break;
     case "display":
       text = "display " + step.index;

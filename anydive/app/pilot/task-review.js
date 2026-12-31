@@ -3,10 +3,23 @@ const { validate } = require("../harness/task-outcome");
 const { contractContext } = require("./response-loops");
 const { goalContext } = require("./supervision-snapshot");
 
-function parse(message) {
+function parse(message, { taskContract } = {}) {
   if (message?.tool_calls?.length || message?.function_call)
     throw Error("Task review cannot request tools.");
-  return validate(JSON.parse(message?.content || "null"));
+  const value = JSON.parse(message?.content || "null");
+  // An omitted empty decision list is recoverable only when THIS request's
+  // trusted contract had no proposals. Never invent an adoption/rejection,
+  // coerce a malformed field, or relax the ledger's strict validator.
+  if (
+    value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    !Object.hasOwn(value, "proposalDecisions") &&
+    Array.isArray(taskContract?.proposals) &&
+    taskContract.proposals.length === 0
+  )
+    value.proposalDecisions = [];
+  return validate(value);
 }
 
 // Final outcome review or bounded background supervision, NOT once per frame.
@@ -27,6 +40,7 @@ async function review(
   } = {},
 ) {
   if (!route || !image || !goal) throw Error("Task review unavailable.");
+  const capturedContract = contractContext(taskContract);
   const deliberate = purpose === "supervision" && !fastRecovery;
   const { message } = await chatCompletions(route, {
     profile: deliberate ? "deliberate" : "fast",
@@ -66,7 +80,7 @@ async function review(
               // Same bounded goal projection as supervision, including
               // pending/unanswered questions, blockers and admitted updates.
               goal: goalContext(goal),
-              taskContract: contractContext(taskContract),
+              taskContract: capturedContract,
               taskContext,
               readingProgress,
               purpose,
@@ -79,6 +93,6 @@ async function review(
     ],
   });
   signal?.throwIfAborted();
-  return parse(message);
+  return parse(message, { taskContract: capturedContract });
 }
 module.exports = { parse, review };

@@ -1064,6 +1064,7 @@ class ExecutionRecovery {
       contract?.revision !== s.revision ||
       !Number.isSafeInteger(assessment.version) ||
       assessment.version !== contract?.version ||
+      (assessment.surface != null && assessment.surface !== s.surfaceBase) ||
       !Number.isSafeInteger(firstFault) ||
       !Number.isSafeInteger(assessment.frame) ||
       assessment.frame < firstFault ||
@@ -1393,6 +1394,7 @@ class TaskSupervisor {
   constructor({
     assess,
     publish,
+    validateCurrent,
     retryFast,
     signal,
     report = () => {},
@@ -1401,6 +1403,7 @@ class TaskSupervisor {
   }) {
     this.assess = assess;
     this.publish = publish;
+    this.validateCurrent = validateCurrent;
     this.retryFast = retryFast;
     this.report = report;
     this.interval = interval;
@@ -1422,11 +1425,27 @@ class TaskSupervisor {
       { once: true },
     );
   }
-  observe(input) {
+  observe(input, { schedule = true } = {}) {
     if (this.signal.aborted || !input?.goal || !input.taskContract) return;
+    const environment = input.taskContext?.snapshot?.environment;
+    const surface = JSON.stringify([
+      environment?.app,
+      environment?.foreground?.name,
+      environment?.foreground?.pid,
+      environment?.foreground?.bundle,
+      environment?.page?.url,
+      environment?.displayId,
+      environment?.displayRevision,
+    ]);
+    if (surface !== this.latestSurface) {
+      this.latestSurface = surface;
+      this.environmentRevision = (this.environmentRevision || 0) + 1;
+    }
+    input = { ...input, environmentRevision: this.environmentRevision };
     // Freshness follows committed state, not recapture timestamps or prose.
     // Track it even when one new milestone does not warrant another request.
     this.latestEpoch = this.epoch(input);
+    if (!schedule) return;
     const c = input.taskContract;
     const recovery = input.taskContext?.executionLoop;
     // A new local fault is feedback even without verified progress. Its
@@ -1509,17 +1528,42 @@ class TaskSupervisor {
       c.progressVersion,
       c.outputVersion,
       c.materialVersion || 0,
+      // Dispatch changes the scene; merely re-reviewing the SAME receipt does
+      // not. Do not discard useful rescue advice on pending/unverified churn.
+      (input.taskContext?.executionCycle?.steps || [])
+        .filter((row) => row.completed > 0 || row.partial)
+        .map((row) => [row.id, row.completed, !!row.partial]),
       loop?.mode === "recovery"
         ? [...new Set((loop.incidents || []).map((r) => r.reason))].sort()
         : [],
       loop?.sceneEvidence?.version || 0,
+      input.environmentRevision || 0,
     ]);
   }
   current(input) {
     return this.epoch(input) === this.latestEpoch;
   }
+  async accept(result, input, signal) {
+    signal.throwIfAborted();
+    if (!this.current(input)) return false;
+    if (
+      this.validateCurrent &&
+      !(await require("../visual-lanes").abortable(
+        Promise.resolve().then(() => this.validateCurrent(input, signal)),
+        signal,
+      ))
+    )
+      return false;
+    signal.throwIfAborted();
+    // The native readback itself may overlap another state/goal update.
+    return this.current(input) && this.publish(result, input);
+  }
   drain() {
     if (this.running || !this.pending || this.signal.aborted) return;
+    if (!this.current(this.pending.input)) {
+      this.pending = null;
+      return;
+    }
     const remaining = this.interval - (this.clock() - this.lastAt);
     if (!this.pending.input.urgent && remaining > 0) {
       // One wake-up for the bounded mailbox, not a polling loop. Otherwise a
@@ -1567,9 +1611,9 @@ class TaskSupervisor {
         }),
         signal,
       )
-      .then((result) => {
+      .then(async (result) => {
         signal.throwIfAborted();
-        const accepted = this.current(input) && this.publish(result, input);
+        const accepted = await this.accept(result, input, signal);
         review.state = accepted ? "completed" : "discarded";
         this.report(review.state, {
           frame: input.frame,
@@ -1627,10 +1671,9 @@ class TaskSupervisor {
               retrySignal,
             );
             retrySignal.throwIfAborted();
-            review.state =
-              this.current(fresh) && this.publish(result, fresh)
-                ? "completed"
-                : "discarded";
+            review.state = (await this.accept(result, fresh, retrySignal))
+              ? "completed"
+              : "discarded";
             this.report(review.state, { frame: fresh.frame });
             return;
           } catch {} // No recursive request and no replay of any input.

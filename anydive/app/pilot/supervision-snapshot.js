@@ -36,6 +36,7 @@ function supervisionSnapshot({
   shared,
   taskMaterials = shared.taskMaterials,
   description,
+  environment,
   image,
   executionCycle,
   executionLoop,
@@ -86,6 +87,7 @@ function supervisionSnapshot({
     stateWallTimeMs: stateTime.wallTimeMs,
     clockSession: stateTime.clockSession,
     clock: "process-monotonic-ms",
+    ...(environment && { environment }),
     ...Object.fromEntries(
       ["app", "capturedAt", "frameTime", "captureSequence", "displayRevision"]
         .filter((key) => description[key] !== undefined)

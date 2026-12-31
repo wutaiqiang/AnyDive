@@ -2189,3 +2189,159 @@ test("the parked recovery deadline survives reconstruction and irrelevant wakeup
   loop.park("recovery-no-new-route");
   assert.equal(loop.parkedBudget().remaining, 0);
 });
+
+for (const change of [
+  "page",
+  "app",
+  "display",
+  "revision",
+  "away-and-back",
+  "dispatched-step",
+])
+  test(`slow advice is discarded after environment change: ${change}`, async (t) => {
+    const reply = Promise.withResolvers(),
+      published = [],
+      calls = [];
+    const loop = new TaskSupervisor({
+      interval: 0,
+      assess: (input) => (calls.push(input), reply.promise),
+      publish: (_, input) => (published.push(input.frame), true),
+    });
+    t.after(() => loop.close());
+    const initial = sample(0, 1);
+    initial.bootstrap = true;
+    initial.taskContext.executionCycle.steps = [];
+    initial.taskContext.snapshot = {
+      environment: {
+        foreground: { name: "Safari", pid: 10, bundle: "safari" },
+        page: { url: "https://example.test/search" },
+        displayRevision: 0,
+      },
+    };
+    loop.observe(initial);
+    await tick();
+    const changed = structuredClone(initial);
+    changed.frame = 2;
+    if (change === "dispatched-step")
+      changed.taskContext.executionCycle.steps.push({
+        id: 1,
+        status: "pending",
+        completed: 1,
+      });
+    else if (change === "revision") changed.goal.revision++;
+    else if (change === "display")
+      changed.taskContext.snapshot.environment.displayRevision++;
+    else if (change === "app")
+      changed.taskContext.snapshot.environment.foreground = {
+        name: "WeChat",
+        pid: 20,
+        bundle: "wechat",
+      };
+    else
+      changed.taskContext.snapshot.environment.page.url =
+        "https://example.test/article";
+    loop.observe(changed);
+    if (change === "away-and-back") loop.observe({ ...initial, frame: 3 });
+    reply.resolve(assessment);
+    await loop.waitForAdvice();
+    assert.deepEqual(published, [], "old scene must not become current advice");
+    assert.equal(
+      calls.length,
+      1,
+      "environment invalidation alone must not start a supervision loop",
+    );
+    assert.equal(loop.review.state, "discarded");
+  });
+
+test("slow advice checks live environment at publication, then rechecks its epoch", async (t) => {
+  const check = Promise.withResolvers();
+  const published = [];
+  const loop = new TaskSupervisor({
+    interval: 0,
+    assess: async () => assessment,
+    validateCurrent: () => check.promise,
+    publish: (_, input) => (published.push(input.frame), true),
+  });
+  t.after(() => loop.close());
+  const first = { ...sample(0, 1), bootstrap: true };
+  first.taskContext.executionCycle.steps = [];
+  loop.observe(first);
+  await tick();
+  loop.observe({ ...first, goal: { ...first.goal, revision: 2 }, frame: 2 });
+  check.resolve(true);
+  await loop.waitForAdvice();
+  assert.deepEqual(published, []);
+});
+
+test("surface-bound advice cannot unlock recovery after moving to another page", () => {
+  const loop = new ExecutionRecovery({}, token);
+  const contract = { ...token, version: 1 };
+  loop.observeSurface({ app: "Safari", page: "https://example.test/search" });
+  loop.enter("step-not-achieved", { frame: 1 });
+  const advice = {
+    ...assessment,
+    version: 1,
+    frame: 2,
+    surface: loop.state.surfaceBase,
+    nextStep: {
+      purpose: "Submit existing search",
+      target: "Safari search field",
+      expectedResult: "Search results visible",
+      strategy: "keyboard-navigation",
+    },
+  };
+  loop.observeSurface({ app: "Safari", page: "https://example.test/article" });
+  assert.equal(loop.advice(advice, contract), false);
+  assert.equal(loop.state.adviceRoutes.length, 0);
+});
+
+test("read-only settling samples retire stale advice without buying new supervision", async (t) => {
+  const reply = Promise.withResolvers(),
+    published = [],
+    calls = [];
+  const loop = new TaskSupervisor({
+    interval: 0,
+    assess: (input) => (calls.push(input), reply.promise),
+    publish: (value) => (published.push(value), true),
+  });
+  t.after(() => loop.close());
+  const first = { ...sample(0, 1), bootstrap: true };
+  first.taskContext.executionCycle.steps = [];
+  loop.observe(first);
+  await tick();
+  const next = structuredClone(first);
+  next.taskContext.snapshot = {
+    environment: { page: { url: "https://example.test/new" } },
+  };
+  loop.observe(next, { schedule: false });
+  reply.resolve(assessment);
+  await loop.waitForAdvice();
+  assert.deepEqual(published, []);
+  assert.equal(calls.length, 1);
+});
+
+test("reinspection of the same dispatched receipt does not obsolete useful rescue advice", async (t) => {
+  const reply = Promise.withResolvers(),
+    publications = [];
+  const loop = new TaskSupervisor({
+    interval: 0,
+    assess: () => reply.promise,
+    publish: (_, input) => (publications.push(input.frame), true),
+  });
+  t.after(() => loop.close());
+  const first = { ...sample(0, 1), bootstrap: true };
+  first.taskContext.executionCycle.steps = [
+    { id: 1, completed: 1, status: "not-achieved" },
+  ];
+  loop.observe(first);
+  await tick();
+  for (const status of ["pending", "unverified", "not-achieved"]) {
+    const next = structuredClone(first);
+    next.frame++;
+    next.taskContext.executionCycle.steps[0].status = status;
+    loop.observe(next);
+  }
+  reply.resolve(assessment);
+  await loop.waitForAdvice();
+  assert.deepEqual(publications, [1]);
+});

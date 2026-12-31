@@ -3814,6 +3814,31 @@ class Pilot {
       typeof env.superviseTask === "function"
         ? new TaskSupervisor({
             assess: (input) => env.superviseTask(input),
+            validateCurrent: async (input, signal) => {
+              const context = input.taskContext?.snapshot?.environment;
+              if (!context) return true;
+              if (context.displayRevision !== env.displayRevision?.())
+                return false;
+              try {
+                await require("./scroll-context").checkScrollContext(context, {
+                  signal,
+                  foreground: env.foregroundIdentity,
+                  page: () => env.foregroundPage?.(signal),
+                });
+                return (
+                  context.displayRevision === env.displayRevision?.() &&
+                  (!context.app ||
+                    context.app ===
+                      (env.foregroundIdentity?.()?.name ||
+                        env.foregroundApp?.()))
+                );
+              } catch {
+                signal.throwIfAborted();
+                // A failed readback cannot make old advice current or buy
+                // another model request. Fast execution stays independent.
+                return false;
+              }
+            },
             retryFast: (error) => recoveryLoop.retryReview(error),
             signal: combined,
             publish: (value, input) => {
@@ -3838,6 +3863,7 @@ class Pilot {
                 {
                   ...input.taskContract,
                   frame: input.frame,
+                  surface: input.taskContext?.snapshot?.environment?.surface,
                 },
                 goalToken,
               );
@@ -5650,6 +5676,19 @@ class Pilot {
             shared,
             taskMaterials: this.harness.taskMaterials(goalToken),
             description,
+            environment: {
+              app: nativeApp,
+              foreground: nativeIdentity,
+              page:
+                currentPage ||
+                (frame.browserPage?.url && {
+                  ...nativeIdentity,
+                  url: frame.browserPage.url,
+                }),
+              displayId: cap.display?.id,
+              displayRevision: revision,
+              surface: recoveryLoop.state.surfaceBase,
+            },
             image: frame.images?.[0],
             executionCycle: cycle?.context(),
             executionLoop: recoveryLoop.context(),
@@ -5673,7 +5712,12 @@ class Pilot {
               queued: this.harness.queuedGoals(goalToken.scope),
             },
           });
-          if (snapshot) supervisor.observe(snapshot);
+          if (snapshot)
+            supervisor.observe(snapshot, {
+              // Invalidate stale advice even while ordinary loading is local;
+              // do not generate new slow-model work for each loading sample.
+              schedule: !cycle?.pending?.row.settlementObservations,
+            });
         };
         const recoverySnapshot = JSON.parse(checkpoint()[0].content);
         recoveryLoop.observeScene(
@@ -6114,7 +6158,21 @@ class Pilot {
                 outcome = { outcome: "uncertain", evidence: "" };
               const result = pageChanged
                 ? cycle.defer(stepTicket)
-                : cycle.settle(stepTicket, outcome);
+                : cycle.settle(stepTicket, outcome, {
+                    app: contextChanged ? null : nativeApp,
+                  });
+              if (result?.settling) {
+                progressPending = true;
+                diagnoseStep("waiting", result.id, {
+                  stage: "action",
+                  state: "waiting-evidence",
+                  reason: "navigation-settling",
+                  observedFrame: description.frame,
+                  settlementObservations: result.settlementObservations,
+                });
+                settledStep = { outcome, result, contextChanged, pageChanged };
+                return { outcome: "uncertain", evidence: result.evidence };
+              }
               if (stepTicket.contentOnly) {
                 // This is not a newly executed/verified step. In particular,
                 // a failed content read cannot revoke the earlier send, renew
@@ -6646,6 +6704,25 @@ class Pilot {
                 observedFrame: description.frame,
                 plannerPreempted,
               });
+              if (result?.settling && cycle.pending) {
+                const remaining = require("./review-budget").stepReviewBudget(
+                  cycle.pending,
+                );
+                await delay(
+                  Math.max(
+                    0,
+                    Math.min(result.settleAt - performance.now(), remaining),
+                  ),
+                  null,
+                  { signal: combined },
+                );
+                combined.throwIfAborted();
+                work.check();
+                this.wire.previous = null;
+                output = undefined;
+                cap.fence();
+                continue;
+              }
               if (
                 result?.status !== "not-achieved" &&
                 (evidenceOnly ||

@@ -28,8 +28,8 @@ const variants = [
   shape(["drag"], { ...point, deletion }),
   shape(["scroll"], { dy: integer(-3000, 3000), dx: integer(-3000, 3000) }),
   shape(["open_url"], { url: string(2048) }),
-  shape(["observe", "sleep"], { ms: integer(0, 5000) }),
-  shape(["wait"], { ms: integer(0, Number.MAX_SAFE_INTEGER) }),
+  shape(["observe", "sleep", "wait"], { ms: integer(0, 5000) }),
+  shape(["wait_until"], { ms: integer(0, Number.MAX_SAFE_INTEGER) }),
   shape(["display"], { index: integer(1, 64) }),
   shape(["media_seek"], {
     seconds: { type: "number", minimum: 0, maximum: 2592000 },
@@ -66,6 +66,7 @@ const tool = {
     require("./browser-navigation-policy") +
     " " +
     require("./focused-input").policy +
+    " wait/sleep use ms as a relative duration (0..5000). wait_until uses ms as an absolute process-monotonic deadline no more than 5 seconds ahead; never use it for a relative delay." +
     " paste uses literal clipboard text, not Enter key events. Inspect a complete multiline draft before a separate explicit send. Never guess newline/send bindings from another app or user's settings." +
     " Coordinates are full-display integers 0..1000. app names must be known; activate uses ROLE:EXACT LABEL from fresh controls. focus_next/focus_previous use the same text (also textfield) for bounded local Tab navigation with native focus checks, not per-key model calls. Chain known fields in the same window, rebinding each stage; input/select-all requires bound focus. Requested Enter/Space ends the chain; inspect before further input. press/hotkey use key (e.g. cmd+f). type/paste use text. scroll uses signed dy/dx (negative up, positive down). inspect without a crop gets a fresh full frame. Return at most 16 actions; stop at an observation boundary. Media operations require an advertised interface. All actions retain normal grounding, effect receipts, approval and verification.",
   parameters: {

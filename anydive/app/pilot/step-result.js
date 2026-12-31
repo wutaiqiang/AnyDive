@@ -87,6 +87,15 @@ function facets(value, { reconciling = false, contentChecks = [] } = {}) {
       evidence: r.evidence.trim(),
     }));
   }
+  if (value.readiness != null) {
+    if (
+      !["loading", "ready", "failed"].includes(value.readiness) ||
+      (value.readiness !== "ready" &&
+        (result.outcome ?? value.outcome) === "verified")
+    )
+      throw Error("Invalid step readiness.");
+    result.readiness = value.readiness;
+  }
   return result;
 }
 module.exports = { facets };

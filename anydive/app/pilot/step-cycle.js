@@ -47,7 +47,7 @@ const preparationOnly = (row) =>
   row.actions.every(
     (action) =>
       !action.includes("[delete]") &&
-      (/^(?:click|focusclick|focus|switch|open|focus_next|focus_previous|move|scroll|observe|inspect|wait|sleep)\b/u.test(
+      (/^(?:click|focusclick|focus|switch|open|focus_next|focus_previous|move|scroll|observe|inspect|wait|wait_until|sleep)\b/u.test(
         action,
       ) ||
         copyAction(action)),
@@ -281,7 +281,7 @@ class StepCycle {
       reconciling: p.reconciling === true,
     };
   }
-  settle(ticket, result) {
+  settle(ticket, result, context = {}) {
     if (!ticket || ticket.used || ticket.pending !== this.pending) return null;
     const row = this.pending.row;
     const unavailable =
@@ -311,6 +311,26 @@ class StepCycle {
       (outcome !== "uncertain" && !trim(result?.evidence))
     )
       return this.settle(ticket, { outcome: "uncertain", evidence: "" });
+    const settlementMs = unavailable
+      ? null
+      : require("./navigation-settlement").settlementDelay(
+          ticket,
+          { ...result, ...facets, outcome },
+          context,
+        );
+    if (settlementMs != null) {
+      ticket.used = true;
+      row.settlementObservations = (row.settlementObservations || 0) + 1;
+      row.outcome = "uncertain";
+      row.evidence = trim(result.evidence);
+      delete row.clarification;
+      // Not a negative observation, a failure, or permission to try again.
+      return {
+        ...row,
+        settling: true,
+        settleAt: (context.now ?? performance.now()) + settlementMs,
+      };
+    }
     ticket.used = true;
     if (ticket.contentOnly) {
       // A read-only content check cannot revoke the confirmed effect, revive

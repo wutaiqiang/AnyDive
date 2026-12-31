@@ -480,6 +480,10 @@ class HarnessBus {
     // its provenance instead of pretending it describes the latest frame.
     contract.assessment = {
       ...assessment,
+      ...(typeof snapshot.surface === "string" &&
+        /^[a-f0-9]{16}$/u.test(snapshot.surface) && {
+          surface: snapshot.surface,
+        }),
       frame: snapshot.frame,
       version: snapshot.version,
       progressVersion: snapshot.progressVersion,

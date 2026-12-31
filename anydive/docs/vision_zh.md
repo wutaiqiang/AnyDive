@@ -16,7 +16,7 @@
 - 桌面工具接收纯文本。每条命令独占一行，文字使用 JSON 引号转义。默认由本地解析器验证。可通过 ANYDIVE_DSL_GRAMMAR=lark 测试服务端语法约束。服务端不兼容时可退回单字段函数调用。自定义工具的流式前缀只提前执行完整的 move、scroll、sleep 和标注行。其余动作等待最终批次校验，执行前核对调用编号与已执行前缀。预览、函数调用兼容路径和 HTTPS 都不会提前执行。
 - 位置按当前显示器左上角为原点，横纵轴分别归一化到 0–1000。display N 切换到编号为 N 的显示器。inspect X,Y,W,H 除整屏外附加指定区域的高清截图。光标位置与时间戳随图提供。时间单位为进程单调时钟毫秒。
 - move、drag 支持 fast、balanced、deliberate。移动时长按距离对数增长，轨迹在本地平滑插值。down、up、keydown、keyup、release 成组使用。paste 和 type 都使用 Unicode 注入，以保留剪贴板内容。
-- observe 等待后取新图。sleep 指定毫秒，wait 指定绝对时间。每次最多等待 5 秒。label、box、highlight、circle、line、arrow、clear 用于标注。模型根据新图决定是否继续。
+- observe 等待后取新图。sleep MS 和 wait MS 都指定相对等待毫秒；wait_until TIME 才指定单调时钟的绝对时间。旧的绝对 wait TIME 调用需迁移为 wait_until TIME，超界数值直接拒绝，不按大小猜测语义。每次最多等待 5 秒。label、box、highlight、circle、line、arrow、clear 用于标注。模型根据新图决定是否继续。
 - delete 加引号内的对象说明用于标记下一条删除动作。系统不能仅通过坐标准确判断一个按钮是否删除内容。拒绝会停止剩余操作。进入敏感窗口前应先停止自动操作。
 
 ## 性能数据

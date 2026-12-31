@@ -131,6 +131,13 @@ function capabilities(app) {
   return { known: true, browser, addressBar: browser };
 }
 
+function knownBrowser(app) {
+  return (
+    BROWSERS.includes(normalizedApp(app)) ||
+    !!require("../browser-tabs").browserFor(app)
+  );
+}
+
 function describe(step) {
   const action = step?.action || "";
   const chord = normalizeChord(step);
@@ -177,8 +184,7 @@ function independentNavigation(steps, { app, platform } = {}) {
     // General capability hints accept partial names; a dependency exception
     // needs a positive native identity. "Ledger Live" contains "edge", but
     // must never inherit the new-tab/address-field proof of a browser.
-    (!BROWSERS.includes(normalizedApp(app)) &&
-      !require("../browser-tabs").browserFor(app)) ||
+    !knownBrowser(app) ||
     !["darwin", "win32", "linux"].includes(platform) ||
     steps.length < 3 ||
     steps.some((step) => step.deletion) ||
@@ -187,7 +193,7 @@ function independentNavigation(steps, { app, platform } = {}) {
     !TEXT.has(steps[1].action) ||
     steps[2].action !== "press" ||
     normalizeChord(steps[2]) !== "enter" ||
-    steps.slice(3).some((step) => !["observe", "inspect"].includes(step.action))
+    passiveTailMs(steps.slice(3)) == null
   )
     return false;
   const text = steps[1].text;
@@ -203,6 +209,25 @@ function independentNavigation(steps, { app, platform } = {}) {
   } catch {
     return false;
   }
+}
+
+// Relative wait compiles to sleep; absolute wait_until retains internal wait.
+// This exception accepts only a bounded observation tail, never another input.
+function passiveTailMs(steps, now = performance.now()) {
+  let total = 0;
+  for (const step of steps) {
+    if (step.action === "inspect") continue;
+    if (
+      !["sleep", "observe", "wait"].includes(step.action) ||
+      !Number.isSafeInteger(step.ms) ||
+      step.ms < 0
+    )
+      return null;
+    const ms = step.action === "wait" ? Math.max(0, step.ms - now) : step.ms;
+    total += ms;
+    if (total > 5000) return null;
+  }
+  return total;
 }
 
 // A precondition failure means the action cannot work in the current app. It
@@ -371,4 +396,6 @@ module.exports = {
   isConsequential,
   normalizeChord,
   independentNavigation,
+  passiveTailMs,
+  knownBrowser,
 };
