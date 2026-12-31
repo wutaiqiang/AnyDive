@@ -18139,6 +18139,109 @@ test("a silent primary capture has a deadline and an explicit pause, not an infi
   );
 });
 
+for (const outcome of ["answer", "owner-stop", "replace"])
+  test(`capture exhaustion hands off a persistent question, then ${outcome}`, async (t) => {
+    const { Questions } = require("../app/questions");
+    const f = setup([
+      batch(1, 'type "remaining work"'),
+      batch(2, 'done "已完成剩余工作"'),
+    ]);
+    t.after(() => f.pilot.close());
+    const cap = stepCycleFixture(f);
+    const frame = cap.frame.bind(cap);
+    const began = Promise.withResolvers();
+    cap.frame = () => {
+      began.resolve();
+      return new Promise(() => {});
+    };
+    const timeout = AbortSignal.timeout;
+    let captureDeadline;
+    t.mock.method(AbortSignal, "timeout", (ms) => {
+      if (ms !== 8000) return timeout(ms);
+      captureDeadline = new AbortController();
+      return captureDeadline.signal;
+    });
+    const asked = Promise.withResolvers();
+    const q = new Questions((value, state) => {
+      if (state === "waiting") asked.resolve(value);
+    });
+    const notices = [];
+    f.pilot.c.done = (message, details) => notices.push({ message, details });
+    f.pilot.c.askUser = (value, signal, metadata) => {
+      assert.equal(metadata.kind, "recovery");
+      assert.equal(metadata.persistent, true);
+      return q.ask(value, signal, metadata);
+    };
+    const running = f.pilot.ask("填写剩余字段");
+    await began.promise;
+    captureDeadline.abort(
+      new DOMException("Capture timed out.", "TimeoutError"),
+    );
+    const value = await asked.promise;
+    assert.match(value.question, /屏幕捕获超时/u);
+    assert.doesNotMatch(value.question, /说.*继续/u);
+    const goal = f.pilot.harness.goalCurrent();
+    assert.equal(goal.status, "active");
+    assert.equal(goal.pendingQuestion.text, value.question);
+    assert.equal(f.requests.length, 0);
+    assert.deepEqual(f.ctx.events, []);
+    assert.deepEqual(notices, []);
+    cap.frame = frame;
+    if (outcome === "answer") {
+      q.answer("没有权限提示，目标窗口已经稳定");
+    } else if (outcome === "owner-stop") {
+      f.pilot.pause();
+    } else {
+      // Simulate a replacement arriving during cleanup of a real answer.
+      q.answer("窗口已经稳定");
+      f.pilot.harness.intent("另一个新任务", { scope: "desktop" });
+    }
+    await running;
+    assert.deepEqual(f.errors, []);
+    if (outcome === "answer") {
+      assert.equal(f.pilot.harness.goalCurrent().id, goal.id);
+      assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+      assert.deepEqual(f.ctx.events, [["type", "remaining work"]]);
+      assert.equal(f.requests.length, 2);
+      assert.match(
+        JSON.stringify(checkpointContext(f.requests[0][1])),
+        /没有权限提示，目标窗口已经稳定/u,
+      );
+    } else {
+      assert.equal(f.requests.length, 0);
+      assert.deepEqual(f.ctx.events, []);
+      assert.equal(q.pending, null);
+    }
+    assert(!notices.some((row) => row.details?.state === "paused"));
+  });
+
+test("an exhausted route asks once instead of silently pausing or spending new planner rounds", async (t) => {
+  const { ExecutionRecovery } = require("../app/pilot/response-loops");
+  t.mock.method(ExecutionRecovery.prototype, "waitBudget", function () {
+    return { after: this.state.evidenceAfter, remaining: 0 };
+  });
+  const f = setup(
+    Array.from({ length: 12 }, (_, i) => batch(i, "click 500,500")),
+  );
+  t.after(() => f.pilot.close());
+  f.pilot.env.batchGuard = require("../app/pilot/loop-guard").batchGuard;
+  let questions = 0;
+  f.pilot.c.askUser = async (value, signal, metadata) => {
+    questions++;
+    assert.equal(metadata.persistent, true);
+    assert.equal(f.pilot.harness.goalCurrent().status, "active");
+    assert.match(value.question, /窗口名称、目标控件或提示文字/u);
+    assert.doesNotMatch(value.question, /说.*继续/u);
+    f.pilot.pause();
+    signal.throwIfAborted();
+  };
+  await f.pilot.ask("打开目标面板");
+  assert.equal(questions, 1);
+  assert(f.requests.length <= 5);
+  assert.equal(f.ctx.events.filter(([kind]) => kind === "click").length, 1);
+  assert.deepEqual(f.errors, []);
+});
+
 for (const first of ["early-negative", "explicit-loading"])
   test(`browser ${first} gets a local fresh review, no recovery, replay, or stale Enter`, async (t) => {
     const f = setup([

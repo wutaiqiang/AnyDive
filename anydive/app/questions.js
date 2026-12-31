@@ -102,7 +102,7 @@ class Questions {
     this.maxWaitMs = maxWaitMs;
     this.clock = clock;
   }
-  ask(value, signal, { kind = "clarification" } = {}) {
+  ask(value, signal, { kind = "clarification", persistent = false } = {}) {
     const question = validate(value);
     if (this.pending) return Promise.reject(Error("Question already pending."));
     if (signal?.aborted) return Promise.reject(signal.reason);
@@ -112,6 +112,10 @@ class Questions {
       const pending = (this.pending = {
         ...question,
         kind,
+        // A visible recovery question is a deliberate handoff to the owner,
+        // not a timed retry gate. Only the harness can request persistence;
+        // the model tool schema cannot grant itself an unlimited wait.
+        persistent: kind === "recovery" && persistent === true,
         signal: speech.signal,
         deadline: this.clock.now() + this.maxWaitMs,
         settle: (error, answer, state = error ? "cancelled" : "answered") => {
@@ -137,6 +141,7 @@ class Questions {
   touch(pending = this.pending) {
     if (!pending || this.pending !== pending) return false;
     clearTimeout(this.timer);
+    if (pending.persistent) return true;
     const delay = Math.max(
       0,
       Math.min(this.timeoutMs, pending.deadline - this.clock.now()),

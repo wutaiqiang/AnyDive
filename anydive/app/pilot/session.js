@@ -3556,6 +3556,7 @@ class Pilot {
     let guard = env.batchGuard?.();
     let output,
       handoff,
+      recoveryAnswer,
       mediaContext,
       markerFeedback,
       region,
@@ -3990,8 +3991,22 @@ class Pilot {
     };
     // Producer-owned control status: visible in UI/diagnostics, never a
     // conversational answer or task success. Do not classify translated text.
+    // Some Windows embedders own a separate recovery UI. Keep that adapter's
+    // contract; the interactive app uses the explicit question path below.
+    const interactiveRecovery =
+      !question &&
+      !conversationOnly &&
+      typeof c.askUser === "function" &&
+      !(windows && typeof env.recover === "function");
     const paused = (message, reason, fields = {}) => {
       cancelSpeech();
+      if (
+        interactiveRecovery &&
+        !signal.aborted &&
+        this.run === run &&
+        speaker.role === "owner"
+      )
+        return askRecovery(reason || "execution-unconfirmed");
       if (reason)
         env.diagnose?.("task", {
           stage: "action",
@@ -4003,7 +4018,74 @@ class Pilot {
         });
       return c.done(message, { kind: "status", state: "paused" });
     };
-    const pauseRecovery = (reason, unavailable = false) => {
+    const askRecovery = async (reason) => {
+      cancelSpeech();
+      clearTimeout(timer);
+      supervisor?.close();
+      env.disarm?.();
+      const value = require("./recovery-question").recoveryQuestion({
+        reason,
+        request: this.goal,
+        target: cycle?.pending?.row.target || cycle?.pending?.row.expectation,
+      });
+      const waiting = this.harness.setGoalQuestion(value, goalToken);
+      if (!waiting) return;
+      env.diagnose?.("task", {
+        stage: "action",
+        state: "awaiting-user",
+        reason,
+        goalId: goalToken?.goalId,
+        goalRevision: goalToken?.revision,
+      });
+      let reply;
+      try {
+        // Use the owner signal, not the exhausted action deadline. Waiting
+        // here is explicit and visible, with no model polling or desktop input.
+        reply = await c.askUser(value, signal, {
+          kind: "recovery",
+          persistent: true,
+        });
+        signal.throwIfAborted();
+        if (this.run !== run) return;
+      } catch (error) {
+        if (signal.aborted) return;
+        // Compatibility with embedders that do not support persistent
+        // questions or whose question renderer failed: retain the unanswered
+        // question visibly, never invent an answer or recursively ask again.
+        return c.done(value.question, { kind: "answer", question: true });
+      } finally {
+        if (signal.aborted || (typeof reply === "string" && reply.trim()))
+          this.harness.clearGoalQuestion({
+            ...goalToken,
+            questionId: waiting.pendingQuestion.id,
+          });
+      }
+      if (typeof reply !== "string" || !reply.trim())
+        return c.done(value.question, { kind: "answer", question: true });
+      if (interaction.turnStopCommand(reply)) {
+        this.pause();
+        return c.done(tr("Paused · Resume or add instructions"), {
+          kind: "status",
+          state: "paused",
+        });
+      }
+      const choice = { ...value, userAnswer: reply };
+      if (!this.harness.recordGoalAnswer(choice, goalToken)) return;
+      this.log.push(
+        this.taskMemory
+          ? recordChoice(this.taskMemory, choice, this.sequence)
+          : choice,
+      );
+      this.log = this.log.slice(-12);
+      // This is a real owner answer, not permission to replay an old batch.
+      // Re-enter normal admission/capture/effect checks AFTER worker cleanup.
+      recoveryAnswer = {
+        token: goalToken,
+        epoch: this.continuationEpoch || 0,
+      };
+      c.status?.(tr("Continuing the scheduled task"));
+    };
+    const pauseRecovery = async (reason, unavailable = false) => {
       const cause = unansweredQuestions.size
         ? tr("Your earlier question still needs an answer.")
         : recoveryLoop.protocol.awaitingFrame != null
@@ -4015,8 +4097,8 @@ class Pilot {
             : unavailable
               ? tr("I could not obtain a usable recovery assessment.")
               : tr("No usable new route was found.");
-      this.pause();
-      return paused(
+      if (!interactiveRecovery) this.pause();
+      return await paused(
         tr(
           "Paused · {reason} Progress is saved; the task is unfinished. Give an answer or a new instruction, or say continue to request one new decision.",
           { reason: cause },
@@ -4539,7 +4621,7 @@ class Pilot {
             { releaseStep: true },
           );
         this.pause();
-        return paused(
+        return await paused(
           tr(
             "Paused · Check the earlier input result before continuing. No repeated input was sent.",
           ),
@@ -4783,7 +4865,9 @@ class Pilot {
         // A source/authority/budget boundary can defer the schedule. Do not
         // label the queued goal completed or imply that it already ran.
         this.wire.previous = null;
-        return paused(tr("Scheduled task paused · Say “continue” to resume."));
+        return await paused(
+          tr("Scheduled task paused · Say “continue” to resume."),
+        );
       }
       if (back) {
         const note =
@@ -4895,7 +4979,7 @@ class Pilot {
             } catch (error) {
               if (!error?.questionExpired || combined.aborted) throw error;
               this.pause();
-              return paused(
+              return await paused(
                 tr(
                   "Paused · A choice is still needed; completed progress is preserved.",
                 ),
@@ -5046,9 +5130,9 @@ class Pilot {
           cap.fence();
           return ++staleCaptures <= 2;
         };
-        const pauseCapture = () => {
-          this.pause();
-          return paused(
+        const pauseCapture = async () => {
+          if (!interactiveRecovery) this.pause();
+          return await paused(
             tr(
               "Paused · The capture context kept changing. No further input was sent. Keep the target app stable, then say continue.",
             ),
@@ -5099,8 +5183,8 @@ class Pilot {
           work.check();
           if (captureDeadline.aborted) {
             preview?.controller.abort();
-            this.pause();
-            return paused(
+            if (!interactiveRecovery) this.pause();
+            return await paused(
               tr(
                 "Paused · The screen capture did not return in time. Progress is saved. Check screen-recording access and the target screen, then say continue.",
               ),
@@ -5112,7 +5196,7 @@ class Pilot {
             revision !== env.displayRevision?.()
           ) {
             if (reobserveCapture()) continue;
-            return pauseCapture();
+            return await pauseCapture();
           }
           throw error;
         }
@@ -5122,7 +5206,7 @@ class Pilot {
         combined.throwIfAborted();
         if (revision !== env.displayRevision?.()) {
           if (reobserveCapture()) continue;
-          return pauseCapture();
+          return await pauseCapture();
         }
         staleCaptures = 0;
         // A streamed prefix and its suffix can use separate controls. Keep
@@ -5824,7 +5908,9 @@ class Pilot {
                 const parked = recoveryLoop.parkedBudget();
                 c.status(
                   tr(
-                    "No usable next step yet. Waiting up to {seconds} seconds for new evidence, then I will pause and preserve progress.",
+                    interactiveRecovery
+                      ? "No usable next step yet. Waiting up to {seconds} seconds for new evidence, then I will ask for the missing information."
+                      : "No usable next step yet. Waiting up to {seconds} seconds for new evidence, then I will pause and preserve progress.",
                     { seconds: Math.ceil(parked.remaining / 1000) },
                   ),
                   "Waiting",
@@ -5841,11 +5927,14 @@ class Pilot {
                 combined.throwIfAborted();
                 work.check();
                 if (wake !== "advice" && !assessmentReady())
-                  return pauseRecovery("recovery-wait-expired", unavailable);
+                  return await pauseRecovery(
+                    "recovery-wait-expired",
+                    unavailable,
+                  );
               } else {
                 // Embedders without an advisory/observation lane cannot make
                 // event-driven progress. Report that capability boundary.
-                return pauseRecovery(reason, unavailable);
+                return await pauseRecovery(reason, unavailable);
               }
             }
           }
@@ -7744,7 +7833,7 @@ class Pilot {
             });
             if (!settled) {
               this.pause();
-              return paused(tr("Paused · Resume or add instructions"));
+              return await paused(tr("Paused · Resume or add instructions"));
             }
             const samePrior =
               settled.id === priorGoalToken?.goalId &&
@@ -7994,9 +8083,9 @@ class Pilot {
           if (stream.started && !combined.aborted) {
             if (stream.error instanceof WindowsInputError)
               stream.receipt.error = stream.error.message;
-            this.pause();
+            if (!interactiveRecovery) this.pause();
             credit(stream.receipt);
-            return paused(
+            return await paused(
               tr("Paused · Actions completed {count}", {
                 count: stream.receipt.completed,
               }) +
@@ -8348,8 +8437,8 @@ class Pilot {
             trace("interrupted", error);
             if (combined.aborted) return;
             credit(stream.receipt);
-            this.pause();
-            return paused(
+            if (!interactiveRecovery) this.pause();
+            return await paused(
               tr("Paused · Invalid instructions after {count} actions.", {
                 count: stream.receipt.completed,
               }),
@@ -9252,7 +9341,7 @@ class Pilot {
             receipt.error = error.message;
             if (choice !== 0 && choice !== 1) {
               this.pause();
-              return paused(tr("Paused · No repeated input was sent."));
+              return await paused(tr("Paused · No repeated input was sent."));
             }
             // A confirmation never replays a stored queue or old coordinates.
             // Re-capture and ask the planner for a new batch under this goal.
@@ -9511,8 +9600,11 @@ class Pilot {
           ? tr("Task time limit reached.")
           : e.message;
         if (!deadline.aborted && e instanceof PointerAlignmentError) {
-          this.pause();
-          paused(tr("Paused · Could not verify the pointer position."));
+          if (!interactiveRecovery) this.pause();
+          await paused(
+            tr("Paused · Could not verify the pointer position."),
+            "pointer-unconfirmed",
+          );
         } else if (
           (!deadline.aborted &&
             (e instanceof Takeover || e instanceof WindowsInputError)) ||
@@ -9522,7 +9614,17 @@ class Pilot {
           // A declined deletion pauses its in-flight batch, not the Goal or
           // its verified progress. Only an explicit task cancellation clears
           // task memory; resuming still requires fresh evidence/authorization.
-          paused(c.translate(message));
+          await paused(c.translate(message));
+        } else if (interactiveRecovery) {
+          await askRecovery(
+            deadline.aborted
+              ? "task-deadline"
+              : /network|connection|fetch|model|gateway|timeout|timed out/iu.test(
+                    message,
+                  )
+                ? "model-unavailable"
+                : "execution-unconfirmed",
+          );
         } else if (windows && this.pending && env.recover) {
           // Close the broken transport, keeping only the current session.
           // A resume starts with a new image and the last known receipt.
@@ -9552,6 +9654,32 @@ class Pilot {
         if (!this.listening) cap.stop();
       }
       if (handoff) await require("./task-continuation").follow(this, handoff);
+      if (recoveryAnswer) {
+        // Give already queued user input priority over this continuation.
+        // The answer ticket is local to this run and cannot revive another
+        // goal, a user stop, or a task superseded during question cleanup.
+        await new Promise((resolve) => setImmediate(resolve));
+        const current = this.harness.goalCurrent(recoveryAnswer.token.scope);
+        if (
+          !signal.aborted &&
+          !this.run &&
+          (this.continuationEpoch || 0) === recoveryAnswer.epoch &&
+          this.harness.intentCurrent(recoveryAnswer.token.scope) ===
+            inkIntent &&
+          !env.ownerInputPending?.(speaker.id) &&
+          current?.id === recoveryAnswer.token.goalId &&
+          current.revision === recoveryAnswer.token.revision &&
+          current.status === "active" &&
+          !current.pendingQuestion
+        ) {
+          this.harness.intent("继续", {
+            scope: recoveryAnswer.token.scope,
+            source: "recovery-answer",
+            goalId: current.id,
+          });
+          await this.ask("继续");
+        }
+      }
     }
   }
 }

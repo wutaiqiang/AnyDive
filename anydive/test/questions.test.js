@@ -3,6 +3,29 @@ const assert = require("node:assert/strict");
 const { Questions, validate } = require("../app/questions");
 const question = { question: "保存到哪个文件夹？", options: ["桌面", "下载"] };
 
+test("explicit recovery questions remain visible until answer or owner interruption", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const q = new Questions(() => {}, { timeoutMs: 10, maxWaitMs: 20 });
+  const waiting = q.ask(question, undefined, {
+    kind: "recovery",
+    persistent: true,
+  });
+  t.mock.timers.tick(1000);
+  assert.equal(q.pending.question, question.question);
+  assert.equal(q.pending.persistent, true);
+  q.answer("桌面");
+  assert.equal(await waiting, "桌面");
+  const controller = new AbortController();
+  const cancelled = q.ask(question, controller.signal, {
+    kind: "recovery",
+    persistent: true,
+  });
+  const rejection = assert.rejects(cancelled, { name: "AbortError" });
+  controller.abort();
+  await rejection;
+  assert.equal(q.pending, null);
+});
+
 test("omitted choices are a free-text question, not an implicit answer", async () => {
   assert.deepEqual(validate({ question: "你想让我接下来做什么？" }), {
     question: "你想让我接下来做什么？",
