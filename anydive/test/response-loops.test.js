@@ -1264,6 +1264,60 @@ test("an admitted owner resume permits one decision without refunding attempts o
   );
 });
 
+test("owner resume after format handoff admits one decision without refunding the protocol episode", () => {
+  const memory = {};
+  const loop = new ExecutionRecovery(memory, token);
+  const failed = [{ action: "click", x: 500, y: 500 }];
+  loop.enter("step-evidence-exhausted", { frame: 10, pendingEffect: true });
+  loop.reject(failed, { frame: 10 });
+  assert(loop.formatRetry());
+  loop.consumeFormatRetry();
+  loop.handoffFormat(12, "Only expect; missing an executable action");
+  assert.equal(loop.plan(), false);
+  assert.equal(loop.continuePlanning("dispatch-failed"), false);
+  const protocol = structuredClone(loop.protocol);
+  const resumed = new ExecutionRecovery(
+    memory,
+    { ...token, revision: 2 },
+    { resume: true },
+  );
+  assert.equal(resumed.plan(), true);
+  assert.equal(resumed.state.admission.reason, "owner-resume-inspection");
+  assert.equal(resumed.plan(), false);
+  assert.equal(resumed.canCorrectFormat(), false);
+  assert.equal(resumed.consumeFormatRetry(), false);
+  assert.deepEqual(resumed.protocol, protocol);
+  assert(resumed.excluded(failed));
+  const restored = new ExecutionRecovery(
+    memory,
+    { ...token, revision: 2 },
+    { resume: true },
+  );
+  assert.equal(
+    restored.plan(),
+    false,
+    "same revision cannot refill the decision",
+  );
+  assert.equal(restored.fallbackDecision(), false);
+});
+
+test("owner resume after format handoff does not answer a pending user choice", () => {
+  const memory = {
+    questionMemory: { ...token, rows: [{ state: "unanswered" }] },
+  };
+  const loop = new ExecutionRecovery(memory, token);
+  loop.formatRetry();
+  loop.handoffFormat(12, "Missing action");
+  const resumed = new ExecutionRecovery(
+    memory,
+    { ...token, revision: 2 },
+    { resume: true },
+  );
+  assert.equal(resumed.plan(), false);
+  assert.equal(resumed.canCorrectFormat(), false);
+  assert.equal(resumed.protocol.awaitingFrame, 12);
+});
+
 test("recovery joins one already-started supervision request, not a rolling queue", async (t) => {
   const first = Promise.withResolvers(),
     later = Promise.withResolvers();
@@ -2067,4 +2121,71 @@ test("fresh reinspection clears only its own failed attempt and exclusion, inclu
   );
   assert(resumed.plan(), "remaining work receives a planning opportunity");
   assert(resumed.excluded(unrelated), "not a blanket failure reset");
+});
+
+test("verified independent preparation continues without refunding format or unbounded new tabs", () => {
+  const memory = {};
+  const loop = new ExecutionRecovery(memory, token);
+  loop.formatRetry();
+  loop.consumeFormatRetry();
+  loop.handoffFormat(1, "Missing action");
+  const steps = require("../app/pilot/dsl").parse(
+    'hotkey cmd+t\npaste "https://example.test/search"\npress enter',
+  );
+  const protocol = structuredClone(loop.protocol);
+  const verify = (key, overrides = {}) =>
+    loop.progress(key, {
+      frame: 3,
+      dispatchedFrame: 2,
+      evidence: "Requested search page visible",
+      steps,
+      independentPreparation: true,
+      ...overrides,
+    });
+  verify("stale", { frame: 2 });
+  assert.equal(loop.plan(), false);
+  verify("unbound", { independentPreparation: false });
+  assert.equal(loop.plan(), false);
+  verify("new-tab:1");
+  assert(loop.plan());
+  assert.equal(loop.state.admission.reason, "verified-independent-preparation");
+  assert.equal(loop.plan(), false);
+  verify("new-tab:1");
+  verify("same-route-different-frame", { frame: 5, dispatchedFrame: 4 });
+  assert.equal(loop.plan(), false);
+  for (let i = 1; i <= loop.limit; i++) {
+    const next = steps.map((s) =>
+      s.action === "paste"
+        ? { ...s, text: `https://example.test/search?q=${i}` }
+        : s,
+    );
+    verify(`new-tab:${i + 1}`, {
+      steps: next,
+      frame: 5 + i,
+      dispatchedFrame: 4 + i,
+    });
+    assert.equal(loop.plan(), i < loop.limit, "per-obstacle preparation cap");
+  }
+  assert.deepEqual(loop.protocol, protocol);
+  assert.equal(loop.canCorrectFormat(), false);
+});
+
+test("the parked recovery deadline survives reconstruction and irrelevant wakeups", () => {
+  let now = 1000;
+  const memory = {};
+  let loop = new ExecutionRecovery(memory, token, { clock: () => now });
+  loop.enter("target-unverified", { frame: 1 });
+  loop.plan();
+  loop.plan();
+  loop.park("recovery-no-new-route");
+  assert.equal(loop.parkedBudget().remaining, 15000);
+  now += 11000;
+  loop = new ExecutionRecovery(memory, token, { clock: () => now });
+  loop.park("recovery-review-unavailable");
+  assert.equal(loop.parkedBudget().remaining, 4000);
+  assert.equal(loop.plan(), false);
+  now += 4000;
+  assert.equal(loop.parkedBudget().remaining, 0);
+  loop.park("recovery-no-new-route");
+  assert.equal(loop.parkedBudget().remaining, 0);
 });

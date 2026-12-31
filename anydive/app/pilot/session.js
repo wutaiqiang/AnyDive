@@ -3577,7 +3577,8 @@ class Pilot {
       });
       return Error(tr("Task token budget reached."));
     };
-    let staleClicks = 0;
+    let staleClicks = 0,
+      staleCaptures = 0;
     const reobserveLimit = (error, receipt) => {
       if (!(error instanceof Reobserve) || error.code?.startsWith("scroll-"))
         return false;
@@ -3710,7 +3711,7 @@ class Pilot {
     };
     const repairProgress = (
       key,
-      { frame, dispatchedFrame, evidence, steps },
+      { frame, dispatchedFrame, evidence, steps, independentPreparation },
     ) => {
       const blocked = methodBlock();
       if (blocked) {
@@ -3734,6 +3735,7 @@ class Pilot {
         dispatchedFrame,
         evidence,
         steps,
+        independentPreparation,
       });
     };
     const retryTask = Symbol("retry-task");
@@ -3974,6 +3976,27 @@ class Pilot {
           ...fields,
         });
       return c.done(message, { kind: "status", state: "paused" });
+    };
+    const pauseRecovery = (reason, unavailable = false) => {
+      const cause = unansweredQuestions.size
+        ? tr("Your earlier question still needs an answer.")
+        : recoveryLoop.protocol.awaitingFrame != null
+          ? tr("I could not generate a valid next action.")
+          : cycle?.needsRepair
+            ? tr(
+                "The last step is still unverified; I will not blindly repeat it.",
+              )
+            : unavailable
+              ? tr("I could not obtain a usable recovery assessment.")
+              : tr("No usable new route was found.");
+      this.pause();
+      return paused(
+        tr(
+          "Paused · {reason} Progress is saved; the task is unfinished. Give an answer or a new instruction, or say continue to request one new decision.",
+          { reason: cause },
+        ),
+        reason,
+      );
     };
     const finishSpeech = (answer) => {
       if (heldSpeech) {
@@ -4989,43 +5012,82 @@ class Pilot {
           (extraLane === "camera" && env.camera?.() !== false)
         )
           work.use(extraLane);
+        const reobserveCapture = () => {
+          preview?.controller.abort();
+          this.wire.previous = null;
+          output = undefined;
+          region = null;
+          cap.fence();
+          return ++staleCaptures <= 2;
+        };
+        const pauseCapture = () => {
+          this.pause();
+          return paused(
+            tr(
+              "Paused · The capture context kept changing. No further input was sent. Keep the target app stable, then say continue.",
+            ),
+            "capture-context-unstable",
+          );
+        };
+        const captureDeadline = AbortSignal.timeout(8000);
+        const captureSignal = AbortSignal.any([combined, captureDeadline]);
         try {
-          frame = await captureTogether(
-            async (current) => {
-              let primary =
-                preview?.frame ||
-                (await cap.frame(
-                  region,
-                  current,
-                  visualHints ? env.analyzeView : undefined,
-                ));
-              if (task && !preview?.frame) {
-                ({ frame: primary, view } = await settle(
-                  cap,
-                  primary,
-                  task.last?.view,
-                  env.sample,
-                  region ? 0 : task.until,
-                  current,
-                  () => revision === env.displayRevision?.(),
-                ));
-              }
-              return primary;
-            },
-            extraLane &&
-              !preview?.frame?.meta?.lanes?.[extraLane] &&
-              typeof env.secondaryFrame === "function"
-              ? (current) => env.secondaryFrame(current, { lane: extraLane })
-              : null,
-            combined,
-            {
-              merge: (primary, extra) =>
-                attachExtraFrame(primary, extra, extraLane === "screen"),
-            },
+          frame = await abortable(
+            captureTogether(
+              async (current) => {
+                let primary =
+                  preview?.frame ||
+                  (await cap.frame(
+                    region,
+                    current,
+                    visualHints ? env.analyzeView : undefined,
+                  ));
+                if (task && !preview?.frame) {
+                  ({ frame: primary, view } = await settle(
+                    cap,
+                    primary,
+                    task.last?.view,
+                    env.sample,
+                    region ? 0 : task.until,
+                    current,
+                    () => revision === env.displayRevision?.(),
+                  ));
+                }
+                return primary;
+              },
+              extraLane &&
+                !preview?.frame?.meta?.lanes?.[extraLane] &&
+                typeof env.secondaryFrame === "function"
+                ? (current) => env.secondaryFrame(current, { lane: extraLane })
+                : null,
+              captureSignal,
+              {
+                merge: (primary, extra) =>
+                  attachExtraFrame(primary, extra, extraLane === "screen"),
+              },
+            ),
+            captureSignal,
           );
         } catch (error) {
-          if (!combined.aborted && revision !== env.displayRevision?.())
-            continue;
+          combined.throwIfAborted();
+          work.check();
+          if (captureDeadline.aborted) {
+            preview?.controller.abort();
+            this.pause();
+            return paused(
+              tr(
+                "Paused · The screen capture did not return in time. Progress is saved. Check screen-recording access and the target screen, then say continue.",
+              ),
+              "capture-timeout",
+            );
+          }
+          if (
+            error?.captureContextChanged === true ||
+            revision !== env.displayRevision?.()
+          ) {
+            if (reobserveCapture()) continue;
+            return pauseCapture();
+          }
           throw error;
         }
         if (task && !view) view = env.sample?.(frame.images?.[0]);
@@ -5033,9 +5095,10 @@ class Pilot {
           this.workingMemory.observe(frame.images[0]);
         combined.throwIfAborted();
         if (revision !== env.displayRevision?.()) {
-          preview?.controller.abort();
-          continue;
+          if (reobserveCapture()) continue;
+          return pauseCapture();
         }
+        staleCaptures = 0;
         // A streamed prefix and its suffix can use separate controls. Keep
         // both guarded until the full input batch has a fresh, valid frame.
         if (env.firstWindow) {
@@ -5502,11 +5565,19 @@ class Pilot {
             switchApp: typeof recoveryControls?.switchApp === "function",
             app: nativeApp,
           });
+        // Reserve the owner's NEW decision through old-receipt inspection.
+        // Do not spend it before a planner POST or let inconclusive old
+        // evidence swallow it. Other automatic recovery budgets are unchanged.
+        const ownerInspection =
+          recoveryLoop.state.nextAdmission === "owner-resume-inspection" &&
+          !!(
+            cycle?.pending?.reconciling || cycle?.pending?.row.reconciliations
+          );
         const recoveryReady =
           repairingFormat ||
           !canRepairMethod ||
           recoveryRoute ||
-          recoveryLoop.plan();
+          (!ownerInspection && recoveryLoop.plan());
         if (!recoveryReady) {
           // Do not promote a local method budget into a whole-task stop.
           // The shared snapshot wakes coalesced slow reassessment. Without
@@ -5702,15 +5773,15 @@ class Pilot {
                 ? "recovery-review-unavailable"
                 : "recovery-no-new-route";
               if (supervisor) {
-                // Expiring a LOCAL decision/inspection budget cannot close
-                // the WHOLE long-running task, its eyes or its supervisor.
-                // Park without timer/poll/model-call churn. A fresh scoped
-                // scene can wake coalesced supervision; only admitted advice
-                // wakes execution. User steer/stop/source changes still abort.
+                // Give genuine late evidence a short event window, not an
+                // endless "running" status. No polling/model calls are bought
+                // by this deadline; without a usable route, report one pause.
                 recoveryLoop.park(reason);
+                const parked = recoveryLoop.parkedBudget();
                 c.status(
                   tr(
-                    "This step is blocked. Progress is saved; watching for new evidence or a usable route.",
+                    "No usable next step yet. Waiting up to {seconds} seconds for new evidence, then I will pause and preserve progress.",
+                    { seconds: Math.ceil(parked.remaining / 1000) },
                   ),
                   "Waiting",
                 );
@@ -5719,22 +5790,18 @@ class Pilot {
                   token: goalToken,
                   signal: combined,
                   after: waiting.after,
-                  timeoutMs: null,
+                  timeoutMs: parked.remaining,
                   assessmentReady,
                   onObservation: onRecoveryObservation,
                 });
                 combined.throwIfAborted();
                 work.check();
+                if (wake !== "advice" && !assessmentReady())
+                  return pauseRecovery("recovery-wait-expired", unavailable);
               } else {
                 // Embedders without an advisory/observation lane cannot make
                 // event-driven progress. Report that capability boundary.
-                this.pause();
-                return paused(
-                  tr(
-                    "The recovery check did not return usable evidence. Completed work is saved; the task is unfinished.",
-                  ),
-                  reason,
-                );
+                return pauseRecovery(reason, unavailable);
               }
             }
           }
@@ -5914,6 +5981,7 @@ class Pilot {
           }
         }
         const evidenceOnly =
+          ownerInspection ||
           !!stepTicket?.pending.row.reconciliations ||
           (!!stepTicket && !recoveryReady);
         const stepTimeoutMs =
@@ -6159,6 +6227,9 @@ class Pilot {
                     dispatchedFrame: result.frame,
                     evidence: result.evidence,
                     steps: stepTicket.pending.steps || reconciledSteps,
+                    independentPreparation:
+                      stepTicket.pending.independentRoute === true &&
+                      !stepTicket.partial,
                   },
                 );
               if (result?.status === "not-achieved" && stepTicket.pending.steps)
@@ -8609,8 +8680,17 @@ class Pilot {
         const passiveWait = steps.every((step) =>
           ["observe", "sleep", "wait"].includes(step.action),
         );
+        const independentRoute =
+          !unansweredQuestions.size &&
+          require("./action-semantics").independentNavigation(steps, {
+            // Only a freshly measured foreground app, not a planner label or
+            // stale frame fallback, can establish this route's precondition.
+            app: nativeApp,
+            platform: env.platform ?? process.platform,
+          });
         if (
-          (cycle?.needsRepair || unansweredQuestions.size) &&
+          (unansweredQuestions.size ||
+            (cycle?.needsRepair && !independentRoute)) &&
           steps.some((step) => {
             const sem = require("./action-semantics").describe(step);
             return (
@@ -8629,7 +8709,7 @@ class Pilot {
           await stream.cancel();
           recoverTask(
             "dependent-input-unverified",
-            "Editing/submitting/toggling depends on an unresolved prerequisite or unanswered choice. Inspect CURRENT state and establish the target with a navigation/focus/search step first; continue independent work, not the dependent mutation or the same question.",
+            "Editing/submitting/toggling depends on an unresolved prerequisite or unanswered choice. Inspect CURRENT state and establish the target with a navigation/focus/search step first; continue independent work, not the dependent mutation or the same question. In a freshly identified browser, a new-tab shortcut followed by one explicit HTTP(S) URL and Enter can navigate independently while retaining this unresolved receipt. Bare Enter or editing the old field is not independent.",
           );
           continue;
         }
@@ -8786,12 +8866,15 @@ class Pilot {
                 displayRevision: revision,
               })
             : null;
-        if (cycleStep != null)
+        if (cycleStep != null) {
+          // Transient proof belongs to THIS dispatch, never a restored row.
+          cycle.pending.independentRoute = independentRoute;
           diagnoseStep("prepared", cycleStep, {
             stage: "action",
             state: "prepared",
             frame: description.frame,
           });
+        }
         const inputWatch = env.disarm();
         const receipt = Object.assign(stream.receipt, {
           requested: steps.length,

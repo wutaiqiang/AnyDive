@@ -7,6 +7,7 @@ const {
   barrier,
   repeatKind,
   navigationSteps,
+  independentNavigation,
 } = require("../app/pilot/action-semantics");
 
 test("capabilities recognize browsers and leave unknown apps permissive", () => {
@@ -142,4 +143,93 @@ test("held navigation modifiers keep releases but cannot bypass the observation 
   );
   assert.equal(navigationSteps(parse("press ctrl+tab"))[0].kind, "group");
   assert.equal(navigationSteps(parse("press shift+tab"))[0].kind, "control");
+});
+
+test("only a fresh-browser new-tab HTTP navigation is independent of old input", () => {
+  for (const [platform, key] of [
+    ["darwin", "cmd+t"],
+    ["win32", "ctrl+t"],
+    ["linux", "ctrl+t"],
+  ]) {
+    for (const verb of ["type", "paste"]) {
+      assert(
+        independentNavigation(
+          parse(
+            `${key.startsWith("cmd") ? "hotkey" : "press"} ${key}\n${verb} "https://example.test/search?q=GPU"\npress enter\ninspect`,
+          ),
+          { app: "Google Chrome", platform },
+        ),
+      );
+    }
+  }
+  const candidate = parse(
+    'hotkey cmd+t\npaste "https://example.test"\npress enter',
+  );
+  for (const app of [null, "", "WeChat"])
+    assert.equal(
+      independentNavigation(candidate, { app, platform: "darwin" }),
+      false,
+    );
+  for (const platform of [undefined, "win32", "linux", "unknown"])
+    assert.equal(
+      independentNavigation(candidate, { app: "Safari", platform }),
+      false,
+    );
+  for (const commands of [
+    "press enter",
+    'paste "https://example.test"\npress enter',
+    'hotkey cmd+l\npaste "https://example.test"\npress enter',
+    'hotkey cmd+t\npaste "GPU news"\npress enter',
+    'hotkey cmd+t\npaste "javascript:alert(1)"\npress enter',
+    'hotkey cmd+t\npaste "file:///tmp/test"\npress enter',
+    'hotkey cmd+t\npaste "https://user:password@example.test"\npress enter',
+    'hotkey cmd+t\npaste "https://example.test has spaces"\npress enter',
+    'hotkey cmd+t\npaste "https://example.test"\npress tab',
+    'hotkey cmd+t\npaste "https://example.test"\npress enter\npress enter',
+    'hotkey cmd+t\npaste "https://example.test"\npress enter\nclick 50,50',
+  ])
+    assert.equal(
+      independentNavigation(parse(commands), {
+        app: "Safari",
+        platform: "darwin",
+      }),
+      false,
+      commands,
+    );
+  candidate[1].deletion = true;
+  assert.equal(
+    independentNavigation(candidate, { app: "Safari", platform: "darwin" }),
+    false,
+  );
+});
+
+test("independent navigation requires an exact native browser name, not a substring", () => {
+  const steps = parse(
+    'hotkey cmd+t\npaste "https://example.test/search"\npress enter',
+  );
+  for (const app of [
+    "Ledger Live",
+    "Search",
+    "Opera Editor",
+    "Safari Notes",
+    "Microsoft Edge WebView2",
+  ])
+    assert.equal(
+      independentNavigation(steps, { app, platform: "darwin" }),
+      false,
+      app,
+    );
+  for (const app of [
+    "Safari.app",
+    "Google Chrome",
+    "Google Chrome Canary",
+    "Microsoft Edge",
+    "Firefox",
+    "谷歌浏览器",
+  ])
+    assert.equal(
+      independentNavigation(steps, { app, platform: "darwin" }),
+      true,
+      app,
+    );
 });

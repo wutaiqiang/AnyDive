@@ -1,6 +1,13 @@
 const { WorkScheduler } = require("./scheduler");
 const { abortable } = require("../visual-lanes");
 
+// Distinguish a retired capture from owner/source cancellation. Only the
+// former may request a bounded fresh capture while the owning work is live.
+const contextChanged = () =>
+  Object.assign(new DOMException("Capture context changed.", "AbortError"), {
+    captureContextChanged: true,
+  });
+
 // Read-only reuse, never an input authorization cache. Foreground action
 // captures are always fresh. Background semantics may borrow an overview
 // already being captured, preserving its original time and sequence number.
@@ -72,8 +79,7 @@ class CaptureBroker {
       if (owner) {
         const frame = await abortable(owner.promise, signal);
         signal?.throwIfAborted();
-        if (!validContext())
-          throw new DOMException("Capture context changed.", "AbortError");
+        if (!validContext()) throw contextChanged();
         return { ...frame, metrics: { ...frame.metrics, reused: true } };
       }
     }
@@ -103,8 +109,7 @@ class CaptureBroker {
           signal: current,
           ...(background && { key: consumer }),
         });
-        if (!validContext())
-          throw new DOMException("Capture context changed.", "AbortError");
+        if (!validContext()) throw contextChanged();
         const started = this.clock();
         const raw = await abortable(
           Promise.resolve().then(() => {
@@ -114,8 +119,7 @@ class CaptureBroker {
           lease.signal,
         );
         lease.signal.throwIfAborted();
-        if (!validContext())
-          throw new DOMException("Capture context changed.", "AbortError");
+        if (!validContext()) throw contextChanged();
         const frame = { ...raw, meta: { ...raw?.meta, captureSequence: id } };
         const at = frame.meta.frameTime ?? started;
         if (reusable && frame.images?.length === 1)
@@ -134,9 +138,7 @@ class CaptureBroker {
   clear() {
     this.cached = null;
     this.generation++;
-    this.controller.abort(
-      new DOMException("Capture context changed.", "AbortError"),
-    );
+    this.controller.abort(contextChanged());
     this.controller = new AbortController();
   }
 }

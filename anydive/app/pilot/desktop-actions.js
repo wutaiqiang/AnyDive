@@ -61,6 +61,8 @@ const tool = {
   description:
     instructions +
     " " +
+    require("./keyboard-navigation").inputPolicy +
+    " " +
     require("./browser-navigation-policy") +
     " " +
     require("./focused-input").policy +
@@ -228,6 +230,13 @@ function compile(args) {
   )
     fail(
       "desktop needs a non-empty actions array. expect/target alone do not execute anything.",
+      Object.keys(args).every((k) =>
+        ["actions", "expect", "target"].includes(k),
+      ) &&
+        (args.actions === undefined ||
+          (Array.isArray(args.actions) && !args.actions.length))
+        ? { code: "missing-action" }
+        : {},
     );
   const lines = [];
   const terminal =

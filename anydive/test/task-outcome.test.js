@@ -33,6 +33,19 @@ test("supervision timeout fallback keeps the goal but disables deliberate thinki
           /previous advisory request timed out/,
         );
         assert.match(body.messages[0].content, /ONGOING task/);
+        assert(
+          body.messages[0].content.includes(
+            require("../app/pilot/keyboard-navigation").advicePolicy,
+          ),
+        );
+        assert.match(
+          body.messages[0].content,
+          /concrete candidate action AND its prerequisite/,
+        );
+        assert.match(
+          body.messages[0].content,
+          /press Enter once and check for results/,
+        );
         return Response.json({
           choices: [
             { message: { content: JSON.stringify(result("continue")) } },

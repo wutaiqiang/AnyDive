@@ -169,6 +169,42 @@ function describe(step) {
   };
 }
 
+// Narrow dependency proof, NOT a general input/approval bypass. A fresh tab
+// establishes its own address field and leaves the unresolved old page alone.
+// Existing repeat, effect, context and permission checks still run afterward.
+function independentNavigation(steps, { app, platform } = {}) {
+  if (
+    // General capability hints accept partial names; a dependency exception
+    // needs a positive native identity. "Ledger Live" contains "edge", but
+    // must never inherit the new-tab/address-field proof of a browser.
+    (!BROWSERS.includes(normalizedApp(app)) &&
+      !require("../browser-tabs").browserFor(app)) ||
+    !["darwin", "win32", "linux"].includes(platform) ||
+    steps.length < 3 ||
+    steps.some((step) => step.deletion) ||
+    normalizeChord(steps[0]) !==
+      (platform === "darwin" ? "meta+t" : "ctrl+t") ||
+    !TEXT.has(steps[1].action) ||
+    steps[2].action !== "press" ||
+    normalizeChord(steps[2]) !== "enter" ||
+    steps.slice(3).some((step) => !["observe", "inspect"].includes(step.action))
+  )
+    return false;
+  const text = steps[1].text;
+  if (
+    typeof text !== "string" ||
+    !/^https?:\/\//iu.test(text) ||
+    /[\s\p{Cc}]/u.test(text)
+  )
+    return false;
+  try {
+    const url = new URL(text);
+    return !!url.hostname && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
 // A precondition failure means the action cannot work in the current app. It
 // is returned to the model with the reason instead of being dispatched.
 function precondition(step, context = {}) {
@@ -334,4 +370,5 @@ module.exports = {
   repeatKind,
   isConsequential,
   normalizeChord,
+  independentNavigation,
 };

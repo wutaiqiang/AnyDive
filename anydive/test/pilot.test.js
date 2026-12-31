@@ -16933,6 +16933,101 @@ test("Pilot pairs a typed-format rejection with its correction and executes inpu
   assert.match(second[2].content, /No effects executed.*non-empty actions/);
 });
 
+for (const protocol of ["legacy", "typed"])
+  test(`${protocol}: metadata-only search recovery corrects to one Enter without mouse localization`, async (t) => {
+    const f = setup([], { visualSession: true });
+    t.after(() => f.pilot.close());
+    stepCycleFixture(f);
+    f.pilot.env.platform = "darwin";
+    f.pilot.env.app = f.pilot.env.foregroundApp = () => "Safari";
+    f.pilot.env.ground = () =>
+      assert.fail("A verified focused search needs no pointer grounding");
+    let reviewed = 0;
+    f.pilot.env.verifyStep = async () => {
+      reviewed++;
+      return { outcome: "verified", evidence: "Search results appeared" };
+    };
+    const requests = [];
+    const replies =
+      protocol === "typed"
+        ? [
+            {
+              actions: [],
+              expect: "Search results appear",
+              target: "Focused search field",
+            },
+            {
+              actions: [{ action: "press", key: "enter", deletion: null }],
+              expect: "Search results appear",
+              target: "Focused search field",
+            },
+            {
+              actions: [{ action: "done", text: "搜索结果已出现" }],
+              expect: "",
+              target: "",
+            },
+          ]
+        : [
+            { commands: 'expect "Search results appear"' },
+            { commands: 'expect "Search results appear"\npress enter' },
+            { commands: 'done "搜索结果已出现"' },
+          ];
+    f.pilot.wire = new DeepSeekTransport("fixture", async (_, init) => {
+      const body = JSON.parse(init.body);
+      requests.push(body);
+      assert(requests.length <= replies.length);
+      if (requests.length === 3)
+        assert.equal(f.pilot.taskMemory.protocolRecovery.corrections, 1);
+      if (requests.length === 2) {
+        assert.deepEqual(
+          f.ctx.events,
+          [],
+          "metadata-only proposals dispatch nothing",
+        );
+        const correction = body.messages.find((m) => m.role === "tool").content;
+        assert.match(
+          correction,
+          /one real action suitable for the CURRENT target/,
+        );
+        assert.match(
+          correction,
+          /not an instruction to send a message or retry an uncertain submission/,
+        );
+        assert.match(
+          correction,
+          protocol === "typed" ? /"key":"enter"/ : /press enter/,
+        );
+      }
+      return Response.json({
+        choices: [
+          {
+            message: {
+              tool_calls: [
+                {
+                  id: "search-" + requests.length,
+                  type: "function",
+                  function: {
+                    name: "desktop",
+                    arguments: JSON.stringify(replies[requests.length - 1]),
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      });
+    });
+    const send = f.pilot.wire.send.bind(f.pilot.wire);
+    f.pilot.wire.send = (base, ...args) =>
+      send({ ...base, desktopProtocol: protocol }, ...args);
+    await f.pilot.ask("当前搜索框已聚焦且已有光刻机，按回车提交一次搜索");
+    assert.deepEqual(f.errors, []);
+    assert.equal(requests.length, 3);
+    assert.deepEqual(f.ctx.events, [["key", "enter"]]);
+    assert.equal(reviewed, 1);
+    assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+  });
+
 test("Pilot repairs missing quotes then consumes legacy outer metadata without another retry", async (t) => {
   const f = setup([], { visualSession: true });
   t.after(() => f.pilot.close());
@@ -17736,3 +17831,270 @@ test(
     assert.equal(context.executionLoop.excludedMethods.length, 3);
   },
 );
+
+// Historical recovery state: search remains uncertain, protocol correction is
+// exhausted, and the owner resumes the SAME goal. Only OS/model boundaries are
+// mocked; the old receipt is never made successful to unblock the test.
+for (const replacement of [
+  "new-tab",
+  "unverified-new-tab",
+  "bare-enter",
+  "missing-action",
+  "unknown-foreground",
+  "lookalike-foreground",
+])
+  test(
+    `owner continue after unresolved search and format exhaustion: ${replacement}`,
+    { timeout: 5000 },
+    async (t) => {
+      const {
+        ExecutionRecovery,
+        TaskSupervisor,
+      } = require("../app/pilot/response-loops");
+      t.mock.method(ExecutionRecovery.prototype, "waitBudget", function () {
+        return { after: this.state.evidenceAfter, remaining: 0 };
+      });
+      const drain = TaskSupervisor.prototype.drain;
+      t.mock.method(TaskSupervisor.prototype, "drain", function () {
+        this.interval = 0;
+        return drain.call(this);
+      });
+      const f = setup([]);
+      t.after(() => f.pilot.close());
+      stepCycleFixture(f);
+      f.pilot.env.platform = "darwin";
+      f.pilot.env.app = f.pilot.env.foregroundApp = () => "Safari";
+      let continuing = false,
+        calls = 0,
+        resumedCalls = 0,
+        reconciled = 0;
+      const states = [];
+      f.pilot.env.reviewTurn = async () => ({
+        mode: "action",
+        operation: continuing ? "continue" : "new",
+      });
+      f.pilot.env.superviseTask = async () => ({
+        outcome: "continue",
+        evidence: "Search result still not established",
+        remaining: ["Find search results"],
+        obligations: [
+          {
+            id: "search",
+            description: "Find search results",
+            state: "pending",
+            evidence: "Search result not established",
+          },
+        ],
+        proposalDecisions: [],
+      });
+      f.pilot.env.diagnose = (_, row) => {
+        states.push(row);
+        if (row.loopState === "waiting-change") f.pilot.pause();
+      };
+      f.pilot.env.verifyStep = async ({ step, reconciling }) => {
+        if (step.id === 1) {
+          if (continuing && reconciling) reconciled++;
+          return {
+            outcome: "uncertain",
+            evidence: "Search result not visible",
+          };
+        }
+        return replacement === "unverified-new-tab"
+          ? {
+              outcome: "uncertain",
+              evidence: "New tab result not yet established",
+            }
+          : {
+              outcome: "verified",
+              evidence: "Requested results visible in the new tab",
+            };
+      };
+      const url = "https://example.test/search?q=GPU";
+      f.pilot.wire.send = async (_base, _items, checkpoint) => {
+        assert(
+          ++calls < 12,
+          "bounded recovery must not keep buying planner requests",
+        );
+        if (!continuing)
+          return calls === 1
+            ? batch(calls, 'expect "Search results visible"\npress enter')
+            : batch(calls, 'expect "Search results visible"');
+        resumedCalls++;
+        const context = checkpointContext(checkpoint());
+        assert.equal(context.executionLoop.formatCorrections, 1);
+        assert.equal(context.executionCycle.steps[0].status, "unverified");
+        if (resumedCalls === 1) {
+          assert.equal(
+            context.executionLoop.admission.reason,
+            "owner-resume-inspection",
+          );
+          if (replacement === "bare-enter") return batch(calls, "press enter");
+          if (replacement === "missing-action")
+            return batch(calls, 'expect "Search results visible"');
+          return batch(calls, `hotkey cmd+t\npaste "${url}"\npress enter`);
+        }
+        return batch(calls, 'done "搜索结果已显示"');
+      };
+      await f.pilot.ask("搜索 GPU 新闻，保留当前页面");
+      assert.deepEqual(f.errors, []);
+      assert.equal(f.pilot.taskMemory.protocolRecovery.episodeCorrections, 1);
+      assert(
+        Number.isInteger(f.pilot.taskMemory.protocolRecovery.awaitingFrame),
+      );
+      const memory = f.pilot.taskMemory;
+      const original = structuredClone(memory.executionCycle.rows[0]);
+      assert.equal(original.status, "unverified");
+      continuing = true;
+      if (replacement === "unknown-foreground")
+        f.pilot.env.foregroundApp = () => null;
+      if (replacement === "lookalike-foreground")
+        f.pilot.env.foregroundApp = () => "Ledger Live";
+      await f.pilot.ask("继续");
+      assert.deepEqual(f.errors, []);
+      assert.equal(
+        resumedCalls,
+        replacement === "new-tab" ? 2 : 1,
+        "one useful route decision; only verified preparation can admit its continuation",
+      );
+      assert(
+        reconciled > 0,
+        "resume inspects the old receipt before choosing independent work",
+      );
+      assert.deepEqual(
+        f.ctx.events,
+        ["new-tab", "unverified-new-tab"].includes(replacement)
+          ? [
+              ["key", "enter"],
+              ["key", "meta+t"],
+              ["paste", url],
+              ["key", "enter"],
+            ]
+          : [["key", "enter"]],
+      );
+      const old = memory.executionCycle.rows[0];
+      assert.equal(old.status, "unverified");
+      assert.equal(old.outcome, "uncertain");
+      assert.equal(old.completed, original.completed);
+      assert.equal(old.signature, original.signature);
+      assert.equal(
+        states.some((row) => row.reason === "dependent-input-unverified"),
+        ["bare-enter", "unknown-foreground", "lookalike-foreground"].includes(
+          replacement,
+        ),
+      );
+      assert.equal(memory.protocolRecovery.episodeCorrections, 1);
+      assert.equal(
+        f.pilot.harness.goalCurrent().status,
+        replacement === "new-tab" ? "completed" : "paused",
+      );
+    },
+  );
+
+for (const change of [
+  "transient-app",
+  "unstable-app",
+  "unstable-display",
+  "owner-stop",
+  "unrelated-abort",
+])
+  test(`capture context has bounded local recovery: ${change}`, async (t) => {
+    const { CaptureBroker } = require("../app/harness/capture-broker");
+    const f = setup([
+      batch(1, 'type "first"'),
+      batch(2, 'type "second"'),
+      batch(3, 'done "两个字段已填写"'),
+    ]);
+    t.after(() => f.pilot.close());
+    const cap = stepCycleFixture(f);
+    const frame = cap.frame.bind(cap);
+    const broker = new CaptureBroker();
+    let captures = 0,
+      revision = 0;
+    f.pilot.env.displayRevision = () => revision;
+    const notices = [];
+    f.pilot.c.done = (message, details) => notices.push({ message, details });
+    cap.frame = async (...args) => {
+      captures++;
+      assert(captures < 8, "context churn must not retry capture forever");
+      if (change === "unstable-display") {
+        revision++;
+        return frame(...args);
+      }
+      if (change === "unrelated-abort")
+        throw new DOMException("Other source stopped.", "AbortError");
+      if (change === "transient-app" && captures !== 2) return frame(...args);
+      let current = true;
+      return broker.frame({ key: captures, valid: () => current }, async () => {
+        const image = await frame(...args);
+        current = false;
+        if (change === "owner-stop") f.pilot.pause();
+        return image;
+      });
+    };
+    await f.pilot.ask("填写两个字段，不要重复已经输入的内容");
+    if (change === "unrelated-abort") {
+      assert.equal(captures, 1);
+      assert.deepEqual(f.errors, ["Other source stopped."]);
+    } else assert.deepEqual(f.errors, []);
+    if (change === "transient-app") {
+      assert.deepEqual(f.ctx.events, [
+        ["type", "first"],
+        ["type", "second"],
+      ]);
+      assert.equal(f.requests.length, 3);
+      assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+    } else {
+      assert.deepEqual(f.ctx.events, []);
+      assert.equal(f.requests.length, 0);
+      assert.equal(captures, change.startsWith("unstable") ? 3 : 1);
+      if (change.startsWith("unstable")) {
+        assert.equal(notices.length, 1);
+        assert.equal(notices[0].details.state, "paused");
+        assert.match(notices[0].message, /kept changing/);
+        assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+      }
+    }
+  });
+
+test("a silent primary capture has a deadline and an explicit pause, not an infinite Looking state", async (t) => {
+  const f = setup([]);
+  t.after(() => f.pilot.close());
+  const cap = stepCycleFixture(f);
+  const started = Promise.withResolvers(),
+    blocked = Promise.withResolvers();
+  cap.frame = () => {
+    started.resolve();
+    return blocked.promise;
+  };
+  const timeout = AbortSignal.timeout;
+  let captureDeadline;
+  t.mock.method(AbortSignal, "timeout", (ms) => {
+    if (ms !== 8000) return timeout(ms);
+    captureDeadline = new AbortController();
+    return captureDeadline.signal;
+  });
+  const notices = [];
+  f.pilot.c.done = (message, details) => notices.push({ message, details });
+  const running = f.pilot.ask("填写当前字段");
+  await started.promise;
+  assert(
+    captureDeadline,
+    "a capture must have its own deadline even without a task time limit",
+  );
+  captureDeadline.abort(new DOMException("Capture timed out.", "TimeoutError"));
+  await running;
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.ctx.events, []);
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].details.state, "paused");
+  assert.match(notices[0].message, /capture did not return/);
+  blocked.resolve({ meta: {}, images: ["late"] });
+  await new Promise(setImmediate);
+  assert.equal(
+    f.requests.length,
+    0,
+    "late capture must not revive the paused task",
+  );
+});

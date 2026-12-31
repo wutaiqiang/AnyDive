@@ -18,6 +18,18 @@ function feedback(error, protocol) {
   if (error.code === "tool-protocol")
     return `${error.message} ${error.hint} Rejected stage: ${error.protocolReason}.`;
   if (error.code === "reading-not-requested") return error.message;
+  if (error.code === "missing-action")
+    return (
+      error.message +
+      " expect/target describe a result; they do not press a key. Return one real action suitable for the CURRENT target, following activeAdvice's concrete purpose when applicable. " +
+      "For a requested search whose query, current field focus and Enter binding are established, and whose earlier submission is not unresolved, the minimal action is " +
+      (protocol === "typed"
+        ? '{"actions":[{"action":"press","key":"enter","deletion":null}],"expect":"Search results appear","target":"Verified focused search field"}. '
+        : protocol === "raw"
+          ? "press enter. "
+          : '{"commands":"press enter"}. ') +
+      "This is a conditional format example, not an instruction to send a message or retry an uncertain submission. If focus is missing, use an exposed exact focus_next/focus_previous target, or inspect current focus before choosing a key. Do not repeat the same metadata-only reply, retype an already correct query, or add a mouse click merely to satisfy the format. Existing effect, dependency and approval checks still apply."
+    );
   const rejected = String(error.command || "").slice(0, 200);
   const details =
     error.message + ". " + (error.hint || "Correct the tool format.");

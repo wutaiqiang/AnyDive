@@ -1741,14 +1741,17 @@ test("whole-task disposition and waiting-evidence survive upload without raw obl
 
 test("recovery scheduling and dependent-input reasons survive sanitized diagnostics", (t) => {
   const d = fixture(t);
-  for (const reason of [
+  const reasons = [
     "recovery-current-state",
     "recovery-wait-expired",
+    "capture-context-unstable",
+    "capture-timeout",
     "recovery-fallback-ready",
     "step-plan-context-changed",
     "recovery-no-new-route",
     "dependent-input-unverified",
-  ]) {
+  ];
+  for (const reason of reasons) {
     d.record("task-feedback", {
       loopLane: "execution",
       loopState: "fallback-decision",
@@ -1759,7 +1762,10 @@ test("recovery scheduling and dependent-input reasons survive sanitized diagnost
     });
   }
   const rows = unpack(d).records.filter((row) => row.event === "task-feedback");
-  assert.equal(rows.length, 6);
+  assert.deepEqual(
+    rows.map((row) => row.reason),
+    reasons,
+  );
   assert(
     rows.every((row) => row.reason && row.loopState === "fallback-decision"),
   );

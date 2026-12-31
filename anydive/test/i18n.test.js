@@ -240,3 +240,34 @@ test("call gesture privacy is visible before opt-in and localized, including imp
     /遠端服務.*手勢選項答題.*關閉攝影機/,
   );
 });
+
+test("recovery exit notices explain deadline, retained progress and the next user action", () => {
+  for (const locale of ["zh-Hans", "zh-Hant"]) {
+    const waiting = translate(
+      locale,
+      "No usable next step yet. Waiting up to {seconds} seconds for new evidence, then I will pause and preserve progress.",
+      { seconds: 15 },
+    );
+    assert.match(waiting, /15/);
+    assert.match(waiting, /暂停|暫停/);
+    const reason = translate(
+      locale,
+      "I could not generate a valid next action.",
+    );
+    const paused = translate(
+      locale,
+      "Paused · {reason} Progress is saved; the task is unfinished. Give an answer or a new instruction, or say continue to request one new decision.",
+      { reason },
+    );
+    assert.match(paused, /有效/);
+    assert.match(paused, /尚未完成/);
+    assert.match(paused, /继续|繼續/);
+    assert.match(
+      translate(
+        locale,
+        "Paused · The capture context kept changing. No further input was sent. Keep the target app stable, then say continue.",
+      ),
+      /保持稳定|保持穩定/,
+    );
+  }
+});

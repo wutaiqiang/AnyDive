@@ -567,3 +567,120 @@ test(
     );
   },
 );
+
+test(
+  "exhausted recovery has a visible bounded exit without an owner stop",
+  { timeout: 5000 },
+  async (t) => {
+    t.mock.method(ExecutionRecovery.prototype, "waitBudget", function () {
+      return { after: this.state.evidenceAfter, remaining: 0 };
+    });
+    const drain = TaskSupervisor.prototype.drain;
+    t.mock.method(TaskSupervisor.prototype, "drain", function () {
+      this.interval = 0;
+      return drain.call(this);
+    });
+    const f = pilotFixture(t),
+      parked = Promise.withResolvers();
+    const notices = [];
+    f.pilot.c.done = (message, details) => notices.push({ message, details });
+    f.pilot.env.diagnose = (_, row) => {
+      if (row.loopState === "waiting-change") {
+        t.mock.timers.enable({ apis: ["setTimeout"] });
+        parked.resolve();
+      }
+    };
+    f.pilot.env.superviseTask = async () => {
+      const { nextStep, frame, version, ...unchanged } = recommendation();
+      return unchanged;
+    };
+    let finished = false;
+    const running = f.pilot
+      .ask("填写尚未完成的报表字段，保留已整理的内容")
+      .then(() => {
+        finished = true;
+      });
+    await Promise.race([
+      parked.promise,
+      running.then(() => assert.fail("ended before bounded wait")),
+    ]);
+    await tick();
+    const goal = f.pilot.harness.goalCurrent();
+    const memory = f.pilot.taskMemory;
+    const calls = f.calls(),
+      events = [...f.events];
+    // Changing pixels/prose are not progress and must not extend the deadline.
+    for (let i = 0; i < 10; i++) {
+      t.mock.timers.tick(1000);
+      await f.pilot.harness.publish(
+        "perception.observed",
+        {
+          source: "screen",
+          capturedAt: performance.now(),
+          contextMatched: true,
+          frameHash: `caret-${i}`,
+          sceneFacts: [`Field still empty ${i}`],
+          goals: [{ id: goal.id, scope: goal.scope, revision: goal.revision }],
+        },
+        { scope: "observation:screen" },
+      );
+      await tick();
+    }
+    assert.equal(
+      finished,
+      false,
+      "keep a short window for a genuine late route",
+    );
+    t.mock.timers.tick(5001);
+    await tick();
+    assert.equal(
+      finished,
+      true,
+      "must not wait silently forever without a producer",
+    );
+    await running;
+    assert.deepEqual(f.errors, []);
+    assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+    assert.equal(f.pilot.harness.goalCurrent().id, goal.id);
+    assert.equal(f.pilot.taskMemory, memory);
+    assert.equal(notices.length, 1);
+    assert.deepEqual(notices[0].details, { kind: "status", state: "paused" });
+    assert.match(notices[0].message, /Progress|Completed work/);
+    assert.match(notices[0].message, /continue|instruction/);
+    assert.equal(f.pilot.run, null);
+    assert.equal(f.calls(), calls);
+    assert.deepEqual(f.events, events);
+    assert.equal(
+      f.pilot.harness.listeners.get("perception.observed")?.size || 0,
+      0,
+    );
+    assert.equal(
+      f.pilot.harness.listeners.get("task.assessment")?.size || 0,
+      0,
+    );
+    // Retired observers/advice cannot restart the explicitly paused task.
+    await f.pilot.harness.publish(
+      "perception.observed",
+      {
+        source: "screen",
+        capturedAt: performance.now(),
+        contextMatched: true,
+        frameHash: "late-ready",
+        sceneFacts: ["The report field is ready"],
+        goals: [{ id: goal.id, scope: goal.scope, revision: goal.revision }],
+      },
+      { scope: "observation:screen" },
+    );
+    await f.pilot.harness.publish("task.assessment", recommendation(), {
+      scope: goal.scope,
+      goalId: goal.id,
+      revision: goal.revision,
+    });
+    await tick();
+    assert.equal(f.pilot.run, null);
+    assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+    assert.equal(f.calls(), calls);
+    assert.deepEqual(f.events, events);
+    assert.equal(notices.length, 1);
+  },
+);

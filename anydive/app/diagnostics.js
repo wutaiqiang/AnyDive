@@ -510,6 +510,8 @@ const enums = {
     "recovery-exhausted",
     "recovery-current-state",
     "recovery-wait-expired",
+    "capture-context-unstable",
+    "capture-timeout",
     "recovery-fallback-ready",
     "step-plan-context-changed",
     "recovery-no-new-route",

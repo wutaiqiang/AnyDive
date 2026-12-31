@@ -2486,6 +2486,52 @@ Object.assign(simplifiedChinese, {
   "Task queue is full.": "待办队列已满，请先完成或取消现有任务。",
 });
 
+Object.assign(simplifiedChinese, {
+  "No usable next step yet. Waiting up to {seconds} seconds for new evidence, then I will pause and preserve progress.":
+    "暂未找到可用的下一步，再等至多 {seconds} 秒的新证据；仍无进展就明确暂停并保留成果。",
+  "Your earlier question still needs an answer.": "之前的问题仍需要你的回答。",
+  "I could not generate a valid next action.": "未能生成有效的下一步动作。",
+  "The last step is still unverified; I will not blindly repeat it.":
+    "上一步仍未确认，不会盲目重复执行。",
+  "I could not obtain a usable recovery assessment.":
+    "未能取得可用的恢复判断。",
+  "No usable new route was found.": "未找到可用的新操作路线。",
+  "Paused · {reason} Progress is saved; the task is unfinished. Give an answer or a new instruction, or say continue to request one new decision.":
+    "已暂停 · {reason} 任务尚未完成，已有进度已保留。请回答之前的问题或给出新指令，也可说“继续”请求一次新的决策。",
+});
+
+Object.assign(traditionalChinese, {
+  "No usable next step yet. Waiting up to {seconds} seconds for new evidence, then I will pause and preserve progress.":
+    "暫未找到可用的下一步，再等至多 {seconds} 秒的新證據；仍無進展就明確暫停並保留成果。",
+  "Your earlier question still needs an answer.": "之前的問題仍需要你的回答。",
+  "I could not generate a valid next action.": "未能產生有效的下一步動作。",
+  "The last step is still unverified; I will not blindly repeat it.":
+    "上一步仍未確認，不會盲目重複執行。",
+  "I could not obtain a usable recovery assessment.":
+    "未能取得可用的恢復判斷。",
+  "No usable new route was found.": "未找到可用的新操作路線。",
+  "Paused · {reason} Progress is saved; the task is unfinished. Give an answer or a new instruction, or say continue to request one new decision.":
+    "已暫停 · {reason} 任務尚未完成，已有進度已保留。請回答之前的問題或給出新指令，也可說「繼續」請求一次新的決策。",
+});
+
+Object.assign(simplifiedChinese, {
+  "Paused · The capture context kept changing. No further input was sent. Keep the target app stable, then say continue.":
+    "已暂停 · 截图环境持续变化，未继续输入。请让目标应用保持稳定，再说“继续”。",
+});
+Object.assign(traditionalChinese, {
+  "Paused · The capture context kept changing. No further input was sent. Keep the target app stable, then say continue.":
+    "已暫停 · 截圖環境持續變化，未繼續輸入。請讓目標應用程式保持穩定，再說「繼續」。",
+});
+
+Object.assign(simplifiedChinese, {
+  "Paused · The screen capture did not return in time. Progress is saved. Check screen-recording access and the target screen, then say continue.":
+    "已暂停 · 截图未按时返回，已有进度已保留。请检查屏幕录制权限和目标画面，再说“继续”。",
+});
+Object.assign(traditionalChinese, {
+  "Paused · The screen capture did not return in time. Progress is saved. Check screen-recording access and the target screen, then say continue.":
+    "已暫停 · 截圖未按時返回，已有進度已保留。請檢查螢幕錄製權限和目標畫面，再說「繼續」。",
+});
+
 const translations = {
   __proto__: null,
   ko: korean,

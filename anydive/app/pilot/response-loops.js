@@ -195,7 +195,8 @@ class ExecutionRecovery {
         choice.rows?.some((row) => row.state === "unanswered");
       // "Continue" is not an answer to a missing recipient/permission. Do
       // not spend another decision rephrasing the same unanswered question.
-      if (!unanswered) this.continuePlanning("owner-resume-inspection");
+      if (!unanswered)
+        this.continuePlanning("owner-resume-inspection", { ownerResumed });
       this.report("reassessing", { reason: "owner-resume" });
     }
   }
@@ -641,10 +642,16 @@ class ExecutionRecovery {
     this.report("planning", { reason: s.incidents.at(-1)?.reason });
     return true;
   }
-  continuePlanning(reason) {
+  continuePlanning(reason, { ownerResumed = false } = {}) {
     const s = this.state;
-    if (s.mode !== "recovery" || this.protocol.awaitingFrame != null)
+    if (
+      s.mode !== "recovery" ||
+      (this.protocol.awaitingFrame != null && !ownerResumed)
+    )
       return false;
+    // Only the constructor's NEW admitted owner revision can cross a spent
+    // protocol handoff. This buys one decision, not another format correction;
+    // awaitingFrame and all protocol/effect records remain unchanged.
     // One decision per newly recorded dispatch result / admitted owner update.
     // Do not call for changed screenshots, repeated guard vetoes, duplicate
     // attempt IDs or late advice. None of the input/effect budgets are reset.
@@ -729,12 +736,22 @@ class ExecutionRecovery {
     return true;
   }
   park(reason) {
-    // Local scheduling exhaustion is not task cancellation. Keep a scoped
-    // event wait, without timers buying model calls or resetting exclusions.
+    // Preserve the goal and a short event window, not an indefinite silent
+    // stall. Re-entering/reconstructing this wait cannot extend its deadline.
     if (this.state.mode !== "recovery") return false;
-    this.state.waiting = { reason, since: Math.round(this.clock()) };
+    this.state.waiting ??= { since: Math.round(this.clock()) };
+    this.state.waiting.reason = reason;
     this.report("waiting-change", { reason });
     return true;
+  }
+  parkedBudget() {
+    const waiting = this.state.waiting;
+    if (!waiting) return { remaining: 0 };
+    // This is the final idle window AFTER bounded recovery/review, not a
+    // lifetime task deadline. Expiry produces one explicit pause, never new
+    // planner/observer requests. User prerequisites have their own lifecycle.
+    waiting.until ??= waiting.since + 15000;
+    return { remaining: Math.max(0, Math.ceil(waiting.until - this.clock())) };
   }
   resetScheduling() {
     const s = this.state;
@@ -751,7 +768,14 @@ class ExecutionRecovery {
   }
   progress(
     key,
-    { frame, dispatchedFrame, evidence, steps, newSurface = false } = {},
+    {
+      frame,
+      dispatchedFrame,
+      evidence,
+      steps,
+      newSurface = false,
+      independentPreparation = false,
+    } = {},
   ) {
     const s = this.state;
     // A recaptured frame, request completion or dispatched input is NOT
@@ -866,6 +890,25 @@ class ExecutionRecovery {
           frame,
           recoveryStrategy: route.strategy,
         });
+      }
+      if (
+        s.mode === "recovery" &&
+        independentPreparation &&
+        activePreparation(steps || []) &&
+        Number.isSafeInteger(dispatchedFrame) &&
+        frame > dispatchedFrame &&
+        s.preparations.length < this.limit &&
+        !s.preparations.includes(fingerprint)
+      ) {
+        // The dependency guard proved this route independent at dispatch and
+        // the same step now has fresh verification. Continue once, just like
+        // an admitted advisory route; do not require slow advice retroactively.
+        // The per-obstacle cap survives owner resumes and URL paraphrases.
+        s.preparations.push(fingerprint);
+        s.rounds = Math.min(s.rounds, this.limit - 1);
+        s.nextAdmission = "verified-independent-preparation";
+        this.renewInspection();
+        this.report("independent-route-progress", { frame });
       }
       if (newSurface) s.surface = s.surfaceBase;
       this.report("preparation-verified", { frame, key, repaired });
@@ -1288,6 +1331,8 @@ class ExecutionRecovery {
         evidenceWaitExpired: this.clock() >= s.waitUntil,
       }),
       admissionPolicy:
+        require("./keyboard-navigation").advicePolicy +
+        " " +
         "An admitted, untried keyboard/structured/direct-navigation route excludes pointer input before localization. Use the existing one route correction; it does not refund method attempts. Native app preparation requires positive identity matching with activeAdvice.target; use an explicit app name rather than the overall task destination. lastDispatch preserves actual execution facts even when targetMatched:false; that does not certify the advised route, replenish decisions, or consume the intended interface. Reconcile such a receipt before one bounded correction of the same route. " +
         "App/page changes, recaptures, new frame IDs and renamed questions are not task progress and do not replenish recovery rounds. Reuse the executed prefix and retained results. A newly recorded settled dispatch failure or admitted owner resume permits one immediate decision by the main planner, without waiting for slow advice; it never permits replay of an excluded method or unknown effect. Choose a useful different method or independent unfinished work from current evidence. Follow activeAdvice's interface or establish why it is unavailable; do not substitute coordinates for keyboard-navigation or structured-ui. rejectedProposal records zero-dispatch protocol failures with monotonic and wall timestamps, not attempted desktop methods. Compare their age and the latest evidence; a delayed reply is not new progress. admittedAdvice records suggestions/reservations, not proof of execution; attemptedAdvice requires a matching dispatch receipt. Each distinct independently verified preparation of the admitted route permits a dependent decision, bounded by routePreparationCap; repeated preparation and passive waiting do not. Preparation preserves method exclusions and does not complete an obligation. When waiting, new scoped evidence can wake supervision without granting input or resetting attempts. Advice is another possible route, not required approval of an ordinary next decision; purpose/target paraphrases alone are not new strategies.",
       methodPolicy:

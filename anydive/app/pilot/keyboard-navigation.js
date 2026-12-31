@@ -1,5 +1,12 @@
 const { describe, navigationSteps } = require("./action-semantics");
 
+// Shared by both desktop protocols and supervision. This is route preference,
+// not a new tool, input permission, focus receipt or automatic key injection.
+const inputPolicy =
+  "Default route order: an available authorized command/native/structured interface, then an explicit known keyboard operation, then grounded mouse input. A CLI is available only when an actual supplied tool exposes it; this desktop protocol provides no arbitrary shell/CLI. Never type invented shell commands into a terminal to bypass the supplied tools. Use current native controls or advertised browser interfaces for exact targets and read their results. Reuse verified foreground and control focus: when the requested search query is already in the focused search field and Enter is its known submit binding, press Enter once instead of locating/clicking the search icon or retyping the query. Do not add another lookup, focus step or click merely to follow the preference order. If focus must move, prefer focus_next/focus_previous with an exact exposed target; a raw Tab requires a fresh focus observation before Enter or text. Use mouse input when the reliable interface/shortcut is unavailable, has failed, or the action is inherently spatial; do not keep cycling keys just to avoid the mouse. Batch predictable actions until the next unknown target or observation boundary. This order never grants send/delete authority, proves focus or success, or permits replay of an uncertain effect.";
+const advicePolicy =
+  "Use the same interface-first, keyboard-second, mouse-last preference for recovery. In nextStep.purpose, name the concrete candidate action AND its prerequisite, not just 'use keyboard' or the strategy label. For example: if the intended search field is currently focused, its query is correct and no earlier submission is unresolved, press Enter once and check for results. If focus is unknown, identify the exact focus_next/focus_previous target or request a fresh focus observation; do not propose blind Tab then Enter. The fast planner must recheck these prerequisites and emit an actual action, not only expect/target metadata. Advice remains a candidate, never permission or a dispatch receipt; do not invent a CLI, shortcut or target.";
+
 // Local feedback for the existing eye -> planner loop, not another LLM or
 // fixed delay. A changed screenshot can be an animation, not a focus ring.
 // Counts bound exploration; they never certify the requested target.
@@ -67,4 +74,4 @@ class KeyboardNavigation {
   }
 }
 
-module.exports = { KeyboardNavigation };
+module.exports = { KeyboardNavigation, inputPolicy, advicePolicy };
