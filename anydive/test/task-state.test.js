@@ -136,6 +136,8 @@ test("a new-tab shortcut may repeat only after a visible change", () => {
 
 test("address-bar recovery compares destinations, not the repeated cmd+l prerequisite", () => {
   const t = state("找到新闻并分享", "Microsoft Edge");
+  const before = (steps) =>
+    t.before(steps, { app: "Microsoft Edge", nativeApp: "Microsoft Edge" });
   const missing = parse(
     'hotkey cmd+l\ntype "https://example.test/missing"\npress enter\nwait 2500\ninspect',
   );
@@ -144,11 +146,11 @@ test("address-bar recovery compares destinations, not the repeated cmd+l prerequ
   const correction = parse(
     'hotkey cmd+l\ntype "https://example.test/"\npress enter\nwait 3000\ninspect',
   );
-  assert.equal(t.before(correction), null);
+  assert.equal(before(correction), null);
   assert(!JSON.stringify(t.ledger).includes("https://example.test"));
   // Cosmetic timing/expectation changes cannot reopen an identical attempt.
   assert(
-    t.before(
+    before(
       parse(
         'expect "try again"\nhotkey cmd+l\ntype "https://example.test/missing"\npress enter\nwait 3000\ninspect',
       ),
@@ -156,16 +158,16 @@ test("address-bar recovery compares destinations, not the repeated cmd+l prerequ
   );
   t.after(correction, { frame: 2, completed: correction.length });
   t.observe({ digest: "404", screenChanged: false });
-  assert(t.before(correction).block);
+  assert(before(correction).block);
   assert(
-    t.before(
+    before(
       parse(
         'hotkey cmd+l\nhotkey cmd+a\npaste "https://example.test/"\npress enter',
       ),
     ).block,
   );
   assert.equal(
-    t.before(
+    before(
       parse(
         'hotkey cmd+l\nhotkey cmd+a\ntype "https://example.test/news"\npress enter',
       ),

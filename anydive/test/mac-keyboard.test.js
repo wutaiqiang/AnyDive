@@ -62,6 +62,7 @@ function replay(external, oldRoute = false) {
   });
   const { execute } = load("pilot/execute", {
     "../input-guard": guard,
+    "./action-semantics": require("../app/pilot/action-semantics"),
     "./copy-material": require("../app/pilot/copy-material"),
     "./text-input": require("../app/pilot/text-input"),
     "node:timers/promises": {

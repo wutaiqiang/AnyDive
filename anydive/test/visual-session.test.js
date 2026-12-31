@@ -158,7 +158,7 @@ function ownerStopsAtEnd(f) {
   const diagnose = f.pilot.env.diagnose;
   f.pilot.env.diagnose = (event, row) => {
     diagnose?.(event, row);
-    if (row.loopState === "waiting-evidence") {
+    if (row.loopState === "recovery-exhausted") {
       assert.equal(f.pilot.harness.goalCurrent().status, "active");
       f.pilot.pause();
     }

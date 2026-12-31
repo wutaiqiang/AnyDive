@@ -1,11 +1,7 @@
-// Last resort after bounded automatic recovery, not another planner lane.
-// Ask for useful current evidence; never disguise an internal quota as a
-// request to say "continue", or turn the answer into an effect receipt.
-function recoveryQuestion({ reason = "", request = "", target = "" } = {}) {
+// Only known user prerequisites justify a question. An internal scheduling
+// or formatting failure is not evidence that the owner must describe the UI.
+function recoveryQuestion({ reason = "", request = "" } = {}) {
   const zh = /\p{Script=Han}/u.test(request);
-  const label = String(target)
-    .replace(/[\p{Cc}\p{Cf}]/gu, " ")
-    .slice(0, 100);
   let question;
   if (/capture-context|display-changed/u.test(reason))
     question = zh
@@ -23,10 +19,7 @@ function recoveryQuestion({ reason = "", request = "", target = "" } = {}) {
     question = zh
       ? "本轮自动执行时间已用完，任务还没完成，已保留进度。是否允许我再用一轮时间完成剩余工作？"
       : "This run reached its execution time limit. The task is unfinished and progress is retained. May I use another run to finish the remaining work?";
-  else
-    question = zh
-      ? `我还没能确认${label ? `“${label}”这一步` : "下一步的操作目标"}，不会盲目重复输入，已保留进度。你现在看到的窗口名称、目标控件或提示文字是什么？`
-      : `I could not establish ${label ? `the step “${label}”` : "the next input target"}. Progress is retained and I will not blindly repeat input. What window name, target control, or prompt can you currently see?`;
+  else return null;
   return { question, options: [] };
 }
 module.exports = { recoveryQuestion };

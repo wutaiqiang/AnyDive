@@ -48,7 +48,7 @@ test(
       else withheld++;
     }
     assert.equal(count, 13824);
-    assert.equal(continued, 1728);
-    assert.equal(withheld, 12096);
+    assert.equal(continued, 3456);
+    assert.equal(withheld, 10368);
   },
 );

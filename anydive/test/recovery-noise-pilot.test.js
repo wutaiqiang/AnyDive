@@ -22,19 +22,17 @@ for (const corruption of [
 ])
   for (const corruptions of [1, 2])
     for (const timeout of [false, true])
-      for (const expired of [false, true])
-        for (const phase of ["before-route", "after-focus", "before-finish"])
-          for (const streamed of [false, true])
-            for (const uncertain of [false, true])
-              cases.push({
-                corruption,
-                corruptions,
-                timeout,
-                expired,
-                phase,
-                streamed,
-                uncertain,
-              });
+      for (const phase of ["before-route", "after-focus", "before-finish"])
+        for (const streamed of [false, true])
+          for (const uncertain of [false, true])
+            cases.push({
+              corruption,
+              corruptions,
+              timeout,
+              phase,
+              streamed,
+              uncertain,
+            });
 
 for (const [index, options] of cases.entries())
   test(
@@ -56,15 +54,6 @@ for (const [index, options] of cases.entries())
         frames = 0,
         uncertainReviews = 0,
         pointer = { x: 20, y: 20 };
-      // Compress only the wall-clock wait; do not replace admission or verdicts.
-      t.mock.method(ExecutionRecovery.prototype, "waitBudget", function () {
-        this.state.waitUntil ??=
-          performance.now() + (options.expired ? -1 : 25);
-        return {
-          after: this.state.evidenceAfter,
-          remaining: Math.max(0, this.state.waitUntil - performance.now()),
-        };
-      });
       const drain = TaskSupervisor.prototype.drain;
       t.mock.method(TaskSupervisor.prototype, "drain", function () {
         this.interval = 0;

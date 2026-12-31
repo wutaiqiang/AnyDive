@@ -37,8 +37,10 @@ const routeMatches = (strategy, steps) => {
     case "keyboard-navigation":
       return steps.some((s) => ["press", "hotkey"].includes(s.action));
     case "direct-navigation":
-      return steps.some(
-        (s) => s.action === "open_url" || /^(meta|ctrl)\+l$/u.test(chord(s)),
+      return (
+        steps.some(
+          (s) => s.action === "open_url" || /^(meta|ctrl)\+l$/u.test(chord(s)),
+        ) || require("./action-semantics").browserNavigationInput(steps)
       );
     case "pointer":
       return steps.some((s) =>
@@ -61,7 +63,13 @@ const routeTargetMatches = (route, steps) =>
   steps.every(
     (step) =>
       !["open", "switch", "focus"].includes(step.action) ||
-      require("./task-state").appMatch(route.target, step.text) === true,
+      require("./task-state").appMatch(route.target, step.text) === true ||
+      // "Browser address bar" is a control destination, not an application
+      // name. A named browser activation prepares direct navigation; it does
+      // not certify foreground/focus or replace a specifically named browser.
+      (route.strategy === "direct-navigation" &&
+        require("./action-semantics").knownBrowser(step.text) &&
+        !require("./action-semantics").knownBrowser(route.target)),
   );
 const sameRouteTarget = (a, b) =>
   normalizeRouteText(a) === normalizeRouteText(b) ||
@@ -181,10 +189,7 @@ class ExecutionRecovery {
       // admission ceremony or permission to replay any earlier input.
       // Reconstructing a worker in the SAME revision must not renew it again.
       this.state.evidenceAfter = this.clock();
-      delete this.state.waitUntil;
-      delete this.state.waitReviewJoined;
       delete this.state.reviewFallbackUsed;
-      delete this.state.waiting;
       delete this.state.scene;
       delete this.state.sceneEvidence;
       this.state.sceneWakes = 0;
@@ -657,7 +662,6 @@ class ExecutionRecovery {
     // attempt IDs or late advice. None of the input/effect budgets are reset.
     s.rounds = Math.min(s.rounds, this.limit - 1);
     s.nextAdmission = reason;
-    delete s.waiting;
     return true;
   }
   handoff(frame) {
@@ -672,44 +676,17 @@ class ExecutionRecovery {
     this.report("handoff", { frame, reason: s.incidents.at(-1)?.reason });
     return true;
   }
-  waitBudget(timeoutMs) {
+  fallbackDecision(reason = "post-diagnosis-decision") {
     const s = this.state;
-    // ONE evidence window per current route/inspection, not one per capture,
-    // worker reconstruction or advisory handoff. A genuinely admitted route
-    // or a verified dependent preparation renews it explicitly below.
-    // A late VLM result must be compared with the fault, not a moving capture
-    // watermark. Merely receiving advice or handing off does not renew it.
-    s.waitUntil ??= this.clock() + timeoutMs;
-    return {
-      after: s.evidenceAfter ?? this.clock(),
-      remaining: Math.max(0, Math.ceil(s.waitUntil - this.clock())),
-    };
-  }
-  fallbackDecision(reason = "recovery-fallback-ready") {
-    const s = this.state;
-    if (
-      s.mode !== "recovery" ||
-      s.waitFallbackUsed ||
-      s.incidents.some((r) => r.reason === "protocol-format")
-    )
-      return false;
+    if (s.mode !== "recovery" || s.waitFallbackUsed) return false;
     s.waitFallbackUsed = true;
     s.rounds = Math.min(s.rounds, this.limit - 1);
-    s.nextAdmission = "bounded-alternative-decision";
+    s.nextAdmission = "post-diagnosis-decision";
     this.report("fallback-decision", { reason });
-    // A fresh decision may choose an untried route, but NONE of the failed
-    // inputs/effect receipts is released. A second empty wait cannot spin.
-    return true;
-  }
-  waitExpired() {
-    return this.fallbackDecision("recovery-wait-expired");
-  }
-  joinCurrentReview() {
-    const s = this.state;
-    if (s.mode !== "recovery" || s.waitReviewJoined) return false;
-    s.waitReviewJoined = true;
-    // Adopting an already-started read does not buy a planning turn. Join at
-    // most one immutable request deadline, never a rolling supervisor queue.
+    // Diagnosis may be unavailable. One fresh decision still belongs to the
+    // fast loop, including after zero-dispatch protocol errors. No effect,
+    // exclusion or format-repair count is reset; repeating the failure cannot
+    // buy another diagnosis/decision merely by changing frames or wording.
     return true;
   }
   retryReview(error) {
@@ -735,47 +712,19 @@ class ExecutionRecovery {
     this.report("review-fallback");
     return true;
   }
-  park(reason) {
-    // Preserve the goal and a short event window, not an indefinite silent
-    // stall. Re-entering/reconstructing this wait cannot extend its deadline.
-    if (this.state.mode !== "recovery") return false;
-    this.state.waiting ??= { since: Math.round(this.clock()) };
-    this.state.waiting.reason = reason;
-    this.report("waiting-change", { reason });
-    return true;
-  }
-  parkedBudget() {
-    const waiting = this.state.waiting;
-    if (!waiting) return { remaining: 0 };
-    // This is the final idle window AFTER bounded recovery/review, not a
-    // lifetime task deadline. Expiry produces one explicit pause, never new
-    // planner/observer requests. User prerequisites have their own lifecycle.
-    waiting.until ??= waiting.since + 15000;
-    return { remaining: Math.max(0, Math.ceil(waiting.until - this.clock())) };
-  }
   resetScheduling() {
     const s = this.state;
     s.adviceRoutes = [];
     delete s.activeAdviceKey;
     delete s.advised; // migrate the former task-wide one-shot latch
     delete s.evidenceAfter;
-    delete s.waitUntil;
     delete s.waitFallbackUsed;
-    delete s.waitReviewJoined;
     delete s.reviewFallbackUsed;
-    delete s.waiting;
     delete s.nextAdmission;
   }
   progress(
     key,
-    {
-      frame,
-      dispatchedFrame,
-      evidence,
-      steps,
-      newSurface = false,
-      independentPreparation = false,
-    } = {},
+    { frame, dispatchedFrame, evidence, steps, newSurface = false } = {},
   ) {
     const s = this.state;
     // A recaptured frame, request completion or dispatched input is NOT
@@ -816,11 +765,6 @@ class ExecutionRecovery {
     }
     s.progressKeys.push(key);
     if (s.progressKeys.length > 24) s.progressKeys.shift();
-    const activeRoute = s.adviceRoutes.find((r) => r.key === s.activeAdviceKey);
-    if (activeRoute && steps && !routeTargetMatches(activeRoute, steps)) {
-      this.report("route-target-mismatch", { frame });
-      return false;
-    }
     if (preparation(steps) || newSurface || key.startsWith("grounding:")) {
       // Preparation is useful evidence, but it is not a completed news item,
       // recipient or delivery. It can repair the matching stale prerequisite
@@ -864,51 +808,33 @@ class ExecutionRecovery {
         s.rounds = Math.min(s.rounds, this.limit - 1);
         s.nextAdmission = "repaired-matching-prerequisite";
       }
-      const route = activeRoute;
-      const preparations = (route && (route.preparations ||= [])) || [];
-      if (
-        route &&
-        activePreparation(steps || []) &&
-        Number.isSafeInteger(dispatchedFrame) &&
-        frame > dispatchedFrame &&
-        route.lastDispatch?.successful &&
-        route.lastDispatch.targetMatched &&
-        route.lastDispatch.frame === dispatchedFrame &&
-        route.preparationFrame === dispatchedFrame &&
-        same(route.preparationMethod || [], keys(steps)) &&
-        preparations.length < routePreparationCap &&
-        !preparations.some((r) => same(r.method, keys(steps)))
-      ) {
-        // Continue the verified route, not just one special app-focus case.
-        // Focus -> address/control navigation -> next input may cross several
-        // observation boundaries. Repeating a preparation cannot mint credit.
-        preparations.push({ method: keys(steps), dispatchedFrame, frame });
-        s.rounds = Math.min(s.rounds, this.limit - 1);
-        s.nextAdmission = "verified-route-preparation";
-        this.renewInspection();
-        this.report("route-progress", {
-          frame,
-          recoveryStrategy: route.strategy,
-        });
-      }
       if (
         s.mode === "recovery" &&
-        independentPreparation &&
         activePreparation(steps || []) &&
         Number.isSafeInteger(dispatchedFrame) &&
         frame > dispatchedFrame &&
-        s.preparations.length < this.limit &&
+        s.lastDispatch?.revision === s.revision &&
+        s.lastDispatch.frame === dispatchedFrame &&
+        s.lastDispatch.successful &&
+        same(s.lastDispatch.method, method) &&
+        s.preparations.length < routePreparationCap &&
         !s.preparations.includes(fingerprint)
       ) {
-        // The dependency guard proved this route independent at dispatch and
-        // the same step now has fresh verification. Continue once, just like
-        // an admitted advisory route; do not require slow advice retroactively.
-        // The per-obstacle cap survives owner resumes and URL paraphrases.
+        // A dispatched, freshly verified preparation can advance the fast
+        // loop without matching an advisory label. The actual input still
+        // passed all effect/target guards. Distinct preparation receipts are
+        // bounded; app churn and passive observations cannot mint progress.
         s.preparations.push(fingerprint);
         s.rounds = Math.min(s.rounds, this.limit - 1);
-        s.nextAdmission = "verified-independent-preparation";
+        s.nextAdmission = "verified-preparation";
+        // A new verified preparation starts the next local step. Its later
+        // protocol/locator failure gets its own diagnosis, not the spent
+        // diagnosis of the preceding step. Duplicate preparation cannot reach
+        // here; action exclusions and protocol correction counts are untouched.
+        delete s.waitFallbackUsed;
+        delete s.reviewFallbackUsed;
         this.renewInspection();
-        this.report("independent-route-progress", { frame });
+        this.report("verified-preparation-progress", { frame });
       }
       if (newSurface) s.surface = s.surfaceBase;
       this.report("preparation-verified", { frame, key, repaired });
@@ -944,9 +870,6 @@ class ExecutionRecovery {
   }
   renewInspection() {
     this.state.evidenceAfter = this.clock();
-    delete this.state.waitUntil;
-    delete this.state.waitReviewJoined;
-    delete this.state.waiting;
     // Failed methods, route reservations and provider fallback remain spent.
   }
   proposed(steps, frame) {
@@ -964,54 +887,16 @@ class ExecutionRecovery {
     if (matching && row.state !== "attempted") row.state = "selected";
     return row.key;
   }
-  pendingNonPointerRoute() {
-    return this.state.adviceRoutes.find(
-      (row) =>
-        row.key === this.state.activeAdviceKey &&
-        row.state !== "attempted" &&
-        row.verification !== "verified" &&
-        [
-          "keyboard-find",
-          "keyboard-navigation",
-          "structured-ui",
-          "direct-navigation",
-        ].includes(row.strategy),
-    );
-  }
-  rejectOffRoute(steps, frame) {
-    const row = this.pendingNonPointerRoute();
-    if (
-      !row ||
-      !steps.some((s) =>
-        [
-          "move",
-          "click",
-          "double",
-          "right",
-          "drag",
-          "down",
-          "up",
-          "scroll",
-        ].includes(s.action),
-      )
-    )
-      return null;
-    // A proposal is not an attempted interface. Spend this route's EXISTING
-    // one correction directly, without asking supervision to repeat it or
-    // launching localization for a route that cannot execute.
-    const corrected = !row.corrected;
-    row.proposalMismatch = true;
-    if (corrected) {
-      row.corrected = true;
-      this.formatPending = true;
-    }
-    this.report(corrected ? "route-correction" : "proposal-rejected", {
-      frame,
-      recoveryStrategy: row.strategy,
-    });
-    return { strategy: row.strategy, corrected };
-  }
   dispatched(steps, receipt, frame, routeKey) {
+    // One actual receipt anchor, independent of optional advisory labels.
+    // A later/partial dispatch retires earlier preparation credit; this is
+    // not an effect ledger and never proves the operation succeeded.
+    this.state.lastDispatch = {
+      revision: this.state.revision,
+      frame,
+      method: keys(steps.slice(0, receipt.completed)),
+      successful: !!receipt.completed && !receipt.error && !receipt.interrupted,
+    };
     const row = this.state.adviceRoutes.find((r) => r.key === routeKey);
     if (!row || row.proposedFrame !== frame || !receipt.completed) return;
     const sent = steps.slice(0, receipt.completed);
@@ -1315,7 +1200,6 @@ class ExecutionRecovery {
       methodAttemptCap,
       adviceRouteCap,
       routePreparationCap,
-      ...(s.waiting && { waiting: structuredClone(s.waiting) }),
       ...(s.adviceRoutes.length && {
         admittedAdvice: s.adviceRoutes
           .filter((r) => r.state !== "attempted")
@@ -1328,14 +1212,10 @@ class ExecutionRecovery {
           .map(({ key, ...row }) => row)[0],
       }),
       ...(s.waitFallbackUsed && { fallbackDecisionUsed: true }),
-      ...(Number.isFinite(s.waitUntil) && {
-        evidenceWaitExpired: this.clock() >= s.waitUntil,
-      }),
       admissionPolicy:
         require("./keyboard-navigation").advicePolicy +
         " " +
-        "An admitted, untried keyboard/structured/direct-navigation route excludes pointer input before localization. Use the existing one route correction; it does not refund method attempts. Native app preparation requires positive identity matching with activeAdvice.target; use an explicit app name rather than the overall task destination. lastDispatch preserves actual execution facts even when targetMatched:false; that does not certify the advised route, replenish decisions, or consume the intended interface. Reconcile such a receipt before one bounded correction of the same route. " +
-        "App/page changes, recaptures, new frame IDs and renamed questions are not task progress and do not replenish recovery rounds. Reuse the executed prefix and retained results. A newly recorded settled dispatch failure or admitted owner resume permits one immediate decision by the main planner, without waiting for slow advice; it never permits replay of an excluded method or unknown effect. Choose a useful different method or independent unfinished work from current evidence. Follow activeAdvice's interface or establish why it is unavailable; do not substitute coordinates for keyboard-navigation or structured-ui. rejectedProposal records zero-dispatch protocol failures with monotonic and wall timestamps, not attempted desktop methods. Compare their age and the latest evidence; a delayed reply is not new progress. admittedAdvice records suggestions/reservations, not proof of execution; attemptedAdvice requires a matching dispatch receipt. Each distinct independently verified preparation of the admitted route permits a dependent decision, bounded by routePreparationCap; repeated preparation and passive waiting do not. Preparation preserves method exclusions and does not complete an obligation. When waiting, new scoped evidence can wake supervision without granting input or resetting attempts. Advice is another possible route, not required approval of an ordinary next decision; purpose/target paraphrases alone are not new strategies.",
+        "Advice is optional context, never a permit or a mouse ban. Prefer a suitable native interface, then a known keyboard route, then grounded pointer input. Choose the interface for the current state, not an obsolete strategy label. Actual target, foreground, freshness, effect and repetition guards remain mandatory. A freshly verified preparation can advance the next decision without slow approval; preparation does not complete the task. After local corrections, consult current diagnosis once and then make one fresh decision even if diagnosis is unavailable. Repeated unchanged failures must not produce idle waits or generic questions about screen titles. Ask only for a concrete user prerequisite. Preserve retained materials and completed effects.",
       methodPolicy:
         "Choose whether a corrected retry is useful from the actual failure and fresh evidence; retryable is permission, never an instruction to exhaust the budget. Ordinary failures allow up to 2 attempts; measured transient/stale pre-dispatch failures up to 3; a verified relevant prerequisite repair can reopen the related method, never beyond 4 total attempts on the same obstacle. Unsupported/ambiguous interfaces require another route, not waiting. Unknown effects must be inspected, not retried. excludedMethods are dispatch exclusions. Handoffs, advice, model changes, recaptures and unrelated progress never reset methodAttempts. Exhaustion excludes a method, not the Goal: change interface/route or advance independent work, retaining completed work.",
       policy:
@@ -1476,6 +1356,7 @@ class TaskSupervisor {
     const bootstrap = input.bootstrap === true && this.lastKey == null;
     const urgent =
       bootstrap ||
+      handoff > (this.lastHandoff || 0) ||
       (input.urgent &&
         (c.version !== this.lastVersion ||
           (!!fault && fault !== this.lastFault)));

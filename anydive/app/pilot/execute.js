@@ -85,11 +85,39 @@ async function executeOwned(steps, ctx, signal, receipt) {
   let focusSubmitted = false;
   const effects = ctx.effects;
   const batchEffects = new Set();
+  const browserNavigation =
+    require("./action-semantics").browserNavigationInput(steps);
+  let browserIdentity;
   let settlingEffect = null;
   // Record immediately before crossing the OS boundary. A thrown native
   // call may have posted input already; cancellation must retain that doubt.
   function dispatch(step) {
     ctx.checkWork?.();
+    // Recheck at the actual OS boundary, including after async clipboard and
+    // focus work. A frame-time browser label must not authorize typing into a
+    // chat that became foreground before paste/Enter.
+    if (browserNavigation) {
+      const identity = ctx.foregroundIdentity?.();
+      const violation =
+        require("./action-semantics").browserNavigationPrecondition(steps, {
+          app: identity?.name,
+        });
+      if (violation)
+        throw new Reobserve(
+          `${violation.reason} ${violation.hint}`,
+          violation.code,
+        );
+      if (
+        browserIdentity &&
+        (browserIdentity.name !== identity.name ||
+          (browserIdentity.pid != null && browserIdentity.pid !== identity.pid))
+      )
+        throw new Reobserve(
+          "The browser foreground changed during URL navigation. No further input was sent; inspect the current browser before continuing.",
+          "browser-target-unverified",
+        );
+      browserIdentity ??= { ...identity };
+    }
     if (!effects) return;
     if (effectId == null) {
       effectId = effects.ledger.prepare(step, {

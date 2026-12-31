@@ -8,7 +8,43 @@ const {
   repeatKind,
   navigationSteps,
   independentNavigation,
+  browserNavigationInput,
+  browserNavigationPrecondition,
 } = require("../app/pilot/action-semantics");
+
+test("URL navigation requires a native browser, not an unrelated foreground or a name substring", () => {
+  const steps = parse(
+    'press esc\nhotkey cmd+t\npaste "https://example.test/"\npress enter',
+  );
+  assert.equal(browserNavigationInput(steps), true);
+  for (const app of [
+    "WeChat",
+    "微信",
+    "Terminal",
+    "Safari Notes",
+    "Ledger Live",
+    "",
+    null,
+  ])
+    assert.equal(
+      browserNavigationPrecondition(steps, { app }).code,
+      "browser-target-unverified",
+      String(app),
+    );
+  for (const app of ["Safari", "Google Chrome", "Microsoft Edge"])
+    assert.equal(browserNavigationPrecondition(steps, { app }), null);
+  for (const commands of [
+    'paste "https://example.test/"\npress enter',
+    "hotkey cmd+t",
+    'hotkey cmd+t\ntype "terminal work"',
+    'open_url "https://example.test/"',
+  ])
+    assert.equal(
+      browserNavigationPrecondition(parse(commands), { app: "WeChat" }),
+      null,
+      commands,
+    );
+});
 
 test("capabilities recognize browsers and leave unknown apps permissive", () => {
   assert.equal(capabilities("Safari").browser, true);

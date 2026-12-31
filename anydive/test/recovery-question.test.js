@@ -6,8 +6,6 @@ for (const reason of [
   "capture-context-unstable",
   "capture-timeout",
   "model-unavailable",
-  "recovery-no-new-route",
-  "recovery-wait-expired",
 ])
   test(`recovery asks for relevant help, not a generic continue: ${reason}`, () => {
     const value = recoveryQuestion({
@@ -33,3 +31,17 @@ test("English recovery questions keep the same factual boundary", () => {
   assert.match(value.question, /permission prompt/);
   assert.doesNotMatch(value.question, /say continue|completed/);
 });
+
+for (const reason of [
+  "recovery-no-progress",
+  "recovery-no-new-route",
+  "recovery-wait-expired",
+  "protocol-format",
+  "execution-unconfirmed",
+])
+  test(`internal failure does not manufacture a user question: ${reason}`, () => {
+    assert.equal(
+      recoveryQuestion({ reason, request: "发两条新闻", target: "消息输入框" }),
+      null,
+    );
+  });

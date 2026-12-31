@@ -140,14 +140,18 @@ async function runCombination(options, seed = 1) {
         evidence: verified.evidence,
       });
     const expected =
-      options.receipt === "success" &&
-      options.evidence !== "stale" &&
-      options.destination === "requested-app";
+      options.receipt === "success" && options.evidence !== "stale";
     assert.equal(
       f.loop.plan(),
       expected,
-      "dependent input admission must match fresh, successful preparation",
+      "a fresh planning decision requires successful preparation, not an advisory target label",
     );
+    if (expected && options.destination === "unrelated-app")
+      assert.equal(
+        f.loop.context().activeAdvice.verifiedStep,
+        undefined,
+        "another app's arrival cannot certify the advisory destination",
+      );
     assert.equal(
       cycle.settle(ticket, {
         outcome: "verified",

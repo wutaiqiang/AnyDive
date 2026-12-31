@@ -80,8 +80,11 @@ for (const strategy of ["focus", "structured-ui"])
         false,
         "a paraphrased suggestion cannot preempt the pending actual receipt",
       );
-      assert.equal(verify(loop, wrong), false);
-      assert.equal(loop.plan(), false);
+      assert(verify(loop, wrong));
+      assert(
+        loop.plan(),
+        "verified actual preparation allows a fresh decision, not route success",
+      );
       assert.equal(
         loop.context().activeAdvice.lastDispatch.verification,
         "verified",
@@ -108,10 +111,7 @@ for (const strategy of ["focus", "structured-ui"])
       dispatch(loop, correct, 6);
       verify(loop, correct, 6);
       assert(loop.plan(), "a correctly verified route must continue");
-      assert.equal(
-        loop.context().admission.reason,
-        "verified-route-preparation",
-      );
+      assert.equal(loop.context().admission.reason, "verified-preparation");
       verify(loop, correct, 6, 8);
       assert.equal(
         loop.plan(),
@@ -144,11 +144,11 @@ test("unknown destination correspondence is not a match; clarification consumes 
   const steps = [{ action: "focus", text: "Editor" }];
   dispatch(loop, steps);
   verify(loop, steps);
-  assert.equal(
+  assert(
     loop.plan(),
-    false,
-    "do not guess identity from a substring of free-form prose",
+    "native preparation is known; free-form advice is not identity proof",
   );
+  assert.equal(loop.context().activeAdvice.verifiedStep, undefined);
   assert(
     loop.advice(
       {
@@ -162,12 +162,16 @@ test("unknown destination correspondence is not a match; clarification consumes 
   assert(loop.plan());
   dispatch(loop, steps, 6);
   verify(loop, steps, 6);
-  assert(loop.plan());
+  assert.equal(
+    loop.plan(),
+    false,
+    "repeated preparation does not buy another decision",
+  );
   assert.equal(loop.state.adviceRoutes.length, 1);
   assert(loop.excluded(excluded));
 });
 
-test("a successful off-route batch cannot reset the task's recovery or format budget", () => {
+test("verified task content advances independently of advice without clearing unrelated failed methods", () => {
   const { loop } = fixture();
   assert(loop.formatRetry());
   loop.consumeFormatRetry();
@@ -176,10 +180,10 @@ test("a successful off-route batch cannot reset the task's recovery or format bu
     { action: "type", text: "Draft" },
   ];
   dispatch(loop, steps);
-  assert.equal(verify(loop, steps), false);
-  assert.equal(loop.state.mode, "recovery");
-  assert.equal(loop.plan(), false);
-  assert.equal(loop.canCorrectFormat(), false);
+  assert(verify(loop, steps));
+  assert.equal(loop.state.mode, "working");
+  assert(loop.plan());
+  assert.equal(loop.canCorrectFormat(), true);
   assert(loop.excluded(excluded));
 });
 
@@ -297,7 +301,10 @@ test("a delayed correct-app receipt cannot give credit after a newer off-route d
   assert.equal(loop.plan(), false);
   assert.equal(loop.context().activeAdvice.verifiedStep, undefined);
   verify(loop, wrong, 5, 7);
-  assert.equal(loop.plan(), false);
+  assert(
+    loop.plan(),
+    "current verified preparation advances without verifying the wrong advice",
+  );
   loop.handoffFormat(8, "Malformed continuation");
   assert.equal(loop.advice({ ...advice, frame: 9 }, contract), false);
 });

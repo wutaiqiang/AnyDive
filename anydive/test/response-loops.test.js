@@ -1135,7 +1135,7 @@ test("advice route diversity is bounded even when a model changes words and targ
   assert.equal(loop.state.progressKeys.length, 0);
 });
 
-test("one obstacle retains its evidence watermark and wait deadline across captures and handoffs", () => {
+test("one obstacle retains its evidence watermark and exclusions through diagnosis, not idle timers", () => {
   let now = 100;
   const memory = {};
   let loop = new ExecutionRecovery(memory, token, { clock: () => now });
@@ -1144,68 +1144,50 @@ test("one obstacle retains its evidence watermark and wait deadline across captu
   loop.reject(blocked, { frame: 1 });
   loop.plan();
   loop.plan();
-  assert.deepEqual(loop.waitBudget(12000), { after: 100, remaining: 12000 });
   now = 5000;
   loop.handoff(9);
   loop = new ExecutionRecovery(memory, token, { clock: () => now });
-  assert.deepEqual(loop.waitBudget(12000), { after: 100, remaining: 7100 });
-  const row = {
-    source: "screen",
-    contextMatched: true,
-    capturedAt: 101,
-    frameHash: "new-scene",
-    sceneFacts: ["Find panel visible"],
-    goals: [{ id: token.goalId, scope: token.scope, revision: token.revision }],
-  };
-  assert.equal(loop.wakeObservation(row, loop.waitBudget(12000).after), false);
+  assert.equal(loop.state.evidenceAfter, 100);
   assert.equal(
-    loop.state.scene.hash,
-    row.frameHash,
-    "delayed scene is retained for supervision without buying a decision",
+    loop.wakeObservation(
+      {
+        source: "screen",
+        contextMatched: true,
+        capturedAt: 101,
+        frameHash: "new-scene",
+        sceneFacts: ["Find panel visible"],
+        goals: [
+          { id: token.goalId, scope: token.scope, revision: token.revision },
+        ],
+      },
+      loop.state.evidenceAfter,
+    ),
+    false,
   );
-  assert(
-    loop.excluded(blocked),
-    "ambient evidence is not permission to resend",
-  );
-  now = 12101;
   assert.equal(loop.plan(), false);
-  assert.equal(loop.waitBudget(12000).remaining, 0);
-  assert(loop.waitExpired());
+  assert(loop.fallbackDecision());
   assert(loop.plan());
   assert.equal(loop.plan(), false);
-  assert.equal(
-    loop.waitExpired(),
-    false,
-    "empty waits cannot refill planning indefinitely",
-  );
+  assert.equal(loop.fallbackDecision(), false);
   assert(loop.excluded(blocked));
 });
 
-test("fallback can plan before slow advice arrives without increasing the obstacle budget", () => {
-  let now = 100;
+test("unavailable diagnosis cannot swallow one fresh decision or refill failed inputs", () => {
   const memory = {};
-  const loop = new ExecutionRecovery(memory, token, { clock: () => now });
+  const loop = new ExecutionRecovery(memory, token);
   const failed = [{ action: "click", x: 500, y: 500 }];
   assert.equal(loop.fallbackDecision(), false);
   loop.enter("input-method", { frame: 1 });
   loop.reject(failed, { frame: 1 });
   loop.plan();
   loop.plan();
-  const waiting = loop.waitBudget(12000);
   assert(loop.fallbackDecision());
   assert(loop.plan());
   assert.equal(loop.plan(), false);
   assert(loop.excluded(failed));
-  now += 500;
-  const resumed = new ExecutionRecovery(memory, token, { clock: () => now });
+  const resumed = new ExecutionRecovery(memory, token);
   assert.equal(resumed.fallbackDecision(), false);
-  assert.equal(resumed.waitBudget(12000).remaining, waiting.remaining - 500);
-  now += 12000;
-  assert.equal(
-    resumed.waitExpired(),
-    false,
-    "timeout cannot refill the already used fallback",
-  );
+  assert(resumed.excluded(failed));
 });
 
 test("an admitted owner resume permits one decision without refunding attempts or format repair", () => {
@@ -1217,25 +1199,17 @@ test("an admitted owner resume permits one decision without refunding attempts o
   loop.reject(failed, { frame: 15 });
   loop.plan();
   loop.plan();
-  loop.waitBudget(12000);
   loop.fallbackDecision();
   loop.plan();
   loop.formatRetry();
   loop.state.adviceRoutes.push({ key: "already-tried-route" });
   now = 24100;
-  assert.equal(loop.waitBudget(12000).remaining, 0);
-  assert.equal(loop.context().evidenceWaitExpired, true);
   const before = structuredClone(loop.state);
   const resumed = new ExecutionRecovery(
     memory,
     { ...token, revision: 3 },
     { resume: true, clock: () => now },
   );
-  assert.deepEqual(resumed.waitBudget(12000), {
-    after: now,
-    remaining: 12000,
-  });
-  assert.equal(resumed.context().evidenceWaitExpired, false);
   assert.equal(resumed.context().fallbackDecisionUsed, true);
   assert.equal(resumed.plan(), true);
   assert.equal(resumed.state.admission.reason, "owner-resume-inspection");
@@ -1257,11 +1231,7 @@ test("an admitted owner resume permits one decision without refunding attempts o
     { ...token, revision: 3 },
     { resume: true, clock: () => now },
   );
-  assert.equal(
-    restored.waitBudget(12000).remaining,
-    0,
-    "reconstructing a worker in the same admitted revision cannot renew inspection",
-  );
+  assert.equal(restored.plan(), false, "same revision cannot renew a decision");
 });
 
 test("owner resume after format handoff admits one decision without refunding the protocol episode", () => {
@@ -1298,7 +1268,11 @@ test("owner resume after format handoff admits one decision without refunding th
     false,
     "same revision cannot refill the decision",
   );
-  assert.equal(restored.fallbackDecision(), false);
+  assert(
+    restored.fallbackDecision(),
+    "one diagnosis decision, not renewed format credit",
+  );
+  assert.equal(restored.canCorrectFormat(), false);
 });
 
 test("owner resume after format handoff does not answer a pending user choice", () => {
@@ -1399,25 +1373,24 @@ test("joining current supervision keeps its original timeout and rejects late pu
   await tick();
 });
 
-test("one inspection join never refills action recovery and survives worker replacement", () => {
+test("one diagnosis decision survives worker replacement and owner resume", () => {
   const memory = {};
   const loop = new ExecutionRecovery(memory, token);
   loop.enter("input-method", { frame: 1 });
   loop.plan();
   loop.plan();
-  assert(loop.joinCurrentReview());
-  assert.equal(loop.plan(), false);
-  loop.handoff(2);
+  assert(loop.fallbackDecision());
+  assert(loop.plan());
   const restored = new ExecutionRecovery(memory, token);
-  assert.equal(restored.joinCurrentReview(), false);
+  assert.equal(restored.fallbackDecision(), false);
   assert.equal(restored.plan(), false);
   const resumed = new ExecutionRecovery(
     memory,
     { ...token, revision: 3 },
     { resume: true },
   );
-  assert(resumed.joinCurrentReview());
-  assert.equal(resumed.plan(), true, "owner update permits one fresh decision");
+  assert(resumed.plan());
+  assert.equal(resumed.fallbackDecision(), false);
   assert.equal(resumed.plan(), false);
 });
 
@@ -1460,7 +1433,9 @@ test("format repair renews only after a verified milestone, never app churn or c
   assert(loop.formatRetry());
   loop.handoffFormat(2, "Missing text quotes; no input dispatched");
   assert.equal(loop.plan(), false);
-  assert.equal(loop.fallbackDecision(), false);
+  assert(loop.fallbackDecision());
+  assert(loop.plan());
+  assert.equal(loop.canCorrectFormat(), false);
   loop.progress("focus:3", {
     frame: 3,
     evidence: "Safari frontmost",
@@ -1492,8 +1467,6 @@ test("verified preparation of an admitted route advances once without replenishi
   loop.enter("grounding-unverified", { frame: 1 });
   loop.plan();
   loop.plan();
-  loop.state.waitUntil = 90;
-  loop.state.waitReviewJoined = true;
   const contract = { ...token, version: 1 };
   const advice = {
     ...assessment,
@@ -1508,11 +1481,6 @@ test("verified preparation of an admitted route advances once without replenishi
     },
   };
   assert(loop.advice(advice, contract));
-  assert.equal(
-    loop.waitBudget(1000).remaining,
-    1000,
-    "a genuinely new route owns a fresh inspection window",
-  );
   assert(loop.plan());
   const steps = [{ action: "focus", text: "ChatApp" }];
   const key = loop.proposed(steps, 3);
@@ -1526,8 +1494,7 @@ test("verified preparation of an admitted route advances once without replenishi
     steps,
   });
   assert(loop.plan());
-  assert.equal(loop.context().admission.reason, "verified-route-preparation");
-  assert.equal(loop.waitBudget(1000).remaining, 1000);
+  assert.equal(loop.context().admission.reason, "verified-preparation");
   loop.progress("duplicate-focus", {
     frame: 5,
     dispatchedFrame: 3,
@@ -1720,7 +1687,7 @@ test("Safari and WeChat foreground/page churn plus verified preparation never re
   });
   loop.plan();
   loop.plan();
-  const deadline = loop.waitBudget(12000);
+  const watermark = loop.state.evidenceAfter;
   for (let frame = 2; frame < 32; frame++) {
     const app = frame % 2 ? "Safari" : "WeChat";
     loop.observeForeground(app);
@@ -1744,7 +1711,7 @@ test("Safari and WeChat foreground/page churn plus verified preparation never re
       false,
       "window/page transitions cannot buy an API call",
     );
-    assert.equal(loop.waitBudget(12000).after, deadline.after);
+    assert.equal(loop.state.evidenceAfter, watermark);
   }
   const resumed = new ExecutionRecovery(
     memory,
@@ -1890,7 +1857,7 @@ test("scoped scene updates reach bounded async supervision without buying a main
   assert.equal(loop.state.rounds, 2);
 });
 
-test("parked paraphrases cannot buy twenty more reviews; verified progress reopens the next obstacle", async (t) => {
+test("scene paraphrases cannot buy twenty more reviews; verified progress reopens the next obstacle", async (t) => {
   let now = 500;
   const memory = {};
   let loop = new ExecutionRecovery(memory, token, { clock: () => now });
@@ -1901,7 +1868,6 @@ test("parked paraphrases cannot buy twenty more reviews; verified progress reope
   });
   loop.plan();
   loop.plan();
-  loop.park("recovery-no-new-route");
   const assessed = [];
   const supervisor = new TaskSupervisor({
     interval: 0,
@@ -1951,7 +1917,11 @@ test("parked paraphrases cannot buy twenty more reviews; verified progress reope
   assert.equal(loop.state.sceneWakes, loop.limit);
   assert.equal(loop.plan(), false);
   assert(loop.excluded([{ action: "click", x: 500, y: 800 }]));
-  assert(loop.state.waiting, "no task cancellation or replay permission");
+  assert.equal(
+    loop.state.mode,
+    "recovery",
+    "no completion or replay permission",
+  );
   loop.progress("draft:verified", {
     frame: 30,
     evidence: "Independent draft review passed",
@@ -2000,7 +1970,7 @@ for (const failed of [false, true])
     assert.equal(calls.length, 1);
   });
 
-test("an admitted non-pointer route rejects clicks once locally, not as a failed desktop attempt", () => {
+test("a pointer proposal does not consume or gain permission from keyboard advice", () => {
   const memory = {};
   let loop = new ExecutionRecovery(memory, token);
   loop.enter("grounding-unverified", { frame: 1 });
@@ -2028,28 +1998,66 @@ test("an admitted non-pointer route rejects clicks once locally, not as a failed
     { action: "click", x: 500, y: 800 },
   ];
   loop.proposed(steps, 3);
-  assert.deepEqual(loop.rejectOffRoute(steps, 3), {
-    strategy: "keyboard-navigation",
-    corrected: true,
-  });
-  assert(
-    loop.consumeFormatRetry(),
-    "reuse exactly the route's existing correction",
-  );
-  loop = new ExecutionRecovery(memory, token);
-  loop.proposed(steps, 4);
-  assert.equal(loop.rejectOffRoute(steps, 4).corrected, false);
   assert.equal(loop.consumeFormatRetry(), false);
   assert.equal(loop.plan(), false);
   assert.equal(loop.state.attempts.length, 0);
   assert.equal(loop.context().attemptedAdvice.length, 0);
   assert.equal(
-    loop.rejectOffRoute(
-      [{ action: "focus_next", text: "textfield:Message" }],
-      5,
-    ),
-    null,
+    loop.excluded(steps),
+    undefined,
+    "a route preference is not a method veto",
   );
+});
+
+test("native browser preparation advances without falsely verifying a mismatched advisory destination", () => {
+  for (const target of ["浏览器地址栏", "Safari"]) {
+    const loop = new ExecutionRecovery({}, token);
+    loop.enter("grounding-unverified", { frame: 1 });
+    loop.plan();
+    loop.plan();
+    assert(
+      loop.advice(
+        {
+          ...assessment,
+          version: 1,
+          frame: 2,
+          nextStep: {
+            strategy: "direct-navigation",
+            purpose: "Open requested website",
+            target,
+            expectedResult: "Website visible",
+          },
+        },
+        { ...token, version: 1 },
+      ),
+    );
+    assert(loop.plan());
+    const steps = [{ action: "focus", text: "Google Chrome" }];
+    const key = loop.proposed(steps, 3);
+    const row = loop.state.adviceRoutes.find((r) => r.key === key);
+    assert.equal(row.targetMismatch, target === "Safari");
+    assert.equal(row.proposalMismatch, target === "Safari");
+    assert.equal(
+      row.verification,
+      undefined,
+      "a plan is not native foreground evidence",
+    );
+    loop.dispatched(steps, { completed: 1 }, 3, key);
+    assert.equal(loop.plan(), false, "dispatch alone cannot release input");
+    loop.progress("step:browser-focus", {
+      frame: 4,
+      dispatchedFrame: 3,
+      evidence: "Native foreground confirms Google Chrome",
+      steps,
+    });
+    assert(
+      loop.plan(),
+      "verified preparation advances regardless of advisory target wording",
+    );
+    if (target !== "Safari")
+      assert.equal(loop.context().admission.reason, "verified-preparation");
+    assert.equal(loop.state.attempts.length, 0);
+  }
 });
 
 test("renaming a pending obligation does not create another copy of the same recovery route", () => {
@@ -2142,52 +2150,54 @@ test("verified independent preparation continues without refunding format or unb
       independentPreparation: true,
       ...overrides,
     });
+  loop.dispatched(steps, { completed: steps.length }, 2);
   verify("stale", { frame: 2 });
-  assert.equal(loop.plan(), false);
-  verify("unbound", { independentPreparation: false });
   assert.equal(loop.plan(), false);
   verify("new-tab:1");
   assert(loop.plan());
-  assert.equal(loop.state.admission.reason, "verified-independent-preparation");
+  assert.equal(loop.state.admission.reason, "verified-preparation");
   assert.equal(loop.plan(), false);
   verify("new-tab:1");
   verify("same-route-different-frame", { frame: 5, dispatchedFrame: 4 });
   assert.equal(loop.plan(), false);
-  for (let i = 1; i <= loop.limit; i++) {
+  for (let i = 1; i <= loop.context().routePreparationCap; i++) {
     const next = steps.map((s) =>
       s.action === "paste"
         ? { ...s, text: `https://example.test/search?q=${i}` }
         : s,
     );
+    loop.dispatched(next, { completed: next.length }, 4 + i);
     verify(`new-tab:${i + 1}`, {
       steps: next,
       frame: 5 + i,
       dispatchedFrame: 4 + i,
     });
-    assert.equal(loop.plan(), i < loop.limit, "per-obstacle preparation cap");
+    assert.equal(
+      loop.plan(),
+      i < loop.context().routePreparationCap,
+      "per-obstacle preparation cap",
+    );
   }
   assert.deepEqual(loop.protocol, protocol);
   assert.equal(loop.canCorrectFormat(), false);
 });
 
-test("the parked recovery deadline survives reconstruction and irrelevant wakeups", () => {
+test("repeated handoffs and elapsed time cannot reopen a spent diagnosis decision", () => {
   let now = 1000;
   const memory = {};
   let loop = new ExecutionRecovery(memory, token, { clock: () => now });
   loop.enter("target-unverified", { frame: 1 });
   loop.plan();
   loop.plan();
-  loop.park("recovery-no-new-route");
-  assert.equal(loop.parkedBudget().remaining, 15000);
-  now += 11000;
-  loop = new ExecutionRecovery(memory, token, { clock: () => now });
-  loop.park("recovery-review-unavailable");
-  assert.equal(loop.parkedBudget().remaining, 4000);
-  assert.equal(loop.plan(), false);
-  now += 4000;
-  assert.equal(loop.parkedBudget().remaining, 0);
-  loop.park("recovery-no-new-route");
-  assert.equal(loop.parkedBudget().remaining, 0);
+  assert(loop.fallbackDecision());
+  assert(loop.plan());
+  for (let i = 0; i < 20; i++) {
+    now += 15000;
+    loop = new ExecutionRecovery(memory, token, { clock: () => now });
+    loop.handoff(i + 2);
+    assert.equal(loop.plan(), false);
+    assert.equal(loop.fallbackDecision(), false);
+  }
 });
 
 for (const change of [
@@ -2344,4 +2354,47 @@ test("reinspection of the same dispatched receipt does not obsolete useful rescu
   reply.resolve(assessment);
   await loop.waitForAdvice();
   assert.deepEqual(publications, [1]);
+});
+
+test("a new verified preparation owns its next diagnosis, but duplicate preparation and scene churn do not", () => {
+  const loop = new ExecutionRecovery({}, token);
+  loop.observeSurface({ app: "Editor" });
+  loop.enter("input-method", { frame: 1 });
+  const blocked = [{ action: "press", text: "enter" }];
+  loop.reject(blocked, { frame: 1 });
+  loop.plan();
+  loop.plan();
+  assert(loop.fallbackDecision());
+  assert(loop.plan());
+  loop.formatRetry();
+  loop.consumeFormatRetry();
+  const focus = [{ action: "focus", text: "Editor" }];
+  loop.dispatched(focus, { completed: 1 }, 3);
+  loop.progress("step:focus", {
+    frame: 4,
+    dispatchedFrame: 3,
+    steps: focus,
+    evidence: "Editor is frontmost",
+  });
+  assert(loop.plan());
+  loop.handoffFormat(5, "Invalid next command; no dispatch");
+  assert(
+    loop.fallbackDecision(),
+    "actual verified progress gets a local diagnosis",
+  );
+  assert(loop.plan());
+  assert.equal(loop.canCorrectFormat(), false);
+  assert(loop.excluded(blocked));
+  loop.dispatched(focus, { completed: 1 }, 6);
+  loop.progress("repeat:focus", {
+    frame: 7,
+    dispatchedFrame: 6,
+    steps: focus,
+    evidence: "Same Editor frontmost",
+  });
+  loop.observeForeground("Editor");
+  loop.observeSurface({ app: "Editor" });
+  assert.equal(loop.fallbackDecision(), false);
+  assert.equal(loop.plan(), false);
+  assert(loop.excluded(blocked));
 });

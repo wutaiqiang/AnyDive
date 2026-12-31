@@ -88,6 +88,142 @@ async function run(
   await execute(parse(text), ctx, control.signal, receipt);
   return receipt;
 }
+
+test("URL navigation is blocked at dispatch in WeChat, including a foreground change after Cmd+T", async () => {
+  const commands =
+    'press esc\nhotkey cmd+t\npaste "https://example.test/"\npress enter';
+  const ctx = env();
+  ctx.foregroundIdentity = () => ({ name: "WeChat" });
+  const receipt = { completed: 0 };
+  await assert.rejects(
+    run(commands, ctx, new AbortController(), receipt),
+    /measured foreground is WeChat/,
+  );
+  assert.deepEqual(
+    ctx.events,
+    [],
+    "not even Escape or clipboard input is posted to the chat",
+  );
+  assert.equal(receipt.completed, 0);
+
+  let app = "Safari";
+  const moving = env();
+  moving.foregroundIdentity = () => ({ name: app });
+  const press = moving.driver.press;
+  moving.driver.press = (key) => {
+    press(key);
+    if (key === "meta+t") app = "WeChat";
+  };
+  await assert.rejects(run(commands, moving), /measured foreground is WeChat/);
+  assert.deepEqual(moving.events, [
+    ["key", "escape"],
+    ["key", "meta+t"],
+  ]);
+  assert(!moving.events.some(([kind]) => kind === "paste"));
+});
+
+test("the scheduler rejects the historical wrong-app batch, then admits native browser activation and navigation", async (t) => {
+  const f = setup([
+    batch(
+      1,
+      'press esc\nhotkey cmd+t\npaste "https://example.test/"\npress enter',
+    ),
+    batch(2, "focus Safari"),
+    batch(3, 'hotkey cmd+t\npaste "https://example.test/"\npress enter'),
+    batch(4, 'done "mock website opened"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  f.pilot.env.platform = "darwin";
+  let app = "WeChat";
+  f.pilot.env.foregroundIdentity = () => ({
+    name: app,
+    pid: app === "Safari" ? 2 : 1,
+  });
+  f.pilot.env.app = () => app;
+  f.ctx.focusApp = async (name) => {
+    assert.deepEqual(
+      f.ctx.events,
+      [],
+      "unsafe original URL batch must have zero OS events",
+    );
+    assert.equal(name, "Safari");
+    app = name;
+    f.ctx.events.push(["focus", name]);
+  };
+  await f.pilot.ask("在指定网页查看标题，保留其他聊天内容");
+  assert.deepEqual(
+    f.errors,
+    [],
+    JSON.stringify({ events: f.ctx.events, log: f.pilot.log }),
+  );
+  assert.deepEqual(f.ctx.events, [
+    ["focus", "Safari"],
+    ["key", "meta+t"],
+    ["paste", "https://example.test/"],
+    ["key", "enter"],
+  ]);
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+});
+
+test("a reserved format correction reaches the planner instead of being consumed by old content reinspection", async (t) => {
+  const { ExecutionRecovery } = require("../app/pilot/response-loops");
+  const formatRetry = ExecutionRecovery.prototype.formatRetry;
+  t.mock.method(ExecutionRecovery.prototype, "formatRetry", function (...args) {
+    const result = formatRetry.apply(this, args);
+    // Reproduce exhausted recovery after a verified preparation, without
+    // inventing fresh dispatch evidence or replenishing method attempts.
+    this.state.mode = "recovery";
+    this.state.rounds = this.limit;
+    return result;
+  });
+  const f = setup([
+    batch(1, 'type "draft"'),
+    batch(2, 'expect "Close the Favorites panel"'),
+    batch(3, "press escape"),
+    batch(4, "inspect"),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  f.pilot.c.askUser = () =>
+    assert.fail(
+      "zero-dispatch format repair must not ask the owner to describe the screen",
+    );
+  f.pilot.env.verifyStep = async () => ({
+    outcome: "verified",
+    evidence: "The draft is visible",
+    effect: {
+      outcome: "verified",
+      kind: "state-change",
+      target: "matched",
+      observation: "new-result",
+    },
+    content: {
+      outcome: "incomplete",
+      evidence: "Draft still requires a content correction",
+    },
+  });
+  f.pilot.env.execute = async (steps, ctx, signal, receipt) => {
+    await execute(steps, ctx, signal, receipt);
+    if (steps.some((s) => s.text === "escape"))
+      setImmediate(() => f.pilot.pause());
+  };
+  await f.pilot.ask("准备草稿并检查面板");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.ctx.events, [
+    ["type", "draft"],
+    ["key", "escape"],
+  ]);
+  assert.equal(
+    f.pilot.taskMemory.executionCycle.rows[0].reinspectedAt,
+    undefined,
+  );
+  assert.equal(
+    f.pilot.taskMemory.executionCycle.rows[0].content.outcome,
+    "incomplete",
+    "repair does not erase real draft defects",
+  );
+});
 test("quoted input is inert, complete batches are validated before dispatch", async () => {
   const ctx = env();
   await run(
@@ -455,7 +591,7 @@ function ownerStopsWhenRepliesEnd(f) {
     diagnose?.(event, row);
     // A correctly exhausted recovery no longer asks for endless identical
     // model replies. Simulate the owner's stop while eyes remain active.
-    if (row.loopState === "waiting-evidence") {
+    if (row.loopState === "recovery-exhausted") {
       assert.equal(f.pilot.harness.goalCurrent().status, "active");
       f.pilot.pause();
     }
@@ -1367,7 +1503,7 @@ test("Visual click rechecks local pixels and withholds stale or unstable targets
     f.pilot.env.capture.snapshot = async () => fresh;
     if (repeats === 3)
       f.pilot.env.diagnose = (_, row) => {
-        if (row.loopState === "waiting-evidence") f.pilot.pause();
+        if (row.loopState === "recovery-exhausted") f.pilot.pause();
       };
     await f.pilot.ask("Select");
     assert.deepEqual(f.errors, []);
@@ -12788,7 +12924,7 @@ for (const initiallyFocused of [false, true])
   );
 
 test(
-  "failed content-only reinspection does not refund recovery or clear the later grounding blocker",
+  "planning exhaustion preserves content obligations without reopening old content or clearing grounding",
   { timeout: 10000 },
   async (t) => {
     const f = setup([
@@ -12837,25 +12973,18 @@ test(
       votes: 0,
       confidence: 0,
     });
-    const diagnose = f.pilot.env.diagnose;
-    f.pilot.env.diagnose = (event, row) => {
-      if (row.reason === "step-content-review") {
-        state = structuredClone({
-          cycle: f.pilot.taskMemory.executionCycle,
-          recovery: f.pilot.taskMemory.executionRecovery,
-          blockers: f.pilot.harness.goalCurrent().blockers,
-        });
-        f.pilot.pause();
-      }
-      diagnose?.(event, row);
-    };
     await f.pilot.ask("发送两条消息");
     assert.deepEqual(f.errors, []);
-    assert.equal(reviews, 2);
-    assert(
-      state,
-      "the exhausted local recovery must perform just one content check",
+    assert.equal(
+      reviews,
+      1,
+      "planning exhaustion does not reopen verified content",
     );
+    state = {
+      cycle: f.pilot.taskMemory.executionCycle,
+      recovery: f.pilot.taskMemory.executionRecovery,
+      blockers: f.pilot.harness.goalCurrent().blockers,
+    };
     assert.equal(state.cycle.rows[0].status, "verified");
     assert.equal(
       state.cycle.rows[0].evidence,
@@ -15045,7 +15174,7 @@ test("24 identical bad proposals consume a bounded number of requests, then keep
   assert(f.requests.length <= 5);
   assert.equal(f.ctx.events.filter(([kind]) => kind === "click").length, 1);
   assert.equal(states.filter((row) => row.loopState === "handoff").length, 1);
-  assert(states.some((row) => row.loopState === "waiting-evidence"));
+  assert(states.some((row) => row.loopState === "recovery-exhausted"));
   assert.deepEqual(f.errors, []);
   assert.deepEqual(f.messages, []);
 });
@@ -15232,9 +15361,6 @@ test("unchanged obstacle gets one fallback decision then reports unfinished inst
   const { ExecutionRecovery } = require("../app/pilot/response-loops");
   // Advance the recovery deadline deterministically; no owner stop and no
   // artificial successful model response end this fixture.
-  t.mock.method(ExecutionRecovery.prototype, "waitBudget", function () {
-    return { after: this.state.evidenceAfter, remaining: 0 };
-  });
   const f = setup(
     Array.from({ length: 24 }, (_, i) => batch(i, "click 500,500")),
   );
@@ -15251,10 +15377,10 @@ test("unchanged obstacle gets one fallback decision then reports unfinished inst
     1,
   );
   assert.equal(
-    states.filter((row) => row.loopState === "waiting-evidence").length,
+    states.filter((row) => row.loopState === "recovery-exhausted").length,
     1,
   );
-  assert(states.some((row) => row.reason === "recovery-no-new-route"));
+  assert(states.some((row) => row.reason === "recovery-no-progress"));
   assert.equal(f.pilot.harness.goalCurrent().status, "paused");
   assert(f.messages.some((message) => /unfinished/.test(message)));
   assert(f.pilot.taskMemory.executionRecovery.methods.length > 0);
@@ -15265,20 +15391,7 @@ test(
   { timeout: 5000 },
   async (t) => {
     const { ExecutionRecovery } = require("../app/pilot/response-loops");
-    const waitBudget = ExecutionRecovery.prototype.waitBudget;
     let continuing = false;
-    t.mock.method(
-      ExecutionRecovery.prototype,
-      "waitBudget",
-      function (timeoutMs) {
-        const waiting = waitBudget.call(this, timeoutMs);
-        if (!continuing) {
-          this.state.waitUntil = performance.now() - 1;
-          return { ...waiting, remaining: 0 };
-        }
-        return waiting;
-      },
-    );
     const outputs = Array.from({ length: 24 }, (_, i) =>
       batch(i, "click 500,500"),
     );
@@ -15295,7 +15408,6 @@ test(
     const old = structuredClone(f.pilot.taskMemory.executionRecovery);
     const beforeRequests = f.requests.length;
     assert(old.waitFallbackUsed);
-    assert(old.waitUntil < performance.now());
     assert(old.methods.length > 0);
     continuing = true;
     outputs.splice(
@@ -15329,10 +15441,6 @@ test(
       ExecutionRecovery,
       TaskSupervisor,
     } = require("../app/pilot/response-loops");
-    t.mock.method(ExecutionRecovery.prototype, "waitBudget", function () {
-      this.state.waitUntil = performance.now() - 1;
-      return { after: this.state.evidenceAfter, remaining: 0 };
-    });
     const drain = TaskSupervisor.prototype.drain;
     t.mock.method(TaskSupervisor.prototype, "drain", function () {
       this.interval = 0;
@@ -15380,7 +15488,7 @@ test(
       if (app === "ChatApp") {
         assert.equal(
           checkpointContext(checkpoint()).executionLoop.admission.reason,
-          "verified-route-preparation",
+          "verified-preparation",
         );
         return batch(calls, 'type "retained draft"');
       }
@@ -15392,24 +15500,22 @@ test(
     assert.deepEqual(f.errors, []);
     assert.equal(f.ctx.events.filter(([kind]) => kind === "focus").length, 1);
     assert.equal(f.ctx.events.filter(([kind]) => kind === "type").length, 1);
-    assert(states.some((row) => row.loopState === "route-progress"));
+    assert(
+      states.some((row) => row.loopState === "verified-preparation-progress"),
+    );
     assert.equal(f.pilot.harness.goalCurrent().status, "completed");
   },
 );
 
 for (const outcome of ["route", "timeout-route", "owner-stop", "unavailable"])
   test(
-    `expired evidence wait settles in-flight supervision: ${outcome}`,
+    `current diagnosis rejoins fast execution without idle waits: ${outcome}`,
     { timeout: 5000 },
     async (t) => {
       const {
         ExecutionRecovery,
         TaskSupervisor,
       } = require("../app/pilot/response-loops");
-      t.mock.method(ExecutionRecovery.prototype, "waitBudget", function () {
-        this.state.waitUntil = performance.now() - 1;
-        return { after: this.state.evidenceAfter, remaining: 0 };
-      });
       const drain = TaskSupervisor.prototype.drain;
       t.mock.method(TaskSupervisor.prototype, "drain", function () {
         this.interval = 0;
@@ -15423,13 +15529,11 @@ for (const outcome of ["route", "timeout-route", "owner-stop", "unavailable"])
       stepCycleFixture(f);
       f.pilot.env.batchGuard = require("../app/pilot/loop-guard").batchGuard;
       const joined = Promise.withResolvers(),
-        advice = Promise.withResolvers(),
-        dormant = Promise.withResolvers();
+        advice = Promise.withResolvers();
       const states = [];
       f.pilot.env.diagnose = (_, row) => {
         states.push(row);
         if (row.loopState === "joining-review") joined.resolve();
-        if (row.loopState === "waiting-change") dormant.resolve();
       };
       let reviewSignal;
       const remaining = {
@@ -15477,17 +15581,6 @@ for (const outcome of ["route", "timeout-route", "owner-stop", "unavailable"])
       if (outcome === "owner-stop") {
         f.pilot.pause();
         advice.resolve(remaining);
-      } else if (outcome === "unavailable") {
-        advice.reject(Error("Injected provider failure"));
-        await dormant.promise;
-        await new Promise((resolve) => setImmediate(resolve));
-        assert.equal(f.pilot.harness.goalCurrent().status, "active");
-        assert(f.pilot.harness.goalCurrent().evidenceWait);
-        assert.equal(f.requests.length, requests);
-        assert.deepEqual(f.messages, []);
-        // This fixture has no later evidence. Only the OWNER stop ends it;
-        // provider failure must not masquerade as whole-task cancellation.
-        f.pilot.pause();
       } else {
         outputs.splice(
           0,
@@ -15500,6 +15593,8 @@ for (const outcome of ["route", "timeout-route", "owner-stop", "unavailable"])
         );
         if (outcome === "timeout-route")
           advice.reject(new DOMException("Injected timeout", "TimeoutError"));
+        else if (outcome === "unavailable")
+          advice.reject(Error("Injected provider failure"));
         else advice.resolve({ ...remaining, nextStep });
       }
       await run;
@@ -15509,7 +15604,7 @@ for (const outcome of ["route", "timeout-route", "owner-stop", "unavailable"])
         states.filter((row) => row.loopState === "joining-review").length,
         1,
       );
-      if (["route", "timeout-route"].includes(outcome)) {
+      if (["route", "timeout-route", "unavailable"].includes(outcome)) {
         assert.equal(f.requests.length, requests + 2);
         assert.equal(f.ctx.events.filter(([kind]) => kind === "key").length, 1);
         assert.equal(f.pilot.harness.goalCurrent().status, "completed");
@@ -15518,16 +15613,12 @@ for (const outcome of ["route", "timeout-route", "owner-stop", "unavailable"])
         assert.equal(f.requests.length, requests);
         assert.equal(f.pilot.harness.goalCurrent().status, "paused");
         assert.equal(f.ctx.events.filter(([kind]) => kind === "key").length, 0);
-        if (outcome === "unavailable")
-          assert(
-            states.some((row) => row.reason === "recovery-review-unavailable"),
-          );
       }
     },
   );
 
 test(
-  "a later keyboard strategy from slow supervision is consumed after the first pointer advice failed",
+  "fast recovery chooses a keyboard alternative without waiting for slow advice to change its pointer suggestion",
   { timeout: 10000 },
   async (t) => {
     const { TaskSupervisor } = require("../app/pilot/response-loops");
@@ -15584,7 +15675,10 @@ test(
       if (f.ctx.events.some(([kind]) => kind === "type"))
         return batch(calls, 'done "查找结果已显示"');
       const strategy = context.taskContract?.assessment?.nextStep?.strategy;
-      if (strategy === "keyboard-find")
+      if (
+        strategy === "keyboard-find" ||
+        context.executionLoop.admission?.reason === "post-diagnosis-decision"
+      )
         return batch(calls, 'hotkey cmd+f\ntype "Second headline"');
       return batch(calls, "click 100,200");
     };
@@ -15592,97 +15686,76 @@ test(
     assert.deepEqual(f.errors, []);
     assert.equal(f.ctx.events.filter(([kind]) => kind === "click").length, 0);
     assert(f.ctx.events.some(([kind]) => kind === "type"));
-    assert(states.filter((row) => row.loopState === "advised").length >= 2);
+    assert.equal(
+      states.filter((row) => row.loopState === "fallback-decision").length,
+      1,
+    );
     assert.equal(f.pilot.harness.goalCurrent().status, "completed");
   },
 );
 
-for (const correction of ["keyboard", "pointer-again"])
+for (const grounded of [true, false])
   test(
-    `admitted keyboard route rejects pointer proposals before grounding: ${correction}`,
+    `keyboard advice is not a pointer ban; grounding still decides dispatch: ${grounded}`,
     { timeout: 5000 },
     async (t) => {
-      const { TaskSupervisor } = require("../app/pilot/response-loops");
-      const drain = TaskSupervisor.prototype.drain;
-      t.mock.method(TaskSupervisor.prototype, "drain", function () {
-        this.interval = 0;
-        return drain.call(this);
-      });
-      const f = setup([]);
+      const f = setup([
+        batch(1, 'expect "missing action"'),
+        batch(2, 'expect "still missing action"'),
+        batch(3, 'expect "Panel visible"\ntarget "Panel"\nclick 400,500'),
+        batch(4, 'done "Panel opened"'),
+      ]);
       t.after(() => f.pilot.close());
       stepCycleFixture(f);
+      f.pilot.env.correctionLimit = 1;
       f.pilot.env.platform = "darwin";
       f.pilot.env.app = () => "Microsoft Edge";
-      let proposed = 0,
-        grounded = 0,
-        reviewed = 0;
-      const states = [];
-      f.pilot.env.diagnose = (_, row) => states.push(row);
-      f.pilot.env.ground = async () => {
-        assert.equal(
-          proposed,
-          0,
-          "do not start localization for an off-route pointer proposal",
-        );
-        grounded++;
-        return null;
+      const reports = [];
+      f.pilot.env.diagnose = (_, row) => reports.push(row);
+      let groundCalls = 0;
+      f.pilot.env.ground = async ({ fallback }) => {
+        groundCalls++;
+        return grounded
+          ? { ...fallback, source: "consensus", votes: 2, confidence: 0.98 }
+          : { ...fallback, source: "planner", votes: 0, confidence: 0 };
       };
-      f.pilot.env.superviseTask = async () => {
-        reviewed++;
-        return {
-          outcome: "continue",
-          evidence: "The field is not ready",
-          obligations: [
-            {
-              id: "find",
-              description: "Open Find",
-              state: "pending",
-              evidence: "List visible",
-            },
-          ],
-          remaining: ["Open Find and draft"],
-          proposalDecisions: [],
-          nextStep: {
-            obligationId: "find",
-            strategy: "keyboard-find",
-            purpose: "Open Find",
-            target: "Browser",
-            expectedResult: "Find visible",
+      f.pilot.env.superviseTask = async () => ({
+        outcome: "continue",
+        evidence: "Panel still closed",
+        obligations: [
+          {
+            id: "panel",
+            description: "Open panel",
+            state: "pending",
+            evidence: "Still closed",
           },
-        };
-      };
-      f.pilot.wire.send = async (_base, _items, checkpoint) => {
-        assert(f.requests.length < 10, "route correction must not loop");
-        f.requests.push([[], checkpoint()]);
-        const context = checkpointContext(checkpoint());
-        if (f.ctx.events.some(([op]) => op === "type"))
-          return batch(f.requests.length, 'done "已输入"');
-        if (context.executionLoop.activeAdvice) {
-          proposed++;
-          if (proposed === 1 || correction === "pointer-again")
-            return batch(f.requests.length, 'click 500,800\npaste "forbidden"');
-          return batch(
-            f.requests.length,
-            'expect "Find draft visible"\nhotkey cmd+f\ntype "headline"',
-          );
-        }
-        return batch(f.requests.length, "click 500,800");
-      };
-      ownerStopsWhenRepliesEnd(f);
-      await f.pilot.ask("打开查找框并填写 headline");
+        ],
+        remaining: ["Open panel"],
+        proposalDecisions: [],
+        nextStep: {
+          obligationId: "panel",
+          strategy: "keyboard-navigation",
+          purpose: "Open panel",
+          target: "Panel",
+          expectedResult: "Panel visible",
+        },
+      });
+      await f.pilot.ask("Open the requested panel");
       assert.deepEqual(f.errors, []);
-      assert.equal(grounded, 2);
-      assert.equal(proposed, 2, "one off-route proposal and one correction");
       assert.equal(
-        f.ctx.events.filter(([op]) => op === "click" || op === "paste").length,
-        0,
+        groundCalls,
+        1,
+        "a keyboard suggestion cannot skip normal pointer localization",
       );
       assert.equal(
-        f.ctx.events.filter(([op]) => op === "type").length,
-        correction === "keyboard" ? 1 : 0,
+        f.ctx.events.filter(([op]) => op === "click").length,
+        grounded ? 1 : 0,
       );
-      assert(states.some((r) => r.loopState === "route-correction"));
-      assert(reviewed < 8, "no serial repeated advice loop");
+      assert(!reports.some((row) => row.loopState === "route-correction"));
+      assert.equal(
+        f.pilot.harness.goalCurrent().status,
+        grounded ? "completed" : "paused",
+      );
     },
   );
 
@@ -17123,10 +17196,6 @@ test(
       ExecutionRecovery,
       TaskSupervisor,
     } = require("../app/pilot/response-loops");
-    t.mock.method(ExecutionRecovery.prototype, "waitBudget", function () {
-      this.state.waitUntil = performance.now() - 1;
-      return { after: this.state.evidenceAfter, remaining: 0 };
-    });
     const drain = TaskSupervisor.prototype.drain;
     t.mock.method(TaskSupervisor.prototype, "drain", function () {
       this.interval = 0;
@@ -17375,8 +17444,13 @@ test("verified app preparations cannot replenish pending-choice recovery or bypa
     f.requests.length <= 5,
     "pending verification cannot purchase speculative planner calls",
   );
-  assert(states.some((row) => row.loopState === "preparation-verified"));
-  assert(states.some((row) => row.loopState === "waiting-evidence"));
+  assert(
+    f.pilot.taskMemory.executionCycle.rows.some(
+      (row) => row.status === "verified",
+    ),
+    "native preparation is recorded without releasing unanswered choices",
+  );
+  assert(states.some((row) => row.loopState === "recovery-exhausted"));
   assert.equal(f.pilot.taskMemory.executionRecovery.methods.length, 0);
   assert.deepEqual(f.errors, []);
   assert.deepEqual(f.messages, []);
@@ -17884,9 +17958,6 @@ for (const replacement of [
         ExecutionRecovery,
         TaskSupervisor,
       } = require("../app/pilot/response-loops");
-      t.mock.method(ExecutionRecovery.prototype, "waitBudget", function () {
-        return { after: this.state.evidenceAfter, remaining: 0 };
-      });
       const drain = TaskSupervisor.prototype.drain;
       t.mock.method(TaskSupervisor.prototype, "drain", function () {
         this.interval = 0;
@@ -18215,31 +18286,28 @@ for (const outcome of ["answer", "owner-stop", "replace"])
     assert(!notices.some((row) => row.details?.state === "paused"));
   });
 
-test("an exhausted route asks once instead of silently pausing or spending new planner rounds", async (t) => {
-  const { ExecutionRecovery } = require("../app/pilot/response-loops");
-  t.mock.method(ExecutionRecovery.prototype, "waitBudget", function () {
-    return { after: this.state.evidenceAfter, remaining: 0 };
-  });
+test("persistent internal recovery failure reports unfinished without inventing a user question", async (t) => {
   const f = setup(
     Array.from({ length: 12 }, (_, i) => batch(i, "click 500,500")),
   );
   t.after(() => f.pilot.close());
   f.pilot.env.batchGuard = require("../app/pilot/loop-guard").batchGuard;
-  let questions = 0;
-  f.pilot.c.askUser = async (value, signal, metadata) => {
-    questions++;
-    assert.equal(metadata.persistent, true);
-    assert.equal(f.pilot.harness.goalCurrent().status, "active");
-    assert.match(value.question, /窗口名称、目标控件或提示文字/u);
-    assert.doesNotMatch(value.question, /说.*继续/u);
-    f.pilot.pause();
-    signal.throwIfAborted();
-  };
+  f.pilot.c.askUser = () =>
+    assert.fail("Internal failure is not missing user information");
+  const states = [];
+  f.pilot.env.diagnose = (_, row) => states.push(row);
   await f.pilot.ask("打开目标面板");
-  assert.equal(questions, 1);
   assert(f.requests.length <= 5);
   assert.equal(f.ctx.events.filter(([kind]) => kind === "click").length, 1);
   assert.deepEqual(f.errors, []);
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+  assert.equal(f.pilot.harness.goalCurrent().pendingQuestion, null);
+  assert(f.messages.some((message) => /尚未完成/u.test(message)));
+  assert(
+    !states.some((row) =>
+      ["waiting-evidence", "waiting-change"].includes(row.loopState),
+    ),
+  );
 });
 
 for (const first of ["early-negative", "explicit-loading"])

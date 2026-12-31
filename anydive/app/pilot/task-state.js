@@ -10,6 +10,7 @@ const {
   describe,
   capabilities,
   precondition,
+  browserNavigationPrecondition,
   signature,
   repeatKind,
 } = require("./action-semantics");
@@ -651,7 +652,10 @@ class TaskState {
       };
     return null;
   }
-  before(steps, { app, grounded, platform } = {}) {
+  before(steps, { app, nativeApp = app, grounded, platform } = {}) {
+    const browser = browserNavigationPrecondition(steps, { app: nativeApp });
+    if (browser)
+      return this.blocked(browser.code, `${browser.reason} ${browser.hint}`);
     if (this.intent.kind === "media") {
       const inputs = steps.filter(
         (step) => describe(step).input && step.action !== "focus",

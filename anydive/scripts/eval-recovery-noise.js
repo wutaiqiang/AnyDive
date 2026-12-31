@@ -100,7 +100,7 @@ function fixture(seed, Recovery = ExecutionRecovery) {
       };
     },
     noise(count = 8 + pick(24)) {
-      const deadline = loop.state.waitUntil;
+      const fallbackUsed = loop.state.waitFallbackUsed;
       for (let i = 0; i < count; i++) {
         const id = ++frame,
           app = pick(2) ? "ChatApp" : "Browser";
@@ -134,9 +134,9 @@ function fixture(seed, Recovery = ExecutionRecovery) {
           "pixel/window noise must not authorize another decision",
         );
         assert.equal(
-          loop.state.waitUntil,
-          deadline,
-          "noise must not move the evidence deadline",
+          loop.state.waitFallbackUsed,
+          fallbackUsed,
+          "noise must not renew the diagnosis decision",
         );
       }
     },
@@ -178,7 +178,6 @@ function fixture(seed, Recovery = ExecutionRecovery) {
   assert(loop.plan());
   assert(loop.plan());
   assert.equal(loop.plan(), false);
-  loop.waitBudget(12000);
   return f;
 }
 
@@ -259,7 +258,7 @@ async function strategyMismatch(f) {
 async function noProgress(f) {
   assert(f.loop.formatRetry());
   assert(f.loop.consumeFormatRetry());
-  f.loop.waitExpired();
+  f.loop.fallbackDecision();
   assert(f.loop.plan());
   const steps = parse('focus "ChatApp"');
   for (let i = 0; i < 3; i++) {
@@ -285,7 +284,7 @@ async function noProgress(f) {
     });
     assert.equal(f.loop.plan(), false);
     assert.equal(f.loop.formatRetry(), false);
-    assert.equal(f.loop.waitExpired(), false);
+    assert.equal(f.loop.fallbackDecision(), false);
   }
 }
 

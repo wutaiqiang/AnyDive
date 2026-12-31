@@ -138,6 +138,30 @@ function knownBrowser(app) {
   );
 }
 
+// A shortcut is not a browser identity: Cmd+T also exists in terminals and
+// editors. Bind only the explicit URL-navigation batch, not ordinary URL
+// messages or every use of a shared shortcut, to a measured browser.
+function browserNavigationInput(steps) {
+  return steps.some(
+    (step, index) =>
+      /^(?:meta|ctrl)\+(?:t|l)$/u.test(normalizeChord(step)) &&
+      steps
+        .slice(index + 1)
+        .some(
+          (next) => TEXT.has(next.action) && /^https?:\/\//iu.test(next.text),
+        ),
+  );
+}
+
+function browserNavigationPrecondition(steps, { app } = {}) {
+  if (!browserNavigationInput(steps) || knownBrowser(app)) return null;
+  return {
+    code: "browser-target-unverified",
+    reason: `This batch would type a website URL, but the measured foreground is ${app || "unknown"}, not a verified browser. No URL or submit key may be sent there.`,
+    hint: "Use the supplied open_url interface for the requested website, or focus/switch a known browser in a separate batch, verify its native foreground identity, then navigate. Do not paste into the current chat or clear its draft.",
+  };
+}
+
 function describe(step) {
   const action = step?.action || "";
   const chord = normalizeChord(step);
@@ -398,4 +422,6 @@ module.exports = {
   independentNavigation,
   passiveTailMs,
   knownBrowser,
+  browserNavigationInput,
+  browserNavigationPrecondition,
 };

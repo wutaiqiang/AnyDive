@@ -50,7 +50,10 @@ const preparationOnly = (row) =>
       (/^(?:click|focusclick|focus|switch|open|focus_next|focus_previous|move|scroll|observe|inspect|wait|wait_until|sleep)\b/u.test(
         action,
       ) ||
-        copyAction(action)),
+        copyAction(action) ||
+        /^(?:press|hotkey) (?:(?:shift\+)?tab|escape|esc|(?:meta|ctrl)\+(?:t|l|f|tab))$/u.test(
+          action,
+        )),
   );
 
 class StepCycle {

@@ -1055,7 +1055,12 @@ class Pilot {
         checkWork();
         reconcileForeground(this.harness, work?.token, app, [id], identity);
       },
-      foregroundIdentity: this.env.foregroundIdentity,
+      foregroundIdentity: () => {
+        const identity = this.env.foregroundIdentity?.();
+        if (identity) return identity;
+        const name = this.env.foregroundApp?.();
+        return name ? { name } : undefined;
+      },
       ...(work?.token &&
         work.authority === "control" && {
           effects: {
@@ -3714,6 +3719,9 @@ class Pilot {
       key,
       { frame, dispatchedFrame, evidence, steps, independentPreparation },
     ) => {
+      // App preparation does not supply an unanswered recipient/permission.
+      // Its receipt is already retained by StepCycle, without new decisions.
+      if (unansweredQuestions.size) return false;
       const blocked = methodBlock();
       if (blocked) {
         // Late evidence of a PREVIOUS action cannot release a newer veto.
@@ -4006,7 +4014,7 @@ class Pilot {
         this.run === run &&
         speaker.role === "owner"
       )
-        return askRecovery(reason || "execution-unconfirmed");
+        return askRecovery(reason || "execution-unconfirmed", message);
       if (reason)
         env.diagnose?.("task", {
           stage: "action",
@@ -4018,7 +4026,7 @@ class Pilot {
         });
       return c.done(message, { kind: "status", state: "paused" });
     };
-    const askRecovery = async (reason) => {
+    const askRecovery = async (reason, fallbackMessage) => {
       cancelSpeech();
       clearTimeout(timer);
       supervisor?.close();
@@ -4028,6 +4036,26 @@ class Pilot {
         request: this.goal,
         target: cycle?.pending?.row.target || cycle?.pending?.row.expectation,
       });
+      if (!value) {
+        // Internal scheduling/model failures are not missing user knowledge.
+        // Report the failure honestly instead of manufacturing a screen-title
+        // question or silently waiting for the owner to say "continue".
+        this.pause();
+        env.diagnose?.("task", {
+          stage: "action",
+          state: "paused",
+          reason,
+          goalId: goalToken?.goalId,
+          goalRevision: goalToken?.revision,
+        });
+        return c.done(
+          fallbackMessage ||
+            tr(
+              "Automatic execution failed. The task is unfinished and progress is saved.",
+            ),
+          { kind: "status", state: "paused" },
+        );
+      }
       const waiting = this.harness.setGoalQuestion(value, goalToken);
       if (!waiting) return;
       env.diagnose?.("task", {
@@ -4086,6 +4114,14 @@ class Pilot {
       c.status?.(tr("Continuing the scheduled task"));
     };
     const pauseRecovery = async (reason, unavailable = false) => {
+      env.diagnose?.("task-feedback", {
+        taskPhase: "loop",
+        loopLane: "execution",
+        loopState: "recovery-exhausted",
+        reason,
+      });
+      combined.throwIfAborted();
+      work.check();
       const cause = unansweredQuestions.size
         ? tr("Your earlier question still needs an answer.")
         : recoveryLoop.protocol.awaitingFrame != null
@@ -4099,10 +4135,9 @@ class Pilot {
               : tr("No usable new route was found.");
       if (!interactiveRecovery) this.pause();
       return await paused(
-        tr(
-          "Paused · {reason} Progress is saved; the task is unfinished. Give an answer or a new instruction, or say continue to request one new decision.",
-          { reason: cause },
-        ),
+        /\p{Script=Han}/u.test(this.goal)
+          ? `自动恢复未成功：${cause} 已保留进度，任务尚未完成。`
+          : `Automatic recovery failed: ${cause} Progress is saved; the task is unfinished.`,
         reason,
       );
     };
@@ -5647,11 +5682,18 @@ class Pilot {
           !conversationOnly &&
           !env.preview() &&
           work.authority === "control";
+        // A reserved zero-dispatch format repair belongs to the next planner
+        // call. Do not spend it on a content-only reinspection of an already
+        // verified step; its unresolved content remains in the ledger.
+        const repairingFormat = recoveryLoop.consumeFormatRetry();
+        // Reconcile an actual uncertain/negative receipt once. Do not reopen
+        // an already verified step's content merely because planning stalled.
         if (
           canRepairMethod &&
-          recoveryLoop.state.mode === "recovery" &&
+          !repairingFormat &&
+          cycle?.needsRepair &&
           recoveryLoop.state.rounds >= recoveryLoop.limit &&
-          cycle?.reinspect(description, revision)
+          cycle.reinspect(description, revision)
         )
           diagnoseStep("reviewing", cycle.pending.row.id, {
             stage: "action",
@@ -5663,7 +5705,6 @@ class Pilot {
           canRepairMethod && recoveryLoop.state.methods.length
             ? env.controls?.(cap.display)
             : null;
-        const repairingFormat = recoveryLoop.consumeFormatRetry();
         const recoveryRoute =
           canRepairMethod &&
           !repairingFormat &&
@@ -5818,128 +5859,34 @@ class Pilot {
         };
         observeSupervision();
         if (!recoveryReady && canRepairMethod && !cycle?.pending) {
-          // Spend no more main-model requests on the unchanged obstacle.
-          // Keep the goal and eyes alive; a concrete new slow route, native
-          // prerequisite change, verified result or owner update can wake it.
-          const assessmentReady = () => {
-            const contract = this.harness.goalCurrent(
-              this.activeScope,
-            )?.taskContract;
-            return recoveryLoop.advice(contract?.assessment, contract);
-          };
-          if (!assessmentReady()) {
-            const waiting = recoveryLoop.waitBudget(
-              require("../model-timeouts").visualMs(11000) + 1000,
-            );
-            if (recoveryLoop.fallbackDecision()) {
-              // Spend the existing ONE fallback decision now, while slow
-              // supervision/eyes are still working, not after an unconditional
-              // 12 s join. Keep the same wait deadline and method exclusions;
-              // an unsuccessful fallback cannot buy another decision.
-              this.wire.previous = null;
-              output = undefined;
-              cap.fence();
-              continue;
-            }
+          // One escalation: fast correction -> current slow diagnosis ->
+          // fresh fast decision. Join actual work, never a fixed evidence/
+          // parking timer. Advice is context, not an execution permit; even
+          // a timed-out or discarded diagnosis must not swallow the decision.
+          if (recoveryLoop.state.waitFallbackUsed)
+            return await pauseRecovery("recovery-no-progress");
+          if (supervisor?.running) {
             env.diagnose?.("task-feedback", {
               taskPhase: "loop",
               loopLane: "execution",
-              loopState: "waiting-evidence",
-              frame: description.frame,
+              loopState: "joining-review",
+              frame: supervisor.review?.frame,
               goalId: goalToken?.goalId,
               goalRevision: goalToken?.revision,
-              reviewBudgetMs: waiting.remaining,
             });
             c.status("Checking the current state…", "Thinking");
-            const onRecoveryObservation = (row) => {
-              const version = recoveryLoop.state.sceneEvidence?.version;
-              recoveryLoop.wakeObservation(row, waiting.after);
-              if (version !== recoveryLoop.state.sceneEvidence?.version)
-                observeSupervision();
-              // Observation may wake the advisory lane, never authorize an
-              // input or certify success. It keeps its OWN capture timestamp.
-              return false;
-            };
-            let wake =
-              waiting.remaining > 0
-                ? await require("./evidence-wait").waitForEvidence({
-                    bus: this.harness,
-                    token: goalToken,
-                    signal: combined,
-                    after: waiting.after,
-                    timeoutMs: waiting.remaining,
-                    assessmentReady,
-                    onObservation: onRecoveryObservation,
-                  })
-                : "recapture";
-            combined.throwIfAborted();
-            work.check();
-            let joinedReview;
-            if (
-              wake === "recapture" &&
-              supervisor?.running &&
-              recoveryLoop.joinCurrentReview()
-            ) {
-              env.diagnose?.("task-feedback", {
-                taskPhase: "loop",
-                loopLane: "execution",
-                loopState: "joining-review",
-                frame: supervisor.review?.frame,
-                goalId: goalToken?.goalId,
-                goalRevision: goalToken?.revision,
-              });
-              joinedReview = await supervisor.waitForCurrentAdvice();
-              combined.throwIfAborted();
-              work.check();
-              if (assessmentReady()) wake = "advice";
-            }
-            if (wake === "recapture" && !recoveryLoop.waitExpired()) {
-              const unavailable = ["unavailable", "discarded"].includes(
-                (joinedReview || supervisor?.review)?.state,
-              );
-              const reason = unavailable
-                ? "recovery-review-unavailable"
-                : "recovery-no-new-route";
-              if (supervisor) {
-                // Give genuine late evidence a short event window, not an
-                // endless "running" status. No polling/model calls are bought
-                // by this deadline; without a usable route, report one pause.
-                recoveryLoop.park(reason);
-                const parked = recoveryLoop.parkedBudget();
-                c.status(
-                  tr(
-                    interactiveRecovery
-                      ? "No usable next step yet. Waiting up to {seconds} seconds for new evidence, then I will ask for the missing information."
-                      : "No usable next step yet. Waiting up to {seconds} seconds for new evidence, then I will pause and preserve progress.",
-                    { seconds: Math.ceil(parked.remaining / 1000) },
-                  ),
-                  "Waiting",
-                );
-                wake = await require("./evidence-wait").waitForEvidence({
-                  bus: this.harness,
-                  token: goalToken,
-                  signal: combined,
-                  after: waiting.after,
-                  timeoutMs: parked.remaining,
-                  assessmentReady,
-                  onObservation: onRecoveryObservation,
-                });
-                combined.throwIfAborted();
-                work.check();
-                if (wake !== "advice" && !assessmentReady())
-                  return await pauseRecovery(
-                    "recovery-wait-expired",
-                    unavailable,
-                  );
-              } else {
-                // Embedders without an advisory/observation lane cannot make
-                // event-driven progress. Report that capability boundary.
-                return await pauseRecovery(reason, unavailable);
-              }
-            }
+            // An obsolete in-flight result may drain the newest handoff.
+            // Join within one bounded advisory deadline, never an idle wait.
+            await supervisor.waitForAdvice();
           }
           combined.throwIfAborted();
           work.check();
+          const contract = this.harness.goalCurrent(
+            this.activeScope,
+          )?.taskContract;
+          recoveryLoop.advice(contract?.assessment, contract);
+          if (!recoveryLoop.fallbackDecision())
+            return await pauseRecovery("recovery-no-progress");
           this.wire.previous = null;
           output = undefined;
           cap.fence();
@@ -6441,8 +6388,7 @@ class Pilot {
           unverifiedTarget ||
           methodBlock() ||
           unansweredQuestions.size ||
-          cycle?.needsRepair ||
-          recoveryLoop.pendingNonPointerRoute()
+          cycle?.needsRepair
         )
           stream.blocked = true;
         if (task) {
@@ -8617,28 +8563,6 @@ class Pilot {
           steps,
           description.frame,
         );
-        const offRoute =
-          !stream.started &&
-          recoveryLoop.rejectOffRoute(steps, description.frame);
-        if (offRoute) {
-          await stream.cancel();
-          const reason = `The admitted ${offRoute.strategy} route cannot use pointer input. No input was sent and no localization was started. ${offRoute.corrected ? "Use the one correction to propose this interface, with its target/focus prerequisites checked." : "The route correction was already used; wait for relevant new evidence or a different available route."} Preserve completed work; raw Tab or a suggested shortcut is not proof of editable focus.`;
-          this.log.push({
-            frame: description.frame,
-            completed: 0,
-            requested: steps.length,
-            remaining: steps.length,
-            blocked: "recovery-route",
-            error: reason,
-          });
-          this.log = this.log.slice(-12);
-          trace("replan", Error(reason));
-          record();
-          this.wire.previous = null;
-          output = undefined;
-          cap.fence();
-          continue;
-        }
         if (!grounding && !question && env.ground && frame.images?.[0]) {
           const targetIndex = steps.findIndex(
             (step, index) =>
@@ -8987,6 +8911,7 @@ class Pilot {
         const blocked = !stream.started
           ? taskState.before(steps, {
               app: currentApp,
+              nativeApp,
               grounded,
               platform: env.platform,
             })

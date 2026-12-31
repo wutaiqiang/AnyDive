@@ -71,7 +71,7 @@ test("one route crosses several verified preparation boundaries; reconstruction 
     });
     loop = new ExecutionRecovery(memory, token);
     assert(loop.plan(), "next dependent batch must not be truncated");
-    assert.equal(loop.context().admission.reason, "verified-route-preparation");
+    assert.equal(loop.context().admission.reason, "verified-preparation");
     assert(loop.excluded([{ action: "click", x: 20, y: 30 }]));
   }
   assert.equal(
@@ -79,7 +79,7 @@ test("one route crosses several verified preparation boundaries; reconstruction 
     "recovery",
     "preparation alone does not finish the obligation",
   );
-  assert.equal(loop.context().activeAdvice.preparations.length, 3);
+  assert.equal(loop.state.preparations.length, 3);
   // Repeating a previously verified preparation buys nothing, even with new frames.
   const key = loop.proposed(preparations[0], 20);
   loop.dispatched(preparations[0], { completed: 1 }, 20, key);
@@ -184,14 +184,14 @@ test("dormant wait has no polling deadline; late scoped advice wakes it and user
   assert.equal(bus.listeners.get("perception.observed")?.size || 0, 0);
 });
 
-test("parking does not renew scene-only supervision; owner evidence can open a new inspection", () => {
+test("handoff does not renew scene-only supervision; owner evidence can open a new inspection", () => {
   let now = 1000;
   const loop = new ExecutionRecovery({}, token, { clock: () => now });
   loop.enter("target-unverified", { frame: 1 });
   loop.plan();
   loop.plan();
   loop.state.sceneWakes = loop.limit;
-  loop.park("recovery-review-unavailable");
+  loop.handoff(2);
   const row = {
     source: "screen",
     capturedAt: 1001,
@@ -411,70 +411,28 @@ function pilotFixture(t) {
 
 for (const outcome of ["late-route", "owner-stop"])
   test(
-    `Pilot preserves a long task across exhausted recovery and resumes on events: ${outcome}`,
+    `long task retains receipts during active diagnosis: ${outcome}`,
     { timeout: 5000 },
     async (t) => {
-      t.mock.method(ExecutionRecovery.prototype, "waitBudget", function () {
-        return { after: this.state.evidenceAfter, remaining: 0 };
-      });
-      const drain = TaskSupervisor.prototype.drain;
-      t.mock.method(TaskSupervisor.prototype, "drain", function () {
-        this.interval = 0;
-        return drain.call(this);
-      });
-      const f = pilotFixture(t),
-        parked = Promise.withResolvers();
+      const f = pilotFixture(t);
+      const joined = Promise.withResolvers(),
+        reply = Promise.withResolvers();
       const states = [];
       f.pilot.env.diagnose = (_, row) => {
         states.push(row);
-        if (process.env.DEBUG_HORIZON) t.diagnostic(JSON.stringify(row));
-        if (row.loopState === "waiting-change") parked.resolve();
+        if (row.loopState === "joining-review") joined.resolve();
       };
-      let reviews = 0;
-      f.pilot.env.superviseTask = async ({ taskContext }) => {
-        reviews++;
-        if (!taskContext.executionLoop.sceneEvidence)
-          throw Error("Provider temporarily unavailable");
-        const { frame, version, ...value } = recommendation("keyboard-find");
-        return value;
-      };
+      f.pilot.env.superviseTask = () => reply.promise;
       const running = f.pilot.ask("填写尚未完成的报表字段，保留已整理的内容");
       await Promise.race([
-        parked.promise,
-        running.then(() =>
-          assert.fail("Run ended before parking: " + JSON.stringify(f.errors)),
-        ),
+        joined.promise,
+        running.then(() => assert.fail("ended before diagnosis")),
       ]);
-      await tick();
       const goal = f.pilot.harness.goalCurrent();
       assert.equal(goal.status, "active");
-      assert(f.pilot.run, "worker and supervisor must remain alive");
-      assert(goal.evidenceWait, "resident eyes have an event subscription");
-      const calls = f.calls(),
-        captured = f.captures(),
-        reviewed = reviews;
-      for (let i = 0; i < 3; i++) await tick();
-      assert.equal(f.calls(), calls);
-      assert.equal(f.captures(), captured);
-      assert.equal(reviews, reviewed);
-      assert.deepEqual(f.replies, [], "no false finish/pause reply");
       if (outcome === "owner-stop") f.pilot.pause();
-      else {
-        await f.pilot.harness.publish(
-          "perception.observed",
-          {
-            source: "screen",
-            capturedAt: performance.now(),
-            contextMatched: true,
-            frameHash: "ready",
-            sceneFacts: ["The report field is ready"],
-            goals: [
-              { id: goal.id, scope: goal.scope, revision: goal.revision },
-            ],
-          },
-          { scope: "observation:screen" },
-        );
-      }
+      const { frame, version, ...value } = recommendation("keyboard-find");
+      reply.resolve(value);
       await running;
       assert.deepEqual(f.errors, []);
       assert.equal(f.pilot.harness.goalCurrent().id, goal.id);
@@ -487,131 +445,43 @@ for (const outcome of ["late-route", "owner-stop"])
         f.events.filter((v) => v === "retained content").length,
         outcome === "late-route" ? 1 : 0,
       );
-      assert.equal(
-        f.pilot.harness.listeners.get("perception.observed")?.size || 0,
-        0,
+      assert(
+        !states.some((row) =>
+          ["waiting-evidence", "waiting-change"].includes(row.loopState),
+        ),
       );
-      assert(states.some((r) => r.loopState === "waiting-change"));
     },
   );
 
 test(
-  "Pilot's dormant event wait cannot turn twenty composer paraphrases into twenty supervision calls",
+  "persistent no-progress reports unfinished, and late ambient paraphrases cannot resurrect execution",
   { timeout: 5000 },
   async (t) => {
-    t.mock.method(ExecutionRecovery.prototype, "waitBudget", function () {
-      return { after: this.state.evidenceAfter, remaining: 0 };
-    });
-    const drain = TaskSupervisor.prototype.drain;
-    t.mock.method(TaskSupervisor.prototype, "drain", function () {
-      this.interval = 0;
-      return drain.call(this);
-    });
     const f = pilotFixture(t),
-      parked = Promise.withResolvers();
-    f.pilot.env.diagnose = (_, row) => {
-      if (row.loopState === "waiting-change") parked.resolve();
-    };
+      notices = [],
+      states = [];
+    f.pilot.c.done = (message, details) => notices.push({ message, details });
+    f.pilot.env.diagnose = (_, row) => states.push(row);
     let reviews = 0;
     f.pilot.env.superviseTask = async () => {
       reviews++;
-      const { nextStep, frame, version, ...unchanged } = recommendation();
-      return unchanged; // Repeating the status supplies no executable new route.
+      const { nextStep, frame, version, ...value } = recommendation();
+      return value;
     };
-    const running = f.pilot.ask("填写尚未完成的报表字段，保留已整理的内容");
-    await Promise.race([
-      parked.promise,
-      running.then(() => assert.fail("Task ended before parking")),
-    ]);
-    await tick();
-    const goal = f.pilot.harness.goalCurrent();
-    const baseline = {
-      reviews,
-      calls: f.calls(),
-      captures: f.captures(),
-      events: [...f.events],
-    };
-    for (let i = 0; i < 20; i++) {
-      await f.pilot.harness.publish(
-        "perception.observed",
-        {
-          source: "screen",
-          capturedAt: performance.now(),
-          contextMatched: true,
-          frameHash: "blinking-caret-" + i,
-          sceneFacts: ["Input is still empty, description " + i],
-          goals: [{ id: goal.id, scope: goal.scope, revision: goal.revision }],
-        },
-        { scope: "observation:screen" },
-      );
-      await tick();
-      await tick();
-    }
-    assert.equal(reviews, baseline.reviews + 2);
-    assert.equal(f.calls(), baseline.calls);
-    assert.equal(f.captures(), baseline.captures);
-    assert.deepEqual(
-      f.events,
-      baseline.events,
-      "ambient prose must not dispatch input",
-    );
-    assert.equal(f.pilot.harness.goalCurrent().status, "active");
-    assert(f.pilot.harness.goalCurrent().evidenceWait);
-    assert.deepEqual(f.replies, []);
-    f.pilot.pause();
-    await running;
+    await f.pilot.ask("填写尚未完成的报表字段，保留已整理的内容");
     assert.deepEqual(f.errors, []);
-    assert.equal(
-      f.pilot.harness.listeners.get("perception.observed")?.size || 0,
-      0,
-    );
-  },
-);
-
-test(
-  "exhausted recovery has a visible bounded exit without an owner stop",
-  { timeout: 5000 },
-  async (t) => {
-    t.mock.method(ExecutionRecovery.prototype, "waitBudget", function () {
-      return { after: this.state.evidenceAfter, remaining: 0 };
-    });
-    const drain = TaskSupervisor.prototype.drain;
-    t.mock.method(TaskSupervisor.prototype, "drain", function () {
-      this.interval = 0;
-      return drain.call(this);
-    });
-    const f = pilotFixture(t),
-      parked = Promise.withResolvers();
-    const notices = [];
-    f.pilot.c.done = (message, details) => notices.push({ message, details });
-    f.pilot.env.diagnose = (_, row) => {
-      if (row.loopState === "waiting-change") {
-        t.mock.timers.enable({ apis: ["setTimeout"] });
-        parked.resolve();
-      }
-    };
-    f.pilot.env.superviseTask = async () => {
-      const { nextStep, frame, version, ...unchanged } = recommendation();
-      return unchanged;
-    };
-    let finished = false;
-    const running = f.pilot
-      .ask("填写尚未完成的报表字段，保留已整理的内容")
-      .then(() => {
-        finished = true;
-      });
-    await Promise.race([
-      parked.promise,
-      running.then(() => assert.fail("ended before bounded wait")),
-    ]);
-    await tick();
     const goal = f.pilot.harness.goalCurrent();
-    const memory = f.pilot.taskMemory;
-    const calls = f.calls(),
-      events = [...f.events];
-    // Changing pixels/prose are not progress and must not extend the deadline.
-    for (let i = 0; i < 10; i++) {
-      t.mock.timers.tick(1000);
+    assert.equal(goal.status, "paused");
+    assert.equal(notices.length, 1);
+    assert.match(notices[0].message, /尚未完成/u);
+    assert.deepEqual(notices[0].details, { kind: "status", state: "paused" });
+    assert(
+      !states.some((row) =>
+        ["waiting-evidence", "waiting-change"].includes(row.loopState),
+      ),
+    );
+    const baseline = { calls: f.calls(), reviews, events: [...f.events] };
+    for (let i = 0; i < 20; i++) {
       await f.pilot.harness.publish(
         "perception.observed",
         {
@@ -626,30 +496,9 @@ test(
       );
       await tick();
     }
-    assert.equal(
-      finished,
-      false,
-      "keep a short window for a genuine late route",
-    );
-    t.mock.timers.tick(5001);
-    await tick();
-    assert.equal(
-      finished,
-      true,
-      "must not wait silently forever without a producer",
-    );
-    await running;
-    assert.deepEqual(f.errors, []);
-    assert.equal(f.pilot.harness.goalCurrent().status, "paused");
-    assert.equal(f.pilot.harness.goalCurrent().id, goal.id);
-    assert.equal(f.pilot.taskMemory, memory);
-    assert.equal(notices.length, 1);
-    assert.deepEqual(notices[0].details, { kind: "status", state: "paused" });
-    assert.match(notices[0].message, /Progress|Completed work/);
-    assert.match(notices[0].message, /continue|instruction/);
-    assert.equal(f.pilot.run, null);
-    assert.equal(f.calls(), calls);
-    assert.deepEqual(f.events, events);
+    assert.equal(f.calls(), baseline.calls);
+    assert.equal(reviews, baseline.reviews);
+    assert.deepEqual(f.events, baseline.events);
     assert.equal(
       f.pilot.harness.listeners.get("perception.observed")?.size || 0,
       0,
@@ -658,29 +507,5 @@ test(
       f.pilot.harness.listeners.get("task.assessment")?.size || 0,
       0,
     );
-    // Retired observers/advice cannot restart the explicitly paused task.
-    await f.pilot.harness.publish(
-      "perception.observed",
-      {
-        source: "screen",
-        capturedAt: performance.now(),
-        contextMatched: true,
-        frameHash: "late-ready",
-        sceneFacts: ["The report field is ready"],
-        goals: [{ id: goal.id, scope: goal.scope, revision: goal.revision }],
-      },
-      { scope: "observation:screen" },
-    );
-    await f.pilot.harness.publish("task.assessment", recommendation(), {
-      scope: goal.scope,
-      goalId: goal.id,
-      revision: goal.revision,
-    });
-    await tick();
-    assert.equal(f.pilot.run, null);
-    assert.equal(f.pilot.harness.goalCurrent().status, "paused");
-    assert.equal(f.calls(), calls);
-    assert.deepEqual(f.events, events);
-    assert.equal(notices.length, 1);
   },
 );
