@@ -2131,7 +2131,7 @@ test("fresh reinspection clears only its own failed attempt and exclusion, inclu
   assert(resumed.excluded(unrelated), "not a blanket failure reset");
 });
 
-test("verified independent preparation continues without refunding format or unbounded new tabs", () => {
+test("each distinct verified preparation advances without a task-wide preparation cap", () => {
   const memory = {};
   const loop = new ExecutionRecovery(memory, token);
   loop.formatRetry();
@@ -2160,7 +2160,7 @@ test("verified independent preparation continues without refunding format or unb
   verify("new-tab:1");
   verify("same-route-different-frame", { frame: 5, dispatchedFrame: 4 });
   assert.equal(loop.plan(), false);
-  for (let i = 1; i <= loop.context().routePreparationCap; i++) {
+  for (let i = 1; i <= 12; i++) {
     const next = steps.map((s) =>
       s.action === "paste"
         ? { ...s, text: `https://example.test/search?q=${i}` }
@@ -2172,14 +2172,22 @@ test("verified independent preparation continues without refunding format or unb
       frame: 5 + i,
       dispatchedFrame: 4 + i,
     });
+    assert(
+      loop.plan(),
+      "a freshly verified new step must continue after four preparations",
+    );
     assert.equal(
       loop.plan(),
-      i < loop.context().routePreparationCap,
-      "per-obstacle preparation cap",
+      false,
+      "one receipt does not permit unlimited decisions",
     );
   }
-  assert.deepEqual(loop.protocol, protocol);
-  assert.equal(loop.canCorrectFormat(), false);
+  assert.equal(loop.protocol.corrections, protocol.corrections);
+  assert.equal(
+    loop.canCorrectFormat(),
+    true,
+    "new verified step has its own format correction",
+  );
 });
 
 test("repeated handoffs and elapsed time cannot reopen a spent diagnosis decision", () => {
@@ -2377,6 +2385,11 @@ test("a new verified preparation owns its next diagnosis, but duplicate preparat
     evidence: "Editor is frontmost",
   });
   assert(loop.plan());
+  assert(
+    loop.formatRetry(),
+    "new verified preparation starts a fresh protocol episode",
+  );
+  loop.consumeFormatRetry();
   loop.handoffFormat(5, "Invalid next command; no dispatch");
   assert(
     loop.fallbackDecision(),

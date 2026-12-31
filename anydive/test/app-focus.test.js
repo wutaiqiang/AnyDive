@@ -145,3 +145,62 @@ test("unknown aliases retain Spotlight fallback and cancellation sends no key or
   await assert.rejects(f.run("微信", stop.signal), /abort/i);
   assert.equal(f.calls.length, 1);
 });
+
+test("native app activation reuses the observed PID without launching or consulting installation discovery", async () => {
+  const source = fs.readFileSync(require.resolve("../app/main"), "utf8");
+  const start = source.indexOf("async function activateProgram(");
+  const end = source.indexOf("async function switchProgram(", start);
+  const row = {
+    pid: 321,
+    name: "Google Chrome",
+    bundlePath: "/Users/test/Apps/Google Chrome.app",
+  };
+  const activations = [];
+  let focusable = true;
+  const context = {
+    mac: true,
+    require: (name) => {
+      assert.equal(name, "./running-apps");
+      return require("../app/running-apps");
+    },
+    driver: {
+      active: () => 88,
+      runningApplications: () => [row],
+      bundlePath: () => row.bundlePath,
+    },
+    focusPrevious: async (_ms, signal, pid) => {
+      signal?.throwIfAborted();
+      activations.push(pid);
+      return focusable;
+    },
+    installed: {
+      find: () => assert.fail("live PID must win over app discovery"),
+    },
+    launch: () => assert.fail("do not launch another instance"),
+    launchByName: () => assert.fail("do not launch another instance"),
+    Reobserve: Error,
+    scheduleWebPrewarm() {},
+    previous: 0,
+  };
+  vm.runInNewContext(source.slice(start, end), context);
+  assert(await context.activateProgram("Chrome"));
+  assert.deepEqual(activations, [row.pid]);
+  assert.equal(context.previous, row.pid);
+  focusable = false;
+  await assert.rejects(
+    context.activateProgram("Chrome"),
+    /Could not focus the running/,
+  );
+  const interrupted = new AbortController();
+  interrupted.abort();
+  await assert.rejects(context.activateProgram("Chrome", interrupted.signal), {
+    name: "AbortError",
+  });
+  assert.equal(activations.length, 2);
+  context.driver.runningApplications = () => [];
+  assert.equal(
+    await context.activateProgram("Safari", undefined, { existingOnly: true }),
+    false,
+    "focus must not launch an absent app instead of reusing a running browser",
+  );
+});

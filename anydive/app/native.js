@@ -91,6 +91,9 @@ function macApps() {
   const object = objc.func("void *objc_msgSend(void *, void *)");
   const integer = objc.func("int objc_msgSend(void *, void *)");
   const byPid = objc.func("void *objc_msgSend(void *, void *, int)");
+  const atIndex = objc.func(
+    "void *objc_msgSend(void *, void *, unsigned long)",
+  );
   const activate = objc.func(
     "bool objc_msgSend(void *, void *, unsigned long)",
   );
@@ -149,6 +152,37 @@ function macApps() {
     }
   }
   return {
+    runningApplications() {
+      // Read-only inventory; no activation, launch, Automation request or
+      // window scraping. Accessory/helper processes are not app candidates.
+      try {
+        const list =
+          workspace && object(workspace, selector("runningApplications"));
+        const count = list && integer(list, selector("count"));
+        if (!Number.isInteger(count) || count < 0 || count > 4096) return [];
+        const result = [];
+        for (let i = 0; i < count; i++) {
+          const app = atIndex(list, selector("objectAtIndex:"), i);
+          if (!app || integer(app, selector("activationPolicy")) !== 0)
+            continue;
+          const target = integer(app, pid);
+          if (!(target > 0) || target === process.pid) continue;
+          const url = object(app, bundle);
+          const bundlePath = url && string(url, path);
+          const label = object(app, selector("localizedName"));
+          const name = label && string(label, selector("UTF8String"));
+          if (
+            typeof name === "string" &&
+            typeof bundlePath === "string" &&
+            bundlePath.endsWith(".app")
+          )
+            result.push({ pid: target, name, bundlePath });
+        }
+        return result;
+      } catch {
+        return [];
+      }
+    },
     frontmostPid() {
       const app = workspace && object(workspace, front);
       const target = app && integer(app, pid);
@@ -366,6 +400,7 @@ function quartz() {
       return mediaKeys(name);
     },
     active: () => apps.frontmostPid(),
+    runningApplications: () => apps.runningApplications(),
     spotlightFocused: () => apps.spotlightFocused(),
     focus: (target) => apps.activate(target),
     bundlePath: (target) => apps.bundlePath(target),

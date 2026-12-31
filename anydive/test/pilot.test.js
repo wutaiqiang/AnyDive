@@ -166,6 +166,103 @@ test("the scheduler rejects the historical wrong-app batch, then admits native b
   assert.equal(f.pilot.harness.goalCurrent().status, "completed");
 });
 
+test("recovery continues beyond four verified preparations through two separately verified sends", async (t) => {
+  const outputs = [
+    batch(1, 'expect "missing executable action"'),
+    batch(2, 'expect "still missing executable action"'),
+    ...Array.from({ length: 6 }, (_, i) =>
+      batch(
+        3 + i,
+        `expect "News page ${i + 1} visible"\nopen_url "https://example.test/news/${i + 1}"`,
+      ),
+    ),
+    batch(9, 'expect "bad protocol at a new step"'),
+    batch(10, 'expect "WeChat is foreground"\nfocus WeChat'),
+    batch(
+      11,
+      'expect "First complete draft visible"\ntype "First headline and link"',
+    ),
+    batch(12, 'expect "First message sent"\npress enter'),
+    batch(
+      13,
+      'expect "Second complete draft visible"\ntype "Second headline and link"',
+    ),
+    batch(14, 'expect "Second message sent"\npress enter'),
+    batch(15, 'done "两条消息均已核对发送"'),
+  ];
+  const f = setup(outputs);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  let app = "Google Chrome";
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.app = f.pilot.env.foregroundApp = () => app;
+  f.ctx.openUrl = async (url) => f.ctx.events.push(["url", url]);
+  f.ctx.focusApp = async (name) => {
+    app = name;
+    f.ctx.events.push(["focus", name]);
+  };
+  const states = [];
+  const verified = [];
+  f.pilot.env.diagnose = (_, row) => states.push(row);
+  f.pilot.env.superviseTask = async () => ({
+    outcome: "continue",
+    evidence: "News collection and both deliveries are still unfinished",
+    remaining: ["Collect news and verify both messages"],
+    proposalDecisions: [],
+  });
+  f.pilot.env.verifyStep = async ({ expectation }) => {
+    verified.push(expectation);
+    return {
+      outcome: "verified",
+      evidence: expectation || "Current step visible",
+    };
+  };
+  await f.pilot.ask("收集两条新闻，核对每条草稿后分别发送到目标群");
+  assert.deepEqual(f.errors, []);
+  assert.equal(
+    f.ctx.events.filter(([kind]) => kind === "url").length,
+    6,
+    JSON.stringify({ events: f.ctx.events, messages: f.messages, states }),
+  );
+  assert.deepEqual(
+    f.ctx.events.filter(([kind]) => kind === "type"),
+    [
+      ["type", "First headline and link"],
+      ["type", "Second headline and link"],
+    ],
+  );
+  assert.equal(
+    f.ctx.events.filter(([kind, key]) => kind === "key" && key === "enter")
+      .length,
+    2,
+  );
+  assert(verified.includes("First message sent"));
+  assert(verified.includes("Second message sent"));
+  assert(!states.some((row) => row.loopState === "recovery-exhausted"));
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+});
+
+test("fast planning receives the native running-browser preference without acquiring app focus", (t) => {
+  const f = setup([]);
+  t.after(() => f.pilot.close());
+  const native = require("../app/running-apps").context(
+    [
+      {
+        pid: 321,
+        name: "Google Chrome",
+        bundlePath: "/Applications/Google Chrome.app",
+      },
+    ],
+    321,
+  );
+  f.pilot.env.runningApplications = () => native;
+  const current = checkpointContext(
+    f.pilot.checkpointFor("打开网站", false, null)(),
+  );
+  assert.deepEqual(current.runningApplications, native);
+  assert.deepEqual(f.ctx.events, []);
+});
+
 test("a reserved format correction reaches the planner instead of being consumed by old content reinspection", async (t) => {
   const { ExecutionRecovery } = require("../app/pilot/response-loops");
   const formatRetry = ExecutionRecovery.prototype.formatRetry;
@@ -18091,7 +18188,11 @@ for (const replacement of [
           replacement,
         ),
       );
-      assert.equal(memory.protocolRecovery.episodeCorrections, 1);
+      assert.equal(
+        memory.protocolRecovery.episodeCorrections,
+        ["new-tab", "new-tab-with-wait"].includes(replacement) ? 0 : 1,
+        "only a fresh verified replacement starts a new protocol episode; the unknown old effect is retained",
+      );
       assert.equal(
         f.pilot.harness.goalCurrent().status,
         ["new-tab", "new-tab-with-wait"].includes(replacement)

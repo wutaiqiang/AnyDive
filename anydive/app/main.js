@@ -7495,9 +7495,31 @@ async function awaitFrontmost(ms = 700, from = 0, expectedPath = "", signal) {
 }
 // Direct activation is for focus recovery and for the LaunchServices fallback
 // after Spotlight fails. It never opens a search panel.
-async function activateProgram(name, signal) {
+async function activateProgram(name, signal, { existingOnly = false } = {}) {
   signal?.throwIfAborted();
   const before = driver.active?.() || 0;
+  if (mac && driver.runningApplications) {
+    const running = require("./running-apps").findRunningApp(
+      name,
+      driver.runningApplications(),
+      before,
+    );
+    if (running === null)
+      throw new Reobserve("Multiple running applications match " + name);
+    if (running) {
+      // The live process is more authoritative than installation discovery.
+      // Never launch a second instance when this existing one cannot focus.
+      if (
+        driver.bundlePath?.(running.pid) !== running.bundlePath ||
+        !(await focusPrevious(700, signal, running.pid))
+      )
+        throw new Reobserve("Could not focus the running application " + name);
+      previous = running.pid;
+      scheduleWebPrewarm();
+      return true;
+    }
+    if (existingOnly) return false;
+  }
   const entry = installed.find(name);
   if (entry?.path) {
     if (before && sameBundle(driver.bundlePath?.(before), entry.path)) {
@@ -7663,7 +7685,7 @@ async function focusProgram(name, signal) {
     // Focus is often recovery from a mis-targeted key, not a user-visible app
     // switch. Never open Spotlight as an implicit focus fallback: that creates
     // a new input destination while the planner still expects the old page.
-    if (await activateProgram(target, signal)) return;
+    if (await activateProgram(target, signal, { existingOnly: true })) return;
     throw Error(
       "Could not activate the named app. Inspect the current app before retrying focus or switching apps.",
     );
@@ -8645,6 +8667,12 @@ function pilotEnvironment(prepare) {
     outputChannels: () => ({ speech: config.speakReplies === true }),
     ...(mac && {
       visualSession: true,
+      runningApplications: () =>
+        require("./running-apps").context(
+          driver.runningApplications?.() || [],
+          driver.active?.(),
+          previous,
+        ),
       focusApp: (name, signal) => focusProgram(name, signal),
       voiceActive: () => voice,
       transcribing: () => !!dictation?.group,
@@ -8820,7 +8848,12 @@ function pilotEnvironment(prepare) {
           openUrl: async (url, signal) => {
             signal?.throwIfAborted();
             prewarmWebUrl(url);
-            await shell.openExternal(url);
+            await require("./running-apps").openWebsite(url, {
+              driver,
+              previousPid: previous,
+              signal,
+              openExternal: (value) => shell.openExternal(value),
+            });
             await awaitFrontmost(900, 0, "", signal);
             scheduleWebPrewarm();
           },

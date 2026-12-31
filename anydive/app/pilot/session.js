@@ -1666,6 +1666,10 @@ class Pilot {
       extra.intentReview?.replyMode,
     );
     const app = extra.app ?? this.env.app?.();
+    const runningApplications =
+      !conversationOnly && !question
+        ? this.env.runningApplications?.()
+        : undefined;
     const handbook = conversationOnly
       ? []
       : require("../handbook").tipsFor(`${goal || ""} ${text || ""}`, {
@@ -1859,6 +1863,7 @@ class Pilot {
             },
           }),
         ...(handbook.length && { handbook }),
+        ...(runningApplications && { runningApplications }),
         ...(hotkeys && { hotkeys }),
         ...(!question &&
           !conversationOnly && {

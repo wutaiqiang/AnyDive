@@ -6,9 +6,6 @@ const preparatory = (steps) =>
   steps.length === 1 && ["switch", "open", "focus"].includes(steps[0].action);
 const methodAttemptCap = 4;
 const adviceRouteCap = 4;
-// Bound an unresolved route, not the lifetime/length of the whole task.
-// Every slot requires its own dispatched-and-independently-verified receipt.
-const routePreparationCap = 4;
 const normalizeRouteText = (value) =>
   String(value || "")
     .normalize("NFKC")
@@ -776,7 +773,6 @@ class ExecutionRecovery {
       ]);
       let repaired = false;
       if (
-        s.preparations.length < this.limit &&
         !s.preparations.includes(fingerprint) &&
         method.length === 1 &&
         method[0].action === "focus"
@@ -817,22 +813,32 @@ class ExecutionRecovery {
         s.lastDispatch.frame === dispatchedFrame &&
         s.lastDispatch.successful &&
         same(s.lastDispatch.method, method) &&
-        s.preparations.length < routePreparationCap &&
         !s.preparations.includes(fingerprint)
       ) {
         // A dispatched, freshly verified preparation can advance the fast
         // loop without matching an advisory label. The actual input still
-        // passed all effect/target guards. Distinct preparation receipts are
-        // bounded; app churn and passive observations cannot mint progress.
+        // passed all effect/target guards. Do not cap the number of DIFFERENT
+        // verified preparations in a task: that stopped a successfully opened
+        // page merely because earlier focus/address steps used four slots.
+        // The fingerprint still rejects repeated preparation on this surface;
+        // passive observations and duplicate receipts cannot mint progress.
         s.preparations.push(fingerprint);
         s.rounds = Math.min(s.rounds, this.limit - 1);
         s.nextAdmission = "verified-preparation";
         // A new verified preparation starts the next local step. Its later
         // protocol/locator failure gets its own diagnosis, not the spent
         // diagnosis of the preceding step. Duplicate preparation cannot reach
-        // here; action exclusions and protocol correction counts are untouched.
+        // here; action exclusions and lifetime protocol counters are retained.
         delete s.waitFallbackUsed;
         delete s.reviewFallbackUsed;
+        // The next action has its own protocol episode. A previous step's
+        // malformed proposal must not consume this successfully reached step's
+        // correction. Unknown effects and rejected methods remain untouched.
+        this.protocol.episodeCorrections = 0;
+        delete this.protocol.awaitingFrame;
+        delete this.protocol.reviewedCorrection;
+        delete this.protocol.coordinateRepair;
+        delete this.protocol.lastRejectedProposal;
         this.renewInspection();
         this.report("verified-preparation-progress", { frame });
       }
@@ -1199,7 +1205,6 @@ class ExecutionRecovery {
       }),
       methodAttemptCap,
       adviceRouteCap,
-      routePreparationCap,
       ...(s.adviceRoutes.length && {
         admittedAdvice: s.adviceRoutes
           .filter((r) => r.state !== "attempted")

@@ -123,9 +123,9 @@ for (const invalid of [
     assert.equal(loop.plan(), false);
   });
 
-test("distinct preparations have a route-local cap, not an entire-task cap", () => {
+test("distinct freshly verified preparations are not capped by earlier recovery steps", () => {
   const { loop } = recoveryFixture();
-  for (let i = 0; i <= loop.context().routePreparationCap; i++) {
+  for (let i = 0; i < 12; i++) {
     const steps = [{ action: "focus_next", text: `textfield:Field${i}` }],
       frame = 10 + i * 2;
     const key = loop.proposed(steps, frame);
@@ -136,10 +136,22 @@ test("distinct preparations have a route-local cap, not an entire-task cap", () 
       frame: frame + 1,
       evidence: "Named native control focused",
     });
-    assert.equal(loop.plan(), i < loop.context().routePreparationCap);
+    assert(
+      loop.plan(),
+      "a new verified field permits its next action even after four fields",
+    );
+    assert.equal(
+      loop.plan(),
+      false,
+      "the same receipt cannot admit unlimited decisions",
+    );
+    assert(
+      loop.excluded([{ action: "click", x: 20, y: 30 }]),
+      "unrelated failed method stays excluded",
+    );
   }
   loop.progress("output:1", {
-    frame: 30,
+    frame: 40,
     evidence: "Requested file content saved and read back",
   });
   for (let i = 0; i < 100; i++)
