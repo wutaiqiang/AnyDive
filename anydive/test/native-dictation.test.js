@@ -928,6 +928,7 @@ test("cancel while waiting for native permission settles startup immediately", a
 
 test("a separate stop segment overrides earlier unsubmitted speech", async (t) => {
   const f = fixture(t);
+  f.adapter.cb.turnSettleMs = require("../app/turn-endpoint").silenceMs;
   await f.feed(4, 0.9);
   const first = f.adapter.parts[0].id;
   await f.feed(18, 0);
@@ -1253,8 +1254,44 @@ test("a short pause keeps the same group open; continuation submits once without
   f.emit("final", "联系人");
   await f.feed(20, 0);
   f.adapter.flush();
+  assert.equal(f.finals.length, 0);
+  await f.feed(4, 0);
+  f.adapter.flush();
   assert.equal(f.finals.length, 1);
   assert.match(f.finals[0].text, /把链接发给.*联系人/u);
+});
+
+test("complete clauses separated by natural pauses remain one unsubmitted native instruction", async (t) => {
+  const f = fixture(t);
+  f.adapter.cb.quietFrames = () => 8;
+  f.adapter.cb.turnSettleMs = require("../app/turn-endpoint").silenceMs;
+  const clauses = [
+    "在新闻网站找两条光刻机新闻",
+    "然后把两篇新闻的完整链接和摘要发到工作软件里面的目标聊天群",
+    "发完以后再发一个表情",
+  ];
+  for (const [index, clause] of clauses.entries()) {
+    await f.feed(4, 0.9);
+    await f.feed(8, 0);
+    f.emit("final", clause);
+    await f.feed([10, 20, 24][index], 0);
+    f.adapter.flush();
+    if (index < 2)
+      assert.equal(
+        f.finals.length,
+        0,
+        "a complete clause is not the complete instruction",
+      );
+  }
+  assert.deepEqual(
+    f.finals.map((row) => row.text),
+    [clauses.join(" ")],
+  );
+  assert.equal(f.finals[0].metrics.segments, 3);
+  assert.deepEqual(
+    f.begins.map((row) => row.first),
+    [true, false, false],
+  );
 });
 
 test("a final transcript settles when PCM has stopped instead of waiting forever on a frozen quiet counter", (t) => {

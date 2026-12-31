@@ -16,7 +16,8 @@ const BUDGETS = Object.freeze({
   // Target for the speculative pre-selection marker.
   preselectMs: 500,
   // Speech endpointing. One VAD frame is 32 ms; 8 quiet frames end a segment
-  // after 256 ms, then mergeMs lets a resumed sentence rejoin the same turn.
+  // after 256 ms, NOT the whole instruction. turn-endpoint.js additionally
+  // keeps the total-silence continuation window; mergeMs is only a minimum.
   // These are endpoint/merge settings, not measured end-to-end latency.
   endpointFrames: 8,
   // Continuous media (a video playing through the speakers) keeps the VAD

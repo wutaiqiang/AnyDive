@@ -135,6 +135,33 @@ test("out-of-order finals are retained, merged in order and delivered once", (t)
   );
   assert.equal(sockets.length, 1);
 });
+
+test("cloud final clauses cannot commit separately across ordinary within-turn pauses", (t) => {
+  const { d, ws, events, talk, quiet } = fixture(t);
+  d.cb.turnSettleMs = require("../app/turn-endpoint").silenceMs;
+  ws.start();
+  const clauses = [
+    "在新闻网站找两条光刻机新闻",
+    "然后把完整链接和摘要发到目标聊天群",
+    "发完以后再发一个表情",
+  ];
+  for (const [index, clause] of clauses.entries()) {
+    talk(4);
+    quiet(13);
+    ws.complete("clause-" + index, clause);
+    quiet([5, 15, 19][index]);
+    d.flush();
+    if (index < 2)
+      assert(
+        !events.some((row) => row.startsWith("final")),
+        "hold the full instruction before submitting",
+      );
+  }
+  assert.deepEqual(
+    events.filter((row) => row.startsWith("final")),
+    ["final " + clauses.join(" ")],
+  );
+});
 test("typing and closing invalidate pending and late audio", async (t) => {
   const { d, ws, events, talk, quiet, sockets } = fixture(t);
   ws.start();
@@ -207,7 +234,8 @@ test("fast consecutive phrases within the merge window share an ordered turn", a
   assert.equal(events.at(-1), "final first second");
 });
 test("a spoken stop overrides outstanding commands", (t) => {
-  const { ws, events, talk, quiet } = fixture(t);
+  const { d, ws, events, talk, quiet } = fixture(t);
+  d.cb.turnSettleMs = require("../app/turn-endpoint").silenceMs;
   ws.start();
   talk();
   quiet();

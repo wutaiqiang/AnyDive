@@ -674,6 +674,12 @@ class NativeDictation {
       return;
     clearTimeout(this.mergeTimer);
     const transcript = this.transcript();
+    // Choose the same control text for endpointing and final dispatch: a
+    // separate stop must not inherit the earlier command's continuation wait.
+    // Played system audio is quoted content, never a microphone command.
+    const stop =
+      this.traceSource === "voice" &&
+      this.parts.find((part) => spokenControl.test(part.text));
     // There is no sentence to merge when every final is empty. Waiting for
     // silence here lets media repeatedly reopen the same group, swallowing
     // its completion indefinitely and leaving duck/identity state attached
@@ -691,7 +697,7 @@ class NativeDictation {
           ),
           require("./turn-endpoint").remainingMs(
             this.cb.turnSettleMs,
-            transcript,
+            stop ? stop.text : transcript,
             this.group,
             this.quiet,
             performance.now(),
@@ -713,13 +719,7 @@ class NativeDictation {
       this.mergeTimer = setTimeout(() => this.flush(), Math.max(35, remaining));
       return;
     }
-    let text = this.transcript();
-    // "Stop/cancel" in played media is quoted content, not a microphone
-    // command replacing the other parts of this transcript.
-    const stop =
-      this.traceSource === "voice" &&
-      this.parts.find((part) => spokenControl.test(part.text));
-    if (stop) text = stop.text;
+    const text = stop ? stop.text : transcript;
     const g = this.group;
     const metrics = this.metricsFor(g);
     const { roll, on, quiet } = this;

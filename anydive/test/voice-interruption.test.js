@@ -1198,6 +1198,55 @@ test("partial app instructions never launch outside the final commit path, even 
   assert.deepEqual(history.rows, ["打开微信然后找张三"]);
 });
 
+test("main submits the whole spoken instruction once across two natural clause pauses", async (t) => {
+  let now = performance.now();
+  t.mock.method(performance, "now", () => now);
+  const f = desktop(t);
+  await f.voice();
+  f.harness.setOwner({ known: true, owner: true, score: 0.9 });
+  const speculations = [];
+  f.fake.pilot.speculate = (text) => speculations.push(text);
+  const adapter = f.harness.dictation();
+  const feed = (frames, probability) => {
+    for (let i = 0; i < frames; i++) {
+      now += 32;
+      adapter.process(Buffer.alloc(960), probability);
+    }
+  };
+  const clauses = [
+    "在新闻网站找两条光刻机新闻",
+    "然后把完整链接和摘要发到目标聊天群",
+    "发完以后再发一个表情",
+  ];
+  for (const [index, clause] of clauses.entries()) {
+    feed(4, 0.9);
+    feed(8, 0);
+    adapter.speech.onEvent({
+      type: "final",
+      id: adapter.parts.at(-1).id,
+      text: clause,
+    });
+    feed([10, 20, 24][index], 0);
+    adapter.flush();
+    await tick();
+    if (index < 2) {
+      assert(!f.calls.includes("interrupt"));
+      assert(
+        !f.calls.some((row) => Array.isArray(row) && row[0] === "ask"),
+        "no task may start from an unfinished spoken instruction",
+      );
+    }
+  }
+  assert(
+    speculations.length > 0,
+    "read-only preparation can overlap the pause",
+  );
+  assert.deepEqual(
+    f.calls.filter((row) => Array.isArray(row) && row[0] === "ask"),
+    [["ask", clauses.join(" ")]],
+  );
+});
+
 test("an unclear transcript during a task does not end the task", async (t) => {
   const f = desktop(t);
   await f.voice();
