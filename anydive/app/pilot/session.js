@@ -8099,7 +8099,7 @@ class Pilot {
           if (!(await waitForAnswer(call.question))) return;
           continue;
         }
-        let steps;
+        let steps, reusedFocus;
         const rawInput = call.input;
         try {
           let plan;
@@ -8310,6 +8310,52 @@ class Pilot {
             const completion = await finish(preview);
             if (completion === retryTask) continue;
             return completion;
+          }
+        }
+        if (
+          !question &&
+          !stream.started &&
+          !navigationEffect &&
+          !unansweredQuestions.size &&
+          !cycle?.pending &&
+          typeof env.reuseFocusedInput === "function"
+        ) {
+          const reuse = require("./focused-input");
+          const target = reuse.preparation(steps);
+          if (target && reuse.verifiedContext(cycle, description)) {
+            try {
+              const binding = await env.reuseFocusedInput(target, {
+                point: steps[0],
+                bounds: cap.display?.bounds,
+                app: description.app,
+                signal: combined,
+                check: () => {
+                  work.check();
+                  if (revision !== env.displayRevision?.())
+                    throw new Reobserve("Display changed before focus reuse");
+                },
+              });
+              combined.throwIfAborted();
+              work.check();
+              if (binding && revision === env.displayRevision?.()) {
+                const direct = reuse.omitClick(call.input, steps, env.platform);
+                steps = direct.steps;
+                call = { ...call, input: direct.commands };
+                reusedFocus = binding;
+                grounding = undefined;
+                diagnoseStep("prepared", cycle.memory.rows.at(-1).id, {
+                  stage: "action",
+                  state: "ready",
+                  reason: "focused-input-reused",
+                  observedFrame: description.frame,
+                });
+              }
+            } catch (error) {
+              combined.throwIfAborted();
+              work.check();
+              // Missing native evidence keeps the normal localization route;
+              // it must not waive a click or turn into a guessed text target.
+            }
           }
         }
         const recoveryRouteKey = recoveryLoop.proposed(
@@ -8737,6 +8783,7 @@ class Pilot {
             times,
             taskState,
           );
+          if (reusedFocus) controls.initialFocusBinding = reusedFocus;
           if (assisted && foreground) {
             controls.verifyClick = () => {
               if (

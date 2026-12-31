@@ -81,7 +81,7 @@ async function executeOwned(steps, ctx, signal, receipt) {
     down = false;
   const held = new Set();
   let effectId = null;
-  let focusBinding = null;
+  let focusBinding = ctx.initialFocusBinding || null;
   let focusSubmitted = false;
   const effects = ctx.effects;
   const batchEffects = new Set();

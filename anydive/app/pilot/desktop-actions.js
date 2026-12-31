@@ -62,6 +62,8 @@ const tool = {
     instructions +
     " " +
     require("./browser-navigation-policy") +
+    " " +
+    require("./focused-input").policy +
     " paste uses literal clipboard text, not Enter key events. Inspect a complete multiline draft before a separate explicit send. Never guess newline/send bindings from another app or user's settings." +
     " Coordinates are full-display integers 0..1000. app names must be known; activate uses ROLE:EXACT LABEL from fresh controls. focus_next/focus_previous use the same text (also textfield) for bounded local Tab navigation with native focus checks, not per-key model calls. Chain known fields in the same window, rebinding each stage; input/select-all requires bound focus. Requested Enter/Space ends the chain; inspect before further input. press/hotkey use key (e.g. cmd+f). type/paste use text. scroll uses signed dy/dx (negative up, positive down). inspect without a crop gets a fresh full frame. Return at most 16 actions; stop at an observation boundary. Media operations require an advertised interface. All actions retain normal grounding, effect receipts, approval and verification.",
   parameters: {

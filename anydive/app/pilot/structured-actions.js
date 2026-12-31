@@ -142,6 +142,44 @@ class StructuredActions {
       state.targetFocused === true
     );
   }
+  async focusedInput(target, { point, bounds, app, signal, check }) {
+    // A bounded read-only probe, not navigation. Do not press Tab/click to
+    // make this optimization succeed. The executor rechecks the returned
+    // binding under its input lease immediately before every text dispatch.
+    signal.throwIfAborted();
+    check();
+    if (target?.role !== "textfield" || !bounds) return null;
+    const foreground = this.foreground?.();
+    const name =
+      typeof foreground === "string"
+        ? foreground
+        : foreground?.name || foreground?.app;
+    // Do not bind a different application's already-focused field if the
+    // foreground changed after the independently reviewed screenshot.
+    if (require("./task-state").appMatch(app, name) !== true) return null;
+    const identity = JSON.stringify(foreground),
+      scope = this.context?.();
+    const current = () => {
+      signal.throwIfAborted();
+      check();
+      return (
+        identity === JSON.stringify(this.foreground?.()) &&
+        scope === this.context?.()
+      );
+    };
+    const snapshot = await this.access?.run("snapshot", { signal });
+    if (!current()) return null;
+    const items = require("../controls/map").controlMap(snapshot, bounds);
+    const names = items.filter(
+      (row) => row.role === target.role && row.name === target.name,
+    );
+    const hit = require("../controls/map").hit(items, point?.x, point?.y);
+    if (names.length !== 1 || hit !== names[0]) return null;
+    const binding = { ...hit.target, identity, scope };
+    if (!(await this.matchesFocus(binding, { signal, check })) || !current())
+      return null;
+    return binding;
+  }
 }
 module.exports = {
   StructuredActions,

@@ -10706,6 +10706,262 @@ function stepCycleFixture(f) {
   return cap;
 }
 
+// Production scheduling + read-only native focus adapter, with only OS/LLM
+// boundaries replaced. These tests do not simulate a successful mouse click
+// to rescue a failed composer locator.
+function focusedDraftFixture(outputs) {
+  const f = setup(outputs);
+  stepCycleFixture(f).display = { id: 1, bounds };
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.app = () => "Chat";
+  const control = {
+    id: "composer",
+    role: "textfield",
+    name: "Message",
+    x: 100,
+    y: 700,
+    width: 800,
+    height: 250,
+  };
+  const state = {
+    app: "Chat",
+    focused: true,
+    window: "chat",
+    controls: [control],
+  };
+  const reads = [],
+    grounds = [],
+    reports = [];
+  const router =
+    new (require("../app/pilot/structured-actions").StructuredActions)({
+      access: {
+        async run(method) {
+          reads.push(method);
+          if (method === "snapshot")
+            return { window: "chat", controls: state.controls };
+          assert.equal(
+            method,
+            "focusState",
+            "reuse must not navigate or activate",
+          );
+          return {
+            window: state.window,
+            focusedId: state.focused ? "composer" : "other",
+            targetFocused: state.focused,
+            observedAt: performance.now(),
+          };
+        },
+      },
+      foreground: () => state.app,
+      context: () => 1,
+    });
+  f.pilot.env.reuseFocusedInput = (...args) => router.focusedInput(...args);
+  f.ctx.verifyFocusBinding = (...args) => router.matchesFocus(...args);
+  f.pilot.env.ground = async ({ fallback, commands }) => {
+    const steps = parse(commands);
+    grounds.push(steps.target);
+    if (steps.target === "textfield:Message") return null;
+    return {
+      ...navProof,
+      ...fallback,
+      label: "Target chat",
+      box: [80, 180, 120, 220],
+    };
+  };
+  f.pilot.env.diagnose = (_, row) => reports.push(row);
+  ownerStopsWhenRepliesEnd(f);
+  return Object.assign(f, { native: state, reads, grounds, reports });
+}
+
+const openFocusedChat =
+  'expect "Requested chat is open"\ntarget "Target chat"\nclick 100,200';
+const prepareFocusedDraft =
+  'expect "Draft visible in requested chat"\ntarget "textfield:Message"\nclick 500,800\npaste "hello"';
+
+test("focused draft reuses established focus without composer grounding and waits for draft review before sending", async (t) => {
+  const f = focusedDraftFixture([
+    batch(1, openFocusedChat),
+    batch(2, prepareFocusedDraft),
+    batch(3, 'expect "Message sent"\npress enter'),
+    batch(4, 'done "已发送"'),
+  ]);
+  t.after(() => f.pilot.close());
+  const reviewing = Promise.withResolvers(),
+    verdict = Promise.withResolvers();
+  t.after(() =>
+    verdict.resolve({ outcome: "verified", evidence: "Draft correct" }),
+  );
+  let reviews = 0;
+  f.pilot.env.verifyStep = async ({ expectation }) => {
+    if (++reviews === 2) {
+      reviewing.resolve();
+      return verdict.promise;
+    }
+    return { outcome: "verified", evidence: expectation };
+  };
+  const running = f.pilot.ask("打开目标聊天，输入 hello，核对后发送");
+  await Promise.race([
+    reviewing.promise,
+    running.then(() =>
+      assert.fail(
+        JSON.stringify({
+          errors: f.errors,
+          grounds: f.grounds,
+          reads: f.reads,
+          log: f.pilot.log,
+          reports: f.reports,
+        }),
+      ),
+    ),
+  ]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    f.ctx.events.filter(([op]) => op === "paste"),
+    [["paste", "hello"]],
+  );
+  assert.equal(
+    f.ctx.events.filter(([op]) => op === "key").length,
+    0,
+    "no Enter before independent draft review",
+  );
+  verdict.resolve({
+    outcome: "verified",
+    evidence: "Correct draft in requested chat",
+  });
+  await running;
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(
+    f.grounds,
+    ["Target chat"],
+    "do not launch a redundant composer vote",
+  );
+  assert.equal(
+    f.ctx.events.filter(([op]) => op === "click").length,
+    1,
+    "only chat opening clicks",
+  );
+  assert.deepEqual(
+    f.ctx.events.filter(([op]) => op === "key"),
+    [["key", "enter"]],
+  );
+  assert(f.reports.some((r) => r.reason === "focused-input-reused"));
+  assert.equal(reviews, 3);
+  assert.equal(f.messages.at(-1), "已发送");
+});
+
+test("focused draft rechecks focus after clipboard IO and never pastes into a changed control", async (t) => {
+  const f = focusedDraftFixture([
+    batch(1, openFocusedChat),
+    batch(2, prepareFocusedDraft),
+  ]);
+  t.after(() => f.pilot.close());
+  const write = f.ctx.clipboard.writeText;
+  f.ctx.clipboard.writeText = async (text) => {
+    write(text);
+    await Promise.resolve();
+    f.native.focused = false;
+  };
+  await f.pilot.ask("打开目标聊天并填写 hello 草稿");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.grounds, ["Target chat"]);
+  assert.equal(
+    f.ctx.events.filter(([op]) => ["type", "paste", "key"].includes(op)).length,
+    0,
+  );
+  assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 1);
+  assert.equal(f.pilot.harness.goalCurrent().status, "paused");
+});
+
+for (const problem of [
+  "unfocused",
+  "modal",
+  "missing",
+  "ambiguous",
+  "wrong-app",
+])
+  test(`focused draft keeps normal localization when native evidence is ${problem}`, async (t) => {
+    const f = focusedDraftFixture([
+      batch(1, openFocusedChat),
+      batch(2, prepareFocusedDraft),
+    ]);
+    t.after(() => f.pilot.close());
+    if (problem === "unfocused") f.native.focused = false;
+    if (problem === "wrong-app") f.native.app = "Other";
+    if (problem === "modal") f.native.window = "modal";
+    if (problem === "missing") f.native.controls = [];
+    if (problem === "ambiguous")
+      f.native.controls.push({ ...f.native.controls[0], id: "duplicate" });
+    await f.pilot.ask("打开目标聊天并填写 hello 草稿");
+    assert.deepEqual(f.errors, []);
+    assert.deepEqual(f.grounds, ["Target chat", "textfield:Message"]);
+    assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 1);
+    assert.equal(
+      f.ctx.events.filter(([op]) => ["paste", "type", "key"].includes(op))
+        .length,
+      0,
+    );
+    assert(!f.reports.some((r) => r.reason === "focused-input-reused"));
+  });
+
+test("focused draft cannot reuse focus after negative destination evidence", async (t) => {
+  const f = focusedDraftFixture([
+    batch(1, openFocusedChat),
+    batch(2, prepareFocusedDraft),
+  ]);
+  t.after(() => f.pilot.close());
+  f.pilot.env.verifyStep = async () => ({
+    outcome: "not-achieved",
+    evidence: "A different chat is open",
+  });
+  await f.pilot.ask("打开目标聊天并填写 hello 草稿");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(
+    f.reads,
+    [],
+    "wrong-chat review cannot authorize the shortcut",
+  );
+  assert.equal(
+    f.ctx.events.filter(([op]) => ["paste", "type", "key"].includes(op)).length,
+    0,
+  );
+  assert(!f.reports.some((r) => r.reason === "focused-input-reused"));
+});
+
+test("focused draft discards a late native binding after the owner pauses", async (t) => {
+  const f = focusedDraftFixture([
+    batch(1, openFocusedChat),
+    batch(2, prepareFocusedDraft),
+  ]);
+  t.after(() => f.pilot.close());
+  const probing = Promise.withResolvers(),
+    late = Promise.withResolvers();
+  const reuse = f.pilot.env.reuseFocusedInput;
+  f.pilot.env.reuseFocusedInput = async (...args) => {
+    const binding = await reuse(...args);
+    assert(binding);
+    probing.resolve();
+    await late.promise; // Deliberately ignores cancellation like a slow provider.
+    return binding;
+  };
+  const running = f.pilot.ask("打开目标聊天并填写 hello 草稿");
+  await Promise.race([
+    probing.promise,
+    running.then(() => assert.fail("Native probe was not reached")),
+  ]);
+  f.pilot.pause();
+  const stopped = structuredClone(f.pilot.harness.goalCurrent());
+  late.resolve();
+  await running;
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.pilot.harness.goalCurrent(), stopped);
+  assert.equal(
+    f.ctx.events.filter(([op]) => ["paste", "type", "key"].includes(op)).length,
+    0,
+  );
+  assert.deepEqual(f.grounds, ["Target chat"]);
+  assert(!f.reports.some((r) => r.reason === "focused-input-reused"));
+});
+
 test("declining one deletion preserves task progress and resumes without replaying the rejected action", async (t) => {
   const outputs = [
     batch(1, 'expect "First field filled"\ntype "first"'),

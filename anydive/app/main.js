@@ -8705,6 +8705,10 @@ function pilotEnvironment(prepare) {
       require("./pilot/scroll-review").review(captionRoute(), context),
     verifyStep: (context) =>
       require("./pilot/step-review").review(captionRoute(), context),
+    ...(mac && {
+      reuseFocusedInput: (target, options) =>
+        structuredActions.focusedInput(target, options),
+    }),
     attentionDetail: (image, region) =>
       require("./pilot/action-attention").detailImage(
         image,
