@@ -66,8 +66,15 @@ function intent(v) {
       ? !key(v.key) || !v.keys.length
       : v.key !== "" || v.keys.length || v.operations.length)
   )
-    throw new DesktopFormatError(
-      "Invalid task_data arguments. Use bounded collection or built-in operations on retained keys; no code.",
+    throw Object.assign(
+      new DesktopFormatError(
+        "Invalid task_data arguments. Use bounded collection or built-in operations on retained keys; no code.",
+      ),
+      {
+        code: "task-data-format",
+        recovery:
+          'No task_data operation ran. Correct the task_data arguments, not desktop commands. Collection and transformation are separate: collect_links/collect_page require key:"", keys:[], operations:[] and an integer limit 1..32. Example: {"action":"collect_links","key":"","keys":[],"limit":32,"operations":[]}. Use the exact material keys returned by collection for a later transform with a nonempty output key and the requested filter/sort/format operations. Do not invent input keys, silently drop the filter, treat raw collection as filtered results, or repeat a successful collection. Retain existing progress; no desktop input or user clarification is needed to correct this schema.',
+      },
     );
   return structuredClone(v);
 }

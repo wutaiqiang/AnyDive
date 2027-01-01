@@ -1292,6 +1292,63 @@ test("owner resume after format handoff does not answer a pending user choice", 
   assert.equal(resumed.protocol.awaitingFrame, 12);
 });
 
+test("a valid later protocol retires only the format latch, not progress or unknown effects", () => {
+  const memory = {};
+  const loop = new ExecutionRecovery(memory, token);
+  const unknown = [{ action: "press", text: "enter" }];
+  loop.enter("step-evidence-exhausted", { frame: 10, pendingEffect: true });
+  loop.reject(unknown, { frame: 10 });
+  loop.formatRetry();
+  loop.consumeFormatRetry();
+  loop.handoffFormat(12, "Bad metadata order");
+  loop.fallbackDecision();
+  loop.plan();
+  assert.equal(
+    loop.acceptedFormat(11),
+    false,
+    "old proposals cannot clear a newer fault",
+  );
+  assert.equal(loop.protocol.awaitingFrame, 12);
+  assert.equal(loop.acceptedFormat(13), true);
+  assert.equal(loop.protocol.awaitingFrame, undefined);
+  assert.equal(
+    loop.canCorrectFormat(),
+    false,
+    "not a new formatting allowance",
+  );
+  assert.equal(loop.plan(), false, "parsing is not progress or a new decision");
+  assert.equal(loop.fallbackDecision(), false);
+  assert(loop.excluded(unknown));
+  assert(loop.state.incidents.some((r) => r.pendingEffect));
+  assert.deepEqual(loop.state.progressKeys, []);
+  loop.failed([{ action: "click", x: 500, y: 555 }], {
+    frame: 14,
+    attempt: "step:2",
+    evidence: "Requested page not reached",
+    retryable: false,
+  });
+  assert(
+    loop.plan(),
+    "a new settled execution failure can choose an alternative",
+  );
+  assert.equal(loop.state.admission.reason, "settled-method-failure");
+  assert.equal(loop.plan(), false);
+  loop.failed([{ action: "click", x: 500, y: 555 }], {
+    frame: 15,
+    attempt: "step:2",
+    evidence: "Duplicate failure",
+    retryable: false,
+  });
+  assert.equal(
+    loop.plan(),
+    false,
+    "duplicate receipts cannot keep scheduling work",
+  );
+  loop.handoffFormat(16, "Another malformed proposal");
+  assert.equal(loop.acceptedFormat(13), false);
+  assert.equal(loop.protocol.awaitingFrame, 16);
+});
+
 test("recovery joins one already-started supervision request, not a rolling queue", async (t) => {
   const first = Promise.withResolvers(),
     later = Promise.withResolvers();
@@ -2129,6 +2186,75 @@ test("fresh reinspection clears only its own failed attempt and exclusion, inclu
   );
   assert(resumed.plan(), "remaining work receives a planning opportunity");
   assert(resumed.excluded(unrelated), "not a blanket failure reset");
+});
+
+test("late step progress admits planning without clearing a newer veto of the same method", () => {
+  const loop = new ExecutionRecovery({}, token);
+  const action = [{ action: "click", x: 400, y: 300 }];
+  const unresolved = [{ action: "press", text: "enter" }];
+  loop.reject(action, {
+    frame: 0,
+    evidence: "Earlier veto of these coordinates",
+  });
+  loop.enter("step-evidence", { frame: 2, pendingEffect: true });
+  loop.failed(action, {
+    frame: 2,
+    attempt: "step:1",
+    evidence: "Early negative",
+  });
+  loop.reject(action, {
+    frame: 4,
+    evidence: "New target cannot be established",
+  });
+  loop.reject(unresolved, {
+    frame: 4,
+    evidence: "Unknown send cannot be repeated",
+  });
+  loop.plan();
+  loop.plan();
+  loop.state.waitFallbackUsed = true;
+  const steps = loop.reconcileStep(1, {
+    frame: 5,
+    evidence: "Earlier result is visible",
+  });
+  assert(
+    loop.excluded(action),
+    "newer independent veto survives reconciliation",
+  );
+  assert(
+    loop.progress("step:1", {
+      steps,
+      dispatchedFrame: 1,
+      frame: 5,
+      evidence: "Earlier result is visible",
+    }),
+  );
+  assert(loop.plan(), "real progress can advance remaining work");
+  assert(
+    loop.excluded(action),
+    "progress is not authority for the newer action",
+  );
+  assert(
+    loop.excluded(unresolved),
+    "unknown send is not resolved by unrelated progress",
+  );
+  loop.enter("another-veto", { frame: 6 });
+  loop.plan();
+  loop.plan();
+  assert.equal(
+    loop.progress("step:1", {
+      steps,
+      dispatchedFrame: 1,
+      frame: 7,
+      evidence: "Duplicate result",
+    }),
+    false,
+  );
+  assert.equal(
+    loop.plan(),
+    false,
+    "duplicate proof cannot keep reopening decisions",
+  );
 });
 
 test("each distinct verified preparation advances without a task-wide preparation cap", () => {

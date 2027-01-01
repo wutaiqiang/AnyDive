@@ -98,6 +98,8 @@ const enums = {
     "verified-preparation-progress",
     "recovery-exhausted",
     "prerequisite-resolved",
+    "protocol-normalized",
+    "protocol-accepted",
     "started",
     "completed",
     "discarded",

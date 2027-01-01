@@ -2,6 +2,39 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { parse, planBatch } = require("../app/pilot/dsl");
 
+test("complete unsent batches can canonicalize trailing planning metadata without changing input", () => {
+  const { normalizeMetadata } = require("../app/pilot/dsl");
+  for (const input of [
+    'click 500,555\nexpect "Article opens"\ntarget "Article title"',
+    'click 501,552\nexpect "Article opens"',
+    'target "Article title"\nclick 500,555\nexpect "Article opens"',
+    'click 500,555\ninspect\nexpect "Article opens"',
+  ]) {
+    const canonical = normalizeMetadata(input, "darwin");
+    assert(canonical);
+    const plan = planBatch(canonical, "darwin");
+    assert.equal(plan.steps.expectation, "Article opens");
+    assert.deepEqual(plan.steps[0], {
+      action: "click",
+      x: input.includes("501,552") ? 501 : 500,
+      y: input.includes("501,552") ? 552 : 555,
+    });
+    assert.equal(normalizeMetadata(canonical, "darwin"), null);
+  }
+  for (const input of [
+    'click 500,555\nexpect "A"\nexpect "A"',
+    'target "A"\nclick 500,555\ntarget "B"',
+    'click 500,555\nexpect "A"\nclick 600,600',
+    'delete "item"\ntarget "button"\nclick 500,555',
+    'click 1001,555\nexpect "A"',
+    'done "Finished"\nexpect "A"',
+    'inspect\nclick 500,555\nexpect "A"',
+    'expect "A"',
+    'paste "click 500,555\\nexpect \\"A\\""',
+  ])
+    assert.equal(normalizeMetadata(input, "darwin"), null, input);
+});
+
 test("format normalization keeps literal multiline text inert", () => {
   const steps = parse('type "first\npress enter\r\nlast"\ninspect');
   assert.deepEqual(steps, [

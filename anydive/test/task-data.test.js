@@ -77,6 +77,38 @@ test("typed data calls are bounded, explicit, and cannot carry code or selectors
   ])
     assert.throws(() => intent(bad), /task_data/);
 });
+test("mixed collection and filtering returns task_data-specific repair without silently changing the request", () => {
+  const input = {
+    action: "collect_links",
+    key: "home_links",
+    keys: [],
+    limit: 32,
+    operations: [{ op: "filter", field: "title", value: "中国" }],
+  };
+  const before = structuredClone(input);
+  assert.throws(
+    () => intent(input),
+    (error) => {
+      assert.equal(error.code, "task-data-format");
+      assert.match(
+        error.recovery,
+        /Correct the task_data arguments, not desktop commands/,
+      );
+      assert.match(error.recovery, /exact material keys/);
+      assert.match(error.recovery, /silently drop the filter/);
+      assert.equal(
+        require("../app/pilot/protocol-feedback").feedback(error),
+        error.recovery,
+      );
+      const example = JSON.parse(
+        error.recovery.match(/Example: (\{[^}]+\})/)[1],
+      );
+      assert.deepEqual(intent(example), { ...collect, limit: 32 });
+      return true;
+    },
+  );
+  assert.deepEqual(input, before);
+});
 test("page parser retains exact full links but drops injected fields and invalid bindings", () => {
   const value = {
     version: 1,

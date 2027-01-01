@@ -1191,6 +1191,69 @@ test("early browser failure remains local until a fresh sample verifies it, with
   assert.equal(cycle.memory.rows.length, 1);
 });
 
+test("grounded browser navigation gets a fresh sample without requiring model loading metadata", () => {
+  const f = loadingCycle("click 400,300");
+  f.cycle.pending.navigation = true;
+  const row = f.cycle.settle(
+    f.ticket(1200),
+    { outcome: "not-achieved", evidence: "Still shows the article list" },
+    { app: "Safari", now: 2700 },
+  );
+  assert.equal(row.settling, true);
+  assert.equal(
+    row.settleAt,
+    2700,
+    "the observer already paid the grace interval",
+  );
+  assert.equal(f.cycle.memory.failures, 0);
+  assert.equal(f.cycle.pending.row.observations, 0);
+
+  const unknown = loadingCycle("click 400,300");
+  assert.equal(
+    unknown.cycle.settle(
+      unknown.ticket(1200),
+      { outcome: "not-achieved", evidence: "Control still visible" },
+      { app: "Safari", now: 2700 },
+    ).settling,
+    undefined,
+    "an arbitrary click is not a known navigation",
+  );
+});
+
+test("a slow observer does not age an early screenshot into proof of navigation failure", () => {
+  const f = loadingCycle();
+  const early = f.cycle.settle(
+    f.ticket(1200),
+    {
+      outcome: "not-achieved",
+      evidence: "Old screenshot still shows the start page",
+    },
+    { app: "Safari", now: 6100 },
+  );
+  assert.equal(early.settling, true);
+  assert.equal(
+    early.settleAt,
+    6100,
+    "recapture now, do not sleep after the model wait",
+  );
+  assert.equal(f.cycle.pending.reviewDeadline, 9000, "no deadline extension");
+  assert.equal(f.cycle.memory.failures, 0);
+  const current = f.cycle.settle(
+    f.ticket(6200, 3),
+    {
+      outcome: "not-achieved",
+      evidence: "Fresh screenshot still shows the start page",
+    },
+    { app: "Safari", now: 6500 },
+  );
+  assert.equal(
+    current.settling,
+    undefined,
+    "a genuinely late observation is not an early sample",
+  );
+  assert.equal(current.status, "not-achieved");
+});
+
 test("local browser settling is bounded by samples, shared deadline and explicit passive wait", () => {
   const { cycle, ticket } = loadingCycle();
   const result = {
@@ -1217,19 +1280,19 @@ test("local browser settling is bounded by samples, shared deadline and explicit
   );
   assert.equal(cycle.pending.row.observations, 1);
   assert.equal(cycle.pending.row.settlementObservations, 2);
-  for (const { command, now, deadline } of [
+  for (const { command, now, capturedAt = 1030, deadline } of [
     {
       command:
         'hotkey cmd+t\npaste "https://example.test/"\npress enter\nwait 1800\ninspect',
       now: 1100,
     },
-    { now: 5100 },
+    { now: 5100, capturedAt: 5050 },
     { now: 1100, deadline: 1200 },
   ]) {
     const f = loadingCycle(command);
     if (deadline) f.cycle.pending.reviewDeadline = deadline;
     const r = f.cycle.settle(
-      f.ticket(1030),
+      f.ticket(capturedAt),
       { outcome: "not-achieved", evidence: "Start page remains" },
       { app: "Safari", now },
     );

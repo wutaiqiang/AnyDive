@@ -500,6 +500,12 @@ class ExecutionRecovery {
     );
     if (previous) {
       previous.rejections++;
+      // Keep the newest rejection fence even when method deduplication merges
+      // this proposal. Otherwise late proof predating THIS veto can erase it.
+      if (Number.isSafeInteger(frame) && !(previous.frame > frame)) {
+        previous.frame = frame;
+        previous.evidence = evidence.slice(0, 240);
+      }
       if (attempt) (previous.failedAttempts ||= []).push(attempt);
       else previous.independentVeto = true;
       return;
@@ -858,12 +864,18 @@ class ExecutionRecovery {
     // Unrelated progress must not refill another obstacle's method budget.
     if (steps) {
       const method = keys(steps);
-      s.methods = s.methods.filter(
-        (row) => !this.activeMethod(row) || !same(row.method, method),
-      );
-      s.attempts = s.attempts.filter(
-        (row) => !this.activeMethod(row) || !same(row.method, method),
-      );
+      // A late review may describe the same shortcut/coordinates as a NEWER
+      // rejected proposal. Method equality alone cannot retire that veto.
+      // reconcileStep owns corrections to this step's earlier negative verdict;
+      // general progress can repair only prerequisites preceding its dispatch.
+      const repaired = (row) =>
+        this.activeMethod(row) &&
+        same(row.method, method) &&
+        Number.isSafeInteger(dispatchedFrame) &&
+        Number.isSafeInteger(row.frame) &&
+        row.frame <= dispatchedFrame;
+      s.methods = s.methods.filter((row) => !repaired(row));
+      s.attempts = s.attempts.filter((row) => !repaired(row));
       s.routes = s.routes.filter((row) => !same(row, method));
     }
     s.obstacleVersion++;
@@ -1148,6 +1160,22 @@ class ExecutionRecovery {
     // One targeted protocol repair can run independently of a spent business
     // decision budget. It cannot reset rounds, methods or obstacle evidence.
     this.formatPending = true;
+    return true;
+  }
+  acceptedFormat(frame) {
+    if (
+      !Number.isSafeInteger(frame) ||
+      !Number.isSafeInteger(this.protocol.awaitingFrame) ||
+      frame < this.protocol.awaitingFrame
+    )
+      return false;
+    // Syntax acceptance is neither task progress nor proof of a GUI effect.
+    // Retire ONLY the stale formatting latch so a later settled execution
+    // failure can choose another route. No retries, methods, unknown effects
+    // or spent diagnosis/format allowances are reset by a valid proposal.
+    delete this.protocol.awaitingFrame;
+    this.resolved("protocol-format", { frame });
+    this.report("protocol-accepted", { frame });
     return true;
   }
   handoffFormat(frame, evidence) {

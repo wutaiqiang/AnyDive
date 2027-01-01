@@ -3720,29 +3720,29 @@ class Pilot {
       if (code === "dispatch-failed")
         recoveryLoop.continuePlanning("dispatch-failed");
     };
-    const repairProgress = (
+    const recordProgress = (
       key,
       { frame, dispatchedFrame, evidence, steps, independentPreparation },
     ) => {
-      // App preparation does not supply an unanswered recipient/permission.
-      // Its receipt is already retained by StepCycle, without new decisions.
+      // Progress and input authority are separate. An accepted step result
+      // belongs to that step even if a NEWER proposed action was vetoed.
+      // Retain that veto, but let the planner choose
+      // different remaining work. Dispatch/finish still enforce every guard.
+      // A genuinely unanswered owner choice is different: StepCycle retains
+      // the evidence, but app preparation cannot answer a recipient/permission.
       if (unansweredQuestions.size) return false;
       const blocked = methodBlock();
-      if (blocked) {
-        // Late evidence of a PREVIOUS action cannot release a newer veto.
-        // Nor can a new screenshot, prose, or a dispatch receipt alone.
-        if (
-          !Number.isSafeInteger(dispatchedFrame) ||
-          dispatchedFrame < blocked.frame ||
-          !evidence
-        )
-          return false;
+      if (
+        blocked &&
+        Number.isSafeInteger(dispatchedFrame) &&
+        dispatchedFrame >= blocked.frame &&
+        evidence
+      ) {
         this.harness.resolveGoalBlock(
           "input-method",
           { type: "observation", frame, detail: evidence },
           goalToken || {},
         );
-        if (methodBlock()) return false;
       }
       return recoveryLoop.progress(key, {
         frame,
@@ -5381,7 +5381,7 @@ class Pilot {
           continue;
         }
         if (pendingScroll && taskState.scrollFeedback.result === "moved")
-          repairProgress("scroll:" + scrollDispatchedFrame, {
+          recordProgress("scroll:" + scrollDispatchedFrame, {
             frame: this.sequence + 1,
             dispatchedFrame: scrollDispatchedFrame,
             evidence:
@@ -5440,12 +5440,11 @@ class Pilot {
             uncertainCount: taskState.scrollFeedback.uncertain,
           });
           if (verifiedScroll) {
-            if (!unverifiedTarget)
-              repairProgress("scroll:" + scrollReview.sentAt, {
-                frame: this.sequence + 1,
-                dispatchedFrame: scrollDispatchedFrame,
-                evidence: "Independent eye verified scroll movement.",
-              });
+            recordProgress("scroll:" + scrollReview.sentAt, {
+              frame: this.sequence + 1,
+              dispatchedFrame: scrollDispatchedFrame,
+              evidence: "Independent eye verified scroll movement.",
+            });
             // Re-capture before finishing or planning. A page/source change
             // while the eye was running must revoke this old-page evidence.
             cap.fence();
@@ -6314,8 +6313,8 @@ class Pilot {
                       evidence: result.evidence,
                     })
                   : undefined;
-              if (result?.status === "verified" && !unverifiedTarget)
-                repairProgress(
+              if (result?.status === "verified")
+                recordProgress(
                   (stepTicket.contentChecks.some(
                     (row) => row.stepId === result.id,
                   ) && !cycle.contentPending(result)
@@ -7367,6 +7366,8 @@ class Pilot {
               );
             combined.throwIfAborted();
             work.check();
+            if (!question && !conversationOnly)
+              recoveryLoop.acceptedFormat(description.frame);
             let result;
             if (["task_data", "task_files"].includes(localTask.kind)) {
               result = await require(
@@ -8307,6 +8308,22 @@ class Pilot {
         }
         let steps, reusedFocus;
         const rawInput = call.input;
+        // Canonicalize unambiguous batch metadata locally, not with another
+        // planner turn. Never rewrite a batch whose prefix was already sent.
+        const normalizedMetadata =
+          !stream.started &&
+          require("./dsl").normalizeMetadata(call.input, env.platform);
+        if (normalizedMetadata) {
+          call = { ...call, input: normalizedMetadata };
+          env.diagnose?.("task-feedback", {
+            taskPhase: "loop",
+            loopLane: "execution",
+            loopState: "protocol-normalized",
+            frame: description.frame,
+            goalId: goalToken?.goalId,
+            goalRevision: goalToken?.revision,
+          });
+        }
         try {
           let plan;
           try {
@@ -8361,6 +8378,8 @@ class Pilot {
             call = { ...call, input: repaired.commands };
           }
           steps = plan.steps;
+          if (!question && !conversationOnly)
+            recoveryLoop.acceptedFormat(description.frame);
           if (plan.commands) {
             call = {
               ...call,
@@ -8965,6 +8984,12 @@ class Pilot {
         if (cycleStep != null) {
           // Transient proof belongs to THIS dispatch, never a restored row.
           cycle.pending.independentRoute = independentRoute;
+          // A corroborated navigation control may still show its source page
+          // in an early AFTER. Preserve the locator's role for local settling;
+          // do not require the reviewer to rediscover/emit "loading". This
+          // permits only a fresh observation, never success or another click.
+          cycle.pending.navigation =
+            grounded === true && grounding?.role === "navigation";
           diagnoseStep("prepared", cycleStep, {
             stage: "action",
             state: "prepared",
@@ -9435,7 +9460,7 @@ class Pilot {
               app: appNow,
             });
           if (nativeEvidence)
-            repairProgress("foreground:" + receipt.effectIds[0], {
+            recordProgress("foreground:" + receipt.effectIds[0], {
               frame: description.frame,
               dispatchedFrame: description.frame,
               evidence: nativeEvidence.evidence,

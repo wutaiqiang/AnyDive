@@ -43,8 +43,8 @@ function settlementDelay(
     (inputs.length === 1 &&
       /^(?:meta|ctrl)\+r$/u.test(normalizeChord(inputs[0]))) ||
     (inputs.length === 1 &&
-      result.readiness === "loading" &&
-      (inputs[0].action === "click" ||
+      ((inputs[0].action === "click" &&
+        (p.navigation === true || result.readiness === "loading")) ||
         (inputs[0].action === "activate" && /^link:/iu.test(inputs[0].text))));
   if (!navigation) return null;
   // An explicit relative wait AFTER the last input already paid this grace.
@@ -61,13 +61,22 @@ function settlementDelay(
   const elapsed = now - p.boundary.at + waited;
   if (
     capturedAge < 0 ||
-    elapsed >= WINDOW_MS ||
+    capturedAge >= WINDOW_MS ||
     (capturedAge >= EARLY_MS && result.readiness !== "loading")
   )
     return null;
+  // Evidence is as old as its CAPTURE, not the model's completion time.
+  // A slow review of an early screenshot still needs a current observation.
+  // It has already paid the waiting interval: recapture immediately within
+  // the original review deadline, without buying more time or replaying input.
   const remaining = require("./review-budget").stepReviewBudget(p, now);
-  const delay = capturedAge < EARLY_MS ? Math.max(0, EARLY_MS - elapsed) : 300;
-  if (remaining <= delay || elapsed + delay >= WINDOW_MS) return null;
+  const delay =
+    elapsed >= WINDOW_MS
+      ? 0
+      : capturedAge < EARLY_MS
+        ? Math.max(0, EARLY_MS - elapsed)
+        : Math.min(300, WINDOW_MS - elapsed);
+  if (remaining <= delay) return null;
   return delay;
 }
 

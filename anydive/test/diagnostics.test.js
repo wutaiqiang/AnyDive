@@ -1795,6 +1795,8 @@ test("planning admissions export a bounded reason, millisecond time and hashed o
     "scene-updated",
     "preparation-verified",
     "prerequisite-resolved",
+    "protocol-normalized",
+    "protocol-accepted",
   ])
     d.record("task-feedback", {
       loopState,
@@ -1802,7 +1804,7 @@ test("planning admissions export a bounded reason, millisecond time and hashed o
       evidence: "PRIVATE screen",
     });
   const rows = JSON.parse(gunzipSync(sanitizeBundle(d.bundle()))).records;
-  assert.equal(rows.length, 8);
+  assert.equal(rows.length, 10);
   for (const row of rows.slice(0, 5)) {
     assert.equal(row.loopState, "admitted");
     assert(row.reason);

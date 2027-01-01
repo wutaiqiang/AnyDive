@@ -221,6 +221,43 @@ function normalizeCommands(input) {
   }
   return out;
 }
+// Full, UNSENT batches only. expect/target are batch metadata, not actions.
+// A unique declaration placed after the last action has an unambiguous home;
+// move only those declarations, never inputs or deletion markers. Streaming
+// parse stays strict: late metadata cannot retroactively describe sent input.
+function normalizeMetadata(input, platform = process.platform) {
+  if (typeof input !== "string" || input.length > 16000) return null;
+  const rows = normalizeCommands(input)
+    .trim()
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const metadata = new Map(),
+    actions = [];
+  let tail = false;
+  for (const row of rows) {
+    const match = /^(expect|target)\s/u.exec(row);
+    if (match) {
+      if (metadata.has(match[1])) return null;
+      metadata.set(match[1], row);
+      if (actions.length) tail = true;
+    } else {
+      if (tail) return null; // Interleaved declarations may describe different steps.
+      actions.push(row);
+    }
+  }
+  if (!tail || !actions.length) return null;
+  const commands = [metadata.get("expect"), metadata.get("target"), ...actions]
+    .filter(Boolean)
+    .join("\n");
+  try {
+    // Validate the ENTIRE prediction before accepting even its first action.
+    planBatch(commands, platform);
+    return commands;
+  } catch {
+    return null; // Duplicates, malformed arguments and unsafe tails still fail normally.
+  }
+}
 function parseAll(input, platform = process.platform, deferRepeats = false) {
   if (typeof input !== "string" || !input.trim() || input.length > 16000)
     throw Error("Invalid command text");
@@ -798,6 +835,7 @@ module.exports = {
   planBatch,
   parse,
   normalizeCommands,
+  normalizeMetadata,
   tool,
   desktopFunction,
   legacyDesktopFunction,

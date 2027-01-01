@@ -15,6 +15,7 @@ function coordinateFailure(action, field, value, minimum = 0, maximum = 1000) {
   };
 }
 function feedback(error, protocol) {
+  if (error.code === "task-data-format") return error.recovery;
   if (error.code === "tool-protocol")
     return `${error.message} ${error.hint} Rejected stage: ${error.protocolReason}.`;
   if (error.code === "reading-not-requested") return error.message;

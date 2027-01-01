@@ -2588,6 +2588,26 @@ test("a streamed prefix has an accurate partial receipt on a malformed suffix", 
   assert.equal(trace[0].line, 3);
 });
 
+test("trailing metadata cannot retroactively rewrite a dispatched streaming prefix", async (t) => {
+  const f = setup([]);
+  t.after(() => f.pilot.close());
+  const trace = [];
+  f.pilot.env.trace = (row) => trace.push(row);
+  f.pilot.wire.send = async (...args) => {
+    const stream = args[6];
+    const input = 'clear\nclick 500,555\nexpect "Article opens"';
+    stream.feed("id1", input);
+    await stream.queue;
+    return batch(1, input);
+  };
+  await f.pilot.ask("test");
+  assert.deepEqual(f.ctx.events, [["clear"]]);
+  assert.equal(trace.length, 1);
+  assert.equal(trace[0].state, "interrupted");
+  assert.equal(trace[0].completed, 1);
+  assert.equal(trace[0].line, 3);
+});
+
 test("a streamed answer reaches speech before done and is marked streamed", async () => {
   const f = setup([]);
   const speech = { pushes: [], finished: null, cancelled: 0 };
@@ -16301,6 +16321,90 @@ test("late verification of an old replacement cannot clear a newer target blocke
   assert.deepEqual(f.messages, []);
 });
 
+// Jan 1 regression: a NEW zero-dispatch veto must not swallow fresh proof
+// of an earlier dispatched step. Keep the veto, but let the remaining work run.
+for (const veto of ["grounding", "input-method"])
+  test(
+    `verified progress survives a newer ${veto} veto and finishes via keyboard`,
+    { timeout: 5000 },
+    async (t) => {
+      const f = setup([
+        batch(1, 'target "Document"\nclick 100,200'),
+        batch(2, 'target "Document"\nclick 100,200'),
+        batch(3, 'done "discarded early draft"'),
+        batch(4, 'target "Toolbar"\nclick 700,800'),
+        batch(5, 'expect "Draft inserted"\ntype "draft exactly once"'),
+        batch(6, 'expect "Document saved"\nhotkey cmd+s'),
+        batch(7, 'done "文档已填写并保存"'),
+      ]);
+      t.after(() => f.pilot.close());
+      stepCycleFixture(f);
+      let locations = 0;
+      f.pilot.env.ground = async ({ fallback }) =>
+        ++locations === 1 || (veto === "grounding" && locations === 3)
+          ? { confidence: 0, votes: 0, source: "planner" }
+          : { ...fallback, confidence: 0.99, votes: 2, source: "consensus" };
+      if (veto === "input-method")
+        f.pilot.env.batchGuard = () => (steps) =>
+          steps.some((s) => s.action === "click" && s.x === 700);
+      const reports = [];
+      f.pilot.env.diagnose = (_, row) => {
+        reports.push(row);
+        // Exercise the actual terminal boundary from the log, not a spare
+        // fallback masking a swallowed progress notification.
+        if (row.reason === "step-not-achieved")
+          f.pilot.taskMemory.executionRecovery.waitFallbackUsed = true;
+      };
+      let reviews = 0;
+      f.pilot.env.verifyStep = async () => {
+        reviews++;
+        return reviews === 1
+          ? {
+              outcome: "not-achieved",
+              evidence: "Document has not appeared yet",
+            }
+          : {
+              outcome: "verified",
+              evidence:
+                reviews === 2
+                  ? "Document now visible"
+                  : "Requested edit/save visible",
+            };
+      };
+      f.pilot.c.askUser = () => assert.fail("No missing user information");
+      const send = f.pilot.wire.send;
+      f.pilot.wire.send = async (...args) => {
+        if (f.requests.length === 4) {
+          const current = f.pilot.harness.goalCurrent();
+          assert(
+            current.blockers.some((r) => r.key === veto && !r.resolved),
+            "late proof must NOT clear the newer veto",
+          );
+          assert.equal(
+            f.pilot.taskMemory.executionCycle.rows[0].status,
+            "verified",
+          );
+        }
+        return send(...args);
+      };
+      await f.pilot.ask("打开文档，填写说明并保存");
+      assert.deepEqual(f.errors, []);
+      assert.equal(reviews, 4);
+      assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+      assert.equal(f.messages.at(-1), "文档已填写并保存");
+      assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 1);
+      assert.deepEqual(
+        f.ctx.events.filter(([op]) => op === "type"),
+        [["type", "draft exactly once"]],
+      );
+      assert.deepEqual(
+        f.ctx.events.filter(([op]) => op === "key"),
+        [["key", "meta+s"]],
+      );
+      assert(!reports.some((r) => r.loopState === "recovery-exhausted"));
+    },
+  );
+
 test("retained frame 155 survives Pilot replacement: fresh complete review clears the old method instead of recovering forever", async (t) => {
   const bus = new (require("../app/harness/bus").HarnessBus)();
   bus.beginGoal("Send the collected links");
@@ -17085,6 +17189,124 @@ test("an unrelated valid batch does not buy another protocol repair request", as
   assert.equal(f.errors.length, 1);
   assert(!f.ctx.events.some(([op]) => op === "type"));
   assert.equal(f.pilot.taskMemory.protocolRecovery.corrections, 1);
+});
+
+test("trailing expectation and target reach grounding without another planner repair", async (t) => {
+  const f = setup([
+    batch(1, 'click 500,555\nexpect "Article opens"\ntarget "Article title"'),
+    batch(2, 'done "文章已打开"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  let grounds = 0;
+  f.pilot.env.ground = async ({ commands, fallback }) => {
+    grounds++;
+    const steps = parse(commands);
+    assert.equal(steps.expectation, "Article opens");
+    assert.equal(steps.target, "Article title");
+    return { ...fallback, votes: 2, confidence: 0.99, source: "consensus" };
+  };
+  await f.pilot.ask("打开已确定的新闻文章");
+  assert.deepEqual(f.errors, []);
+  assert.equal(grounds, 1);
+  assert.equal(f.requests.length, 2);
+  assert.equal(
+    checkpointContext(f.requests.at(-1)[1]).executionLoop.formatCorrections,
+    0,
+  );
+  assert.equal(f.ctx.events.filter(([op]) => op === "click").length, 1);
+  assert.equal(f.pilot.harness.goalCurrent().status, "completed");
+});
+
+test("after protocol handoff a valid click failure can choose a different route without owner resume", async (t) => {
+  const f = setup([
+    batch(1, "type unquoted"),
+    batch(2, "type still-unquoted"),
+    batch(
+      3,
+      'expect "Requested article opens"\ntarget "Article title"\nclick 500,555',
+    ),
+    batch(4, 'expect "Obsolete preplan"\npress enter'),
+    batch(
+      5,
+      'expect "Requested search page opens"\nhotkey cmd+t\npaste "https://example.test/search?q=GPU"\npress enter',
+    ),
+    batch(6, 'done "替代搜索页面已打开"'),
+  ]);
+  t.after(() => f.pilot.close());
+  stepCycleFixture(f);
+  f.pilot.env.platform = "darwin";
+  f.pilot.env.app = f.pilot.env.foregroundApp = () => "Safari";
+  f.pilot.env.ground = async ({ fallback }) => ({
+    ...fallback,
+    votes: 2,
+    confidence: 0.99,
+    source: "consensus",
+  });
+  f.pilot.env.superviseTask = async () => ({
+    outcome: "continue",
+    evidence: "Still need the requested source",
+    remaining: ["Find source"],
+    proposalDecisions: [],
+    obligations: [
+      {
+        id: "source",
+        description: "Find source",
+        state: "pending",
+        evidence: "Source not yet reached",
+      },
+    ],
+  });
+  const send = f.pilot.wire.send;
+  f.pilot.wire.send = async (...args) => {
+    const reply = await send(...args);
+    assert(f.requests.length <= 7, "no repeated recovery polling");
+    if (f.requests.length <= 3) return reply;
+    return batch(
+      f.requests.length,
+      f.ctx.events.some(([op, key]) => op === "key" && key === "meta+t")
+        ? 'done "替代搜索页面已打开"'
+        : 'expect "Requested search page opens"\nhotkey cmd+t\npaste "https://example.test/search?q=GPU"\npress enter',
+    );
+  };
+  const reports = [];
+  f.pilot.env.diagnose = (_, row) => reports.push(row);
+  f.pilot.c.askUser = () =>
+    assert.fail("Internal format errors are not missing user information");
+  f.pilot.env.verifyStep = async ({ step }) =>
+    step.id === 1
+      ? {
+          outcome: "not-achieved",
+          readiness: "failed",
+          evidence: "Navigation error visible",
+        }
+      : {
+          outcome: "verified",
+          evidence: "Requested replacement search page visible",
+        };
+  await f.pilot.ask("找到指定新闻的搜索结果，保留当前页面");
+  assert.deepEqual(f.errors, []);
+  assert.equal(
+    f.pilot.harness.goalCurrent().status,
+    "completed",
+    JSON.stringify({ reports, messages: f.messages, events: f.ctx.events }),
+  );
+  assert(f.requests.length <= 6);
+  assert.deepEqual(
+    f.ctx.events.filter(([op]) => op === "key" || op === "paste"),
+    [
+      ["key", "meta+t"],
+      ["paste", "https://example.test/search?q=GPU"],
+      ["key", "enter"],
+    ],
+  );
+  assert.equal(
+    f.ctx.events.filter(([op]) => op === "click").length,
+    1,
+    "failed click is not replayed",
+  );
+  assert(reports.some((r) => r.reason === "settled-method-failure"));
+  assert(!reports.some((r) => r.loopState === "recovery-exhausted"));
 });
 
 test("Pilot pairs a typed-format rejection with its correction and executes input once", async () => {
@@ -18411,12 +18633,14 @@ test("persistent internal recovery failure reports unfinished without inventing 
   );
 });
 
-for (const first of ["early-negative", "explicit-loading"])
+for (const first of ["early-negative", "explicit-loading", "grounded-link"])
   test(`browser ${first} gets a local fresh review, no recovery, replay, or stale Enter`, async (t) => {
     const f = setup([
       batch(
         1,
-        'expect "News home visible"\nhotkey cmd+t\npaste "https://news.example.test/"\npress enter\ninspect',
+        first === "grounded-link"
+          ? 'target "Article title"\nclick 400,300'
+          : 'expect "News home visible"\nhotkey cmd+t\npaste "https://news.example.test/"\npress enter\ninspect',
       ),
       batch(2, 'expect "Submitted"\npress enter'),
       batch(3, 'done "网站已打开"'),
@@ -18431,13 +18655,24 @@ for (const first of ["early-negative", "explicit-loading"])
       ...identity,
       url: "https://news.example.test/",
     });
+    if (first === "grounded-link")
+      f.pilot.env.ground = async () => ({
+        x: 400,
+        y: 300,
+        votes: 2,
+        confidence: 0.99,
+        source: "consensus",
+        label: "Article title",
+        role: "navigation",
+      });
     const reports = [];
     f.pilot.env.diagnose = (event, row) => reports.push({ event, ...row });
     let reviews = 0;
     f.pilot.env.verifyStep = async () =>
       ++reviews === 1
         ? {
-            outcome: first === "early-negative" ? "not-achieved" : "uncertain",
+            outcome:
+              first === "explicit-loading" ? "uncertain" : "not-achieved",
             evidence: "Still loading on the start page",
             ...(first === "explicit-loading" && { readiness: "loading" }),
           }
@@ -18448,11 +18683,19 @@ for (const first of ["early-negative", "explicit-loading"])
     await f.pilot.ask("找到新闻素材");
     assert.deepEqual(f.errors, []);
     assert.equal(reviews, 2);
-    assert.deepEqual(f.ctx.events, [
-      ["key", "meta+t"],
-      ["paste", "https://news.example.test/"],
-      ["key", "enter"],
-    ]);
+    assert.deepEqual(
+      f.ctx.events,
+      first === "grounded-link"
+        ? [
+            ["move", 400, 300, false],
+            ["click", 400, 300, "left", 1],
+          ]
+        : [
+            ["key", "meta+t"],
+            ["paste", "https://news.example.test/"],
+            ["key", "enter"],
+          ],
+    );
     assert.equal(f.pilot.harness.goalCurrent().status, "completed");
     assert.equal(f.requests.length, 3);
     assert(reports.some((r) => r.reason === "navigation-settling"));
